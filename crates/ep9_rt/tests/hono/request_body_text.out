@@ -1,0 +1,8 @@
+POST /text 200 content-type=application/json "{\"text\":\"hello\",\"length\":5,\"type\":\"text/plain;charset=UTF-8\"}"
+POST /text 200 content-type=application/json "{\"text\":\"grüße ☃ 🌍\",\"length\":10,\"type\":\"text/plain;charset=UTF-8\"}"
+POST /text 200 content-type=application/json "{\"text\":\"\",\"length\":0,\"type\":\"text/plain;charset=UTF-8\"}"
+POST /text 200 content-type=application/json "{\"text\":\"a=1&b=two+words\",\"length\":15,\"type\":\"application/x-www-form-urlencoded;charset=UTF-8\"}"
+PUT /bytes 200 content-type=application/json "{\"byteLength\":3,\"sum\":294,\"first\":97}"
+PUT /bytes 200 content-type=application/json "{\"byteLength\":9,\"sum\":1571,\"first\":195}"
+PUT /bytes 200 content-type=application/json "{\"byteLength\":5,\"sum\":508,\"first\":0}"
+PUT /bytes 200 content-type=application/json "{\"byteLength\":2,\"sum\":209,\"first\":104}"

@@ -1,0 +1,11 @@
+HEAD /text 200 content-type=text/plain;charset=UTF-8;x-method=HEAD ""
+HEAD /json 201 content-length=7;content-type=application/json;x-j=j;x-method=HEAD ""
+HEAD /empty 204 x-method=HEAD ""
+HEAD /go 302 location=/text;x-method=HEAD ""
+HEAD /fail 500 content-type=text/plain; charset=UTF-8;x-error=TypeError;x-method=HEAD ""
+HEAD /post 404 content-type=text/plain; charset=UTF-8;x-method=HEAD ""
+HEAD /all 200 content-type=text/plain; charset=UTF-8;x-all=1;x-method=HEAD ""
+HEAD /own 404 content-type=text/plain; charset=UTF-8;x-method=HEAD ""
+HEAD /none 404 content-type=text/plain; charset=UTF-8;x-method=HEAD ""
+GET /text 200 content-type=text/plain;charset=UTF-8;x-method=GET "body"
+body null 200 true

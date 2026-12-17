@@ -1,0 +1,32 @@
+# Copyright © 2018 Fedor Indutny. MIT License: the licence text is in THIRD-PARTY-LICENSE,
+# entry "llhttp (MIT)".
+# Ported for ep9 from llhttp test/request/pipelining.md at 82755cf32a23b88c87ac8ef9b8bec649fb06ddf5
+# Made by crates/ep9_http/data/port-llhttp.py from that file (do not edit by hand): the
+# request cases, as input bytes and the events that ep9_http must give.
+
+@file-opt host=off
+
+@case should-parse-multiple-events
+@src test/request/pipelining.md:4-72
+@in POST /aaa HTTP/1.1\r\n
+@in Content-Length: 3\r\n
+@in \r\n
+@in AAA\r\n
+@in PUT /bbb HTTP/1.1\r\n
+@in Content-Length: 4\r\n
+@in \r\n
+@in BBBB\r\n
+@in PATCH /ccc HTTP/1.1\r\n
+@in Content-Length: 5\r\n
+@in \r\n
+@in CCCC
+@want head POST /aaa HTTP/1.1 body=len:3 keep=1
+@want hdr Content-Length: 3
+@want body AAA
+@want head PUT /bbb HTTP/1.1 body=len:4 keep=1
+@want hdr Content-Length: 4
+@want body BBBB
+@want head PATCH /ccc HTTP/1.1 body=len:5 keep=1
+@want hdr Content-Length: 5
+@want needmore
+@end

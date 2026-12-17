@@ -1,0 +1,12 @@
+workload	gap_pct_of_ep9_time	c1_time_cut_pct	named_self_pct	named_samples	c3_low_pct	c3_high_pct	c3_under_50
+hash-map	32.4	28.3	14.41	2460	100	100	no
+proxy-vue	29.5	0.0	7.17	146	12	24	yes
+proxy-mobx	38.6	5.3	4.75	165	20	26	yes
+Air	39.6	0.0	24.34	380	31	62	open
+FlightPlanner	40.5	4.6	0.29	21	12	12	yes
+ML	16.0	28.6	5.19	1816	100	100	no
+Sunspider	36.6	8.1	15.21	13600	43	64	open
+Basic	46.1	0.0	0.75	27	1	2	yes
+mobx-startup	42.1	0.0	-	-	0	-	not read
+cdjs	27.4	4.5	-	-	16	-	not read
+Babylon	17.3	11.2	3.53	118	75	85	no

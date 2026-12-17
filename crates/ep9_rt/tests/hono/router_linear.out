@@ -1,0 +1,16 @@
+router quick
+GET / 200 content-type=text/plain;charset=UTF-8 "quick root"
+GET /user/zoe 200 content-type=text/plain;charset=UTF-8 "quick zoe"
+GET /user/zoe/settings 200 content-type=application/json "{\"label\":\"quick\",\"name\":\"zoe\",\"tab\":\"settings\"}"
+GET /static/css/x.css 200 content-type=text/plain;charset=UTF-8 "quick static"
+GET /missing 404 content-type=text/plain; charset=UTF-8 "404 Not Found"
+DELETE /user/zoe 200 content-type=text/plain;charset=UTF-8 "quick deleted zoe"
+chosen SmartRouter + LinearRouter
+router linear
+GET / 200 content-type=text/plain;charset=UTF-8 "linear root"
+GET /user/zoe 200 content-type=text/plain;charset=UTF-8 "linear zoe"
+GET /user/zoe/settings 200 content-type=application/json "{\"label\":\"linear\",\"name\":\"zoe\",\"tab\":\"settings\"}"
+GET /static/css/x.css 200 content-type=text/plain;charset=UTF-8 "linear static"
+GET /missing 404 content-type=text/plain; charset=UTF-8 "404 Not Found"
+DELETE /user/zoe 200 content-type=text/plain;charset=UTF-8 "linear deleted zoe"
+chosen LinearRouter

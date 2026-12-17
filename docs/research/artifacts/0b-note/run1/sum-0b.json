@@ -1,0 +1,2256 @@
+{
+ "schema": "ep9-0b-sum/v1",
+ "made": "2026-12-17T00:17:35.416Z",
+ "move_min": 0.03,
+ "parts": {
+  "p12": {
+   "workloads": 16,
+   "ep9": 16,
+   "d8": 16
+  },
+  "p3": {
+   "workloads": 35,
+   "ic": {
+    "Air": {
+     "load_hit": 69224200,
+     "load_miss": 11895543,
+     "mega": 4196945,
+     "poly": 3039353,
+     "stub_load_hit": 9732895,
+     "stub_load_miss": 4194950,
+     "stub_store_hit": 0,
+     "stub_store_miss": 36828,
+     "gc": 99,
+     "inserts": 103266,
+     "refills": 16185
+    },
+    "Babylon": {
+     "load_hit": 272101348,
+     "load_miss": 400477,
+     "mega": 175249,
+     "poly": 301,
+     "stub_load_hit": 7191621,
+     "stub_load_miss": 10344,
+     "stub_store_hit": 1899499,
+     "stub_store_miss": 4318,
+     "gc": 29,
+     "inserts": 14700,
+     "refills": 11932
+    },
+    "Basic": {
+     "load_hit": 200209984,
+     "load_miss": 1759275,
+     "mega": 2045,
+     "poly": 22,
+     "stub_load_hit": 6353559,
+     "stub_load_miss": 2045,
+     "stub_store_hit": 0,
+     "stub_store_miss": 0,
+     "gc": 138,
+     "inserts": 2050,
+     "refills": 1995
+    },
+    "Box2D": {
+     "load_hit": 1030476157,
+     "load_miss": 7941007,
+     "mega": 0,
+     "poly": 21,
+     "stub_load_hit": 0,
+     "stub_load_miss": 0,
+     "stub_store_hit": 0,
+     "stub_store_miss": 0,
+     "gc": 38,
+     "inserts": 0,
+     "refills": 0
+    },
+    "FlightPlanner": {
+     "load_hit": 33511518,
+     "load_miss": 2221015,
+     "mega": 4229,
+     "poly": 182,
+     "stub_load_hit": 3339584,
+     "stub_load_miss": 633,
+     "stub_store_hit": 23038933,
+     "stub_store_miss": 2416,
+     "gc": 12,
+     "inserts": 3137,
+     "refills": 2500
+    },
+    "ML": {
+     "load_hit": 1122244786,
+     "load_miss": 14541068,
+     "mega": 0,
+     "poly": 7563402,
+     "stub_load_hit": 0,
+     "stub_load_miss": 0,
+     "stub_store_hit": 0,
+     "stub_store_miss": 0,
+     "gc": 553,
+     "inserts": 0,
+     "refills": 0
+    },
+    "OfflineAssembler": {
+     "load_hit": 168286441,
+     "load_miss": 31273476,
+     "mega": 23,
+     "poly": 37,
+     "stub_load_hit": 12637,
+     "stub_load_miss": 23,
+     "stub_store_hit": 767419,
+     "stub_store_miss": 6605,
+     "gc": 355,
+     "inserts": 6637,
+     "refills": 3971
+    },
+    "Sunspider": {
+     "load_hit": 2291828522,
+     "load_miss": 2268454,
+     "mega": 1099,
+     "poly": 176,
+     "stub_load_hit": 10112121,
+     "stub_load_miss": 1099,
+     "stub_store_hit": 6962338,
+     "stub_store_miss": 2183,
+     "gc": 1924,
+     "inserts": 3301,
+     "refills": 2063
+    },
+    "UniPoker": {
+     "load_hit": 200980614,
+     "load_miss": 3443801,
+     "mega": 0,
+     "poly": 0,
+     "stub_load_hit": 0,
+     "stub_load_miss": 0,
+     "stub_store_hit": 0,
+     "stub_store_miss": 0,
+     "gc": 215,
+     "inserts": 0,
+     "refills": 0
+    },
+    "ai-astar": {
+     "load_hit": 386824662,
+     "load_miss": 49659,
+     "mega": 0,
+     "poly": 0,
+     "stub_load_hit": 0,
+     "stub_load_miss": 0,
+     "stub_store_hit": 0,
+     "stub_store_miss": 0,
+     "gc": 6,
+     "inserts": 0,
+     "refills": 0
+    },
+    "cdjs": {
+     "load_hit": 635692762,
+     "load_miss": 65190,
+     "mega": 0,
+     "poly": 56,
+     "stub_load_hit": 0,
+     "stub_load_miss": 0,
+     "stub_store_hit": 0,
+     "stub_store_miss": 0,
+     "gc": 117,
+     "inserts": 0,
+     "refills": 0
+    },
+    "crypto": {
+     "load_hit": 75530394,
+     "load_miss": 17250,
+     "mega": 0,
+     "poly": 26,
+     "stub_load_hit": 0,
+     "stub_load_miss": 0,
+     "stub_store_hit": 0,
+     "stub_store_miss": 0,
+     "gc": 1,
+     "inserts": 0,
+     "refills": 0
+    },
+    "delta-blue": {
+     "load_hit": 801240668,
+     "load_miss": 25335,
+     "mega": 0,
+     "poly": 173,
+     "stub_load_hit": 0,
+     "stub_load_miss": 0,
+     "stub_store_hit": 0,
+     "stub_store_miss": 0,
+     "gc": 53,
+     "inserts": 0,
+     "refills": 0
+    },
+    "doxbee-async": {
+     "load_hit": 44401379,
+     "load_miss": 462,
+     "mega": 0,
+     "poly": 0,
+     "stub_load_hit": 0,
+     "stub_load_miss": 0,
+     "stub_store_hit": 0,
+     "stub_store_miss": 0,
+     "gc": 121,
+     "inserts": 0,
+     "refills": 0
+    },
+    "doxbee-promise": {
+     "load_hit": 64801021,
+     "load_miss": 820,
+     "mega": 0,
+     "poly": 0,
+     "stub_load_hit": 0,
+     "stub_load_miss": 0,
+     "stub_store_hit": 0,
+     "stub_store_miss": 0,
+     "gc": 203,
+     "inserts": 0,
+     "refills": 0
+    },
+    "earley-boyer": {
+     "load_hit": 219617836,
+     "load_miss": 13675,
+     "mega": 0,
+     "poly": 0,
+     "stub_load_hit": 0,
+     "stub_load_miss": 0,
+     "stub_store_hit": 0,
+     "stub_store_miss": 0,
+     "gc": 100,
+     "inserts": 0,
+     "refills": 0
+    },
+    "first-inspector-code-load": {
+     "load_hit": 2292,
+     "load_miss": 375,
+     "mega": 0,
+     "poly": 0,
+     "stub_load_hit": 0,
+     "stub_load_miss": 0,
+     "stub_store_hit": 0,
+     "stub_store_miss": 0,
+     "gc": 18,
+     "inserts": 0,
+     "refills": 0
+    },
+    "hash-map": {
+     "load_hit": 1087157071,
+     "load_miss": 32404671,
+     "mega": 0,
+     "poly": 0,
+     "stub_load_hit": 0,
+     "stub_load_miss": 0,
+     "stub_store_hit": 0,
+     "stub_store_miss": 0,
+     "gc": 77,
+     "inserts": 0,
+     "refills": 0
+    },
+    "js-tokens": {
+     "load_hit": 132690301,
+     "load_miss": 10398,
+     "mega": 0,
+     "poly": 5,
+     "stub_load_hit": 0,
+     "stub_load_miss": 0,
+     "stub_store_hit": 0,
+     "stub_store_miss": 0,
+     "gc": 386,
+     "inserts": 0,
+     "refills": 0
+    },
+    "json-parse-inspector": {
+     "load_hit": 239,
+     "load_miss": 98,
+     "mega": 0,
+     "poly": 0,
+     "stub_load_hit": 0,
+     "stub_load_miss": 0,
+     "stub_store_hit": 0,
+     "stub_store_miss": 0,
+     "gc": 9,
+     "inserts": 0,
+     "refills": 0
+    },
+    "json-stringify-inspector": {
+     "load_hit": 227,
+     "load_miss": 89,
+     "mega": 0,
+     "poly": 0,
+     "stub_load_hit": 0,
+     "stub_load_miss": 0,
+     "stub_store_hit": 0,
+     "stub_store_miss": 0,
+     "gc": 14,
+     "inserts": 0,
+     "refills": 0
+    },
+    "mobx-startup": {
+     "load_hit": 45844622,
+     "load_miss": 15996721,
+     "mega": 592,
+     "poly": 3865845,
+     "stub_load_hit": 787988,
+     "stub_load_miss": 592,
+     "stub_store_hit": 0,
+     "stub_store_miss": 0,
+     "gc": 30,
+     "inserts": 682,
+     "refills": 250
+    },
+    "multi-inspector-code-load": {
+     "load_hit": 2292,
+     "load_miss": 375,
+     "mega": 0,
+     "poly": 0,
+     "stub_load_hit": 0,
+     "stub_load_miss": 0,
+     "stub_store_hit": 0,
+     "stub_store_miss": 0,
+     "gc": 18,
+     "inserts": 0,
+     "refills": 0
+    },
+    "navier-stokes": {
+     "load_hit": 4023,
+     "load_miss": 2606,
+     "mega": 0,
+     "poly": 0,
+     "stub_load_hit": 0,
+     "stub_load_miss": 0,
+     "stub_store_hit": 0,
+     "stub_store_miss": 0,
+     "gc": 1,
+     "inserts": 0,
+     "refills": 0
+    },
+    "octane-code-load": {
+     "load_hit": 41929,
+     "load_miss": 92608,
+     "mega": 17,
+     "poly": 723,
+     "stub_load_hit": 347,
+     "stub_load_miss": 17,
+     "stub_store_hit": 0,
+     "stub_store_miss": 0,
+     "gc": 5,
+     "inserts": 138,
+     "refills": 9
+    },
+    "octane-typescript": {
+     "load_hit": 356912975,
+     "load_miss": 1081227,
+     "mega": 965473,
+     "poly": 1924,
+     "stub_load_hit": 29155066,
+     "stub_load_miss": 5955,
+     "stub_store_hit": 11345214,
+     "stub_store_miss": 7863,
+     "gc": 5,
+     "inserts": 14227,
+     "refills": 4758
+    },
+    "proxy-mobx": {
+     "load_hit": 73542205,
+     "load_miss": 7678274,
+     "mega": 80899,
+     "poly": 303,
+     "stub_load_hit": 1134700,
+     "stub_load_miss": 80899,
+     "stub_store_hit": 0,
+     "stub_store_miss": 0,
+     "gc": 70,
+     "inserts": 1207,
+     "refills": 1190
+    },
+    "proxy-vue": {
+     "load_hit": 23504114,
+     "load_miss": 2470269,
+     "mega": 910651,
+     "poly": 78970,
+     "stub_load_hit": 3138186,
+     "stub_load_miss": 517769,
+     "stub_store_hit": 0,
+     "stub_store_miss": 0,
+     "gc": 28,
+     "inserts": 1538,
+     "refills": 1478
+    },
+    "raytrace": {
+     "load_hit": 1119399089,
+     "load_miss": 13607,
+     "mega": 0,
+     "poly": 0,
+     "stub_load_hit": 0,
+     "stub_load_miss": 0,
+     "stub_store_hit": 0,
+     "stub_store_miss": 0,
+     "gc": 623,
+     "inserts": 0,
+     "refills": 0
+    },
+    "raytrace-private-class-fields": {
+     "load_hit": 254331441,
+     "load_miss": 153777055,
+     "mega": 0,
+     "poly": 22822548,
+     "stub_load_hit": 0,
+     "stub_load_miss": 0,
+     "stub_store_hit": 0,
+     "stub_store_miss": 0,
+     "gc": 1013,
+     "inserts": 0,
+     "refills": 0
+    },
+    "raytrace-public-class-fields": {
+     "load_hit": 1119383087,
+     "load_miss": 38609,
+     "mega": 0,
+     "poly": 0,
+     "stub_load_hit": 0,
+     "stub_load_miss": 0,
+     "stub_store_hit": 0,
+     "stub_store_miss": 0,
+     "gc": 1014,
+     "inserts": 0,
+     "refills": 0
+    },
+    "regexp-octane": {
+     "load_hit": 62190723,
+     "load_miss": 109020,
+     "mega": 0,
+     "poly": 0,
+     "stub_load_hit": 0,
+     "stub_load_miss": 0,
+     "stub_store_hit": 0,
+     "stub_store_miss": 0,
+     "gc": 284,
+     "inserts": 0,
+     "refills": 0
+    },
+    "richards": {
+     "load_hit": 1211201288,
+     "load_miss": 26679,
+     "mega": 0,
+     "poly": 2,
+     "stub_load_hit": 0,
+     "stub_load_miss": 0,
+     "stub_store_hit": 0,
+     "stub_store_miss": 0,
+     "gc": 1,
+     "inserts": 0,
+     "refills": 0
+    },
+    "splay": {
+     "load_hit": 203941853,
+     "load_miss": 8982,
+     "mega": 0,
+     "poly": 0,
+     "stub_load_hit": 0,
+     "stub_load_miss": 0,
+     "stub_store_hit": 0,
+     "stub_store_miss": 0,
+     "gc": 55,
+     "inserts": 0,
+     "refills": 0
+    },
+    "validatorjs": {
+     "load_hit": 20514930,
+     "load_miss": 291022,
+     "mega": 111470,
+     "poly": 43286,
+     "stub_load_hit": 2894071,
+     "stub_load_miss": 108789,
+     "stub_store_hit": 0,
+     "stub_store_miss": 0,
+     "gc": 177,
+     "inserts": 107309,
+     "refills": 23902
+    }
+   }
+  },
+  "p4": {
+   "workloads": 35,
+   "s1": {
+    "Air": {
+     "miss_path_all": 4607853,
+     "slow_visit": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 272194,
+      "elements": 0,
+      "born": 0
+     },
+     "to_dictionary": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 13,
+      "elements": 0,
+      "born": 0
+     },
+     "misses": 12289636
+    },
+    "Babylon": {
+     "miss_path_all": 223005,
+     "slow_visit": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 202435,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 124,
+      "elements": 0,
+      "born": 0
+     },
+     "to_dictionary": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 1,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 14,
+      "elements": 0,
+      "born": 0
+     },
+     "misses": 1217947
+    },
+    "Basic": {
+     "miss_path_all": 2825,
+     "slow_visit": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 0,
+      "elements": 0,
+      "born": 0
+     },
+     "to_dictionary": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 11,
+      "elements": 0,
+      "born": 0
+     },
+     "misses": 1766030
+    },
+    "Box2D": {
+     "miss_path_all": 6399956,
+     "slow_visit": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 6391098,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 0,
+      "elements": 0,
+      "born": 0
+     },
+     "to_dictionary": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 38,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 11,
+      "elements": 0,
+      "born": 0
+     },
+     "misses": 10749471
+    },
+    "FlightPlanner": {
+     "miss_path_all": 2481793,
+     "slow_visit": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 2460526,
+      "elements": 0,
+      "born": 0
+     },
+     "to_dictionary": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 1,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 21,
+      "elements": 0,
+      "born": 0
+     },
+     "misses": 2856067
+    },
+    "ML": {
+     "miss_path_all": 13878788,
+     "slow_visit": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 10626818,
+      "elements": 0,
+      "born": 0
+     },
+     "to_dictionary": {
+      "other": 0,
+      "attr": 1,
+      "add-limit": 7560,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 23,
+      "elements": 0,
+      "born": 0
+     },
+     "misses": 17818221
+    },
+    "OfflineAssembler": {
+     "miss_path_all": 1952360,
+     "slow_visit": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 1939787,
+      "elements": 0,
+      "born": 0
+     },
+     "to_dictionary": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 50,
+      "elements": 0,
+      "born": 0
+     },
+     "misses": 31292661
+    },
+    "Sunspider": {
+     "miss_path_all": 1947163,
+     "slow_visit": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 0,
+      "elements": 0,
+      "born": 0
+     },
+     "to_dictionary": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 1920,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 132,
+      "elements": 0,
+      "born": 0
+     },
+     "misses": 2281406
+    },
+    "UniPoker": {
+     "miss_path_all": 181,
+     "slow_visit": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 0,
+      "elements": 0,
+      "born": 0
+     },
+     "to_dictionary": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 12,
+      "elements": 0,
+      "born": 0
+     },
+     "misses": 3443948
+    },
+    "ai-astar": {
+     "miss_path_all": 159,
+     "slow_visit": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 0,
+      "elements": 0,
+      "born": 0
+     },
+     "to_dictionary": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 11,
+      "elements": 0,
+      "born": 0
+     },
+     "misses": 551416
+    },
+    "cdjs": {
+     "miss_path_all": 594,
+     "slow_visit": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 0,
+      "elements": 0,
+      "born": 0
+     },
+     "to_dictionary": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 11,
+      "elements": 0,
+      "born": 0
+     },
+     "misses": 79909
+    },
+    "crypto": {
+     "miss_path_all": 712,
+     "slow_visit": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 0,
+      "elements": 0,
+      "born": 0
+     },
+     "to_dictionary": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 11,
+      "elements": 0,
+      "born": 0
+     },
+     "misses": 18025
+    },
+    "delta-blue": {
+     "miss_path_all": 803,
+     "slow_visit": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 0,
+      "elements": 0,
+      "born": 0
+     },
+     "to_dictionary": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 11,
+      "elements": 0,
+      "born": 0
+     },
+     "misses": 27058
+    },
+    "doxbee-async": {
+     "miss_path_all": 659,
+     "slow_visit": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 3,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 0,
+      "elements": 0,
+      "born": 0
+     },
+     "to_dictionary": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 2,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 11,
+      "elements": 0,
+      "born": 0
+     },
+     "misses": 1201053
+    },
+    "doxbee-promise": {
+     "miss_path_all": 934,
+     "slow_visit": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 3,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 0,
+      "elements": 0,
+      "born": 0
+     },
+     "to_dictionary": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 2,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 11,
+      "elements": 0,
+      "born": 0
+     },
+     "misses": 1201702
+    },
+    "earley-boyer": {
+     "miss_path_all": 941,
+     "slow_visit": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 0,
+      "elements": 0,
+      "born": 0
+     },
+     "to_dictionary": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 11,
+      "elements": 0,
+      "born": 0
+     },
+     "misses": 13918
+    },
+    "first-inspector-code-load": {
+     "miss_path_all": 36,
+     "slow_visit": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 0,
+      "elements": 0,
+      "born": 0
+     },
+     "to_dictionary": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 11,
+      "elements": 0,
+      "born": 0
+     },
+     "misses": 441
+    },
+    "hash-map": {
+     "miss_path_all": 1956,
+     "slow_visit": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 0,
+      "elements": 0,
+      "born": 0
+     },
+     "to_dictionary": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 14,
+      "elements": 0,
+      "born": 0
+     },
+     "misses": 32405755
+    },
+    "js-tokens": {
+     "miss_path_all": 198,
+     "slow_visit": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 0,
+      "elements": 0,
+      "born": 0
+     },
+     "to_dictionary": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 11,
+      "elements": 0,
+      "born": 0
+     },
+     "misses": 13889
+    },
+    "json-parse-inspector": {
+     "miss_path_all": 357,
+     "slow_visit": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 0,
+      "elements": 0,
+      "born": 0
+     },
+     "to_dictionary": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 42,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 11,
+      "elements": 0,
+      "born": 0
+     },
+     "misses": 483
+    },
+    "json-stringify-inspector": {
+     "miss_path_all": 356,
+     "slow_visit": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 0,
+      "elements": 0,
+      "born": 0
+     },
+     "to_dictionary": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 11,
+      "elements": 0,
+      "born": 0
+     },
+     "misses": 473
+    },
+    "mobx-startup": {
+     "miss_path_all": 11006681,
+     "slow_visit": {
+      "other": 0,
+      "attr": 6763140,
+      "add-limit": 2766103,
+      "delete": 1176898,
+      "prevent-ext": 2460,
+      "set-proto": 33690,
+      "elements": 0,
+      "born": 0
+     },
+     "to_dictionary": {
+      "other": 0,
+      "attr": 151,
+      "add-limit": 120,
+      "delete": 45210,
+      "prevent-ext": 90,
+      "set-proto": 102,
+      "elements": 0,
+      "born": 0
+     },
+     "misses": 18771772
+    },
+    "multi-inspector-code-load": {
+     "miss_path_all": 36,
+     "slow_visit": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 0,
+      "elements": 0,
+      "born": 0
+     },
+     "to_dictionary": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 11,
+      "elements": 0,
+      "born": 0
+     },
+     "misses": 441
+    },
+    "navier-stokes": {
+     "miss_path_all": 39,
+     "slow_visit": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 0,
+      "elements": 0,
+      "born": 0
+     },
+     "to_dictionary": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 11,
+      "elements": 0,
+      "born": 0
+     },
+     "misses": 2815
+    },
+    "octane-code-load": {
+     "miss_path_all": 13612,
+     "slow_visit": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 0,
+      "elements": 0,
+      "born": 0
+     },
+     "to_dictionary": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 120,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 11,
+      "elements": 0,
+      "born": 0
+     },
+     "misses": 155852
+    },
+    "octane-typescript": {
+     "miss_path_all": 139191,
+     "slow_visit": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 0,
+      "elements": 0,
+      "born": 0
+     },
+     "to_dictionary": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 30157,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 11,
+      "elements": 0,
+      "born": 0
+     },
+     "misses": 3058820
+    },
+    "proxy-mobx": {
+     "miss_path_all": 6384084,
+     "slow_visit": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 2464973,
+      "delete": 2973151,
+      "prevent-ext": 397690,
+      "set-proto": 81032,
+      "elements": 0,
+      "born": 0
+     },
+     "to_dictionary": {
+      "other": 0,
+      "attr": 3,
+      "add-limit": 3,
+      "delete": 39960,
+      "prevent-ext": 3,
+      "set-proto": 17,
+      "elements": 0,
+      "born": 0
+     },
+     "misses": 7805562
+    },
+    "proxy-vue": {
+     "miss_path_all": 2508728,
+     "slow_visit": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 0,
+      "elements": 0,
+      "born": 0
+     },
+     "to_dictionary": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 15,
+      "elements": 0,
+      "born": 0
+     },
+     "misses": 2684460
+    },
+    "raytrace": {
+     "miss_path_all": 3979,
+     "slow_visit": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 3593,
+      "elements": 0,
+      "born": 0
+     },
+     "to_dictionary": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 15,
+      "elements": 0,
+      "born": 0
+     },
+     "misses": 14152
+    },
+    "raytrace-private-class-fields": {
+     "miss_path_all": 222,
+     "slow_visit": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 0,
+      "elements": 0,
+      "born": 0
+     },
+     "to_dictionary": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 15,
+      "elements": 0,
+      "born": 0
+     },
+     "misses": 153777270
+    },
+    "raytrace-public-class-fields": {
+     "miss_path_all": 7605,
+     "slow_visit": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 7179,
+      "elements": 0,
+      "born": 0
+     },
+     "to_dictionary": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 15,
+      "elements": 0,
+      "born": 0
+     },
+     "misses": 39428
+    },
+    "regexp-octane": {
+     "miss_path_all": 1534,
+     "slow_visit": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 0,
+      "elements": 0,
+      "born": 0
+     },
+     "to_dictionary": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 11,
+      "elements": 0,
+      "born": 0
+     },
+     "misses": 109073
+    },
+    "richards": {
+     "miss_path_all": 275,
+     "slow_visit": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 0,
+      "elements": 0,
+      "born": 0
+     },
+     "to_dictionary": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 11,
+      "elements": 0,
+      "born": 0
+     },
+     "misses": 33819
+    },
+    "splay": {
+     "miss_path_all": 212,
+     "slow_visit": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 0,
+      "elements": 0,
+      "born": 0
+     },
+     "to_dictionary": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 0,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 11,
+      "elements": 0,
+      "born": 0
+     },
+     "misses": 9185
+    },
+    "validatorjs": {
+     "miss_path_all": 285070,
+     "slow_visit": {
+      "other": 0,
+      "attr": 0,
+      "add-limit": 20572,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 0,
+      "elements": 0,
+      "born": 0
+     },
+     "to_dictionary": {
+      "other": 0,
+      "attr": 1,
+      "add-limit": 17727,
+      "delete": 0,
+      "prevent-ext": 0,
+      "set-proto": 11,
+      "elements": 0,
+      "born": 0
+     },
+     "misses": 305981
+    }
+   }
+  },
+  "p5": {
+   "workloads": 34,
+   "failed_runs": 0,
+   "moved": [
+    "Babylon +12.6%",
+    "FlightPlanner +4.8%",
+    "ML +40.1%",
+    "OfflineAssembler +9.6%",
+    "Sunspider +8.8%",
+    "UniPoker +3.4%",
+    "ai-astar +36.7%",
+    "cdjs +4.7%",
+    "delta-blue +10.1%",
+    "doxbee-async +7.0%",
+    "hash-map +39.4%",
+    "proxy-mobx +5.6%"
+   ],
+   "verdict": "C1 STEP0: MOVED 12: Babylon +12.6%, FlightPlanner +4.8%, ML +40.1%, OfflineAssembler +9.6%, Sunspider +8.8%, UniPoker +3.4%, ai-astar +36.7%, cdjs +4.7%, delta-blue +10.1%, doxbee-async +7.0%, hash-map +39.4%, proxy-mobx +5.6%",
+   "rows": {
+    "Air": {
+     "n": 3,
+     "ep9_proxy": [
+      164.96771036132785,
+      169.60459242949537,
+      166.69924950530142
+     ],
+     "ep9_noproxy": [
+      169.4479065072042,
+      173.5339847161981,
+      173.66488679401238
+     ],
+     "node_proxy": [
+      264.48384181331966,
+      262.35281953005097,
+      267.09177136155733
+     ],
+     "node_noproxy": [
+      266.7240922887541,
+      265.5880057617821,
+      266.35580617888684
+     ],
+     "ep9_move": 0.04100039580969628,
+     "node_move": 0.007077802381925791,
+     "disjoint": false,
+     "moved": false
+    },
+    "Babylon": {
+     "n": 3,
+     "ep9_proxy": [
+      177.14075626852315,
+      178.43538868506027,
+      178.10617667551662
+     ],
+     "ep9_noproxy": [
+      196.25240540706474,
+      200.60511518212044,
+      201.09713351281493
+     ],
+     "node_proxy": [
+      210.04232588283676,
+      211.04309854761703,
+      209.07183913614358
+     ],
+     "node_noproxy": [
+      210.0626943443031,
+      205.26537063181243,
+      212.27357506242345
+     ],
+     "ep9_move": 0.12632317938975013,
+     "node_move": 0.00009697312853851336,
+     "disjoint": true,
+     "moved": true
+    },
+    "Basic": {
+     "n": 3,
+     "ep9_proxy": [
+      163.24081356096553,
+      162.86560906039435,
+      161.96119283544712
+     ],
+     "ep9_noproxy": [
+      157.9167349602303,
+      165.78071530510533,
+      168.6142418871535
+     ],
+     "node_proxy": [
+      305.6387668596854,
+      301.02134814057314,
+      304.72926344420904
+     ],
+     "node_noproxy": [
+      302.5783343203235,
+      302.18870680534843,
+      305.95759053137243
+     ],
+     "ep9_move": 0.017898844707171957,
+     "node_move": -0.007058492182780873,
+     "disjoint": false,
+     "moved": false
+    },
+    "Box2D": {
+     "n": 3,
+     "ep9_proxy": [
+      73.58284368445194,
+      73.43058884325293,
+      72.18871079528982
+     ],
+     "ep9_noproxy": [
+      73.49529910703995,
+      74.1357590804138,
+      75.00381147761954
+     ],
+     "node_proxy": [
+      71.5164518298689,
+      70.00683332492632,
+      71.84840227073799
+     ],
+     "node_noproxy": [
+      71.16496281570639,
+      71.28300963017142,
+      71.08117269308401
+     ],
+     "ep9_move": 0.009603221876187673,
+     "node_move": -0.004914799394671765,
+     "disjoint": false,
+     "moved": false
+    },
+    "FlightPlanner": {
+     "n": 3,
+     "ep9_proxy": [
+      274.7317331026463,
+      273.5347105843754,
+      275.3788957861381
+     ],
+     "ep9_noproxy": [
+      286.6883633544544,
+      288.821261239012,
+      288.0434975540878
+     ],
+     "node_proxy": [
+      415.77233110882963,
+      414.82434131004567,
+      421.40941395133797
+     ],
+     "node_noproxy": [
+      418.81980072539136,
+      379.3771491410363,
+      415.3133877037883
+     ],
+     "ep9_move": 0.04845368353013657,
+     "node_move": -0.001103833446101099,
+     "disjoint": true,
+     "moved": true
+    },
+    "ML": {
+     "n": 3,
+     "ep9_proxy": [
+      8.963300298505777,
+      9.066273947945671,
+      8.965186225618895
+     ],
+     "ep9_noproxy": [
+      12.451750499491604,
+      12.563508111113554,
+      12.56911699214876
+     ],
+     "node_proxy": [
+      10.987429626424754,
+      11.148033001594822,
+      11.131865269023967
+     ],
+     "node_noproxy": [
+      11.126914780503595,
+      11.111095161198994,
+      11.106641043189809
+     ],
+     "ep9_move": 0.40136610606170153,
+     "node_move": -0.0018658245786327132,
+     "disjoint": true,
+     "moved": true
+    },
+    "OfflineAssembler": {
+     "n": 3,
+     "ep9_proxy": [
+      35.332252313003764,
+      35.28090799939712,
+      35.091531679737244
+     ],
+     "ep9_noproxy": [
+      38.42686750091314,
+      38.67254293380292,
+      39.1024370641518
+     ],
+     "node_proxy": [
+      74.0592882434703,
+      73.18669253598799,
+      73.38710758331811
+     ],
+     "node_noproxy": [
+      73.44709972083604,
+      74.0562791457793,
+      72.19830352337118
+     ],
+     "ep9_move": 0.09613230290058739,
+     "node_move": 0.0008174751600587005,
+     "disjoint": true,
+     "moved": true
+    },
+    "Sunspider": {
+     "n": 3,
+     "ep9_proxy": [
+      74.23176968415947,
+      75.28590581190008,
+      75.05716020528666
+     ],
+     "ep9_noproxy": [
+      81.1398046604154,
+      81.95153222211506,
+      81.64817550984854
+     ],
+     "node_proxy": [
+      121.47892893210779,
+      122.38598616878322,
+      122.2072205099305
+     ],
+     "node_noproxy": [
+      122.51520040007698,
+      121.4751727286481,
+      121.46708123791318
+     ],
+     "ep9_move": 0.08781327839389319,
+     "node_move": -0.005990217093783778,
+     "disjoint": true,
+     "moved": true
+    },
+    "UniPoker": {
+     "n": 3,
+     "ep9_proxy": [
+      74.31765737370498,
+      74.60096019042577,
+      74.14097104618833
+     ],
+     "ep9_noproxy": [
+      78.5071919285706,
+      76.77080984255593,
+      76.88057348819967
+     ],
+     "node_proxy": [
+      125.82402113581085,
+      127.40075720833447,
+      126.57142431543423
+     ],
+     "node_noproxy": [
+      124.50853804634494,
+      123.94227355345896,
+      124.48856981628212
+     ],
+     "ep9_move": 0.034485964776945544,
+     "node_move": -0.01645596160758478,
+     "disjoint": true,
+     "moved": true
+    },
+    "ai-astar": {
+     "n": 3,
+     "ep9_proxy": [
+      93.14020057123622,
+      92.32306515849959,
+      94.01992879425005
+     ],
+     "ep9_noproxy": [
+      126.64314704552771,
+      127.34801046509524,
+      128.30413333602533
+     ],
+     "node_proxy": [
+      149.51952624802593,
+      148.65942872848936,
+      151.14889317445594
+     ],
+     "node_noproxy": [
+      149.0560559530883,
+      145.19241286257284,
+      148.4029592790387
+     ],
+     "ep9_move": 0.3672722378098803,
+     "node_move": -0.007467700018892853,
+     "disjoint": true,
+     "moved": true
+    },
+    "cdjs": {
+     "n": 3,
+     "ep9_proxy": [
+      29.934764425113627,
+      29.785655789209088,
+      30.372637976598007
+     ],
+     "ep9_noproxy": [
+      31.345351624498374,
+      31.26361095009193,
+      31.475344018331644
+     ],
+     "node_proxy": [
+      41.9042621716114,
+      40.768808532044154,
+      41.237361613875436
+     ],
+     "node_noproxy": [
+      41.67627649965322,
+      41.82204762642759,
+      41.681715438161135
+     ],
+     "ep9_move": 0.04712204109417817,
+     "node_move": 0.010775515379630507,
+     "disjoint": true,
+     "moved": true
+    },
+    "crypto": {
+     "n": 3,
+     "ep9_proxy": [
+      105.83738813777863,
+      105.60275391182725,
+      104.50792795236976
+     ],
+     "ep9_noproxy": [
+      106.33098987805582,
+      106.24168388463691,
+      105.86549495294882
+     ],
+     "node_proxy": [
+      83.14233196713056,
+      83.68374652759667,
+      80.29664640334393
+     ],
+     "node_noproxy": [
+      83.35396400499127,
+      82.51652898443858,
+      84.2109574204677
+     ],
+     "ep9_move": 0.006050315442939436,
+     "node_move": 0.0025454185954800757,
+     "disjoint": true,
+     "moved": false
+    },
+    "delta-blue": {
+     "n": 3,
+     "ep9_proxy": [
+      113.76734743875163,
+      115.97939423266482,
+      116.48496248730588
+     ],
+     "ep9_noproxy": [
+      128.0863065251013,
+      127.3070178712464,
+      127.72133094823836
+     ],
+     "node_proxy": [
+      115.8656963651377,
+      115.33980289757754,
+      114.29109104316021
+     ],
+     "node_noproxy": [
+      112.38740311570643,
+      112.88564786715834,
+      114.50161984520383
+     ],
+     "ep9_move": 0.1012415765167578,
+     "node_move": -0.02127760728530559,
+     "disjoint": true,
+     "moved": true
+    },
+    "doxbee-async": {
+     "n": 3,
+     "ep9_proxy": [
+      82.39202279383406,
+      83.03156887862882,
+      85.67039994508757
+     ],
+     "ep9_noproxy": [
+      87.86344772154486,
+      88.8096110280009,
+      89.10789724558104
+     ],
+     "node_proxy": [
+      205.91915081361674,
+      206.05738688086691,
+      210.82804520389314
+     ],
+     "node_noproxy": [
+      204.04536432202593,
+      205.7428509019244,
+      209.81654461411358
+     ],
+     "ep9_move": 0.06958849781362231,
+     "node_move": -0.0015264484506171128,
+     "disjoint": true,
+     "moved": true
+    },
+    "doxbee-promise": {
+     "n": 3,
+     "ep9_proxy": [
+      36.82077086554822,
+      36.662550247603534,
+      37.360275947255786
+     ],
+     "ep9_noproxy": [
+      37.058355370436374,
+      37.188095731382575,
+      37.972119176499014
+     ],
+     "node_proxy": [
+      236.981117563355,
+      240.81555152283497,
+      235.49769539847875
+     ],
+     "node_noproxy": [
+      243.28343003686018,
+      241.5581154037044,
+      242.3322070384594
+     ],
+     "ep9_move": 0.00997602323904756,
+     "node_move": 0.022580235632797985,
+     "disjoint": false,
+     "moved": false
+    },
+    "earley-boyer": {
+     "n": 3,
+     "ep9_proxy": [
+      182.37310970029267,
+      179.8473681495656,
+      183.46065426629355
+     ],
+     "ep9_noproxy": [
+      165.92505484812563,
+      180.03319793285092,
+      179.68041213951471
+     ],
+     "node_proxy": [
+      161.97462452531764,
+      164.0791883543206,
+      162.6111371153285
+     ],
+     "node_noproxy": [
+      162.45231773376355,
+      165.1768244965154,
+      164.09704039138757
+     ],
+     "ep9_move": -0.014764772971207596,
+     "node_move": 0.0091377706497755,
+     "disjoint": false,
+     "moved": false
+    },
+    "first-inspector-code-load": {
+     "n": 3,
+     "ep9_proxy": [
+      24.726656601381457,
+      24.949821487569608,
+      24.56318284091245
+     ],
+     "ep9_noproxy": [
+      24.697313698820032,
+      24.40093009003402,
+      24.840251193630102
+     ],
+     "node_proxy": [
+      279.8087223275663,
+      274.46939651384287,
+      290.70382851956595
+     ],
+     "node_noproxy": [
+      244.5356724140665,
+      286.46432089305546,
+      280.92450123211216
+     ],
+     "ep9_move": -0.0011866910692561738,
+     "node_move": 0.003987648759711249,
+     "disjoint": false,
+     "moved": false
+    },
+    "hash-map": {
+     "n": 3,
+     "ep9_proxy": [
+      36.52577557028889,
+      36.25591163338927,
+      35.99946018159714
+     ],
+     "ep9_noproxy": [
+      50.53832135679018,
+      48.667201927187556,
+      50.76872732745162
+     ],
+     "node_proxy": [
+      52.3837402237369,
+      51.99127714902907,
+      53.04933999911964
+     ],
+     "node_noproxy": [
+      51.23534990021613,
+      51.98227624581574,
+      51.76210554582823
+     ],
+     "ep9_move": 0.39393326715436294,
+     "node_move": -0.011866939536077425,
+     "disjoint": true,
+     "moved": true
+    },
+    "js-tokens": {
+     "n": 3,
+     "ep9_proxy": [
+      50.016844842246776,
+      49.65106615481544,
+      49.67163853748029
+     ],
+     "ep9_noproxy": [
+      49.0052502575389,
+      50.12697316219931,
+      50.603586601355964
+     ],
+     "node_proxy": [
+      101.27370530026442,
+      98.66695859484496,
+      100.18396449157436
+     ],
+     "node_noproxy": [
+      101.5251054148018,
+      101.5271708041272,
+      101.25569446967428
+     ],
+     "ep9_move": 0.009166893586074254,
+     "node_move": 0.013386782306266554,
+     "disjoint": false,
+     "moved": false
+    },
+    "json-parse-inspector": {
+     "n": 3,
+     "ep9_proxy": [
+      229.56919342851106,
+      233.109113305804,
+      237.84452105699444
+     ],
+     "ep9_noproxy": [
+      232.98735932019542,
+      235.2620168604463,
+      234.8321236277064
+     ],
+     "node_proxy": [
+      231.36751172586395,
+      234.07505724924806,
+      237.65820895539775
+     ],
+     "node_noproxy": [
+      222.63635474445024,
+      242.01330433430263,
+      238.07589353537918
+     ],
+     "ep9_move": 0.00739143269633602,
+     "node_move": 0.017092108544785933,
+     "disjoint": false,
+     "moved": false
+    },
+    "json-stringify-inspector": {
+     "n": 3,
+     "ep9_proxy": [
+      270.15025071819286,
+      279.5726884900717,
+      283.3685248188385
+     ],
+     "ep9_noproxy": [
+      278.14798702813295,
+      279.0209634974181,
+      282.8621668594403
+     ],
+     "node_proxy": [
+      429.414368033949,
+      413.15924477758955,
+      412.0857172972413
+     ],
+     "node_noproxy": [
+      419.1118016463557,
+      416.65380544000357,
+      424.34364099364734
+     ],
+     "ep9_move": -0.0019734581215117286,
+     "node_move": 0.014407415407031499,
+     "disjoint": false,
+     "moved": false
+    },
+    "mobx-startup": {
+     "n": 3,
+     "ep9_proxy": [
+      42.94356980382709,
+      42.883216243443286,
+      42.92529408172695
+     ],
+     "ep9_noproxy": [
+      42.825691249075696,
+      42.88683991586341,
+      43.131623621693834
+     ],
+     "node_proxy": [
+      73.60967727612616,
+      73.17182508276441,
+      74.21854218864908
+     ],
+     "node_noproxy": [
+      72.76850049318529,
+      72.85113941171991,
+      73.31266440765721
+     ],
+     "ep9_move": -0.0008958393107413309,
+     "node_move": -0.010304866051250361,
+     "disjoint": false,
+     "moved": false
+    },
+    "multi-inspector-code-load": {
+     "n": 3,
+     "ep9_proxy": [
+      41.024225626988525,
+      41.46389119529931,
+      41.56721768545647
+     ],
+     "ep9_noproxy": [
+      41.15736004442185,
+      41.3047528931196,
+      41.35547937830397
+     ],
+     "node_proxy": [
+      453.0279028808827,
+      453.49871181017676,
+      457.0708642274116
+     ],
+     "node_noproxy": [
+      473.5081269882415,
+      455.33922078557833,
+      477.3684200816531
+     ],
+     "ep9_move": -0.0038379972933595408,
+     "node_move": 0.04412231977064618,
+     "disjoint": false,
+     "moved": false
+    },
+    "navier-stokes": {
+     "n": 3,
+     "ep9_proxy": [
+      141.716248628034,
+      142.32291816974714,
+      139.25172313726867
+     ],
+     "ep9_noproxy": [
+      140.65034711876956,
+      140.45544224664104,
+      140.28354010412122
+     ],
+     "node_proxy": [
+      105.16648822169279,
+      112.65509032093492,
+      111.62802273499791
+     ],
+     "node_noproxy": [
+      111.98877777517733,
+      111.85844574976906,
+      112.09936344858048
+     ],
+     "ep9_move": -0.008896695993571235,
+     "node_move": 0.0032317605502683033,
+     "disjoint": false,
+     "moved": false
+    },
+    "octane-code-load": {
+     "n": 3,
+     "ep9_proxy": [
+      325.6836716021239,
+      331.82040406928724,
+      333.8530765555819
+     ],
+     "ep9_noproxy": [
+      333.99324153834874,
+      333.964223259613,
+      335.0604014777697
+     ],
+     "node_proxy": [
+      1195.0902726596637,
+      1270.4428021546523,
+      1277.2104549774397
+     ],
+     "node_noproxy": [
+      1217.152993727044,
+      1214.7292117077297,
+      1200.8482273793315
+     ],
+     "ep9_move": 0.00654823344922395,
+     "node_move": -0.04385367869567458,
+     "disjoint": true,
+     "moved": false
+    },
+    "proxy-mobx": {
+     "n": 3,
+     "ep9_proxy": [
+      495.9149853127333,
+      489.4769033767992,
+      500.92625535150427
+     ],
+     "ep9_noproxy": [
+      532.0634947651433,
+      520.9048316396894,
+      523.8784797714287
+     ],
+     "node_proxy": [
+      750.8884814416703,
+      759.4445575303788,
+      767.5743349467122
+     ],
+     "node_noproxy": [
+      764.1984947546488,
+      761.802822025418,
+      770.9802430168994
+     ],
+     "ep9_move": 0.05638767790221366,
+     "node_move": 0.006259755471458295,
+     "disjoint": true,
+     "moved": true
+    },
+    "proxy-vue": {
+     "n": 3,
+     "ep9_proxy": [
+      294.2073038792253,
+      298.4392452654622,
+      296.2848503333295
+     ],
+     "ep9_noproxy": [
+      306.55242147754274,
+      301.02647609155053,
+      305.0109791070411
+     ],
+     "node_proxy": [
+      405.68298207401716,
+      409.35943170065326,
+      423.325299066199
+     ],
+     "node_noproxy": [
+      407.01047066354255,
+      409.0417438761411,
+      412.1834012638422
+     ],
+     "ep9_move": 0.02945182233885557,
+     "node_move": -0.0007760608402067604,
+     "disjoint": true,
+     "moved": false
+    },
+    "raytrace": {
+     "n": 3,
+     "ep9_proxy": [
+      63.95100065998405,
+      63.05782287030872,
+      63.52502851040495
+     ],
+     "ep9_noproxy": [
+      64.57052085690097,
+      63.514284418297066,
+      64.10535198977576
+     ],
+     "node_proxy": [
+      53.66511799293918,
+      53.91819653351417,
+      54.15914157535813
+     ],
+     "node_noproxy": [
+      52.0664733965077,
+      54.261276595474676,
+      53.880077827527906
+     ],
+     "ep9_move": 0.009135351734249841,
+     "node_move": -0.0007069729411771641,
+     "disjoint": false,
+     "moved": false
+    },
+    "raytrace-private-class-fields": {
+     "n": 3,
+     "ep9_proxy": [
+      18.410675307132998,
+      18.934980189203774,
+      19.080321990583485
+     ],
+     "ep9_noproxy": [
+      18.984890764527837,
+      18.64253176321794,
+      18.607671318177097
+     ],
+     "node_proxy": [
+      30.656996787850353,
+      30.95712488323525,
+      31.05617895482524
+     ],
+     "node_noproxy": [
+      31.286206976638123,
+      31.090837987466493,
+      30.936343292145207
+     ],
+     "ep9_move": -0.015444876258839835,
+     "node_move": 0.004319299829541157,
+     "disjoint": false,
+     "moved": false
+    },
+    "raytrace-public-class-fields": {
+     "n": 3,
+     "ep9_proxy": [
+      48.115718331078945,
+      48.140654077439,
+      48.63971085122447
+     ],
+     "ep9_noproxy": [
+      49.263675765310325,
+      47.79554474325574,
+      48.850332542868
+     ],
+     "node_proxy": [
+      44.157739269307186,
+      43.470222812274535,
+      44.31477386684682
+     ],
+     "node_noproxy": [
+      43.70131667040325,
+      43.71446926819474,
+      44.06049892761817
+     ],
+     "ep9_move": 0.014741770319269376,
+     "node_move": -0.010038330957322095,
+     "disjoint": false,
+     "moved": false
+    },
+    "regexp-octane": {
+     "n": 3,
+     "ep9_proxy": [
+      78.41279632301423,
+      82.23798886351184,
+      81.59085279841614
+     ],
+     "ep9_noproxy": [
+      77.73139854069633,
+      82.39559094655287,
+      82.5864437806555
+     ],
+     "node_proxy": [
+      214.9898049117748,
+      220.83754620500432,
+      223.94998322124525
+     ],
+     "node_noproxy": [
+      222.93421017202644,
+      223.1295360758612,
+      221.69109307962478
+     ],
+     "ep9_move": 0.009863092743067403,
+     "node_move": 0.009494146276538329,
+     "disjoint": false,
+     "moved": false
+    },
+    "richards": {
+     "n": 3,
+     "ep9_proxy": [
+      91.70892381176743,
+      92.10470039708798,
+      90.25574433446357
+     ],
+     "ep9_noproxy": [
+      92.23243832272695,
+      90.74199314509879,
+      88.50554947634116
+     ],
+     "node_proxy": [
+      76.0219957324279,
+      76.90676387142767,
+      75.92149857959623
+     ],
+     "node_noproxy": [
+      76.67024975459441,
+      75.81389107274363,
+      76.12019812989168
+     ],
+     "ep9_move": -0.010543474140567555,
+     "node_move": 0.001291762949889197,
+     "disjoint": false,
+     "moved": false
+    },
+    "splay": {
+     "n": 3,
+     "ep9_proxy": [
+      94.94663211946589,
+      93.26283403887805,
+      95.0857124453389
+     ],
+     "ep9_noproxy": [
+      94.27162530880292,
+      95.53008629068682,
+      94.35754906169845
+     ],
+     "node_proxy": [
+      65.12069968914356,
+      64.43735152353248,
+      64.59313218576808
+     ],
+     "node_noproxy": [
+      66.95823121850555,
+      63.09672608356877,
+      62.90679415689435
+     ],
+     "ep9_move": -0.006204359697837725,
+     "node_move": -0.023166644062029618,
+     "disjoint": false,
+     "moved": false
+    },
+    "validatorjs": {
+     "n": 3,
+     "ep9_proxy": [
+      158.15096636630443,
+      157.83044871179894,
+      154.5922489186608
+     ],
+     "ep9_noproxy": [
+      157.4504678808751,
+      157.73175044107145,
+      156.70846644084247
+     ],
+     "node_proxy": [
+      313.7373057613719,
+      316.36123267395425,
+      320.4271630064282
+     ],
+     "node_noproxy": [
+      307.27177438386974,
+      318.95263043109617,
+      317.97483729132955
+     ],
+     "ep9_move": -0.0024075255061695167,
+     "node_move": 0.005100513118300842,
+     "disjoint": false,
+     "moved": false
+    }
+   }
+  }
+ }
+}

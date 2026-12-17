@@ -1,0 +1,30 @@
+length | name | prototype | parse | canParse
+constructor | toString | href | origin | protocol | username | password | host | hostname | port | pathname | search | searchParams | hash | toJSON | Symbol(nodejs.util.inspect.custom) | Symbol(Symbol.toStringTag)
+URL parse value "parse"/1/own prototype false/ctor false
+URL canParse value "canParse"/1/own prototype false/ctor false
+URL.prototype toString value "toString"/0/own prototype false/ctor false
+URL.prototype href get "get href"/0/own prototype false/ctor false set "set href"/1/own prototype false/ctor false
+URL.prototype origin get "get origin"/0/own prototype false/ctor false set undefined
+URL.prototype protocol get "get protocol"/0/own prototype false/ctor false set "set protocol"/1/own prototype false/ctor false
+URL.prototype username get "get username"/0/own prototype false/ctor false set "set username"/1/own prototype false/ctor false
+URL.prototype password get "get password"/0/own prototype false/ctor false set "set password"/1/own prototype false/ctor false
+URL.prototype host get "get host"/0/own prototype false/ctor false set "set host"/1/own prototype false/ctor false
+URL.prototype hostname get "get hostname"/0/own prototype false/ctor false set "set hostname"/1/own prototype false/ctor false
+URL.prototype port get "get port"/0/own prototype false/ctor false set "set port"/1/own prototype false/ctor false
+URL.prototype pathname get "get pathname"/0/own prototype false/ctor false set "set pathname"/1/own prototype false/ctor false
+URL.prototype search get "get search"/0/own prototype false/ctor false set "set search"/1/own prototype false/ctor false
+URL.prototype searchParams get "get searchParams"/0/own prototype false/ctor false set undefined
+URL.prototype hash get "get hash"/0/own prototype false/ctor false set "set hash"/1/own prototype false/ctor false
+URL.prototype toJSON value "toJSON"/0/own prototype false/ctor false
+URL.prototype Symbol(nodejs.util.inspect.custom) value "[nodejs.util.inspect.custom]"/2/own prototype false/ctor false
+URL.prototype Symbol(Symbol.toStringTag) value URL
+0 true true [object URL]
+true true [object URL] http://example.com/s?b=2 x http://example.com/s?b=2 "http://example.com/s?b=2" 2 http://example.com/s?b=2 http://example.com/s?b=2
+link true -
+append (with a search) size,toString http://example.com/p?x=1&y=2#h -
+set size,toString ?x=3&y=2 - http://example.com/p?x=3&y=2#h - "http://example.com/p?x=3&y=2#h" -
+append (no search) - http://example.com/q?z=1#h size,toString http://example.com/q?z=1#h -
+search= - 5 true -
+href= - v,6 -
+delete size http://example.com/r -
+bad href ERR_INVALID_URL - http://example.com/r -

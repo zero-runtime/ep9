@@ -1,0 +1,8 @@
+GET /upper/a 202 content-type=text/x;set-cookie=a=1;set-cookie=b=2;x-both=old;x-new=n;x-old=o "ABC!"
+GET /upper/none 202 content-type=text/x;set-cookie=lost=1;x-both=new;x-new=n "404 NOT FOUND!"
+GET /fresh/a 200 content-type=text/plain;charset=UTF-8 "fresh"
+GET /headers/a 200 content-type=text/plain; charset=UTF-8;x-order=b, c "h"
+GET /headers/raw 203 content-type=text/plain;charset=UTF-8;x-order=b, c;x-raw=1 "raw"
+GET /headers/none 404 content-type=text/plain; charset=UTF-8;x-order=b, c "404 Not Found"
+GET /wrap/a 418 x-wrap=false "same body"
+GET /wrap/none 418 x-wrap=false "404 Not Found"

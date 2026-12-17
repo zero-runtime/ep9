@@ -870,3 +870,61 @@ mod bench {
         });
     }
 }
+
+/// The 22 lines of `wrong_receiver_texts_of_null_and_undefined` at the base `lib/url.js`: a
+/// member whose first private op is a private method call reads `#<brand>` (toString, toJSON,
+/// get href, get search), get searchParams reads `#searchParams`, and the others read `#context`
+/// (set href converts its value first).
+const WRONG_RECEIVER_TEXTS: &str = "\
+toString undefined: TypeError: Cannot read properties of undefined (reading '#<brand>')
+toJSON undefined: TypeError: Cannot read properties of undefined (reading '#<brand>')
+get href undefined: TypeError: Cannot read properties of undefined (reading '#<brand>')
+set href undefined: TypeError: Cannot read properties of undefined (reading '#context')
+get search undefined: TypeError: Cannot read properties of undefined (reading '#<brand>')
+set search undefined: TypeError: Cannot read properties of undefined (reading '#context')
+get searchParams undefined: TypeError: Cannot read properties of undefined (reading '#searchParams')
+get protocol undefined: TypeError: Cannot read properties of undefined (reading '#context')
+set protocol undefined: TypeError: Cannot read properties of undefined (reading '#context')
+get origin undefined: TypeError: Cannot read properties of undefined (reading '#context')
+get hash undefined: TypeError: Cannot read properties of undefined (reading '#context')
+toString null: TypeError: Cannot read properties of null (reading '#<brand>')
+toJSON null: TypeError: Cannot read properties of null (reading '#<brand>')
+get href null: TypeError: Cannot read properties of null (reading '#<brand>')
+set href null: TypeError: Cannot read properties of null (reading '#context')
+get search null: TypeError: Cannot read properties of null (reading '#<brand>')
+set search null: TypeError: Cannot read properties of null (reading '#context')
+get searchParams null: TypeError: Cannot read properties of null (reading '#searchParams')
+get protocol null: TypeError: Cannot read properties of null (reading '#context')
+set protocol null: TypeError: Cannot read properties of null (reading '#context')
+get origin null: TypeError: Cannot read properties of null (reading '#context')
+get hash null: TypeError: Cannot read properties of null (reading '#context')";
+
+/// The TypeError of a URL member on an undefined or null receiver: the text of ep9_vm's private get
+/// (interp/slow/private.rs throw_missing). node's text differs (V8 names the class), so no e2e
+/// program pins it (tests/e2e/web/url_errors.js:81); R39 ticket A-2 keeps it.
+#[test]
+fn wrong_receiver_texts_of_null_and_undefined() {
+    with_n(|cx, _k, _n| {
+        let got = eval(
+            cx,
+            r#"(() => {
+              const p = URL.prototype, d = (k) => Object.getOwnPropertyDescriptor(p, k), out = [];
+              const tries = [
+                ['toString', (r) => p.toString.call(r)], ['toJSON', (r) => p.toJSON.call(r)],
+                ['get href', (r) => d('href').get.call(r)], ['set href', (r) => d('href').set.call(r, 'http://a/')],
+                ['get search', (r) => d('search').get.call(r)], ['set search', (r) => d('search').set.call(r, '?a')],
+                ['get searchParams', (r) => d('searchParams').get.call(r)],
+                ['get protocol', (r) => d('protocol').get.call(r)], ['set protocol', (r) => d('protocol').set.call(r, 'ws')],
+                ['get origin', (r) => d('origin').get.call(r)], ['get hash', (r) => d('hash').get.call(r)],
+              ];
+              for (const r of [undefined, null]) for (const [k, f] of tries) {
+                try { f(r); out.push(`${k} ${r}: no throw`); }
+                catch (e) { out.push(`${k} ${r}: ${e.constructor.name}: ${e.message}`); }
+              }
+              return out.join('\n');
+            })()"#,
+        )?;
+        assert_eq!(text(cx, got)?, WRONG_RECEIVER_TEXTS);
+        Ok(())
+    });
+}

@@ -1,0 +1,51 @@
+GET /api/tasks 401 access-control-allow-credentials=true;access-control-allow-origin=http://ui.example;content-type=text/plain;charset=UTF-8;cross-origin-opener-policy=same-origin;referrer-policy=same-origin;strict-transport-security=max-age=15552000; includeSubDomains;vary=Origin;www-authenticate=Bearer realm="";x-content-type-options=nosniff;x-dns-prefetch-control=off;x-download-options=noopen;x-frame-options=SAMEORIGIN;x-permitted-cross-domain-policies=none;x-xss-protection=0 "Unauthorized"
+OPTIONS /api/tasks 204 access-control-allow-credentials=true;access-control-allow-methods=GET,HEAD,PUT,POST,DELETE,PATCH,QUERY;access-control-allow-origin=http://ui.example;cross-origin-opener-policy=same-origin;referrer-policy=same-origin;strict-transport-security=max-age=15552000; includeSubDomains;vary=Origin;x-content-type-options=nosniff;x-dns-prefetch-control=off;x-download-options=noopen;x-frame-options=SAMEORIGIN;x-permitted-cross-domain-policies=none;x-xss-protection=0 ""
+GET /api/tasks 200 access-control-allow-credentials=true;access-control-allow-origin=http://ui.example;content-type=application/json;cross-origin-opener-policy=same-origin;referrer-policy=same-origin;strict-transport-security=max-age=15552000; includeSubDomains;vary=Origin;x-content-type-options=nosniff;x-dns-prefetch-control=off;x-download-options=noopen;x-frame-options=SAMEORIGIN;x-permitted-cross-domain-policies=none;x-xss-protection=0 "[]"
+POST /api/tasks 201 access-control-allow-credentials=true;access-control-allow-origin=http://ui.example;content-type=application/json;cross-origin-opener-policy=same-origin;location=/api/tasks/1;referrer-policy=same-origin;strict-transport-security=max-age=15552000; includeSubDomains;vary=Origin;x-content-type-options=nosniff;x-dns-prefetch-control=off;x-download-options=noopen;x-frame-options=SAMEORIGIN;x-permitted-cross-domain-policies=none;x-xss-protection=0 "{\"id\":1,\"title\":\"write <tests>\",\"done\":false}"
+POST /api/tasks 422 access-control-allow-credentials=true;access-control-allow-origin=http://ui.example;content-type=application/json;cross-origin-opener-policy=same-origin;referrer-policy=same-origin;strict-transport-security=max-age=15552000; includeSubDomains;vary=Origin;x-content-type-options=nosniff;x-dns-prefetch-control=off;x-download-options=noopen;x-frame-options=SAMEORIGIN;x-permitted-cross-domain-policies=none;x-xss-protection=0 "{\"error\":\"title\"}"
+POST /api/tasks 413 access-control-allow-credentials=true;access-control-allow-origin=http://ui.example;content-type=text/plain;charset=UTF-8;cross-origin-opener-policy=same-origin;referrer-policy=same-origin;strict-transport-security=max-age=15552000; includeSubDomains;vary=Origin;x-content-type-options=nosniff;x-dns-prefetch-control=off;x-download-options=noopen;x-frame-options=SAMEORIGIN;x-permitted-cross-domain-policies=none;x-xss-protection=0 "Payload Too Large"
+POST /api/tasks 201 access-control-allow-credentials=true;access-control-allow-origin=http://ui.example;content-type=application/json;cross-origin-opener-policy=same-origin;location=/api/tasks/2;referrer-policy=same-origin;strict-transport-security=max-age=15552000; includeSubDomains;vary=Origin;x-content-type-options=nosniff;x-dns-prefetch-control=off;x-download-options=noopen;x-frame-options=SAMEORIGIN;x-permitted-cross-domain-policies=none;x-xss-protection=0 "{\"id\":2,\"title\":\"b\",\"done\":true}"
+GET /api/tasks/2?pretty 200 access-control-allow-credentials=true;access-control-allow-origin=http://ui.example;content-type=application/json;cross-origin-opener-policy=same-origin;referrer-policy=same-origin;strict-transport-security=max-age=15552000; includeSubDomains;vary=Origin;x-content-type-options=nosniff;x-dns-prefetch-control=off;x-download-options=noopen;x-frame-options=SAMEORIGIN;x-permitted-cross-domain-policies=none;x-xss-protection=0 "{\n  \"id\": 2,\n  \"title\": \"b\",\n  \"done\": true\n}"
+GET /api/tasks/x 400 access-control-allow-credentials=true;access-control-allow-origin=http://ui.example;content-type=text/plain;charset=UTF-8;cross-origin-opener-policy=same-origin;referrer-policy=same-origin;strict-transport-security=max-age=15552000; includeSubDomains;vary=Origin;x-content-type-options=nosniff;x-dns-prefetch-control=off;x-download-options=noopen;x-frame-options=SAMEORIGIN;x-permitted-cross-domain-policies=none;x-xss-protection=0 "bad id"
+GET /api/tasks/9 404 access-control-allow-credentials=true;access-control-allow-origin=http://ui.example;content-type=text/plain; charset=UTF-8;cross-origin-opener-policy=same-origin;referrer-policy=same-origin;strict-transport-security=max-age=15552000; includeSubDomains;vary=Origin;x-content-type-options=nosniff;x-dns-prefetch-control=off;x-download-options=noopen;x-frame-options=SAMEORIGIN;x-permitted-cross-domain-policies=none;x-xss-protection=0 "no page /api/tasks/9"
+GET / 200 content-type=text/html; charset=UTF-8;cross-origin-opener-policy=same-origin;referrer-policy=same-origin;strict-transport-security=max-age=15552000; includeSubDomains;x-content-type-options=nosniff;x-dns-prefetch-control=off;x-download-options=noopen;x-frame-options=SAMEORIGIN;x-permitted-cross-domain-policies=none;x-xss-protection=0 "<title>tasks</title><body><p>ann b</p><i>write &lt;tests&gt;</i><i>b</i></body>"
+POST /login/ann 303 cross-origin-opener-policy=same-origin;location=/;referrer-policy=same-origin;set-cookie=user=ann; Path=/; HttpOnly; SameSite=Strict;strict-transport-security=max-age=15552000; includeSubDomains;x-content-type-options=nosniff;x-dns-prefetch-control=off;x-download-options=noopen;x-frame-options=SAMEORIGIN;x-permitted-cross-domain-policies=none;x-xss-protection=0 ""
+POST /logout 200 content-type=text/plain; charset=UTF-8;cross-origin-opener-policy=same-origin;referrer-policy=same-origin;set-cookie=user=; Max-Age=0; Path=/;strict-transport-security=max-age=15552000; includeSubDomains;x-content-type-options=nosniff;x-dns-prefetch-control=off;x-download-options=noopen;x-frame-options=SAMEORIGIN;x-permitted-cross-domain-policies=none;x-xss-protection=0 "bye ann"
+GET /old/a/b 200 content-type=text/plain;charset=UTF-8;cross-origin-opener-policy=same-origin;referrer-policy=same-origin;strict-transport-security=max-age=15552000; includeSubDomains;x-content-type-options=nosniff;x-dns-prefetch-control=off;x-download-options=noopen;x-frame-options=SAMEORIGIN;x-permitted-cross-domain-policies=none;x-xss-protection=0 "old /a/b"
+GET /fail 500 content-type=application/json;cross-origin-opener-policy=same-origin;referrer-policy=same-origin;strict-transport-security=max-age=15552000; includeSubDomains;x-content-type-options=nosniff;x-dns-prefetch-control=off;x-download-options=noopen;x-frame-options=SAMEORIGIN;x-permitted-cross-domain-policies=none;x-xss-protection=0 "{\"error\":\"TypeError\"}"
+GET /login/ann 405 allow=POST;content-type=text/plain; charset=UTF-8;cross-origin-opener-policy=same-origin;referrer-policy=same-origin;strict-transport-security=max-age=15552000; includeSubDomains;x-content-type-options=nosniff;x-dns-prefetch-control=off;x-download-options=noopen;x-frame-options=SAMEORIGIN;x-permitted-cross-domain-policies=none;x-xss-protection=0 "Method Not Allowed"
+GET /none 404 content-type=text/plain; charset=UTF-8;cross-origin-opener-policy=same-origin;referrer-policy=same-origin;strict-transport-security=max-age=15552000; includeSubDomains;x-content-type-options=nosniff;x-dns-prefetch-control=off;x-download-options=noopen;x-frame-options=SAMEORIGIN;x-permitted-cross-domain-policies=none;x-xss-protection=0 "no page /none"
+<-- GET /api/tasks
+--> GET /api/tasks 401
+<-- OPTIONS /api/tasks
+--> OPTIONS /api/tasks 204
+<-- GET /api/tasks
+--> GET /api/tasks 200
+<-- POST /api/tasks
+--> POST /api/tasks 201
+<-- POST /api/tasks
+--> POST /api/tasks 422
+<-- POST /api/tasks
+--> POST /api/tasks 413
+<-- POST /api/tasks
+--> POST /api/tasks 201
+<-- GET /api/tasks/2?pretty
+--> GET /api/tasks/2?pretty 200
+<-- GET /api/tasks/x
+--> GET /api/tasks/x 400
+<-- GET /api/tasks/9
+--> GET /api/tasks/9 404
+<-- GET /
+--> GET / 200
+<-- POST /login/ann
+--> POST /login/ann 303
+<-- POST /logout
+--> POST /logout 200
+<-- GET /old/a/b
+--> GET /old/a/b 200
+<-- GET /fail
+--> GET /fail 500
+<-- GET /login/ann
+--> GET /login/ann 405
+<-- GET /none
+--> GET /none 404

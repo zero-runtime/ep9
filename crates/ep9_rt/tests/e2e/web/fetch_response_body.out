@@ -1,0 +1,78 @@
+string text "héllo €" true
+string json SyntaxError true
+string arrayBuffer [object ArrayBuffer] [104,195,169,108,108,111,32,226,130,172] true
+string bytes [object Uint8Array] true [104,195,169,108,108,111,32,226,130,172] true
+empty text "" true
+empty json SyntaxError true
+empty arrayBuffer [object ArrayBuffer] [] true
+empty bytes [object Uint8Array] true [] true
+null text "" false
+null json SyntaxError false
+null arrayBuffer [object ArrayBuffer] [] false
+null bytes [object Uint8Array] true [] false
+u8 text "hié" true
+u8 json SyntaxError true
+u8 arrayBuffer [object ArrayBuffer] [104,105,195,169] true
+u8 bytes [object Uint8Array] true [104,105,195,169] true
+u16 text "hi" true
+u16 json SyntaxError true
+u16 arrayBuffer [object ArrayBuffer] [104,105] true
+u16 bytes [object Uint8Array] true [104,105] true
+sub view text "hi" true
+sub view json SyntaxError true
+sub view arrayBuffer [object ArrayBuffer] [104,105] true
+sub view bytes [object Uint8Array] true [104,105] true
+array buffer text "{}" true
+array buffer json {} true
+array buffer arrayBuffer [object ArrayBuffer] [123,125] true
+array buffer bytes [object Uint8Array] true [123,125] true
+data view text "[]" true
+data view json [] true
+data view arrayBuffer [object ArrayBuffer] [91,93] true
+data view bytes [object Uint8Array] true [91,93] true
+search params text "a=b+c&%C3%A9=%26" true
+search params json SyntaxError true
+search params arrayBuffer [object ArrayBuffer] [97,61,98,43,99,38,37,67,51,37,65,57,61,37,50,54] true
+search params bytes [object Uint8Array] true [97,61,98,43,99,38,37,67,51,37,65,57,61,37,50,54] true
+json text text "{\"a\":[1,\"é\"]}" true
+json text json {"a":[1,"é"]} true
+json text arrayBuffer [object ArrayBuffer] [123,34,97,34,58,91,49,44,34,195,169,34,93,125] true
+json text bytes [object Uint8Array] true [123,34,97,34,58,91,49,44,34,195,169,34,93,125] true
+bad json text "{" true
+bad json json SyntaxError true
+bad json arrayBuffer [object ArrayBuffer] [123] true
+bad json bytes [object Uint8Array] true [123] true
+number text "12" true
+number json 12 true
+number arrayBuffer [object ArrayBuffer] [49,50] true
+number bytes [object Uint8Array] true [49,50] true
+text of "﻿abc" "abc" "abc" 6
+text of "﻿﻿abc" "abc" "abc" 9
+text of "﻿﻿﻿abc" "﻿abc" "﻿abc" 12
+text of "a﻿b" "a﻿b" "a﻿b" 5
+text of "a\ud800b" "a�b" "a�b" 5
+text of "\udc00" "�" "�" 3
+text of "😀" "😀" "😀" 4
+bad bytes "�" "�A�"
+json BOM [1]
+copy ab
+copy of a buffer "\u0000\u0000"
+own bytes [9,2] [1,2]
+first once true
+again text TypeError  "Body is unusable: Body has already been read"
+again json TypeError  "Body is unusable: Body has already been read"
+again arrayBuffer TypeError  "Body is unusable: Body has already been read"
+again bytes TypeError  "Body is unusable: Body has already been read"
+clone used TypeError  "Response.clone: Body has already been consumed."
+null twice "" "" false
+handle [object ReadableStream] true false false
+shared 201 [["content-type","text/plain;charset=UTF-8"],["x-a","1"]] true false false
+read the copy hi true true true
+first one TypeError  "Body is unusable: Body has already been read"
+used handle TypeError  "Response body object should not be disturbed or locked"
+used body handle TypeError  "Response body object should not be disturbed or locked" true
+null handle null null
+clone abc abc false false
+clone read def false def
+wrong receiver true
+wrong receiver TypeError ERR_INVALID_THIS "Illegal invocation"

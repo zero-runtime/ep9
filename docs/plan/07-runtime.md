@@ -15,7 +15,7 @@ Evidence tags: [R01] [R04] [R08] [R09] [R10] [R11] [R12] [R14] [R15] [R16] [R17]
 
 | Component | Choice | Milestone |
 |---|---|---|
-| Event loop | tokio 1.54.0, one current-thread runtime per isolate thread. Node phases: timers (own heap, Node order), poll (I/O completions into a ready queue), check (`setImmediate`), close | M4 |
+| Event loop | tokio 1.54.0, one current-thread runtime per isolate thread. Node phases: timers (own heap, Node order), poll (I/O completions into a ready queue), check (`setImmediate`), close [2026-12-17, H40 Decision row 2, DL RT-NET-DEPS, in the cell so no line moves: the pin is tokio =1.54.2, the newest 1.54 patch at that decision, with the features net, rt and time and no other] | M4 |
 | Job order | After every callback: the nextTick queue, then promise jobs, then ClearKeptObjects, then FinalizationRegistry cleanup [R08] | Hooks M1, loop M4 |
 | Modules | ESM (cyclic records, TLA, attributes, JSON/text, defer). CJS loader with `require(esm)`. Resolution: oxc_resolver 11.24.3 with `exports`/`imports` | M4 |
 | **TypeScript (changed)** | TS runtime constructs lower in BytecodeGen (H3, [01-front-end.md](./01-front-end.md)). `ep9 check` spawns the tsrs CLI (unix; Windows after SP-tsrs-win). `ep9c build --hints` spawns `ep9-typecheck` | M4; `--hints` in A4 |

@@ -1,0 +1,14 @@
+GET /api/v1/one/two/three/q 200 content-type=application/json;x-first=/api/:ver/one/two/*;x-last=/api/:ver/one/two/three/:z "{\"params\":{\"z\":\"q\",\"ver\":\"v1\"},\"route\":\"/api/:ver/one/two/three/:z\",\"base\":\"/api/v1/one/two/three\",\"baseRoute\":\"/api/:ver/one/two/three\",\"matched\":[\"ALL /api/:ver/one/two/*\",\"GET /api/:ver/one/two/three/:z\"]}"
+GET /api/v1 200 content-type=text/plain;charset=UTF-8 "root v1"
+GET /api/v1/ 404 content-type=text/plain; charset=UTF-8 "nothing at /api/v1/"
+GET /api/v1/group/x 200 content-type=text/plain;charset=UTF-8 "group v1"
+GET /api/v1/one/none 404 content-type=text/plain; charset=UTF-8 "nothing at /api/v1/one/none"
+GET /api/v1/one/two/none 404 content-type=text/plain; charset=UTF-8;x-first=/api/:ver/one/two/*;x-last=/api/:ver/one/two/* "nothing at /api/v1/one/two/none"
+GET /one/two/three/q 404 content-type=text/plain; charset=UTF-8 "nothing at /one/two/three/q"
+route ALL /api/:ver/one/two/* /api/:ver/one/two
+route GET /api/:ver/one/two/three/:z /api/:ver/one/two/three
+route GET /api/:ver /api/:ver
+route GET /api/:ver/group/x /api/:ver/group
+GET /inner/fail 500 content-type=text/plain; charset=UTF-8 "inner error f"
+GET /plain/fail 500 content-type=text/plain; charset=UTF-8 "outer error p"
+GET /inner/none 404 content-type=text/plain; charset=UTF-8 "404 Not Found"
