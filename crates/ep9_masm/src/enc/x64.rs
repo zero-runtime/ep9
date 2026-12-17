@@ -706,6 +706,19 @@ pub fn sar_r32_ri(dst: Reg, count: u8) -> Result<Insn, EncError> {
     shift_r32_ri(7, dst, count)
 }
 
+/// `rol dst, count` (count 0 to 63).
+pub fn rol_ri(dst: Reg, count: u8) -> Result<Insn, EncError> {
+    shift_ri(0, dst, count)
+}
+
+/// `btc dst, bit` (`REX.W 0f ba /7 ib`, bit 0 to 63): changes the bit.
+pub fn btc_ri(dst: Reg, bit: u8) -> Result<Insn, EncError> {
+    if bit > 63 {
+        return Err(EncError::Range);
+    }
+    Ok(op_0f(None, true, 0xba, 7, dst.0).push(bit))
+}
+
 /// A memory operand `[base + index * 2^shift + disp]`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct MemX {
@@ -1061,6 +1074,10 @@ mod tests {
                 "mov ecx, dword ptr [r13 + 0x100]",
                 mov_load32(RCX, m(R13, 0x100)),
             ),
+            ("rol rcx, 15", ok(rol_ri(RCX, 15))),
+            ("rol r9, 1", ok(rol_ri(R9, 1))),
+            ("btc r10, 49", ok(btc_ri(R10, 49))),
+            ("btc rax, 63", ok(btc_ri(RAX, 63))),
         ]
     }
 
@@ -1158,6 +1175,8 @@ mod tests {
         assert_eq!(Reg::new(16), None);
         assert_eq!(Xmm::new(16), None);
         assert_eq!(shl_r32_ri(RAX, 32), Err(EncError::Range));
+        assert_eq!(rol_ri(RAX, 64), Err(EncError::Range));
+        assert_eq!(btc_ri(RAX, 64), Err(EncError::Range));
         let m = |index, shift| MemX {
             base: RAX,
             index,

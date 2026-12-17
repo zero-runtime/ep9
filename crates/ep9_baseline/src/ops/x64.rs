@@ -14,7 +14,7 @@ use ep9_masm::{Arch, Assembler, Form, Label, Target};
 
 use super::{
     Arg, Base, Bit, Cc, F, FOp, NumberBits, OpError, OpResult, Ops, R, SmiField, UnwindReg,
-    UnwindRow, count32, small,
+    UnwindRow, count32, small, top_run,
 };
 
 /// The isolate register.
@@ -134,22 +134,44 @@ impl X64 {
         Ok(())
     }
 
-    /// `dst = (S0 >> 32) | tag` (the boxing of an int32 sum in the high half of [`S0`]). The
-    /// payload leaves [`S0`] first: [`X64::imm`] uses `S0` for a tag with low bits.
+    /// `dst = S0 | tag`: the Value of the int32 in the low half of [`S0`] (the high half is 0).
     fn box_int32(&mut self, dst: R, tag: u64) -> OpResult {
-        self.put_r(e::shr_ri(S0, 32))?;
-        self.put(e::mov_rr(reg(dst), S0));
-        self.imm(S1, tag)?;
-        self.put(e::or(reg(dst), S1));
+        let d = reg(dst);
+        if tag as u32 == 0 {
+            self.imm(d, tag)?;
+            self.put(e::or(d, S0));
+        } else {
+            // The payload leaves S0 first: `imm` uses S0 for a tag with low bits.
+            self.put(e::mov_rr(d, S0));
+            self.imm(S1, tag)?;
+            self.put(e::or(d, S1));
+        }
         Ok(())
     }
 
-    /// `S0 = base + 8 * i`, `i` the int32 in `key` (not negative).
-    fn elem(&mut self, base: R, key: R) -> OpResult {
-        self.put(e::mov_rr(S0, reg(key)));
-        self.put_r(e::shl_ri(S0, 32))?;
-        self.put_r(e::shr_ri(S0, 29))?;
-        self.put(e::add(S0, reg(base)));
+    /// `d = a`; nothing when they are 1 register.
+    fn copy(&mut self, d: R, a: R) -> OpResult {
+        if d != a {
+            self.put(e::mov_rr(reg(d), reg(a)));
+        }
+        Ok(())
+    }
+
+    /// `[base + 8 * i + at]` with `S0 = i`, the int32 in `key` (not negative).
+    fn elem(&mut self, base: R, key: R, at: u32) -> OpResult<e::MemX> {
+        self.put(e::mov_r32(S0, reg(key)));
+        Ok(e::MemX {
+            base: reg(base),
+            index: S0,
+            shift: 3,
+            disp: disp(i64::from(at))?,
+        })
+    }
+
+    /// The flags `ne` unless [`S1`] has the `n` ones of the tag at its top.
+    fn top_ones(&mut self, n: u8) -> OpResult {
+        self.put_r(e::sar_ri(S1, 64 - n))?;
+        self.put(e::cmp_r32_ri(S1, -1));
         Ok(())
     }
 }
@@ -198,10 +220,13 @@ impl Ops for X64 {
     }
 
     fn ld_at(&mut self, dst: R, base: R, off: R) -> OpResult {
-        self.put(e::mov_rr(S0, reg(base)));
-        self.put(e::add(S0, reg(off)));
-        self.put(e::mov_load(reg(dst), Mem::new(S0, 0)));
-        Ok(())
+        let m = e::MemX {
+            base: reg(base),
+            index: reg(off),
+            shift: 0,
+            disp: 0,
+        };
+        self.put_r(e::mov_load_x(reg(dst), m))
     }
 
     fn ld_ic(&mut self, dst: R, cell: u32) -> OpResult {
@@ -213,29 +238,29 @@ impl Ops for X64 {
     }
 
     fn is_cell(&mut self, r: R, not_cell: u64, miss: Label) -> OpResult {
-        self.imm(S1, not_cell)?;
-        self.put(e::test(reg(r), S1));
+        // A rotation brings the bits of the mask into 1 immediate.
+        let turn = (0..64).find(|&n| not_cell.rotate_left(n) <= i32::MAX as u64);
+        let turn = turn.ok_or(OpError::Range)?;
+        self.put(e::mov_rr(S1, reg(r)));
+        self.put_r(e::rol_ri(S1, turn as u8))?;
+        self.put(e::test_r32_ri(S1, not_cell.rotate_left(turn) as i32));
         self.jcc(Cc::Ne, miss)
     }
 
     fn jz32(&mut self, r: R, l: Label) -> OpResult {
-        // A shift by a count that is not 0 sets ZF from its result.
-        self.put(e::mov_rr(S0, reg(r)));
-        self.put_r(e::shl_ri(S0, 32))?;
+        self.put(e::test_r32(reg(r), reg(r)));
         self.jcc(Cc::Eq, l)
     }
 
     fn smi_field(&mut self, off: R, h: R, f: SmiField, in_object: Label, other: Label) -> OpResult {
         debug_assert!(off != h);
-        let shift = 32 + count32(f.shift)?;
-        self.put(e::mov_rr(S0, reg(h)));
-        self.put(e::and_ri(S0, small(u64::from(f.kind_mask))?));
-        self.put(e::mov_rr(reg(off), reg(h)));
-        self.put_r(e::shl_ri(reg(off), 32))?;
-        self.put_r(e::shr_ri(reg(off), shift as u8))?;
-        self.put(e::cmp_ri(S0, small(u64::from(f.in_object))?));
+        self.put(e::mov_r32(S0, reg(h)));
+        self.put(e::and_r32_ri(S0, small(u64::from(f.kind_mask))?));
+        self.put(e::mov_r32(reg(off), reg(h)));
+        self.put_r(e::shr_r32_ri(reg(off), count32(f.shift)? as u8))?;
+        self.put(e::cmp_r32_ri(S0, small(u64::from(f.in_object))?));
         self.jcc(Cc::Eq, in_object)?;
-        self.put(e::cmp_ri(S0, small(u64::from(f.out_of_line))?));
+        self.put(e::cmp_r32_ri(S0, small(u64::from(f.out_of_line))?));
         self.jcc(Cc::Ne, other)
     }
 
@@ -254,6 +279,9 @@ impl Ops for X64 {
     }
 
     fn untag_native(&mut self, r: R, offset: u64) -> OpResult {
+        if offset.is_power_of_two() {
+            return self.put_r(e::btc_ri(reg(r), offset.trailing_zeros() as u8));
+        }
         self.imm(S1, offset)?;
         self.put(e::xor(reg(r), S1));
         Ok(())
@@ -270,87 +298,71 @@ impl Ops for X64 {
     }
 
     fn is_int32(&mut self, r: R, tag: u64, miss: Label) -> OpResult {
+        if let Some(n) = top_run(tag) {
+            self.put(e::mov_rr(S1, reg(r)));
+            self.top_ones(n)?;
+            return self.jcc(Cc::Ne, miss);
+        }
         self.imm(S1, tag)?;
         self.put(e::cmp(reg(r), S1));
         self.jcc(Cc::Lo, miss)
     }
 
     fn add32_ovf(&mut self, dst: R, a: R, b: R, tag: u64, miss: Label) -> OpResult {
-        self.put(e::mov_rr(S0, reg(a)));
-        self.put_r(e::shl_ri(S0, 32))?;
-        self.put(e::mov_rr(S1, reg(b)));
-        self.put_r(e::shl_ri(S1, 32))?;
-        self.put(e::add(S0, S1));
+        self.put(e::mov_r32(S0, reg(a)));
+        self.put(e::add_r32(S0, reg(b)));
         self.jcc_raw(Cond::O, miss)?;
         self.box_int32(dst, tag)
     }
 
     fn add32_imm_ovf(&mut self, dst: R, a: R, imm: i32, tag: u64, miss: Label) -> OpResult {
-        self.put(e::mov_rr(S0, reg(a)));
-        self.put_r(e::shl_ri(S0, 32))?;
-        // `imm << 32` (S0 is the destination of `imm`'s or form, so build it in S1 directly).
-        self.put(e::mov_ri(S1, imm));
-        self.put_r(e::shl_ri(S1, 32))?;
-        self.put(e::add(S0, S1));
+        self.put(e::mov_r32(S0, reg(a)));
+        self.put(e::add_r32_ri(S0, imm));
         self.jcc_raw(Cond::O, miss)?;
         self.box_int32(dst, tag)
     }
 
     fn sub32_ovf(&mut self, dst: R, a: R, b: R, tag: u64, miss: Label) -> OpResult {
-        self.put(e::mov_rr(S0, reg(a)));
-        self.put_r(e::shl_ri(S0, 32))?;
-        self.put(e::mov_rr(S1, reg(b)));
-        self.put_r(e::shl_ri(S1, 32))?;
-        self.put(e::sub(S0, S1));
+        self.put(e::mov_r32(S0, reg(a)));
+        self.put(e::sub_r32(S0, reg(b)));
         self.jcc_raw(Cond::O, miss)?;
         self.box_int32(dst, tag)
     }
 
-    fn bit32(&mut self, op: Bit, dst: R, a: R, b: R, tag: u64) -> OpResult {
-        let insn = match op {
-            Bit::And => e::and,
-            Bit::Or => e::or,
-            Bit::Xor => e::xor,
-        };
+    fn bit32(&mut self, op: Bit, dst: R, a: R, b: R, _: u64) -> OpResult {
         // The 3 operations commute: `dst` may be either operand.
-        let (d, a, b) = (reg(dst), reg(a), reg(b));
-        if d == b {
-            self.put(insn(d, a));
-        } else {
-            if d != a {
-                self.put(e::mov_rr(d, a));
+        let (a, b) = if dst == b { (b, a) } else { (a, b) };
+        self.copy(dst, a)?;
+        let (d, b) = (reg(dst), reg(b));
+        match op {
+            // The tag of both operands is the tag of the result.
+            Bit::And => self.put(e::and(d, b)),
+            Bit::Or => self.put(e::or(d, b)),
+            // Without the tag of `b`, the tag of `a` stays.
+            Bit::Xor => {
+                self.put(e::mov_r32(S0, b));
+                self.put(e::xor(d, S0));
             }
-            self.put(insn(d, b));
-        }
-        // `and` and `or` keep the tag of the operands.
-        if op == Bit::Xor {
-            self.imm(S1, tag)?;
-            self.put(e::or(d, S1));
         }
         Ok(())
     }
 
-    fn bit32_imm(&mut self, op: Bit, dst: R, a: R, imm: i32, tag: u64) -> OpResult {
+    fn bit32_imm(&mut self, op: Bit, dst: R, a: R, imm: i32, _: u64) -> OpResult {
+        self.copy(dst, a)?;
         let d = reg(dst);
-        if dst != a {
-            self.put(e::mov_rr(d, reg(a)));
-        }
         match op {
             Bit::Or | Bit::Xor if imm == 0 => {}
-            // The immediate is sign-extended: a negative one keeps the tag, the others clear
-            // the high half.
+            Bit::And if imm == -1 => {}
+            // The immediate is sign-extended: a negative one keeps the tag. For the others,
+            // `x & imm = x ^ (x & !imm)` in the low half.
+            Bit::And if imm < 0 => self.put(e::and_ri(d, imm)),
             Bit::And => {
-                self.put(e::and_ri(d, imm));
-                if imm >= 0 {
-                    self.imm(S1, tag)?;
-                    self.put(e::or(d, S1));
-                }
+                self.put(e::mov_r32(S0, d));
+                self.put(e::and_r32_ri(S0, !imm));
+                self.put(e::xor(d, S0));
             }
-            Bit::Or | Bit::Xor if imm > 0 => self.put(if op == Bit::Or {
-                e::or_ri(d, imm)
-            } else {
-                e::xor_ri(d, imm)
-            }),
+            Bit::Or if imm > 0 => self.put(e::or_ri(d, imm)),
+            Bit::Xor if imm > 0 => self.put(e::xor_ri(d, imm)),
             Bit::Or | Bit::Xor => {
                 self.put(e::mov_r32_imm(S1, imm as u32));
                 self.put(if op == Bit::Or {
@@ -364,41 +376,39 @@ impl Ops for X64 {
     }
 
     fn shl32_imm(&mut self, dst: R, a: R, n: u32, tag: u64) -> OpResult {
-        let n = 32 + count32(n)?;
-        self.put(e::mov_rr(S0, reg(a)));
-        self.put_r(e::shl_ri(S0, n as u8))?;
+        let n = count32(n)?;
+        if n == 0 {
+            return self.copy(dst, a);
+        }
+        self.put(e::mov_r32(S0, reg(a)));
+        self.put_r(e::shl_r32_ri(S0, n as u8))?;
         self.box_int32(dst, tag)
     }
 
     fn sar32_imm(&mut self, dst: R, a: R, n: u32, tag: u64) -> OpResult {
         let n = count32(n)?;
-        self.put(e::mov_rr(S0, reg(a)));
-        self.put_r(e::shl_ri(S0, 32))?;
-        if n != 0 {
-            self.put_r(e::sar_ri(S0, n as u8))?;
+        if n == 0 {
+            return self.copy(dst, a);
         }
+        self.put(e::mov_r32(S0, reg(a)));
+        self.put_r(e::sar_r32_ri(S0, n as u8))?;
         self.box_int32(dst, tag)
     }
 
     fn shr32_imm(&mut self, dst: R, a: R, n: u32, tag: u64, miss: Label) -> OpResult {
         let n = count32(n)?;
-        self.put(e::mov_rr(S0, reg(a)));
-        self.put_r(e::shl_ri(S0, 32))?;
         if n == 0 {
-            self.put(e::cmp_ri(S0, 0));
-            self.jcc(Cc::Lt, miss)?;
-        } else {
-            self.put_r(e::shr_ri(S0, n as u8))?;
+            self.put(e::test_r32(reg(a), reg(a)));
+            self.jcc_raw(Cond::S, miss)?;
+            return self.copy(dst, a);
         }
+        self.put(e::mov_r32(S0, reg(a)));
+        self.put_r(e::shr_r32_ri(S0, n as u8))?;
         self.box_int32(dst, tag)
     }
 
     fn cmp32(&mut self, a: R, b: R) -> OpResult {
-        self.put(e::mov_rr(S0, reg(a)));
-        self.put_r(e::shl_ri(S0, 32))?;
-        self.put(e::mov_rr(S1, reg(b)));
-        self.put_r(e::shl_ri(S1, 32))?;
-        self.put(e::cmp(S0, S1));
+        self.put(e::cmp_r32(reg(a), reg(b)));
         Ok(())
     }
 
@@ -587,23 +597,18 @@ impl Ops for X64 {
     }
 
     fn ld_elem(&mut self, dst: R, base: R, key: R, at: u32) -> OpResult {
-        self.elem(base, key)?;
-        let m = Mem::new(S0, disp(i64::from(at))?);
-        self.put(e::mov_load(reg(dst), m));
-        Ok(())
+        let m = self.elem(base, key, at)?;
+        self.put_r(e::mov_load_x(reg(dst), m))
     }
 
     fn st_elem(&mut self, src: R, base: R, key: R, at: u32) -> OpResult {
-        self.elem(base, key)?;
-        let m = Mem::new(S0, disp(i64::from(at))?);
-        self.put(e::mov_store(m, reg(src)));
-        Ok(())
+        let m = self.elem(base, key, at)?;
+        self.put_r(e::mov_store_x(m, reg(src)))
     }
 
     fn jz_bit(&mut self, r: R, bit: u32, l: Label) -> OpResult {
         let mask = 1i32.checked_shl(bit).filter(|&m| m > 0);
-        self.put(e::mov_rr(S0, reg(r)));
-        self.put(e::and_ri(S0, mask.ok_or(OpError::Range)?));
+        self.put(e::test_r32_ri(reg(r), mask.ok_or(OpError::Range)?));
         self.jcc(Cc::Eq, l)
     }
 
@@ -662,10 +667,7 @@ impl Ops for X64 {
         self.put(e::add(reg(dst), S1));
         self.jmp(done)?;
         self.bind(int)?;
-        // The int32 leaves S0 first: `imm` uses S0 for a tag with low bits.
-        self.put(e::mov_rr(reg(dst), S0));
-        self.imm(S1, n.tag)?;
-        self.put(e::or(reg(dst), S1));
+        self.box_int32(dst, n.tag)?;
         self.jmp(done)?;
         self.bind(nan)?;
         self.imm(reg(dst), n.nan)?;
@@ -706,13 +708,16 @@ impl Ops for X64 {
         self.put_r(e::shl_ri(S1, 32))?;
         self.jcc_raw(Cond::S, miss)?;
         self.bind(ok)?;
-        self.put(e::mov_rr(reg(dst), S0));
-        self.imm(S1, tag)?;
-        self.put(e::or(reg(dst), S1));
-        Ok(())
+        self.box_int32(dst, tag)
     }
 
     fn is_int32_pair(&mut self, a: R, b: R, tag: u64, miss: Label) -> OpResult {
+        if let Some(n) = top_run(tag) {
+            self.put(e::mov_rr(S1, reg(a)));
+            self.put(e::and(S1, reg(b)));
+            self.top_ones(n)?;
+            return self.jcc(Cc::Ne, miss);
+        }
         self.is_int32(a, tag, miss)?;
         self.is_int32(b, tag, miss)
     }
@@ -727,8 +732,18 @@ impl Ops for X64 {
         other: Label,
     ) -> OpResult {
         debug_assert!(off != h && kind & !f.kind_mask == 0);
-        self.is_int32(h, tag, other)?;
         // `off` = the byte offset.
+        if let Some(n) = top_run(tag) {
+            // The tag at the bottom, the kind above it, then the offset: 1 test for both.
+            let low = |kind: u32| small((u64::from(kind) << n) | ((1 << n) - 1));
+            self.put(e::mov_rr(reg(off), reg(h)));
+            self.put_r(e::rol_ri(reg(off), n))?;
+            self.put(e::xor_ri(reg(off), low(kind)?));
+            self.put(e::test_r32_ri(reg(off), low(f.kind_mask)?));
+            self.jcc(Cc::Ne, other)?;
+            return self.put_r(e::shr_ri(reg(off), n + count32(f.shift)? as u8));
+        }
+        self.is_int32(h, tag, other)?;
         self.put(e::mov_r32(reg(off), reg(h)));
         self.put(e::mov_rr(S0, reg(off)));
         self.put(e::and_ri(S0, small(u64::from(f.kind_mask))?));

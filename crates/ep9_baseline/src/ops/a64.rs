@@ -11,7 +11,7 @@ use ep9_masm::{Arch, Assembler, Form, Label, Target};
 
 use super::{
     Arg, Base, Bit, Cc, F, FOp, NumberBits, OpError, OpResult, Ops, R, SmiField, UnwindReg,
-    UnwindRow, count32, halves, small,
+    UnwindRow, count32, halves, small, top_run,
 };
 
 /// The isolate register.
@@ -689,6 +689,10 @@ impl Ops for A64 {
     }
 
     fn is_int32_pair(&mut self, a: R, b: R, tag: u64, miss: Label) -> OpResult {
+        if top_run(tag).is_none() {
+            self.is_int32(a, tag, miss)?;
+            return self.is_int32(b, tag, miss);
+        }
         // The tag is the top bits: the `and` has it exactly when both have it.
         self.put(e::and(S0, reg(a), reg(b), Shift::NONE))?;
         self.imm(S1, tag)?;
@@ -708,6 +712,13 @@ impl Ops for A64 {
         debug_assert!(off != h && kind & !f.kind_mask == 0);
         // `off` = the offset, still `f.shift` bits up: the tag and the kind are 0 in it.
         let (off, mask) = (reg(off), u64::from(f.kind_mask));
+        if top_run(tag).is_none() {
+            self.is_int32(h, tag, other)?;
+            self.logic(Logic::And, S0, reg(h), mask, S0)?;
+            self.put(e::cmp_imm(S0, kind, false))?;
+            self.jcc(Cc::Ne, other)?;
+            return self.logic(Logic::And, off, reg(h), u64::from(!f.kind_mask), S0);
+        }
         match e::eor_imm(off, reg(h), tag | u64::from(kind)) {
             Err(EncError::Range) => {
                 self.logic(Logic::Eor, off, reg(h), tag, S0)?;

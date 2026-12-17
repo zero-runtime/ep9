@@ -203,14 +203,14 @@ fn the_site_sizes() {
     // The name, the source, the op, the sites limit, the bytes on aarch64 and on x86-64.
     let row = |name, src, op, max, a64, x64| (name, src, op, max, a64, x64);
     let rows = [
-        row("named load", load, O::GetNamedProperty, 1, 52, 121),
+        row("named load", load, O::GetNamedProperty, 1, 52, 84),
         row(
             "named load, Star form",
             "function f(o) { const x = o.a; return x; }",
             O::GetNamedPropertyStar,
             1,
             56,
-            125,
+            88,
         ),
         row("the call form", load, O::GetNamedProperty, 0, 32, 34),
         row(
@@ -219,7 +219,7 @@ fn the_site_sizes() {
             O::Sub,
             1,
             32,
-            88,
+            49,
         ),
         row(
             "a ^ b",
@@ -227,7 +227,7 @@ fn the_site_sizes() {
             O::BitwiseXor,
             1,
             28,
-            61,
+            29,
         ),
         row(
             "a >>> 1",
@@ -235,7 +235,7 @@ fn the_site_sizes() {
             O::ShiftRightLogicalSmi,
             1,
             20,
-            51,
+            36,
         ),
         row(
             "a | 0",
@@ -243,7 +243,7 @@ fn the_site_sizes() {
             O::BitwiseOrSmi,
             1,
             12,
-            20,
+            16,
         ),
         row(
             "a > b",
@@ -251,7 +251,7 @@ fn the_site_sizes() {
             O::TestGreaterThan,
             1,
             36,
-            81,
+            46,
         ),
         row(
             "a > b with the jump",
@@ -259,7 +259,7 @@ fn the_site_sizes() {
             O::TestGreaterThan,
             1,
             40,
-            86,
+            51,
         ),
     ];
     let got: Vec<_> = rows
@@ -281,7 +281,7 @@ fn the_site_sizes() {
 #[test]
 fn the_size_of_the_prototype_block() {
     let u = unit("function f(o) { return o.a; }");
-    for (arch, want) in [(Arch::A64, 72), (Arch::X64, 148)] {
+    for (arch, want) in [(Arch::A64, 72), (Arch::X64, 114)] {
         let size = |on: bool| {
             let mut r = request(&u.functions[1], arch, DataReg::Vector);
             if !on {
@@ -328,49 +328,49 @@ fn the_site_sizes_with_their_blocks() {
             "function f() { let c = 1; const g = () => c++; return c; }",
             O::LdaCurrentContextSlot,
             104,
-            136,
+            126,
         ),
         (
             "a - b",
             "function f(a, b) { return a - b; }",
             O::Sub,
             228,
-            361,
+            319,
         ),
         (
             "a > b",
             "function f(a, b) { return a > b; }",
             O::TestGreaterThan,
             196,
-            293,
+            258,
         ),
         (
             "a == null",
             "function f(a) { return a == null; }",
             O::TestEqual,
             268,
-            417,
+            369,
         ),
         (
             "a[i]",
             "function f(a, i) { return a[i]; }",
             O::GetKeyedProperty,
             284,
-            407,
+            370,
         ),
         (
             "a[i] = v",
             "function f(a, i, v) { a[i] = v; }",
             O::SetKeyedProperty,
             296,
-            448,
+            376,
         ),
         (
             "a global",
             "function f() { return ga; }",
             O::LdaGlobal,
             260,
-            400,
+            325,
         ),
     ];
     let got = rows.map(|(name, src, op, _, _)| {

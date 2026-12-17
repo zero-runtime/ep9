@@ -438,6 +438,13 @@ pub(crate) fn count32(n: u32) -> Result<u32, OpError> {
     if n < 32 { Ok(n) } else { Err(OpError::Range) }
 }
 
+/// The ones at the top of `tag` when it has no other bit: then a Value is at or above it
+/// exactly when the Value has these ones.
+pub(crate) fn top_run(tag: u64) -> Option<u8> {
+    let n = tag.leading_ones();
+    ((1..64).contains(&n) && tag << n == 0).then_some(n as u8)
+}
+
 /// The halfwords of `imm`, low first.
 pub(crate) fn halves(imm: u64) -> [u16; 4] {
     [

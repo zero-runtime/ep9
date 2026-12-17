@@ -228,6 +228,14 @@ fn cases() -> Vec<Case> {
         ("ld_off_at", |o, _| o.ld_off(R::T1, R::T0, R::T2, FIELD, 8)),
         ("cmp32_imm", |o, _| o.cmp32_imm(R::T2, 7)),
         ("cmp32_imm_big", |o, _| o.cmp32_imm(R::T2, 70000)),
+        // The tag of the run tests that change it.
+        ("is_int32_tag_low", |o, l| o.is_int32(R::Acc, TAG | 2, l)),
+        ("smi_off_tag_low", |o, l| {
+            o.smi_off(R::T2, R::T1, FIELD.in_object, FIELD, TAG | 2, l)
+        }),
+        ("is_int32_pair_tag_low", |o, l| {
+            o.is_int32_pair(R::T0, R::Acc, TAG | 2, l)
+        }),
     ]
 }
 

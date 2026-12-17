@@ -198,3 +198,7 @@ lea rax, [rcx + r9*8 + 24]
 mov eax, dword ptr [rcx + 4]
 mov r11d, dword ptr [r12]
 mov ecx, dword ptr [r13 + 0x100]
+rol rcx, 15
+rol r9, 1
+btc r10, 49
+btc rax, 63

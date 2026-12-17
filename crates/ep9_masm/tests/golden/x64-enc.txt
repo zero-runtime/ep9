@@ -194,3 +194,7 @@ c1 f8 00 ; sar eax, 0x0
 8b 41 04 ; mov eax, dword ptr [rcx + 0x4]
 45 8b 1c 24 ; mov r11d, dword ptr [r12]
 41 8b 8d 00 01 00 00 ; mov ecx, dword ptr [r13 + 0x100]
+48 c1 c1 0f ; rol rcx, 0xf
+49 d1 c1 ; rol r9
+49 0f ba fa 31 ; btc r10, 0x31
+48 0f ba f8 3f ; btc rax, 0x3f

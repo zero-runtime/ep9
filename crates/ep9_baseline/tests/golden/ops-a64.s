@@ -430,3 +430,29 @@ cmp w11, #7
 movz x17, #0x1170
 movk x17, #1, lsl #16
 cmp w11, w17
+// op is_int32_tag_low
+movz x17, #2
+movk x17, #0xfffe, lsl #48
+cmp x0, x17
+b.lo .Lis_int32_tag_low
+.Lis_int32_tag_low:
+// op smi_off_tag_low
+movz x17, #2
+movk x17, #0xfffe, lsl #48
+cmp x10, x17
+b.lo .Lsmi_off_tag_low
+and x17, x10, #0xf
+cmp x17, #1
+b.ne .Lsmi_off_tag_low
+and x11, x10, #0xfffffff0
+.Lsmi_off_tag_low:
+// op is_int32_pair_tag_low
+movz x17, #2
+movk x17, #0xfffe, lsl #48
+cmp x9, x17
+b.lo .Lis_int32_pair_tag_low
+movz x17, #2
+movk x17, #0xfffe, lsl #48
+cmp x0, x17
+b.lo .Lis_int32_pair_tag_low
+.Lis_int32_pair_tag_low:
