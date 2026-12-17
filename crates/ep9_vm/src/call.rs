@@ -2382,7 +2382,7 @@ pub(crate) fn host_frame_fits(
     top.addr() <= limit.addr()
 }
 
-/// (A1 EVAL-LAZY prototype, `lazy_eval.rs`) [`call_bytecode`] of a closure whose info is a
+/// (A1 EVAL-LAZY, `lazy_eval.rs`) [`call_bytecode`] of a closure whose info is a
 /// stub of a lazy eval unit (the `LAZY` slot kind): copies `f`, `this`, `new_target` and the
 /// `argc` arguments to the scratch area above the top frame (the [`push_bound_args`] form,
 /// scanned by the GC), resolves `f` (a GC point: `arg` may read memory that the GC does not

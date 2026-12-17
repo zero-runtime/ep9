@@ -1867,7 +1867,7 @@ const fn object_form<const F: usize>() -> CellSize {
     ))
 }
 
-/// (A1 EVAL-LAZY prototype, `lazy_eval.rs`) Points the function cell `f` at `info`: the
+/// (A1 EVAL-LAZY, `lazy_eval.rs`) Points the function cell `f` at `info`: the
 /// FUNCTION +24 word, written as [`new_function`] writes it. The word is a native word (a
 /// subnormal double, never a cell: rule E1), so the store needs no barrier. Not a GC point.
 pub(crate) fn set_function_info(f: u64, info: *const FunctionInfo) {

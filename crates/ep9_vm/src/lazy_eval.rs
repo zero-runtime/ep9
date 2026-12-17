@@ -1,4 +1,4 @@
-//! (A1 EVAL-LAZY prototype, lane L1; R37 section 5.6) Lazy eval units: the VM half.
+//! (A1 EVAL-LAZY, lane L1; R37 section 5.6) Lazy eval units: the VM half.
 //!
 //! With [`Isolate::set_lazy_eval_hooks`](crate::Isolate::set_lazy_eval_hooks), eval code and
 //! (with `compile_function`) `Function()` texts compile through the lazy hook

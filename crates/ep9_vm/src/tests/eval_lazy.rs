@@ -1,4 +1,4 @@
-//! (A1 EVAL-LAZY prototype) Tests of lazy eval units in the VM (`lazy_eval.rs`), with
+//! (A1 EVAL-LAZY) Tests of lazy eval units in the VM (`lazy_eval.rs`), with
 //! hand-built units and fake hooks (no front end): a lazy unit U whose function 1 is a stub,
 //! and the eager unit E of the same text. Each case runs under every dispatch expansion, with
 //! and without GC stress, and counts the eager compiles on its thread.

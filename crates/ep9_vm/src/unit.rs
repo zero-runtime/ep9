@@ -117,10 +117,10 @@ pub(crate) struct LoadedUnit {
     consts: Box<[Box<[Slot]>]>,
     roots: Vec<RootId>,
     lines: OnceCell<LineTable>,
-    /// (A1 EVAL-LAZY prototype) The record of a lazy eval unit (its functions other than 0
+    /// (A1 EVAL-LAZY) The record of a lazy eval unit (its functions other than 0
     /// are stubs with the `LAZY` slot kind, `lazy_eval.rs`); set once, at the load.
     pub lazy: OnceCell<Box<crate::lazy_eval::LazyRecord>>,
-    /// (A1 EVAL-LAZY prototype) For the eager unit of a lazy eval unit: the lazy unit's index.
+    /// (A1 EVAL-LAZY) For the eager unit of a lazy eval unit: the lazy unit's index.
     /// Contexts that the lazy unit's function 0 made are the eval code's own contexts for the
     /// eager unit's functions ([`LoadedUnit::same_code`]).
     pub lazy_twin: Option<u32>,
@@ -288,7 +288,7 @@ impl LoadedUnit {
 }
 
 impl LoadedUnit {
-    /// (A1 EVAL-LAZY prototype) Whether `self` and `other` are the same eval code: the same
+    /// (A1 EVAL-LAZY) Whether `self` and `other` are the same eval code: the same
     /// unit, or a lazy unit and its eager unit (`lazy_twin`). The private-name walks
     /// (`slow/lookup.rs` `resolve_private`, `slow/eval.rs` `private_environment`) use it: a
     /// function of the eager unit runs in contexts that the lazy unit's function 0 made.

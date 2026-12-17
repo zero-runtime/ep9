@@ -34,7 +34,6 @@ use crate::builtins::{self, IntrinsicId};
 use crate::compiler::{CompileFailure, CompileResult, CompilerHooks, LazyCompileResult};
 use crate::eval_cache::{self, Compiled, EvalSite, Form, Key, calling_function};
 use crate::frame::UNDEFINED;
-use crate::lazy_eval::{LazyInput, LazyRecord};
 use crate::runtime::{ErrorKind, Root};
 use crate::string::{self, JsStr};
 use crate::unit::{EvalPrivateName, EvalReceiver, FunctionInfo, LoadedUnit};
@@ -346,7 +345,7 @@ impl<'s> Cx<'s> {
     /// the key holds `form` and `text`, so the pieces and the unit are the same (Codex r1 C2:
     /// before, each hit kept a new list for the isolate's life). GC point (the host hook).
     ///
-    /// (A1 EVAL-LAZY prototype) `lazy`: the address and the call of the isolate's lazy hook
+    /// (A1 EVAL-LAZY) `lazy`: the address and the call of the isolate's lazy hook
     /// for this input (`None`: off, or a text with U+FDD0). With it, the hook part of the key
     /// is the lazy hook's address and the lazy hook compiles; a unit it marks `lazy`, or a
     /// hit on a kept lazy unit, gives `Compiled::lazy` (the record, `lazy_eval.rs`).
@@ -359,6 +358,7 @@ impl<'s> Cx<'s> {
         lazy: Option<(usize, &dyn Fn() -> LazyCompileResult)>,
         compile: impl FnOnce(&CompilerHooks) -> CompileResult,
     ) -> JsResult<Compiled<'a>> {
+        use crate::lazy_eval::{LazyInput, LazyRecord};
         let rt = self.rt();
         let mut keep = None;
         let mut hit = None;

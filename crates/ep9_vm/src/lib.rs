@@ -97,7 +97,6 @@ mod keyed_ic;
 mod kinds;
 #[doc(hidden)]
 pub mod layout;
-mod lazy_eval;
 mod literal_site;
 mod module;
 // The native entry (C-10): in every build; its spike API is behind `spike-native` (below).
@@ -158,9 +157,7 @@ pub use builtins::{
     IntrinsicId, IntrinsicValue, ObjectProps, PropAttrs, PropDef, PropKey, PropValue,
     WellKnownSymbol, check_tables,
 };
-pub use compiler::{
-    CompileFailure, CompileResult, CompilerHooks, LazyCompileResult, LazyEvalHooks, LazyUnit,
-};
+pub use compiler::{CompileFailure, CompileResult, CompilerHooks};
 pub use dispatch::{
     CodeEntry, CodeRegistry, DispatchKind, DispatchSlot, NO_CODE, RangeRegistry, RegistryError,
 };
@@ -213,6 +210,10 @@ pub mod internals {
 // The eval cache (route EVAL-LAZY-CACHE): `eval_cache.rs`. Declared here, after the cited lines
 // above, so their line numbers stay.
 mod eval_cache;
+
+// Lazy eval units (A1 EVAL-LAZY): `lazy_eval.rs`, and the host's hooks. Here for the same reason.
+mod lazy_eval;
+pub use compiler::{LazyCompileResult, LazyEvalHooks, LazyUnit};
 
 // The tier hooks (T1 stage S4a, H38 R14): `tier.rs`, in every build. Declared here, after the
 // cited lines above, so their line numbers stay.

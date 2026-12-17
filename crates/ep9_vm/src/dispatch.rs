@@ -215,11 +215,12 @@ impl CodeRegistry for RangeRegistry {
     }
 }
 
-/// (A1 EVAL-LAZY prototype, `lazy_eval.rs`) The kind byte of a stub of a lazy eval unit: no
-/// code runs from it. VM-private: not a [`DispatchKind`] value (`from_u8` gives `None`, no
-/// H14 or H35 value), never in a unit on disk. Every call path that tests the kind sends it
-/// cold, where `lazy_eval::resolve` points the closure at the eager unit's function.
-pub(crate) const LAZY: u8 = 0xFE;
+/// (A1 EVAL-LAZY, `lazy_eval.rs`) The kind byte of a stub of a lazy eval unit: no code runs from
+/// it. H14 "dispatch kind bytes": 5 = Lazy, the byte after the last [`DispatchKind`]. VM-private
+/// like [`NO_CODE`]: no `DispatchKind` variant (`from_u8` gives `None`), so a unit file with the
+/// byte is refused (H35 keeps 0-4). Every call path that tests the kind sends it cold, where
+/// `lazy_eval::resolve` points the closure at the eager unit's function.
+pub(crate) const LAZY: u8 = 5;
 
 impl DispatchSlot {
     /// Marks the slot of a stub of a lazy eval unit ([`LAZY`]; entry 0). Set once, at the
@@ -249,6 +250,9 @@ mod tests {
             assert_eq!(DispatchKind::from_u8(k as u8), Some(k));
         }
         assert_eq!(DispatchKind::from_u8(NO_CODE), None);
+        // LAZY (VM-private): the byte after the last variant, and no variant itself.
+        assert_eq!(DispatchKind::from_u8(LAZY), None);
+        assert_eq!(LAZY as usize, DispatchKind::ALL.len());
         assert!(DispatchKind::AotOpt.is_aot() && !DispatchKind::Opt.is_aot());
         assert_eq!(DispatchKind::AotBaseline.name(), "aot-baseline");
     }

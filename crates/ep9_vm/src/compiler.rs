@@ -55,7 +55,7 @@ pub struct CompilerHooks {
     pub compile_script: fn(source: &str) -> CompileResult,
 }
 
-/// A unit from a lazy compiler hook ([`LazyEvalHooks`], A1 EVAL-LAZY prototype).
+/// A unit from a lazy compiler hook ([`LazyEvalHooks`], A1 EVAL-LAZY).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LazyUnit {
     /// The unit. With `lazy`, its functions other than 0 are stubs that the VM never runs:
@@ -69,9 +69,11 @@ pub struct LazyUnit {
 /// The result of a lazy compiler hook.
 pub type LazyCompileResult = Result<LazyUnit, CompileFailure>;
 
-/// The lazy compiler hooks of an isolate (A1 EVAL-LAZY prototype, off by default):
+/// The lazy compiler hooks of an isolate (A1 EVAL-LAZY):
 /// [`Isolate::set_lazy_eval_hooks`](crate::Isolate::set_lazy_eval_hooks). Each takes the
-/// inputs of its [`CompilerHooks`] twin and gives the same early errors.
+/// inputs of its [`CompilerHooks`] twin and gives the same early errors. The VM has no default
+/// for them: a host that wants the engine default sets the hooks of
+/// `ep9_frontend::LazyEval::DEFAULT`, as `ep9`, `ep9_rt` and the test262 runner do.
 #[derive(Clone, Copy, Debug)]
 pub struct LazyEvalHooks {
     /// Eval code: the twin of [`CompilerHooks::compile_eval`].

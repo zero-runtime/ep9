@@ -34,7 +34,6 @@ use ep9_value::{JsResult, Throw};
 use crate::Isolate;
 use crate::abi::Cx;
 pub use crate::abi::HostFn;
-use crate::compiler::LazyEvalHooks;
 use crate::runtime::{ErrorKind, Runtime, Shared};
 
 /// The week-3 name of [`crate::abi::Cx`]. Kept for one release (H20); new code names `Cx`.
@@ -165,7 +164,10 @@ pub(crate) fn hook_count() -> usize {
     HOOKS.with_borrow(Vec::len)
 }
 
-/// One isolate's lazy compiler hooks (A1 EVAL-LAZY prototype): the [`Entry`] form.
+// Here, so that no cited line above moves.
+use crate::compiler::LazyEvalHooks;
+
+/// One isolate's lazy compiler hooks (A1 EVAL-LAZY): the [`Entry`] form.
 struct LazyEntry {
     id: u64,
     alive: Weak<Shared>,
@@ -179,10 +181,12 @@ std::thread_local! {
 }
 
 impl Isolate {
-    /// Sets the lazy compiler hooks of this isolate (A1 EVAL-LAZY prototype; `None`, the
-    /// default: off). With hooks, eval code and (with `compile_function`) `Function()` texts
-    /// compile through them; a unit they mark `lazy` runs function 0, and each closure it
-    /// made compiles the same input with the eager hook of
+    /// Sets the lazy compiler hooks of this isolate (A1 EVAL-LAZY). An isolate starts with none
+    /// (`None`: every unit is eager), because `ep9_vm` links no front end: a host that wants
+    /// the engine default sets the hooks of `ep9_frontend::LazyEval::DEFAULT`. With hooks,
+    /// eval code and (with `compile_function`) `Function()` texts compile through them; a unit
+    /// they mark `lazy` runs function 0, and each closure it made compiles the same input with
+    /// the eager hook of
     /// [`IsolateConfig::compiler`](crate::IsolateConfig::compiler) at its first call (the
     /// errors of that compile are thrown at each call of such a closure). A text whose shim
     /// form holds U+FDD0 always takes the eager hook. Replaces the hooks set before.
