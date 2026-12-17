@@ -1,0 +1,5 @@
+global true true true true true false
+keys true
+chain true function
+write 3 3
+delete undefined false

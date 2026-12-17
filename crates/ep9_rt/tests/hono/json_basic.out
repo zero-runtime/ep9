@@ -1,0 +1,8 @@
+GET /object 200 content-type=application/json "{\"ok\":true,\"n\":1.5,\"s\":\"x\",\"none\":null}"
+GET /array 200 content-type=application/json "[1,\"two\",[3,[4]],{\"five\":5}]"
+GET /nested 200 content-type=application/json "{\"a\":{\"b\":{\"c\":{\"d\":[{\"e\":\"deep\"}]}}}}"
+GET /text 200 content-type=application/json "{\"greeting\":\"grüß dich\",\"emoji\":\"🚀\",\"quote\":\"say \\\"hi\\\"\\n\"}"
+GET /created 201 content-type=application/json "{\"id\":7}"
+GET /headers 202 content-type=application/json;x-json=yes "{\"v\":1}"
+GET /string 200 content-type=application/json "\"just a string\""
+parsed {"e":"deep"}
