@@ -3627,7 +3627,7 @@ fn object_literal_keys() {
     let mut cases: Vec<(String, Vec<String>, Vec<&str>)> = Vec::new();
     // A repeat as key `at` (1 = the first key) of the first key or of the key before it, then
     // one more key.
-    for at in [2, 15, 16, 17, 18, 19, 33, 40] {
+    for at in [2, 16, 17, 18, 31, 32, 33, 34, 35, 80] {
         let keys = named(at - 1);
         let list: Vec<String> = keys.iter().map(|k| format!("{k}: 1")).collect();
         let list = list.join(", ");

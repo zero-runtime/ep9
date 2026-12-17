@@ -107,8 +107,10 @@ pub(crate) struct SeenKeys {
 }
 
 impl SeenKeys {
-    /// The most keys that the list holds.
-    const FEW: usize = 16;
+    /// The most keys that the list holds. With a limit of 16, a source of literals with 17 keys
+    /// took 4.9% more instructions to compile than with the list alone, and one of literals with
+    /// 32 keys 1.2% less (cachegrind, aarch64).
+    const FEW: usize = 32;
 
     /// No keys, for a literal with `len` properties.
     pub(crate) fn new(len: usize) -> Self {
@@ -330,7 +332,7 @@ mod tests {
     /// The list, the set and the step from one to the other give the answers of one list.
     #[test]
     fn seen_keys_equal_the_list() {
-        for n in [0, 1, 2, 15, 16, 17, 18, 40, 300] {
+        for n in [0, 1, 2, 16, 17, 31, 32, 33, 34, 80, 300] {
             let distinct: Vec<UnitString> = (0..n).map(key).collect();
             assert_eq!(check(&distinct, n), n);
             // Each key twice in a row; then all keys, two times; then a repeat after each new
@@ -352,7 +354,7 @@ mod tests {
     /// the list and in the set; a Latin-1 text and a two-byte text with the same start differ.
     #[test]
     fn seen_keys_compare_texts() {
-        for before in [0, 15, 16, 17, 40] {
+        for before in [0, 16, 31, 32, 33, 80] {
             let mut seen = SeenKeys::new(before + 4);
             for i in 0..before {
                 assert!(seen.insert(&key(i)));
@@ -381,7 +383,7 @@ mod tests {
         }
         assert!(seen.few.is_empty());
         assert_eq!(seen.many.as_ref().map(|m| m.len()), Some(N));
-        for i in [0, 15, 16, 17, N / 2, N - 1] {
+        for i in [0, 31, 32, 33, N / 2, N - 1] {
             assert!(!seen.insert(&key(i)), "key {i} again");
         }
     }

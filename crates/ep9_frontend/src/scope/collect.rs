@@ -1761,7 +1761,7 @@ impl<'a> Visit<'a> for Builder<'a> {
 /// Clears the binding of each parameter whose name a later parameter binds again.
 fn unbind_repeats(list: &mut [Param]) {
     /// Up to this many parameters the walk of the later ones is cheaper than a set.
-    const FEW: usize = 16;
+    const FEW: usize = 32;
     if list.len() <= FEW {
         for i in 0..list.len() {
             if let Some(b) = list[i].binding
@@ -1799,7 +1799,7 @@ mod tests {
     }
 
     /// [`unbind_repeats`] gives what the loop of before gives, on both sides of its limit:
-    /// lists of 0 to 40 parameters with patterns (no binding), a rest parameter and repeats.
+    /// lists of 0 to 80 parameters with patterns (no binding), a rest parameter and repeats.
     #[test]
     fn params_last_of_a_name() {
         // A fixed sequence (xorshift), so a failure comes again.
@@ -1811,7 +1811,7 @@ mod tests {
             (state % n as u64) as usize
         };
         let mut repeats = 0;
-        for len in 0..=40_usize {
+        for len in 0..=80_usize {
             for round in 0..50 {
                 // From "nearly all equal" to "nearly all different".
                 let names = [1, 2, 5, 16, 40, 1000][round % 6];

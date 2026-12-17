@@ -11,7 +11,7 @@ function source(n, again) {
   for (var i = 0; i < n; i++) s += "a" + i + ":" + i + ",";
   return "{" + s + "a" + again + ":'again', z:'last'}";
 }
-for (var n of [1, 2, 15, 16, 17, 18, 40]) {
+for (var n of [1, 2, 16, 17, 31, 32, 33, 34, 80]) {
   for (var again of [0, n - 1]) {
     var src = source(n, again);
     show(n + "/" + again, (0, eval)("(" + src + ")"));
@@ -67,7 +67,7 @@ function early(between) {
     return e.name;
   }
 }
-print(early(0), early(15), early(16), early(40));
+print(early(0), early(16), early(32), early(80));
 
 // A computed key with the name of an earlier key.
 show("computed", { a: 0, ["b"]: 1, ["a"]: 2, b: 3 });
