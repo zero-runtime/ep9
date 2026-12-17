@@ -540,6 +540,108 @@ fn jit_refuses_forms_the_table_has_not_and_calls_out_of_reach() {
     );
 }
 
+/// The register-relative form of an IcCell field (T1 S6): the load is `[data register + offset]`
+/// with the offset that the env gives for the cell, on both targets. An offset past the reach of
+/// the aarch64 `ldr` is refused, and so is the form in an env that has no data register.
+#[cfg(feature = "jit")]
+#[test]
+fn jit_ic_cell_register_form() {
+    use ep9_masm::enc::{a64 as ea, x64 as ex};
+    /// The FEEDBACK cell in the data register: word `c` is at 24 + 8c.
+    struct Data;
+    impl ep9_masm::JitEnv for Data {
+        fn code_address(&self) -> u64 {
+            common::CODE
+        }
+        fn stub(&self, _: u32) -> Option<u64> {
+            None
+        }
+        fn runtime(&self, _: u32) -> Option<u64> {
+            None
+        }
+        fn runtime_slot(&self, _: u32) -> Option<i64> {
+            None
+        }
+        fn link(&self, _: u32) -> Option<u64> {
+            None
+        }
+        fn ic_cell(&self, _: u32) -> Option<u64> {
+            None
+        }
+        fn ic_offset(&self, index: u32) -> Option<i64> {
+            Some(24 + 8 * i64::from(index))
+        }
+        fn root_slot(&self, _: u32) -> Option<i64> {
+            None
+        }
+        fn deopt_entry(&self) -> u64 {
+            0
+        }
+        fn heap_const(&self, _: u32) -> Option<u64> {
+            None
+        }
+    }
+    let a64_load = |c: u32| {
+        let mut a = Assembler::new(Arch::A64);
+        a.a64(
+            ea::ldr(ea::X9, ea::X27, 0).unwrap(),
+            Form::A64Ldst64Imm12,
+            Target::IcCell(c),
+        )
+        .unwrap();
+        a.finish().unwrap()
+    };
+    // The last cell in the reach of the scaled imm12: 8 * 4095 = 32,760.
+    let last = (32_760 - 24) / 8;
+    for c in [0, 1, 6, last] {
+        let want = ea::ldr(ea::X9, ea::X27, 24 + 8 * i64::from(c)).unwrap();
+        assert_eq!(
+            ep9_masm::finalize_jit(&a64_load(c), &Data).unwrap().text,
+            want.to_le_bytes(),
+            "cell {c}"
+        );
+    }
+    assert_eq!(
+        ep9_masm::finalize_jit(&a64_load(last + 1), &Data),
+        Err(FinalizeError::Field {
+            at: 0,
+            kind: RelocKind::IcCell,
+            error: FieldError::Range
+        })
+    );
+    let x64_load = |c: u32| {
+        let i = ex::load_disp32(ex::R10, ex::Mem::new(ex::R14, 0));
+        let mut a = Assembler::new(Arch::X64);
+        a.x64(
+            i.as_bytes(),
+            i.field().unwrap(),
+            Form::X64Disp32,
+            Target::IcCell(c),
+        )
+        .unwrap();
+        a.finish().unwrap()
+    };
+    for c in [0, 7, last + 1, 100_000] {
+        let want = ex::load_disp32(ex::R10, ex::Mem::new(ex::R14, 24 + 8 * c as i32));
+        assert_eq!(
+            ep9_masm::finalize_jit(&x64_load(c), &Data).unwrap().text,
+            want.as_bytes(),
+            "cell {c}"
+        );
+    }
+    // An env with the default method: the field has no value.
+    for d in [a64_load(3), x64_load(3)] {
+        assert!(matches!(
+            ep9_masm::finalize_jit(&d, &common::TestJit),
+            Err(FinalizeError::Unresolved {
+                kind: RelocKind::IcCell,
+                index: 3,
+                ..
+            })
+        ));
+    }
+}
+
 /// The JIT keeps HeapConst; the same stream as a unit is refused: HeapConst appears only in
 /// JIT code (doc 13 P-R2).
 #[cfg(all(feature = "jit", feature = "aot"))]

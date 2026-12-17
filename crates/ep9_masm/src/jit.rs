@@ -6,7 +6,7 @@
 //! | Stub | B/BL, rel32 | a direct call inside the code range: the distance to [`JitEnv::stub`] |
 //! | Runtime | B/BL, rel32; Abs64; a register-relative form | a direct call; an indirect call through an immediate; or through the isolate table ([`JitEnv::runtime_slot`]) |
 //! | LinkSlot | Abs64 | resolved at finalize: an immediate ([`JitEnv::link`]) |
-//! | IcCell | Abs64 | the address of the FeedbackVector slot ([`JitEnv::ic_cell`]) |
+//! | IcCell | Abs64; a register-relative form | the address of the FeedbackVector slot ([`JitEnv::ic_cell`]); or its offset from the data register ([`JitEnv::ic_offset`], the T1 form: no address in the text) |
 //! | RootIndex | a register-relative form | a load from the isolate root table ([`JitEnv::root_slot`]) |
 //! | DeoptExit | B/BL, rel32; Abs64 | a call of the shared entry ([`JitEnv::deopt_entry`]); the exit goes into [`JitCode::exits`] |
 //! | HeapConst | Abs64 | the raw pointer ([`JitEnv::heap_const`]), embedded; it goes into [`JitCode::embedded`] |
@@ -34,6 +34,12 @@ pub trait JitEnv {
     fn link(&self, index: u32) -> Option<u64>;
     /// The address of the FeedbackVector slot of an IC cell.
     fn ic_cell(&self, index: u32) -> Option<u64>;
+    /// The offset of the word of an IC cell from the data register (x27, r14), for an env whose
+    /// code keeps the FeedbackVector there. The default has no such register: a
+    /// register-relative IcCell field is then unresolved.
+    fn ic_offset(&self, _index: u32) -> Option<i64> {
+        None
+    }
     /// The offset of a root slot (H13) from the isolate register.
     fn root_slot(&self, index: u32) -> Option<i64>;
     /// The address of the shared deopt entry (H29).
@@ -98,7 +104,10 @@ pub fn finalize_jit(desc: &CodeDesc, env: &dyn JitEnv) -> Result<JitCode, Finali
             },
             RelocKind::IcCell => match class {
                 FormClass::Absolute => env.ic_cell(s.index).ok_or_else(|| unresolved(s))? as i64,
-                _ => return Err(not_allowed(s)),
+                FormClass::RegisterRelative => {
+                    env.ic_offset(s.index).ok_or_else(|| unresolved(s))?
+                }
+                FormClass::PcRelative => return Err(not_allowed(s)),
             },
             RelocKind::RootIndex => match class {
                 FormClass::RegisterRelative => {
