@@ -985,6 +985,7 @@ ep9_vm::JsonText :: struct JsonText { .. }
 ep9_vm::LazyCompileResult :: type LazyCompileResult = core::result::Result<LazyUnit, CompileFailure>
 ep9_vm::LazyEvalHooks :: field compile_eval: fn(&str, &ep9_bytecode::eval_context::EvalContext) -> LazyCompileResult
 ep9_vm::LazyEvalHooks :: field compile_function: core::option::Option<fn(ep9_bytecode::eval_context::FunctionCtorKind, &str, &str) -> LazyCompileResult>
+ep9_vm::LazyEvalHooks :: field release: core::option::Option<fn()>
 ep9_vm::LazyEvalHooks :: impl core::clone::Clone for LazyEvalHooks
 ep9_vm::LazyEvalHooks :: impl core::clone::TrivialClone for LazyEvalHooks
 ep9_vm::LazyEvalHooks :: impl core::fmt::Debug for LazyEvalHooks

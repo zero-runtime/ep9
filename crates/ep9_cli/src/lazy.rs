@@ -30,11 +30,13 @@ pub(crate) fn hooks(l: LazyEval) -> Option<&'static LazyEvalHooks> {
 static ON: LazyEvalHooks = LazyEvalHooks {
     compile_eval: eval_auto,
     compile_function: None,
+    release: Some(ep9_frontend::release_kept),
 };
 
 static FORCE: LazyEvalHooks = LazyEvalHooks {
     compile_eval: eval_force,
     compile_function: Some(function_force),
+    release: Some(ep9_frontend::release_kept),
 };
 
 fn lazy_result(r: Result<LazyCompiled, CodegenError>) -> LazyCompileResult {

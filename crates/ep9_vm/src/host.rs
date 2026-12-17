@@ -172,6 +172,24 @@ struct LazyEntry {
     id: u64,
     alive: Weak<Shared>,
     hooks: &'static LazyEvalHooks,
+    /// The weak source of [`LazyEvalHooks::release`].
+    release: Option<ep9_heap::RootId>,
+}
+
+/// [`LazyEvalHooks::release`] in a weak source: the source calls it, and so does its drop (the
+/// hooks are replaced, or the heap ends).
+struct Release(fn());
+
+impl Release {
+    fn run(&self) {
+        (self.0)();
+    }
+}
+
+impl Drop for Release {
+    fn drop(&mut self) {
+        self.run();
+    }
 }
 
 std::thread_local! {
@@ -192,13 +210,26 @@ impl Isolate {
     /// form holds U+FDD0 always takes the eager hook. Replaces the hooks set before.
     pub fn set_lazy_eval_hooks(&mut self, hooks: Option<&'static LazyEvalHooks>) {
         let id = self.rt.id;
-        let alive = Rc::downgrade(&self.rt.shared);
-        LAZY_HOOKS.with_borrow_mut(|t| {
+        let heap = &self.rt.heap;
+        let old = LAZY_HOOKS.with_borrow_mut(|t| {
+            let old = t.iter().find(|e| e.id == id).and_then(|e| e.release);
             t.retain(|e| e.id != id && e.alive.strong_count() > 0);
-            if let Some(hooks) = hooks {
-                t.push(LazyEntry { id, alive, hooks });
-            }
+            old
         });
+        if let Some(source) = old {
+            heap.remove_root(source);
+        }
+        let Some(hooks) = hooks else { return };
+        let entry = LazyEntry {
+            id,
+            alive: Rc::downgrade(&self.rt.shared),
+            hooks,
+            release: hooks.release.map(|f| {
+                let release = Release(f);
+                heap.add_weak_source(move |_| release.run())
+            }),
+        };
+        LAZY_HOOKS.with_borrow_mut(|t| t.push(entry));
     }
 }
 

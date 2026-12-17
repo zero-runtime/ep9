@@ -184,18 +184,21 @@ fn lazy_function_force(kind: FunctionCtorKind, params: &str, body: &str) -> Lazy
 static LAZY_ON: LazyEvalHooks = LazyEvalHooks {
     compile_eval: lazy_eval_auto_padded,
     compile_function: None,
+    release: Some(ep9_frontend::release_kept),
 };
 
 /// `--lazy-eval on` of the CLI.
 static LAZY_ON_PLAIN: LazyEvalHooks = LazyEvalHooks {
     compile_eval: lazy_eval_auto,
     compile_function: None,
+    release: Some(ep9_frontend::release_kept),
 };
 
 /// `--lazy-eval force` of the CLI.
 static LAZY_FORCE: LazyEvalHooks = LazyEvalHooks {
     compile_eval: lazy_eval_force,
     compile_function: Some(lazy_function_force),
+    release: Some(ep9_frontend::release_kept),
 };
 
 /// What one run gave.
@@ -853,4 +856,108 @@ print(Reflect.construct(RC, [o(1), o(2), o(3), o(4), o(5), o(6)]).s);
     assert_eq!(off, (vec![], 6));
     assert_eq!(on, (vec![true; 6], 6));
     assert_eq!(force, (vec![true; 6], 6));
+}
+
+// ---- the parse state that the first call uses (A2 PREPARSE) ---------------------------------
+
+/// Runs `src` with force (no GC stress) and checks its lines against off; gives the front end's
+/// counts (parked, resumed, dropped). The run's isolate is gone then, so each state had an end.
+fn kept(src: &'static str, want: &[&str]) -> (u64, u64, u64) {
+    let want: Vec<String> = want.iter().map(ToString::to_string).collect();
+    let off = common::on_big_stack(move || run(src, Mode::Off, false));
+    assert_eq!(off.result, Ok(want.clone()), "{src}");
+    common::on_big_stack(move || {
+        let before = ep9_frontend::keep_counts();
+        let o = run(src, Mode::Force, false);
+        assert_eq!(o.result, Ok(want), "{src}");
+        let c = ep9_frontend::keep_counts();
+        let c = (
+            c.parked - before.parked,
+            c.resumed - before.resumed,
+            c.dropped - before.dropped,
+        );
+        assert_eq!(c.0, c.1 + c.2, "each state has one end: {src}");
+        c
+    })
+}
+
+/// The first call of the newest eval text uses its parse state. A call in another realm, and a
+/// text with lone surrogates (the shim text is the key), do so too.
+#[test]
+fn the_first_call_uses_the_kept_parse_state() {
+    let one = r#"(0, eval)("function t() { return 1 } function u() { return 2 }"); print(t(), u(), t());"#;
+    assert_eq!(kept(one, &["1 2 1"]), (1, 1, 0));
+    let direct = r#"
+function f(a) { eval("var g = function () { return a + new.target }"); return g() }
+print(f("x"));
+"#;
+    assert_eq!(kept(direct, &["xundefined"]), (1, 1, 0));
+    let realm = r#"
+var r = createRealm();
+r.eval("function t() { return this === globalThis }");
+print(Reflect.apply(r.t, undefined, []));
+"#;
+    assert_eq!(kept(realm, &["true"]), (1, 1, 0));
+    let lone = r#"
+(0, eval)("function t() { return '\ud800'.charCodeAt(0) }");
+print(t());
+"#;
+    assert_eq!(kept(lone, &["55296"]), (1, 1, 0));
+}
+
+/// Only the newest text keeps a state: with many texts, one resumes. The others compile anew,
+/// with the same results.
+#[test]
+fn only_the_newest_eval_text_keeps_its_parse_state() {
+    let newest_first = r#"
+(0, eval)("function a() { return 'a' }");
+(0, eval)("function b() { return 'b' }");
+print(b(), a());
+"#;
+    assert_eq!(kept(newest_first, &["b a"]), (2, 1, 1));
+    let oldest_first = r#"
+(0, eval)("function a() { return 'a' }");
+(0, eval)("function b() { return 'b' }");
+print(a(), b());
+"#;
+    assert_eq!(kept(oldest_first, &["a b"]), (2, 0, 2));
+    let many = r#"
+for (var i = 0; i < 100; i++) (0, eval)("function f" + i + "() { return " + i + " }");
+var sum = 0;
+for (var i = 99; i >= 0; i--) sum += globalThis["f" + i]();
+print(sum);
+"#;
+    assert_eq!(kept(many, &["4950"]), (100, 1, 99));
+}
+
+/// A collection, another compile and the end of the isolate drop the state.
+#[test]
+fn a_collection_drops_the_kept_parse_state() {
+    let gc = r#"
+(0, eval)("function t() { return 1 }");
+gc();
+print(t());
+"#;
+    assert_eq!(kept(gc, &["1"]), (1, 0, 1));
+    let function = r#"
+(0, eval)("function t() { return 1 }");
+var f = Function("return 2");
+print(t(), f());
+"#;
+    assert_eq!(kept(function, &["1 2"]), (1, 0, 1));
+    let never = r#"(0, eval)("function t() { return 1 }"); print(typeof t);"#;
+    assert_eq!(kept(never, &["function"]), (1, 0, 1));
+}
+
+/// GC stress: a collection at each allocation drops each state before the first call, so the
+/// call compiles anew. (The other tests of this file compare the lines of these runs.)
+#[test]
+fn gc_stress_keeps_no_parse_state() {
+    let src = r#"(0, eval)("function t() { return { v: 1 } }"); print(t().v);"#;
+    common::on_big_stack(move || {
+        let o = run(src, Mode::Force, true);
+        assert_eq!(o.result, Ok(vec!["1".to_string()]));
+        let c = ep9_frontend::keep_counts();
+        assert_eq!((c.parked, c.resumed, c.dropped), (1, 0, 1));
+    });
 }

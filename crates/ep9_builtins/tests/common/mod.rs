@@ -83,6 +83,7 @@ pub fn lazy_default(iso: &mut Isolate) {
             lazy_eval(&text, ctx, LazyMode::Auto)
         },
         compile_function: None,
+        release: Some(ep9_frontend::release_kept),
     };
     static FORCE: LazyEvalHooks = LazyEvalHooks {
         compile_eval: |source, ctx| lazy_eval(source, ctx, LazyMode::Force),
@@ -93,6 +94,7 @@ pub fn lazy_default(iso: &mut Isolate) {
                 kind, params, body, o, mode,
             ))
         }),
+        release: Some(ep9_frontend::release_kept),
     };
     if FORCE_TARGET {
         guard_the_process();

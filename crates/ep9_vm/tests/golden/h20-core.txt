@@ -921,6 +921,7 @@ embed (not core): #[derive(Clone, Copy, Debug)] pub struct LazyEvalHooks { one l
 embed (not core): #[derive(Clone, Debug, PartialEq, Eq)] pub struct LazyUnit { one line per pub field }
 embed (not core): LazyEvalHooks field 00: pub compile_eval: fn(source: &str, ctx: &EvalContext) -> LazyCompileResult
 embed (not core): LazyEvalHooks field 01: pub compile_function: Option<fn(kind: FunctionCtorKind, params: &str, body: &str) -> LazyCompileResult>
+embed (not core): LazyEvalHooks field 02: pub release: Option<fn()>
 embed (not core): LazyUnit field 00: pub unit: VerifiedUnit
 embed (not core): LazyUnit field 01: pub lazy: bool
 embed (not core): impl Isolate :: pub fn set_lazy_eval_hooks(&mut self, Option<&'static LazyEvalHooks>)
