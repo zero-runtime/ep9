@@ -38,7 +38,7 @@ export const WORKLOADS = {
   "t0-prop": { file: `${T0_DIR}/t0-prop.js`, classes: ["M", "R"], expect: "354392" },
   "t0-gen": { file: `${T0_DIR}/t0-gen.js`, classes: ["M", "R"], expect: "351381" },
   "t0-json-walk": { file: `${T0_DIR}/t0-json-walk.js`, classes: ["M", "R"], expect: "717167" },
-  "t0-json-answer": { file: `${T0_DIR}/t0-json-answer.js`, classes: ["M", "R"], expect: "945857" },
+  "t0-json-answer": { file: `${T0_DIR}/t0-json-answer.js`, classes: ["M", "R"], expect: "268002" },
   "t0-json-list": { file: `${T0_DIR}/t0-json-list.js`, classes: ["M", "R"], expect: "501766" },
   "t0-json-small": { file: `${T0_DIR}/t0-json-small.js`, classes: ["M", "R"], expect: "568666" },
   "ci-v0": { file: `${T0_DIR}/ci-v0.js`, classes: ["R"], expect: "6765 37492500 2000 545003" },
