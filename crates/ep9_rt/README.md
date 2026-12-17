@@ -481,6 +481,12 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
   first read or the first write to the global itself; then node's data property (writable, not
   enumerable, configurable). A write through another receiver (an object that inherits from
   the global, `Reflect.set`) lands on that receiver, as with node's data property.
+  The change from accessor to data property is `settle` (`src/node/lazy_global.rs`, also for
+  `Headers`, `Request`, `Response`, `console`, `structuredClone`, `DOMException` and a write of
+  `process`): it keeps the global object in a fast shape, so the inline caches of global reads
+  stay. The global goes to dictionary mode (correct, slower) when a key behind the lazy one is
+  not configurable (`var` of a classic script) or a symbol, when more than 256 keys are behind
+  it, when the global is not extensible, or when user code changes attributes on it.
 - `node:events` takes an EventTarget in `once`, `on`, `getEventListeners`, `listenerCount`,
   `getMaxListeners`, `setMaxListeners` and `addAbortListener` (node v24.22.1's code). The
   MaxListenersExceededWarning of an EventTarget and of an EventEmitter goes through

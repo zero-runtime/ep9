@@ -656,6 +656,7 @@ export const CHECKS = {
       'module/cjs.rs',
       'node/mod.rs',
       'node/event_target.rs',
+      'node/lazy_global.rs',
       'node/process.rs',
       'node/console.rs',
       'node/inspect.rs',

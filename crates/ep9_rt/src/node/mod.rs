@@ -41,6 +41,7 @@ mod console;
 mod event_target;
 mod fs;
 mod inspect;
+mod lazy_global;
 mod module;
 mod os;
 mod path;
@@ -54,6 +55,8 @@ pub(crate) mod vm;
 pub(crate) use event_target::host_now;
 /// The lazy-global steps of the EventTarget globals, for the fetch globals of `web/fetch/`.
 pub(crate) use event_target::{global_value, set_lazy};
+/// The define of a lazy global as a data property (also for `crate::clone`).
+pub(crate) use lazy_global::settle;
 /// The builtins of `path.posix.resolve` and `path.win32.resolve` for `web/lib/url.js` (its
 /// `n.resolvePosix`, `n.resolveWin32`: node's pathToFileURL resolves the path first).
 pub(crate) use path::resolve as path_resolve;
@@ -526,8 +529,11 @@ fn global_console<'s>(
 ) -> JsResult<Local<'s>> {
     let k = k_of(cx, &args)?;
     let c = get(cx, k, "node:console")?;
-    let g = cx.global();
-    cx.define_property_or_throw(g, "console", PropertyDescriptor::data(c, true, false, true))?;
+    settle(
+        cx,
+        "console",
+        PropertyDescriptor::data(c, true, false, true),
+    )?;
     Ok(c)
 }
 
@@ -539,9 +545,8 @@ fn set_global<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let name = accessor_name(cx, &args)?;
-    let g = cx.global();
-    cx.define_property_or_throw(
-        g,
+    settle(
+        cx,
         name.as_str(),
         PropertyDescriptor::data(args.get(0), true, false, true),
     )?;
