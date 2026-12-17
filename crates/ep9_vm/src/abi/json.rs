@@ -74,7 +74,7 @@ impl<'s> Cx<'s> {
 use super::{JsKey, JsObject};
 use crate::frame::HOLE;
 use crate::object::{self, attr};
-use crate::{call, key, kinds, numconv, property, props, shape, symbol};
+use crate::{call, key, kinds, numconv, property, props, shape, shape_cache, symbol};
 
 impl<'s> Cx<'s> {
     /// SerializeJSONObject ( state, value ) (§25.5.2.5) steps 6 and 8 for a `state` with no
@@ -206,5 +206,95 @@ impl<'s> Cx<'s> {
         }
         call::fast_hit!(20);
         true
+    }
+}
+
+// ---- the member walk with the key text of the shape (H20 part 2; route JSON-KEY-FAST) -------
+
+impl<'s> Cx<'s> {
+    /// [`Cx::json_members`], with the finished text of each key: `member(cx, P, text, Get(o,
+    /// P))`, where `text` is `,` + QuoteJSONString(P) (§25.5.2.3) + `:` in one-byte units, or
+    /// `None` if there is no such text (then `member` quotes P itself). K, each Get, the
+    /// polls, the errors and the objects that the walk declines are those of `json_members`.
+    /// GC point (`[[Get]]`, `member`).
+    ///
+    /// A human fast path (FASTDIFF row `json-key-text`). The isolate keeps K and the text per
+    /// shape from the second object of a shape on, until the next collection; the first one,
+    /// a shape with more than 256 keys or 8 KiB of key text, and a full table take
+    /// `json_members` (every `text` is `None`). `text` stays readable while `member` runs,
+    /// whatever user code it calls.
+    ///
+    /// ```
+    /// # use ep9_vm::{Isolate, IsolateConfig, Local};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// let texts = iso
+    ///     .with_cx(|cx| {
+    ///         let o = cx.new_object();
+    ///         cx.set(o, "a\"b", Local::int32(1), true)?;
+    ///         let mut texts = Vec::new();
+    ///         for _ in 0..2 {
+    ///             assert!(cx.json_shape_members(o, |_, _, text, _| {
+    ///                 texts.push(text.map(<[u8]>::to_vec));
+    ///                 Ok(())
+    ///             })?);
+    ///         }
+    ///         Ok(texts)
+    ///     })
+    ///     .unwrap();
+    /// assert_eq!(texts, [None, Some(br#","a\"b":"#.to_vec())]);
+    /// ```
+    pub fn json_shape_members(
+        &mut self,
+        o: impl Into<Local<'s, JsObject>>,
+        mut member: impl FnMut(&mut Self, Local<'s, JsKey>, Option<&[u8]>, Local<'s>) -> JsResult<()>,
+    ) -> JsResult<bool> {
+        let o = o.into();
+        let ob = o.bits();
+        // The guards of `json_members`.
+        if kinds::cell_kind(ob) != kinds::OBJECT.get()
+            || object::has_elements_cell(ob)
+            || !call::human_fast_paths(self.rt())
+        {
+            return Ok(false);
+        }
+        // S, held in this Rust local for the whole walk: its ShapeId and its keys stay.
+        let s = shape::shape_of(ob);
+        if shape::is_dictionary(s) {
+            return Ok(false);
+        }
+        // This walk's own reference: user code in `member` can collect, which empties the table.
+        let Some(text) = shape_cache::json::text_of(self.rt(), s) else {
+            return self.json_members(o, |cx, k, v| member(cx, k, None, v));
+        };
+        call::fast_hit!(13);
+        call::fast_hit!(21);
+        // EnumerableOwnProperties step 3: the polls of the keys, in one step when the budget
+        // does not end in them.
+        let polls = text.polls;
+        if self.cx.budget > polls.into() {
+            self.cx.budget -= i64::from(polls);
+        } else {
+            for _ in 0..polls {
+                self.poll_interrupt()?;
+            }
+        }
+        for key in &text.keys {
+            // SerializeJSONObject step 8: the poll of each key of K.
+            self.poll_interrupt()?;
+            let k = shape::key_at(s, key.index.into());
+            // Step 8.a, SerializeJSONProperty step 1: Get(O, P), as in `json_members`.
+            let fast = if shape::shape_of(ob) == s && !key.accessor {
+                props::field_get(ob, s, key.field.into())
+            } else {
+                HOLE
+            };
+            let v = if fast != HOLE {
+                fast
+            } else {
+                property::get(self.cx, ob, k)?
+            };
+            member(self, Self::local(k), text.of(key), Self::local(v))?;
+        }
+        Ok(true)
     }
 }

@@ -81,7 +81,7 @@ print(g.JSON.stringify(v) === j(v), g.JSON.stringify(w) === j(w));
             r#"[{"a":3,"b":"array","q\"q":1.5},{"a":3,"b":[3],"q\"q":1.5}] {"a":1,"b":"array","q\"q":0.5}"#,
             "true true",
         ],
-        &["json-members"],
+        &["json-members", "json-key-text"],
         true,
         false,
     ),
@@ -100,7 +100,7 @@ print(m(function () { var a = []; a[0] = { a: a }; return a; }));
             "TypeError: Converting circular structure to JSON",
             "TypeError: Converting circular structure to JSON",
         ],
-        &["json-members"],
+        &["json-members", "json-key-text"],
         true,
         false,
     ),
@@ -123,7 +123,7 @@ var s = JSON.stringify(v), t = JSON.stringify(v); print(s.length, s === t, JSON.
             "72057 true",
             "16661 true true",
         ],
-        &["json-members"],
+        &["json-members", "json-key-text"],
         false,
         false,
     ),
@@ -139,7 +139,7 @@ print(j(v)); print(j(v));
             r#"[{"id":0,"on":true,"q\"q":null,"n":0},{"id":1,"on":false,"q\"q":null,"n":-1},{"id":2,"on":true,"q\"q":null,"n":-2},{"id":3,"on":false,"q\"q":null,"n":-3},{"id":4,"on":true,"q\"q":null,"n":-4},{"id":5,"on":false,"q\"q":null,"n":-5},{"id":6,"on":true,"q\"q":null,"n":-6},{"id":7,"on":false,"q\"q":null,"n":-7}]"#,
             r#"[{"id":0,"on":true,"q\"q":null,"n":0},{"id":1,"on":false,"q\"q":null,"n":-1},{"id":2,"on":true,"q\"q":null,"n":-2},{"id":3,"on":false,"q\"q":null,"n":-3},{"id":4,"on":true,"q\"q":null,"n":-4},{"id":5,"on":false,"q\"q":null,"n":-5},{"id":6,"on":true,"q\"q":null,"n":-6},{"id":7,"on":false,"q\"q":null,"n":-7}]"#,
         ],
-        &["json-members", "json-number"],
+        &["json-members", "json-number", "json-key-text"],
         true,
         true,
     ),
@@ -407,7 +407,7 @@ fn random(seeds: &[u32], calls: u32, stress: u32) {
     });
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     let total = total.into_inner().expect("no panic");
-    for row in ["json-members", "json-number"] {
+    for row in ["json-members", "json-number", "json-key-text"] {
         let n: u64 = total.iter().filter(|(h, _)| *h == row).map(|h| h.1).sum();
         assert!(n > 0, "no random call took {row}");
     }

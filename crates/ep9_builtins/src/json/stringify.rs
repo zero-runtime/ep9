@@ -10,8 +10,9 @@
 //!               primitives -> the text            └─ array  -> serialize_array  ─┴─ property
 //!               a raw JSON object -> its `rawJSON` string, as it is (json-parse-with-source)
 //!   object      no PropertyList, no ReplacerFunction, a plain object: K and each Get from the
-//!               shape and the fields (Cx::json_members); else EnumerableOwnProperties and Get
-//!               (or the PropertyList); then the same member steps for each key (`member`)
+//!               shape and the fields, the quoted key from the shape's text
+//!               (Cx::json_shape_members); else EnumerableOwnProperties and Get (or the
+//!               PropertyList); then the same member steps for each key (`member`)
 //! state       out: the text so far (a JsonText: one-byte until the first code unit above
 //!             0xFF, then two-byte; no Values), indent depth, the cycle stack (a ScratchList:
 //!             the objects being serialized, innermost last)
@@ -450,13 +451,15 @@ fn serialize_object<'s>(
     //    first.)
     state.out.push_ascii(b"{");
     let mut any = false;
-    // Steps 6 and 8 from the shape (JSON-STRINGIFY-FAST, `Cx::json_members`): K and each
-    // Get(value, P) are read from the shape and the fields of a plain object; each member
-    // then takes the steps below (`member`). Not with a PropertyList (its K is the list) or
+    // Steps 6 and 8 from the shape (JSON-STRINGIFY-FAST and JSON-KEY-FAST,
+    // `Cx::json_shape_members`): K and each Get(value, P) are read from the shape and the
+    // fields of a plain object, and the quoted key from the shape's text; each member then
+    // takes the steps below (`member`). Not with a PropertyList (its K is the list) or
     // a ReplacerFunction (the spec steps run for each call).
     if state.property_list.is_none()
         && state.replacer_function.is_undefined()
-        && cx.json_members(value, |cx, p, v| {
+        && cx.json_shape_members(value, |cx, key, text, v| {
+            let p = MemberKey { key, text };
             member(cx, state, value, indent, &mut any, p, v)
         })?
     {
@@ -489,9 +492,18 @@ fn serialize_object<'s>(
         };
         // a. Let strP be ? SerializeJSONProperty(state, P, value): step 1, Get(value, P).
         let v = cx.get(value, p)?;
+        let p = MemberKey { key: p, text: None };
         member(cx, state, value, indent, &mut any, p, v)?;
     }
     close_object(cx, state, indent, any)
+}
+
+/// The key P of a member, and `,` + QuoteJSONString(P) + `:` if the shape has that text
+/// (`Cx::json_shape_members`).
+#[derive(Clone, Copy)]
+struct MemberKey<'s, 't> {
+    key: Local<'s, JsKey>,
+    text: Option<&'t [u8]>,
 }
 
 /// SerializeJSONObject step 8.a after its Get (SerializeJSONProperty steps 2-12 on `v`, the
@@ -503,7 +515,7 @@ fn member<'s>(
     value: Local<'s, JsObject>,
     indent: usize,
     any: &mut bool,
-    p: Local<'s, JsKey>,
+    p: MemberKey<'s, '_>,
     v: Local<'s>,
 ) -> JsResult<()> {
     // a. Let strP be ? SerializeJSONProperty(state, P, value).
@@ -517,21 +529,38 @@ fn member<'s>(
     // The value is resolved first (steps 1-4 of strP: the user code); then, if strP is
     // not undefined, the separator of steps 10-11, the member's key and strP's text go
     // into the buffer.
-    let v = resolve(cx, state, Name::Key(p), value, v)?;
+    let v = resolve(cx, state, Name::Key(p.key), value, v)?;
     if !has_text(cx, v) {
         return Ok(());
     }
-    if *any {
-        state.out.push_ascii(b",");
-    }
-    if !state.gap.is_empty() {
-        newline_indent(cx, state, indent)?;
-    }
-    let s = p.value().as_string().expect("a key of K is a string");
-    quote(cx, state, s)?;
-    state.out.push_ascii(b":");
-    if !state.gap.is_empty() {
-        state.out.push_ascii(b" ");
+    let gap = !state.gap.is_empty();
+    if let Some(text) = p.text
+        && !gap
+        && !state.overflow
+    {
+        // The separator, the quoted key and the colon in one copy.
+        state.out.push_ascii(&text[usize::from(!*any)..]);
+        check_length(cx, state)?;
+    } else {
+        if *any {
+            state.out.push_ascii(b",");
+        }
+        if gap {
+            newline_indent(cx, state, indent)?;
+        }
+        if let Some(text) = p.text
+            && !state.overflow
+        {
+            state.out.push_ascii(&text[1..]);
+            check_length(cx, state)?;
+        } else {
+            let s = p.key.value().as_string().expect("a key of K is a string");
+            quote(cx, state, s)?;
+            state.out.push_ascii(b":");
+        }
+        if gap {
+            state.out.push_ascii(b" ");
+        }
     }
     let wrote = write_value(cx, state, v)?;
     debug_assert!(wrote, "has_text and write_value agree");
@@ -792,6 +821,67 @@ print(t(function () { return JSON.stringify('\u0001'.repeat(10000)); }));
                 "62:49 64:125",
                 "RangeError",
             ]
+        );
+    }
+
+    /// JSON-KEY-FAST: the length limit (MAX_STRING_LENGTH is 64 here) with the key text of the
+    /// shape (from its second walk on): the results of `output_limit_comes_after_user_code`
+    /// and `quote_checks_the_length_before_the_escapes`. Each line has the answers of 4 walks
+    /// of one shape; the first one quotes the key.
+    #[test]
+    fn the_length_limit_is_the_same_with_the_key_text_of_a_shape() {
+        let src = r#"
+function t(f) { try { var s = f(); return s.length + ':' + s.charCodeAt(s.length - 2); } catch (e) { return e === 'S' ? 'sentinel' : e.name; } }
+function four(f) { var a = []; for (var i = 0; i < 4; i++) a.push(t(f)); print(a.join(' ')); }
+function of(k, v) { return function () { var o = {}; o[k] = v; return JSON.stringify(o); }; }
+four(of('a'.repeat(58), 1)); four(of('b'.repeat(59), 1));
+four(of('\n'.repeat(29), 1)); four(of('\n'.repeat(29) + 'x', 1));
+four(of('c'.repeat(63), undefined)); four(of('d'.repeat(63), 1));
+four(function () { var o = {}; Object.defineProperty(o, 'e'.repeat(63), { get: function () { throw 'S'; }, enumerable: true }); return JSON.stringify(o); });
+four(function () { var o = {}; o['f'.repeat(63)] = { get x() { throw 'S'; } }; return JSON.stringify(o); });
+four(function () { var o = {}; o['g'.repeat(63)] = 1; o.h = 2; o.i = { get x() { throw 'S'; } }; return JSON.stringify(o); });
+four(function () { var o = {}; o['j'.repeat(63)] = 1; var a = [o]; a.push(a); return JSON.stringify(a); });
+four(function () { var o = { k: 1 }; o['l'.repeat(45)] = 2; return JSON.stringify(o, null, 1); });
+four(function () { var o = { k: 1 }; o['m'.repeat(46)] = 2; return JSON.stringify(o, null, 1); });
+four(function () { var o = { k: 1 }; o['n'.repeat(52)] = 2; return JSON.stringify(o); });
+four(function () { var o = { k: 1 }; o['o'.repeat(53)] = 2; return JSON.stringify(o); });
+"#;
+        let unit = ep9_frontend::compile(
+            src,
+            SourceOpts::script(Strictness::Sloppy),
+            CompileOptions::default(),
+        )
+        .expect("compiles");
+        let mut iso = Isolate::new(IsolateConfig {
+            builtins: Some(&crate::TABLE),
+            ..IsolateConfig::default()
+        })
+        .expect("an isolate");
+        iso.register_host_function("print", 1, print);
+        OUT.with(|o| o.borrow_mut().clear());
+        iso.with_cx_checkpoint(|cx| cx.run_script(unit, "t.js").map(|_| ()))
+            .map_err(|e| e.message)
+            .expect("no uncaught exception");
+        let out = OUT.with(|o| core::mem::take(&mut *o.borrow_mut()));
+        let want = [
+            "64:49",
+            "RangeError",
+            "64:49",
+            "RangeError",
+            "2:123",
+            "RangeError",
+            "sentinel",
+            "sentinel",
+            "sentinel",
+            "TypeError",
+            "64:10",
+            "RangeError",
+            "64:50",
+            "RangeError",
+        ];
+        assert_eq!(
+            out,
+            want.iter().map(|w| [*w; 4].join(" ")).collect::<Vec<_>>()
         );
     }
 }

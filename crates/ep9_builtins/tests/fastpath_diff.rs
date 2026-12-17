@@ -395,6 +395,17 @@ const INVENTORY: &[FastPath] = &[
                go into the text in place, a double through a buffer on the stack; off: a \
                string cell (Cx::to_string), then its copy",
     },
+    // ---- JSON-KEY-FAST (the switch) ----
+    FastPath {
+        id: "json-key-text",
+        site: "crates/ep9_vm/src/abi/json.rs json_shape_members, \
+               crates/ep9_vm/src/shape_cache/json.rs (from ep9_builtins \
+               json/stringify.rs serialize_object)",
+        off: Off::Switch,
+        what: "the json-members walk with K and the quoted keys from a table by ShapeId, from \
+               the second object of a shape on until the next collection; off: \
+               EnumerableOwnProperties, Get of each key, QuoteJSONString(P)",
+    },
 ];
 
 /// Prints `typeof this`, the count and the joined arguments (the forwarded callee).
@@ -2500,6 +2511,33 @@ const CASES: &[Case] = &[
               for (var i = 0; i < 60; i++) a.push(r() / 1000, r() / r(), r() * r(), r() - 2147483648, a[i] || 0);\n\
               out.push(JSON.stringify(a), JSON.stringify(a) === JSON.stringify(a.map(function (x) { return JSON.rawJSON(String(x)); })));\n\
               print(out.join('|'));",
+        spec: None,
+    },
+    // ---- json-key-text ----
+    Case {
+        path: "json-key-text",
+        name: "many objects of one shape: escapes, two-byte keys, accessors, symbols, a gap, undefined members",
+        src: "var s = Symbol('s'), n = 0;\n\
+              function make(i) { var o = { a: i, 'q\"\\n': 's' + i, u: undefined, '\\u4e2d': i, '\\ud800': null, '\\u00e9': true, '': [] }; o[s] = 1; Object.defineProperty(o, 'h', { value: 1, enumerable: false, configurable: true }); Object.defineProperty(o, 'g', { get: function () { n++; return this.a; }, enumerable: true, configurable: true }); o.z = { a: i, b: { a: -i } }; return o; }\n\
+              var v = []; for (var i = 0; i < 6; i++) v.push(make(i));\n\
+              var out = [JSON.stringify(v), JSON.stringify(v, null, 2), JSON.stringify(v, null, '\\u4e2d'), n];\n\
+              class C { #p = 1; constructor(i) { this.x = i; this.y = this.#p; } } out.push(JSON.stringify([new C(1), new C(2), new C(3)]));\n\
+              delete v[2].a; v[3]['q\"\\n'] = undefined; v[4].more = 1; Object.defineProperty(v[5], 'a', { enumerable: false });\n\
+              out.push(JSON.stringify(v), JSON.stringify(v, ['a', 'q\"\\n']), JSON.stringify(v, function (k, x) { return k === 'z' ? undefined : x; }));\n\
+              print(out.join('|'));",
+        spec: None,
+    },
+    Case {
+        path: "json-key-text",
+        name: "user code in the walk of a shape that has a text: the object, its shape and the table change",
+        src: "var out = [], log = [];\n\
+              function make(i, f) { return { a: i, b: { toJSON: function (k) { log.push(k + i); if (f) f(this); return i; } }, c: i, d: 'd' }; }\n\
+              function run(f) { var v = [make(0), make(1), make(2)], o = make(3, function () { f(o); }); v.push(o, make(4)); for (var r = 0; r < 2; r++) { try { out.push(JSON.stringify(v)); } catch (e) { out.push(e.name); } } }\n\
+              run(function (o) { delete o.c; }); run(function (o) { o.c = 'new'; o.e = 1; }); run(function (o) { o.x = 1; delete o.x; o.d = 'again'; });\n\
+              run(function (o) { Object.defineProperty(o, 'c', { get: function () { return 'got'; } }); }); run(function (o) { Object.defineProperty(o, 'd', { enumerable: false }); });\n\
+              run(function (o) { Object.setPrototypeOf(o, { c: 'proto' }); delete o.c; }); run(function (o) { out.push(JSON.stringify([make(7), make(8), make(9)])); });\n\
+              run(function (o) { for (var i = 0; i < 600; i++) { var x = { a: 1 }; x['k' + i % 40] = 1; x['m' + (i >> 4)] = 2; JSON.stringify([x, x]); } }); run(function (o) { throw new RangeError('x'); }); run(function (o) { o.c = o; });\n\
+              print(out.join('|'), log.join());",
         spec: None,
     },
 ];
