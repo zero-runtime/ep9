@@ -9,11 +9,13 @@
     clippy::panic
 )]
 
+use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use ep9_vm::{Args, Cx, JsObject, JsResult, Local, PropertyDescriptor};
 
-use super::{MAX_TAIL, settle};
+use super::settle;
 use crate::options::{RuntimeOptions, Stdio};
 use crate::runtime::Runtime;
 
@@ -31,14 +33,21 @@ const LAZY: [&str; 10] = [
     "DOMException",
 ];
 
+/// The time guard of [`with_global`]: much more than a run takes.
+const LIMIT: Duration = Duration::from_secs(300);
+
 /// Runs `f` with a cx and the global of a new runtime, on a thread with a large stack (the
-/// getters compile the embedded JS files).
+/// getters compile the embedded JS files). A run that does not end in [`LIMIT`] (a loop of
+/// [`settle`]) fails the test; its thread ends with the test process.
 fn with_global<T: Send + 'static>(
     f: impl for<'s> FnOnce(&mut Cx<'s>, Local<'s, JsObject>) -> JsResult<T> + Send + 'static,
 ) -> T {
-    std::thread::Builder::new()
+    let (alive, ended) = channel::<()>();
+    let run = std::thread::Builder::new()
         .stack_size(64 << 20)
         .spawn(move || {
+            // Dropped when the thread ends, also by a panic: `ended` is disconnected then.
+            let _alive = alive;
             let opts = RuntimeOptions {
                 stdio: Stdio::Capture(Arc::new(Mutex::new(Vec::new()))),
                 ..RuntimeOptions::default()
@@ -52,9 +61,13 @@ fn with_global<T: Send + 'static>(
                 .map_err(|e| e.message)
                 .expect("no throw")
         })
-        .expect("a thread")
-        .join()
-        .expect("the thread ends")
+        .expect("a thread");
+    assert_eq!(
+        ended.recv_timeout(LIMIT),
+        Err(RecvTimeoutError::Disconnected),
+        "time guard: the run did not end in {LIMIT:?}"
+    );
+    run.join().expect("the thread ends")
 }
 
 /// True when the global is in a fast shape.
@@ -123,6 +136,36 @@ fn same_property<'s>(
         && d.writable == want.writable
         && d.enumerable == want.enumerable
         && d.configurable == want.configurable)
+}
+
+/// The own string keys of `g` with their descriptors, on a new object with no prototype.
+fn copy_of<'s>(cx: &mut Cx<'s>, g: Local<'s, JsObject>) -> JsResult<Local<'s, JsObject>> {
+    let copy = cx.new_object_with_proto(Local::null());
+    for key in own_keys(cx, g)? {
+        if let Some(own) = cx.get_own_property(g, key.as_str())? {
+            cx.define_property_or_throw(copy, key.as_str(), own)?;
+        }
+    }
+    Ok(copy)
+}
+
+/// Each own string key of `g` has the fields that it has on `before` ([`copy_of`]). Only
+/// `name`, the lazy global that was read, is different: node's data property now.
+fn assert_only_changed<'s>(
+    cx: &mut Cx<'s>,
+    g: Local<'s, JsObject>,
+    before: Local<'s, JsObject>,
+    name: &str,
+) -> JsResult<()> {
+    let keys = own_keys(cx, before)?;
+    assert!(keys.iter().any(|key| key == name), "{name}");
+    for key in &keys {
+        let want = cx.get_own_property(before, key.as_str())?.unwrap();
+        let same = same_property(cx, g, key, &want)?;
+        assert_eq!(same, key != name, "{key}");
+    }
+    assert_eq!(form(cx, g, name)?, node_form(name));
+    Ok(())
 }
 
 /// A getter of a user key.
@@ -256,7 +299,7 @@ fn user_keys_stay() {
     });
 }
 
-/// Each case that gets the plain define: the results are the same, only the shape is not.
+/// Each case that gets the plain define: the properties are right, the shape is a dictionary.
 #[test]
 fn the_plain_define_gives_the_same_properties() {
     // A key behind the lazy global that is not configurable (`var` of a classic script).
@@ -266,45 +309,83 @@ fn the_plain_define_gives_the_same_properties() {
         cx.define_property_or_throw(g, "fixed", fixed)?;
         cx.define_property_or_throw(g, "b", one())?;
         let keys = own_keys(cx, g)?;
+        let before = copy_of(cx, g)?;
         cx.get(g, "Response")?;
-        assert_eq!(form(cx, g, "Response")?, "data w-c");
-        assert!(same_property(cx, g, "fixed", &fixed)?);
-        assert!(same_property(cx, g, "a", &one())?);
-        assert!(same_property(cx, g, "b", &one())?);
+        assert_only_changed(cx, g, before, "Response")?;
         assert_eq!(own_keys(cx, g)?, keys);
+        assert!(!is_fast(cx, g)?);
         Ok(())
     });
     // A global that is not extensible: a delete could not be taken back.
     with_global(|cx, g| {
         assert!(cx.prevent_extensions(g)?);
         let keys = own_keys(cx, g)?;
+        let before = copy_of(cx, g)?;
         cx.get(g, "Request")?;
+        assert_only_changed(cx, g, before, "Request")?;
         cx.set(g, "Event", Local::number(3.0), true)?;
-        assert_eq!(form(cx, g, "Request")?, "data w-c");
+        assert_eq!(form(cx, g, "Event")?, "data w-c");
         assert_eq!(cx.get(g, "Event")?.as_number(), Some(3.0));
         assert_eq!(own_keys(cx, g)?, keys);
         assert!(!cx.is_extensible(g)?);
+        assert!(!is_fast(cx, g)?);
         Ok(())
     });
-    // More keys behind it than the limit, and a symbol key behind it.
+}
+
+/// A symbol key behind the lazy global is not a case of the plain define: `settle` leaves the
+/// symbol in its place and takes the string keys off and adds them again. The first delete of a
+/// key that is not the last property (the one before the symbol) makes the global a dictionary.
+#[test]
+fn a_symbol_key_behind_keeps_the_properties() {
     with_global(|cx, g| {
         let symbol = cx.new_symbol(Local::undefined())?;
-        cx.define_property_or_throw(g, symbol, one())?;
+        let two = PropertyDescriptor::data(Local::number(2.0), false, true, true);
+        cx.define_property_or_throw(g, symbol, two)?;
         cx.define_property_or_throw(g, "a", one())?;
         let keys = own_keys(cx, g)?;
+        let before = copy_of(cx, g)?;
         cx.get(g, "Headers")?;
-        assert_eq!(form(cx, g, "Headers")?, "data w-c");
+        assert_only_changed(cx, g, before, "Headers")?;
         assert_eq!(own_keys(cx, g)?, keys);
-        assert!(cx.has_own_property(g, symbol)?);
-        for i in 0..=MAX_TAIL {
-            cx.define_property_or_throw(g, format!("k{i}").as_str(), one())?;
-        }
-        let keys = own_keys(cx, g)?;
-        cx.get(g, "DOMException")?;
-        assert_eq!(form(cx, g, "DOMException")?, "data w-c");
-        assert_eq!(own_keys(cx, g)?, keys);
+        let d = cx.get_own_property(g, symbol)?.unwrap();
+        assert_eq!(d.value.and_then(|v| v.as_number()), Some(2.0));
+        assert_eq!(
+            (d.writable, d.enumerable, d.configurable),
+            (Some(false), Some(true), Some(true))
+        );
+        assert!(!is_fast(cx, g)?);
         Ok(())
     });
+}
+
+/// How many string keys are behind `name` in `keys` ([`own_keys`]).
+fn strings_behind(keys: &[String], name: &str) -> usize {
+    let mut from_name = keys.iter().skip_while(|key| *key != name);
+    assert!(from_name.next().is_some(), "{name}");
+    from_name.filter(|key| *key != "@").count()
+}
+
+/// The limit of the keys behind a lazy global, at its 2 sides: with 256 the global stays fast,
+/// with 257 it gets the plain define. The properties are the same on both sides. The number is
+/// written here, not read from `MAX_TAIL`: README.md names it too.
+#[test]
+fn up_to_256_keys_behind_keep_the_global_fast() {
+    for (behind, fast) in [(256, true), (257, false)] {
+        with_global(move |cx, g| {
+            for i in strings_behind(&own_keys(cx, g)?, "Headers")..behind {
+                cx.define_property_or_throw(g, format!("k{i}").as_str(), one())?;
+            }
+            let keys = own_keys(cx, g)?;
+            assert_eq!(strings_behind(&keys, "Headers"), behind);
+            let before = copy_of(cx, g)?;
+            cx.get(g, "Headers")?;
+            assert_only_changed(cx, g, before, "Headers")?;
+            assert_eq!(own_keys(cx, g)?, keys);
+            assert_eq!(is_fast(cx, g)?, fast, "{behind} keys");
+            Ok(())
+        });
+    }
 }
 
 /// A getter that user code saved: called after a delete of the global it adds the property (as
