@@ -9,8 +9,8 @@
 //!   DefineKeyedOwnProperty    -> fast_define_own                                    (cold)
 //!   StaInArrayLiteral         -> fast_sta_in_array_literal                          (cold)
 //!   TestIn                    -> fast_has                                           (cold)
-//! cold body: profile::record_keyed_cold (the value half), then (GetKeyedProperty: cold_get, the
-//!   views) the generic operation (`get_keyed`, ...: an int32 index makes no string key, M4-P3)
+//! cold body: profile::record_keyed_cold (the value half), then (GetKeyedProperty) the views, then
+//!   a private name's case (E8), then `get_keyed`, ... (an int32 index makes no string key, M4-P3)
 //! ```
 //!
 //! **The keyed IC state is the key half** (weak), and only this module writes it:

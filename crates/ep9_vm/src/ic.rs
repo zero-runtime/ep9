@@ -235,7 +235,7 @@ pub(crate) mod hk {
     pub const PROTO_LOAD: i32 = 1;
     /// No object on the chain has the key: undefined.
     pub const MISSING: i32 = 2;
-    /// A new data property {w, e, c}: the target shape (weak) and its field.
+    /// A new data property {w, e, c} (a private name: {w}): the target shape (weak), its field.
     pub const ADD: i32 = 3;
     /// A global site (0x10-0x12): an own data property of the global object, while the
     /// lexical record has the shape in `REF` (weak; no `let`/`const`/`class` shadows it).
@@ -915,10 +915,10 @@ pub(crate) struct Case {
     pub stub: Option<(stub_cache::Op, u64)>,
 }
 
-/// True if `k` is a key the IC may cache: an atom that is not an array index. Every IC case
-/// asks this first. A private name (`#x`, symbol.rs) never reaches IC code: the keyed paths
-/// send it to `slow/private.rs`, and T0 records no keyed IC (C7). The assert keeps that true
-/// when M1 adds keyed ICs.
+/// True if `k` is a key the IC may cache: an atom that is not an array index. Every case of a
+/// named site asks this first. A private name (`#x`, symbol.rs) never reaches it: the keyed
+/// paths send it to `ic/private.rs` and `slow/private.rs`, and its site keeps no IC state (C7).
+/// The assert keeps that true.
 fn cacheable_key(k: u64) -> bool {
     debug_assert!(
         !crate::symbol::is_private_key(k),

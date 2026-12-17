@@ -328,7 +328,7 @@ fn a_private_set_checks_the_representation() {
 
 /// U3: an add hits the transition that the first add of that name to that shape took: the same
 /// shape as the own operation gives. A value that does not fit the new field misses and is right.
-/// An add with no room in the SLOTS cell hits and grows it.
+/// An add with no room in the SLOTS cell misses; the runtime call grows it (counted as a hit).
 #[test]
 fn a_private_define_hits_the_add_transition() {
     each(|p| {

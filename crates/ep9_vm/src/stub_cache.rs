@@ -1,6 +1,6 @@
 //! The megamorphic stub cache (owner M4-P3 IC2; OI-09, H16-Q3): a per-isolate table from
 //! (operation, receiver shape, name) to a handler, probed by the miss path of a megamorphic
-//! named-property site. V8's stub cache, one level.
+//! named-property site, and by each private-name access (`ic/private.rs`). V8's stub cache.
 //!
 //! ```text
 //!  megamorphic site (slot = hole, int32 MEGA)     Runtime::stub_cache (8192 entries, Rust memory)

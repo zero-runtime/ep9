@@ -37,9 +37,9 @@
 //!   for that shape and that name, so a wrong access (a missing name, a second add, a non-object, a
 //!   non-extensible object) finds no entry, or an entry that does not apply, and takes the own
 //!   operation, which throws as before.
-//! - **A hit does not allocate, but for one case:** an add whose new field has no room in the SLOTS
-//!   cell. The cold body misses there. The runtime call ([`define`]) grows the cell and stores
-//!   through the same entry, as the miss path of a named add does ([`super::grow_add`]).
+//! - **A hit does not allocate** (H16:103). An add whose new field has no room in the SLOTS cell
+//!   misses at both places (K13, H16:69). Then the runtime call ([`define`]) grows the cell and
+//!   stores through the same entry, as the miss path of a named add does ([`super::grow_add`]).
 //! - A private name never reads the prototype chain, so no case has a validity cell.
 //! - **No entry** for a proxy (an add asks its `isExtensible` trap), a module namespace or a
 //!   dictionary-mode object (every non-extensible object is one, OM-10). No `Define` entry for a
