@@ -227,6 +227,7 @@ fn function(op: Opcode, caught: bool) -> FunctionCode {
             | Opcode::StaCurrentContextSlot
             | Opcode::LdaCurrentContextSlotStar
             | Opcode::LdaContextSlotStar
+            | Opcode::CreateMappedArguments
     ) {
         // Slot 0 is `x`; slot 1 is an uninitialized `let`.
         let ks = a.b.scope_constant(ScopeId(0));
@@ -345,6 +346,7 @@ fn body(a: &mut Asm, op: Opcode, caught: bool, [x, y, ctx, r]: [Register; 4]) {
             a.get_named(r, "p");
         }
         O::CreateMappedArguments => {
+            a.b.set_mapped_parameters(ScopeId(0), vec![Some(0), None]);
             a.b.create_mapped_arguments().star(r);
             a.get_named(r, "length");
         }
