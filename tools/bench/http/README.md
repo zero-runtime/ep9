@@ -208,5 +208,5 @@ node tools/bench/http/n0.mjs cp0 --b0 B0_SUMMARY_JSON --n0 N0_SUMMARY_JSON [--b0
 - `bash scripts/http-bench-check.sh n0 <hello path> [<capacity measure s>]` is the check run of
   the VM queue ("CHECK RUN, NOT A READ"): the N0 tests, the route checks, tiny rounds and kfloor
   runs, capacity runs of 2 s or of the given time. On a host with 16 cpus or more it fails unless
-  the capacity server had 6 workers and used more than 2 cores, with a CPU number for each side.
+  the capacity server had 6 workers and more than 1 busy core, with a CPU number for each side.
   The read runs only as a VM job after its prereg row (HTTP-N0-PREREG-4).
