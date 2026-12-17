@@ -507,6 +507,8 @@ fn s5_the_end_of_a_batch() {
 
 /// S6: a stopped server lets go of its options object (and so of its `fetch` function) at the sweep
 /// after its last connection, while the run goes on. A server that still listens keeps it.
+/// 1 of the 10 may stay: a stale word on the native stack can hold it (the conservative scan). A
+/// debug build for x86-64 does so for any number of servers. A server that is not let go keeps all.
 #[test]
 fn s6_a_stopped_server_is_garbage() {
     let r = run(
@@ -524,16 +526,16 @@ fn s6_a_stopped_server_is_garbage() {
          const refs = stopped(10);
          const alive = () => refs.filter((r) => r.deref() !== undefined).length;
          let left = 10;
-         for (let i = 0; i < 100 && left > 0; i++) {
+         for (let i = 0; i < 100 && left > 1; i++) {
            await new Promise((resolve) => setTimeout(resolve, 10));
            gc();
            left = alive();
          }
-         print(left, liveRef.deref() !== undefined);
+         print(left <= 1 || left, liveRef.deref() !== undefined);
          live.stop();",
         no_client,
     );
-    assert_eq!((r.status, r.out.as_str()), (0, "0 true\n"));
+    assert_eq!((r.status, r.out.as_str()), (0, "true true\n"));
 }
 
 /// S7, F5: the `Date` text is made once for a second, and it is the text of that second.

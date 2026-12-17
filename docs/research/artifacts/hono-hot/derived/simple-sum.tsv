@@ -1,0 +1,27 @@
+what	host	HR1	HR2	HR3	HR4	HR5
+ns per instruction, B0 shim	arm64	0.0995	0.1063	0.1114	0.1082	0.1095
+ns per instruction, B0 shim	x64	0.0718	0.0714	0.0762	0.0742	0.0818
+node: simple sum, us	arm64	13.1	14.2	15.3	19.6	30.9
+node: measured, us	arm64	47.0	49.9	58.0	80.1	148.6
+node: measured / sum	arm64	3.57	3.51	3.79	4.08	4.81
+node: simple sum, us	x64	12.8	13.4	13.9	16.5	21.2
+node: measured, us	x64	13.9	14.0	15.1	17.5	32.5
+node: measured / sum	x64	1.08	1.04	1.09	1.06	1.53
+ep9 +E8+B1: simple sum, us	arm64	12.4	20.6	20.2	28.3	77.8
+ep9 +E8+B1: measured / sum	arm64	1.37	1.44	1.70	1.73	1.54
+ep9 +E8+B1: simple sum, us	x64	13.1	18.4	18.2	23.8	62.1
+ep9 +E8+B1: x node, sum holds	x64	1.06	0.76	0.83	0.73	0.52
+ep9 +E8+B1: x node, arm64 factor holds	x64	0.77	0.53	0.49	0.43	0.34
+ep9 +L1 L2 L3: simple sum, us	arm64	11.8	14.9	18.2	22.4	59.7
+ep9 +L1 L2 L3: measured / sum	arm64	1.34	1.56	1.70	1.89	1.62
+ep9 +L1 L2 L3: simple sum, us	x64	12.7	14.5	16.9	19.8	48.5
+ep9 +L1 L2 L3: x node, sum holds	x64	1.09	0.96	0.90	0.88	0.67
+ep9 +L1 L2 L3: x node, arm64 factor holds	x64	0.82	0.62	0.53	0.47	0.41
+ep9 all: simple sum, us	arm64	11.8	14.9	18.2	22.1	56.4
+ep9 all: measured / sum	arm64	1.33	1.60	1.63	2.00	1.71
+ep9 all: simple sum, us	x64	12.7	14.5	16.9	19.6	46.1
+ep9 all: x node, sum holds	x64	1.09	0.96	0.89	0.89	0.70
+ep9 all: x node, arm64 factor holds	x64	0.82	0.60	0.55	0.45	0.41
+kIr that fit (sum holds)	x64	64.3	65.7	76.8	110.9	283.6
+ep9 +E8+B1: kIr / what fits	x64	0.83	1.94	1.53	1.77	2.28
+ep9 +L1 L2 L3: kIr / what fits	x64	0.74	1.12	1.30	1.28	1.69
