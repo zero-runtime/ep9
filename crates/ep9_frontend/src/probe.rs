@@ -32,24 +32,23 @@ fn measure<R>(bytes: usize, f: impl FnOnce() -> R) -> (usize, R) {
     (used, result)
 }
 
-/// One step of [`paint`] and [`lowest_change`]: at most 1 page of every target.
+/// One step of [`paint_pages`] and [`first_changed_page`]: at most 1 page of every target.
 const STEP: usize = 4 << 10;
 /// One painted step.
 static PAINTED: [u64; STEP / 8] = [PATTERN; STEP / 8];
 
-/// Fill `[low, high)` with `PATTERN`, one page at a time from the top down (see
-/// [`measure_or_full`] for the order). It copies a page and does not write word by word: at
-/// opt-level 0 the loops over 384 MiB of words took most of the time of `measure_forms`.
+/// Fill `[low, top)` with `PATTERN`, one page at a time from the top down. It copies a page and
+/// does not write word by word: at opt-level 0 the loops over 384 MiB of words took most of the
+/// time of `measure_forms`.
 ///
 /// # Safety
-/// `low` and `high` are 8-aligned, and `[low, high)` is memory of this thread's stack that no live
-/// frame uses, with the frames of this call above it.
+/// `low` is 8-aligned and `top` is at a page start; `[low, top)` is memory of this thread's stack
+/// that no live frame uses, and the frames of this call are above it.
 #[inline(never)]
-unsafe fn paint(low: usize, high: usize) {
-    let mut end = high;
+unsafe fn paint_pages(low: usize, top: usize) {
+    let mut end = top;
     while end > low {
-        // Down to the next page start, so that a step touches 1 page.
-        let start = ((end - 1) & !(STEP - 1)).max(low);
+        let start = end.saturating_sub(STEP).max(low);
         // SAFETY: the caller's contract; a step is at most `STEP` bytes, the size of `PAINTED`.
         unsafe {
             std::ptr::copy_nonoverlapping(
@@ -62,34 +61,34 @@ unsafe fn paint(low: usize, high: usize) {
     }
 }
 
-/// The address of the lowest word of `[low, high)` that is not `PATTERN`, or `high`.
+/// An address in `[low, high]` with `PATTERN` in every word of `[low, address)`: the start of the
+/// first step from `low` up that has another word, or of the last step, which may be a part.
 ///
 /// # Safety
-/// As [`paint`], which has written every word of the region.
+/// `[low, high)` is painted memory of this thread's stack, 8-aligned, below every live frame.
 #[inline(never)]
-unsafe fn lowest_change(low: usize, high: usize) -> usize {
+unsafe fn first_changed_page(low: usize, high: usize) -> usize {
     let mut addr = low;
     while high - addr >= STEP {
-        // SAFETY: the caller's contract: `STEP` initialized bytes, 8-aligned, that nothing writes
-        // during this call.
+        // SAFETY: the caller's contract: `STEP` initialized bytes that nothing writes during this
+        // call.
         let step = unsafe { std::slice::from_raw_parts(addr as *const u64, STEP / 8) };
         if step != PAINTED {
             break;
         }
         addr += STEP;
     }
-    // SAFETY: as above.
-    while addr < high && unsafe { std::ptr::read_volatile(addr as *const u64) } == PATTERN {
-        addr += 8;
-    }
     addr
 }
 
 /// As [`measure`], but reports a full region instead of panicking.
 ///
-/// The stack is touched from the anchor down (reads in the gap, 8 bytes at a time, then the
-/// paint from `high` down to `low`, a page at a time), because Windows commits a thread stack one
-/// guard page at a time from the top and a first touch below the guard page is an access violation.
+/// The stack is touched from the anchor down, 8 bytes at a time (reads in the gap, then the
+/// paint from `high` down to `low`), because Windows commits a thread stack one guard page at
+/// a time from the top and a first touch below the guard page is an access violation. From the
+/// first page start below `high` on, the paint and the scan go page by page in functions of
+/// their own. The 2 loops here keep the locals of this frame: its size is a part of each
+/// measured number.
 #[inline(never)]
 fn measure_or_full<R>(bytes: usize, f: impl FnOnce() -> R) -> (usize, R, bool) {
     let anchor = 0u8;
@@ -97,19 +96,31 @@ fn measure_or_full<R>(bytes: usize, f: impl FnOnce() -> R) -> (usize, R, bool) {
     let low = (sp - bytes) & !7;
     let high = (sp - GAP) & !7;
     let mut addr = sp & !7;
-    while addr > high {
+    while addr > high & !(STEP - 1) {
         addr -= 8;
-        // SAFETY: `[high, sp)` (the gap) lies inside this thread's stack just below the anchor;
-        // a volatile read changes nothing. On Windows it commits the gap pages in order.
-        unsafe { std::ptr::read_volatile(addr as *const u64) };
+        if addr >= high {
+            // SAFETY: `[high, sp)` (the gap) lies inside this thread's stack just below the
+            // anchor; a volatile read changes nothing. On Windows it commits the gap pages in
+            // order.
+            unsafe { std::ptr::read_volatile(addr as *const u64) };
+        } else {
+            // SAFETY: `[low, high)` lies inside this thread's stack (the probe thread has a
+            // 2 GiB stack and `bytes` is at most 1.5 GiB), below the current stack pointer
+            // minus the 16 KiB `GAP`, so no live frame and no red zone uses it. Volatile writes
+            // keep the compiler from eliding or reordering them.
+            unsafe { std::ptr::write_volatile(addr as *mut u64, PATTERN) };
+        }
     }
-    // SAFETY: `[low, high)` lies inside this thread's stack (the probe thread has a 2 GiB stack
-    // and `bytes` is at most 1.5 GiB), below the current stack pointer minus the 16 KiB `GAP`, so
-    // no live frame and no red zone uses it: the frame of `paint` and of the copy lies in the gap.
-    unsafe { paint(low, high) };
+    // SAFETY: `[low, addr)` is the rest of that region, and `addr` is at a page start. The frames
+    // of the call lie in the gap.
+    unsafe { paint_pages(low, addr) };
     let result = black_box(f());
     // SAFETY: as above: reads of this thread's own stack below every live frame.
-    let addr = unsafe { lowest_change(low, high) };
+    let mut addr = unsafe { first_changed_page(low, high) };
+    // SAFETY: as above.
+    while addr < high && unsafe { std::ptr::read_volatile(addr as *const u64) } == PATTERN {
+        addr += 8;
+    }
     (sp.saturating_sub(addr), result, addr == low)
 }
 
