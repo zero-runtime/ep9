@@ -64,7 +64,9 @@ pub enum LoopState {
 /// The result of an async op (stage 4).
 pub(crate) type OpResult = Result<i64, String>;
 
-/// One unit of work of the loop: the host runs one callback for it, then the drain.
+/// One unit of work of the loop: the host runs one callback for it, then the drain. For an
+/// [`Task::Io`] of the HTTP server it runs up to 16 callbacks (the pipelined requests), each with its
+/// drain.
 #[derive(Debug)]
 pub(crate) enum Task {
     Timer(u32),
@@ -140,6 +142,8 @@ struct Core {
     /// The cached time (ms): the last clock read (the start of the iteration, before and after
     /// POLL, in `add_timer`, before an interval callback). It never goes back.
     now: u64,
+    /// The time after the last POLL that looked for new OS events ([`Reactor::saw_io`]).
+    io_seen: u64,
     /// The last id given out (timers and immediates share the ids: the keep table key).
     last_id: u32,
     timers: Timers,
@@ -169,6 +173,7 @@ impl Loop {
         Loop {
             core: RefCell::new(Core {
                 now,
+                io_seen: now,
                 last_id: 0,
                 timers: Timers::default(),
                 immediates: VecDeque::new(),
@@ -296,6 +301,13 @@ impl Loop {
         c.now
     }
 
+    /// How long ago POLL last looked at the sockets: bytes that came since then can wait there, not
+    /// read. A timer of a connection counts to that time, not to now.
+    pub(crate) fn io_age(&self) -> Duration {
+        let now = self.update_now();
+        Duration::from_millis(now - self.core.borrow().io_seen)
+    }
+
     /// Runs `task` unless the host is terminated; `Some` ends the run.
     fn task(&self, host: &mut dyn TurnHost, task: Task) -> Option<Stop> {
         if host.terminated() {
@@ -391,7 +403,7 @@ impl Loop {
         // The kept list: a turn never polls, so nobody else needs it until it is back. An end of
         // the run drops it.
         let mut out = self.polled.take();
-        {
+        let saw_io = {
             let mut r = self.reactor.borrow_mut();
             let mut net = self.net.borrow_mut();
             match timeout {
@@ -405,8 +417,12 @@ impl Loop {
                 }
                 _ => r.wait(timeout, &mut *net, &mut out),
             }
+            r.saw_io()
+        };
+        let now = self.update_now();
+        if saw_io {
+            self.core.borrow_mut().io_seen = now;
         }
-        self.update_now();
         // A termination wakes the wait (`Waker::wake`): stop before anything else runs.
         if host.terminated() {
             return Some(Stop::Terminated);

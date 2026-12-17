@@ -17,7 +17,7 @@
 //!  on_close    the slot is free, its seq goes up        Refused     as in POLL
 //!                                                       Close       the last answer
 //!                                                     sending(id): the socket did not take all bytes
-//!                                                     sweep(now): the timers of each connection
+//!                                                     sweep(now, age): the timers
 //! ```
 //!
 //! - A connection has at most 1 request in flight, so the request slot is a part of the
@@ -604,10 +604,18 @@ impl Http {
         })
     }
 
-    /// The timers at the time `now`. `end` gets each connection whose time is over: with the 408
-    /// bytes for a request that did not come in time (a refusal: write them, end the write side,
-    /// read on), with none for an idle or a refused connection (close it).
-    pub(crate) fn sweep(&mut self, now: Instant, end: &mut dyn FnMut(u32, &'static [u8])) {
+    /// The timers at the time `now`, `age` after the last look at the sockets (`Loop::io_age`): a
+    /// time is over if it was over at that look, as bytes that came later are not read yet. `end`
+    /// gets each connection whose time is over: with the 408 bytes for a request that did not come
+    /// in time (a refusal: write them, end the write side, read on), with none for an idle or a
+    /// refused connection (close it).
+    pub(crate) fn sweep(
+        &mut self,
+        now: Instant,
+        age: Duration,
+        end: &mut dyn FnMut(u32, &'static [u8]),
+    ) {
+        let seen = now.checked_sub(age).unwrap_or(now);
         for (i, slot) in self.conns.iter_mut().enumerate() {
             let Some(open) = &mut slot.open else {
                 continue;
@@ -618,7 +626,7 @@ impl Http {
             let Some(Some(server)) = self.servers.get(open.server as usize) else {
                 continue;
             };
-            let over = |since: Instant, limit| now.saturating_duration_since(since) >= limit;
+            let over = |since: Instant, limit| seen.saturating_duration_since(since) >= limit;
             let header = server.opts.header_timeout;
             let id = u32::try_from(i + 1).unwrap_or(u32::MAX);
             match open.stage {

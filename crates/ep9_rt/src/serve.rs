@@ -1096,7 +1096,7 @@ pub(crate) fn sweep(rt: &Shared) -> Vec<u32> {
     {
         rt.lp.clear_timer(id);
     }
-    http.sweep(Instant::now(), &mut |id, bytes| {
+    http.sweep(Instant::now(), rt.lp.io_age(), &mut |id, bytes| {
         if bytes.is_empty() {
             rt.lp.net_close(id);
         } else {

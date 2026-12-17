@@ -38,6 +38,9 @@ pub(crate) trait Reactor {
     /// `timeout` passes (`None`: no limit; `Some(0)`: no wait, but one IO pass). Moves the
     /// posted tasks into `out`, in post order, after the tasks of the IO pass.
     fn wait(&mut self, timeout: Option<Duration>, io: &mut dyn IoSources, out: &mut Vec<Task>);
+    /// The last wait looked for new OS events. False: it ended before that (work was there already),
+    /// so a socket can have bytes that no IO pass saw.
+    fn saw_io(&self) -> bool;
     /// A handle that other threads use to post tasks to this reactor and to wake it.
     fn waker(&self) -> Waker;
     /// The handle of the IO runtime. The first call makes the runtime (the first listen); an
@@ -282,6 +285,10 @@ impl Reactor for ParkReactor {
             }
             Some(rt) => io_wait(rt, &self.inner, timeout, io, out, &mut self.turn_first),
         }
+    }
+
+    fn saw_io(&self) -> bool {
+        !self.turn_first
     }
 
     fn waker(&self) -> Waker {

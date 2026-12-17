@@ -1281,7 +1281,6 @@ fn behind_js_work(options: &str, first: &str, rest: &str) -> Answer {
 /// JS work that is longer than the idle timeout: the next request of another connection waits in its
 /// socket for that time, and then it gets its answer.
 #[test]
-#[ignore = "fails until its fix: the review of W4-4, finding R2-1"]
 fn e15_js_work_longer_than_the_idle_timeout() {
     let get = "GET /hi HTTP/1.1\r\nHost: h\r\n\r\n";
     let a = behind_js_work("{\"idleTimeoutMs\":1000}", get, get);
@@ -1290,7 +1289,6 @@ fn e15_js_work_longer_than_the_idle_timeout() {
 
 /// The same with the header timeout: the rest of a body came in time, so there is no 408.
 #[test]
-#[ignore = "fails until its fix: the review of W4-4, finding R2-1"]
 fn e15_js_work_longer_than_the_header_timeout() {
     let a = behind_js_work(
         "{\"headerTimeoutMs\":1000}",

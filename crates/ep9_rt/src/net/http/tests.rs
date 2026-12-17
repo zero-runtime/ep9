@@ -1,7 +1,7 @@
 //! Tests H1 to H3 of the HTTP handler (R40 W4-4): the handler flow on loopback sockets (the
 //! harness and the time guard of `net/tests.rs`), and the request slots and the timers of
 //! [`Http`] with given bytes and times (no socket, no sleep). H4: a refused connection. H5: the
-//! bytes that did not leave yet.
+//! bytes that did not leave yet. H6: a sweep behind JS work.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -334,11 +334,20 @@ impl Bare {
             .expect("an answer")
     }
 
-    /// The connections that the sweep at `ms` ends, each with its bytes.
+    /// The connections that the sweep at `ms` ends, each with its bytes. The sockets were looked at
+    /// just before it.
     fn sweep(&mut self, ms: u64) -> Vec<(u32, &'static [u8])> {
+        self.sweep_late(ms, 0)
+    }
+
+    /// [`Bare::sweep`] with the last look at the sockets `age` ms before it.
+    fn sweep_late(&mut self, ms: u64, age: u64) -> Vec<(u32, &'static [u8])> {
         let t = self.at(ms);
         let mut out = Vec::new();
-        self.http.sweep(t, &mut |id, b| out.push((id, b)));
+        self.http
+            .sweep(t, Duration::from_millis(age), &mut |id, b| {
+                out.push((id, b))
+            });
         out
     }
 }
@@ -559,6 +568,24 @@ fn bytes_that_did_not_leave_stop_the_timers_and_the_next_request() {
     assert_eq!(b.http.sent(3, t), None);
     assert_eq!(b.sweep(201_999), []);
     assert_eq!(b.sweep(202_000), [(3, b"".as_slice())]);
+}
+
+/// H6: a timer counts to the last look at the sockets: bytes that came after it are not read yet. The
+/// time of a refusal starts at the sweep that makes it.
+#[test]
+fn the_timers_count_to_the_last_look_at_the_sockets() {
+    let mut b = Bare::new();
+    for id in 1..=2 {
+        assert!(b.accept(id, 0));
+    }
+    assert_eq!(b.feed(2, b"GET / ", 0), Fed::More);
+    // 1 is idle, and 2 waits for the rest of a head; each sweep is behind 3 s of JS work.
+    assert_eq!(b.sweep_late(7_999, 3_000), []);
+    assert_eq!(b.sweep_late(8_000, 3_000), [(1, b"".as_slice())]);
+    assert_eq!(b.sweep_late(62_999, 3_000), []);
+    assert_eq!(b.sweep_late(63_000, 3_000), [(2, timeout_bytes())]);
+    assert_eq!(b.sweep(64_999), []);
+    assert_eq!(b.sweep(65_000), [(2, b"".as_slice())]);
 }
 
 /// A request with no Host (HTTP/1.0) gets the host of the server; HTTP/1.0 closes.
