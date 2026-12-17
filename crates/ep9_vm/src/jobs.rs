@@ -523,9 +523,11 @@ impl PromiseCache {
     }
 
     /// Notes the shape `s` of a promise whose prototype is the current realm's
-    /// %Promise.prototype%, if the promise has no own property.
+    /// %Promise.prototype%, if the promise has no own property. Not a unique shape (the promise
+    /// is the prototype of an object): it holds its promise, and this cache is a root.
     pub fn note_plain(&self, s: u64) {
-        if !shape::is_dictionary(s) && shape::count(s) == 0 {
+        use shape::flag::{DICTIONARY, UNIQUE};
+        if shape::flags(s) & (DICTIONARY | UNIQUE) == 0 && shape::count(s) == 0 {
             self.plain.set(s);
         }
     }

@@ -453,20 +453,20 @@ fn count_up<'s>(cx: &mut Cx<'s>, remaining: Local<'s, JsObject>) -> JsResult<()>
 }
 
 /// The one element function of a call of `Promise.all` for its plain promises
-/// (PROMISE-ALL-FAST): `None` unless `c` is %Promise% and `promise_resolve` the built-in
-/// `Promise.resolve`, both of the current realm. Then Call(`promise_resolve`, `c`, p) of a plain
-/// promise p gives p, and no user code sees the function.
+/// (PROMISE-ALL-FAST), made at the first element that can use it: `None` unless `next` is a
+/// promise whose species path is the built-in one, with the fast paths on
+/// (`Cx::promise_then_element` tests the rest).
 fn plain_element_function<'s>(
     cx: &mut Cx<'s>,
-    c: Local<'s>,
+    next: Local<'s>,
     cap: PromiseCapability<'s>,
-    promise_resolve: Local<'s>,
     list: Local<'s, JsObject>,
     remaining: Local<'s, JsObject>,
 ) -> JsResult<Option<Local<'s>>> {
-    if !c.is_same_bits(&cx.intrinsic(IntrinsicId::Promise))
-        || !cx.is_builtin(promise_resolve, BuiltinId::new(BLOCK, def::RESOLVE))
-    {
+    let plain = next
+        .as_object()
+        .is_some_and(|p| cx.promise_species_is_intrinsic(p, MODULE.id(def::SPECIES)));
+    if !plain {
         return Ok(None);
     }
     let data = record(cx, element::COUNT);
@@ -507,10 +507,13 @@ fn perform_list<'s>(
     rec_set(cx, remaining, 0, Local::number(1.0))?;
     // 3. Let index be 0.
     let mut index = 0.0f64;
-    let on_plain = match kind {
-        Combinator::All => plain_element_function(cx, c, cap, promise_resolve, list, remaining)?,
-        _ => None,
-    };
+    // PROMISE-ALL-FAST: `c` is %Promise% and `promise_resolve` the built-in `Promise.resolve`,
+    // both of the current realm. Then Call(`promise_resolve`, `c`, p) of a plain promise p gives
+    // p, and no user code sees the element function.
+    let fast = kind == Combinator::All
+        && c.is_same_bits(&cx.intrinsic(IntrinsicId::Promise))
+        && cx.is_builtin(promise_resolve, BuiltinId::new(BLOCK, def::RESOLVE));
+    let mut on_plain = None;
     // 4. Repeat,
     loop {
         // a. Let next be ? IteratorStepValue(iteratorRecord).
@@ -530,6 +533,9 @@ fn perform_list<'s>(
         // c. Append undefined to values (errors).
         list_set(cx, list, index, Local::undefined())?;
         // d-n for a plain promise: one reaction with the index (no JS runs in d to m).
+        if fast && on_plain.is_none() {
+            on_plain = plain_element_function(cx, next, cap, list, remaining)?;
+        }
         if let Some(f) = on_plain
             && index <= f64::from(i32::MAX)
             && cx.promise_then_element(next, f, index as i32, cap.reject)
