@@ -355,8 +355,8 @@ impl TurnHost for VmHost<'_> {
             }
             Task::Immediate(id) => self.turn(|cx, k| keep::call(cx, k, id, true)),
             Task::Drain => self.turn(|_, _| Ok(())),
-            // Stage 4: no op and no handle posts these yet.
-            Task::Completion { .. } | Task::Close(_) => Turn::Continue,
+            // Stage 4: no op and no handle posts these yet. W4-4: Task::Io runs the request turn.
+            Task::Completion { .. } | Task::Close(_) | Task::Io { .. } => Turn::Continue,
         }
     }
 
