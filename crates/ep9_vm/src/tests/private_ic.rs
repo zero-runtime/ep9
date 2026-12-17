@@ -14,6 +14,7 @@ use std::sync::mpsc::channel;
 use std::time::Duration;
 
 use ep9_bytecode::{FeedbackSlotKind, FunctionCode, FunctionId, VerifiedUnit};
+use ep9_heap::GlobalHandle;
 
 use super::ic::{
     ADD, MASK, T, below_a_pad, collect_after_a_pad, int, key, method, object_prototype,
@@ -77,6 +78,8 @@ fn program() -> VerifiedUnit {
 struct P {
     t: T,
     stress: bool,
+    /// The cells of [`P::keep`].
+    kept: Vec<GlobalHandle>,
 }
 
 /// What an access did: (hits, misses, fills).
@@ -90,6 +93,13 @@ type Res = Result<u64, String>;
 impl P {
     fn rt(&self) -> &Runtime {
         self.t.rt()
+    }
+
+    /// Roots `v` up to the end of the test: for a cell that only a `Vec` names (the conservative
+    /// scan reads the stack, not the Rust heap).
+    fn keep(&mut self, v: u64) -> u64 {
+        self.kept.push(self.t.keep(v));
+        v
     }
 
     fn call(&mut self, f: &str, args: &[u64]) -> Res {
@@ -212,8 +222,11 @@ fn each(test: fn(&mut P)) {
                     let mut p = P {
                         t: T { iso },
                         stress,
+                        kept: Vec::new(),
                     };
                     test(&mut p);
+                    let kept = std::mem::take(&mut p.kept);
+                    p.t.release_all(kept);
                     p.t.collect();
                     let _ = tx.send(());
                 })
@@ -632,18 +645,21 @@ fn a_non_extensible_object_throws_as_before() {
 fn random_run(p: &mut P, ks: &[u64], vs: &[u64], steps: u32, flush: bool) -> (Vec<Res>, Vec<u64>) {
     let proto = object_prototype(p.rt());
     let objs: Vec<u64> = (0..16)
-        .map(|i| match i % 8 {
-            0 | 1 => p.object(0),
-            2 => p.object(1),
-            3 => p.object(p.in_place()),
-            4 => object::new_array(p.rt(), 2),
-            5 => method(p.rt(), "f"),
-            6 => {
-                let o = p.object(1);
+        .map(|i| {
+            let o = match i % 8 {
+                0 | 1 => p.object(0),
+                2 | 6 => p.object(1),
+                3 => p.object(p.in_place()),
+                4 => object::new_array(p.rt(), 2),
+                5 => method(p.rt(), "f"),
+                _ => object::new_object(p.rt(), proto),
+            };
+            p.keep(o);
+            if i % 8 == 6 {
                 object::new_object(p.rt(), o);
-                o
+                assert!(shape::is_prototype_object(o));
             }
-            _ => object::new_object(p.rt(), proto),
+            o
         })
         .collect();
     let mut x = 0x9E37_79B9_u32;
@@ -679,8 +695,14 @@ fn random_run(p: &mut P, ks: &[u64], vs: &[u64], steps: u32, flush: bool) -> (Ve
 fn the_cached_path_and_the_own_path_agree() {
     each(|p| {
         let steps = if p.stress { 150 } else { 2000 };
-        let ks: Vec<u64> = (0..6).map(|i| p.name(&format!("#k{i}"))).collect();
+        let ks: Vec<u64> = (0..6)
+            .map(|i| {
+                let k = p.name(&format!("#k{i}"));
+                p.keep(k)
+            })
+            .collect();
         let text = key(p.rt(), "text");
+        p.keep(text);
         let vs = [int(1), int(-7), Value::number(2.5).to_bits(), text, TRUE];
         let hits =
             || [Access::Load, Access::Store, Access::Define, Access::Has].map(|a| counts::of(a).0);
