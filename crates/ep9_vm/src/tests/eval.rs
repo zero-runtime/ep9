@@ -1216,3 +1216,173 @@ fn eval_cache_hits_share_one_lone_list() {
         }
     }
 }
+
+// ---- `Cx::run_script_from_code_units` (SHIM-EVALSCRIPT-TOSTRING) ----------------------------
+
+/// A script unit over `src` whose function 0 returns a closure of function 1, `f`, over the
+/// source bytes from the first `function` to the `}` of the first `})` (the Script form of
+/// [`closure_eval_unit`]).
+fn closure_script_unit(src: &str) -> VerifiedUnit {
+    let (start, end) = (super::pos(src, "function"), super::pos(src, "})") + 1);
+    let mut s = Asm::new(FunctionMeta::entry(CodeKind::Script, false, 0));
+    let k = s.b.function_constant(FunctionId(1));
+    s.b.create_closure(k, s.closure, 0);
+    s.b.return_();
+    let mut f = Asm::new(meta("f", 0, 0, start, end));
+    f.b.lda_undefined().return_();
+    let mut u = UnitBuilder::new(src, opts());
+    u.set_function(FunctionId(0), s.finish());
+    u.set_function(FunctionId(1), f.finish());
+    u.finish().unwrap()
+}
+
+/// Runs the unit `make(src)` with `Cx::run_script_from_code_units` and the WTF-16 `units`
+/// (`None`: with `Cx::run_script`), and gives the code units of the toString of the function
+/// it returns (`Cx::function_source_text`) and whether its loaded unit has an `import()`
+/// referrer (`LoadedUnit::script_or_module`; `Cx::run_script` sets none). Checks the heap
+/// after the run.
+fn script_source_units(
+    d: Dispatch,
+    stress: bool,
+    make: fn(&str) -> VerifiedUnit,
+    src: String,
+    units: Option<Vec<u16>>,
+) -> (Vec<u16>, bool) {
+    on_big_stack(move || {
+        let mut iso = super::isolate(config(d, stress));
+        let r = iso.with_cx(|cx| {
+            let unit = make(&src);
+            let f = match &units {
+                Some(units) => cx.run_script_from_code_units(unit, "t.js", units)?,
+                None => cx.run_script(unit, "t.js")?,
+            };
+            let referrer = crate::object::function_info(f.bits())
+                .loaded_unit()
+                .is_some_and(|u| u.script_or_module.is_some());
+            let s = cx.function_source_text(f)?.expect("embedded");
+            let flat = cx.flatten(s)?;
+            let len = cx.string_len(s);
+            let out = (0..len)
+                .filter_map(|i| cx.code_unit_at(flat, i))
+                .collect::<Vec<u16>>();
+            Ok((out, referrer))
+        });
+        iso.collect_garbage();
+        iso.verify_heap().unwrap();
+        r.unwrap()
+    })
+}
+
+/// `Cx::run_script_from_code_units` (SHIM-EVALSCRIPT-TOSTRING; the `$262.evalScript` case of
+/// H05-Q3): a Script unit whose source is the WTF-16 text decoded (U+FFFD for each lone
+/// surrogate) keeps the lone surrogates, so toString gives their code units, and a real U+FFFD
+/// stays. Controls: `Cx::run_script` of the same unit keeps no list (U+FFFD, as before); a unit
+/// whose source is not the decoded text (a comment with a U+FFFD added at its end, or another
+/// char at a lone surrogate's place) keeps no list; a text with no lone surrogate (a real
+/// U+FFFD, and U+FDD0 before hex digits) gives the source as it is. No run has an `import()`
+/// referrer. The unit over the decoded text is also the unit of a text with a real U+FFFD at
+/// each of those places (Codex r1 C1): no check can tell them apart, so the caller passes the
+/// code units the unit came from.
+#[test]
+fn run_script_from_code_units_keeps_the_lone_list() {
+    let text = "// #\n(function f() { return '#\u{FFFD}'; })";
+    let units = units_with(text, 0xDC38);
+    let decoded = String::from_utf16_lossy(&units);
+    let want = units_with("function f() { return '#\u{FFFD}'; }", 0xDC38);
+    let shown: Vec<u16> = "function f() { return '\u{FFFD}\u{FFFD}'; }"
+        .encode_utf16()
+        .collect();
+    let added = format!("{decoded}/*\u{FFFD}*/");
+    let other = decoded.replacen('\u{FFFD}', "?", 1);
+    let plain = "(function f() { return '\u{FFFD}\u{FDD0}d800'; })";
+    let plain_units: Vec<u16> = plain.encode_utf16().collect();
+    let plain_want: Vec<u16> = "function f() { return '\u{FFFD}\u{FDD0}d800'; }"
+        .encode_utf16()
+        .collect();
+    for &d in Dispatch::ALL {
+        for stress in [false, true] {
+            let label = format!("{} stress={stress}", d.name());
+            let run = |src: &str, units: Option<&Vec<u16>>| {
+                script_source_units(
+                    d,
+                    stress,
+                    closure_script_unit,
+                    src.to_string(),
+                    units.cloned(),
+                )
+            };
+            assert_eq!(
+                run(&decoded, Some(&units)),
+                (want.clone(), false),
+                "{label}: the code units"
+            );
+            assert_eq!(
+                run(&decoded, None),
+                (shown.clone(), false),
+                "{label}: run_script keeps no list"
+            );
+            assert_eq!(
+                run(&added, Some(&units)),
+                (shown.clone(), false),
+                "{label}: not the decoded text"
+            );
+            assert_eq!(
+                run(&other, Some(&units)),
+                (shown.clone(), false),
+                "{label}: another char at a lone place"
+            );
+            assert_eq!(
+                run(plain, Some(&plain_units)),
+                (plain_want.clone(), false),
+                "{label}: no lone surrogate"
+            );
+        }
+    }
+}
+
+/// Codex r1 C2 of SHIM-EVALSCRIPT-TOSTRING (and the unit kinds of its row-1 note R1-2): a unit
+/// that is not a Script runs as `Cx::run_script` runs it. An Eval unit (the form of a
+/// `compile_eval` unit) keeps no lone list and gets no `import()` referrer, with or without a
+/// lone surrogate in the code units. Before, the method loaded it with `Cx::load_entry`, which
+/// gives an Eval unit the referrer of the code that runs now (`module::eval_referrer`), and
+/// `import()` in its functions resolved from there; `run_script` gives none.
+#[test]
+fn run_script_from_code_units_runs_other_unit_kinds_as_run_script() {
+    let units = units_with("// #\n(function f() { return '#'; })", 0xD800);
+    let decoded = String::from_utf16_lossy(&units);
+    let shown: Vec<u16> = "function f() { return '\u{FFFD}'; }"
+        .encode_utf16()
+        .collect();
+    let plain = "// a\n(function f() { return 'b'; })";
+    let plain_units: Vec<u16> = plain.encode_utf16().collect();
+    let plain_want: Vec<u16> = "function f() { return 'b'; }".encode_utf16().collect();
+    for &d in Dispatch::ALL {
+        for stress in [false, true] {
+            let label = format!("{} stress={stress}", d.name());
+            let run = |src: &str, units: Option<&Vec<u16>>| {
+                script_source_units(
+                    d,
+                    stress,
+                    closure_eval_unit,
+                    src.to_string(),
+                    units.cloned(),
+                )
+            };
+            assert_eq!(
+                run(&decoded, None),
+                (shown.clone(), false),
+                "{label}: run_script"
+            );
+            assert_eq!(
+                run(&decoded, Some(&units)),
+                (shown.clone(), false),
+                "{label}: a lone surrogate"
+            );
+            assert_eq!(
+                run(plain, Some(&plain_units)),
+                (plain_want.clone(), false),
+                "{label}: no lone surrogate"
+            );
+        }
+    }
+}

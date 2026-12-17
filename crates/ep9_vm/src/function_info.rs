@@ -334,8 +334,8 @@ impl FunctionInfo {
 
     /// [`Self::source_text`], with the byte offset of its start in the unit source and the
     /// lone surrogates in its range (`LoadedUnit::lone`, SHIM-TOSTRING; H05-Q3): the text has
-    /// U+FFFD at each, where the JS string of eval or `Function()` code had that code unit.
-    /// The list is empty for every other unit.
+    /// U+FFFD at each, where the JS string of eval or `Function()` code, or of a Script unit of
+    /// `Cx::run_script_from_code_units`, had that code unit. It is empty for every other unit.
     pub fn source_text_lone(&self) -> Option<(&str, u32, &[crate::unit::LoneUnit])> {
         let text = self.source_text()?;
         let u = self.loaded_unit()?;

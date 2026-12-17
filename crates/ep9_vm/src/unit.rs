@@ -111,7 +111,7 @@ pub(crate) struct LoadedUnit {
     /// The ScriptOrModule of a `CodeKind::Eval` unit (eval code, `Function()`) for `import()` in
     /// it and its functions (`module::EvalReferrer`); set before the push. Else `None`.
     pub script_or_module: Option<crate::module::EvalReferrer>,
-    /// Lone surrogates of eval or `Function()` source ([`LoneUnit`]); set after the push.
+    /// Lone surrogates of the source ([`LoneUnit`] names the units); set after the push.
     pub lone: OnceCell<std::rc::Rc<[LoneUnit]>>,
     strings: Box<[Slot]>,
     consts: Box<[Box<[Slot]>]>,
@@ -279,11 +279,11 @@ impl LoadedUnit {
 }
 
 /// (SHIM-TOSTRING; 07-runtime.md §7, the VM part; H05-Q3) One lone surrogate of the JS string
-/// that an eval or `Function()` unit was compiled from: the unit source (the decoded text, H05
-/// A2) has U+FFFD at the byte offset `at`, where the string had the code unit `unit`.
-/// `Cx::load_kept` keeps the list in [`LoadedUnit::lone`] (`abi/script.rs` `lone_units`), set
-/// once right after the push; the units of eval-cache hits share the list of the kept unit.
-/// `Cx::function_source_text` puts the code units back ([`with_lone_units`]).
+/// that an eval or `Function()` unit, or a Script unit of `Cx::run_script_from_code_units`, was
+/// compiled from: the unit source (the decoded text, H05 A2) has U+FFFD at the byte offset
+/// `at`, where the string had the code unit `unit`. `Cx::load_kept` keeps the list in
+/// [`LoadedUnit::lone`] (`abi/script.rs` `lone_units`), set once right after the push; the
+/// units of eval-cache hits share it. `Cx::function_source_text` puts the code units back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LoneUnit {
     pub at: u32,
@@ -292,7 +292,7 @@ pub(crate) struct LoneUnit {
 
 impl LoadedUnit {
     /// The kept lone surrogates with `start <= at < end` ([`LoneUnit`]): none for a unit that
-    /// keeps no list (every unit but eval or `Function()` code from a string with one).
+    /// keeps no list (every unit but the ones that [`LoneUnit`] names, from a string with one).
     pub fn lone_within(&self, start: u32, end: u32) -> &[LoneUnit] {
         lone_in(self.lone.get().map_or(&[], |l| &l[..]), start, end)
     }
