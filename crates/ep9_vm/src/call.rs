@@ -2035,7 +2035,7 @@ pub(crate) mod fast_hits {
     use core::cell::Cell;
 
     /// The Switch rows of the FASTDIFF inventory, in counter order.
-    pub const NAMES: [&str; 23] = [
+    pub const NAMES: [&str; 24] = [
         "host-entry",
         "forward-apply",
         "forward-call",
@@ -2066,6 +2066,8 @@ pub(crate) mod fast_hits {
         "promise-resolve",
         // PROMISE-FINALLY-FAST (`abi/jobs.rs` promise_finally_fast and its jobs).
         "promise-finally",
+        // PROMISE-ALL-FAST (`abi/jobs.rs` promise_then_element).
+        "promise-all-element",
     ];
 
     thread_local! {
