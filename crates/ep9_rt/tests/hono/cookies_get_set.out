@@ -1,0 +1,8 @@
+GET /get 200 content-type=application/json "{\"a\":\"1\",\"all\":{\"a\":\"1\",\"b\":\"q q\",\"c\":\"あ\",\"__Secure-k\":\"sec\",\"__Host-k\":\"host\",\"e\":\"%zz\",\"f\":\"a=b\",\"g\":\"\"},\"secure\":\"sec\",\"host\":\"host\",\"missing\":true}"
+GET /get 200 content-type=application/json "{\"a\":\"no-space\",\"all\":{\"other\":\"1\",\"a\":\"no-space\",\"b\":\"spaces\"},\"secure\":null,\"host\":null,\"missing\":true}"
+GET /get 200 content-type=application/json "{\"a\":null,\"all\":{},\"secure\":null,\"host\":null,\"missing\":true}"
+GET /set 200 content-type=text/plain; charset=UTF-8;set-cookie=a=v%201%3B%E3%81%82%25; Path=/;set-cookie=b=2; Max-Age=1000; Domain=ex.example; Path=/p; Expires=Thu, 02 Jan 2020 03:04:05 GMT; HttpOnly; Secure; SameSite=Lax; Priority=High; Partitioned;set-cookie=__Secure-k=s; Path=/; Secure;set-cookie=__Host-k=h; Path=/; Secure;set-cookie=zero=; Max-Age=0; Path=/; SameSite=None "set"
+GET /delete 200 content-type=application/json;set-cookie=a=; Max-Age=0; Path=/q;set-cookie=__Secure-k=; Max-Age=0; Path=/; Secure "{\"first\":\"old\",\"second\":\"sec\"}"
+GET /delete 200 content-type=application/json;set-cookie=a=; Max-Age=0; Path=/q;set-cookie=__Secure-k=; Max-Age=0; Path=/; Secure "{\"first\":null,\"second\":null}"
+GET /generate 200 content-type=text/plain;charset=UTF-8 "g=x; Path=/ | g=y"
+GET /none 404 content-type=text/plain; charset=UTF-8 "404 Not Found"
