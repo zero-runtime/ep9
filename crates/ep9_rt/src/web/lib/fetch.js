@@ -1030,6 +1030,9 @@
 
   // webidl.converters['unsigned short'] (no clamp, no range check).
   function unsignedShort(v) {
+    // A whole number of 0 to 65535 is its own value (-0 comes back as -0: out of the range of a
+    // status, as 0 is).
+    if (typeof v === 'number' && (v & 0xFFFF) === v) return v;
     let x = NumberCtor(v);
     if (x !== x || x === 0 || x === Infinity || x === -Infinity) return 0;
     const r = MathFloor(MathAbs(x));
@@ -1038,7 +1041,8 @@
   }
 
   // webidl.converters.ResponseInit (keys in sorted order: headers, status, statusText), into
-  // the new record `s`: hlist is the converted (not yet checked) list when headers is given.
+  // the record `s`: hlist is the converted (not yet checked) list when headers is given. `s` must
+  // be a new record: a key that is undefined (and an empty statusText) leaves its default there.
   function readResponseInit(s, init) {
     if (init != null && !isObject(init)) {
       throw exception(undefined, `Expected ${init} to be one of: Null, Undefined, Object.`);
@@ -1047,9 +1051,9 @@
     let v = o.headers;
     if (v !== undefined) s.hlist = convertHeadersInit(v, undefined, 'undefined.headers');
     v = o.status;
-    s.status = unsignedShort(v === undefined ? 200 : v);
+    if (v !== undefined) s.status = unsignedShort(v);
     v = o.statusText;
-    s.statusText = v === undefined ? '' : byteString(v, undefined, 'undefined.statusText');
+    if (v !== undefined && v !== '') s.statusText = byteString(v, undefined, 'undefined.statusText');
   }
 
   // undici isValidReasonPhrase
@@ -1068,7 +1072,8 @@
     if (status < 200 || status > 599) {
       throw new RangeErrorCtor('init["status"] must be in the range of 200 to 599, inclusive.');
     }
-    if (!isReasonPhrase(s.statusText)) throw new TypeErrorCtor('Invalid statusText');
+    const text = s.statusText;
+    if (text !== '' && !isReasonPhrase(text)) throw new TypeErrorCtor('Invalid statusText');
     const list = normalizeList(s.hlist);
     if (hasBody) {
       if (status === 101 || status === 204 || status === 205 || status === 304) {
@@ -1090,24 +1095,24 @@
         adoptResponse = null;
         return;
       }
-      if (body !== null) body = convertBody(body, 'Response', 'body');
+      // The state of a body that is a handle: read once, no user code runs. A getter of the init
+      // can read or cancel the body, so its flags are tested after readResponseInit.
+      const hs = body === null ? null : handleStateOf(body);
+      if (hs === null && body !== null) body = convertBody(body, 'Response', 'body');
       const s = newResponseState();
       readResponseInit(s, init);
-      if (body === null) {
+      if (hs !== null) {
+        if (hs.disturbed || hs.locked) throw new TypeErrorCtor('Response body object should not be disturbed or locked');
+        initResponse(s, true, null);
+        s.src = hs.src;
+        s.hs = hs;
+        s.h = body;
+      } else if (body === null) {
         initResponse(s, false, null);
       } else {
-        const hs = handleStateOf(body);
-        if (hs !== null) {
-          if (hs.disturbed || hs.locked) throw new TypeErrorCtor('Response body object should not be disturbed or locked');
-          initResponse(s, true, null);
-          s.src = hs.src;
-          s.hs = hs;
-          s.h = body;
-        } else {
-          const src = extractSource(body);
-          initResponse(s, true, contentTypeOf(body, src));
-          s.src = src;
-        }
+        const src = extractSource(body);
+        initResponse(s, true, contentTypeOf(body, src));
+        s.src = src;
       }
       this.#s = s;
     }
