@@ -19,7 +19,9 @@
 //! can use the Rust allocator for its own lists: that is the engine's work, not a request
 //! object, so one run has a heap budget with no collection in it, and one has the default heap.
 //!
-//! `EP9_SERVE_ALLOC_TRACE=1` prints the first 32 allocations of the window with their backtraces.
+//! The ignored test `sorts_the_allocations_by_site` takes a backtrace of each allocation in the
+//! window with no collection: it counts those of the tokio site and prints all others. It is slow;
+//! run it in a debug build: `cargo test ... --test serve_alloc -- --ignored --nocapture`.
 //! This file is the one place of `ep9_rt` with `unsafe` (a `GlobalAlloc` has no other form);
 //! rt-guards.mjs FORBID allows only the lines of these 4 methods.
 
@@ -28,7 +30,7 @@ use std::cell::Cell;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::Path;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
@@ -49,8 +51,13 @@ thread_local! {
 
 /// The allocations of the counted threads.
 static CALLS: AtomicU64 = AtomicU64::new(0);
-/// How many more allocations print a backtrace.
-static TRACES: AtomicU32 = AtomicU32::new(0);
+/// Each counted allocation takes a backtrace.
+static TRACE: AtomicBool = AtomicBool::new(false);
+/// The traced allocations of the tokio site, and all others.
+static TOKIO_DEFER: AtomicU64 = AtomicU64::new(0);
+static OTHER: AtomicU64 = AtomicU64::new(0);
+/// The counters are for one run at a time (`--include-ignored` starts both tests).
+static ONE_RUN: Mutex<()> = Mutex::new(());
 
 fn count(size: usize, align: usize) {
     // `try_with`: no count while the thread-local is being destroyed.
@@ -58,14 +65,16 @@ fn count(size: usize, align: usize) {
         return;
     }
     CALLS.fetch_add(1, Ordering::Relaxed);
-    if TRACES
-        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
-        .is_ok()
-    {
+    if TRACE.load(Ordering::Relaxed) {
         // The capture and the print allocate: they do not count.
         COUNTED.set(false);
-        let at = std::backtrace::Backtrace::force_capture();
-        eprintln!("allocation: size {size} align {align}\n{at}");
+        let at = std::backtrace::Backtrace::force_capture().to_string();
+        if at.contains("defer::Defer>::defer") && at.contains("reactor::io_wait") {
+            TOKIO_DEFER.fetch_add(1, Ordering::Relaxed);
+        } else {
+            OTHER.fetch_add(1, Ordering::Relaxed);
+            eprintln!("allocation: size {size} align {align}\n{at}");
+        }
         COUNTED.set(true);
     }
 }
@@ -129,8 +138,15 @@ fn get<'b>(s: &mut TcpStream, path: &str, buf: &'b mut [u8]) -> &'b str {
     }
 }
 
-/// The count of the window on a runtime with `opts`.
-fn window(mut opts: RuntimeOptions) -> u64 {
+/// Options with a heap budget so large that a run has no collection.
+fn no_collection() -> RuntimeOptions {
+    let mut opts = RuntimeOptions::default();
+    opts.heap.initial_budget = 1 << 30;
+    opts
+}
+
+/// The count of the window on a runtime with `opts`; with `trace`, each allocation is sorted.
+fn window(mut opts: RuntimeOptions, trace: bool) -> u64 {
     let out: Arc<Mutex<Vec<u8>>> = Arc::default();
     opts.stdio = Stdio::Capture(Arc::clone(&out));
     opts.entry =
@@ -180,24 +196,24 @@ fn window(mut opts: RuntimeOptions) -> u64 {
     for _ in 0..WARM_UP {
         assert_eq!(get(&mut s, "/", &mut buf), "Hi");
     }
-    let trace = std::env::var_os("EP9_SERVE_ALLOC_TRACE").is_some_and(|v| v == "1");
-    TRACES.store(if trace { 32 } else { 0 }, Ordering::Relaxed);
+    TRACE.store(trace, Ordering::Relaxed);
     let c0 = calls();
     for _ in 0..WINDOW {
         assert_eq!(get(&mut s, "/", &mut buf), "Hi");
     }
     let c1 = calls();
-    TRACES.store(0, Ordering::Relaxed);
+    TRACE.store(false, Ordering::Relaxed);
     assert_eq!(get(&mut s, "/stop", &mut buf), "stopping");
     let status = rx.recv_timeout(LIMIT).expect("the run ends");
     assert_eq!(status, 0);
     c1 - c0
 }
 
-/// One test, so that no other thread counts in the window. It asserts that the counter works and
+/// It asserts that the counter works and
 /// that each answer is right; the counts are printed (the file doc says why).
 #[test]
 fn prints_the_allocations_of_a_request() {
+    let _one = ONE_RUN.lock().unwrap_or_else(PoisonError::into_inner);
     // A1c: the counter works, and only on a flagged thread.
     let before = calls();
     drop(std::hint::black_box(Box::new([1u8; 64])));
@@ -208,12 +224,27 @@ fn prints_the_allocations_of_a_request() {
     assert_eq!(calls(), before + 1, "the counter works");
 
     // A1b: the default heap (its collections use the Rust allocator).
-    let n = window(RuntimeOptions::default());
+    let n = window(RuntimeOptions::default(), false);
     println!("default heap: {n} allocations in {WINDOW} requests");
 
     // A1: no collection in the run.
-    let mut opts = RuntimeOptions::default();
-    opts.heap.initial_budget = 1 << 30;
-    let n = window(opts);
+    let n = window(no_collection(), false);
     println!("no collection: {n} allocations in {WINDOW} requests");
+}
+
+#[test]
+#[ignore = "slow: a backtrace for each allocation; run it in a debug build"]
+fn sorts_the_allocations_by_site() {
+    let _one = ONE_RUN.lock().unwrap_or_else(PoisonError::into_inner);
+    for _ in 0..3 {
+        let (t0, o0) = (
+            TOKIO_DEFER.load(Ordering::Relaxed),
+            OTHER.load(Ordering::Relaxed),
+        );
+        let n = window(no_collection(), true);
+        let tokio = TOKIO_DEFER.load(Ordering::Relaxed) - t0;
+        let other = OTHER.load(Ordering::Relaxed) - o0;
+        println!("{n} allocations in {WINDOW} requests: tokio defer {tokio}, other {other}");
+        assert_eq!(n, tokio + other, "each allocation is sorted");
+    }
 }
