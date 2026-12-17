@@ -1,0 +1,8 @@
+GET /num/123 200 content-type=text/plain;charset=UTF-8 "number 123"
+GET /num/abc 200 content-type=text/plain;charset=UTF-8 "name abc"
+GET /api 200 content-type=application/json "{\"v\":null}"
+GET /api/v2 200 content-type=application/json "{\"v\":\"v2\"}"
+GET /static/a/b/c.css 200 content-type=text/plain;charset=UTF-8 "static /static/a/b/c.css"
+GET /static/ 200 content-type=text/plain;charset=UTF-8 "static /static/"
+GET /date/2026/12 200 content-type=application/json "{\"y\":\"2026\",\"m\":\"12\"}"
+GET /date/26/12 404 content-type=text/plain; charset=UTF-8 "404 Not Found"

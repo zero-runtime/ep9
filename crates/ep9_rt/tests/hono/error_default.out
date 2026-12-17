@@ -1,0 +1,4 @@
+GET /sync 500 content-type=text/plain; charset=UTF-8 "Internal Server Error"
+GET /async 500 content-type=text/plain; charset=UTF-8 "Internal Server Error"
+GET /mw/x 500 content-type=text/plain; charset=UTF-8 "Internal Server Error"
+GET /ok 200 content-type=text/plain;charset=UTF-8 "fine"

@@ -1,8 +1,14 @@
 // node:vm sandbox sync (R32 rank 1, RT-VM-FAST-CONTEXT): the forwarders read the sandbox with a
 // plain [[Get]], and the entry and exit skip their walks when nothing changed. Each block runs
 // a context several times, with changes to the sandbox or the global between and during runs.
+// Each block is an arrow function that runs at once, so its contexts are garbage when it ends:
+// under --gc-stress (a collection before every allocation) a context that stays alive is walked
+// by every later allocation, and with all 17 kept to the end this file took 950 s of the 1200 s
+// child limit of tests/e2e.rs in a debug build. A plain { } block is not enough: the frame of
+// the file keeps their values to the end.
 const vm = require('node:vm');
 
+(() => {
 // Reads and writes, many runs of one Script.
 const rw = { a: 1 };
 vm.createContext(rw);
@@ -16,7 +22,9 @@ for (let i = 0; i < 4; i++) {
 }
 print('reads and writes', out.join());
 print('loop of reads', vm.runInContext('(function () { var s = 0; for (var i = 0; i < 200; i++) s += a; return s; })()', rw));
+})();
 
+(() => {
 // A context reused after its sandbox changed: a key added, a key deleted, a value changed, a
 // data key made a getter, a key added again.
 const ch = { x: 1 };
@@ -34,7 +42,9 @@ Object.defineProperty(ch, 'y', { get() { reads += 1; return 40 + reads; }, enume
 print('changed 4', probe.runInContext(ch), probe.runInContext(ch), reads);
 ch.x = 'back';
 print('changed 5', probe.runInContext(ch));
+})();
 
+(() => {
 // A getter on the sandbox: read once per read in the context, never by the sync.
 let n = 0;
 const gs = { get g() { n += 1; return n; } };
@@ -45,7 +55,9 @@ for (let i = 0; i < 3; i++) sums.push(readG.runInContext(gs));
 vm.runInContext('0', gs);
 vm.runInContext('0', gs);
 print('getter', sums.join(), n);
+})();
 
+(() => {
 // A deleted key: in the context and in the program.
 const dk = { d: 1, e: 2 };
 vm.createContext(dk);
@@ -56,7 +68,9 @@ delete dk.e;
 print('deleted in program', vm.runInContext('typeof e', dk), Object.keys(dk).join());
 dk.e = 'e2';
 print('added again', vm.runInContext('e', dk));
+})();
 
+(() => {
 // Declarations: a function that replaces a sandbox key, a var that the program changes, a
 // property of this.
 const dc = { f: 1 };
@@ -78,13 +92,17 @@ vm.runInContext("Object.defineProperty(globalThis, 'f2', { value: 3, writable: t
 print('defined', dc.f2, vm.runInContext('f2', dc));
 dc.f2 = 4;
 print('defined then set', vm.runInContext('f2', dc));
+})();
 
+(() => {
 // A run in the same context from inside a run.
 const ne = { k: 0 };
 vm.createContext(ne);
 ne.inner = () => vm.runInContext('k += 1; k', ne);
 print('nested', vm.runInContext('inner() + inner() + k', ne), ne.k, vm.runInContext('k', ne));
+})();
 
+(() => {
 // compileFunction with a parsingContext whose sandbox changed.
 const cf = { q: 1 };
 vm.createContext(cf);
@@ -93,7 +111,9 @@ cf.r = 'r';
 const fq = vm.compileFunction('return [q, typeof r === "undefined" ? "-" : r].join()', [], { parsingContext: cf });
 cf.q = 2;
 print('compileFunction', fq());
+})();
 
+(() => {
 // A Proxy sandbox.
 const target = { p: 1 };
 const px = new Proxy(target, {});
@@ -101,7 +121,9 @@ vm.createContext(px);
 print('proxy', vm.runInContext('p', px), vm.runInContext('p = 2; p', px), target.p);
 target.p2 = 3;
 print('proxy added', vm.runInContext('p2', px), vm.runInContext('p2', px));
+})();
 
+(() => {
 // Symbol keys and many keys.
 const sym = Symbol('s');
 const many = { [sym]: 'sym' };
@@ -112,7 +134,9 @@ print('many', sumMany.runInContext(many), sumMany.runInContext(many), many.t);
 many.m20 = 1000;
 print('many changed', sumMany.runInContext(many));
 print('symbol', vm.runInContext('Object.getOwnPropertySymbols(globalThis).length > 0', many));
+})();
 
+(() => {
 // A key that a main-realm function adds to the sandbox during a run; a function of the context
 // that writes a sandbox key when the program calls it; the exit of a run that throws.
 const ad = { k: 1 };
@@ -131,7 +155,9 @@ try {
   print('threw', e.message);
 }
 print('after throw', th.z, th.w, vm.runInContext('z + w', th));
+})();
 
+(() => {
 // The accessors on the global are strict functions: a function of the context that a sandbox
 // getter or setter calls during the access gets a TypeError for their `caller` and `arguments`
 // (a sloppy accessor would give the main-realm function that read or wrote the key). A write
@@ -167,3 +193,4 @@ try {
 } catch (e) {
   print('setter', e.message, recv === st);
 }
+})();
