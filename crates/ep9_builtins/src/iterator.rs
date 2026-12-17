@@ -340,14 +340,6 @@ impl<'s> From<Option<Local<'s>>> for Resumed<'s> {
     }
 }
 
-/// CreateIteratorResultObject ( value, done ) (§7.4.14).
-fn iter_result<'s>(cx: &mut Cx<'s>, value: Local<'s>, done: bool) -> JsResult<Local<'s>> {
-    let o = cx.new_object();
-    cx.create_data_property_or_throw(o, "value", value)?;
-    cx.create_data_property_or_throw(o, "done", Local::boolean(done))?;
-    Ok(o.value())
-}
-
 /// The well-known symbol `Symbol.<name>`, read from `%Symbol%` (its well-known symbol
 /// properties are non-writable and non-configurable, §20.4.2).
 fn well_known<'s>(cx: &mut Cx<'s>, name: &str) -> JsResult<Local<'s, JsSymbol>> {
@@ -714,7 +706,7 @@ fn wrap_return<'s>(
     // 7. Return ? Call(returnMethod, iterator).
     match call_return(cx, iterator)? {
         Some(r) => Ok(r),
-        None => iter_result(cx, Local::undefined(), true),
+        None => Ok(cx.create_iterator_result(Local::undefined(), true).value()),
     }
 }
 
@@ -936,7 +928,7 @@ fn helper_next<'s>(
     match bits & state::MASK {
         state::RUNNING => return Err(cx.throw_type_error("Generator is already running")),
         // GeneratorState completed: CreateIteratorResultObject(undefined, true).
-        state::DONE => return iter_result(cx, Local::undefined(), true),
+        state::DONE => return Ok(cx.create_iterator_result(Local::undefined(), true).value()),
         _ => {}
     }
     let kind = bits & kind::MASK;
@@ -944,7 +936,7 @@ fn helper_next<'s>(
     if bits & state::LAST != 0 {
         set_state(cx, o, kind | state::DONE)?;
         release(cx, o, kind)?;
-        return iter_result(cx, Local::undefined(), true);
+        return Ok(cx.create_iterator_result(Local::undefined(), true).value());
     }
     set_state(cx, o, kind | state::RUNNING)?;
     let r = resume(cx, o, kind);
@@ -960,8 +952,8 @@ fn helper_next<'s>(
         release(cx, o, kind)?;
     }
     match r? {
-        Resumed::Yield(v) | Resumed::Last(v) => iter_result(cx, v, false),
-        Resumed::Return => iter_result(cx, Local::undefined(), true),
+        Resumed::Yield(v) | Resumed::Last(v) => Ok(cx.create_iterator_result(v, false).value()),
+        Resumed::Return => Ok(cx.create_iterator_result(Local::undefined(), true).value()),
     }
 }
 
@@ -1226,13 +1218,13 @@ fn helper_return<'s>(
                 }
             }
             // d. Return CreateIteratorResultObject(undefined, true).
-            iter_result(cx, Local::undefined(), true)
+            Ok(cx.create_iterator_result(Local::undefined(), true).value())
         }
         // 5-6. GeneratorResumeAbrupt(O, return completion, "Iterator Helper"):
         // GeneratorValidate (executing: a TypeError).
         state::RUNNING => Err(cx.throw_type_error("Generator is already running")),
         // completed: CreateIteratorResultObject(undefined, true).
-        state::DONE => iter_result(cx, Local::undefined(), true),
+        state::DONE => Ok(cx.create_iterator_result(Local::undefined(), true).value()),
         // suspended-yield: the closure resumes with the return completion at its Yield.
         _ => {
             set_state(cx, o, kind | state::RUNNING)?;
@@ -1245,7 +1237,7 @@ fn helper_return<'s>(
             set_state(cx, o, kind | state::DONE)?;
             release(cx, o, kind)?;
             r?;
-            iter_result(cx, Local::undefined(), true)
+            Ok(cx.create_iterator_result(Local::undefined(), true).value())
         }
     }
 }

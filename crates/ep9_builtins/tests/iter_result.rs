@@ -1,6 +1,9 @@
 //! The iterator result object `{ value, done }` (§7.4.14) of every maker: the array, string,
 //! TypedArray, Map, Set and matchAll iterators, the iterator helpers, generators, async
 //! generators and async-from-sync iterators.
+//! Each takes the kept shape of the current realm (ITER-RESULT-SHAPE, hono lever L5:
+//! `ep9_vm` `object::new_iter_result`, `Cx::create_iterator_result`; FASTDIFF row
+//! `iter-result`).
 //! The tests check what user code can see: the keys and their order, the attributes, the
 //! prototype (2 realms too), that each result is a new object, and that a change of one result,
 //! of a literal with the same keys or of %Object.prototype% changes no later result.
@@ -127,6 +130,15 @@ fn isolate(stress: bool) -> Isolate {
     i
 }
 
+/// The `iter-result` hits since the last call (the ep9_vm feature `fastdiff-hits` is on in
+/// this crate's tests).
+fn hits() -> u64 {
+    ep9_vm::internals::take_fastdiff_hits()
+        .into_iter()
+        .find(|(n, _)| *n == "iter-result")
+        .map_or(0, |(_, n)| n)
+}
+
 /// Turns the human fast paths on again before `i` drops (the switch is process-wide, keyed by
 /// the isolate id), collects and verifies the heap.
 fn finish(mut i: Isolate) {
@@ -138,8 +150,8 @@ fn finish(mut i: Isolate) {
     });
 }
 
-/// What one run gave: the logged lines (or the uncaught exception).
-type Run = Result<Vec<String>, String>;
+/// What one run gave: the logged lines (or the uncaught exception) and the hits.
+type Run = (Result<Vec<String>, String>, u64);
 
 /// The start of every script of [`check`]: `show(r)` gives each own key of a result with its
 /// value and attributes, and says if its prototype is not %Object.prototype% of this realm;
@@ -185,31 +197,36 @@ function makers(g) { return g.Function(MAKERS)(); }
 fn run(src: &'static str, on: bool, stress: bool) -> Run {
     guarded(if stress { GUARD_STRESS } else { GUARD }, move || {
         let mut i = isolate(stress);
+        let _ = hits();
         let r = i.with_cx_checkpoint(|cx| {
             cx.set_human_fast_paths(on);
             cx.run_script(compile(&format!("{PRELUDE}{src}")), "iter.js")
                 .map(|_| ())
         });
+        let h = hits();
         let out = take_log();
         finish(i);
-        r.map(|_| out).map_err(|e| e.message)
+        (r.map(|_| out).map_err(|e| e.message), h)
     })
 }
 
-/// One case: (name, script, node's lines).
-type Case = (&'static str, &'static str, &'static [&'static str]);
+/// One case: (name, script, node's lines, `iter-result` hits).
+type Case = (&'static str, &'static str, &'static [&'static str], u64);
 
-/// Runs each case on, off and under GC stress, and checks the lines (node's). It reports every
-/// wrong case, then fails.
+/// Runs each case on, off and under GC stress, and checks the lines (node's) and the exact
+/// hits of each run (0 with the fast paths off): one for each result that §7.4.14 makes, the ones
+/// that a helper or a constructor reads from an inner iterator too. It reports every wrong
+/// case, then fails.
 fn check(cases: &[Case]) {
     let mut bad = Vec::new();
-    for &(name, src, want) in cases {
+    for &(name, src, want, hits) in cases {
         let want: Vec<String> = want.iter().map(|s| s.to_string()).collect();
         for (on, stress) in [(true, false), (false, false), (true, true)] {
-            let out = run(src, on, stress);
-            if out.as_ref() != Ok(&want) {
+            let (out, h) = run(src, on, stress);
+            let want_hits = if on { hits } else { 0 };
+            if out.as_ref() != Ok(&want) || h != want_hits {
                 bad.push(format!(
-                    "{name}: on {on} stress {stress}: {out:?}; want {want:?}"
+                    "{name}: on {on} stress {stress}: {out:?} hits {h}; want {want:?} hits {want_hits}"
                 ));
             }
         }
@@ -232,6 +249,7 @@ fn each_maker_gives_a_new_plain_object_with_value_and_done() {
                 "value=undefined wec, done=true wec",
                 "value=undefined wec, done=true wec",
             ],
+            4,
         ),
         (
             "keys",
@@ -242,6 +260,7 @@ fn each_maker_gives_a_new_plain_object_with_value_and_done() {
                 "value=undefined wec, done=true wec",
                 "value=undefined wec, done=true wec",
             ],
+            4,
         ),
         (
             "entries",
@@ -252,6 +271,7 @@ fn each_maker_gives_a_new_plain_object_with_value_and_done() {
                 "value=undefined wec, done=true wec",
                 "value=undefined wec, done=true wec",
             ],
+            4,
         ),
         (
             "string",
@@ -262,6 +282,7 @@ fn each_maker_gives_a_new_plain_object_with_value_and_done() {
                 "value=undefined wec, done=true wec",
                 "value=undefined wec, done=true wec",
             ],
+            4,
         ),
         (
             "typed",
@@ -272,6 +293,7 @@ fn each_maker_gives_a_new_plain_object_with_value_and_done() {
                 "value=undefined wec, done=true wec",
                 "value=undefined wec, done=true wec",
             ],
+            7,
         ),
         (
             "map",
@@ -282,6 +304,7 @@ fn each_maker_gives_a_new_plain_object_with_value_and_done() {
                 "value=undefined wec, done=true wec",
                 "value=undefined wec, done=true wec",
             ],
+            4,
         ),
         (
             "set",
@@ -292,6 +315,7 @@ fn each_maker_gives_a_new_plain_object_with_value_and_done() {
                 "value=undefined wec, done=true wec",
                 "value=undefined wec, done=true wec",
             ],
+            4,
         ),
         (
             "matchAll",
@@ -302,6 +326,7 @@ fn each_maker_gives_a_new_plain_object_with_value_and_done() {
                 "value=undefined wec, done=true wec",
                 "value=undefined wec, done=true wec",
             ],
+            4,
         ),
         (
             "helperMap",
@@ -312,6 +337,7 @@ fn each_maker_gives_a_new_plain_object_with_value_and_done() {
                 "value=undefined wec, done=true wec",
                 "value=undefined wec, done=true wec",
             ],
+            6,
         ),
         (
             "helperFilter",
@@ -322,6 +348,7 @@ fn each_maker_gives_a_new_plain_object_with_value_and_done() {
                 "value=undefined wec, done=true wec",
                 "value=undefined wec, done=true wec",
             ],
+            7,
         ),
         (
             "helperTake",
@@ -332,6 +359,7 @@ fn each_maker_gives_a_new_plain_object_with_value_and_done() {
                 "value=undefined wec, done=true wec",
                 "value=undefined wec, done=true wec",
             ],
+            5,
         ),
         (
             "helperDrop",
@@ -342,6 +370,7 @@ fn each_maker_gives_a_new_plain_object_with_value_and_done() {
                 "value=undefined wec, done=true wec",
                 "value=undefined wec, done=true wec",
             ],
+            7,
         ),
         (
             "helperFlatMap",
@@ -352,6 +381,7 @@ fn each_maker_gives_a_new_plain_object_with_value_and_done() {
                 "value=undefined wec, done=true wec",
                 "value=undefined wec, done=true wec",
             ],
+            9,
         ),
         (
             "generator",
@@ -362,6 +392,7 @@ fn each_maker_gives_a_new_plain_object_with_value_and_done() {
                 "value=undefined wec, done=true wec",
                 "value=undefined wec, done=true wec",
             ],
+            4,
         ),
         (
             "an array iterator over an array-like object and one that grows",
@@ -373,6 +404,7 @@ fn each_maker_gives_a_new_plain_object_with_value_and_done() {
                 "value=obj wec, done=false wec value=undefined wec, done=true wec",
                 "value=undefined wec, done=true wec",
             ],
+            6,
         ),
         (
             "values of each type",
@@ -391,6 +423,7 @@ fn each_maker_gives_a_new_plain_object_with_value_and_done() {
                 "value=10 wec, done=false wec",
                 "value=undefined wec, done=true wec",
             ],
+            12,
         ),
         (
             "a generator: return before the start, next after the end",
@@ -400,6 +433,7 @@ fn each_maker_gives_a_new_plain_object_with_value_and_done() {
                 "value=undefined wec, done=true wec",
                 "value=undefined wec, done=true wec",
             ],
+            3,
         ),
         (
             "a generator: return at a yield, return after the end",
@@ -410,6 +444,7 @@ fn each_maker_gives_a_new_plain_object_with_value_and_done() {
                 "value=2.5 wec, done=true wec",
                 "value=\"again\" wec, done=true wec",
             ],
+            3,
         ),
         (
             "a generator: a yield in finally, then the return value",
@@ -420,6 +455,7 @@ fn each_maker_gives_a_new_plain_object_with_value_and_done() {
                 "value=\"v\" wec, done=true wec",
                 "value=undefined wec, done=true wec",
             ],
+            4,
         ),
         (
             "a generator: throw at a yield that is caught",
@@ -429,6 +465,7 @@ fn each_maker_gives_a_new_plain_object_with_value_and_done() {
                 "value=\"t\" wec, done=false wec",
                 "value=undefined wec, done=true wec",
             ],
+            3,
         ),
         (
             "yield * gives the result object of the inner iterator as it is",
@@ -437,6 +474,7 @@ fn each_maker_gives_a_new_plain_object_with_value_and_done() {
                 "true value=\"i\" wec, done=false wec, x=1 wec",
                 "value=\"end\" wec, done=true wec",
             ],
+            1,
         ),
         (
             "return of a helper: before the start, at a yield, after the end",
@@ -448,11 +486,13 @@ fn each_maker_gives_a_new_plain_object_with_value_and_done() {
                 "value=undefined wec, done=true wec",
                 "value=undefined wec, done=true wec",
             ],
+            6,
         ),
         (
             "return of Iterator.from with no inner return",
             "var w = Iterator.from({ next: function () { return { done: true }; } }); log(show(w.return())); log(show(w.next()).slice(0, 4));",
             &["value=undefined wec, done=true wec", "done"],
+            1,
         ),
         (
             "an async generator",
@@ -464,6 +504,7 @@ fn each_maker_gives_a_new_plain_object_with_value_and_done() {
                 "3 value=undefined wec, done=true wec",
                 "4 value=\"v\" wec, done=true wec",
             ],
+            5,
         ),
         (
             "an async generator: then of the result objects",
@@ -475,6 +516,7 @@ fn each_maker_gives_a_new_plain_object_with_value_and_done() {
                 "get then: value=\"r\" wec, done=true wec",
                 "got value=\"r\" wec, done=true wec",
             ],
+            2,
         ),
         (
             "async-from-sync: for await over a sync iterable",
@@ -487,6 +529,7 @@ fn each_maker_gives_a_new_plain_object_with_value_and_done() {
                 "get then: value=undefined wec, done=true wec",
                 "end",
             ],
+            6,
         ),
         (
             "async-from-sync: yield * of a sync iterator with no return",
@@ -500,6 +543,7 @@ fn each_maker_gives_a_new_plain_object_with_value_and_done() {
                 "get then: value=\"v\" wec, done=true wec",
                 "got value=\"v\" wec, done=true wec",
             ],
+            4,
         ),
         (
             "Array.fromAsync of a sync iterable",
@@ -510,6 +554,7 @@ fn each_maker_gives_a_new_plain_object_with_value_and_done() {
                 "get then: value=undefined wec, done=true wec",
                 "got [1,\"two\"]",
             ],
+            6,
         ),
         (
             "for-of, spread, destructuring and Array.from",
@@ -530,6 +575,7 @@ fn each_maker_gives_a_new_plain_object_with_value_and_done() {
                 "helperFlatMap 1,\"f\" [1,\"f\"] [1,\"f\"] 1 \"f\"",
                 "generator \"y\" [\"y\"] [\"y\"] \"y\" undefined",
             ],
+            194,
         ),
     ];
     check(cases);
@@ -557,6 +603,7 @@ fn a_change_of_one_result_does_not_change_the_next_ones() {
                 "value=\"y\" wec, done=false wec",
                 "value=\"r\" wec, done=true wec",
             ],
+            15,
         ),
         (
             "a third key and an index key",
@@ -575,6 +622,7 @@ fn a_change_of_one_result_does_not_change_the_next_ones() {
                 "value=\"y\" wec, done=false wec",
                 "value=\"r\" wec, done=true wec",
             ],
+            15,
         ),
         (
             "70 more keys",
@@ -593,6 +641,7 @@ fn a_change_of_one_result_does_not_change_the_next_ones() {
                 "value=\"y\" wec, done=false wec",
                 "value=\"r\" wec, done=true wec",
             ],
+            15,
         ),
         (
             "done becomes an accessor",
@@ -611,6 +660,7 @@ fn a_change_of_one_result_does_not_change_the_next_ones() {
                 "value=\"y\" wec, done=false wec",
                 "value=\"r\" wec, done=true wec",
             ],
+            15,
         ),
         (
             "freeze",
@@ -629,6 +679,7 @@ fn a_change_of_one_result_does_not_change_the_next_ones() {
                 "value=\"y\" wec, done=false wec",
                 "value=\"r\" wec, done=true wec",
             ],
+            15,
         ),
         (
             "value becomes read-only",
@@ -647,6 +698,7 @@ fn a_change_of_one_result_does_not_change_the_next_ones() {
                 "value=\"y\" wec, done=false wec",
                 "value=\"r\" wec, done=true wec",
             ],
+            15,
         ),
         (
             "the prototype becomes null",
@@ -665,6 +717,7 @@ fn a_change_of_one_result_does_not_change_the_next_ones() {
                 "value=\"y\" wec, done=false wec",
                 "value=\"r\" wec, done=true wec",
             ],
+            15,
         ),
         (
             "the result becomes a prototype",
@@ -691,6 +744,7 @@ fn a_change_of_one_result_does_not_change_the_next_ones() {
                 "value=\"y\" wec, done=false wec",
                 "value=\"r\" wec, done=true wec",
             ],
+            15,
         ),
         (
             "other types of values",
@@ -709,6 +763,7 @@ fn a_change_of_one_result_does_not_change_the_next_ones() {
                 "value=\"y\" wec, done=false wec",
                 "value=\"r\" wec, done=true wec",
             ],
+            15,
         ),
     ];
     check(cases);
@@ -717,7 +772,7 @@ fn a_change_of_one_result_does_not_change_the_next_ones() {
 /// Literals `{ value, done }` with small integers come first, then results with other types of
 /// values; %Object.prototype% has setters or read-only properties `value` and `done` (a define
 /// calls no setter), is frozen, or changes; the root of the shape tree has no free place
-/// (70 live literals with other first keys).
+/// (no hit then: the spec steps make the object).
 #[test]
 fn user_shapes_and_a_changed_object_prototype_do_not_change_a_result() {
     let cases: &[Case] = &[
@@ -734,6 +789,7 @@ fn user_shapes_and_a_changed_object_prototype_do_not_change_a_result() {
                 "01 191",
                 "\"w\"1 1.5\"x\"",
             ],
+            6,
         ),
         (
             "literals { done, value } keep their order",
@@ -743,6 +799,7 @@ fn user_shapes_and_a_changed_object_prototype_do_not_change_a_result() {
                 "value=1 wec, done=false wec",
                 "done=1 wec, value=2 wec",
             ],
+            1,
         ),
         (
             "setters on Object.prototype are not called",
@@ -763,6 +820,7 @@ fn user_shapes_and_a_changed_object_prototype_do_not_change_a_result() {
                 "helperFlatMap value=1 wec, done=false wec | value=\"f\" wec, done=false wec",
                 "generator value=\"y\" wec, done=false wec | value=\"r\" wec, done=true wec",
             ],
+            43,
         ),
         (
             "read-only data properties on Object.prototype",
@@ -783,6 +841,7 @@ fn user_shapes_and_a_changed_object_prototype_do_not_change_a_result() {
                 "helperFlatMap value=1 wec, done=false wec | value=\"f\" wec, done=false wec",
                 "generator value=\"y\" wec, done=false wec | value=\"r\" wec, done=true wec",
             ],
+            43,
         ),
         (
             "Object.prototype is frozen",
@@ -803,6 +862,7 @@ fn user_shapes_and_a_changed_object_prototype_do_not_change_a_result() {
                 "helperFlatMap value=1 wec, done=false wec | value=\"f\" wec, done=false wec",
                 "generator value=\"y\" wec, done=false wec | value=\"r\" wec, done=true wec",
             ],
+            43,
         ),
         (
             "Object.prototype changes between 2 results",
@@ -812,6 +872,7 @@ fn user_shapes_and_a_changed_object_prototype_do_not_change_a_result() {
                 "value=2 wec, done=false wec 5",
                 "value=3 wec, done=false wec undefined",
             ],
+            3,
         ),
         (
             "70 live literals with other first keys before the first result",
@@ -833,6 +894,7 @@ fn user_shapes_and_a_changed_object_prototype_do_not_change_a_result() {
                 "generator value=\"y\" wec, done=false wec | value=\"r\" wec, done=true wec",
                 "70 a69=1 wec, b=2 wec value=1 wec, done=2 wec",
             ],
+            0,
         ),
         (
             "70 live literals with other first keys after the first result",
@@ -843,6 +905,7 @@ fn user_shapes_and_a_changed_object_prototype_do_not_change_a_result() {
                 "value=undefined wec, done=true wec",
                 "70 a69=1 wec, b=2 wec value=1 wec, done=2 wec",
             ],
+            3,
         ),
     ];
     check(cases);
@@ -865,6 +928,7 @@ fn a_result_belongs_to_the_realm_of_its_maker() {
                 "map ABABAB ABABAB ABABAB",
                 "set ABABAB ABABAB ABABAB",
             ],
+            144,
         ),
         (
             "made in one realm, called from the other, 3 times in turns: matchAll helperMap helperFilter helperTake helperDrop helperFlatMap generator",
@@ -878,9 +942,10 @@ fn a_result_belongs_to_the_realm_of_its_maker() {
                 "helperFlatMap ABABAB ABABAB ABABAB",
                 "generator ABABAB ABABAB ABABAB",
             ],
+            210,
         ),
         (
-            "async generators and Array.fromAsync of 2 realms",
+            "async generators of 2 realms",
             "var other = createRealm(), P1 = other.Object.prototype, A = makers(globalThis), B = makers(other); function of(r) { return gpo(r) === P0 ? 'A' : gpo(r) === P1 ? 'B' : '?'; } var nextB = other.Function('it', 'return it.next();'), nextA = function (it) { return it.next(); }; var mk = 'return (async function* () { yield 1; return 2; })()'; var a = Function(mk)(), b = other.Function(mk)(); function p(n) { return function (r) { log(n, of(r), r.value, r.done); }; } a.next().then(p('a1')); nextB(a).then(p('a2')); nextB(a).then(p('a3')); b.next().then(p('b1')); nextB(b).then(p('b2')); b.return(3).then(p('b3'));",
             &[
                 "a1 A 1 false",
@@ -890,6 +955,7 @@ fn a_result_belongs_to_the_realm_of_its_maker() {
                 "b2 B 2 true",
                 "b3 B 3 true",
             ],
+            6,
         ),
         (
             "next of the other realm on an iterator of this realm",
@@ -903,21 +969,25 @@ fn a_result_belongs_to_the_realm_of_its_maker() {
                 "matchAll B A A B",
                 "helperMap B A A B",
             ],
+            38,
         ),
         (
             "yield of a generator of the other realm",
             "var other = createRealm(), P1 = other.Object.prototype, A = makers(globalThis), B = makers(other); function of(r) { return gpo(r) === P0 ? 'A' : gpo(r) === P1 ? 'B' : '?'; } var nextB = other.Function('it', 'return it.next();'), nextA = function (it) { return it.next(); }; var a = A.generator(), b = B.generator(); for (var i = 0; i < 3; i++) log(of(b.next.call(a)), of(a.next.call(b)));",
             &["A B", "B A", "B A"],
+            6,
         ),
         (
             "a throw in the other realm, then a result of this realm",
             "var other = createRealm(), P1 = other.Object.prototype, A = makers(globalThis), B = makers(other); function of(r) { return gpo(r) === P0 ? 'A' : gpo(r) === P1 ? 'B' : '?'; } var nextB = other.Function('it', 'return it.next();'), nextA = function (it) { return it.next(); }; for (var i = 0; i < 2; i++) { try { B.map().next.call(1); } catch (e) { log(e instanceof other.TypeError); } log(of(A.map().next()), of(B.map().next())); }",
             &["true", "A B", "true", "A B"],
+            4,
         ),
         (
             "literals of both realms",
             "var other = createRealm(), P1 = other.Object.prototype, A = makers(globalThis), B = makers(other); function of(r) { return gpo(r) === P0 ? 'A' : gpo(r) === P1 ? 'B' : '?'; } var nextB = other.Function('it', 'return it.next();'), nextA = function (it) { return it.next(); }; var lb = other.Function('return { value: 1, done: 2 };'); for (var i = 0; i < 2; i++) log(of(A.array().next()), of(lb()), of(B.array().next()), of({ value: 1, done: 2 }));",
             &["A B B A", "A B B A"],
+            4,
         ),
     ];
     check(cases);
@@ -939,17 +1009,25 @@ fn allocated(src: &'static str, on: bool) -> u64 {
     })
 }
 
-/// The bytes of a result: one `next()` of a finished array iterator makes one result and nothing
-/// else. Measured as the difference between 20,000 and 10,000 calls of the same loop, so the
-/// script's own cells cancel out.
+/// The bytes that one `next()` of a finished array iterator may allocate: a result object with
+/// 2 slots is 40 bytes.
+const MAX_BYTES: f64 = 48.0;
+
+/// The size of a result: one `next()` of a finished array iterator makes one result and nothing
+/// else. With the fast paths off, and before ITER-RESULT-SHAPE, it takes 56 bytes (4 slots).
+/// Measured as the difference between 200,000 and 100,000 calls of the same loop, so the
+/// script's own cells cancel out; the heap counts whole holes, so a count is good to 1 byte.
 #[test]
-fn the_bytes_of_a_result() {
-    let ten = "var it = [].values(); it.next(); for (var i = 0; i < 10000; i++) it.next();";
-    let twenty = "var it = [].values(); it.next(); for (var i = 0; i < 20000; i++) it.next();";
-    let per_call = |on| (allocated(twenty, on) - allocated(ten, on)) / 10_000;
+fn a_result_takes_at_most_48_bytes() {
+    let one = "var it = [].values(); it.next(); for (var i = 0; i < 100000; i++) it.next();";
+    let two = "var it = [].values(); it.next(); for (var i = 0; i < 200000; i++) it.next();";
+    let per_call = |on| (allocated(two, on) - allocated(one, on)) as f64 / 100_000.0;
     let (fast, spec) = (per_call(true), per_call(false));
     println!(
         "bytes per next() of a finished array iterator: {fast} on, {spec} with the fast paths off"
     );
-    assert!(fast > 0 && spec > 0);
+    assert!(
+        fast <= MAX_BYTES,
+        "{fast} bytes per call, more than {MAX_BYTES}"
+    );
 }

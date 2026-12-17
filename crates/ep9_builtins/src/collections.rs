@@ -366,14 +366,6 @@ fn requires_new<'s>(cx: &mut Cx<'s>, name: &str) -> ep9_vm::Throw {
     cx.throw_type_error(&msg)
 }
 
-/// CreateIteratorResultObject(value, done) (§7.4.14).
-fn iter_result<'s>(cx: &mut Cx<'s>, value: Local<'s>, done: bool) -> JsResult<Local<'s>> {
-    let o = cx.new_object();
-    cx.create_data_property_or_throw(o, "value", value)?;
-    cx.create_data_property_or_throw(o, "done", Local::boolean(done))?;
-    Ok(o.value())
-}
-
 /// How AddEntriesFromIterable (§24.1.1.2) calls the adder: with the two entry values (Map,
 /// WeakMap), or the Set constructors' step 8 loop with the value itself (Set, WeakSet).
 #[derive(Clone, Copy, PartialEq, Eq)]

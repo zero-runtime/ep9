@@ -895,9 +895,10 @@ fn assert_result(rt: &Runtime, o: u64, proto: u64, value: u64, done: u64) {
     );
 }
 
-/// `%ArrayIteratorPrototype%.next` and the string one take the kept shape: 2 in-object slots, the
-/// shape that an object of 2 slots with the same 2 defines gets (an object literal `{ value,
-/// done }`). With the human fast paths off a result is the same for JS, in the 4 slots of `{}`.
+/// `%ArrayIteratorPrototype%.next`, the string one and `Cx::create_iterator_result` (the builtin
+/// crates) take the kept shape: 2 in-object slots, the shape that an object of 2 slots with the
+/// same 2 defines gets (an object literal `{ value, done }`). With the human fast paths off a
+/// result is the same for JS, in the 4 slots of `{}`.
 #[test]
 fn the_results_of_every_maker_have_one_shape() {
     each_isolate(|iso| {
@@ -917,12 +918,17 @@ fn the_results_of_every_maker_have_one_shape() {
                 let next = cx.get(it, "next")?;
                 results.push((cx.call(next, it, &[])?, cx.call(next, it, &[])?));
             }
+            results.push((
+                cx.create_iterator_result(s, false).value(),
+                cx.create_iterator_result(Local::undefined(), true).value(),
+            ));
             let rt: &Runtime = cx.inner().rt();
             let proto = rt.root(Root::ObjectPrototype);
             let kept = shape::kept_iter_result_shape(rt);
             assert_eq!(shape::iter_result_shape(rt), Some(kept));
             assert_eq!(shape::field_layout(kept).0, 2, "2 in-object slots");
-            let first = [int32_bits(7), s.value().bits()];
+            // The string iterator gives the single-character atom.
+            let first = [int32_bits(7), rt.single_char(b's'), s.value().bits()];
             for (i, &(one, end)) in results.iter().enumerate() {
                 assert_ne!(one.bits(), end.bits());
                 assert_result(rt, one.bits(), proto, first[i], FALSE);

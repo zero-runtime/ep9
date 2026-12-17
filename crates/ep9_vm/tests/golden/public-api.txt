@@ -302,6 +302,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn create_array_iterator(&mut self, impl core::
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn create_data_property(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl IntoKey<'s>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn create_data_property_index_or_throw(&mut self, impl core::convert::Into<Local<'s, JsObject>>, u64, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn create_data_property_or_throw(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl IntoKey<'s>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<()>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn create_iterator_result(&mut self, impl core::convert::Into<Local<'s>>, bool) -> Local<'s, JsObject>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn create_list_from_array_like(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<ArgsBuilder<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn create_realm(&mut self) -> ep9_value::JsResult<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn create_resolving_functions(&mut self, Local<'s, JsObject>) -> (Local<'s, JsFunction>, Local<'s, JsFunction>)

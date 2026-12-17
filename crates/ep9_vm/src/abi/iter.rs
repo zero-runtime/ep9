@@ -229,6 +229,22 @@ impl<'s> Cx<'s> {
         Self::local(object::new_iterator_of_kind(rt, proto, o, k))
     }
 
+    /// CreateIteratorResultObject(value, done) (§7.4.14): a new ordinary object of the current
+    /// realm's `%Object.prototype%` with the own data properties `value` and `done`, in this
+    /// order, both writable, enumerable and configurable. It runs no user code and cannot throw.
+    /// Every result of a realm has one shape, also the results of the engine's own iterators and
+    /// generators (`object::new_iter_result`), so an inline cache on `done` and `value` sees one
+    /// shape. GC point.
+    pub fn create_iterator_result(
+        &mut self,
+        value: impl Into<Local<'s>>,
+        done: bool,
+    ) -> Local<'s, JsObject> {
+        // `value` lives in a Rust local (the stack scan).
+        let value = value.into().bits();
+        Self::local(object::new_iter_result(self.rt(), value, done))
+    }
+
     /// `Array.prototype.toString ( )` (`sec-array.prototype.tostring`) with `this`: ? ToObject,
     /// ? Get(array, "join"), then ? Call(join, array), or, when `join` is not callable, the
     /// intrinsic `%Object.prototype.toString%` itself (never the live `Object.prototype`

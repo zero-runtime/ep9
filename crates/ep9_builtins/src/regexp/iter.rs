@@ -46,14 +46,6 @@ mod state {
     pub const RUNNING: i32 = 1 << 3;
 }
 
-/// CreateIteratorResultObject ( value, done ) (§7.4.14).
-fn iter_result<'s>(cx: &mut Cx<'s>, value: Local<'s>, done: bool) -> JsResult<Local<'s>> {
-    let o = cx.new_object();
-    cx.create_data_property_or_throw(o, "value", value)?;
-    cx.create_data_property_or_throw(o, "done", Local::boolean(done))?;
-    Ok(o.value())
-}
-
 /// RegExp.prototype [ %Symbol.matchAll% ] ( string ) (§22.2.6.9).
 pub(super) fn match_all<'s>(
     cx: &mut Cx<'s>,
@@ -135,7 +127,7 @@ pub(super) fn next<'s>(
     }
     // GeneratorState completed: {undefined, true}.
     if bits & state::DONE != 0 {
-        return iter_result(cx, Local::undefined(), true);
+        return Ok(cx.create_iterator_result(Local::undefined(), true).value());
     }
     let r = cx.slot(it, CLASS, slot::REGEXP)?;
     let r = r.as_object().expect("[[IteratingRegExp]] is an object");
@@ -149,8 +141,8 @@ pub(super) fn next<'s>(
     let after = if ends { bits | state::DONE } else { bits };
     cx.set_slot(it, CLASS, slot::STATE, Local::int32(after))?;
     match step? {
-        (Some(m), _) => iter_result(cx, m, false),
-        (None, _) => iter_result(cx, Local::undefined(), true),
+        (Some(m), _) => Ok(cx.create_iterator_result(m, false).value()),
+        (None, _) => Ok(cx.create_iterator_result(Local::undefined(), true).value()),
     }
 }
 

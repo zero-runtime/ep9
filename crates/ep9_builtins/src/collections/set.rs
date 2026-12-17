@@ -11,7 +11,7 @@
 use ep9_vm::abi::{JsObject, ObjectClass};
 use ep9_vm::{Args, Cx, IntrinsicId, JsResult, Local};
 
-use super::{Adder, add_from_iterable, close_with, iter_result, number, requires_new};
+use super::{Adder, add_from_iterable, close_with, number, requires_new};
 
 const SET: ObjectClass = ObjectClass::Set;
 
@@ -151,8 +151,8 @@ pub(super) fn iterator_next<'s>(
     _new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
     match cx.collection_iterator_next(this, ObjectClass::SetIterator)? {
-        Some(v) => iter_result(cx, v, false),
-        None => iter_result(cx, Local::undefined(), true),
+        Some(v) => Ok(cx.create_iterator_result(v, false).value()),
+        None => Ok(cx.create_iterator_result(Local::undefined(), true).value()),
     }
 }
 
