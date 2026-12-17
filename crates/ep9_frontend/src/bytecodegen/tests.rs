@@ -3728,7 +3728,7 @@ fn two_proto_setters_are_an_early_error() {
 }
 
 /// A literal with 100,000 keys compiles, and its boilerplate has them in source order. The
-/// time limit finds a hang or a check that walks all keys again; it is not a speed test.
+/// time limit only finds a hang; it is not a speed test.
 #[test]
 fn literal_with_100k_keys() {
     const N: usize = 100_000;
@@ -3906,8 +3906,9 @@ fn module_requests_of_exported_imports() {
 // ---- The declarations of sloppy eval code (`declare_eval_bindings`) ----
 
 /// The `DeclareEval*` calls of function 0 of the eval code `src`, in code order: `fn name/P`
-/// (P parameters), `var name`, `annex name`. Each `StoreEvalAnnexBFunction` must read the flag
-/// register of the `DeclareEvalAnnexBFunction` of the same name.
+/// (P parameters), `var name`, `annex name`; and its `StoreEvalAnnexBFunction` calls: `store
+/// name`, one per block function. Each store must read the flag register of the
+/// `DeclareEvalAnnexBFunction` of the same name.
 fn eval_declarations(src: &str, ctx: &ep9_bytecode::EvalContext) -> Vec<String> {
     let unit = crate::compile_eval(src, ctx, super::CompileOptions::default())
         .unwrap_or_else(|e| panic!("{src}: {e:?}"));
@@ -3946,6 +3947,7 @@ fn eval_declarations(src: &str, ctx: &ep9_bytecode::EvalContext) -> Vec<String> 
             out.push(format!("annex {name}"));
         } else if l.contains("StoreEvalAnnexBFunction,") {
             assert_eq!(flags.get(name), Some(&flag), "{name}: {text}");
+            out.push(format!("store {name}"));
         }
     }
     out
@@ -3953,7 +3955,7 @@ fn eval_declarations(src: &str, ctx: &ep9_bytecode::EvalContext) -> Vec<String> 
 
 /// EvalDeclarationInstantiation (§19.2.1.3) in V8's order (eval.rs E7-ORDER): the functions
 /// (the last one of each name, in source order of those), the `var` names, then the Annex B
-/// names. Each name once.
+/// names. Each name once. Then each block function stores to its Annex B name where it runs.
 #[test]
 fn eval_declarations_in_order() {
     let direct = ep9_bytecode::EvalContext {
@@ -3974,31 +3976,40 @@ fn eval_declarations_in_order() {
         ),
         (
             "var aa1; { function bb1() {} } function cc1() {}",
-            &["fn cc1/0", "var aa1", "annex bb1"],
+            &["fn cc1/0", "var aa1", "annex bb1", "store bb1"],
         ),
         (
             "{ function f() {} } { function f(p) {} } { function g() {} }",
-            &["annex f", "annex g"],
+            &["annex f", "annex g", "store f", "store f", "store g"],
         ),
         // A `var` of the eval code with the name of a block function keeps its own call.
         (
             "var v; { function w() {} } var f; { function f() {} } { function f() {} }",
-            &["var v", "var f", "annex w", "annex f"],
+            &[
+                "var v", "var f", "annex w", "annex f", "store w", "store f", "store f",
+            ],
         ),
         (
             "{ function f() {} } var f; function g() {} { function g() {} }",
-            &["fn g/0", "var f", "annex f", "annex g"],
+            &[
+                "fn g/0", "var f", "annex f", "annex g", "store f", "store g",
+            ],
         ),
         // The binding of `c` is older than those of `b` and `a`.
         (
             "{ function b() {} } var c; { function c() {} } { function a() {} } { function b() {} }",
-            &["var c", "annex b", "annex c", "annex a"],
+            &[
+                "var c", "annex b", "annex c", "annex a", "store b", "store c", "store a",
+                "store b",
+            ],
         ),
         // A `let` of the same name stops Annex B; so does a block function in strict code.
         ("let f; { function f() {} } var v;", &["var v"]),
         (
             "switch (1) { case 1: function s() {} default: function t() {} } if (1) function u() {}",
-            &["annex s", "annex t", "annex u"],
+            &[
+                "annex s", "annex t", "annex u", "store s", "store t", "store u",
+            ],
         ),
     ];
     for &(src, expected) in cases {
@@ -4025,8 +4036,21 @@ fn eval_declarations_of_many_names() {
         eval_declarations(&twice(&|i| format!("var n{i};\n")), &ctx),
         names("var", "")
     );
+    let stores = names("store", "");
     assert_eq!(
         eval_declarations(&twice(&|i| format!("{{ function n{i}() {{}} }}\n")), &ctx),
-        names("annex", "")
+        [names("annex", ""), stores.clone(), stores].concat()
+    );
+    // One block function per name, then a `var` of each name in the other order: the Annex B
+    // names are in the order of the block functions, the bindings in the order of the `var` names.
+    let blocks: String = (0..N)
+        .map(|i| format!("{{ function n{i}() {{}} }}\n"))
+        .collect();
+    let vars: String = (0..N).rev().map(|i| format!("var n{i};\n")).collect();
+    let mut down = names("var", "");
+    down.reverse();
+    assert_eq!(
+        eval_declarations(&format!("{blocks}{vars}"), &ctx),
+        [down, names("annex", ""), names("store", "")].concat()
     );
 }
