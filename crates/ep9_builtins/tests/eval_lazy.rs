@@ -387,6 +387,47 @@ print(k.g, k.callM());
     ["base+k 2 10 true false static proto!", "7 70"]
 );
 
+// The private names are those of the caller's class, not of the eval text: the lazy function
+// finds them by name past the eval code's own contexts (`LoadedUnit::eval_private`, `same_code`).
+// `ctx`, `own` and `nested`: function 0 of the lazy unit makes such a context; in `own` and
+// `nested` the lazy function holds a direct eval of its own. (`import()` in lazy functions:
+// `tests/module.rs`.)
+case!(
+    private_names_of_the_caller,
+    r#"
+function t(label, f) { try { print(label, String(f())); } catch (e) { print(label, e.constructor.name); } }
+class C {
+  #x = 12;
+  #m() { return "m" + this.#x }
+  arrow() { return eval("() => this.#x") }
+  fn() { return eval("(function (o) { return o.#x })") }
+  cls() { return eval("(class D { g(o) { return o.#x + o.#m() } })") }
+  ctx() { return eval("let y = 1; (o) => o.#x + y") }
+  own() { return eval("class E { #q = 5; g(o) { return [o.#x, this.#q, eval('o.#x + this.#q')].join() } } E") }
+  nested() { return eval("let z = 2; (o) => eval('(p) => p.#x + z')") }
+}
+var c = new C();
+t("arrow", () => c.arrow()());
+t("fn", () => c.fn()(c));
+t("fn-other", () => c.fn()({}));
+t("cls", () => new (c.cls())().g(c));
+t("ctx", () => c.ctx()(c));
+t("ctx-other", () => c.ctx()({}));
+t("own", () => new (c.own())().g(c));
+t("nested", () => c.nested()()(c));
+"#,
+    [
+        "arrow 12",
+        "fn 12",
+        "fn-other TypeError",
+        "cls 12m12",
+        "ctx 13",
+        "ctx-other TypeError",
+        "own 12,5,17",
+        "nested 14",
+    ]
+);
+
 case!(
     generators_resume_after_a_gc,
     r#"

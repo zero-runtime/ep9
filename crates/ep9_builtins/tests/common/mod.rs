@@ -11,8 +11,10 @@
 //! tells a stale stack word ("kept by the conservative scan") from a real reference.
 #![allow(dead_code)] // each test file uses a part
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::hint::black_box;
+use std::sync::Once;
+use std::time::Duration;
 
 use ep9_bytecode::EvalContext;
 use ep9_frontend::{
@@ -27,6 +29,8 @@ use ep9_vm::{
 
 thread_local! {
     static OUT: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// The mode of [`in_lazy_mode`] on this thread.
+    static LAZY_MODE: Cell<Option<LazyEval>> = const { Cell::new(None) };
 }
 
 /// `print(...args)`: ToString of each argument, joined by a space.
@@ -61,12 +65,23 @@ pub fn isolate(stress: bool) -> Isolate {
     iso
 }
 
-/// Sets the lazy compiler hooks of `LazyEval::DEFAULT` (A1 EVAL-LAZY), as each ep9 host does, so
-/// the tests with compiler hooks run in the mode of the engine. Call it right after
-/// `Isolate::new`. `tests/eval_lazy.rs` runs every mode.
+/// Whether this is the test target `lazy_force` (`tests/lazy_force.rs`), which runs the test
+/// files that call [`lazy_default`] once more, with `LazyEval::Force`.
+const FORCE_TARGET: bool = matches!(env!("CARGO_CRATE_NAME").as_bytes(), b"lazy_force");
+
+/// Sets the lazy compiler hooks (A1 EVAL-LAZY) of [`in_lazy_mode`]'s mode; with none, of
+/// `LazyEval::DEFAULT`, as each ep9 host does (in the target `lazy_force`: of
+/// `LazyEval::Force`). Call it right after `Isolate::new`.
+///
+/// The texts of these tests are short, and `LazyEval::On` takes only texts of
+/// `LazyEval::MIN_TEXT` bytes or more, so the hook of `on` adds spaces at their end (as
+/// `tests/eval_lazy.rs`, which also tests the limit).
 pub fn lazy_default(iso: &mut Isolate) {
     static ON: LazyEvalHooks = LazyEvalHooks {
-        compile_eval: |source, ctx| lazy_eval(source, ctx, LazyMode::Auto),
+        compile_eval: |source, ctx| {
+            let text = format!("{source}{}", " ".repeat(LazyEval::MIN_TEXT));
+            lazy_eval(&text, ctx, LazyMode::Auto)
+        },
         compile_function: None,
     };
     static FORCE: LazyEvalHooks = LazyEvalHooks {
@@ -79,10 +94,41 @@ pub fn lazy_default(iso: &mut Isolate) {
             ))
         }),
     };
-    iso.set_lazy_eval_hooks(match LazyEval::DEFAULT {
+    if FORCE_TARGET {
+        guard_the_process();
+    }
+    let default = if FORCE_TARGET {
+        LazyEval::Force
+    } else {
+        LazyEval::DEFAULT
+    };
+    iso.set_lazy_eval_hooks(match LAZY_MODE.get().unwrap_or(default) {
         LazyEval::Off => None,
         LazyEval::On => Some(&ON),
         LazyEval::Force => Some(&FORCE),
+    });
+}
+
+/// Runs `f` with the lazy mode `mode` for each isolate that [`lazy_default`] sets up on this
+/// thread.
+pub fn in_lazy_mode<T>(mode: LazyEval, f: impl FnOnce() -> T) -> T {
+    let old = LAZY_MODE.replace(Some(mode));
+    let r = f();
+    LAZY_MODE.set(old);
+    r
+}
+
+/// The time guard of the target `lazy_force`: a fault of the lazy path must not hang its tests,
+/// and the test files have no guard of their own. Not a time bound (the target takes
+/// seconds in release and a few minutes in debug).
+fn guard_the_process() {
+    static GUARD: Once = Once::new();
+    GUARD.call_once(|| {
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_secs(30 * 60));
+            eprintln!("lazy_force: the 30 min guard ended the test process");
+            std::process::abort();
+        });
     });
 }
 

@@ -11,7 +11,7 @@ mod common;
 use std::cell::RefCell;
 
 use ep9_bytecode::{EvalContext, FunctionCtorKind};
-use ep9_frontend::{CodegenError, CompileError, CompileOptions, SourceOpts, Strictness};
+use ep9_frontend::{CodegenError, CompileError, CompileOptions, LazyEval, SourceOpts, Strictness};
 use ep9_heap::HeapConfig;
 use ep9_vm::{
     Args, CompileFailure, CompileResult, CompilerHooks, Cx, Dispatch, Isolate, IsolateConfig,
@@ -214,6 +214,19 @@ fn run_every_with(files: Files, entries: &'static [&'static str], host: bool) ->
         }
     }
     first.expect("at least one dispatch").1
+}
+
+/// [`run_in`] in each lazy mode (A1 EVAL-LAZY: off, on, force), with and without GC stress;
+/// all runs give `want`.
+fn check_lazy_modes(files: Files, entries: &'static [&'static str], want: &[String]) {
+    for mode in LazyEval::ALL {
+        for stress in [false, true] {
+            let r = common::on_big_stack(move || {
+                common::in_lazy_mode(mode, || run_in(files, entries, Dispatch::DEFAULT, stress))
+            });
+            assert_eq!(r, want, "lazy-eval {} stress={stress}", mode.name());
+        }
+    }
 }
 
 fn lines(v: &[&str]) -> Vec<String> {
@@ -1204,16 +1217,15 @@ fn an_import_call_from_another_realm_uses_the_referrer_module_map() {
             "import * as a from './dep.js';\nconst other = createRealm();\nconst p = new other.Function(\"return import('./dep.js')\")();\nprint('promise realm', p instanceof other.Promise, p instanceof Promise);\nconst ns = await p;\nprint('same', ns === a, ns.o === a.o);\nprint('eval same', (await other.eval(\"(function () { return import('./dep.js'); })\")()) === a);\nconst f = await new other.Function(\"return import('./fresh.js')\")();\nprint('fresh realm', Object.getPrototypeOf(f.arr) === Array.prototype, Object.getPrototypeOf(f.fn) === Function.prototype, f.g() === globalThis);\nprint('fresh same', (await import('./fresh.js')) === f);",
         ),
     ];
-    assert_eq!(
-        run_every(FILES, &["r.js"]),
-        lines(&[
-            "promise realm true false",
-            "same true true",
-            "eval same true",
-            "fresh realm true true true",
-            "fresh same true",
-        ])
-    );
+    let want = lines(&[
+        "promise realm true false",
+        "same true true",
+        "eval same true",
+        "fresh realm true true true",
+        "fresh same true",
+    ]);
+    assert_eq!(run_every(FILES, &["r.js"]), want);
+    check_lazy_modes(FILES, &["r.js"], &want);
 }
 
 /// A function made by eval code or by `Function()` keeps the ScriptOrModule of the code that
@@ -1236,16 +1248,15 @@ fn functions_made_by_eval_code_import_from_their_maker() {
             "import { make, makeFn, makeNested, makeDirect } from './sub/creator.js';\nconst show = (tag) => [ns => print(tag, ns.where), e => print(tag, 'err', e.message)];\nawait make()().then(...show('indirect eval'));\nawait makeFn()().then(...show('Function'));\nawait makeNested()().then(...show('Function in eval code'));\nawait makeDirect()().then(...show('direct eval'));\nawait (0, eval)(\"import('./dep.js')\").then(...show('main eval'));",
         ),
     ];
-    assert_eq!(
-        run_every(FILES, &["main.js"]),
-        lines(&[
-            "indirect eval sub",
-            "Function sub",
-            "Function in eval code sub",
-            "direct eval sub",
-            "main eval root",
-        ])
-    );
+    let want = lines(&[
+        "indirect eval sub",
+        "Function sub",
+        "Function in eval code sub",
+        "direct eval sub",
+        "main eval root",
+    ]);
+    assert_eq!(run_every(FILES, &["main.js"]), want);
+    check_lazy_modes(FILES, &["main.js"], &want);
 }
 
 /// `import()` attributes (C-TLA6; EvaluateImportCall step 10, ES2025): EnumerableOwnProperties
