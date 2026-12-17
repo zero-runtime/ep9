@@ -767,6 +767,15 @@ pub(crate) fn find_private(rt: &Runtime, op: PrivateOp, id: u32, name: u64) -> O
     Some(h)
 }
 
+/// The handler of (`op`, ShapeId `id`, the private symbol `name`) in the primary entry: the probe
+/// of the cold handlers of the keyed opcodes (`ic::private::probe_load` and the other 3), as
+/// [`probe_lean`]. Never allocates, never calls.
+#[inline(always)]
+pub(crate) fn probe_private(rt: &Runtime, op: PrivateOp, id: u32, name: u64) -> Option<u64> {
+    let e = &rt.stub_cache.lean.primary[op.region()][index_lean(id, name)];
+    e.holds(op.key(id), name).then(|| e.handler.get())
+}
+
 /// Puts `handler` in the primary entry for (`op`, ShapeId `id`, the private symbol `name`); the
 /// old primary entry goes to its victim slot, as in [`Lean::insert`]. `id` is the ShapeId of a
 /// fast shape (not 0). Called after the last allocation of a fill. Not a GC point.

@@ -2,7 +2,8 @@
 //! operations of the megamorphic stub cache). The functions are hand-built keyed sites, as in
 //! `tests::class_fields`: `get(o, k)`, `set(o, k, v)`, `def(o, k, v)` (DefineKeyedOwnProperty,
 //! flags 0x02), `defName` (flags 0x03) and `has(o, k)`; each returns the accumulator after its
-//! keyed op. The JS-level tests are in `crates/ep9_builtins/tests/private_ic.rs`.
+//! keyed op. `getWide` and so on are the same functions with a `Wide` keyed op. The JS-level
+//! tests are in `crates/ep9_builtins/tests/private_ic.rs`.
 //!
 //! Each test runs under every dispatch expansion, with and without GC stress, with eager
 //! feedback, and with a time guard. A result must hold in every run; a hit, a miss, a fill or an
@@ -13,52 +14,68 @@ use std::hint::black_box;
 use std::sync::mpsc::channel;
 use std::time::Duration;
 
-use ep9_bytecode::{FeedbackSlotKind, FunctionCode, FunctionId, VerifiedUnit};
+use ep9_bytecode::{
+    FeedbackSlotKind, FunctionBuilder, FunctionCode, FunctionId, Opcode, OperandScale, VerifiedUnit,
+};
 use ep9_heap::GlobalHandle;
 
 use super::ic::{
     ADD, MASK, T, below_a_pad, collect_after_a_pad, int, key, method, object_prototype,
 };
-use super::{Asm, config, isolate, meta, unit};
+use super::{Asm, config, meta, unit};
+use crate::feedback::{self, fv};
 use crate::frame::{FALSE, TRUE, UNDEFINED};
 use crate::ic::private::{Access, counts};
 use crate::ic::{self, smi};
 use crate::object::{self, attr};
+use crate::profile::keyed;
 use crate::props;
 use crate::runtime::{Runtime, val};
 use crate::shape;
 use crate::stub_cache::{self, Op, PrivateOp};
 use crate::symbol;
-use crate::{Dispatch, Value, property, proxy};
+use crate::{Dispatch, ExecOptions, Feedback, Isolate, Value, property, proxy};
 
 /// The globals of [`program`], in function id order (id 0 is the script).
-const FNS: [&str; 5] = ["get", "set", "def", "defName", "has"];
+const FNS: [&str; 9] = [
+    "get", "set", "def", "has", "defName", "getWide", "setWide", "defWide", "hasWide",
+];
 
-fn function(name: &str) -> FunctionCode {
-    let params = if matches!(name, "get" | "has") { 2 } else { 3 };
-    let mut f = Asm::new(meta(name, params, 0, 0, 0));
-    let (o, k) = (f.b.parameter(0), f.b.parameter(1));
-    match name {
-        "get" => {
-            f.b.ldar(k).get_keyed_property(o, f.keyed);
-        }
-        "set" => {
-            let v = f.b.parameter(2);
-            f.b.ldar(v).set_keyed_property(o, k, f.set_keyed);
-        }
-        "has" => {
-            let s = f.b.feedback_slot(FeedbackSlotKind::HasKeyed);
-            f.b.ldar(o).test_in(k, s);
-        }
-        _ => {
-            let v = f.b.parameter(2);
-            let s = f.b.feedback_slot(FeedbackSlotKind::DefineKeyedOwn);
-            let flags = if name == "def" { 0x02 } else { 0x03 };
-            f.b.ldar(v).define_keyed_own_property(o, k, flags, s);
+/// The function `name` and the feedback slot of its keyed op.
+fn function(name: &str) -> (FunctionCode, u32) {
+    let (op, wide) = match name.strip_suffix("Wide") {
+        Some(op) => (op, true),
+        None => (name, false),
+    };
+    let params = if matches!(op, "get" | "has") { 2 } else { 3 };
+    let mut b = FunctionBuilder::new(meta(name, params, 0, 0, 0));
+    let (o, k) = (b.parameter(0), b.parameter(1));
+    if wide {
+        // A slot index past 255 needs a Wide operand.
+        for _ in 0..256 {
+            b.feedback_slot(FeedbackSlotKind::LoadKeyed);
         }
     }
-    f.b.return_();
-    f.finish()
+    let s = b.feedback_slot(match op {
+        "get" => FeedbackSlotKind::LoadKeyed,
+        "set" => FeedbackSlotKind::StoreKeyed,
+        "has" => FeedbackSlotKind::HasKeyed,
+        _ => FeedbackSlotKind::DefineKeyedOwn,
+    });
+    match op {
+        "get" => b.ldar(k).get_keyed_property(o, s),
+        "has" => b.ldar(o).test_in(k, s),
+        _ => {
+            let v = b.parameter(2);
+            match op {
+                "set" => b.ldar(v).set_keyed_property(o, k, s),
+                "def" => b.ldar(v).define_keyed_own_property(o, k, 0x02, s),
+                _ => b.ldar(v).define_keyed_own_property(o, k, 0x03, s),
+            }
+        }
+    };
+    b.return_();
+    (b.finish().unwrap(), s.index() as u32)
 }
 
 fn program() -> VerifiedUnit {
@@ -70,7 +87,7 @@ fn program() -> VerifiedUnit {
     }
     s.b.lda_undefined().return_();
     let mut fns = vec![s.finish()];
-    fns.extend(FNS.iter().map(|name| function(name)));
+    fns.extend(FNS.iter().map(|name| function(name).0));
     unit("", fns)
 }
 
@@ -84,6 +101,8 @@ struct P {
 
 /// What an access did: (hits, misses, fills).
 type Did = (u64, u64, u64);
+/// Not an access to a private name.
+const NONE: Did = (0, 0, 0);
 const HIT: Did = (1, 0, 0);
 const MISS: Did = (0, 1, 0);
 const FILL: Did = (0, 1, 1);
@@ -115,7 +134,7 @@ impl P {
     /// Runs `f(args)`, which must give `want`; without GC stress the access must do `did`.
     #[track_caller]
     fn did(&mut self, f: &str, args: &[u64], want: Res, did: Did) {
-        let access = match f {
+        let access = match f.trim_end_matches("Wide") {
             "get" => Access::Load,
             "set" => Access::Store,
             "has" => Access::Has,
@@ -204,6 +223,11 @@ impl P {
 /// each on its own thread with a big stack. Panics if a run does not end in 120 s (300 s under
 /// GC stress).
 fn each(test: fn(&mut P)) {
+    each_with(ExecOptions::default().feedback_mode(), test);
+}
+
+/// [`each`] with the type-feedback mode `feedback`.
+fn each_with(feedback: Feedback, test: fn(&mut P)) {
     for &d in Dispatch::ALL {
         for stress in [false, true] {
             let (tx, rx) = channel();
@@ -214,7 +238,8 @@ fn each(test: fn(&mut P)) {
                     c.feedback_threshold = 0;
                     c.heap.verify_after_gc = true;
                     c.heap.record_conservative_roots = true;
-                    let mut iso = isolate(c);
+                    let options = ExecOptions::default().feedback(feedback);
+                    let mut iso = Isolate::new_with(c, options).unwrap();
                     iso.with_cx_checkpoint(|cx| {
                         cx.run_script(program(), "private_ic.js").map(|_| ())
                     })
@@ -731,4 +756,101 @@ fn the_cached_path_and_the_own_path_agree() {
             }
         }
     });
+}
+
+/// The hits of the cold bodies on this thread; every other hit is one of a runtime call.
+fn probes() -> u64 {
+    counts::PROBES.with(|c| c.get())
+}
+
+/// U13: with an entry in the primary table, each keyed cold body gives the result with no runtime
+/// call, also in a `Wide` form. A case in the victim entry is for the runtime call, which moves it
+/// to the primary one. Other keys on the same receiver take the generic operation.
+#[test]
+fn the_keyed_cold_bodies_hit_with_no_runtime_call() {
+    for name in &FNS[5..] {
+        let code = function(name).0;
+        let ldar = Opcode::Ldar.info().size(OperandScale::Single);
+        assert_eq!(code.bytecode()[0], Opcode::Ldar as u8);
+        assert_eq!(code.bytecode()[ldar], Opcode::Wide as u8, "{name}");
+    }
+    each(|p| {
+        for wide in ["", "Wide"] {
+            let k = p.name("#x");
+            let (o, q) = (p.object(1), p.object(1));
+            p.def(o, k, int(1), FILL);
+            p.set(o, k, int(2), FILL);
+            p.get(o, k, int(2), FILL);
+            let n = probes();
+            for (i, (op, args, want)) in [
+                ("def", &[q, k, int(7)][..], int(7)),
+                ("set", &[q, k, int(8)], int(8)),
+                ("get", &[q, k], int(8)),
+                ("has", &[q, k], TRUE),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                p.did(&format!("{op}{wide}"), args, Ok(want), HIT);
+                assert!(p.stress || probes() == n + i as u64 + 1, "{op}{wide}");
+            }
+            // Another case takes the primary entry of the load.
+            let id = shape::shape_of(q) as u32;
+            stub_cache::insert_rt(p.rt(), Op::Load, id, k, int(0));
+            let (get, n) = (format!("get{wide}"), probes());
+            p.did(&get, &[q, k], Ok(int(8)), HIT);
+            assert!(p.stress || probes() == n, "a victim entry in a cold body");
+            p.did(&get, &[q, k], Ok(int(8)), HIT);
+            assert!(p.stress || probes() == n + 1, "the swap");
+            // A public name and a public symbol.
+            let n = probes();
+            let (p0, sym) = (key(p.rt(), "p0"), symbol::new_symbol(p.rt(), UNDEFINED));
+            p.did(&get, &[q, p0], Ok(int(0)), NONE);
+            p.did(&get, &[q, sym], Ok(UNDEFINED), NONE);
+            p.did(&format!("set{wide}"), &[q, sym, int(3)], Ok(int(3)), NONE);
+            p.did(&format!("has{wide}"), &[q, sym], Ok(TRUE), NONE);
+            p.did(&get, &[q, sym], Ok(int(3)), NONE);
+            assert_eq!(probes(), n);
+        }
+    });
+}
+
+/// The keyed profile bits of a private site whose accesses all hit in its cold body: the bits
+/// are cleared after the fills, and each hit must give `want` again.
+fn profile_bits(p: &mut P, want: u32) {
+    let k = p.name("#x");
+    let (o, q) = (p.object(1), p.object(1));
+    p.def(o, k, int(1), FILL);
+    p.set(o, k, int(2), FILL);
+    p.get(o, k, int(2), FILL);
+    p.has(o, k, true, HIT);
+    for (op, args) in [
+        ("def", &[q, k, int(7)][..]),
+        ("set", &[q, k, int(8)]),
+        ("get", &[q, k]),
+        ("has", &[q, k]),
+    ] {
+        let i = FNS.iter().position(|&f| f == op).unwrap();
+        let (v, slot) = (p.t.vector(i), function(op).1);
+        let off = fv::SLOTS + fv::SLOT_SIZE * slot as usize + fv::VALUE;
+        // An int32 is not a cell: no barrier (E1).
+        object::init(object::cell(v), off, int(0));
+        let n = probes();
+        assert!(p.call(op, args).is_ok());
+        assert!(p.stress || probes() == n + 1, "{op}: no hit");
+        let bits = feedback::value(p.t.vector(i), slot);
+        assert!(val(bits).is_int32());
+        assert_eq!(bits as u32, want, "{op}");
+        assert_eq!(feedback::key(p.t.vector(i), slot), UNDEFINED, "{op}");
+    }
+}
+
+/// U14: a hit in a cold body records the same keyed bits as the generic operation (the record
+/// runs before the probe), and leaves the key half alone; an `ics_only` table records nothing.
+#[test]
+fn a_cold_body_hit_keeps_the_keyed_profile_bits() {
+    each_with(Feedback::FULL, |p| {
+        profile_bits(p, keyed::SYMBOL | keyed::OBJECT);
+    });
+    each_with(Feedback::ICS_ONLY, |p| profile_bits(p, 0));
 }

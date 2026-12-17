@@ -8,10 +8,14 @@
 //!    receiver o                                                   name = k
 //!          |                                                      handler, by the operation:
 //!          v                                                       Load    smi field (kinds 1, 2)
-//!    load / store / define / has  ──── the entry for (op, ───>     Store   checked smi field (9-14)
-//!          | hit: the result          shape of o, k)                       or ANY (1, 2)
-//!          | miss                                                  Define  IC_HANDLER cell, kind ADD:
+//!    1. the cold body of the opcode: probe_load, probe_store,      Store   checked smi field (9-14)
+//!       probe_define, probe_has: the primary entry only                     or ANY (1, 2)
+//!          | miss: the runtime call                               Define  IC_HANDLER cell, kind ADD:
 //!          v                                                               the shape after the add
+//!    2. load, store, define, has: the primary entry, then the
+//!       victim entry
+//!          | miss
+//!          v
 //!    the own operation of interp/slow/private.rs
 //!          | its normal result
 //!          v
@@ -24,6 +28,11 @@
 //!   base that returns its argument), so a case keyed by the receiver shape alone would give one
 //!   class the field of the other. The slot of a private site holds no IC state: the keyed
 //!   profile bits stay as they are (`profile::record_keyed_cold`).
+//! - **Two places ask the cache.** The cold bodies of `GetKeyedProperty`, `SetKeyedProperty`,
+//!   `DefineKeyedOwnProperty` and `TestIn` (`keyed_ic.rs`) after `profile::record_keyed_cold`, so a
+//!   hit there makes no runtime call and the site records what it did before. And the runtime
+//!   calls, for the callers that do not run those bodies. The fast bodies do not ask: a case there
+//!   costs the Array path (`keyed_ic.rs`, "The view cases").
 //! - **A hit never throws and never allocates.** An entry exists only after the own operation
 //!   gave its normal result for that shape and that name, so a wrong access (a missing name, a
 //!   second add, a non-object, a non-extensible object) finds no entry, or an entry that does not
@@ -40,7 +49,7 @@
 //! - Every GC empties the table (H16 safety rule), so an entry keeps neither the symbol, the
 //!   shapes nor the ADD cell alive, and no entry outlives one of them.
 
-use super::{field_location, hk, new_handler, read_field, smi, store_with};
+use super::{field_location, hk, is_i32, new_handler, read_field, smi, store_with};
 use crate::frame::{UNDEFINED, int32_bits, int32_of};
 use crate::kinds::{self as kind, is_cell_bits};
 use crate::object::attr;
@@ -69,6 +78,10 @@ pub(crate) enum Event {
     Fill = 2,
 }
 
+/// The flags of the add of a private name (`DefineKeyedOwnProperty`): the private bit, and no
+/// SetFunctionName.
+pub(crate) const ADD_FLAGS: u8 = 0x02;
+
 /// Counts one event in tests and with feature `ic-stats`; no code in any other build.
 #[inline(always)]
 pub(crate) fn note(_access: Access, _event: Event) {
@@ -91,11 +104,11 @@ fn receiver_id(o: u64) -> u32 {
 /// Not a GC point.
 pub(crate) fn load(rt: &Runtime, o: u64, k: u64) -> Option<u64> {
     debug_assert!(symbol::is_private_key(k));
-    let h = stub_cache::find_private(rt, PrivateOp::Load, receiver_id(o), k)?;
-    let v = read_field(o, int32_of(h));
-    debug_assert!(v.is_some() && v == own(o, k), "a stale private load entry");
-    note(Access::Load, Event::Hit);
-    v
+    load_hit(
+        o,
+        k,
+        stub_cache::find_private(rt, PrivateOp::Load, receiver_id(o), k)?,
+    )
 }
 
 /// `#x in o` from the cache: true if an entry says that `o` has the own entry `k`; false if the
@@ -104,8 +117,7 @@ pub(crate) fn has(rt: &Runtime, o: u64, k: u64) -> bool {
     debug_assert!(symbol::is_private_key(k));
     let hit = stub_cache::find_private(rt, PrivateOp::Load, receiver_id(o), k).is_some();
     if hit {
-        debug_assert!(own(o, k).is_some(), "a stale private load entry");
-        note(Access::Has, Event::Hit);
+        has_hit(o, k);
     }
     hit
 }
@@ -114,9 +126,105 @@ pub(crate) fn has(rt: &Runtime, o: u64, k: u64) -> bool {
 /// `o` is any value. Not a GC point.
 pub(crate) fn store(rt: &Runtime, o: u64, k: u64, v: u64) -> bool {
     debug_assert!(symbol::is_private_key(k));
-    let Some(h) = stub_cache::find_private(rt, PrivateOp::Store, receiver_id(o), k) else {
+    match stub_cache::find_private(rt, PrivateOp::Store, receiver_id(o), k) {
+        Some(h) => store_hit(rt, o, k, v, h),
+        None => false,
+    }
+}
+
+/// The add of the private name `k` to `o` from the cache: true once `o` has the entry with the
+/// value `v`; false: nothing changed. `o` is any value. Not a GC point.
+pub(crate) fn define(rt: &Runtime, o: u64, k: u64, v: u64) -> bool {
+    debug_assert!(symbol::is_private_key(k));
+    match stub_cache::find_private(rt, PrivateOp::Define, receiver_id(o), k) {
+        Some(h) => define_hit(rt, o, k, v, h),
+        None => false,
+    }
+}
+
+// ---- hits: the cold bodies of the 4 keyed opcodes (`keyed_ic.rs`) ------------------------------
+// Always inline, values in and out: a reference to the state would keep the cold handler from its
+// tail jump. The primary entry only; a miss makes the runtime call, which asks for both entries.
+
+/// The ShapeId to ask with, if `k` is a private name and `o` a cell. Any values.
+#[inline(always)]
+fn gate(o: u64, k: u64) -> Option<u32> {
+    (symbol::is_private_key(k) && is_cell_bits(o)).then(|| super::shape_id(o))
+}
+
+/// [`load`] in the `GetKeyedProperty` cold body; `k` is any key. Not a GC point.
+#[inline(always)]
+pub(crate) fn probe_load(rt: &Runtime, o: u64, k: u64) -> Option<u64> {
+    let id = gate(o, k)?;
+    let h = stub_cache::probe_private(rt, PrivateOp::Load, id, k)?;
+    note_probe();
+    load_hit(o, k, h)
+}
+
+/// [`has`] in the `TestIn` cold body; `k` is any key. Not a GC point.
+#[inline(always)]
+pub(crate) fn probe_has(rt: &Runtime, o: u64, k: u64) -> bool {
+    let Some(id) = gate(o, k) else { return false };
+    if stub_cache::probe_private(rt, PrivateOp::Load, id, k).is_none() {
+        return false;
+    }
+    note_probe();
+    has_hit(o, k);
+    true
+}
+
+/// [`store`] in the `SetKeyedProperty` cold body; `k` is any key. Not a GC point.
+#[inline(always)]
+pub(crate) fn probe_store(rt: &Runtime, o: u64, k: u64, v: u64) -> bool {
+    let Some(id) = gate(o, k) else { return false };
+    let Some(h) = stub_cache::probe_private(rt, PrivateOp::Store, id, k) else {
         return false;
     };
+    // A store case is an int32 (`fill_store`): the test drops the add half of `store_with`.
+    if !is_i32(h) || !store_hit(rt, o, k, v, h) {
+        return false;
+    }
+    note_probe();
+    true
+}
+
+/// [`define`] in the `DefineKeyedOwnProperty` cold body (flags [`ADD_FLAGS`]); `k` is any key. Not
+/// a GC point.
+#[inline(always)]
+pub(crate) fn probe_define(rt: &Runtime, o: u64, k: u64, v: u64) -> bool {
+    let Some(id) = gate(o, k) else { return false };
+    let Some(h) = stub_cache::probe_private(rt, PrivateOp::Define, id, k) else {
+        return false;
+    };
+    // A define case is a cell (`fill_define`): the test drops the field half of `store_with`.
+    if is_i32(h) || !define_hit(rt, o, k, v, h) {
+        return false;
+    }
+    note_probe();
+    true
+}
+
+// ---- what a hit does, at both places -----------------------------------------------------------
+
+/// The value that the load case `h` gives for `o`.
+#[inline(always)]
+fn load_hit(o: u64, k: u64, h: u64) -> Option<u64> {
+    let v = read_field(o, int32_of(h));
+    debug_assert!(v.is_some() && v == own(o, k), "a stale private load entry");
+    note(Access::Load, Event::Hit);
+    v
+}
+
+/// A load case says that `o` has `k`.
+#[inline(always)]
+fn has_hit(o: u64, k: u64) {
+    debug_assert!(own(o, k).is_some(), "a stale private load entry");
+    note(Access::Has, Event::Hit);
+}
+
+/// Stores `v` through the store case `h`; false if `v` does not fit the field.
+#[inline(always)]
+fn store_hit(rt: &Runtime, o: u64, k: u64, v: u64, h: u64) -> bool {
     debug_assert!(own(o, k).is_some(), "a stale private store entry");
     let done = store_with::<false>(rt, o, move || k, v, h);
     if done {
@@ -126,13 +234,10 @@ pub(crate) fn store(rt: &Runtime, o: u64, k: u64, v: u64) -> bool {
     done
 }
 
-/// The add of the private name `k` to `o` from the cache: true once `o` has the entry with the
-/// value `v`; false: nothing changed. `o` is any value. Not a GC point.
-pub(crate) fn define(rt: &Runtime, o: u64, k: u64, v: u64) -> bool {
-    debug_assert!(symbol::is_private_key(k));
-    let Some(h) = stub_cache::find_private(rt, PrivateOp::Define, receiver_id(o), k) else {
-        return false;
-    };
+/// Adds `k` with the value `v` through the define case `h`; false if `v` does not fit the new
+/// field or the SLOTS cell has no room.
+#[inline(always)]
+fn define_hit(rt: &Runtime, o: u64, k: u64, v: u64, h: u64) -> bool {
     debug_assert!(own(o, k).is_none(), "a stale private define entry");
     let done = store_with::<false>(rt, o, move || k, v, h);
     if done {
@@ -142,7 +247,17 @@ pub(crate) fn define(rt: &Runtime, o: u64, k: u64, v: u64) -> bool {
     done
 }
 
-/// The own entry `k` of `o`, for the checks of a hit (debug builds run them).
+/// Counts a hit of a cold body in tests (`counts::probes`).
+#[inline(always)]
+fn note_probe() {
+    #[cfg(test)]
+    counts::PROBES.with(|c| c.set(c.get() + 1));
+}
+
+/// The own entry `k` of `o`, for the checks of a hit (debug builds run them). Out of line: no
+/// copy in a handler.
+#[cold]
+#[inline(never)]
 fn own(o: u64, k: u64) -> Option<u64> {
     crate::props::own_get(o, k).map(|(v, _)| v)
 }
@@ -245,6 +360,12 @@ pub(crate) mod counts {
 
     thread_local! {
         static C: Counts = const { Counts([const { [const { Cell::new(0) }; 3] }; 4]) };
+    }
+
+    #[cfg(test)]
+    thread_local! {
+        /// The hits of the 4 cold bodies (`probe_*`); every other hit is one of a runtime call.
+        pub(crate) static PROBES: Cell<u64> = const { Cell::new(0) };
     }
 
     #[inline(never)]

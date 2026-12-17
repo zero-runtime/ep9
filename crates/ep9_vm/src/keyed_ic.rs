@@ -713,14 +713,19 @@ mod view {
 }
 
 /// The `GetKeyedProperty` cold body after `profile::record_keyed_cold`: the view case
-/// ([`view::get`]: the element or undefined into the accumulator), else the generic operation
-/// (`slow::prop`, as `ops.rs` `prop_cold`). The view case is here, not in [`fast_get`], so the
+/// ([`view::get`]: the element or undefined into the accumulator), then a private name that the
+/// stub cache knows (`ic::private::probe_load`, E8), else the generic operation (`slow::prop`,
+/// as `ops.rs` `prop_cold`). The view case is here, not in [`fast_get`], so the
 /// fast handler keeps the base code of its Array path (TA-X86-KEYED: in the fast handler its
 /// bound code made the x86-64 handler save 6 registers on entry). A view load hit pays the
 /// jump to the cold handler and its record, as before TA-2.
 #[inline(always)]
 pub(crate) fn cold_get(st: &mut St<'_>, o: u64, k: u64) -> Done {
     if let Some(v) = view::get(o, k) {
+        st.acc = v;
+        return Done::Next;
+    }
+    if let Some(v) = private::probe_load(st.rt(), o, k) {
         st.acc = v;
         return Done::Next;
     }
@@ -733,5 +738,47 @@ pub(crate) fn cold_get(st: &mut St<'_>, o: u64, k: u64) -> Done {
         k,
         UNDEFINED,
     );
+    st.result(r)
+}
+
+// ---- E8 PRIVATE-NAME-IC: the cold bodies of the other 3 keyed opcodes that take a private name.
+// At the file end: no line above moves. Each one runs after `profile::record_keyed_cold`, so a
+// hit records what it did before: the cold-miss rule (module docs) and every fact stay.
+
+use crate::frame::TRUE;
+use crate::ic::private;
+use crate::interp::slow::{self, CmpOp, PropOp};
+
+/// The `SetKeyedProperty` cold body: `o.#x = v` through the stub cache
+/// (`ic::private::probe_store`), else the generic operation. `v` is the accumulator.
+#[inline(always)]
+pub(crate) fn cold_set(st: &mut St<'_>, o: u64, k: u64, v: u64) -> Done {
+    if private::probe_store(st.rt(), o, k, v) {
+        return Done::Next;
+    }
+    let r = slow::prop(st.cx, st.fp, st.pc, PropOp::SetKeyed, o, k, v);
+    st.result(r)
+}
+
+/// The `DefineKeyedOwnProperty` cold body: the add of a private name (flags 0x02) through the
+/// stub cache (`ic::private::probe_define`), else the generic operation. `v` is the accumulator.
+#[inline(always)]
+pub(crate) fn cold_define_own(st: &mut St<'_>, o: u64, k: u64, v: u64, flags: u8) -> Done {
+    if flags == private::ADD_FLAGS && private::probe_define(st.rt(), o, k, v) {
+        return Done::Next;
+    }
+    let r = slow::prop(st.cx, st.fp, st.pc, PropOp::DefineKeyedOwn(flags), o, k, v);
+    st.result(r)
+}
+
+/// The `TestIn` cold body (`k in` the accumulator): true for a private name that the stub cache
+/// knows (`ic::private::probe_has`), else the generic operation.
+#[inline(always)]
+pub(crate) fn cold_has(st: &mut St<'_>, k: u64) -> Done {
+    if private::probe_has(st.rt(), st.acc, k) {
+        st.acc = TRUE;
+        return Done::Next;
+    }
+    let r = slow::compare(st.cx, st.fp, st.pc, CmpOp::In, k, st.acc);
     st.result(r)
 }

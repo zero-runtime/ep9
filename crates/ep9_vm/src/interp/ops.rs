@@ -1216,7 +1216,7 @@ op!(SetKeyedProperty(st, object: R, key: R, s: FSlot) {
 } cold {
     let (o, k, v) = (st.reg(object), st.reg(key), st.acc);
     profile::record_keyed_cold(st, s, o, k);
-    prop_cold(st, PropOp::SetKeyed, o, k, v)
+    keyed_ic::cold_set(st, o, k, v)
 });
 op!(DefineKeyedOwnProperty(st, object: R, key: R, flags: u8, s: FSlot) {
     let (o, k, v) = (st.reg(object), st.reg(key), st.acc);
@@ -1225,7 +1225,7 @@ op!(DefineKeyedOwnProperty(st, object: R, key: R, flags: u8, s: FSlot) {
 } cold {
     let (o, k, v) = (st.reg(object), st.reg(key), st.acc);
     profile::record_keyed_cold(st, s, o, k);
-    prop_cold(st, PropOp::DefineKeyedOwn(flags), o, k, v)
+    keyed_ic::cold_define_own(st, o, k, v, flags)
 });
 op!(StaInArrayLiteral(st, array: R, index: R, s: FSlot) {
     let (o, k, v) = (st.reg(array), st.reg(index), st.acc);
@@ -1523,7 +1523,7 @@ op!(TestIn(st, lhs: R, s: FSlot) {
 } cold {
     let l = st.reg(lhs);
     profile::record_keyed_cold(st, s, st.acc, l);
-    compare_cold(st, CmpOp::In, l)
+    keyed_ic::cold_has(st, l)
 });
 // v0: no `document.all`, so only null and undefined are undetectable (as in V8 otherwise).
 op!(TestUndetectable(st) {
