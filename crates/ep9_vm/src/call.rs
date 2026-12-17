@@ -465,9 +465,9 @@ fn call_bytecode(
         return Err(throw_error(cx, ErrorKind::TypeError, &msg));
     }
     if !fi.is_bytecode() || fi.slot.kind_byte() != crate::dispatch::DispatchKind::Interp as u8 {
-        if fi.slot.kind_byte() == crate::dispatch::LAZY {
-            return call_lazy_from_rust(cx, f, this, argc, &arg, new_target, caller); // A1 EVAL-LAZY
-        }
+        // A1 EVAL-LAZY: a stub of a lazy eval unit too. Its branch is in the cold function: here,
+        // its arguments made this frame 64 bytes larger on Windows x64, at each level of a
+        // recursion through Rust (a getter that reads itself).
         return call_native_from_rust(cx, f, this, argc, arg, new_target); // MC-w30-2
     }
     poll(cx, caller)?;
@@ -2162,6 +2162,11 @@ fn call_native_from_rust(
     arg: impl Fn(u32) -> u64,
     new_target: u64,
 ) -> Res<u64> {
+    if function_info(f).slot.kind_byte() == crate::dispatch::LAZY {
+        // A1 EVAL-LAZY. No frame was pushed since `call_function_object` read the top frame.
+        let caller = cx.rt().stack().fp();
+        return call_lazy_from_rust(cx, f, this, argc, &arg, new_target, caller);
+    }
     if let Some(nfi) = crate::native::native_callee_for(f, new_target) {
         return crate::native::enter_from_rust_with(cx, f, nfi, this, argc, arg, new_target);
     }
