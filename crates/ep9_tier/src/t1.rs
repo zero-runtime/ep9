@@ -576,11 +576,13 @@ mod tests {
         let late = set_permit(Permit::BUILD).expect_err("the call with no T1 flag read the permit");
         assert!(late.contains("before the first isolate"), "{late}");
         assert_eq!(permit(), Permit::NONE);
-        // No T1 in the permit: a T1 flag is an error (M-R6). The permit comes before the
+        // No T1 in the permit: each T1 flag is an error (M-R6). The permit comes before the
         // preset, so the jitless preset gives the permit error too.
-        for preset in [Preset::JIT, Preset::JITLESS] {
-            let e = exec_options(preset, FORCE).expect_err("no T1 in the permit");
-            assert!(e.contains("process permit"), "{preset:?}: {e}");
+        for flags in [FORCE, PLAIN] {
+            for preset in [Preset::JIT, Preset::JITLESS] {
+                let e = exec_options(preset, flags).expect_err("no T1 in the permit");
+                assert!(e.contains("process permit"), "{flags:?}, {preset:?}: {e}");
+            }
         }
         // The library hooks without exec_options (on purpose): every compile refuses with
         // CAUSE_PERMIT, and the functions run in T0. `f` and `h` would compile. The translator
