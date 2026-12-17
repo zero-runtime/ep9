@@ -1,0 +1,8 @@
+before: 1,b1,true,3,zazbzc
+process: p 1,b1,true,3,zazbzc
+console: c con,true,false,true 2,b2,true,3,zazbzc
+structuredClone: sss sss,true,true,true 3,b3,true,3,zazbzc
+DOMException: undefined undefined,true,false,true 4,b4,true,3,zazbzc
+same keys: true
+again: p con sss undefined
+the others: function function b x 4,b4,true,3,zazbzc
