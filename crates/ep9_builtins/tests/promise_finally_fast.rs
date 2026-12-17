@@ -453,6 +453,12 @@ fn finally_takes_the_fast_path_only_for_a_plain_promise_and_a_plain_result() {
             3,
         ),
         (
+            "a receiver in dictionary mode with no own then",
+            "ticks(7); var a = Promise.resolve(1); a.x = 1; a.y = 2; delete a.x; show(a.finally(function () { return 1; }));",
+            &["t0", "t1", "t2", "t3", "ok 1", "t4", "t5", "t6"],
+            3,
+        ),
+        (
             "the value is the promise of the finally",
             "var res; var a = new Promise(function (r) { res = r; }); var d = a.finally(function () { log('cb'); }); d.then = null; ticks(7); res(d); show(a); then0.call(d, null, function (e) { log(e instanceof TypeError); });",
             &[
@@ -484,6 +490,12 @@ fn each_job_of_the_fast_path_reads_the_lookups_again() {
         (
             "an own then on the receiver",
             "ticks(7); var a = Promise.resolve(1); a.then = function (x, y) { log('own then'); return then0.call(this, x, y); }; show(a.finally(function () { return 1; }));",
+            &["own then", "t0", "t1", "t2", "t3", "ok 1", "t4", "t5", "t6"],
+            0,
+        ),
+        (
+            "an own then on a receiver in dictionary mode",
+            "ticks(7); var a = Promise.resolve(1); a.x = 1; a.y = 2; a.then = function (x, y) { log('own then'); return then0.call(this, x, y); }; delete a.x; show(a.finally(function () { return 1; }));",
             &["own then", "t0", "t1", "t2", "t3", "ok 1", "t4", "t5", "t6"],
             0,
         ),
@@ -1161,8 +1173,8 @@ fn the_tracker_hears_the_inner_promise() {
 }
 
 /// The callback, and the `then` getter of the value, terminate inside a job of `finally`: the
-/// run ends terminated with the same log on both paths, the embedder's next checkpoint runs
-/// (the mark is off), and a later rejection gives the hook its line.
+/// run ends terminated with the same log on both paths and under GC stress, the embedder's next
+/// checkpoint runs (the mark is off), and a later rejection gives the hook its line.
 #[test]
 fn a_termination_restores_the_mark() {
     let cases: &[(&'static str, &[&str], u64)] = &[
@@ -1178,14 +1190,22 @@ fn a_termination_restores_the_mark() {
         ),
     ];
     for &(src, log, hits) in cases {
-        for on in [true, false] {
-            let (got, h) = run_tracked(src, on, false);
+        for (on, stress) in [(true, false), (false, false), (true, true)] {
+            let (got, h) = run_tracked(src, on, stress);
             assert!(matches!(got.result, Err((_, true))), "{got:?}");
             assert_eq!(got.hook, Vec::<String>::new());
             assert_eq!(got.log, log);
-            assert_eq!(got.after, Ok(()), "on {on}: the embedder's checkpoint runs");
-            assert_eq!(got.again, Ok(vec![hooked("reject", "z")]), "on {on}");
-            assert_eq!(h, if on { hits } else { 0 }, "on {on}");
+            assert_eq!(
+                got.after,
+                Ok(()),
+                "on {on} stress {stress}: the embedder's checkpoint runs"
+            );
+            assert_eq!(
+                got.again,
+                Ok(vec![hooked("reject", "z")]),
+                "on {on} stress {stress}"
+            );
+            assert_eq!(h, if on { hits } else { 0 }, "on {on} stress {stress}");
         }
     }
 }

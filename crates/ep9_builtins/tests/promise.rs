@@ -528,7 +528,8 @@ fn run_then(src: &'static str, on: bool, stress: bool) -> (Result<Vec<String>, S
 /// `Promise[Symbol.species]` are the intrinsic ones: settled and pending promises, empty
 /// handlers, a throw, a thenable, a self-resolution, an own property that is not
 /// `constructor`, a promise in dictionary mode (a delete that is not the last property;
-/// `Object.freeze`), `catch` and `finally` (through their Invoke of `then`). It takes the spec
+/// `Object.freeze`), `catch` (through its Invoke of `then`), and the `then` after a `finally`
+/// (that `finally` itself calls no `then`: PROMISE-FINALLY-FAST). It takes the spec
 /// steps for each other case: a subclass instance, an own `constructor` (a getter, %Promise%,
 /// a number; on a promise in dictionary mode, where the shape counts 0 properties, by a delete
 /// or by `Object.freeze`), `Promise.prototype.constructor` stored or made a getter or deleted
@@ -674,7 +675,7 @@ fn then_takes_the_species_fast_path_only_when_each_guard_holds() {
             0,
         ),
         (
-            "catch and finally reach then by Invoke",
+            "catch reaches then by Invoke, and a then after finally",
             "Promise.reject(1).catch(function (e) { log('caught', e); }); Promise.resolve(2).finally(function () { log('fin'); }).then(function (v) { log('fin value', v); });",
             &["caught 1", "fin", "fin value 2"],
             // catch's then and the then after finally. finally itself calls no then here: it
