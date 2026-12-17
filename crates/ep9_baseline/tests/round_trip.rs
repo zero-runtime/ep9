@@ -7,7 +7,7 @@
 //! | the aarch64 entry is `bti c` (checked by hand: the S4b text runs with no `has_pads`, route UNIT-PADS-WIRING, O-11) | MC-w23-15 |
 //! | `finalize_jit` at 2 addresses gives the same text, and it is the unit text | R3, R17 (one body for JIT and unit text) |
 //! | each relocation is a Local label, a Runtime entry or an IC word of the data register | R3 (no absolute address) |
-//! | the site table parses, its pcs are inside the code, each instruction start has its pc, and each table call maps to the bytecode offset it passes | R9 |
+//! | the site table parses, its pcs are inside the code, each instruction start has its pc, and each table call maps to the bytecode offset it passes (a call of the shared tail to 0; each jump to the tail to the offset that it sets) | R9 |
 //! | the unwind rows are in text order and inside the text | the record of the enter and return seams |
 //! | the static share of the corpus (printed with `--nocapture`): each instruction has 1 class | the share report (section 10, static form) |
 //! | form T (the CALL car): the same round trip; the entry is `bti jc`; the call sequence (`adr`, marker R, pad P) passes `check_text`, and `check_pads` for its piece; text leaves by jumps only (no `ret`) | the S4 design :164, :166 |
