@@ -144,7 +144,7 @@ fn a_source_section_that_is_not_utf8_is_a_load_error() {
 /// `fits_text` (`ep9 --unit u f.js`): the same text and flags, or a sloppy request of a unit
 /// that a directive made strict.
 #[test]
-fn fits_text_is_the_hit_rule() {
+fn fits_text_takes_the_text_and_flags_of_the_unit() {
     let unit = compiled(TEXT);
     let sloppy = Request::js(Kind::Script, false, TEXT).unwrap().flags();
     let strict = Request::js(Kind::Script, true, TEXT).unwrap().flags();
@@ -158,6 +158,140 @@ fn fits_text_is_the_hit_rule() {
     let unit = compiled(directive);
     assert!(bunit::fits_text(&unit, directive, sloppy));
     assert!(bunit::fits_text(&unit, directive, strict));
+}
+
+/// A strict unit serves a sloppy run only when the text itself is strict: a unit file does not say
+/// whether a directive or `ep9c --strict` made it strict. The front end is the judge of each text.
+#[test]
+fn a_strict_unit_serves_a_sloppy_run_by_its_directive_only() {
+    let fits = |text: &str| {
+        let strict = Request::js(Kind::Script, true, text).unwrap();
+        let unit = compile(&strict).unwrap_or_else(|| panic!("compiles: {text:?}"));
+        assert!(unit.header.strict, "{text:?}");
+        assert!(bunit::fits_text(&unit, text, strict.flags()), "{text:?}");
+        bunit::fits_text(&unit, text, script(text).flags())
+    };
+    let by_text = |text: &str| compiled(text).header.strict;
+    for text in [
+        "'use strict';",
+        "\"use strict\"",
+        "'use strict'\nvar x = 1;",
+        "'use strict'\r\nvar x = 1;",
+        "'use strict'\u{2028}var x = 1;",
+        "\u{feff} \t\u{a0}'use strict' ; var x = 1;",
+        "#!/usr/bin/env ep9 'x'\n'use strict';",
+        "// 'a'\n/* b\n */ 'use strict' /* c */ // d\nvar x = 1;",
+        "'use strict' /* a\n */ var x = 1;",
+        "'other'; \"it's\"\n'a\\'b\\\\'\n'use strict'\nvar x = 1;",
+        "'use strict'\ninner(); function inner() {}",
+        "'use strict'\ninstanceof_();function instanceof_() {}",
+        "'use strict'\n!function () {}();",
+        "'use strict'\n{ var x = 1; }",
+        "'use strict'\n'x' + 1;",
+    ] {
+        assert!(by_text(text), "{text:?}");
+        assert!(fits(text), "{text:?}");
+    }
+    for text in [
+        "",
+        "var x = 1;",
+        "var x = 1; 'use strict';",
+        "('use strict');",
+        "; 'use strict';",
+        "`use strict`;",
+        "'use\\x20strict';",
+        "'use \\\nstrict';",
+        "'use strict ';",
+        "'use strict' + 1;",
+        "'use strict', 1;",
+        "'use strict'.length;",
+        "'use strict'\n.length;",
+        "'use strict'\n+ 1;",
+        "'use strict'\n/ 2;",
+        "'use strict' // a\n/* b */ [0];",
+        "'use strict'\n(0, function () {});",
+        "'use strict'\n`x`;",
+        "'use strict'\n? 1 : 2;",
+        "'use strict'\n!= 1;",
+        "'use strict'\n== 1;",
+        "'use strict'\nin {};",
+        "'use strict'\ninstanceof Object;",
+        "'a' + 'b'; 'use strict';",
+        "function f() { 'use strict'; return this; }",
+        "// 'use strict';\nvar x = 1;",
+    ] {
+        assert!(!by_text(text), "{text:?}");
+        assert!(!fits(text), "{text:?}");
+    }
+    // Not sure, so a compile: the text is strict, but the scan says no.
+    for text in ["'use strict'\n++x;", "'use strict'\n--x;"] {
+        assert!(by_text(text) && !fits(text), "{text:?}");
+    }
+}
+
+/// The module cells and the scope of a module unit are checked before the VM uses them (H25, D6
+/// rule 2): a unit made with right hashes and a cell out of range is a load error, not a panic.
+#[test]
+fn module_records_out_of_range_are_a_load_error() {
+    use ep9_bytecode::{CompiledUnit, ImportName};
+    const TEXT: &str = "import d, { a } from 'm';\nimport * as ns from 'n';\nexport { ns, a };\n\
+                        export let x = 1, y = 2;\nexport { x as z };\nexport default () => d;\n";
+    let host = test_host();
+    let module = |text: &str| {
+        let request = Request::js(Kind::Module, true, text).unwrap();
+        compile(&request).expect("compiles")
+    };
+    let open_changed = |text: &str, change: &dyn Fn(&mut CompiledUnit)| {
+        let unit = module(text);
+        let mut inner: CompiledUnit = (*unit).clone();
+        inner.header.engine_build_id = host.engine_build_id;
+        change(&mut inner);
+        ep9_bytecode::verify_ref(&inner).expect("the verifier takes it");
+        inner.source = None;
+        let mut t = bytecode_unit(&unit, text, &host);
+        t.sections[0].1 = inner.to_bytes();
+        match bunit::open(&t.encode(), &host) {
+            Opened::LoadError(e) => e.to_string(),
+            other => other.outcome_name().to_string(),
+        }
+    };
+    let no_scope = |u: &mut CompiledUnit| u.scopes.clear();
+    let e = open_changed("export {};\n", &no_scope);
+    assert!(e.contains("the module has no scope"), "{e}");
+
+    let unit = module(TEXT);
+    let records = unit.module_records.as_ref().expect("a module");
+    let cells: Vec<i32> = records.import_entries.iter().map(|e| e.cell).collect();
+    assert_eq!(cells, [-1, -2, -3]);
+    let mut cells: Vec<i32> = (records.local_export_entries.iter().map(|e| e.cell)).collect();
+    cells.sort_unstable();
+    assert_eq!(cells, [-3, 1, 1, 2, 3], "ns, x, z, y, default");
+    let open_with = |change: &dyn Fn(&mut CompiledUnit)| open_changed(TEXT, change);
+    assert_eq!(open_with(&|_| {}), "load");
+    let import = |i: usize, cell: i32| {
+        open_with(&|u| u.module_records.as_mut().unwrap().import_entries[i].cell = cell)
+    };
+    let export = |i: usize, cell: i32| {
+        open_with(&|u| u.module_records.as_mut().unwrap().local_export_entries[i].cell = cell)
+    };
+    let ns = (records.import_entries.iter()).position(|e| e.import_name == ImportName::Namespace);
+    for i in [0, ns.expect("the namespace import")] {
+        for cell in [1, 5, -4, i32::MAX, i32::MIN] {
+            let e = import(i, cell);
+            assert!(
+                e.contains("the cell of an import is out of range"),
+                "{cell}: {e}"
+            );
+        }
+    }
+    // 5 export entries, so 5 cells at most.
+    for cell in [6, -4, i32::MAX, i32::MIN] {
+        let e = export(0, cell);
+        assert!(
+            e.contains("the cell of an export is out of range"),
+            "{cell}: {e}"
+        );
+    }
 }
 
 /// Eval code is never in a bytecode unit (row I9): a unit with the eval code kind is a load

@@ -26,7 +26,7 @@ use ep9_bytecode::{CodeKind, EvalContext, FunctionCtorKind, VerifiedUnit, unit_f
 use ep9_frontend::{CodegenError, CompileOptions, SourceOpts};
 use ep9_rt::load::{self, Asked, Compile, Outcome, UnitSource};
 use ep9_unit::bunit::{self, Opened};
-use ep9_unit::{HostInfo, UnitHeader, Verdict, cache};
+use ep9_unit::{HostInfo, UnitHeader, Verdict};
 use ep9_vm::{CompileResult, CompilerHooks};
 use serde_json::Value;
 
@@ -229,12 +229,7 @@ fn open_unit(file: String, bytes: Result<Vec<u8>, NoBytes>, text: &str, flags: u
         }
         Opened::LoadError(e) => return refused(Outcome::LoadError, e.to_string()),
     };
-    if !bunit::fits_text(unit.unit(), text, flags) {
-        let reason = if cache::flags_fit(cache::unit_source_flags(&unit.unit().header), flags) {
-            "the text of the file is not the text of the unit"
-        } else {
-            "the unit has another goal (script, module) or is not strict"
-        };
+    if let Some(reason) = bunit::stale_reason(unit.unit(), text, flags) {
         return refused(Outcome::Stale, reason.into());
     }
     let reason = match (outcome, &verdict) {
