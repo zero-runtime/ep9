@@ -6,6 +6,7 @@
 //! on_hot (SAMPLED: LoopPoll and CallPoll only, H38 D8; FORCED: every offer)
 //!   offer: skip a function that is not Idle (installed or refused) or has no vector (R10)
 //!   compile:
+//!     the process permit has no T1 (crate::permit)                                   13 PERMIT
 //!     CompileRequest (Control::Nested, DataReg::Vector) -> ep9_baseline::translate   refusal 1-7
 //!     Held::take                                                                     8 STATE
 //!       unwind rows -> UnwindSpec                                                    11 WRITE
@@ -59,9 +60,10 @@ pub(crate) const CAUSE_FINALIZE: u8 = CAUSE_SPACE + 1;
 pub(crate) const CAUSE_WRITE: u8 = CAUSE_FINALIZE + 1;
 /// Refusal: the publish failed (the VM refused the registry step).
 pub(crate) const CAUSE_PUBLISH: u8 = CAUSE_WRITE + 1;
+/// Refusal: the process permit has no T1 (doc 13 L-P; `crate::permit`).
+pub(crate) const CAUSE_PERMIT: u8 = CAUSE_PUBLISH + 1;
 
-const _: () =
-    assert!((CAUSE_PUBLISH as usize) < CAUSES && CAUSE_PUBLISH <= ep9_vm::tier::CAUSE_MAX);
+const _: () = assert!((CAUSE_PERMIT as usize) < CAUSES && CAUSE_PERMIT <= ep9_vm::tier::CAUSE_MAX);
 
 /// The table of `--tier=baseline` (`TierStart::Sampled`).
 pub(crate) static SAMPLED: TierHooks = TierHooks {
@@ -110,12 +112,16 @@ fn offer(cx: &mut TierCx<'_>, f: FunctionRef<'_>) {
 
 /// Translates `f` with the VM facts `layout` and publishes its code: `Ok` when calls of `f`
 /// enter the code, else the refusal cause. The one place that builds the `CompileRequest`.
+/// With no T1 in the process permit it refuses first: no translate, no tier state.
 pub(crate) fn compile(
     cx: &mut TierCx<'_>,
     f: FunctionRef<'_>,
     layout: VmLayout,
     count: bool,
 ) -> Result<(), u8> {
+    if !crate::permit::permit().allows_t1() {
+        return Err(CAUSE_PERMIT);
+    }
     let req = CompileRequest {
         bytecode: f.bytecode(),
         handlers: f.handlers(),
@@ -346,8 +352,9 @@ fn unwind_spec(rows: &[UnwindRow]) -> Option<UnwindSpec> {
 mod tests {
     //! The library hook in isolates (G-T: each body runs on a worker thread with a 512 MiB
     //! stack and a 60 s guard). The counts are process totals, so a test that reads them
-    //! holds `LOCK` (only the tests of this module and of `exec` run in this binary, and only
-    //! this module runs hooks).
+    //! holds `LOCK` (only the tests of this module, `exec` and `permit` run in this binary, and
+    //! only this module runs hooks). `lock()` gives the test process the T1 permit first
+    //! (`crate::permit::grant_for_tests`); the permit test P4 runs its child in a new process.
 
     use super::*;
     use crate::exec::{TierFlags, exec_options, report};
@@ -403,6 +410,7 @@ mod tests {
     }
 
     fn lock() -> std::sync::MutexGuard<'static, ()> {
+        crate::permit::grant_for_tests();
         LOCK.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -540,5 +548,91 @@ mod tests {
             "no refusal with cause {cause} (space full): {before} -> {after}"
         );
         assert!(after.compiled > before.compiled, "{before} -> {after}");
+    }
+
+    /// The env of the P4 child process.
+    const PERMIT_CHILD: &str = "EP9_TIER_PERMIT_CHILD";
+
+    /// P4c, the child of [`the_producer_does_not_run_without_the_permit`]: a new test process
+    /// with no set of the process permit. Does nothing unless the parent started it. It never
+    /// calls `lock()` or the test grant.
+    #[test]
+    fn permit_child_forced_tier_with_no_permit() {
+        use crate::permit::{Permit, permit, set_permit};
+        if std::env::var_os(PERMIT_CHILD).is_none() {
+            return;
+        }
+        // The first read of the permit: no T1 in it, so a T1 flag is an error (M-R6), and the
+        // permit is now NONE.
+        let e = exec_options(Preset::JIT, FORCE).expect_err("no T1 in the permit");
+        assert!(e.contains("process permit"), "{e}");
+        let late = set_permit(Permit::BUILD).expect_err("a set after the first read");
+        assert!(late.contains("before the first isolate"), "{late}");
+        assert_eq!(permit(), Permit::NONE);
+        // The library hooks without exec_options (on purpose): each compile refuses with
+        // CAUSE_PERMIT, and the function runs in T0.
+        let exec = ExecOptions::jit().tier_hooks(&FORCED, TierStart::FirstEntry);
+        let src = "function f(x){return x+1} let s=0; for(let i=0;i<5;i++) s=f(s); s;";
+        let cause = usize::from(CAUSE_PERMIT);
+        let before = report();
+        let got = guarded(move || run(exec, src));
+        let after = report();
+        assert_eq!(got, Ok(Some(5)));
+        assert_eq!(after.compiled, before.compiled, "{before} -> {after}");
+        assert!(
+            after.refused[cause] > before.refused[cause],
+            "no refusal with cause {cause} (permit): {before} -> {after}"
+        );
+        eprintln!("child: done ({after})");
+    }
+
+    /// P4 (doc 13 L-P, H27:70): with no T1 in the process permit the T1 producer does not
+    /// produce. The permit of this test process has the grant, so the check runs in a child
+    /// test process ([`permit_child_forced_tier_with_no_permit`]). G-P: the child has 120 s,
+    /// then this test kills it (the child it started) and fails.
+    #[test]
+    fn the_producer_does_not_run_without_the_permit() {
+        use std::io::Read;
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+        fn drain<R: Read + Send + 'static>(mut r: R) -> std::thread::JoinHandle<String> {
+            std::thread::spawn(move || {
+                let mut b = Vec::new();
+                let _ = r.read_to_end(&mut b);
+                String::from_utf8_lossy(&b).into_owned()
+            })
+        }
+        let exe = std::env::current_exe().expect("the test binary");
+        let mut child = Command::new(exe)
+            .args([
+                "t1::tests::permit_child_forced_tier_with_no_permit",
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(PERMIT_CHILD, "1")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("the child test process");
+        let out = drain(child.stdout.take().expect("the child stdout"));
+        let err = drain(child.stderr.take().expect("the child stderr"));
+        let deadline = Instant::now() + Duration::from_secs(120);
+        let status = loop {
+            if let Some(status) = child.try_wait().expect("the child status") {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("time guard: the child test ran past 120 s");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let out = out.join().expect("the stdout reader");
+        let err = err.join().expect("the stderr reader");
+        assert!(status.success(), "{status}\n{out}\n{err}");
+        assert!(out.contains("1 passed"), "{out}\n{err}");
+        assert!(err.contains("child: done"), "{out}\n{err}");
     }
 }

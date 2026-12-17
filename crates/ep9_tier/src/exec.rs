@@ -3,9 +3,10 @@
 //! the process ([`report`]).
 //!
 //! ```text
-//! exec_options(preset, flags)
+//! exec_options(preset, flags)          reads the process permit (the first read fixes it)
 //!   flags OFF                       -> ExecOptions::jit() / jitless()   (the preset's own; no hooks)
 //!   T1 flag, no T1 in this build    -> Err (the jit feature is off, or the target has no T1)
+//!   T1 flag, the permit has no T1   -> Err (doc 13 L-P; set_permit before the first isolate)
 //!   T1 flag, preset not jit         -> Err (M-R6: never a silent drop)
 //!   --tier=baseline   (t1)          -> .tier_hooks(&SAMPLED, TierStart::Sampled)
 //!   --force-tier=baseline (force)   -> .tier_hooks(&FORCED, TierStart::FirstEntry)
@@ -15,6 +16,7 @@
 //! |---|---|
 //! | Default OFF: with no flag the options are the preset's own, as before this crate had a caller | [`exec_options`] |
 //! | A flag the build or the preset cannot run is an error (M-R6; `ep9_vm` `exec::install` uses the same error type) | [`exec_options`] |
+//! | Every call reads the process permit, so the first isolate's options fix it (doc 13 L-P; a later `set_permit` is refused) | [`exec_options`], [`permit()`](fn@crate::permit) |
 //! | The counts are process totals (every isolate of the process adds to them); `ep9` runs 1 isolate | [`report`] |
 //! | The report is a diagnostic: no public output format (the T1 S4 design, section 10) | [`Report`]'s `Display` |
 
@@ -52,11 +54,15 @@ impl TierFlags {
 /// [`ExecOptions::jitless`]), so `exec_options(ExecOptions::default().preset(), TierFlags::OFF)`
 /// is `ExecOptions::default()`. With `force` and `t1` both on, `force` wins.
 ///
+/// Every call reads the process permit ([`permit()`](fn@crate::permit)), so the first call
+/// fixes it (doc 13 L-P).
+///
 /// # Errors
 /// A T1 flag in a build with no T1 (the `jit` feature is off, or the target has no T1 code
-/// generator), or with a preset that is not `jit`. The build error comes first, so a jitless
-/// binary names its build.
+/// generator), with a process permit that has no T1, or with a preset that is not `jit`. The
+/// order is build, permit, preset (doc 13 L-A, L-P, L-B), so a jitless binary names its build.
 pub fn exec_options(preset: Preset, flags: TierFlags) -> Result<ExecOptions, &'static str> {
+    let permit = crate::permit::permit();
     let base = if preset == Preset::JIT {
         ExecOptions::jit()
     } else {
@@ -65,10 +71,11 @@ pub fn exec_options(preset: Preset, flags: TierFlags) -> Result<ExecOptions, &'s
     if !flags.on() {
         return Ok(base);
     }
-    with_hooks(base, flags.force)
+    with_hooks(base, flags.force, permit)
 }
 
-/// `base` with the T1 hook tables of `crate::t1`; the jit preset only.
+/// `base` with the T1 hook tables of `crate::t1`; with T1 in the process permit `permit` and
+/// the jit preset only.
 #[cfg(all(
     feature = "jit",
     any(
@@ -76,8 +83,17 @@ pub fn exec_options(preset: Preset, flags: TierFlags) -> Result<ExecOptions, &'s
         all(windows, target_arch = "x86_64")
     )
 ))]
-fn with_hooks(base: ExecOptions, force: bool) -> Result<ExecOptions, &'static str> {
+fn with_hooks(
+    base: ExecOptions,
+    force: bool,
+    permit: crate::permit::Permit,
+) -> Result<ExecOptions, &'static str> {
     use ep9_vm::tier::TierStart;
+    if !permit.allows_t1() {
+        return Err(
+            "T1 is not in the process permit (ep9_tier::set_permit before the first isolate)",
+        );
+    }
     if base.preset() != Preset::JIT {
         return Err("T1 needs the jit preset");
     }
@@ -96,7 +112,11 @@ fn with_hooks(base: ExecOptions, force: bool) -> Result<ExecOptions, &'static st
         all(windows, target_arch = "x86_64")
     )
 )))]
-fn with_hooks(_: ExecOptions, _: bool) -> Result<ExecOptions, &'static str> {
+fn with_hooks(
+    _: ExecOptions,
+    _: bool,
+    _: crate::permit::Permit,
+) -> Result<ExecOptions, &'static str> {
     Err("T1 is not in this build (the jit feature is off, or this target has no T1)")
 }
 
@@ -115,7 +135,7 @@ pub struct Report {
     /// The functions that got T1 code.
     pub compiled: u64,
     /// The refused functions, by cause (index = the cause: 1 to 7 the translator's
-    /// `Refusal::cause`, 8 to 12 the tier manager's).
+    /// `Refusal::cause`, 8 to 13 the tier manager's (13: no T1 in the process permit)).
     pub refused: [u64; CAUSES],
 }
 
@@ -169,6 +189,7 @@ mod tests {
 
     #[test]
     fn tier_off_is_the_preset_default() {
+        crate::permit::grant_for_tests();
         assert_eq!(
             exec_options(ExecOptions::default().preset(), TierFlags::OFF),
             Ok(ExecOptions::default())
@@ -187,6 +208,7 @@ mod tests {
 
     #[test]
     fn tier_flag_errors() {
+        crate::permit::grant_for_tests();
         let t1 = TierFlags {
             t1: true,
             force: false,
