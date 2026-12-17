@@ -426,6 +426,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn promise_resolve(&mut self, impl core::conver
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn promise_result(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn promise_species_is_intrinsic(&self, impl core::convert::Into<Local<'s, JsObject>>, BuiltinId) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn promise_state(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<PromiseState>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn promise_then_element(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, i32, impl core::convert::Into<Local<'s>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn prototype_walk_step(&mut self, impl core::convert::Into<Local<'s, JsObject>>, &mut u32) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn proxy_create(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn proxy_revoke(&mut self, impl core::convert::Into<Local<'s>>)

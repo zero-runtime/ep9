@@ -1564,7 +1564,7 @@ pub(crate) fn new_generator(
     let r = new_elements(rt, regs.max(1));
     init(r, elems::DATA + 8 * genf::REGS_INPUT, UNDEFINED);
     let r = r.to_value().to_bits();
-    let g = new_js_object(rt, kind::GENERATOR, proto, 0);
+    let g = new_generator_object(rt, proto);
     init(g, genf::STATE, int32_bits(genf::STATE_EXECUTING));
     init(g, genf::MODE, int32_bits(mode));
     init(g, genf::FUNCTION, function);
@@ -1853,6 +1853,85 @@ pub(crate) fn engine_slot_set(rt: &Runtime, o: u64, i: usize, v: u64) {
         crate::array_buffer::is_engine_object(rt, o),
         "engine_slot_set of an object that is not an engine buffer or DataView"
     );
+}
+
+/// The object cell of [`new_generator`], with undefined in each field. GC point.
+fn new_generator_object(rt: &Runtime, proto: u64) -> CellPtr {
+    let s = crate::jobs::generator_shape(rt, proto);
+    alloc_with_shape(rt, kind::GENERATOR, s, 0)
+}
+
+/// A new SLOT_OBJECT of ObjectClass id `class` with the internal slots `v`, as
+/// [`new_slot_object`] makes it, from its first shape `s` (`shape::initial_shape` of
+/// SLOT_OBJECT with no in-object slot). GC point: `s` and `v` live in Rust locals (CSS).
+pub(crate) fn new_slot_object_from<const N: usize>(
+    rt: &Runtime,
+    s: u64,
+    class: u16,
+    v: [u64; N],
+) -> u64 {
+    const { assert!(0 < N && N <= slot_obj::MAX_SLOTS) }
+    let slots = new_list_of(rt, v);
+    let o = alloc_with_shape(rt, kind::SLOT_OBJECT, s, 0);
+    init(o, slot_obj::CLASS, int32_bits(i32::from(class)));
+    init(o, slot_obj::SLOTS, slots);
+    o.to_value().to_bits()
+}
+
+/// The copies of a suspend and a resume (GENERATOR-OPS, R35 B8): one bounds check, then a plain
+/// loop. No GC point.
+impl GenRegs {
+    /// The slots `at .. at + n`.
+    #[inline(always)]
+    fn range<'a>(self, at: usize, n: usize) -> &'a [Slot] {
+        let fits = at.checked_add(n).is_some_and(|end| end <= self.len);
+        assert!(fits, "generator slots {at} + {n} out of range");
+        // SAFETY: the view is of a live ELEMENTS cell with `len` Value slots from `DATA`.
+        unsafe { self.cell.slots(elems::DATA + 8 * at, n) }
+    }
+
+    /// Stores `v(i)` in slot `at + i` for each `i < n`, with the barrier. `v` must not be a GC
+    /// point: the host's state is read once for all the stores (the emitter rule of
+    /// `ep9_heap::barrier`).
+    #[inline(always)]
+    pub fn set_each(self, rt: &Runtime, at: usize, n: usize, v: impl Fn(usize) -> u64) {
+        let (slots, state) = (self.range(at, n), rt.heap.barrier());
+        // SAFETY: the cell is live, as in `wr`.
+        let host = unsafe { self.cell.header() };
+        if host.gc_state() <= state.threshold() {
+            for (i, s) in slots.iter().enumerate() {
+                s.set(host, val(v(i)), state);
+            }
+        } else {
+            for (i, s) in slots.iter().enumerate() {
+                // `Slot::set` with the test that failed above.
+                s.init(val(v(i)));
+            }
+        }
+    }
+
+    /// Gives each slot `at + i` (`i < n`) to `f` and stores undefined in it (E1: no barrier).
+    #[inline(always)]
+    pub fn take_each(self, at: usize, n: usize, mut f: impl FnMut(usize, u64)) {
+        for (i, s) in self.range(at, n).iter().enumerate() {
+            f(i, s.bits());
+            s.init(val(UNDEFINED));
+        }
+    }
+}
+
+/// A new ELEMENTS cell of the `N` Values `v`: [`new_list`] and its stores in one step, with one
+/// E2 mode test for all of them (`arguments::InitStores`). The records of `jobs.rs` use it.
+/// GC point: `v` lives in Rust locals (CSS).
+#[inline(always)]
+pub(crate) fn new_list_of<const N: usize>(rt: &Runtime, v: [u64; N]) -> u64 {
+    let c = rt.alloc(kind::ELEMENTS, elems::DATA + 8 * N);
+    let put = crate::arguments::InitStores::new();
+    put.init(c, elems::CAPACITY, int32_bits(N as i32));
+    for (i, v) in v.into_iter().enumerate() {
+        put.init(c, elems::DATA + 8 * i, v);
+    }
+    c.to_value().to_bits()
 }
 
 // ---- size forms (V9 SWEEP-NOFNPTR) ---------------------------------------------------------

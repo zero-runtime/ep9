@@ -300,7 +300,8 @@ impl<'s> Cx<'s> {
     /// (a bug in the builtin), or if `o` is a buffer or a DataView that `abi/typed.rs` made (an
     /// engine object, [`Cx::set_slot`]) and the slot holds an engine word, not a JS value: the
     /// store (slot 0) of a buffer; slots 3 and 4 of a DataView (the data address and the index
-    /// of its table entry).
+    /// of its table entry). Slots 2 and 3 of a Promise are the VM's: while it is pending they
+    /// can hold a list of the VM (its reactions), which is no JS value.
     pub fn slot(
         &mut self,
         o: impl Into<Local<'s>>,

@@ -2040,7 +2040,7 @@ pub(crate) mod fast_hits {
     use core::cell::Cell;
 
     /// The Switch rows of the FASTDIFF inventory, in counter order.
-    pub const NAMES: [&str; 31] = [
+    pub const NAMES: [&str; 32] = [
         "host-entry",
         "forward-apply",
         "forward-call",
@@ -2084,6 +2084,8 @@ pub(crate) mod fast_hits {
         "noelem-read",
         // R39 A-3 HH-10 B-1 (`abi/dense.rs` set_index_numbers).
         "array-dense-set",
+        // PROMISE-ALL-FAST (`abi/jobs.rs` promise_then_element).
+        "promise-all-element",
     ];
 
     thread_local! {

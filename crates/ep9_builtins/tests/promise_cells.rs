@@ -1,0 +1,227 @@
+//! The promise set (route L1-B, R40 W1-12): the jobs of `then`, `await` and the resolving
+//! functions on settled and pending promises run in node's order, with the tracker calls at
+//! the same places, whatever form the VM gives a promise, a reaction and a job in the heap.
+//! The lines of each script of `golden/promise-set.txt` are node v24.22.1's and v26.15.0's for
+//! the same script (`createRealm` = a node:vm context's global); each runs with the human fast
+//! paths on and off and under GC stress (`common/promises.rs`; each run has its time guard).
+
+#[path = "common/promises.rs"]
+mod promises;
+
+use promises::{SLACK, bytes_per, check, check_hook, check_terminations, check_tracker, run};
+
+/// `then`, `await` and the resolving functions on settled and pending promises: one reaction, 2
+/// and more reactions of one promise, values, thenables and errors of the handlers.
+#[test]
+fn the_jobs_of_promises_run_in_node_order() {
+    check("order");
+}
+
+/// User code changes `then`, `constructor` or `@@species`, on the prototypes, on %Promise% or on
+/// the promise, after the fast paths ran many times: each changed lookup is seen at once.
+#[test]
+fn a_changed_lookup_is_seen_after_the_fast_paths_ran() {
+    check("guards");
+}
+
+/// 2 realms, after the fast paths ran many times in the first one.
+#[test]
+fn promises_of_2_realms_keep_their_realm() {
+    check("realms");
+}
+
+/// The hook hears "reject" and "handle" at the same place between the jobs (§27.2.1.9).
+#[test]
+fn the_tracker_hears_each_rejection_at_its_place() {
+    check_tracker(&[
+        (
+            "a rejected promise",
+            "Promise.reject('a'); log('sync');",
+            &["<reject a>", "sync"],
+        ),
+        (
+            "a handler added later",
+            "var p = Promise.reject('a'); p.then(null, function (e) { log('h', e); }); log('sync');",
+            &["<reject a>", "<handle a>", "sync", "h a"],
+        ),
+        (
+            "a pending promise with a fulfill handler only",
+            "var d = defer(); d.p.then(function () {}); d.rej('r'); log('sync');",
+            &["sync", "<reject r>"],
+        ),
+        (
+            "2 reactions of 1 promise",
+            "var d = defer(); d.p.then(function () {}); d.p.then(function () {}); d.rej('r'); log('sync');",
+            &["sync", "<reject r>", "<reject r>"],
+        ),
+        (
+            "an await of a rejected promise",
+            "var q = Promise.reject('q'); (async function () { try { await q; } catch (e) { log('c', e); } })(); log('sync');",
+            &["<reject q>", "<handle q>", "sync", "c q"],
+        ),
+        (
+            "an await of a promise that rejects later",
+            "var d = defer(); (async function () { await d.p; })(); d.rej('r'); log('sync');",
+            &["sync", "<reject r>"],
+        ),
+        (
+            "a handler that throws",
+            "Promise.resolve(1).then(function () { log('cb'); throw 't'; }); log('sync');",
+            &["sync", "cb", "<reject t>"],
+        ),
+        (
+            "a throw that the next handler gets",
+            "Promise.resolve(1).then(function () { throw 't'; }).then(null, function (e) { log('c', e); });",
+            &["c t"],
+        ),
+        (
+            "a handler that gives a rejected promise",
+            "var q = Promise.reject('q'); show(Promise.resolve(1).then(function () { log('cb'); return q; }));",
+            &["<reject q>", "cb", "<handle q>", "no q"],
+        ),
+    ]);
+}
+
+/// A hook that runs a checkpoint gets the Error of a checkpoint with JS on the stack at every
+/// rejection of a job: a host frame, or the mark that stands for it, is on.
+#[test]
+fn a_hook_in_a_reaction_job_cannot_run_a_checkpoint() {
+    check_hook(&[
+        (
+            "Promise.resolve(1).then(function () { log('cb'); throw 't'; });",
+            &[("reject", "t")],
+            &["cb", "module body"],
+            &["t"],
+        ),
+        (
+            "var rej; var p = new Promise(function (r, j) { rej = j; }); p.then(function () {}); rej('r'); log('sync');",
+            &[("reject", "r")],
+            &["sync", "module body"],
+            &["r"],
+        ),
+        (
+            "var p = Promise.reject('h'); p.then(null, function (e) { log('c', e); });",
+            &[("reject", "h"), ("handle", "h")],
+            &["module body", "c h"],
+            &[],
+        ),
+        (
+            "var rej; var p = new Promise(function (r, j) { rej = j; }); (async function () { await p; })(); rej('f');",
+            &[("reject", "f")],
+            &["module body"],
+            &["f"],
+        ),
+    ]);
+}
+
+/// A termination in a handler, in a resumed async function and in a `then` getter that a job
+/// reads: the jobs behind it are dropped and the marks come back.
+#[test]
+fn a_termination_in_a_job_drops_the_queue() {
+    let never = "then(function () { log('never'); });";
+    let pending = "var res; var p = new Promise(function (r) { res = r; });";
+    let end = "stop(); for (;;) {}";
+    check_terminations(&[
+        (
+            &format!(
+                "log('sync'); Promise.resolve(1).then(function () {{ log('cb'); {end} }}); Promise.resolve(2).{never}"
+            ),
+            &["sync", "cb"],
+        ),
+        (
+            &format!("{pending} p.then(function () {{ log('cb'); {end} }}); p.{never} res(1);"),
+            &["cb"],
+        ),
+        (
+            &format!(
+                "(async function () {{ await 0; log('in'); {end} }})(); Promise.resolve(2).{never}"
+            ),
+            &["in"],
+        ),
+        (
+            &format!(
+                "{pending} (async function () {{ await p; log('in'); {end} }})(); p.{never} res(1);"
+            ),
+            &["in"],
+        ),
+        (
+            &format!(
+                "Promise.resolve(1).then(function () {{ return {{ get then() {{ log('get'); {end} }} }}; }}).{never}"
+            ),
+            &["get"],
+        ),
+    ]);
+}
+
+/// A chain of `then` on a settled and on a pending promise, many reactions of one pending
+/// promise, and many awaits of pending promises (10,000; 500 under GC stress): each handler runs
+/// once and the heap verifies after the run.
+#[test]
+fn long_chains_run_and_the_heap_verifies() {
+    let cases = [
+        "var n = 0, p = Promise.resolve(0); for (var i = 0; i < N; i++) p = p.then(function (v) { n++; return v; }); show(p.then(function (v) { return v + n; }));",
+        "var n = 0, d = defer(), p = d.p; for (var i = 0; i < N; i++) p = p.then(function (v) { n++; return v; }); show(p.then(function (v) { return v + n; })); d.res(0);",
+        "var n = 0, d = defer(); for (var i = 0; i < N; i++) d.p.then(function (v) { n += v; }); show(d.p.then(function () { return n; })); d.res(1);",
+        "var n = 0; async function f(i) { await null; return i; } show((async function () { for (var i = 0; i < N; i++) n += (await f(1)); return n; })());",
+    ];
+    for src in cases {
+        for (on, stress, n) in [
+            (true, false, "10000"),
+            (false, false, "10000"),
+            (true, true, "500"),
+        ] {
+            let out = run(&src.replace('N', n), on, stress).0;
+            assert_eq!(
+                out,
+                Ok(vec![format!("ok {n}")]),
+                "on {on} stress {stress}: {src}"
+            );
+        }
+    }
+}
+
+/// The bytes of the cells of one step of each kind. A promise is 96 bytes (2 cells), a reaction
+/// 72 (1 cell, and then its own job) and any other job 56 (1 cell). A new promise also has its 2
+/// functions and their record (216). An async call also makes its generator (88) and the list of
+/// its registers (56): so an `await` of a settled promise is 56, and of a pending one 72.
+#[test]
+fn the_bytes_of_each_step() {
+    let pending = "var res, p = new Promise(function (r) { res = r; });";
+    for (name, most, src) in [
+        (
+            "a new promise",
+            312,
+            "var f = function () {}; for (var i = 0; i < N; i++) new Promise(f);",
+        ),
+        (
+            "a then on a settled promise",
+            168,
+            "var p = Promise.resolve(1), f = function () {}; for (var i = 0; i < N; i++) p.then(f);",
+        ),
+        (
+            "a then on a pending promise",
+            168,
+            &format!(
+                "{pending} var f = function () {{}}; for (var i = 0; i < N; i++) p.then(f); res(1);"
+            ),
+        ),
+        (
+            "an async call that awaits a settled promise",
+            296,
+            "var p = Promise.resolve(1); async function f() { await p; } for (var i = 0; i < N; i++) f();",
+        ),
+        (
+            "an async call that awaits a pending promise",
+            312,
+            &format!(
+                "{pending} async function f() {{ await p; }} for (var i = 0; i < N; i++) f(); res(1);"
+            ),
+        ),
+    ] {
+        let (on, off) = bytes_per(name, src);
+        assert!(
+            on <= most + SLACK && on <= off,
+            "{name}: {on}, {most} wanted"
+        );
+    }
+}

@@ -172,17 +172,16 @@ pub(crate) fn suspend_generator(
         return internal_unwind(cx, fp, pc, "suspend id out of range");
     };
     let rt = cx.rt();
-    for i in 0..params {
+    regs.set_each(rt, 1, params, |i| {
         // SAFETY: a frame has max(argc, parameter_count) argument slots (`call::push_frame`),
         // so parameter `i < parameter_count` is a slot of the live frame `fp`.
-        let v = unsafe { *fp.offset(slot::PARAM0 - i as isize) };
-        regs.set(rt, 1 + i, v);
-    }
-    for i in 0..count as usize {
-        // The verifier checked that the list `registers .. registers + count` lies in the
-        // frame (`RegList`).
-        regs.set(rt, 1 + params + i, reg(fp, registers + i as isize));
-    }
+        unsafe { *fp.offset(slot::PARAM0 - i as isize) }
+    });
+    // The verifier checked that the list `registers .. registers + count` lies in the frame
+    // (`RegList`).
+    regs.set_each(rt, 1 + params, count as usize, |i| {
+        reg(fp, registers + i as isize)
+    });
     object::gen_set(rt, g, genf::CONTEXT, context(fp));
     object::gen_set(rt, g, genf::STATE, int32_bits(id));
     // `Return` (ops.rs): pop the frame.
@@ -222,18 +221,13 @@ pub(crate) fn resume_generator(
         Ok(v) => v,
         Err(msg) => return internal_unwind(cx, fp, pc, msg),
     };
-    let rt = cx.rt();
-    for i in 0..count as usize {
-        let at = 1 + params + i;
+    regs.take_each(1 + params, count as usize, |i, v| {
         // SAFETY: the verifier checked that the list lies in the frame (`RegOutList`).
-        unsafe { *fp.offset(registers + i as isize) = regs.get(at) };
-        regs.set(rt, at, UNDEFINED);
-    }
-    for i in 0..params {
-        regs.set(rt, 1 + i, UNDEFINED);
-    }
+        unsafe { *fp.offset(registers + i as isize) = v }
+    });
     let sent = regs.get(genf::REGS_INPUT);
-    regs.set(rt, genf::REGS_INPUT, UNDEFINED);
+    // The input and the parameters.
+    regs.take_each(genf::REGS_INPUT, 1 + params, |_, _| {});
     cx.out_fp = fp;
     cx.out_pc = next;
     sent

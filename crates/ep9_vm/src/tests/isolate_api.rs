@@ -639,8 +639,10 @@ fn template_script() -> VerifiedUnit {
 
 /// Makes a realm that nothing holds; returns a weak handle to its global object. It makes
 /// a function, the generator and async function shapes and an iterator result in that realm, so
-/// these 4 shape caches hold a shape of it until the switch back, and a template object, which
-/// the isolate's template map finds by site (X-REALM2). Out of line, as [`keep_a_realm`].
+/// these 4 shape caches hold a shape of it until the switch back, a promise whose prototype is
+/// that realm's %Promise.prototype%, so the promise cache holds its shape (`jobs::PromiseCache`),
+/// and a template object, which the isolate's template map finds by site (X-REALM2). Out of
+/// line, as [`keep_a_realm`].
 #[inline(never)]
 fn lose_a_realm(iso: &mut crate::Isolate) -> ep9_heap::WeakHandle {
     iso.create_realm(|cx, global| {
@@ -654,6 +656,12 @@ fn lose_a_realm(iso: &mut crate::Isolate) -> ep9_heap::WeakHandle {
             crate::shape::kept_iter_result_shape(rt),
             crate::frame::UNDEFINED
         );
+        // This isolate has no Promise table: an object of the realm stands in.
+        let proto = cx.new_object();
+        let id = crate::builtins::IntrinsicId::PromisePrototype;
+        crate::builtins::load_intrinsic(rt, id, proto.bits());
+        let p = cx.new_promise(proto);
+        assert!(rt.jobs.promise_cache().is_plain(p.bits()));
         Ok(rt.heap.new_weak(crate::runtime::val(global.bits())))
     })
     .unwrap()
@@ -684,9 +692,10 @@ fn alive(iso: &crate::Isolate, h: ep9_heap::WeakHandle) -> bool {
 ///   each call;
 /// - once the first realm deletes those globals, the realm is collected too.
 ///
-/// No function and no iterator result is made in the first realm before a collection: the realm
-/// switch empties the shape caches (`shape::clear_realm_caches`), so the shape of the last realm
-/// that made a function or a result does not keep that realm live.
+/// No function, no iterator result and no promise is made in the first realm before a collection:
+/// the realm switch empties the shape caches and the promise cache (`jobs::clear_realm_caches`),
+/// so the shape of the last realm that made a function, a result or a promise does not keep that
+/// realm live.
 #[test]
 fn realms_are_made_used_and_dropped() {
     for &d in Dispatch::ALL {
