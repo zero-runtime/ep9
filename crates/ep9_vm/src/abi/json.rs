@@ -74,7 +74,7 @@ impl<'s> Cx<'s> {
 use super::{JsKey, JsObject};
 use crate::frame::HOLE;
 use crate::object::{self, attr};
-use crate::{call, key, kinds, numconv, property, props, shape, shape_cache, symbol};
+use crate::{call, key, kinds, property, props, shape, shape_cache, symbol};
 
 impl<'s> Cx<'s> {
     /// SerializeJSONObject ( state, value ) (§25.5.2.5) steps 6 and 8 for a `state` with no
@@ -173,7 +173,8 @@ impl<'s> Cx<'s> {
 impl<'s> Cx<'s> {
     /// Appends Number::toString(`n`, 10) (§6.1.6.1.20) to `out`: the text that the steps
     /// [`Cx::to_string`], [`Cx::flatten`] and [`Cx::json_push_flat`] append, with no string
-    /// cell. The digits of an int32 go in place; a double goes through a buffer on the stack.
+    /// cell. The digits of an int32 go in place; a double goes through a buffer on the stack,
+    /// and the isolate keeps the texts of some doubles for the next time.
     /// `false`, and nothing is appended, if `n` is not a Number or the human fast paths are off
     /// (FASTDIFF row `json-number`): the caller runs those steps. Not a GC point.
     ///
@@ -199,8 +200,7 @@ impl<'s> Cx<'s> {
         if let Some(i) = n.as_int32() {
             out.push_int(i);
         } else if let Some(d) = n.as_number() {
-            let mut buf = [0u8; numconv::NUMBER_TEXT_CAP];
-            out.push_ascii(numconv::number_to_ascii(d, &mut buf).as_bytes());
+            shape_cache::json::push_double(self.rt(), d, out);
         } else {
             return false;
         }

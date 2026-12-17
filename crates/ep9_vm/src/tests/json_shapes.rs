@@ -557,3 +557,51 @@ fn a_chain_that_changes_again_and_again_is_given_up_until_a_collection() {
         assert!(cx.json_lacks_to_json(o.value()));
     });
 }
+
+// ---- the texts of doubles (`shape_cache::json::push_double`) ---------------------------------
+
+/// A double gives the text of `numconv::number_to_string` when its place is empty, has it, or
+/// has another one: 3 rounds over more doubles than there are places, then pairs that share a
+/// place in turn. A text of more than 23 bytes is right and not kept. A collection keeps the
+/// texts.
+#[test]
+fn a_double_has_its_digits_whatever_its_place_has() {
+    with_cx(false, |cx, rt| {
+        let push = |cx: &mut Cx<'_>, d: f64| {
+            let mut out = JsonText::new();
+            out.push_ascii(b"[");
+            assert!(cx.json_push_number(Local::number(d), &mut out));
+            let want = format!("[{}", crate::numconv::number_to_string(d));
+            assert_eq!(String::from_utf16(&out.to_utf16()).unwrap(), want, "{d:e}");
+        };
+        let long = -1.234_567_890_123_456_7e-300;
+        assert_eq!(crate::numconv::number_to_string(long).len(), 24);
+        push(cx, long);
+        push(cx, long);
+        assert_eq!(rt.shape_cache.json().doubles(), 0);
+        let (zero, text) = (f64::from_bits(1 << 63), -1.234_567_890_123_456_7e-30);
+        for d in [zero, text, 0.5, -0.5, 1e21, f64::MAX, 5e-324] {
+            push(cx, d);
+            push(cx, d);
+        }
+        for _ in 0..3 {
+            for i in 0..2_000 {
+                push(cx, f64::from(i) / 100.0);
+                push(cx, f64::from(i).mul_add(0.1, 1e9));
+            }
+        }
+        let full = rt.shape_cache.json().doubles();
+        assert!(full > 200, "{full} places");
+        // The same place: the fold of the bits is linear, and it gives 0 for the difference.
+        let a = 0.1f64;
+        let b = f64::from_bits(a.to_bits() ^ (1 << 30 | 1 << 13));
+        for _ in 0..4 {
+            push(cx, a);
+            push(cx, b);
+        }
+        cx.collect_garbage();
+        assert_eq!(rt.shape_cache.json().size(), (0, 0));
+        assert!(rt.shape_cache.json().doubles() >= full);
+        push(cx, b);
+    });
+}

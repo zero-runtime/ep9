@@ -37,6 +37,10 @@
 //! (`validity.rs`): a change of any prototype on it (a key, an attribute, a prototype) clears
 //! the cell, as for an IC case of an absent name. Another prototype of O is another shape.
 //!
+//! **The texts of doubles** are beside the slots: the last double of each of 256 places with its
+//! Number::toString text ([`push_double`]), since the digits of a double cost much more than a
+//! copy and prices repeat. A text is a function of the bits alone, so a collection keeps it.
+//!
 //! It is Rust memory of one isolate: no Value is in it across a collection, no root slot, no
 //! export, no execution mode. The table is made at the first `JSON.stringify` of an object.
 
@@ -48,7 +52,7 @@ use crate::object::{self, attr};
 use crate::runtime::Runtime;
 use crate::string::json_quote::{Kernel, Repr};
 use crate::string::{self, JsonText};
-use crate::{atoms, exotic, kinds, shape, symbol, validity};
+use crate::{atoms, exotic, kinds, numconv, shape, symbol, validity};
 
 /// log2 of the number of slots.
 const BITS: u32 = 9;
@@ -217,6 +221,57 @@ pub(crate) struct JsonShapes {
     used: Cell<u32>,
     /// The bytes of the texts.
     bytes: Cell<usize>,
+    /// Made at the first double.
+    doubles: OnceCell<Box<[Cell<DoubleText>; DOUBLES]>>,
+}
+
+/// The places of the double texts.
+const DOUBLES: usize = 256;
+
+/// A double and its text; `len` 0: an empty place. A longer text than 23 bytes is not kept.
+#[derive(Clone, Copy, Default)]
+struct DoubleText {
+    bits: u64,
+    len: u8,
+    text: [u8; 23],
+}
+
+const _: () = assert!(core::mem::size_of::<DoubleText>() == 32);
+
+#[cold]
+fn new_doubles() -> Box<[Cell<DoubleText>; DOUBLES]> {
+    Box::new(
+        [const {
+            Cell::new(DoubleText {
+                bits: 0,
+                len: 0,
+                text: [0; 23],
+            })
+        }; DOUBLES],
+    )
+}
+
+/// Appends Number::toString of `d` to `out`, from its place or by the digits (then the place
+/// has it). Not a GC point.
+pub(crate) fn push_double(rt: &Runtime, d: f64, out: &mut JsonText) {
+    let bits = d.to_bits();
+    let h = bits ^ (bits >> 32);
+    let i = (h ^ (h >> 17)) as usize & (DOUBLES - 1);
+    let place = &rt.shape_cache.side.json.doubles.get_or_init(new_doubles)[i];
+    let kept = place.get();
+    if kept.bits == bits && kept.len != 0 {
+        out.push_ascii(&kept.text[..usize::from(kept.len)]);
+        return;
+    }
+    let mut buf = [0u8; numconv::NUMBER_TEXT_CAP];
+    let digits = numconv::number_to_ascii(d, &mut buf).as_bytes();
+    out.push_ascii(digits);
+    let mut text = [0; 23];
+    if let Some(to) = text.get_mut(..digits.len()) {
+        to.copy_from_slice(digits);
+        let len = digits.len() as u8;
+        place.set(DoubleText { bits, len, text });
+    }
 }
 
 impl JsonShapes {
@@ -279,6 +334,13 @@ impl JsonShapes {
         slot.text.set(Some(Rc::clone(&text)));
         slot.text_state.set(TextState::Built);
         Some(text)
+    }
+
+    /// The kept texts of doubles (tests).
+    #[cfg(test)]
+    pub(crate) fn doubles(&self) -> usize {
+        let places = self.doubles.get().into_iter().flat_map(|d| d.iter());
+        places.filter(|p| p.get().len != 0).count()
     }
 
     /// The slots in use and the bytes of the texts (tests).
