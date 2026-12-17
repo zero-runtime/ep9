@@ -283,6 +283,10 @@ const FEATURES: &[&str] = &[
     "spike-native",
     #[cfg(feature = "ic-stats")]
     "ic-stats",
+    // RX1 as the RegExp backend (H27; off in every ep9 build until the flip row), so a run
+    // record (test262 `--json`, `ep9 --version`) tells the RX0 and RX1 builds apart.
+    #[cfg(feature = "rx1")]
+    "rx1",
 ];
 
 /// The [`BuildInfo`] of this build.

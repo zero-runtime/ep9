@@ -1,0 +1,192 @@
+//! RX1 as the RegExp backend (lane L9, RX1 step 5 PR 2; H27): `impl ep9_regexp::Backend` for
+//! the irregexp port (`ep9_rx1::Regex`), behind the ep9_vm feature `rx1`. The feature is off
+//! in every ep9 build until the flip row, so `regexp.rs` names `ep9_regexp::Rx0` there.
+//!
+//! ```text
+//! compile(units, flags)
+//!   u and v          -> "Invalid flags supplied to RegExp constructor 'uv'" (RX0's text)
+//!   the flag bits    -> ep9_rx1::Flags (the same bits, d = bit 0 ... y = bit 7; a const check)
+//!   Regex::new       -> Err(e): "Invalid regular expression: /<source>/<flags>: <V8 text>"
+//! exec(program, input, start, caps, scratch, poll)
+//!   UTF-16, u or v, 0 < start < length, a trail at start after a lead
+//!                    -> start - 1 (a search inside a surrogate pair starts at the pair)
+//!   Regex::exec      -> Match / NoMatch / Interrupted / StackOverflow / TooLarge
+//! ```
+//!
+//! The start rule holds for every Unicode-mode program, as in RX0: the RX1 code steps back to
+//! a lead surrogate only with `g` or `y` (V8 `ShouldOptionallyStepBackToLeadSurrogate`), but
+//! `@@split` runs a searcher without `y` at any index and relies on the `Cx::regexp_exec`
+//! rule that a Unicode-mode search inside a pair starts at the pair. With `g` or `y` the code
+//! then finds a lead at the start and does not step again.
+//!
+//! Layout: [`Rx1Scratch`] has the size and the alignment of `ep9_regexp::Rx0Scratch` (two
+//! const checks), so `regexp::ProgramTable` and `Runtime` keep their layout with the feature
+//! on, and the flip changes no handler. The program (`ep9_rx1::Regex`) is behind the `Rc` of
+//! `regexp::Compiled`, in Rust heap memory, never in `Runtime`.
+//!
+//! Native stack: the interpreter is a flat loop, but the parser, the node compile and the
+//! code generator recurse (groups at most `ep9_rx1::MAX_NESTING` deep, the code generator at
+//! most 100 levels). `regexp.rs` calls [`native_stack_ok`] before each compile and before
+//! each exec that makes code (the first exec of a subject form; an exec of code made before
+//! is a flat loop, as with RX0): it asks for [`RX1_NATIVE_NEED`] bytes above
+//! `Runtime::native_limit`, else the RangeError "Maximum call stack size exceeded". The probe
+//! test `rx1_native_need_covers_the_deepest_patterns` (`tests/regexp_rx1.rs`) measures the
+//! deepest compile and checks both values.
+
+use core::mem::{align_of, size_of};
+
+use ep9_regexp::{Backend, ExecResult, Flags, Input, Rx0Scratch, Span, SyntaxErr};
+use ep9_rx1::{Outcome, Regex, Subject};
+
+use crate::runtime::Runtime;
+
+/// The RX1 backend: the irregexp port (`ep9_rx1`), parsed and node-compiled at
+/// [`Backend::compile`], the code of each subject form made at its first exec, run by the
+/// bytecode interpreter.
+#[derive(Debug)]
+pub(crate) enum Rx1 {}
+
+// The two flag types share one bit order (the bytecode's `CreateRegExpLiteral` operand), so
+// the VM passes the same byte to RX0 and RX1.
+const _: () = {
+    let pairs = [
+        (
+            Flags::HAS_INDICES.bits(),
+            ep9_rx1::Flags::HAS_INDICES.bits(),
+        ),
+        (Flags::GLOBAL.bits(), ep9_rx1::Flags::GLOBAL.bits()),
+        (
+            Flags::IGNORE_CASE.bits(),
+            ep9_rx1::Flags::IGNORE_CASE.bits(),
+        ),
+        (Flags::MULTILINE.bits(), ep9_rx1::Flags::MULTILINE.bits()),
+        (Flags::DOT_ALL.bits(), ep9_rx1::Flags::DOT_ALL.bits()),
+        (Flags::UNICODE.bits(), ep9_rx1::Flags::UNICODE.bits()),
+        (
+            Flags::UNICODE_SETS.bits(),
+            ep9_rx1::Flags::UNICODE_SETS.bits(),
+        ),
+        (Flags::STICKY.bits(), ep9_rx1::Flags::STICKY.bits()),
+    ];
+    let mut i = 0;
+    while i < pairs.len() {
+        assert!(pairs[i].0 == pairs[i].1, "one flag bit order");
+        i += 1;
+    }
+};
+
+/// The words of `Rx0Scratch` after the one word of the box: [`Rx1Scratch`] pads to its size.
+const PAD_WORDS: usize = size_of::<Rx0Scratch>() / size_of::<usize>() - 1;
+
+/// The memory of [`Rx1`] execs: the registers and the backtrack stack of `ep9_rx1::Scratch`,
+/// boxed and made at the first exec, then padded to the size of `ep9_regexp::Rx0Scratch` (the
+/// module doc, "Layout"). Rust memory, no Value; the backtrack stack keeps at most
+/// `ep9_rx1::interpreter::KEEP_BYTES` after an exec.
+#[derive(Debug)]
+pub(crate) struct Rx1Scratch {
+    /// `None` until the first exec of the isolate.
+    memory: Option<Box<ep9_rx1::Scratch>>,
+    /// Padding only, never read.
+    _pad: [usize; PAD_WORDS],
+}
+
+impl Default for Rx1Scratch {
+    fn default() -> Rx1Scratch {
+        Rx1Scratch {
+            memory: None,
+            _pad: [0; PAD_WORDS],
+        }
+    }
+}
+
+const _: () = assert!(size_of::<Rx1Scratch>() == size_of::<Rx0Scratch>());
+const _: () = assert!(align_of::<Rx1Scratch>() == align_of::<Rx0Scratch>());
+
+/// The native stack that an RX1 compile, or an exec that makes code, may use, in bytes, in a
+/// debug build (larger frames). The probe test (`rx1_native_need_covers_the_deepest_patterns`)
+/// measures the deepest parse, node compile, code generation and drop: about 1.45 MB on
+/// ep9-arm64 (`alt-captures`, a capturing group of 2 alternatives under `*`, 255 deep). This
+/// value plus the 512 KiB that `isolate::margin_for` keeps below `native_limit` on a debug
+/// thread of 1 MiB or more holds it. A debug-only limit: a value above about 1.3 MiB would stop
+/// every RegExp compile on the 2 MiB threads of the debug tests, and on a debug thread under
+/// 1 MiB the margin is only 128 to 256 KiB.
+#[cfg(debug_assertions)]
+pub(crate) const RX1_NATIVE_NEED: usize = 1 << 20;
+/// The native stack that an RX1 compile, or an exec that makes code, may use, in bytes, in a
+/// release build: more than the deepest of the probe test on ep9-arm64, 643,364 B (`alt-stars`,
+/// a group of 2 alternatives under `*`, 255 deep), with room for other targets.
+#[cfg(not(debug_assertions))]
+pub(crate) const RX1_NATIVE_NEED: usize = 768 << 10;
+
+/// True when the native stack has [`RX1_NATIVE_NEED`] bytes above `Runtime::native_limit`:
+/// an RX1 compile, or an exec that makes code, may run here. Reads the stack pointer and the
+/// limit only.
+#[inline]
+pub(crate) fn native_stack_ok(rt: &Runtime) -> bool {
+    ep9_platform::stack_pointer() > rt.native_limit + RX1_NATIVE_NEED
+}
+
+fn is_lead(u: u16) -> bool {
+    (0xd800..=0xdbff).contains(&u)
+}
+
+fn is_trail(u: u16) -> bool {
+    (0xdc00..=0xdfff).contains(&u)
+}
+
+impl Backend for Rx1 {
+    type Program = Regex;
+    type Scratch = Rx1Scratch;
+
+    fn compile(pattern: &[u16], flags: Flags) -> Result<Regex, SyntaxErr> {
+        if flags.contains(Flags::UNICODE.union(Flags::UNICODE_SETS)) {
+            // RegExpInitialize step 11 (ECMA-262 22.2.3.3): u and v together; RX0's text.
+            return Err(SyntaxErr {
+                message: format!(
+                    "Invalid flags supplied to RegExp constructor '{}'",
+                    flags.to_letters()
+                ),
+            });
+        }
+        Regex::new(pattern, ep9_rx1::Flags::from_bits(flags.bits())).map_err(|e| SyntaxErr {
+            message: format!(
+                "Invalid regular expression: /{}/{}: {}",
+                String::from_utf16_lossy(pattern),
+                flags.to_letters(),
+                e.text()
+            ),
+        })
+    }
+
+    fn exec(
+        program: &Regex,
+        input: Input<'_>,
+        start: usize,
+        caps: &mut Vec<Option<Span>>,
+        scratch: &mut Rx1Scratch,
+        poll: &mut dyn FnMut() -> bool,
+    ) -> ExecResult {
+        let (subject, start) = match input {
+            Input::Latin1(units) => (Subject::Latin1(units), start),
+            Input::Utf16(units) => {
+                // Unicode mode: a start inside a surrogate pair starts at the pair (V8;
+                // RegExpBuiltinExec reads "the character obtained from element lastIndex",
+                // ECMA-262 22.2.7.2 step 13). RX0 has the same rule.
+                let inside_pair = program.flags().either_unicode()
+                    && start > 0
+                    && start < units.len()
+                    && is_trail(units[start])
+                    && is_lead(units[start - 1]);
+                (Subject::Utf16(units), start - usize::from(inside_pair))
+            }
+        };
+        let memory = scratch.memory.get_or_insert_with(Box::default);
+        match program.exec(subject, start, caps, memory, poll) {
+            Outcome::Match => ExecResult::Match,
+            Outcome::NoMatch => ExecResult::NoMatch,
+            Outcome::Interrupted => ExecResult::Interrupted,
+            Outcome::StackOverflow => ExecResult::StackOverflow,
+            Outcome::TooLarge => ExecResult::TooLarge,
+        }
+    }
+}

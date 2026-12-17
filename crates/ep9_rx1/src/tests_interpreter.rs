@@ -865,15 +865,22 @@ fn regex_code_is_a_fresh_build() {
 }
 
 /// The interpreter against the runner on every test262 pair, both forms, peephole off and
-/// on, every start.
+/// on, every start. Each pair has a time limit ([`PAIR_LIMIT`], [`guarded`]).
 #[test]
 #[ignore = "needs third_party/test262 (scripts/sync-test262.sh); run with --ignored"]
 fn interpreter_matches_the_runner_on_the_test262_pairs() {
-    let (pairs, runs, skipped, report) = on_big_stack(|| {
+    let ((pairs, runs, skipped, report), longest) = guarded(PAIR_LIMIT, |progress| {
         let (pairs, _) = corpus::test262_pairs();
         let (mut runs, mut skipped) = (0usize, 0usize);
         let mut report = Vec::new();
         for pair in &pairs {
+            progress.start(|| {
+                format!(
+                    "/{}/{}",
+                    corpus::escape(&pair.pattern),
+                    corpus::escape(&pair.flags)
+                )
+            });
             let Some(f) = Flags::parse(&pair.flags) else {
                 continue;
             };
@@ -934,8 +941,10 @@ fn interpreter_matches_the_runner_on_the_test262_pairs() {
     });
     println!(
         "pairs {pairs}, runs {runs}, skipped (compile error or out of steps) {skipped}, \
-         differences {}",
-        report.len()
+         differences {}, longest pair about {} ms (limit {} s)",
+        report.len(),
+        longest.as_millis(),
+        PAIR_LIMIT.as_secs()
     );
     assert!(runs > 100_000, "{runs} runs");
     assert!(
@@ -966,4 +975,78 @@ fn the_operand_reader_reads_what_the_generator_writes() {
         0xffff_ffdf
     );
     verify(&code).expect("valid");
+}
+
+/// The wall-clock limit of one test262 pair in
+/// `interpreter_matches_the_runner_on_the_test262_pairs` (its code builds, and every subject and
+/// start in both forms, peephole off and on). A pair past it fails the test, so a code build
+/// (it polls nowhere) or a run that does not end cannot hang the job: the VM queue and a CI step
+/// have no limit per test.
+const PAIR_LIMIT: std::time::Duration =
+    std::time::Duration::from_secs(if cfg!(debug_assertions) { 120 } else { 30 });
+
+/// The case that a [`guarded`] run is on: how many cases started, and the label of the last.
+pub(crate) struct Progress {
+    started: std::sync::atomic::AtomicUsize,
+    label: std::sync::Mutex<String>,
+}
+
+impl Progress {
+    /// A new case starts (`label` names it in the failure text).
+    pub(crate) fn start(&self, label: impl FnOnce() -> String) {
+        *self.label.lock().expect("the label") = label();
+        self.started
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Runs `f` on a thread with the walk stack, and fails the test when one case (from one
+/// [`Progress::start`] to the next, or to the end) runs longer than `limit`: the thread is
+/// left behind and the test panics, naming the case. Returns the value of `f` and about the
+/// longest case time (read every 200 ms).
+pub(crate) fn guarded<T: Send + 'static>(
+    limit: std::time::Duration,
+    f: impl FnOnce(&Progress) -> T + Send + 'static,
+) -> (T, std::time::Duration) {
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+    use std::time::{Duration, Instant};
+    let progress = Arc::new(Progress {
+        started: std::sync::atomic::AtomicUsize::new(0),
+        label: std::sync::Mutex::new(String::new()),
+    });
+    let (tx, rx) = channel();
+    let p = Arc::clone(&progress);
+    let worker = std::thread::Builder::new()
+        .stack_size(crate::tests_compiler::WALK_STACK)
+        .spawn(move || {
+            let _ = tx.send(f(&p));
+        })
+        .expect("spawn");
+    let (mut seen, mut since, mut longest) = (0usize, Instant::now(), Duration::ZERO);
+    loop {
+        match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(v) => {
+                worker.join().expect("the guarded thread");
+                return (v, longest.max(since.elapsed()));
+            }
+            Err(RecvTimeoutError::Disconnected) => panic!(
+                "the guarded thread panicked in case {seen} ({})",
+                progress.label.lock().map(|l| l.clone()).unwrap_or_default()
+            ),
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+        let now = progress.started.load(Ordering::SeqCst);
+        if now != seen {
+            longest = longest.max(since.elapsed());
+            (seen, since) = (now, Instant::now());
+        } else if since.elapsed() > limit {
+            panic!(
+                "case {seen} ({}) ran for more than {} s",
+                progress.label.lock().map(|l| l.clone()).unwrap_or_default(),
+                limit.as_secs()
+            );
+        }
+    }
 }

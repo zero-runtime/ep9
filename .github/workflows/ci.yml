@@ -54,7 +54,7 @@
 # fuzz-smoke 1.
 # M6-P0 (plan v11 section 2.9) adds release-tests 4 and no-jit-units 1: 62 jobs. M8-P0 (plan v13 section 3.2) adds bench-set 1
 # (its "off" leg on push and pull_request): 63 jobs. M9-P1 (plan v14 4.1) adds exit-inputs 1 ("off" leg on push and PR): 64 jobs;
-# M9-P2 builtins 4: 68; L5 rt 4: 72. RT-CI-LEGS (2026-12-08): rt 12 (4 targets x 3 legs: debug, jitless, release): 80. A-4: rolldown-plugin 4: 84.
+# M9-P2 builtins 4: 68; L5 rt 4: 72. RT-CI-LEGS (2026-12-08): rt 12 (4 targets x 3 legs: debug, jitless, release): 80. A-4: rolldown-plugin 4: 84. RX1 step 5 PR 2: rx1 1 (linux-x64): 85. RX1 step 5 PR 3: steps in rx1: 85.
 #
 # The dispatch input `only` (plan v10 rule 27, a CI probe of a merge head): windows-x64,linux-x64
 # keeps those two in every 4-target matrix (36 jobs); the one-runner jobs all run. Default `all`.
@@ -84,7 +84,7 @@
 # docs/measurements/ (code reads both); anything else fails closed to docs_only=false. A
 # docs-only change runs scope, lint, bench-set ("off") and exit-inputs ("off") only (lint stays: its adr-lint step, from M4-P3, must see
 # ADR commits). If scope fails, the other jobs still run (`!cancelled()`). GitHub counts a skipped job as green,
-# so on a code change CI is done only when every one of the 84 jobs ran and none is pending or
+# so on a code change CI is done only when every one of the 85 jobs ran and none is pending or
 # skipped. Timeouts follow the plan v10 section 9.2 budget table (rule 25: >= 1.5x the last
 # measured time).
 #
@@ -1975,8 +1975,8 @@ jobs:
   # load for each). The release form of T2 runs in the VM queue only (a fat-LTO ep9c for each
   # target). Its own job at the end of the file: a registry outage turns no other job red, and no
   # line above moves (adr-lint part 4 reads cited lines of this file). It adds 4 jobs: 84 (the
-  # header count, :57 and :87, changed in place; tags on a head with this job use tag.sh --count
-  # 84). Timeout: a first value (rule 25: after the first full run, 2x the longest leg).
+  # header count, :57 and :87, changed in place; tags on a head with this job and the rx1 job use
+  # tag.sh --count 85). Timeout: a first value (rule 25: after the first full run, 2x the longest leg).
   rolldown-plugin:
     name: rolldown plugin (${{ matrix.name }})
     needs: scope
@@ -2011,3 +2011,114 @@ jobs:
       - name: rolldown-plugin-ep9 tests (T1, the debug ep9c, T2)
         shell: bash
         run: bash scripts/rolldown-plugin-test.sh
+
+  # RX1 step 5 PR 2 (H27; the ep9_vm feature `rx1`): RX1 (crates/ep9_rx1, the irregexp port) as
+  # the RegExp backend. The feature is off in every ep9 build until the flip row of H27
+  # (dep-guards check 22), so no other job builds the `#[cfg(feature = "rx1")]` code: this job
+  # lints it (clippy -D warnings, rustdoc -D warnings with private items), runs the ep9_vm RegExp
+  # tests with it (src/tests/regexp.rs, regexp_glue.rs and the RX1 tests of regexp_rx1.rs; debug
+  # and release, since RX1_NATIVE_NEED is set per profile) and the ep9_builtins RegExp and String
+  # tests (with the edge items E1-E10, which the default build runs on RX0 in builtins, release-tests and no-jit-units).
+  # Rule 25: no measured time yet (est. 70-100 min: PR 2's steps 30-45; the PR 3 corpus checks at
+  # the end: an RX0 debug build and 2 release builds of the test262 runner), so 150.
+  rx1:
+    name: rx1 (linux-x64)
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.bench != 'true' && needs.scope.outputs.exit != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - name: clippy with rx1 (ep9_vm, ep9_builtins)
+        run: cargo clippy --locked -p ep9_vm -p ep9_builtins --features ep9_vm/rx1 --all-targets -- -D warnings
+      - name: rustdoc with rx1 (ep9_vm)
+        run: cargo doc --locked -p ep9_vm --features rx1 --no-deps --document-private-items
+        env:
+          RUSTDOCFLAGS: -D warnings
+      - name: ep9_vm RegExp tests with rx1 (debug)
+        run: cargo test --locked -p ep9_vm --features rx1 --lib regexp
+      - name: ep9_vm RegExp tests with rx1 (release)
+        run: cargo test --locked --release -p ep9_vm --features rx1 --lib regexp
+      - name: ep9_builtins RegExp and String tests with rx1 (debug)
+        run: cargo test --locked -p ep9_builtins --features ep9_vm/rx1 --test regexp --test regexp_glue --test string
+      # RX1 step 5 PR 3, the L4 corpus checks (plan section 4.5): RX0 against RX1 on the test262
+      # RegExp dirs, on V8's mjsunit RegExp files and on the regexps of both. Each step below runs
+      # even when an earlier one failed, so one run shows all of them; each has its own limit,
+      # and the tests limit each file and each case too (a code build of RX1 polls nowhere).
+      # Step limits (rule 25, no CI time yet): about 3x the VM time (linux arm64) of the step,
+      # at least 20 min; the VM times: the differential 43 s, the interpreter corpus 2 s, the
+      # mjsunit runs 1-4 min, the 2 runner builds 2 min each when warm, each rx-compare run
+      # 1-2 min with its link.
+      # The mjsunit files are the git-ignored checkout third_party/v8-mjsunit
+      # (scripts/sync-v8-mjsunit.sh, pin third_party/v8-mjsunit.commit), keyed by the pin and the
+      # patches as the test262 checkout, and by the sync script: it holds the sparse pattern list,
+      # and a cache hit on an old list would fetch again on every run and never save the new one.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: ${{ !cancelled() }}
+        with:
+          node-version: '24.22.1'
+      - name: rx-compare tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: node --test .github/scripts/rx-compare.test.mjs
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !cancelled() }}
+        with:
+          path: third_party/test262
+          key: test262-${{ runner.os }}-${{ hashFiles('third_party/test262.commit', 'third_party/patches/test262/**') }}
+      - name: Sync third_party/test262
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: bash scripts/sync-test262.sh
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !cancelled() }}
+        with:
+          path: third_party/v8-mjsunit
+          key: v8-mjsunit-${{ runner.os }}-${{ hashFiles('third_party/v8-mjsunit.commit', 'third_party/patches/v8-mjsunit/**', 'scripts/sync-v8-mjsunit.sh') }}
+      # One retry: the fetch is the only network step (a failed fetch leaves no stamp).
+      - name: Sync third_party/v8-mjsunit
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: |
+          bash scripts/sync-v8-mjsunit.sh || {
+            echo "::warning::scripts/sync-v8-mjsunit.sh failed; one retry in 20 s"
+            sleep 20
+            bash scripts/sync-v8-mjsunit.sh
+          }
+      - name: RX0 against RX1 on the test262 and mjsunit regexps (release)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        run: cargo test --locked --release -p ep9_vm --features rx1 --lib differential_test262 -- --ignored --nocapture
+      - name: ep9_rx1 interpreter against its runner on the test262 regexps (release)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        run: cargo test --locked --release -p ep9_rx1 --lib interpreter_matches_the_runner_on_the_test262_pairs -- --ignored --nocapture
+      - name: mjsunit RegExp files with RX1 (debug)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        run: cargo test --locked -p ep9_builtins --features ep9_vm/rx1 --test rx_mjsunit -- --include-ignored --nocapture
+      - name: mjsunit RegExp files with RX0 (debug)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        run: cargo test --locked -p ep9_builtins --test rx_mjsunit -- --ignored --nocapture
+      # The two release builds of the test262 runner first, so each rx-compare run only links
+      # its binary again before it runs (about 70 s on the VM).
+      - name: Build the test262 runner, RX0 and RX1 (release)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 60
+        run: |
+          cargo build --release --locked -p ep9_test262
+          cargo build --release --locked -p ep9_test262 --features ep9_vm/rx1
+      - name: test262 RegExp dirs, RX0 against RX1 (rx-compare)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 50
+        run: node .github/scripts/rx-compare.mjs --run --timeout-s 1200 --md "$GITHUB_STEP_SUMMARY"
+      # The two exec summaries (each file that did not pass, with its cause).
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ failure() }}
+        with:
+          name: rx-compare
+          path: target/rx-compare/*.json
+          if-no-files-found: ignore

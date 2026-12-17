@@ -253,6 +253,12 @@ Ported:   crates/ep9_math/src/hypot.rs (Math.hypot, H36) from src/builtins/math.
           src/regexp/regexp.cc (WriteEscapedRegExpSource), at main
           932ddd7ca4c885883ee964168004437f78858380 (2026-11-19; value-serializer.cc
           last changed in 0ebb9750b694, regexp.cc in a034198d1b), to Rust.
+          crates/ep9_builtins/tests/rx/mjsunit-shim.js (a test file: the assert
+          functions that tests/rx_mjsunit.rs gives V8's mjsunit RegExp files, RX1
+          step 5 lane L9) from test/mjsunit/mjsunit.js, at main
+          40f4b69c3bc25f2a9c1c4137e27c545b6b1183d0 (2026-11-02), cut down to the
+          asserts those files call. The mjsunit files themselves stay in the
+          git-ignored checkout third_party/v8-mjsunit.
 Copyright: math.tq: "Copyright 2019 the V8 project authors. All rights reserved.
           Use of this source code is governed by a BSD-style license that can be
           found in the LICENSE file."
@@ -271,7 +277,9 @@ Copyright: math.tq: "Copyright 2019 the V8 project authors. All rights reserved.
           "Copyright 2025 ..."; regexp-bytecode-generator.cc,
           regexp-bytecode-generator-inl.h: "Copyright 2008-2009 ...";
           value-serializer.cc: "Copyright 2016 ..." (each with the BSD-style licence
-          lines above).
+          lines above). mjsunit.js: "Copyright 2008 the V8 project authors. All
+          rights reserved." with the BSD-3 conditions and disclaimer in full (the
+          V8 LICENSE text below), which the shim keeps at its top.
 
 The V8 LICENSE file gives these terms for V8's own code:
 

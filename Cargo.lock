@@ -392,6 +392,7 @@ dependencies = [
  "ep9_math",
  "ep9_platform",
  "ep9_regexp",
+ "ep9_rx1",
  "ep9_value",
 ]
 
