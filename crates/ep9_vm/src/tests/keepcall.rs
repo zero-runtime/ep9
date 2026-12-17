@@ -210,7 +210,8 @@ mod x64 {
 
     /// A Rust caller of `keep_call!` gets its integers and doubles back unchanged after a
     /// target that changes every caller-saved register. This test does not prove the clobber
-    /// list of the `asm!` block. In the debug test job (opt-level 0), LLVM keeps these values
+    /// list of the `asm!` block. At opt-level 0 (the ep9_vm lib step of the CI job `builtins`,
+    /// `.github/workflows/ci.yml`), LLVM keeps these values
     /// in stack slots, not in registers, across the call, so that run does not check the
     /// clobber list. The release-tests job (`.github/workflows/ci.yml` `release-tests`,
     /// opt-level 3, on linux-x64 and windows-x64) builds this test optimized, where LLVM may

@@ -18,7 +18,7 @@
 #                      (not windows-x64); the nesting-cap tests (not windows-x64); the m0-exit
 #                      inputs as an artifact; GC-stress S1 with major GCs only, on a few prefixes
 #   test262-gc ....... exec with GC-stress (S1) + eager feedback,     (4 targets)
-#                      6 shards (S0 with the dispatch input gc_mode)
+#                      4 to 8 shards (S0 with the dispatch input gc_mode)
 #   fp-check ......... no libm call, no FMA outside ep9_math (H36);  (Linux x64)
 #                      SoftFma vs hardware FMA
 #   disasm ........... ep9_vm handler check (H15); handler frame golden (rule 81); ep9_heap barrier  (4 targets)
@@ -54,10 +54,10 @@
 # fuzz-smoke 1.
 # M6-P0 (plan v11 section 2.9) adds release-tests 4 and no-jit-units 1: 62 jobs. M8-P0 (plan v13 section 3.2) adds bench-set 1
 # (its "off" leg on push and pull_request): 63 jobs. M9-P1 (plan v14 4.1) adds exit-inputs 1 ("off" leg on push and PR): 64 jobs;
-# M9-P2 builtins 4: 68; L5 rt 4: 72. RT-CI-LEGS (2026-12-08): rt 12 (4 targets x 3 legs: debug, jitless, release): 80. A-4: rolldown-plugin 4: 84. RX1 step 5 PR 2: rx1 1 (linux-x64): 85. RX1 step 5 PR 3: steps in rx1: 85.
+# M9-P2 builtins 4: 68; L5 rt 4: 72. RT-CI-LEGS (2026-12-08): rt 12 (4 targets x 3 legs: debug, jitless, release): 80. A-4: rolldown-plugin 4: 84. RX1 step 5 PR 2: rx1 1 (linux-x64): 85. RX1 step 5 PR 3: steps in rx1: 85. CI-TIME: test262-gc stays at 24: macos-arm64 6, linux-x64 6, linux-arm64 4, windows-x64 8.
 #
 # The dispatch input `only` (plan v10 rule 27, a CI probe of a merge head): windows-x64,linux-x64
-# keeps those two in every 4-target matrix (36 jobs); the one-runner jobs all run. Default `all`.
+# keeps those two in every 4-target matrix (38 jobs); the one-runner jobs all run. Default `all`.
 #
 # The dispatch input `gc_mode` (plan v10 V10-D19, V9-D27): `s1` (the default, and every push and
 # pull_request run) runs the GC-stress shards with the S1 generational heap, the heap default
@@ -212,8 +212,8 @@ jobs:
       - run: node --test tools/bench/workloads/t0-dispatch.test.mjs
       # P0-BUILDID: the bench tools take the commit of the ep9 binary they measure, with fakes.
       - run: node --test tools/bench/cross/buildid.test.mjs
-      # The exit-inputs mode helpers (runner host file, windows Path B compare) with fake engines.
-      - run: node --test .github/scripts/exit-inputs.test.mjs
+      # The exit-inputs mode helpers (runner host file, windows Path B compare) with fake engines; and ci-guard.mjs: the rules of the fast CI jobs (CI-TIME), each against a broken ci.yml.
+      - run: node --test .github/scripts/exit-inputs.test.mjs .github/scripts/ci-guard.test.mjs
       # The load source of the load guard (typeperf on Windows) and the Windows busy list, fakes only.
       - run: node --test tools/bench/lib/host.test.mjs
       # M1 exit item 6 (plan v9 rule 26, section 5.6), last so a finding hides no check above:
@@ -318,8 +318,8 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24.22.1'
-      - run: cargo build --workspace --all-targets --locked
-      - { name: Run cargo test --workspace --locked, run: cargo test --workspace --exclude ep9_builtins --exclude ep9_rt --exclude ep9_url --exclude ep9_http --features ep9_vm/fastdiff-hits --locked } # the name m0-exit and m1-exit read; ep9_builtins: the builtins job (CI-BUILDTEST-SHARD); ep9_rt, ep9_url, ep9_http: the rt job; ep9_vm/fastdiff-hits: the feature set of the build step above
+      - { name: Run cargo build --workspace --all-targets --locked, run: cargo --config .github/ci-debug-fast.toml build --workspace --all-targets --exclude ep9_builtins --exclude ep9_rt --exclude ep9_url --exclude ep9_http --features ep9_vm/fastdiff-hits --locked } # the name m0-exit reads; ci-debug-fast.toml: the engine crates with optimization and all debug checks (CI-TIME); ep9_builtins: the builtins job builds and runs its tests; ep9_rt, ep9_url, ep9_http: the rt job; ep9_vm/fastdiff-hits: its dev-dependency turned it on here before
+      - { name: Run cargo test --workspace --locked, run: 'cargo --config .github/ci-debug-fast.toml test --workspace --exclude ep9_builtins --exclude xtask --exclude ep9_rt --exclude ep9_url --exclude ep9_http --features ep9_vm/fastdiff-hits --locked' } # the name m0-exit and m1-exit read; ep9_builtins and xtask: the builtins job (CI-BUILDTEST-SHARD, CI-TIME); ep9_rt, ep9_url, ep9_http: the rt job; the profile and the features: those of the build step above; what still runs at opt-level 0: the list in the builtins job
       # Spike B's native entry (plan M0 month 2, D21): the ep9_vm `spike-native` tests run
       # native code on every target, Windows x64 included (crates/ep9_vm/src/tests/native.rs).
       # The feature is never in the ep9 graph (dep-guards check 11), so it gets its own build.
@@ -336,7 +336,7 @@ jobs:
         if: ${{ !cancelled() && (matrix.name == 'linux-x64' || matrix.name == 'macos-arm64') }}
         run: |
           case "${{ matrix.name }}" in linux-x64) forces="search=sse2 search=avx2 json=sse2 json=avx2 sha256=sha-ni" ;; *) forces="search=neon json=neon sha256=armv8-sha2" ;; esac
-          for f in search=scalar,json=scalar,sha256=scalar json=swar $forces; do echo "::group::EP9_SIMD=$f"; export EP9_SIMD="$f"; cargo test --locked -p ep9_platform --test simd -- --exact simd_report --nocapture; cargo test --locked -p ep9_platform --test simd; cargo test --locked -p ep9_bytecode --lib sha256; cargo test --locked -p ep9_vm --features fastdiff-hits --lib -- json_quote string_search; echo "::endgroup::"; done
+          for f in search=scalar,json=scalar,sha256=scalar json=swar $forces; do echo "::group::EP9_SIMD=$f"; export EP9_SIMD="$f"; cargo test --locked -p ep9_platform --test simd -- --exact simd_report --nocapture; cargo test --locked -p ep9_platform --test simd; cargo test --locked -p ep9_bytecode --lib sha256; cargo --config .github/ci-debug-fast.toml test --locked -p ep9_vm --features fastdiff-hits --lib -- json_quote string_search; echo "::endgroup::"; done
       - { name: "SIMD dispatch file, wasm32 compile (simd128 off and on)", if: "${{ !cancelled() && matrix.name == 'linux-x64' }}", run: rustup target add wasm32-unknown-unknown && for tf in -simd128 +simd128; do rustc --edition 2024 --crate-type lib --target wasm32-unknown-unknown -C target-feature="$tf" -o "$RUNNER_TEMP/simd$tf.rlib" crates/ep9_platform/src/simd.rs; done } # design 6.3: the dispatch file uses only core and std, so it builds alone (ep9_platform does not build for wasm32)
       # 10-quality section 5: clippy -D warnings on all 4 targets (the lint job covers Linux x64).
       - if: ${{ matrix.name != 'linux-x64' }}
@@ -361,16 +361,16 @@ jobs:
           CARGO_PROFILE_DEV_DEBUG_ASSERTIONS: "true"
           CARGO_TARGET_DIR: ${{ runner.temp }}/opt2
         run: cargo test -p ep9_vm --locked --lib tests::calls
-      # T-A and T-D (H01 B2), debug and release, on this target: the parse stack per pre-scan unit
-      # of every FORMS row ("T-A worst" gives PARSE_PER_UNIT, stack.rs), and at the pre-scan cap.
-      - name: T-A measure_forms (debug and release)
-        if: ${{ !cancelled() }}
-        run: |
-          rc1=0; rc2=0
-          cargo test --locked -p ep9_frontend --lib probe::measure_forms -- --ignored --exact --nocapture probe::parse_stack_at_the_cap 2>&1 | tee t-a.log || rc1=$?
-          CARGO_TARGET_DIR="$RUNNER_TEMP/t-a-release" cargo test --locked -p ep9_frontend --release --lib probe::measure_forms -- --ignored --exact --nocapture probe::parse_stack_at_the_cap 2>&1 | tee -a t-a.log || rc2=$?
-          grep '^T-[AD] ' t-a.log | tee -a "$GITHUB_STEP_SUMMARY"
-          [ "$rc1" = 0 ] && [ "$rc2" = 0 ]
+      # T-A and T-D (H01 B2; probe::measure_forms and probe::parse_stack_at_the_cap of
+      # ep9_frontend: the parse stack per pre-scan unit of every FORMS row, and at the pre-scan
+      # cap) ran here, in debug and in release, until CI-TIME: 15 to 23 min of this job, the
+      # longest one. Both halves still run on the 4 targets in each run:
+      #   debug ..... job builtins, step "T-A measure_forms (debug)"
+      #   release ... job test262, step "T-A measure_forms (release)", where the release test
+      #               binary of ep9_frontend is built for the corpus digest anyway
+      # The xtask tests moved from the test step above to the builtins job too (5.7 min of
+      # windows-x64). These comment lines keep the place of the old step: ADR text cites lines
+      # of this file, and adr-lint checks them.
 
   # H27: the default (jit), jitless and aot feature sets, one package at a time (a --workspace
   # build unifies features and would hide a jitless leak), and ep9c (own workspace, aot on): build,
@@ -446,9 +446,9 @@ jobs:
       - id: bench
         if: ${{ !cancelled() }}
         run: bash scripts/sync-bench.sh bench-octane bench-v8v7 bench-jetstream
-      # Exit 1 on a regression vs expectations/test262-parse.<host-triple>.txt.
-      - name: test262 parse
-        run: cargo run --release --locked -p ep9_test262 -- parse --json test262-parse.json
+      - name: test262 parse # exit 1 on a regression vs expectations/test262-parse.<host-triple>.txt
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        run: cargo build --release --locked -p ep9_test262 && cp "target/release/ep9-test262${{ runner.os == 'Windows' && '.exe' || '' }}" "$RUNNER_TEMP/" && "$RUNNER_TEMP/ep9-test262" parse --json test262-parse.json # the runner is built once, here; the exec steps run this copy (CI-TIME): `cargo run` linked it again for each step (build.rs reads git), and the no-jit build below writes the same path
       # RX1 parse equality (plan v12 section 7.2, M7-P4 RX1-0): ep9_rx1 parses every regexp of
       # the test262 RegExp sources as RX0 (regress) does, with the named list of known
       # differences and the count floors of the test. It reads the checkout above, so it runs
@@ -463,12 +463,12 @@ jobs:
       # timeout, worker crash): no expectation file can list one, so it always fails the job.
       - name: test262 exec
         if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
-        run: cargo run --release --locked -p ep9_test262 -- exec --json test262-exec.json
+        run: '"$RUNNER_TEMP/ep9-test262" exec --json test262-exec.json'
       # Eager feedback (H16): every function gets its feedback vector at its first call instead of
       # its 8th. The result must not change, so the same expectation file applies.
       - name: test262 exec, eager feedback
         if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
-        run: cargo run --release --locked -p ep9_test262 -- exec --feedback-threshold 0 --json test262-exec-eager.json
+        run: '"$RUNNER_TEMP/ep9-test262" exec --feedback-threshold 0 --json test262-exec-eager.json'
       # The no-jit build (M5-P0-ORCH-10; plan v10 section 5.3): ep9_vm without the `jit` feature,
       # the jitless preset and its default feedback `ics_only` (the second T0 handler table,
       # MODES-D11), against the same expectation file (a preset changes no result, doc 13 M-R9).
@@ -496,19 +496,19 @@ jobs:
           EP9_GC_GENERATIONAL: "1"
           EP9_GC_STRESS_MAJOR_EVERY: "1"
         run: >-
-          cargo run --release --locked -p ep9_test262 -- exec --gc-stress 1 --feedback-threshold 0
+          "$RUNNER_TEMP/ep9-test262" exec --gc-stress 1 --feedback-threshold 0
           --timeout 60 --skip-list expectations/test262-gc-skip.txt --json test262-exec-gc-major.json
           test/built-ins/WeakRef test/built-ins/FinalizationRegistry test/built-ins/WeakMap
           test/built-ins/WeakSet test/built-ins/Map test/built-ins/RegExp/prototype/exec
           test/language/statements/for-in test/language/expressions/instanceof
+      - { name: T-A measure_forms (release), if: "${{ !cancelled() }}", run: 'rc=0; cargo test --locked -p ep9_frontend --release --lib probe::measure_forms -- --ignored --exact --nocapture probe::parse_stack_at_the_cap 2>&1 | tee t-a.log || rc=$?; grep "^T-[AD] " t-a.log | tee -a "$GITHUB_STEP_SUMMARY"; exit "$rc"' } # H01 B2; "T-A worst" gives PARSE_PER_UNIT (stack.rs); the debug half: the builtins job (CI-TIME)
       # G1 determinism (decision M2-DETERMINISM): every unit of the bytecodegen corpus (test262
       # plus the 3 benchmark pins, 54,522 files) compiles to the same bytes on every target, in
       # release and in debug. The digest over them must equal expectations/bytecode-corpus.digest
       # (crates/ep9_frontend/src/bytecodegen/corpus.rs). The log prints this runner's digest. It
       # changes only with an ABI bump or a codegen change (a BCG-CORPUS row in decisions-log).
       # The log is an m0-exit input (item 12; CORPUS_CMD in tools/xtask/src/m0_exit.rs): no color,
-      # the start line "m0-exit start: <label>" first and the exit-status line
-      # "m0-exit status: <code>" last, so a killed run (a start with no status) cannot pass.
+      # "m0-exit start: <label>" first, "m0-exit status: <code>" last: a killed run cannot pass.
       - name: bytecodegen corpus digest (release)
         if: ${{ !cancelled() && steps.sync.outcome == 'success' && steps.bench.outcome == 'success' }}
         env:
@@ -575,7 +575,7 @@ jobs:
   # allocation, a major one every 64th; S0 with the dispatch input gc_mode=s0, header), against
   # the expectation file of each target: M0 exit item 6 and M1 exit item 4, on every target
   # (V8-A22: windows-x64 too). One whole run took about 2 h on the hosted 4-CPU linux-x64 runner
-  # at M3-P2, so it runs as 6 shards, one job each (M3-P3-GC-SHARD). `cargo xtask m0-exit
+  # at M3-P2, so it runs as 4 to 8 shards, one job each (M3-P3-GC-SHARD). `cargo xtask m0-exit
   # --gc-shard k/n` prints the test262 path prefixes of shard k: a split of the checkout by file
   # count that puts every test file in exactly one shard. A filtered run compares only the tests
   # it ran (tools/test262 expect::diff), and its JSON names every file it ran (run_paths).
@@ -584,7 +584,7 @@ jobs:
   # windows-x64 shard job green. The
   # tests of the skip list run past the timeout under GC-stress (its header says why each one is
   # there). A verifier error panics: an infrastructure error, exit 2 (tools/test262/README.md
-  # "exec"). To change n, change `shards` and the `shard` list together.
+  # "exec"). To change the n of a target, change all its rows: 1 for each shard, all with that n.
   test262-gc:
     name: test262 GC-stress (${{ matrix.target.name }}, ${{ matrix.shard }}/${{ matrix.shards }})
     needs: scope
@@ -592,13 +592,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The 4 targets, or the 2 of the dispatch input `only` (header).
-        target: ${{ fromJSON(inputs.only == 'windows-x64,linux-x64'
-          && '[{"name":"linux-x64","os":"ubuntu-24.04"}, {"name":"windows-x64","os":"windows-2025"}]'
-          || '[{"name":"macos-arm64","os":"macos-15"}, {"name":"linux-x64","os":"ubuntu-24.04"},
-               {"name":"linux-arm64","os":"ubuntu-24.04-arm"}, {"name":"windows-x64","os":"windows-2025"}]') }}
-        shards: [6]
-        shard: [1, 2, 3, 4, 5, 6]
+        # One row for each shard: 1..n of each target (CI-TIME: windows-x64 8, linux-arm64 4, the others 6; ci-guard.mjs checks the rows). The 4 targets, or the 2 of the dispatch input `only` (header).
+        include: ${{ fromJSON(format('[{0}{1}{2}, {3}]',
+          !(inputs.only == 'windows-x64,linux-x64') && '{"target":{"name":"macos-arm64","os":"macos-15"},"shard":1,"shards":6}, {"target":{"name":"macos-arm64","os":"macos-15"},"shard":2,"shards":6}, {"target":{"name":"macos-arm64","os":"macos-15"},"shard":3,"shards":6}, {"target":{"name":"macos-arm64","os":"macos-15"},"shard":4,"shards":6}, {"target":{"name":"macos-arm64","os":"macos-15"},"shard":5,"shards":6}, {"target":{"name":"macos-arm64","os":"macos-15"},"shard":6,"shards":6}, ' || '',
+          !(inputs.only == 'windows-x64,linux-x64') && '{"target":{"name":"linux-arm64","os":"ubuntu-24.04-arm"},"shard":1,"shards":4}, {"target":{"name":"linux-arm64","os":"ubuntu-24.04-arm"},"shard":2,"shards":4}, {"target":{"name":"linux-arm64","os":"ubuntu-24.04-arm"},"shard":3,"shards":4}, {"target":{"name":"linux-arm64","os":"ubuntu-24.04-arm"},"shard":4,"shards":4}, ' || '',
+          '{"target":{"name":"linux-x64","os":"ubuntu-24.04"},"shard":1,"shards":6}, {"target":{"name":"linux-x64","os":"ubuntu-24.04"},"shard":2,"shards":6}, {"target":{"name":"linux-x64","os":"ubuntu-24.04"},"shard":3,"shards":6}, {"target":{"name":"linux-x64","os":"ubuntu-24.04"},"shard":4,"shards":6}, {"target":{"name":"linux-x64","os":"ubuntu-24.04"},"shard":5,"shards":6}, {"target":{"name":"linux-x64","os":"ubuntu-24.04"},"shard":6,"shards":6}',
+          '{"target":{"name":"windows-x64","os":"windows-2025"},"shard":1,"shards":8}, {"target":{"name":"windows-x64","os":"windows-2025"},"shard":2,"shards":8}, {"target":{"name":"windows-x64","os":"windows-2025"},"shard":3,"shards":8}, {"target":{"name":"windows-x64","os":"windows-2025"},"shard":4,"shards":8}, {"target":{"name":"windows-x64","os":"windows-2025"},"shard":5,"shards":8}, {"target":{"name":"windows-x64","os":"windows-2025"},"shard":6,"shards":8}, {"target":{"name":"windows-x64","os":"windows-2025"},"shard":7,"shards":8}, {"target":{"name":"windows-x64","os":"windows-2025"},"shard":8,"shards":8}'
+          )) }}
     runs-on: ${{ matrix.target.os }}
     # Rule 25 (2x): 2x the m10-p0 max 63.5 min (macos-arm64 1/6, run 44499084786; RULE25-MARGIN-M10P1;
     # was 90; 80 before: 1.5 x about 50 min, run 42135182874, DL B0-GCSKIP; was 40): 127.
@@ -989,7 +989,7 @@ jobs:
       - run: bash scripts/sync-test262.sh
       - name: test262 exec, atom-key gate (debug)
         run: |
-          cargo build --locked -p ep9_test262
+          cargo --config .github/ci-debug-fast.toml build --locked -p ep9_test262
           rc=0
           EP9_ASSERT_ATOM_KEYS=1 target/debug/ep9-test262 exec --timeout 300 2>&1 | tee atomgate.log || rc=$?
           line="$(grep 'infrastructure errors:' atomgate.log | tail -n 1 || true)"
@@ -1035,16 +1035,16 @@ jobs:
       - name: oxc sync
         run: bash scripts/sync-oxc.sh
       - run: cargo "+$MIRI_TOOLCHAIN" miri setup
-      - run: cargo "+$MIRI_TOOLCHAIN" miri test --locked -p ep9_value -p ep9_heap -p ep9_math
-      # R38 section 9.5: plain = SSE2 arms without SSSE3; +ssse3 = SSSE3 arms; aarch64 = NEON arms.
-      - run: cargo "+$MIRI_TOOLCHAIN" miri test --locked -p ep9_url --lib -- 'simd::' && RUSTFLAGS="-C target-feature=+ssse3" cargo "+$MIRI_TOOLCHAIN" miri test --locked -p ep9_url --target-dir target/miri-url-ssse3 --lib -- 'simd::' && cargo "+$MIRI_TOOLCHAIN" miri test --locked -p ep9_url --target aarch64-unknown-linux-gnu --lib -- 'simd::'
-      # The shared-memory accessors and the waiter list of ep9_platform (TypedArray TA-4,
-      # V13-D8): their cfg(miri) path is the Rust atomics; the asm path and the mixed-width test
-      # run in the other jobs. The filter keeps the OS tests of the crate out (mmap, signals).
-      - run: cargo "+$MIRI_TOOLCHAIN" miri test --locked -p ep9_platform --lib -- shared_mem waiters
-      # The S2a loom test (plan v12 rule 8; M7-P1 GCPAR1): 2 markers on the shared work
-      # structure. Miri does not cover the parallel mark (helpers() is 0 under Miri).
-      - run: RUSTFLAGS="--cfg loom" CARGO_TARGET_DIR=target/loom cargo "+$MIRI_TOOLCHAIN" test --locked --release -p ep9_heap --lib parallel::loom_tests
+      # The runs go side by side, 5 lanes on the 4 CPUs (CI-TIME): one after another they took 43
+      # min. The commands, and what each one covers, are in scripts/miri.sh: ep9_heap; ep9_value
+      # and ep9_math; the simd tests of ep9_url with the SSE2 arms, then the NEON arms (aarch64);
+      # the same with the SSSE3 arms; the shared_mem and waiters tests of ep9_platform, then the
+      # loom test of the parallel mark (S2a). The script prints the log of each lane in a group
+      # when the lane ends, and it fails when a lane fails.
+      - name: Miri lane runner self-test (made-up lanes)
+        run: bash scripts/miri.sh --self-test
+      - name: Miri (5 lanes)
+        run: bash scripts/miri.sh
 
   dep-guards:
     name: dependency guards
@@ -1283,7 +1283,7 @@ jobs:
           shared-key: release-${{ matrix.name }}
           save-if: false
       - name: release tests (ep9_vm, ep9_builtins, ep9_frontend)
-        run: cargo test --release --locked -p ep9_vm -p ep9_builtins -p ep9_frontend
+        run: cargo test --release --locked -p ep9_vm -p ep9_frontend --features ep9_vm/fastdiff-hits && cargo test --release --locked -p ep9_builtins --lib --test all && cargo test --release --locked -p ep9_builtins --test all_serial -- --test-threads=1 && cargo test --release --locked -p ep9_builtins --doc # CI-TIME: the 59 test files of ep9_builtins as 2 binaries (2 fat-LTO links, not 59; crates/ep9_builtins/tests/all.rs); ep9_vm/fastdiff-hits: the dev-dependency of ep9_builtins turned it on for ep9_vm in the one command before
       # MC-w71-2 (MODES-CHECK-w71, w72): the step above turns no `ep9_vm/jit` on, so its tier
       # hook tests return early (a jitless isolate takes no table: `jit_runs`, ep9_vm
       # src/tests/tier.rs), and the ep9_tier tests run only in the debug build-test job. These 2
@@ -1328,7 +1328,7 @@ jobs:
       - name: no-jit unit tests (ep9_vm, ep9_builtins)
         env:
           EP9_EXPECT_NO_JIT: "1"
-        run: cargo test --locked -p ep9_vm -p ep9_builtins --no-default-features
+        run: cargo --config .github/ci-debug-fast.toml test --locked -p ep9_vm -p ep9_builtins --no-default-features
 
   # The bench mode (plan v13 section 3.2, V13-D18; tools/bench/README.md "Bench mode"): BENCH-SET
   # on GitHub. A dispatch with bench_base (and bench_head; empty: the dispatched commit) builds
@@ -1733,7 +1733,7 @@ jobs:
   # CI-BUILDTEST-SHARD (route CI-BUILDTEST-SHARD; DL M9-P2-WPRE-6): the ep9_builtins debug tests,
   # out of the build-test test step for wall time (they were 60-67% of that step; build + test
   # (windows-x64) took 127 min and the next job 75 min in run 43884142543). The same debug profile
-  # (opt-level 0) and the same ep9 features as that step: `--features ep9_vm/jit` is the feature
+  # (.github/ci-debug-fast.toml) and ep9 features as that step: `--features ep9_vm/jit` is the feature
   # that ep9_cli turns on in the workspace build (cargo tree: no other ep9 crate feature differs).
   # build-test keeps the step name that m0-exit and m1-exit read, with ep9_cli and ep9_frontend
   # in it (the nesting tests). No xtask reads this job.
@@ -1760,8 +1760,36 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      # The node of build-test: the xtask tests ran there until CI-TIME.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.22.1'
       - name: ep9_builtins tests (debug)
-        run: cargo test -p ep9_builtins --features ep9_vm/jit --locked
+        run: cargo --config .github/ci-debug-fast.toml test -p ep9_builtins --features ep9_vm/jit --locked
+      # What the fast profile takes away from opt-level 0, put back here (CI-TIME). At level 0 each
+      # local of the engine has a stack slot, so the conservative stack scan sees other words than
+      # in an optimized build, and the words depend on the ABI too. So the whole ep9_vm lib and all
+      # of ep9_heap run at level 0 on each target (the lib: about 12 min on windows-x64, 10 on
+      # macos-arm64). The features are those of the build-test test step. These run at level 0 too,
+      # in other jobs: ep9_frontend and the spike-native tests (build-test), ep9_cli and ep9_unit
+      # (the feature matrix). ci-guard.mjs fails when this step changes.
+      - name: opt-level 0, the ep9_vm lib and ep9_heap
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p ep9_vm --features jit,fastdiff-hits --lib && cargo test --locked -p ep9_heap
+      # From build-test (CI-TIME), for its wall time.
+      - name: xtask tests
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p xtask
+      # T-A and T-D (H01 B2), the debug half, on this target: the parse stack per pre-scan unit of
+      # every FORMS row ("T-A worst" gives PARSE_PER_UNIT, stack.rs), and at the pre-scan cap. At
+      # opt-level 0: the numbers are for those frames. The release half: the test262 job.
+      - name: T-A measure_forms (debug)
+        if: ${{ !cancelled() }}
+        run: |
+          rc=0
+          cargo test --locked -p ep9_frontend --lib probe::measure_forms -- --ignored --exact --nocapture probe::parse_stack_at_the_cap 2>&1 | tee t-a.log || rc=$?
+          grep '^T-[AD] ' t-a.log | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
 
   # Lane L5 stage 1 (H40; RT-SKEL): crates/ep9_rt, a root member since the join (stage 6; DL
   # RT-JOIN). build-test builds it and leaves its tests out (the GC-stress runs are long). Its fmt,
@@ -1841,12 +1869,12 @@ jobs:
       - if: ${{ matrix.leg == 'debug' }}
         run: cargo rustdoc --locked -p ep9_rt --lib -- -D warnings --document-private-items
       - if: ${{ matrix.leg == 'debug' }}
-        run: cargo test --locked -p ep9_rt
+        run: cargo --config .github/ci-debug-fast.toml test --locked -p ep9_rt
       # `ep9 run` against the ep9rt that the step before built, in each leg. --include-ignored: the
       # compare test is ignored by default, and it fails with no EP9_RT_BIN.
       - if: ${{ matrix.leg == 'debug' }}
         env: { EP9_RT_BIN: target/debug/ep9rt }
-        run: cargo test --locked -p ep9_cli --test run -- --include-ignored
+        run: cargo --config .github/ci-debug-fast.toml test --locked -p ep9_cli --test run -- --include-ignored
       - name: rt-guards.mjs and hono-vendor.mjs (self-test, then the checks)
         if: ${{ !cancelled() && matrix.target.name == 'linux-x64' && matrix.leg == 'debug' }}
         run: node .github/scripts/rt-guards.mjs --self-test && node .github/scripts/rt-guards.mjs && node .github/scripts/hono-vendor.mjs --self-test && node .github/scripts/hono-vendor.mjs
@@ -1862,10 +1890,10 @@ jobs:
       - if: ${{ matrix.leg == 'jitless' }}
         run: cargo clippy --locked -p ep9_rt --all-targets --no-default-features -- -D warnings
       - if: ${{ matrix.leg == 'jitless' }}
-        run: cargo test --locked -p ep9_rt --no-default-features
+        run: cargo --config .github/ci-debug-fast.toml test --locked -p ep9_rt --no-default-features
       - if: ${{ matrix.leg == 'jitless' }}
         env: { EP9_RT_BIN: target/debug/ep9rt }
-        run: cargo test --locked -p ep9_cli --no-default-features --test run -- --include-ignored
+        run: cargo --config .github/ci-debug-fast.toml test --locked -p ep9_cli --no-default-features --test run -- --include-ignored
       # The release leg.
       - if: ${{ matrix.leg == 'release' }}
         run: cargo test --locked -p ep9_rt --release

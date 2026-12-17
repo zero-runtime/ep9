@@ -3,7 +3,7 @@
 //!
 //! As targets of their own these files run in the mode of `LazyEval::DEFAULT`. Here every eval
 //! and `Function()` text with an inner function compiles lazily, and every test must give the
-//! same result, whatever the default is. `common` knows this target by its crate name.
+//! same result, whatever the default is. `common` knows these modules by their path.
 //!
 //! Release builds only (the CI job `release-tests`): 6 s there, against 7 min in debug. In debug
 //! `tests/eval_lazy.rs` and the `import()` tests of `tests/module.rs` run the lazy path.

@@ -66,12 +66,15 @@ pub fn isolate(stress: bool) -> Isolate {
     iso
 }
 
-/// Whether this is the test target `lazy_force` (`tests/lazy_force.rs`), which runs the test
-/// files that call [`lazy_default`] once more, with `LazyEval::Force`.
-const FORCE_TARGET: bool = matches!(env!("CARGO_CRATE_NAME").as_bytes(), b"lazy_force");
+/// Whether this file is a module of `tests/lazy_force.rs`, which runs the test files that call
+/// [`lazy_default`] once more, with `LazyEval::Force`: as its own target (`lazy_force::..`) and
+/// as a module of `tests/all_serial.rs` (`all_serial::lazy_force::..`).
+fn in_lazy_force() -> bool {
+    module_path!().split("::").any(|m| m == "lazy_force")
+}
 
 /// Sets the lazy compiler hooks (A1 EVAL-LAZY) of [`in_lazy_mode`]'s mode; with none, of
-/// `LazyEval::DEFAULT`, as each ep9 host does (in the target `lazy_force`: of
+/// `LazyEval::DEFAULT`, as each ep9 host does (in `tests/lazy_force.rs`: of
 /// `LazyEval::Force`). Call it right after `Isolate::new`.
 ///
 /// The texts of these tests are short, and `LazyEval::On` takes only texts of
@@ -97,7 +100,7 @@ pub fn lazy_default(iso: &mut Isolate) {
         }),
         release: Some(ep9_frontend::release_kept),
     };
-    let default = if FORCE_TARGET {
+    let default = if in_lazy_force() {
         LazyEval::Force
     } else {
         LazyEval::DEFAULT
@@ -122,7 +125,7 @@ pub fn in_lazy_mode<T>(mode: LazyEval, f: impl FnOnce() -> T) -> T {
     r
 }
 
-/// The time guard of a test process with lazy hooks (the target `lazy_force`, and the tests of
+/// The time guard of a test process with lazy hooks (`tests/lazy_force.rs`, and the tests of
 /// [`in_lazy_mode`]): a fault of the lazy path must not hang its tests, and the test files have no
 /// guard of their own. Not a time bound (`lazy_force` takes 6 s, `module` in debug 2 min).
 fn guard_the_process() {

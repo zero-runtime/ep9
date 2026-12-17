@@ -654,3 +654,4 @@ pin	H32-guard-failure-policy.md	docs/adr/H14-frames-and-dispatch.md:69	docs/adr/
 # H23:33 cites the budget line of the construct path, now slow/call.rs:223. H23 had the token :223 for
 # another line before (from 1709c9eb), so the diff map reads it from there; the pin names the line.
 pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/slow/call.rs:223	crates/ep9_vm/src/interp/slow/call.rs	^        // must not keep the budget from running out, or the poll never comes\.$	1
+pin	H01-front-end-boundary.md	.github/workflows/ci.yml:1285-1286	.github/workflows/ci.yml	^      \- name\: release tests \(ep9_vm, ep9_builtins, ep9_frontend\)$	0	^        run\: cargo test \-\-release \-\-locked \-p ep9_vm \-p ep9_frontend 	0
