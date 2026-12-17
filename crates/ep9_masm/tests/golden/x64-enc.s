@@ -159,3 +159,42 @@ ucomisd xmm0, xmm0
 imul r11d, eax
 imul eax, ecx
 imul ecx, r10d
+# the short forms of T1 (S6 head 3b)
+mov eax, r9d
+mov ecx, edx
+add r11d, eax
+add ecx, edx
+sub eax, r8d
+cmp eax, ecx
+cmp r9d, r10d
+test eax, eax
+test r8d, ecx
+bt eax, ecx
+bt r11d, r9d
+add eax, 0x12345
+add r9d, -1
+add ecx, -0x80000000
+and ecx, 15
+and r10d, 0x1000
+cmp eax, 7
+cmp eax, 0x100
+cmp r11d, 0x7fffffff
+test eax, 2
+test r9d, 0x10000
+test edx, 1
+shl eax, 1
+shl r11d, 31
+shr ecx, 4
+shr r9d, 1
+sar eax, 0
+sar r10d, 12
+mov rax, qword ptr [rcx + rdx]
+mov r11, qword ptr [r13 + r9*8]
+mov rax, qword ptr [rbp + rax*4 - 8]
+mov rcx, qword ptr [rsp + r12*2 + 0x100]
+mov qword ptr [r10 + r11], rax
+mov qword ptr [rax + rcx*8 + 16], r8
+lea rax, [rcx + r9*8 + 24]
+mov eax, dword ptr [rcx + 4]
+mov r11d, dword ptr [r12]
+mov ecx, dword ptr [r13 + 0x100]

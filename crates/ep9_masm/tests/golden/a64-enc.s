@@ -153,3 +153,35 @@ tst x10, #0x4
 tst x0, #0x1
 tst x9, #0x8000000000000000
 tst x9, #0x80000000
+// the short forms of T1 (S6 head 3b)
+and x0, x1, #0xff
+and sp, x30, #0xfffffffffffffff0
+orr x0, x1, #0xfffe000000000000
+orr x9, xzr, #0x5555555555555555
+eor x16, x10, #0xfffe000000000001
+eor x3, x4, #0x1c1c1c1c1c1c1c1c
+ands x17, x16, #0xfffe00000000000f
+ands x0, x1, #0xe001e001e001e001
+tst x9, #0xfffe000000000003
+tst x28, #0xffffffff
+cmp w0, w1
+cmp w30, wzr
+cmp w9, #4095
+cmp wsp, #1, lsl #12
+adds w0, w9, w10
+adds w0, w9, #7
+subs w17, w0, w30
+subs w0, w0, #4095, lsl #12
+lsl w0, w1, #0
+lsl w0, w1, #31
+lsr w16, w9, #5
+asr w16, w9, #31
+lsr w16, w17, w9
+add x16, x10, w9, uxtw #3
+add x0, sp, w30, uxtw
+cbz w0, .
+cbz w30, .+1048572
+cbnz w16, .-8
+ldr x0, [x1, x2]
+ldr x16, [sp, x30]
+str xzr, [x9, x17]
