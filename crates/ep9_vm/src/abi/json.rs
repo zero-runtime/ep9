@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! Cx::json_quote_into   QuoteJSONString (§25.5.2.3) of a flat string, appended   quote, keys
-//! Cx::json_push_flat    the units of a flat string, appended as they are         numbers, rawJSON
+//! Cx::json_push_flat    the units of a flat string, appended as they are         rawJSON
 //! Cx::json_text_finish  the string of the text                                   the result
 //! ```
 //!
@@ -74,7 +74,7 @@ impl<'s> Cx<'s> {
 use super::{JsKey, JsObject};
 use crate::frame::HOLE;
 use crate::object::{self, attr};
-use crate::{call, key, kinds, property, props, shape, symbol};
+use crate::{call, key, kinds, numconv, property, props, shape, symbol};
 
 impl<'s> Cx<'s> {
     /// SerializeJSONObject ( state, value ) (§25.5.2.5) steps 6 and 8 for a `state` with no
@@ -165,5 +165,46 @@ impl<'s> Cx<'s> {
             member(self, Self::local(k), Self::local(v))?;
         }
         Ok(true)
+    }
+}
+
+// ---- numbers (H20 part 2; route JSON-NUM-DIRECT) --------------------------------------------
+
+impl<'s> Cx<'s> {
+    /// Appends Number::toString(`n`, 10) (§6.1.6.1.20) to `out`: the text that the steps
+    /// [`Cx::to_string`], [`Cx::flatten`] and [`Cx::json_push_flat`] append, with no string
+    /// cell. The digits of an int32 go in place; a double goes through a buffer on the stack.
+    /// `false`, and nothing is appended, if `n` is not a Number or the human fast paths are off
+    /// (FASTDIFF row `json-number`): the caller runs those steps. Not a GC point.
+    ///
+    /// ```
+    /// # use ep9_vm::{Isolate, IsolateConfig, JsonText, Local};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// let t = iso
+    ///     .with_cx(|cx| {
+    ///         let mut out = JsonText::new();
+    ///         assert!(cx.json_push_number(Local::int32(-120), &mut out));
+    ///         out.push_ascii(b" ");
+    ///         assert!(cx.json_push_number(Local::number(1.5e-7), &mut out));
+    ///         let r = cx.json_text_finish(out)?;
+    ///         cx.to_rust_string(r)
+    ///     })
+    ///     .unwrap();
+    /// assert_eq!(t, "-120 1.5e-7");
+    /// ```
+    pub fn json_push_number(&self, n: Local<'s>, out: &mut JsonText) -> bool {
+        if !call::human_fast_paths(self.rt()) {
+            return false;
+        }
+        if let Some(i) = n.as_int32() {
+            out.push_int(i);
+        } else if let Some(d) = n.as_number() {
+            let mut buf = [0u8; numconv::NUMBER_TEXT_CAP];
+            out.push_ascii(numconv::number_to_ascii(d, &mut buf).as_bytes());
+        } else {
+            return false;
+        }
+        call::fast_hit!(20);
+        true
     }
 }

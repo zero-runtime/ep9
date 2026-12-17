@@ -145,6 +145,15 @@ impl JsonText {
         }
     }
 
+    /// Appends the decimal digits of `n` (Number::toString of an int32), with a "-" before
+    /// those of a negative one (JSON-NUM-DIRECT).
+    pub(crate) fn push_int(&mut self, n: i32) {
+        match &mut self.repr {
+            Repr::One(v) => int_digits(v, n, |b| b),
+            Repr::Two(v) => int_digits(v, n, u16::from),
+        }
+    }
+
     /// Appends the code units `units` as they are. The first unit above 0xFF widens the text.
     pub fn push_units(&mut self, units: &[u16]) {
         if let Repr::One(v) = &mut self.repr {
@@ -206,6 +215,31 @@ impl JsonText {
             Repr::Two(v) => v.clone(),
         }
     }
+}
+
+/// Appends the decimal digits of `n` to `v`, each ASCII byte as a unit (`unit`): one reserve
+/// of the exact length, then the digits from the last one back to the first.
+#[inline(always)]
+fn int_digits<D: Copy>(v: &mut Vec<D>, n: i32, unit: impl Fn(u8) -> D) {
+    let mut rest = n.unsigned_abs();
+    let sign = usize::from(n < 0);
+    let len = sign + rest.checked_ilog10().map_or(1, |l| l as usize + 1);
+    v.reserve(len);
+    let start = v.len();
+    // SAFETY: `start <= capacity`, so the pointer is inside (or one past) the allocation.
+    let to = unsafe { v.as_mut_ptr().add(start) };
+    if sign == 1 {
+        // SAFETY: unit 0 of the `len >= 2` reserved units.
+        unsafe { to.write(unit(b'-')) };
+    }
+    for i in (sign..len).rev() {
+        // SAFETY: `i < len`, inside the reserved units.
+        unsafe { to.add(i).write(unit(b'0' + (rest % 10) as u8)) };
+        rest /= 10;
+    }
+    debug_assert!(rest == 0, "the digit count of {n}");
+    // SAFETY: the writes above initialized the `len` units from `start`, inside the reserve.
+    unsafe { v.set_len(start + len) };
 }
 
 // ---- the escape table (the spec's Table 77 and UnicodeEscape; ep9's own form) ---------------

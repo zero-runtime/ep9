@@ -375,6 +375,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_member(&mut self, Local<'s, JsObject>, 
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_members(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl core::ops::function::FnMut(&mut Self, Local<'s, JsKey>, Local<'s>) -> ep9_value::JsResult<()>) -> ep9_value::JsResult<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_parse_text(&mut self, impl core::convert::Into<Local<'s, JsString>>) -> core::option::Option<Local<'s, FlatStr>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_push_flat(&self, Local<'s, FlatStr>, &mut JsonText)
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_push_number(&self, Local<'s>, &mut JsonText) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_quote_into(&self, Local<'s, FlatStr>, &mut JsonText)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_string(&mut self, Local<'s, FlatStr>, usize, usize) -> Local<'s, JsString>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_text_finish(&mut self, JsonText) -> ep9_value::JsResult<Local<'s, JsString>>

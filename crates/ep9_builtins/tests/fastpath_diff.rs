@@ -385,6 +385,16 @@ const INVENTORY: &[FastPath] = &[
                closures, and the job resumes it; off: the closures, PerformPromiseThen and \
                the closures' call",
     },
+    // ---- JSON-NUM-DIRECT (the switch) ----
+    FastPath {
+        id: "json-number",
+        site: "crates/ep9_vm/src/abi/json.rs json_push_number (from ep9_builtins \
+               json/stringify.rs write_value)",
+        off: Off::Switch,
+        what: "Number::toString of a finite number in JSON.stringify: the digits of an int32 \
+               go into the text in place, a double through a buffer on the stack; off: a \
+               string cell (Cx::to_string), then its copy",
+    },
 ];
 
 /// Prints `typeof this`, the count and the joined arguments (the forwarded callee).
@@ -2468,6 +2478,28 @@ const CASES: &[Case] = &[
               async function f() { for await (var v of src()) o.push('a' + v); for await (var w of [Promise.resolve(4), 5, { then: function (r) { r(6); } }]) o.push('b' + w); return 'f'; }\n\
               f().then(function (v) { o.push(v); print(o.join()); });\n\
               Promise.resolve().then(function () { o.push('T1'); }).then(function () { o.push('T2'); }).then(function () { o.push('T3'); });",
+        spec: None,
+    },
+    // ---- json-number ----
+    Case {
+        path: "json-number",
+        name: "int32 and double edges in a one-byte and a two-byte text, with a gap and a replacer",
+        src: "var v = [0, -0, 2147483647, 2147483648, -2147483648, -2147483649, 4294967295, 1e21, 1e20, 1e-6, 1e-7, 5e-324, 1.7976931348623157e308, -1.5, 0.1, 900719925474099.25, NaN, Infinity];\n\
+              for (var e = 1; e < 1e22; e *= 10) v.push(e - 1, e, -e, e + 1);\n\
+              var out = [JSON.stringify(v), JSON.stringify(['\\u4e2d', v]), JSON.stringify({ a: v, b: 7 }, null, 1)];\n\
+              out.push(JSON.stringify(v, function (k, x) { return typeof x === 'number' ? x / 3 : x; }), JSON.stringify({ 1: 2, a: 3.25 }, [1, 'a']), JSON.stringify(12), JSON.stringify(-0.5));\n\
+              print(out.join('|'));",
+        spec: None,
+    },
+    Case {
+        path: "json-number",
+        name: "number wrappers, raw JSON numbers, numbers from toJSON, random doubles that repeat",
+        src: "var n = new Number(3); n.valueOf = function () { return 4.5; };\n\
+              var out = [JSON.stringify([n, new Number(-7), JSON.rawJSON('1e1000'), { toJSON: function () { return 0.125; } }])];\n\
+              var s = 1, a = []; function r() { s ^= s << 13; s ^= s >>> 17; s ^= s << 5; return s >>> 0; }\n\
+              for (var i = 0; i < 60; i++) a.push(r() / 1000, r() / r(), r() * r(), r() - 2147483648, a[i]);\n\
+              out.push(JSON.stringify(a), JSON.stringify(a) === JSON.stringify(a.map(function (x) { return JSON.rawJSON(String(x)); })));\n\
+              print(out.join('|'));",
         spec: None,
     },
 ];

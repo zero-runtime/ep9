@@ -139,7 +139,7 @@ print(j(v)); print(j(v));
             r#"[{"id":0,"on":true,"q\"q":null,"n":0},{"id":1,"on":false,"q\"q":null,"n":-1},{"id":2,"on":true,"q\"q":null,"n":-2},{"id":3,"on":false,"q\"q":null,"n":-3},{"id":4,"on":true,"q\"q":null,"n":-4},{"id":5,"on":false,"q\"q":null,"n":-5},{"id":6,"on":true,"q\"q":null,"n":-6},{"id":7,"on":false,"q\"q":null,"n":-7}]"#,
             r#"[{"id":0,"on":true,"q\"q":null,"n":0},{"id":1,"on":false,"q\"q":null,"n":-1},{"id":2,"on":true,"q\"q":null,"n":-2},{"id":3,"on":false,"q\"q":null,"n":-3},{"id":4,"on":true,"q\"q":null,"n":-4},{"id":5,"on":false,"q\"q":null,"n":-5},{"id":6,"on":true,"q\"q":null,"n":-6},{"id":7,"on":false,"q\"q":null,"n":-7}]"#,
         ],
-        &["json-members"],
+        &["json-members", "json-number"],
         true,
         true,
     ),
@@ -407,7 +407,7 @@ fn random(seeds: &[u32], calls: u32, stress: u32) {
     });
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     let total = total.into_inner().expect("no panic");
-    for row in ["json-members"] {
+    for row in ["json-members", "json-number"] {
         let n: u64 = total.iter().filter(|(h, _)| *h == row).map(|h| h.1).sum();
         assert!(n > 0, "no random call took {row}");
     }

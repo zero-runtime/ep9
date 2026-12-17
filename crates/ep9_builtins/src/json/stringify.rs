@@ -27,8 +27,9 @@
 //!
 //! A string is quoted by `Cx::json_quote_into` (OXC-PERF wave 3 W3-JSON-QUOTE): the VM reads
 //! the flat payload in place and writes the escapes into the text with a SIMD body (no call
-//! per code unit); numbers and raw JSON text go in with `Cx::json_push_flat`, and the result
-//! is one copy of the one-byte text (`Cx::json_text_finish`).
+//! per code unit); the digits of a number go into the text with no string cell
+//! (`Cx::json_push_number`), raw JSON text goes in with `Cx::json_push_flat`, and the result is
+//! one copy of the one-byte text (`Cx::json_text_finish`).
 
 use ep9_vm::{
     Args, Cx, JsKey, JsObject, JsResult, JsString, JsonText, Local, ObjectClass, ScratchList,
@@ -362,9 +363,11 @@ fn write_value<'s>(
     if let Some(n) = value.as_number() {
         // a. If value is finite, return ! ToString(value). b. Return "null".
         if n.is_finite() {
-            let s = cx.to_string(value)?;
-            let flat = cx.flatten(s)?;
-            cx.json_push_flat(flat, &mut state.out);
+            if !cx.json_push_number(value, &mut state.out) {
+                let s = cx.to_string(value)?;
+                let flat = cx.flatten(s)?;
+                cx.json_push_flat(flat, &mut state.out);
+            }
         } else {
             push_ascii(cx, state, "null")?;
         }

@@ -252,7 +252,7 @@ print('== proxies');
   var p = Proxy.revocable({}, {}); p.revoke(); print(j([{ a: 1 }, p.proxy]));
 })();
 
-// ==== indents: a number, a string, more than 10 units, two-byte, members that have no text [json-members]
+// ==== indents: a number, a string, more than 10 units, two-byte, members that have no text [json-members json-number]
 print('== gaps');
 (function () {
   var v = many(function (i) { return i < 2 ? { u: undefined, a: i, 'q"q': { b: [i, {}] }, e: [], '\u00e9': null } : { a: i, b: i }; });
@@ -261,7 +261,7 @@ print('== gaps');
   print(j(many(function () { return { u: undefined }; }), null, 2), j({}, null, 2), j([], null, 2), j(1, null, 2));
 })();
 
-// ==== replacers: a function (its this, its key and its value), a list of keys [json-members]
+// ==== replacers: a function (its this, its key and its value), a list of keys [json-members json-number]
 print('== replacers');
 (function () {
   var v = many(function (i) { return { a: i, b: i / 2, c: { a: 's' } }; });
@@ -274,7 +274,7 @@ print('== replacers');
   print(j({ a: 1 }), j(1), j({ a: 1 }, function (k, x) { return x; }), r); delete Object.prototype[''];
 })();
 
-// ==== integers at each power of 10 and at the int32 edges [json-members]
+// ==== integers at each power of 10 and at the int32 edges [json-members json-number]
 print('== integers');
 (function () {
   var v = [0, -0, 2147483647, 2147483648, 2147483646, -2147483648, -2147483649, -2147483647, 4294967295, 4294967296, 9007199254740991, 9007199254740992, -9007199254740991];
@@ -283,7 +283,7 @@ print('== integers');
   print(j(v.map(function (x) { return { x: x, '\u4e2d': x }; })));
 })();
 
-// ==== doubles: the edges of each text form, the shortest digits, doubles that repeat [json-members]
+// ==== doubles: the edges of each text form, the shortest digits, doubles that repeat [json-members json-number]
 print('== doubles');
 (function () {
   var v = [NaN, Infinity, -Infinity, 0.1, -0.1, 0.5, 1e21, 1e20, 123456789012345680000, 1.5e300, 1e-6, 1e-7, 1.5e-7, 0.000001234, 5e-324, 2.2250738585072014e-308, 1.7976931348623157e308, -1.7976931348623157e308, 900719925474099.25, -0.18521499633789062, 1 / 3, 2 / 3, 1e100, 4.35, 0.000012345678901234567, -0.0000012345678901234567, 123456.789];
@@ -292,7 +292,7 @@ print('== doubles');
   print(j(many(function (i) { return { id: i, price: 19.99, tax: 0.25 * i }; })));
 })();
 
-// ==== wrappers, BigInt, dates and other objects among plain ones [json-members]
+// ==== wrappers, BigInt, dates and other objects among plain ones [json-members json-number]
 print('== other values');
 (function () {
   var n = new Number(3); n.valueOf = function () { return 4.5; };
