@@ -250,6 +250,61 @@ fn over_budget(delta_bytes: usize, delta_units: u32, budget: usize) -> Option<St
     }
 }
 
+/// True if `used` can be the whole stack use that a painted region of `region` bytes shows. The
+/// check of [`measure`] sees only the word at the low end of the region. When the code under test
+/// goes deeper and its frame there does not write that word, the number is a little below
+/// `region`, so it is too low, and nothing says so. A deep row is a recursion with frames of some
+/// KiB, so such a number is far above 3/4 of the region.
+fn fits(used: usize, region: usize) -> bool {
+    used <= region / 4 * 3
+}
+
+/// Fails when a number of [`measure`] is too near its region ([`fits`]). Not in the measured call.
+fn assert_fits(used: usize, region: usize, what: &str) {
+    assert!(
+        fits(used, region),
+        "{what}: {used} B of a painted region of {region} B: the number can be too low, so the \
+         region must be larger"
+    );
+}
+
+/// A use that is deeper than the region never passes [`fits`]; a use of half the region does.
+#[test]
+fn a_use_deeper_than_the_region_does_not_fit() {
+    /// `n` frames of more than 2 KiB; each writes 1 byte of its array only.
+    #[inline(never)]
+    fn deep(n: usize) {
+        let mut hole = [std::mem::MaybeUninit::<u8>::uninit(); 2 << 10];
+        black_box(&mut hole)[n % 64].write(1);
+        if n > 0 {
+            deep(n - 1);
+        }
+        black_box(&hole); // the frame lives to here: no tail call
+    }
+    let run = || {
+        const FRAMES: usize = 1 << 10;
+        let (use_bytes, ()) = measure(64 << 20, || deep(FRAMES));
+        assert!(use_bytes > FRAMES * (2 << 10), "{use_bytes}");
+        let mut silent = 0;
+        // Regions of 1/2 to 2/3 of the use.
+        for i in 0..64 {
+            let region = use_bytes / 2 + i * (use_bytes / 6 / 64);
+            let (used, (), full) = measure_or_full(region, || deep(FRAMES));
+            assert!(!fits(used, region), "{used} B of {region} B (full {full})");
+            silent += u32::from(!full);
+        }
+        // The check of `measure` alone (`full`) does not see these.
+        println!("{silent} of 64 regions are too small and not full");
+        assert!(fits(use_bytes, use_bytes * 2));
+    };
+    std::thread::Builder::new()
+        .stack_size(128 << 20)
+        .spawn(run)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
 /// The 4 walks of the eval path after layer 2 (`eval::measure_walks`): the T-PASS columns.
 const WALKS: [&str; 4] = [
     "Allowed::collect",
@@ -335,12 +390,17 @@ fn measure_forms() {
             let mut join_worst: Option<(usize, &'static str)> = None;
             // The painted region of 1 measurement of `n` levels. The deepest row takes 20 KiB a
             // level (regex-group, debug, all 4 targets). It was 384 MiB for each measurement, and
-            // at opt-level 0 the paint loop took almost all the time. A region that is too small
-            // fails the assert of `measure`; its size does not change a measured number.
+            // at opt-level 0 the paint loop took almost all the time. Its size does not change a
+            // measured number, as long as the region is large enough: `assert_fits` checks that.
             let paint = |n: usize| n * (32 << 10);
             for form in FORMS {
                 let a = sample(form, n1, paint(n1));
                 let b = sample(form, n2, paint(n2));
+                for (s, n) in [(&a, n1), (&b, n2)] {
+                    for used in [s.prescan, s.parse, s.depth_pass, s.semantic, s.scope, s.join] {
+                        assert_fits(used, paint(n), form.name);
+                    }
+                }
                 let de = b.estimate - a.estimate;
                 let dast = b.ast_depth - a.ast_depth;
                 let dn = u32::try_from(n2 - n1).unwrap();
@@ -431,6 +491,8 @@ fn measure_forms() {
                     };
                     match (walks(n1), walks(n2)) {
                         (Some(wa), Some(wb)) => {
+                            wa.iter().for_each(|&used| assert_fits(used, paint(n1), form.name));
+                            wb.iter().for_each(|&used| assert_fits(used, paint(n2), form.name));
                             let cols: Vec<String> =
                                 (0..4).map(|k| per(wb[k].saturating_sub(wa[k]), dast)).collect();
                             writeln!(eval_out, "| {} | {} |", form.name, cols.join(" | "))
@@ -461,6 +523,7 @@ fn measure_forms() {
                     let allocator = Allocator::default();
                     let (used, parsed) = measure(paint(n), || worker_parse(&allocator, &src, false));
                     assert!(parsed.is_ok_and(|p| !p.diagnostics.has_errors()), "T-COVER {name}");
+                    assert_fits(used, paint(n), name);
                     used
                 };
                 let level = (bytes(n2).saturating_sub(bytes(n1))) / (n2 - n1);
