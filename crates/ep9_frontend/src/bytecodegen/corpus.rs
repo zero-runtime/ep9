@@ -460,7 +460,9 @@ fn corpus_verifier_clean_and_deterministic() {
     // Release run only, as the register optimizer guard: the result does not depend on the
     // profile, and the debug run is the slow one.
     if !cfg!(debug_assertions) {
-        super::lazy_unit::tests::check_corpus(files.iter().map(|(p, _, _)| p.as_path()).collect());
+        let paths: Vec<&Path> = files.iter().map(|(p, _, _)| p.as_path()).collect();
+        crate::prescan::tests::check_corpus(&paths);
+        super::lazy_unit::tests::check_corpus(paths);
     }
 }
 

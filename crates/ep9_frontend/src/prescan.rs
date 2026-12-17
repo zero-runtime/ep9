@@ -1385,4 +1385,4 @@ fn non_ascii(rest: &[u8]) -> (usize, NonAscii) {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
