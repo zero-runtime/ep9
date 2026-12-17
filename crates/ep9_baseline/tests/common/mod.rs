@@ -17,7 +17,7 @@ use ep9_vm::layout as l;
 /// `ldr` through the data register, and the inline sites per function.
 pub const IC_CELL_MAX: u32 = (32_760 - l::FEEDBACK_SLOTS) / 8;
 /// See [`IC_CELL_MAX`].
-pub const IC_SITES_MAX: u32 = 256;
+pub const IC_SITES_MAX: u32 = 1024;
 
 /// The VM layout of this build.
 pub fn layout() -> VmLayout {

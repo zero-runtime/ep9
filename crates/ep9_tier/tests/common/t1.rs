@@ -123,7 +123,7 @@ pub static HOOKS: TierHooks = TierHooks {
 
 /// The limits of the library producer (`src/t1.rs`).
 const IC_CELL_MAX: u32 = (8 * 4095 - l::FEEDBACK_SLOTS) / 8;
-const IC_SITES_MAX: u32 = 256;
+const IC_SITES_MAX: u32 = 1024;
 
 /// The VM layout of this build (the facts the translator bakes in).
 pub fn layout() -> VmLayout {
