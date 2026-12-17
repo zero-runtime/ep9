@@ -1,0 +1,6 @@
+PERF: /usr/bin/perf (perf version 7.0.14)
+perf stat -x, -e cycles -- true: ''
+PMU: absent (no hardware counter: the fallback samples cpu-clock, the software timer, at 999 Hz; the TD-2 form)
+EVENT: cpu-clock at 999 Hz
+CALLGRAPH: --call-graph dwarf,8192
+perf script args: -F comm,tid,period,ip,sym,dso --no-inline

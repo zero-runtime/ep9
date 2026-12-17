@@ -1,0 +1,42 @@
+workload	run	file	to_area	pct	samples	symbol
+proxy-vue	2	collections.rs	collections	0.25	5	<ep9_vm::abi::Cx>::collection
+proxy-vue	2	collections.rs	collections	0.15	3	<ep9_vm::abi::Cx>::collection_iterator_next::<ep9_vm::abi::local::Local>
+proxy-vue	2	dense.rs	array	0.05	1	<ep9_vm::abi::Cx>::scan_up
+proxy-mobx	2	collections.rs	collections	0.14	5	<ep9_vm::abi::Cx>::collection_iterator_next::<ep9_vm::abi::local::Local>
+proxy-mobx	2	collections.rs	collections	0.12	4	<ep9_vm::abi::Cx>::collection
+proxy-mobx	2	collections.rs	collections	0.09	3	<ep9_vm::abi::Cx>::collection_set::<ep9_vm::abi::local::Local, ep9_vm::abi::local::Local, ep9_vm::abi::local::Local>
+proxy-mobx	2	jobs.rs	promise-async	0.03	1	<ep9_vm::abi::Cx>::perform_microtask_checkpoint
+FlightPlanner	1	dense.rs	array	0.03	2	<ep9_vm::abi::Cx>::scan_up
+FlightPlanner	1	regexp.rs	regexp	0.01	1	<ep9_vm::abi::Cx>::regexp_push_units::<ep9_vm::abi::local::Local<ep9_vm::abi::local::JsString>>
+FlightPlanner	1	strings.rs	string	0.01	1	<ep9_vm::abi::Cx>::push_code_units
+FlightPlanner	1	strings.rs	string	0.01	1	<ep9_vm::abi::Cx>::search
+Basic	1	collections.rs	collections	0.67	24	<ep9_vm::abi::Cx>::collection
+Basic	1	strings.rs	string	0.11	4	<ep9_vm::abi::Cx>::push_code_units
+cdjs	1	strings.rs	string	0.77	5	<ep9_vm::abi::Cx>::push_code_units
+Babylon	2	dense.rs	array	0.39	13	<ep9_vm::abi::Cx>::scan_up
+doxbee-promise	2	jobs.rs	promise-async	13.44	2800	<ep9_vm::abi::Cx>::rec_get
+doxbee-promise	2	jobs.rs	promise-async	3.86	804	<ep9_vm::abi::Cx>::perform_microtask_checkpoint
+doxbee-promise	2	jobs.rs	promise-async	1.00	208	<ep9_vm::abi::Cx>::promise_reaction_job_in
+doxbee-promise	2	jobs.rs	promise-async	0.91	190	<ep9_vm::abi::Cx>::settle
+doxbee-promise	2	jobs.rs	promise-async	0.55	115	<ep9_vm::abi::Cx>::add_reaction
+doxbee-promise	2	jobs.rs	promise-async	0.38	80	<ep9_vm::abi::Cx>::enqueue
+doxbee-promise	2	jobs.rs	promise-async	0.34	71	<ep9_vm::abi::Cx>::resolve_promise
+doxbee-promise	2	jobs.rs	promise-async	0.21	43	<ep9_vm::abi::Cx>::new_promise_capability::<ep9_vm::abi::local::Local<ep9_vm::abi::local::JsObject>>
+doxbee-promise	2	jobs.rs	promise-async	0.18	38	<ep9_vm::abi::Cx>::new_promise::<ep9_vm::abi::local::Local<ep9_vm::abi::local::JsObject>>
+doxbee-promise	2	jobs.rs	promise-async	0.18	37	<ep9_vm::abi::Cx>::promise_resolve::<ep9_vm::abi::local::Local<ep9_vm::abi::local::JsObject>, ep9_vm::abi::local::Local>
+doxbee-promise	2	jobs.rs	promise-async	0.12	25	<ep9_vm::abi::Cx>::promise_resolve_thenable_job_in
+doxbee-promise	2	strings.rs	string	0.05	11	<ep9_vm::abi::Cx>::search
+doxbee-async	2	jobs.rs	promise-async	4.54	329	<ep9_vm::abi::Cx>::rec_get
+doxbee-async	2	jobs.rs	promise-async	1.48	107	<ep9_vm::abi::Cx>::perform_microtask_checkpoint
+doxbee-async	2	jobs.rs	promise-async	0.95	69	<ep9_vm::abi::Cx>::await_job
+doxbee-async	2	jobs.rs	promise-async	0.75	54	<ep9_vm::abi::Cx>::promise_resolve::<ep9_vm::abi::local::Local<ep9_vm::abi::local::JsObject>, ep9_vm::abi::local::Local>
+doxbee-async	2	jobs.rs	promise-async	0.46	33	<ep9_vm::abi::Cx>::settle
+doxbee-async	2	jobs.rs	promise-async	0.43	31	<ep9_vm::abi::Cx>::enqueue
+doxbee-async	2	jobs.rs	promise-async	0.22	16	<ep9_vm::abi::Cx>::resolve_promise
+doxbee-async	2	jobs.rs	promise-async	0.14	10	<ep9_vm::abi::Cx>::perform_await
+doxbee-async	2	jobs.rs	promise-async	0.10	7	<ep9_vm::abi::Cx>::new_promise::<ep9_vm::abi::local::Local>
+doxbee-async	2	strings.rs	string	0.08	6	<ep9_vm::abi::Cx>::push_code_units
+doxbee-async	2	jobs.rs	promise-async	0.06	4	<ep9_vm::abi::Cx>::add_reaction
+doxbee-async	2	jobs.rs	promise-async	0.04	3	<ep9_vm::abi::Cx>::promise_reaction_job_in
+doxbee-async	2	jobs.rs	promise-async	0.01	1	<ep9_vm::abi::Cx>::new_promise::<ep9_vm::abi::local::Local<ep9_vm::abi::local::JsObject>>
+OfflineAssembler	1	collections.rs	collections	0.05	7	<ep9_vm::abi::Cx>::collection

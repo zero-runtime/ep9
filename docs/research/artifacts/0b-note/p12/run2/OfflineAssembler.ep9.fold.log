@@ -1,0 +1,2 @@
+FOLD OfflineAssembler.ep9 ep9: 1479 samples (764 with a stack), unresolved 10.0%, top regexp 25.2%, gc 13.0%, libc-mem 11.5%, property 10.9%
+perf data MB 106
