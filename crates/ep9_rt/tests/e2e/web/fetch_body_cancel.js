@@ -1,7 +1,7 @@
 // cancel() of the body handle (res.body, req.body; R40 W2-3): the promise of each case; the
 // state of the body after it (bodyUsed, locked, text, clone, a new Response of the handle); a
-// handle that 2 records share. A cancel of one branch of a clone is not here: node keeps that
-// promise pending until the other branch is read or cancelled.
+// handle that 2 records share; a branch of a clone. node keeps the promise of a branch pending
+// until the other branch is read or cancelled, so no case here awaits it before that read.
 const show = (v) => JSON.stringify(v);
 async function settle(label, f) {
   let p;
@@ -75,6 +75,21 @@ async function settle(label, f) {
   print('cloned', old.locked, c.body === old);
   await settle('old handle', () => old.cancel());
   print('cloned', c.bodyUsed, copy.bodyUsed, await c.text(), await copy.text());
+
+  // A branch of a clone: the other branch is read first (the order of hono's pretty-json).
+  const first = new Response('abc');
+  const second = first.clone();
+  print('branch', await second.text());
+  await settle('branch', () => first.body.cancel());
+  print('branch', first.bodyUsed, first.body.locked, second.bodyUsed);
+  await settle('branch text', () => first.text());
+
+  // The other branch is not read yet: a cancel marks only its own branch.
+  const left = new Response('abc');
+  const right = left.clone();
+  const pending = left.body.cancel();
+  print('one branch', pending instanceof Promise, left.bodyUsed, left.body.locked);
+  print('other branch', right.bodyUsed, right.body.locked, await right.text(), right.bodyUsed);
 
   // The method.
   const { cancel } = h;

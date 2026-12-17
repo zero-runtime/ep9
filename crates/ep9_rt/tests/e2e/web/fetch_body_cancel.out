@@ -28,6 +28,12 @@ handle made after text promise rejects TypeError ERR_INVALID_STATE "Invalid stat
 cloned true false
 old handle promise rejects TypeError ERR_INVALID_STATE "Invalid state: ReadableStream is locked"
 cloned false false abc abc
+branch abc
+branch promise gives undefined
+branch true false true
+branch text promise rejects TypeError undefined "Body is unusable: Body has already been read"
+one branch true true false
+other branch false false abc true
 wrong receiver promise rejects TypeError ERR_INVALID_THIS "Value of \"this\" must be of type ReadableStream"
 wrong receiver promise rejects TypeError ERR_INVALID_THIS "Value of \"this\" must be of type ReadableStream"
 wrong receiver promise rejects TypeError ERR_INVALID_THIS "Value of \"this\" must be of type ReadableStream"

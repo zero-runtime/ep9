@@ -19,9 +19,17 @@ async function staticFirst(router) {
   app.get('/book/new', (c) => c.text('static'));
   app.get('/book/:id', (c) => c.text(`param ${c.req.param('id')}`));
   app.get('/book/*', (c) => c.text('rest'));
+  for (const path of ['/book/new', '/book/7', '/book/7/8']) await show(app, path);
+}
+
+// On its own, so that the RegExpRouter runs it too.
+async function wildcard(router) {
+  const app = new Hono({ router });
   app.get('/page/*', (c) => c.text('page wildcard'));
   app.get('/page/one', (c) => c.text('page one'));
-  for (const path of ['/book/new', '/book/7', '/book/7/8', '/page/one', '/pages']) await show(app, path);
+  app.get('/w/one', (c) => c.text('w one'));
+  app.get('/w/*', (c) => c.text('w wildcard'));
+  for (const path of ['/page/one', '/pages', '/w/one', '/w/two']) await show(app, path);
 }
 
 async function chain(router) {
@@ -53,7 +61,7 @@ async function chain(router) {
 
 for (const Router of [RegExpRouter, TrieRouter, LinearRouter]) {
   print('router', new Router().name);
-  for (const part of [paramFirst, staticFirst, chain]) {
+  for (const part of [paramFirst, staticFirst, wildcard, chain]) {
     try {
       await part(new Router());
     } catch (e) {
