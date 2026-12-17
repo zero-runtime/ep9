@@ -99,7 +99,7 @@
 //! map of the referrer's realm, not of the realm that runs the call.
 
 use core::ptr::NonNull;
-use std::cell::RefCell;
+use std::{cell::RefCell, rc::Rc};
 
 use ep9_bytecode::{CodeKind, ExportImportName, ImportName, ModuleRecords, VerifiedUnit};
 use ep9_heap::{RootStrength, Slot, Tracer};
@@ -1888,10 +1888,10 @@ pub(crate) enum EvalReferrer {
 }
 
 impl EvalReferrer {
-    /// (A1 EVAL-LAZY, `lazy_eval.rs`) The referrer of the eager unit of a lazy eval
-    /// unit: the same name, and for a realm of another realm a new slot that holds the same
-    /// realm (each unit's functions trace their own slot). Not a GC point.
-    pub(crate) fn twin(&self, rt: &Runtime) -> EvalReferrer {
+    /// (A1 EVAL-LAZY, `lazy_eval.rs`) The referrer of the eager unit of a lazy eval unit: the
+    /// same name and realm. A realm of another realm is in one slot of both units, so a
+    /// function of either one keeps it for the functions of both. Not a GC point.
+    pub(crate) fn twin(&self) -> EvalReferrer {
         match self {
             EvalReferrer::Null => EvalReferrer::Null,
             EvalReferrer::Of { name, realm } => EvalReferrer::Of {
@@ -1899,9 +1899,7 @@ impl EvalReferrer {
                 realm: match realm {
                     ReferrerRealm::Own => ReferrerRealm::Own,
                     ReferrerRealm::Current => ReferrerRealm::Current,
-                    ReferrerRealm::Other(s) => {
-                        ReferrerRealm::Other(ReferrerSlot::new(rt, s.bits()))
-                    }
+                    ReferrerRealm::Other(slot) => ReferrerRealm::Other(Rc::clone(slot)),
                 },
             },
         }
@@ -1915,8 +1913,8 @@ pub(crate) enum ReferrerRealm {
     Own,
     /// Another realm, in a [`ReferrerSlot`]: a function of the eval code keeps its
     /// ScriptOrModule, so that module's `[[Realm]]` and its module map, alive (C2-M1), and
-    /// only as long as such a function lives (C3-M1).
-    Other(ReferrerSlot),
+    /// only as long as such a function lives (C3-M1). Shared with the unit's lazy twin.
+    Other(Rc<ReferrerSlot>),
     /// A referrer with no realm in reach (script code with no function frame): the current
     /// realm.
     Current,
@@ -1988,7 +1986,7 @@ pub(crate) fn eval_referrer(rt: &Runtime, context: u64) -> EvalReferrer {
             } else if realm == rt.root(Root::Realm) {
                 ReferrerRealm::Own
             } else {
-                ReferrerRealm::Other(ReferrerSlot::new(rt, realm))
+                ReferrerRealm::Other(Rc::new(ReferrerSlot::new(rt, realm)))
             },
         },
         None => EvalReferrer::Null,
@@ -2003,7 +2001,9 @@ pub(crate) fn eval_referrer(rt: &Runtime, context: u64) -> EvalReferrer {
 /// generator or async function. After a GC in which no function of the unit was marked, the
 /// weak range clears the slot to undefined (the realm died; the current realm is used, as
 /// for no realm). The unit keeps the slot until the isolate drops; the range is never
-/// removed.
+/// removed. A lazy eval unit and its eager unit share one slot ([`EvalReferrer::twin`]): a
+/// stub of the one can be called for the first time after the last function of the other
+/// died. For them "the unit" here is the two units.
 ///
 /// ```text
 /// FUNCTION cell --INFO--> FunctionInfo --unit--> LoadedUnit.script_or_module
@@ -2020,7 +2020,7 @@ impl ReferrerSlot {
     fn new(rt: &Runtime, realm: u64) -> ReferrerSlot {
         let slots: Box<[Slot]> = Box::new([Slot::new(val(realm))]);
         let p = NonNull::from(Box::leak(slots));
-        // SAFETY: `p` is valid until `drop` frees it. Its `LoadedUnit` lives until the Runtime
+        // SAFETY: `p` is valid until `drop` frees it. Its `LoadedUnit`s live until the Runtime
         // drops, which drops `heap` (and its range table) before `units` (as for the unit's
         // string and constant ranges), so the range is never read after the free. The slot
         // holds Value bits (never 0): the realm, or undefined after the weak range clears it.

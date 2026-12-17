@@ -1458,8 +1458,22 @@ const FRAME_FILES: Files = &[
     ),
 ];
 
-/// Runs `maker.js` of `files` ([`KEEP_FILES`], [`FRAME_FILES`]) in a new realm and drops
-/// every reference to that realm but the one of `sink.f` (its ScriptOrModule `maker.js`).
+/// [`KEEP_FILES`] with 2 functions of one eval text of the main realm (`h1`, `h2`) in place of
+/// `sink.f`. The text makes no call, so it is lazy in on and force.
+const TWO_FILES: Files = &[
+    (
+        "maker.js",
+        "import './dep.js';\n(0, sink.eval)(\"var h1 = function () { return 1 }; var h2 = function () { return import('./dep.js') }\");",
+    ),
+    (
+        "dep.js",
+        "sink.evals = (sink.evals | 0) + 1;\nexport function g() { return globalThis; }",
+    ),
+];
+
+/// Runs `maker.js` of `files` ([`KEEP_FILES`], [`FRAME_FILES`], [`TWO_FILES`]) in a new realm
+/// and drops every reference to that realm but the one of `sink.f` (`h1` and `h2`): its
+/// ScriptOrModule `maker.js`.
 #[inline(never)]
 fn make_cross_realm_importer(iso: &mut Isolate, files: Files) {
     iso.with_cx(|cx| {
@@ -1534,6 +1548,69 @@ fn a_function_keeps_its_referrer_realm_alive() {
         first.expect("at least one dispatch").1,
         lines(&["before false 1", "after false 1", "loads 0"])
     );
+}
+
+/// A1 EVAL-LAZY (review A-1): each function of a lazy eval text keeps the realm of the text's
+/// ScriptOrModule alive for the others. `h1()` loads the eager unit and dies; collections run
+/// while `h2`, still a function of the lazy unit, is the only holder of the maker's realm; then
+/// the first call of `h2` moves it to the eager unit. Its `import('./dep.js')` gives the
+/// `dep.js` of that realm, loaded and evaluated once, as in the eager mode, and again after
+/// more collections. Before the fix the eager unit had a weak slot of its own, which those
+/// collections cleared: in on and force the import used the main realm's map, and a second
+/// `dep.js` loaded and ran (`first true 2`, `again true 2`, `loads 1`).
+#[test]
+fn a_lazy_function_keeps_the_referrer_realm_of_its_text() {
+    const FIRST: &str = "print(h1()); h1 = undefined;";
+    const IMPORT: &str = "h2().then(ns => print(tag, ns.g() === globalThis, sink.evals));";
+    for mode in LazyEval::ALL {
+        for &d in Dispatch::ALL {
+            for stress in [false, true] {
+                let r = common::on_big_stack(move || {
+                    common::in_lazy_mode(mode, || {
+                        let mut iso = new_isolate(d, stress);
+                        iso.with_cx(|cx| {
+                            let g = cx.global();
+                            cx.set(g, "sink", g, true)
+                        })
+                        .expect("no throw");
+                        make_cross_realm_importer(&mut iso, TWO_FILES);
+                        let mut resolve =
+                            |referrer: &str, spec: &str| resolve_in(TWO_FILES, referrer, spec);
+                        let mut loads = 0;
+                        let mut load = |name: &str| {
+                            loads += 1;
+                            compile(source(TWO_FILES, name).expect("a file"))
+                        };
+                        iso.with_module_host(&mut resolve, &mut load, |iso| {
+                            let first = format!("var tag = 'first';\n{IMPORT}");
+                            let again = format!("var tag = 'again';\n{IMPORT}");
+                            for src in [FIRST, &first, &again] {
+                                let unit = hook_script(src).expect("compiles");
+                                iso.with_cx_checkpoint(|cx| {
+                                    cx.run_script(unit, "main.js").map(|_| ())
+                                })
+                                .expect("no throw");
+                                for _ in 0..3 {
+                                    common::scrub_and_collect(iso);
+                                }
+                            }
+                        });
+                        let mut out = OUT.with(|o| core::mem::take(&mut *o.borrow_mut()));
+                        out.push(format!("loads {loads}"));
+                        iso.verify_heap().expect("a valid heap");
+                        out
+                    })
+                });
+                assert_eq!(
+                    r,
+                    lines(&["1", "first false 1", "again false 1", "loads 0"]),
+                    "lazy-eval {} {} stress={stress}",
+                    mode.name(),
+                    d.name()
+                );
+            }
+        }
+    }
 }
 
 /// A running frame of eval code keeps its referrer realm alive when no reference to its
