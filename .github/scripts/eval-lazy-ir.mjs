@@ -36,8 +36,9 @@
 //
 // Counts: valgrind --tool=cachegrind --cache-sim=no with EP9_HASH_SEED=1 (the hash seed is
 // random without it) and EP9_GC_HELPERS=0 (the sequential GC). Peak RSS: /usr/bin/time -f %M with
-// no valgrind (EP9_MEM_TIME replaces it), the median. A child that runs for 20 minutes is killed
-// and its program is an ERROR.
+// no valgrind (EP9_MEM_TIME replaces it), the median. A spread is (max - min) / median of the
+// runs, the larger one of the 2 sides: an RSS step inside it says nothing. A child that runs for 20
+// minutes is killed and its program is an ERROR.
 //
 //          big-load makes the texts and evaluates none: the other counts of the same text minus
 //          this one are the cost of the eval and the calls alone.
@@ -328,7 +329,8 @@ async function slow(o, work) {
       const text = readFileSync(file, "utf8");
       const uses = (re) => String((text.match(re) ?? []).length);
       const mib = (m) => (median(mem[m]) / 1024).toFixed(1);
-      const peak = [mib("off"), mib("on"), R(ratio(mem.off, mem.on).r)];
+      const m = ratio(mem.off, mem.on);
+      const peak = [mib("off"), mib("on"), R(m.r), R(m.s)];
       rows.push([name, M(median(irs("off"))), M(median(irs("on"))), R(c.r), R(c.s), ...peak, uses(/\beval\s*\(/g), uses(/\bFunction\s*\(/g), word]);
       if (word === "MORE WORK") lists.push([name, sides.off[0].fns, sides.on[0].fns]);
       all.push([name, sides.off[0].fns, sides.on[0].fns]);
@@ -337,7 +339,7 @@ async function slow(o, work) {
     }
   });
   console.log(`\nslow: ${o.iterations} iterations, ${o.runs} cachegrind runs (M Ir) and ${o.rssRuns} RSS runs per side, medians\n`);
-  const peak = ["RSS off (MiB)", "RSS on (MiB)", "RSS on/off"];
+  const peak = ["RSS off (MiB)", "RSS on (MiB)", "RSS on/off", "RSS spread"];
   console.log(table(["Program", "off", "on", "on/off", "spread", ...peak, "`eval(`", "`Function(`", "Word"], rows.sort()));
   for (const [name, off, on] of lists) printDifferences(name, off, on, o.top);
   if (o.lists) printLists(all, o.top);
@@ -374,7 +376,7 @@ async function bad(o, work) {
       const c = ratio(ir("off"), ir("on"));
       const r = ratio(kib("off"), kib("on"));
       const size = readFileSync(file).length;
-      rows.set(key, [key, (size / 1024).toFixed(0), M(median(ir("off"))), M(median(ir("on"))), R(c.r), R(c.s), (median(kib("off")) / 1024).toFixed(1), (median(kib("on")) / 1024).toFixed(1), R(r.r), line ?? "-", lineWord(c.r, line), lineWord(r.r, line)]);
+      rows.set(key, [key, (size / 1024).toFixed(0), M(median(ir("off"))), M(median(ir("on"))), R(c.r), R(c.s), (median(kib("off")) / 1024).toFixed(1), (median(kib("on")) / 1024).toFixed(1), R(r.r), R(r.s), line ?? "-", lineWord(c.r, line), lineWord(r.r, line)]);
       if (key === "big-none") Object.assign(none, { off: sides.off[0].fns, on: sides.on[0].fns });
       all.set(key, [key, sides.off[0].fns, sides.on[0].fns]);
     } catch (e) {
@@ -382,7 +384,7 @@ async function bad(o, work) {
     }
   });
   console.log(`\nbad: off against ${o.lazy}; ${o.runs} cachegrind runs and ${o.rssRuns} RSS runs per side, medians\n`);
-  const head = ["Program", "File KiB", "Ir off (M)", "Ir on (M)", "Ir on/off", "spread", "RSS off (MiB)", "RSS on (MiB)", "RSS on/off", "Line", "Ir", "RSS"];
+  const head = ["Program", "File KiB", "Ir off (M)", "Ir on (M)", "Ir on/off", "spread", "RSS off (MiB)", "RSS on (MiB)", "RSS on/off", "RSS spread", "Line", "Ir", "RSS"];
   console.log(table(head, o.only.flatMap((k) => (rows.has(k) ? [rows.get(k)] : []))));
   if (none.on) {
     const total = (f) => [...f.values()].reduce((x, v) => x + v[0], 0);
