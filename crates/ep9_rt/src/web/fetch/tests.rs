@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use ep9_vm::{Cx, HostFn, JsResult, Local};
 
-use super::headers::{host_header_name, host_header_value, host_is_token};
+use super::headers::{host_header_name, host_header_value, host_is_token, host_well_formed};
 use super::request::host_request_url;
 use crate::options::{ClockKind, Entry, EntryKind, RuntimeOptions, Stdio};
 use crate::runtime::Runtime;
@@ -145,8 +145,28 @@ fn host_functions_give_the_lib_contract() {
     let mut lone = units("http://a/");
     lone.push(0xd800);
     assert_eq!(call_host(host_request_url, &lone), "s:http://a/%EF%BF%BD");
+    // wellFormed: the string itself, or U+FFFD for each lone surrogate.
+    for text in ["", "hi", "\u{e9}", "\u{20ac}", "\u{1f600}x"] {
+        assert_eq!(
+            call_host(host_well_formed, &units(text)),
+            "same",
+            "{text:?}"
+        );
+    }
+    for (input, want) in [
+        (&[0xd800][..], "s:\u{fffd}"),
+        (&[0xdc00, 0xd83d, 0xde00], "s:\u{fffd}\u{1f600}"),
+        (&[0x61, 0xd83d], "s:a\u{fffd}"),
+        (&[0xd83d, 0xd83d, 0xde00], "s:\u{fffd}\u{1f600}"),
+    ] {
+        assert_eq!(call_host(host_well_formed, input), want, "{input:x?}");
+    }
     // The lib passes strings only; another value is a TypeError, not a panic.
     for (f, text) in [
+        (
+            host_well_formed as HostFn,
+            "TypeError: ep9_rt: n.wellFormed needs a string",
+        ),
         (
             host_header_name as HostFn,
             "TypeError: ep9_rt: n.headerName needs a string",

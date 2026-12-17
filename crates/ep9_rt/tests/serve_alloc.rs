@@ -1,0 +1,219 @@
+//! The Rust allocations of a request of `Ep9.serve` in the steady state (R40 W4-4, fast path F2).
+//!
+//! The goal is 0 (done line (e)). It is NOT met, so this test prints the count and does not assert
+//! it. One site is left, in tokio: `runtime/scheduler/defer.rs:25`. `loop_/reactor.rs` `io_wait`
+//! calls `yield_now` when the last pass ended at its first poll (`turn_first`); tokio makes a new
+//! defer list for each `block_on`, so each such wait allocates 64 bytes. How often that happens
+//! depends on the timing of the client: 0 to 30 times in 1,000 requests on 1 connection
+//! (a debug build on a Mac).
+//!
+//! ```text
+//!  a counting global allocator (this test binary only) counts the calls of one flagged thread
+//!  runtime thread (flagged)   Runtime::new + run_main on tests/hono/serve/hr1.mjs (hono, HR1)
+//!  client thread              1 keep-alive connection: 2,000 requests, the count c0,
+//!                             1,000 requests, the count c1, then GET /stop
+//!  print c1 - c0
+//! ```
+//!
+//! The JS objects of a request are in the ep9 heap, which is not the Rust allocator. A collection
+//! can use the Rust allocator for its own lists: that is the engine's work, not a request
+//! object, so one run has a heap budget with no collection in it, and one has the default heap.
+//!
+//! `EP9_SERVE_ALLOC_TRACE=1` prints the first 32 allocations of the window with their backtraces.
+//! This file is the one place of `ep9_rt` with `unsafe` (a `GlobalAlloc` has no other form);
+//! rt-guards.mjs FORBID allows only the lines of these 4 methods.
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::path::Path;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::time::{Duration, Instant};
+
+use ep9_rt::{Entry, Runtime, RuntimeOptions, Stdio};
+
+const WARM_UP: u32 = 2_000;
+const WINDOW: u32 = 1_000;
+/// The time limit of a run; each socket read and write has [`SOCKET`].
+const LIMIT: Duration = Duration::from_secs(120);
+const SOCKET: Duration = Duration::from_secs(10);
+
+struct CountingAlloc;
+
+thread_local! {
+    /// The allocations of this thread count.
+    static COUNTED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The allocations of the counted threads.
+static CALLS: AtomicU64 = AtomicU64::new(0);
+/// How many more allocations print a backtrace.
+static TRACES: AtomicU32 = AtomicU32::new(0);
+
+fn count(size: usize, align: usize) {
+    // `try_with`: no count while the thread-local is being destroyed.
+    if COUNTED.try_with(Cell::get) != Ok(true) {
+        return;
+    }
+    CALLS.fetch_add(1, Ordering::Relaxed);
+    if TRACES
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+        .is_ok()
+    {
+        // The capture and the print allocate: they do not count.
+        COUNTED.set(false);
+        let at = std::backtrace::Backtrace::force_capture();
+        eprintln!("allocation: size {size} align {align}\n{at}");
+        COUNTED.set(true);
+    }
+}
+
+// SAFETY: every method forwards to `System` with the same arguments, so `System`'s contract
+// holds; the count is an atomic and a thread-local `Cell` with no destructor.
+unsafe impl GlobalAlloc for CountingAlloc {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        count(layout.size(), layout.align());
+        // SAFETY: the caller keeps `GlobalAlloc::alloc`'s contract (non-zero size).
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        count(layout.size(), layout.align());
+        // SAFETY: as `alloc`.
+        unsafe { System.alloc_zeroed(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: `ptr` came from this allocator, so from `System`, with `layout`.
+        unsafe { System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        count(new_size, layout.align());
+        // SAFETY: as `dealloc`, and the caller keeps `realloc`'s size contract.
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static COUNTING_ALLOC: CountingAlloc = CountingAlloc;
+
+fn calls() -> u64 {
+    CALLS.load(Ordering::Relaxed)
+}
+
+/// One GET on the open connection `s`; the body.
+fn get<'b>(s: &mut TcpStream, path: &str, buf: &'b mut [u8]) -> &'b str {
+    let head = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:3000\r\n\r\n");
+    s.write_all(head.as_bytes()).expect("a write");
+    let mut n = 0;
+    loop {
+        let got = s.read(&mut buf[n..]).expect("a read in 10 s");
+        assert!(got > 0, "the server closed");
+        n += got;
+        let text = std::str::from_utf8(&buf[..n]).expect("ASCII");
+        if let Some((head, body)) = text.split_once("\r\n\r\n") {
+            let len = head
+                .split_once("Content-Length: ")
+                .and_then(|(_, r)| r.split("\r\n").next())
+                .and_then(|r| r.parse::<usize>().ok())
+                .expect("a length");
+            if body.len() >= len {
+                assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
+                let at = n - len;
+                return std::str::from_utf8(&buf[at..n]).expect("ASCII");
+            }
+        }
+    }
+}
+
+/// The count of the window on a runtime with `opts`.
+fn window(mut opts: RuntimeOptions) -> u64 {
+    let out: Arc<Mutex<Vec<u8>>> = Arc::default();
+    opts.stdio = Stdio::Capture(Arc::clone(&out));
+    opts.entry =
+        Entry::File(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/hono/serve/hr1.mjs"));
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(move || {
+            let mut rt = Runtime::new(opts).expect("a runtime");
+            let term = rt.isolate().terminate_handle();
+            let waker = rt.waker();
+            let (end, life) = mpsc::channel::<()>();
+            std::thread::spawn(move || {
+                if life.recv_timeout(LIMIT) == Err(mpsc::RecvTimeoutError::Timeout) {
+                    eprintln!("time guard 120 s: terminate the runtime");
+                    term.terminate();
+                    waker.wake();
+                }
+            });
+            COUNTED.set(true);
+            let status = rt.run_main();
+            COUNTED.set(false);
+            drop(end);
+            let _ = tx.send(status);
+        })
+        .expect("a thread");
+
+    let t0 = Instant::now();
+    let port = loop {
+        let text = String::from_utf8_lossy(&out.lock().unwrap_or_else(PoisonError::into_inner))
+            .into_owned();
+        if let Some(p) = text
+            .strip_prefix("listening ")
+            .and_then(|t| t.strip_suffix('\n'))
+        {
+            break p.parse::<u16>().expect("a port");
+        }
+        assert!(t0.elapsed() < LIMIT, "no listening line: {text}");
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let mut s = TcpStream::connect_timeout(&addr, SOCKET).expect("connect");
+    s.set_read_timeout(Some(SOCKET)).expect("a read timeout");
+    s.set_write_timeout(Some(SOCKET)).expect("a write timeout");
+    s.set_nodelay(true).expect("nodelay");
+    let mut buf = [0; 1024];
+    for _ in 0..WARM_UP {
+        assert_eq!(get(&mut s, "/", &mut buf), "Hi");
+    }
+    let trace = std::env::var_os("EP9_SERVE_ALLOC_TRACE").is_some_and(|v| v == "1");
+    TRACES.store(if trace { 32 } else { 0 }, Ordering::Relaxed);
+    let c0 = calls();
+    for _ in 0..WINDOW {
+        assert_eq!(get(&mut s, "/", &mut buf), "Hi");
+    }
+    let c1 = calls();
+    TRACES.store(0, Ordering::Relaxed);
+    assert_eq!(get(&mut s, "/stop", &mut buf), "stopping");
+    let status = rx.recv_timeout(LIMIT).expect("the run ends");
+    assert_eq!(status, 0);
+    c1 - c0
+}
+
+/// One test, so that no other thread counts in the window. It asserts that the counter works and
+/// that each answer is right; the counts are printed (the file doc says why).
+#[test]
+fn prints_the_allocations_of_a_request() {
+    // A1c: the counter works, and only on a flagged thread.
+    let before = calls();
+    drop(std::hint::black_box(Box::new([1u8; 64])));
+    assert_eq!(calls(), before, "this thread does not count");
+    COUNTED.set(true);
+    drop(std::hint::black_box(Box::new([1u8; 64])));
+    COUNTED.set(false);
+    assert_eq!(calls(), before + 1, "the counter works");
+
+    // A1b: the default heap (its collections use the Rust allocator).
+    let n = window(RuntimeOptions::default());
+    println!("default heap: {n} allocations in {WINDOW} requests");
+
+    // A1: no collection in the run.
+    let mut opts = RuntimeOptions::default();
+    opts.heap.initial_budget = 1 << 30;
+    let n = window(opts);
+    println!("no collection: {n} allocations in {WINDOW} requests");
+}

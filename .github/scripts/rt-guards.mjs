@@ -28,7 +28,8 @@
 //               tokio?/x, dep:tokio would add a tokio feature with the same table and lock)
 //   EXCLUDE     the root [workspace] exclude has "crates/ep9_rt"
 //   FORBID      #![forbid(unsafe_code)] in src/lib.rs and src/bin/ep9rt.rs (a bin is its own
-//               crate root); no `unsafe` in src or tests
+//               crate root); no `unsafe` in src or tests, but the fixed lines of the counting
+//               allocator in tests/serve_alloc.rs (a GlobalAlloc has no other form; R40 W4-4)
 //   CHECKPOINT  perform_microtask_checkpoint once in src, in src/turn.rs; no with_cx_checkpoint
 //               (H40 rule 1)
 //   HOST        no with_module_host and no .run_module( (the text hook stays set; H40 rule 10)
@@ -382,6 +383,17 @@ function hits(input, prefix, re) {
     .map((l) => `${l.path}:${l.line}`);
 }
 
+/** The only lines with `unsafe` in ep9_rt: tests/serve_alloc.rs forwards GlobalAlloc to System. */
+const COUNTING_ALLOC = [
+  /^unsafe impl GlobalAlloc for CountingAlloc \{$/,
+  /^ {4}unsafe fn (?:alloc|alloc_zeroed)\(&self, layout: Layout\) -> \*mut u8 \{$/,
+  /^ {4}unsafe fn dealloc\(&self, ptr: \*mut u8, layout: Layout\) \{$/,
+  /^ {4}unsafe fn realloc\(&self, ptr: \*mut u8, layout: Layout, new_size: usize\) -> \*mut u8 \{$/,
+  /^ {8}unsafe \{ System\.(?:alloc|alloc_zeroed)\(layout\) \}$/,
+  /^ {8}unsafe \{ System\.dealloc\(ptr, layout\) \}$/,
+  /^ {8}unsafe \{ System\.realloc\(ptr, layout, new_size\) \}$/,
+];
+
 function lockPackages(text) {
   const tables = parseToml(text);
   const version = tables[0].entries.get('version');
@@ -573,7 +585,11 @@ export const CHECKS = {
         errs.push(`${p} has no #![forbid(unsafe_code)]`);
       }
     }
-    for (const at of hits(input, `${RT}/`, /\bunsafe\b/)) errs.push(`unsafe at ${at}`);
+    for (const l of codeLines(input, `${RT}/`)) {
+      if (!/\bunsafe\b/.test(l.text)) continue;
+      if (l.path === `${RT}/tests/serve_alloc.rs` && COUNTING_ALLOC.some((re) => re.test(l.text))) continue;
+      errs.push(`unsafe at ${l.path}:${l.line}`);
+    }
     return { errs };
   },
 
@@ -923,6 +939,10 @@ const MUTANTS = [
   ['EXCLUDE', 'rootToml', sub(/,\s*"crates\/ep9_rt"/, ''), 'no exclude entry'],
   ['FORBID', `${RT}/src/bin/ep9rt.rs`, sub('#![forbid(unsafe_code)]', ''), 'no forbid in the bin'],
   ['FORBID', `${RT}/src/keep.rs`, add('fn f() { unsafe {} }'), 'an unsafe block'],
+  ['FORBID', `${RT}/tests/serve.rs`, add('unsafe impl GlobalAlloc for CountingAlloc {}'), 'an allocator in another test'],
+  ['FORBID', `${RT}/tests/serve_alloc.rs`, add('fn f() { unsafe {} }'), 'an unsafe block in the allocation test'],
+  ['FORBID', `${RT}/tests/serve_alloc.rs`, add('unsafe { System.alloc(l); g() }'), 'more than the System call'],
+  ['FORBID', `${RT}/tests/serve_alloc.rs`, add('unsafe fn other() {}'), 'another unsafe function'],
   ['CHECKPOINT', `${RT}/src/runtime.rs`, add('fn x(cx: &mut Cx) { cx.perform_microtask_checkpoint(); }'), 'a second checkpoint call'],
   ['CHECKPOINT', `${RT}/src/turn.rs`, add('fn x(i: &mut Isolate) { i.with_cx_checkpoint(|_| ()); }'), 'with_cx_checkpoint'],
   ['HOST', `${RT}/src/turn.rs`, add('fn y(cx: &mut Cx, u: U) { cx.run_module(u); }'), '.run_module('],

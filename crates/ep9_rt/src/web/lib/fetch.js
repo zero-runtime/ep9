@@ -35,6 +35,9 @@
 //   n.headerValue(s)  s itself when no HTTP whitespace (tab, LF, CR, space) is at either end;
 //                     else the trimmed string; -1 when NUL, CR or LF is inside; i >= 0 as above
 //   n.isToken(s)      whether s is an RFC 9110 token (a method name)
+//   n.wellFormed(s)   s itself when it has no lone surrogate; else a new string with U+FFFD for
+//                     each one (the USVString step; String.prototype.toWellFormed always makes
+//                     a new string, and this runs for each text answer of a server)
 //   n.requestUrl(s, any)  the href of the URL s (s itself when equal); 0 when s does not
 //                     parse; 1 when it has a user name or password and `any` is false
 //   n.encode(s)       a Uint8Array of exact size with the UTF-8 bytes of s (web/encoding.rs)
@@ -102,7 +105,6 @@
   const StringPrototypeCharCodeAt = String.prototype.charCodeAt;
   const StringPrototypeSlice = String.prototype.slice;
   const StringPrototypeToUpperCase = String.prototype.toUpperCase;
-  const StringPrototypeToWellFormed = String.prototype.toWellFormed;
   const SymbolAsyncIterator = Symbol.asyncIterator;
   const SymbolIterator = Symbol.iterator;
   const SymbolToStringTag = Symbol.toStringTag;
@@ -742,7 +744,7 @@
 
   // webidl.converters.USVString
   function usvString(v) {
-    return call(StringPrototypeToWellFormed, typeof v === 'string' ? v : `${v}`);
+    return n.wellFormed(typeof v === 'string' ? v : `${v}`);
   }
 
   // webidl.converters.DOMString
@@ -759,7 +761,7 @@
   function convertBody(v, prefix, argument) {
     if (handleStateOf(v) !== null) return v;
     if (v !== undefined && v !== null && v[SymbolAsyncIterator]) throw notInMvp('ReadableStream');
-    if (typeof v === 'string') return call(StringPrototypeToWellFormed, v);
+    if (typeof v === 'string') return n.wellFormed(v);
     if (bufferSource(v, false) !== null) return v;
     if (n.isURLSearchParams(v)) return v;
     return domString(v, prefix, argument);
