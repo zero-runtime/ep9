@@ -256,6 +256,8 @@ pub fn timeout_bytes() -> &'static [u8] {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use super::{
         ConnLine, Reject, Response, WriteError, is_token, is_value, is_value_byte, push_u64,
         reject_bytes, timeout_bytes, write_head,
@@ -268,7 +270,10 @@ mod tests {
     fn the_checks_of_a_text() {
         let tchar = |b: &u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(b);
         assert!(!is_token(b"") && is_value(b""));
+        let start = Instant::now();
+        let guard = Duration::from_secs(60);
         for len in 1..=24 {
+            assert!(start.elapsed() < guard, "time guard at length {len}");
             for at in 0..len {
                 for b in 0..=255 {
                     for second in [b'a', b'\t', b'\n', 0x7f, 0x80] {

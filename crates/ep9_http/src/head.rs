@@ -7,8 +7,8 @@ use std::mem::MaybeUninit;
 use crate::conn::{Reject, Span, Version};
 use crate::limits::Limits;
 
-/// The scan state of one head or trailer section: each byte is read once, so a head fed byte by
-/// byte costs O(n) (K4).
+/// The scan state of one head or trailer section: a byte is read at most 9 times (by the blocks of
+/// [`skip_plain`] that hold it, then alone), so a head fed byte by byte costs O(n) (K4).
 #[derive(Clone, Copy, Debug)]
 #[cfg_attr(test, derive(PartialEq))]
 pub(crate) struct LineScan {
@@ -246,6 +246,8 @@ pub(crate) fn parse_trailers(section: &[u8], limits: &Limits) -> Result<(), Reje
 #[cfg(test)]
 #[allow(clippy::indexing_slicing, clippy::unwrap_used, clippy::panic)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use super::*;
 
     fn scan_all(input: &[u8], limit: usize) -> Scan {
@@ -308,8 +310,11 @@ mod tests {
 
     #[test]
     fn the_blocks_give_what_the_bytes_give() {
+        let start = Instant::now();
+        let guard = Duration::from_secs(60);
         // A CR, an LF, both, or a byte that differs from them in 1 bit, at each place of a block.
         for len in 0..=24 {
+            assert!(start.elapsed() < guard, "time guard at length {len}");
             for at in 0..=16 {
                 for mark in [
                     &b"\r"[..],
@@ -339,7 +344,8 @@ mod tests {
             seed ^= seed << 17;
             seed % n
         };
-        for _ in 0..400 {
+        for n in 0..400 {
+            assert!(start.elapsed() < guard, "time guard at head {n}");
             let mut input = Vec::new();
             for _ in 0..random(5) {
                 for _ in 0..random(20) {
