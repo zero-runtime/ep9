@@ -3349,3 +3349,7 @@ pub(crate) fn prefixed_mega_store(
     }
     done
 }
+
+// E8 PRIVATE-NAME-IC: the cases of private names in the stub cache. At the file end: no line
+// above moves.
+pub(crate) mod private;

@@ -394,3 +394,6 @@ mod tier;
 
 // T1 stage S4b PR 4a: the step entry and RuntimeTable entries 14-19 (t1_step.rs). At the file end.
 mod t1_step;
+
+// E8 PRIVATE-NAME-IC: the private cases of the stub cache (ic/private.rs). At the file end.
+mod private_ic;
