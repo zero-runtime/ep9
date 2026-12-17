@@ -723,3 +723,248 @@ fn t3_bad_stage_3_slots_of_the_keep_table_are_type_errors() {
         );
     }
 }
+
+// ---- import.meta (RT S5, HH-2: the import.meta hook, `src/module/meta.rs`) -------------------
+
+/// Runs `opts` with a time guard (the form of `tests/turn.rs`): the runtime runs on a 64 MiB
+/// thread; if it gives no status in 30 s, the test terminates it, wakes its loop and fails at
+/// once (no join: a run that does not stop must not hang the test). A panic of the runtime
+/// thread is passed on as it is.
+fn run_guarded(opts: RuntimeOptions, buf: &Arc<Mutex<Vec<u8>>>) -> (u8, String) {
+    use std::sync::mpsc::{self, RecvTimeoutError};
+    use std::time::Duration;
+    const GUARD: Duration = Duration::from_secs(30);
+    let (htx, hrx) = mpsc::channel();
+    let (stx, srx) = mpsc::channel();
+    let t = std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(move || {
+            let mut rt = ep9_rt::Runtime::new(opts).expect("a runtime");
+            htx.send((rt.isolate().terminate_handle(), rt.waker()))
+                .expect("the test waits");
+            let _ = stx.send(rt.run_main());
+        })
+        .expect("a thread");
+    // A closed channel: the thread ended (a panic) before it sent; pass its panic on.
+    let pass_on = |t: std::thread::JoinHandle<()>| -> ! {
+        match t.join() {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(()) => panic!("the runtime thread ended with no result"),
+        }
+    };
+    let (term, waker) = match hrx.recv_timeout(GUARD) {
+        Ok(h) => h,
+        Err(RecvTimeoutError::Timeout) => panic!("time guard: Runtime::new took more than 30 s"),
+        Err(RecvTimeoutError::Disconnected) => pass_on(t),
+    };
+    let status = match srx.recv_timeout(GUARD) {
+        Ok(status) => status,
+        Err(RecvTimeoutError::Timeout) => {
+            term.terminate();
+            waker.wake();
+            panic!("time guard: the run took more than 30 s");
+        }
+        Err(RecvTimeoutError::Disconnected) => pass_on(t),
+    };
+    t.join().expect("no panic");
+    let out = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+    (status, out)
+}
+
+/// [`run_guarded`] of the entry file `path`.
+fn run_file_guarded(path: &Path) -> (u8, String) {
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let opts = RuntimeOptions {
+        entry: Entry::File(path.to_path_buf()),
+        stdio: Stdio::Capture(Arc::clone(&buf)),
+        clock: ClockKind::Test,
+        ..RuntimeOptions::default()
+    };
+    run_guarded(opts, &buf)
+}
+
+/// node's `import.meta` of a file module (node 24.22.1, `test-esm-import-meta.mjs`): the keys
+/// `dirname`, `filename`, `main`, `resolve`, `url` in that order, each a writable, enumerable,
+/// configurable data property, on an object with a null prototype; `url` is the file's URL,
+/// `filename` its path, `dirname` its directory; the entry is `main`.
+#[test]
+fn import_meta_has_the_node_keys_and_values() {
+    let d = Dir::new("meta-keys");
+    let main = d.file(
+        "main.mjs",
+        b"const m = import.meta;\n\
+          print(JSON.stringify(Reflect.ownKeys(m)), Object.getPrototypeOf(m) === null);\n\
+          const ds = Object.getOwnPropertyDescriptors(m);\n\
+          for (const k of Reflect.ownKeys(ds)) {\n\
+            print(k, ds[k].writable, ds[k].enumerable, ds[k].configurable, 'get' in ds[k]);\n\
+          }\n\
+          print(m.url);\nprint(m.filename);\nprint(m.dirname);\n\
+          print(m.main, typeof m.resolve, m.resolve.name, m.resolve.length, m === import.meta);\n",
+    );
+    let (status, out) = run_file_guarded(&main);
+    let want = format!(
+        "[\"dirname\",\"filename\",\"main\",\"resolve\",\"url\"] true\n\
+         dirname true true true false\nfilename true true true false\n\
+         main true true true false\nresolve true true true false\nurl true true true false\n\
+         {}\n{}\n{}\ntrue function resolve 1 true\n",
+        url_of(&main),
+        main.display(),
+        d.0.display()
+    );
+    assert_eq!((status, out.as_str()), (0, want.as_str()));
+}
+
+/// `main` is true only in the entry module: false in a static import and in an `import()`.
+#[test]
+fn import_meta_main_is_false_in_imported_modules() {
+    let d = Dir::new("meta-main");
+    let main = d.file(
+        "main.mjs",
+        b"import { main as depMain } from './dep.mjs';\n\
+          const lazy = await import('./lib/lazy.mjs');\n\
+          print(import.meta.main, depMain, lazy.main, lazy.dirname === import.meta.dirname);\n",
+    );
+    d.file("dep.mjs", b"export const main = import.meta.main;\n");
+    d.file(
+        "lib/lazy.mjs",
+        b"export const main = import.meta.main;\nexport const dirname = import.meta.dirname;\n",
+    );
+    let (status, out) = run_file_guarded(&main);
+    assert_eq!((status, out.as_str()), (0, "true false false false\n"));
+}
+
+/// `import.meta.resolve(specifier)` (node 24.22.1, `test-esm-import-meta-resolve.mjs`): the
+/// URL that `import` would load; a missing file or a directory named by a relative specifier
+/// is the URL of the specifier against `import.meta.url`; a built-in id is its `node:` name; a
+/// URL of another scheme is its href; a missing package throws `ERR_MODULE_NOT_FOUND`. A
+/// resolve before an `import` of the same file does not change the import.
+#[test]
+fn import_meta_resolve_gives_node_urls() {
+    let d = Dir::new("meta-resolve");
+    let main = d.file(
+        "main.mjs",
+        b"const r = import.meta.resolve;\n\
+          const u = (s) => new URL(s, import.meta.url).href;\n\
+          print(r('./dep.mjs'));\n\
+          print(r('./dep.mjs') === u('./dep.mjs'), r('./notfound.mjs') === u('./notfound.mjs'),\n\
+            r('./sub/') === u('./sub/'), r('./sub') === u('./sub'));\n\
+          print(r('fs'), r('node:fs'), r('fs/promises'), r('http://some-absolute/url'));\n\
+          try { r('does-not-exist'); print('no throw'); }\n\
+          catch (e) { print(e instanceof Error, e.code); }\n\
+          try { r(1); } catch (e) { print('1', e.code); }\n\
+          print(r.name, r.length);\n\
+          const dep = await import('./dep.mjs');\n\
+          print(dep.x, dep.url === r('./dep.mjs'));\n",
+    );
+    let dep = d.file(
+        "dep.mjs",
+        b"export const x = 'dep';\nexport const url = import.meta.url;\n",
+    );
+    d.file("sub/x.mjs", b"export {};\n");
+    let (status, out) = run_file_guarded(&main);
+    assert_eq!(status, 0, "{out}");
+    let want = format!(
+        "{}\ntrue true true true\nnode:fs node:fs node:fs/promises http://some-absolute/url\n\
+         true ERR_MODULE_NOT_FOUND\n1 ERR_MODULE_NOT_FOUND\nresolve 1\ndep true\n",
+        url_of(&dep)
+    );
+    assert_eq!(out, want);
+}
+
+/// `import.meta.resolve` on the inputs of the review of RT S5 (node 24.22.1, `resolve.js`
+/// `defaultResolve`, `moduleResolve`, `finalizeResolution`; `errors.js` for the classes):
+/// - a `.wasm` file and a `.node` addon (a relative path or a package export) have their URL,
+///   as node's resolve has no format step; `import` of the `.wasm` file still throws;
+/// - the query and the fragment of a relative specifier go on the URL of a file that exists;
+/// - `ERR_PACKAGE_IMPORT_NOT_DEFINED` and `ERR_INVALID_MODULE_SPECIFIER` (an encoded `/` or
+///   `\`) are a `TypeError`; off Windows so is `ERR_INVALID_FILE_URL_HOST` (a `//host` path or
+///   a `file:` URL with a host; on Windows that is a UNC path, not read here);
+/// - a `node:` specifier comes back as written;
+/// - a bare package takes the `import` condition (`Kind::Import`), not `require`;
+/// - ToString of the specifier: a Symbol is a `TypeError`, a throw of `toString` passes
+///   through, and a `toString` that calls `resolve` again works (no loader borrow is held while
+///   JS runs: rule G-5).
+#[test]
+fn import_meta_resolve_follows_node_on_edge_inputs() {
+    let d = Dir::new("meta-resolve-edge");
+    let main = d.file(
+        "main.mjs",
+        b"const r = import.meta.resolve;\n\
+          const u = (s) => new URL(s, import.meta.url).href;\n\
+          const t = (s) => { try { return r(s); } catch (e) { return `${e.constructor.name} ${e.code}`; } };\n\
+          print(t('./w.wasm') === u('./w.wasm'), t('./n.node') === u('./n.node'),\n\
+            t('p3/x.wasm') === u('./node_modules/p3/x.wasm'));\n\
+          try { await import('./w.wasm'); print('no throw'); } catch { print('import throws'); }\n\
+          print(t('./dep.mjs?x=1#h') === u('./dep.mjs') + '?x=1#h',\n\
+            t('./dep.mjs#h') === u('./dep.mjs') + '#h', t('./dep.mjs?') === u('./dep.mjs'));\n\
+          print(t('#foo'), t('#a') === u('./dep.mjs'));\n\
+          print(t('./a%2fb.mjs'), t('./a%5Cb.mjs'), t('file:///x%2F.mjs'));\n\
+          print(process.platform === 'win32' || t('//host/x'),\n\
+            process.platform === 'win32' || t('file://host/x'));\n\
+          print(t('NODE:fs'), t('node:fs'), t('pkg') === u('./node_modules/pkg/esm.mjs'));\n\
+          print(t(Symbol('s')), t({ toString() { throw new RangeError('ts'); } }));\n\
+          print(t({ toString() { return r('./x.mjs').slice(-5); } }));\n",
+    );
+    d.file("dep.mjs", b"export {};\n");
+    d.file("w.wasm", b"not read\n");
+    d.file("n.node", b"not read\n");
+    d.file(
+        "package.json",
+        b"{ \"imports\": { \"#a\": \"./dep.mjs\" } }\n",
+    );
+    d.file(
+        "node_modules/p3/package.json",
+        b"{ \"name\": \"p3\", \"exports\": { \"./x.wasm\": \"./x.wasm\" } }\n",
+    );
+    d.file("node_modules/p3/x.wasm", b"not read\n");
+    d.file(
+        "node_modules/pkg/package.json",
+        b"{ \"name\": \"pkg\",\n  \"exports\": { \".\": { \"import\": \"./esm.mjs\", \"require\": \"./cjs.cjs\" } } }\n",
+    );
+    d.file("node_modules/pkg/esm.mjs", b"export {};\n");
+    d.file("node_modules/pkg/cjs.cjs", b"module.exports = {};\n");
+    let (status, out) = run_file_guarded(&main);
+    assert_eq!(status, 0, "{out}");
+    let host = if cfg!(windows) {
+        "true true"
+    } else {
+        "TypeError ERR_INVALID_FILE_URL_HOST TypeError ERR_INVALID_FILE_URL_HOST"
+    };
+    let bad = "TypeError ERR_INVALID_MODULE_SPECIFIER";
+    let want = format!(
+        "true true true\nimport throws\ntrue true true\n\
+         TypeError ERR_PACKAGE_IMPORT_NOT_DEFINED true\n{bad} {bad} {bad}\n{host}\n\
+         NODE:fs node:fs true\nTypeError undefined RangeError undefined\n\
+         Error ERR_MODULE_NOT_FOUND\n"
+    );
+    assert_eq!(out, want);
+}
+
+/// `-e` code that runs as an ES module is `[eval1]` in the cwd (node's `getEvalModuleUrl`):
+/// its `url` is the cwd's URL plus `/[eval1]`, its `filename` that file in the cwd, its
+/// `dirname` the cwd, and it is `main`.
+#[test]
+fn import_meta_of_eval_module_code() {
+    let d = Dir::new("meta-eval");
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let opts = RuntimeOptions {
+        entry: Entry::Eval {
+            code: "print(import.meta.url);\nprint(import.meta.filename);\n\
+                   print(import.meta.dirname);\nprint(import.meta.main);"
+                .into(),
+            kind: ep9_rt::EntryKind::Module,
+        },
+        cwd: Some(d.0.clone()),
+        stdio: Stdio::Capture(Arc::clone(&buf)),
+        clock: ClockKind::Test,
+        ..RuntimeOptions::default()
+    };
+    let (status, out) = run_guarded(opts, &buf);
+    let want = format!(
+        "{}/[eval1]\n{}\n{}\ntrue\n",
+        url_of(&d.0),
+        d.0.join("[eval1]").display(),
+        d.0.display()
+    );
+    assert_eq!((status, out.as_str()), (0, want.as_str()));
+}

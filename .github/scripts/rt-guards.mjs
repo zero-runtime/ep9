@@ -674,6 +674,7 @@ export const CHECKS = {
       // Ep9.serve (R40 W4-4; serve/target.rs holds no JS value).
       'serve.rs',
       'module/cjs.rs',
+      'module/meta.rs',
       'node/mod.rs',
       'node/event_target.rs',
       'node/lazy_global.rs',

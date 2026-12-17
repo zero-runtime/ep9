@@ -35,11 +35,19 @@ pub(crate) struct ResolveError {
     /// node's error code (rule R11; HH-9 makes it a `code` property under `import`).
     pub(crate) code: &'static str,
     pub(crate) message: String,
+    /// The canonical file that the search found, when the error is about its format (a `.wasm`
+    /// file, a `.node` addon). `import.meta.resolve` gives its URL: node's resolve has no
+    /// format step.
+    pub(crate) found: Option<PathBuf>,
 }
 
 impl ResolveError {
     pub(crate) fn new(code: &'static str, message: String) -> ResolveError {
-        ResolveError { code, message }
+        ResolveError {
+            code,
+            message,
+            found: None,
+        }
     }
 
     /// The text of the thrown `Error`: the message, then the code in brackets.
@@ -204,7 +212,15 @@ impl Resolve for NodeResolver {
                 let real = plain(real);
                 // The module type of `r` comes from the path before the links; node takes the
                 // format of the real file.
-                let format = self.format_at(&real, kind, r.module_type())?;
+                let format = match self.format_at(&real, kind, r.module_type()) {
+                    Ok(f) => f,
+                    Err(e) => {
+                        return Err(ResolveError {
+                            found: Some(real),
+                            ..e
+                        });
+                    }
+                };
                 Ok(Resolved { path: real, format })
             }
             Err(e) => Err(package::node_error(

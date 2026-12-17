@@ -1,0 +1,20 @@
+["dirname","filename","main","resolve","url"] true
+dirname true true true
+filename true true true
+main true true true
+resolve true true true
+url true true true
+true true
+true import_meta.mjs
+true function resolve
+false true
+true
+true
+true
+node:fs node:fs http://some-absolute/url
+true ERR_MODULE_NOT_FOUND
+true
+true
+NODE:fs TypeError ERR_INVALID_MODULE_SPECIFIER
+TypeError undefined RangeError undefined
+Error ERR_MODULE_NOT_FOUND

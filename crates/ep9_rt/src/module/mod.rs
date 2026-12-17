@@ -26,6 +26,7 @@ pub(crate) mod cjs;
 pub(crate) mod detect;
 mod format;
 mod graph;
+pub(crate) mod meta;
 mod package;
 mod resolve;
 #[cfg(test)]
@@ -40,6 +41,7 @@ use ep9_bytecode::VerifiedUnit;
 use ep9_frontend::{CompileOptions, SourceOpts};
 use ep9_vm::{CompileFailure, CompileResult};
 
+use crate::runtime::EVAL_MODULE_NAME;
 use builtin::Builtin;
 pub(crate) use format::Format;
 pub(crate) use graph::{ModuleGraph, ModuleId, ModuleNode};
@@ -248,6 +250,118 @@ impl Loader {
         }
     }
 
+    /// The values of `import.meta` of the module `name` (`meta::fill`; node's rules): its file's
+    /// URL, path and directory, and whether it is the entry. `-e` module code (`[eval1]`) is the
+    /// file `[eval1]` in the cwd. `None` for a name with no file (a host module, a built-in
+    /// facade, `[eval]`).
+    pub(crate) fn meta_of(&self, name: &str) -> Option<meta::Meta> {
+        let windows = cfg!(windows);
+        let (url, filename) = if name == EVAL_MODULE_NAME {
+            let cwd = self.cwd.display().to_string();
+            let url = format!("{}/{EVAL_MODULE_NAME}", file_url(&cwd, windows)?);
+            (url, self.cwd.join(EVAL_MODULE_NAME).display().to_string())
+        } else {
+            let id = self.graph.id_of(name)?;
+            let path = self.graph.node(id)?.path.as_ref()?.display().to_string();
+            (file_url(&path, windows)?, path)
+        };
+        let dirname = meta::dirname_of(&filename, windows).to_string();
+        Some(meta::Meta {
+            url,
+            filename,
+            dirname,
+            main: self.entry.as_deref() == Some(name),
+        })
+    }
+
+    /// `import.meta.resolve(specifier)` in the module `referrer` (node's `defaultResolve` and
+    /// `finalizeResolution`): a bare built-in id is its `node:` name; a `node:` specifier is
+    /// itself, as written; a URL whose scheme is not `file:` is its href; else what `import`
+    /// resolves (the file's URL, or the built-in name). A file that `import` does not load (a
+    /// `.wasm` file, a `.node` addon) still has its URL: node's resolve has no format step. A
+    /// relative, absolute or `file:` specifier names a URL against the module's URL: its
+    /// pathname must have no encoded `/` or `\`, and off Windows it must have no host; its
+    /// query and fragment go on the result; a file that is not there or a directory is that
+    /// URL (node takes the `url` of the error). A file that resolves gets its graph node, as
+    /// under `import`.
+    pub(crate) fn resolve_url(
+        &mut self,
+        referrer: &str,
+        specifier: &str,
+    ) -> Result<String, ResolveError> {
+        if !specifier.starts_with("node:")
+            && let Builtin::Known(name) = builtin::lookup(specifier)
+        {
+            return Ok(name);
+        }
+        // node's `shouldBeTreatedAsRelativeOrAbsolutePath`.
+        let path_like = specifier.starts_with("./")
+            || specifier.starts_with("../")
+            || specifier.starts_with('/')
+            || specifier == "."
+            || specifier == "..";
+        let alone = if path_like {
+            None
+        } else {
+            ep9_url::parse(specifier.as_bytes(), None).ok()
+        };
+        if let Some(u) = &alone
+            && u.protocol() != "file:"
+        {
+            if u.protocol() == "node:" {
+                return Ok(specifier.to_string());
+            }
+            return Ok(u.href().to_string());
+        }
+        // The URL that a relative, absolute or `file:` specifier names (`None` for a bare one).
+        let meta = self.meta_of(referrer);
+        let target = if path_like {
+            meta.as_ref()
+                .and_then(|m| ep9_url::parse(m.url.as_bytes(), None).ok())
+                .and_then(|base| ep9_url::parse(specifier.as_bytes(), Some(&base)).ok())
+        } else {
+            alone
+        };
+        if let Some(t) = &target {
+            let from = meta.as_ref().map_or(referrer, |m| m.filename.as_str());
+            check_file_url(t, from)?;
+        }
+        let suffix = target
+            .as_ref()
+            .map_or_else(String::new, |t| format!("{}{}", t.search(), t.hash()));
+        let from = self.referrer(referrer);
+        let path = match self.resolve_from(from, specifier, Kind::Import) {
+            Ok(to) => match self.graph.node(to) {
+                Some(n) if n.format == Format::Builtin => return Ok(n.name.clone()),
+                Some(n) => n
+                    .path
+                    .as_ref()
+                    .map_or_else(|| n.name.clone(), |p| p.display().to_string()),
+                None => {
+                    return Err(ResolveError::new(
+                        "ERR_MODULE_NOT_FOUND",
+                        format!("ep9_rt: no graph node for module id {}", to.raw()),
+                    ));
+                }
+            },
+            Err(ResolveError { found: Some(p), .. }) => p.display().to_string(),
+            Err(e) => {
+                if matches!(
+                    e.code,
+                    "ERR_MODULE_NOT_FOUND" | "ERR_UNSUPPORTED_DIR_IMPORT"
+                ) && let Some(t) = &target
+                {
+                    return Ok(t.href().to_string());
+                }
+                return Err(e);
+            }
+        };
+        Ok(match file_url(&path, cfg!(windows)) {
+            Some(url) => url + &suffix,
+            None => path,
+        })
+    }
+
     /// `require(specifier)` in the module `from`: the node it names.
     pub(crate) fn require(
         &mut self,
@@ -302,6 +416,34 @@ impl Loader {
             None => Ok(PathBuf::from(name)),
         }
     }
+}
+
+/// node's checks of a `file:` URL that a relative, absolute or `file:` specifier names, in the
+/// module whose file is `from` (node 24.22.1 `finalizeResolution`, then `fileURLToPath`): an
+/// encoded `/` or `\` in the pathname is `ERR_INVALID_MODULE_SPECIFIER`; off Windows a host
+/// other than `localhost` is `ERR_INVALID_FILE_URL_HOST` (on Windows it is a UNC path).
+fn check_file_url(url: &ep9_url::Url, from: &str) -> Result<(), ResolveError> {
+    let path = url.pathname();
+    let lower = path.to_ascii_lowercase();
+    if lower.contains("%2f") || lower.contains("%5c") {
+        return Err(ResolveError::new(
+            "ERR_INVALID_MODULE_SPECIFIER",
+            format!(
+                "Invalid module \"{path}\" must not include encoded \"/\" or \"\\\" characters imported from {from}"
+            ),
+        ));
+    }
+    let host = url.hostname();
+    if !cfg!(windows) && !host.is_empty() && host != "localhost" {
+        return Err(ResolveError::new(
+            "ERR_INVALID_FILE_URL_HOST",
+            format!(
+                "File URL host must be \"localhost\" or empty on {}",
+                crate::node::process::platform()
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// What `load` does with a module name. The entry's unit is boxed (it is 10 times the size of

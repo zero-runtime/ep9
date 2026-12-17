@@ -882,6 +882,7 @@ ep9_vm::Isolate :: impl Isolate :: fn perform_microtask_checkpoint(&mut self) ->
 ep9_vm::Isolate :: impl Isolate :: fn register_host_function(&mut self, &str, u32, HostFn)
 ep9_vm::Isolate :: impl Isolate :: fn set_can_block(&mut self, bool)
 ep9_vm::Isolate :: impl Isolate :: fn set_compile_strings_hook(&mut self, core::option::Option<for<'s> fn(&mut Cx<'s>, &[alloc::string::String], &str, bool) -> ep9_value::JsResult<()>>)
+ep9_vm::Isolate :: impl Isolate :: fn set_import_meta_hook(&mut self, core::option::Option<for<'s> fn(&mut Cx<'s>, Local<'s, JsObject>, &str) -> ep9_value::JsResult<()>>)
 ep9_vm::Isolate :: impl Isolate :: fn string_view(&mut self, ep9_value::value::Value) -> core::option::Option<JsStr<'_>>
 ep9_vm::Isolate :: impl Isolate :: fn take_unhandled_rejections(&mut self) -> alloc::vec::Vec<Exception>
 ep9_vm::Isolate :: impl Isolate :: fn terminate_handle(&self) -> TerminateHandle
