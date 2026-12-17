@@ -133,3 +133,23 @@ bti jc
 ldrb w16, [x1]
 ldrb w0, [sp, #4095]
 ldrb w17, [x28, #1]
+fmov d0, x17
+fmov d31, xzr
+fmov x12, d2
+fmov x0, d0
+scvtf d1, w0
+scvtf d2, w17
+fcvtzs w17, d0
+fcvtzs w0, d2
+fadd d0, d1, d2
+fsub d2, d0, d1
+fmul d0, d0, d1
+fdiv d1, d2, d0
+fcmp d0, d1
+fcmp d2, d2
+smull x17, w9, w0
+smull x0, w30, wzr
+tst x10, #0x4
+tst x0, #0x1
+tst x9, #0x8000000000000000
+tst x9, #0x80000000

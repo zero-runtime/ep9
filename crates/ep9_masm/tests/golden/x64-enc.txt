@@ -136,3 +136,23 @@ cc ; int3
 4d 0f b6 64 24 ff ; movzx r12, byte ptr [r12 - 0x1]
 fb ; sti
 f3 0f 1e fa ; endbr64
+66 49 0f 6e c3 ; movq xmm0, r11
+66 48 0f 6e d0 ; movq xmm2, rax
+66 48 0f 7e c1 ; movq rcx, xmm0
+66 49 0f 7e cb ; movq r11, xmm1
+66 4d 0f 7e c8 ; movq r8, xmm9
+f2 41 0f 2a c2 ; cvtsi2sd xmm0, r10d
+f2 0f 2a c8 ; cvtsi2sd xmm1, eax
+f2 44 0f 2c d8 ; cvttsd2si r11d, xmm0
+f2 0f 2c ca ; cvttsd2si ecx, xmm2
+f2 0f 58 c1 ; addsd xmm0, xmm1
+f2 0f 59 c8 ; mulsd xmm1, xmm0
+f2 0f 5c c1 ; subsd xmm0, xmm1
+f2 0f 5e d1 ; divsd xmm2, xmm1
+f2 44 0f 58 c1 ; addsd xmm8, xmm1
+66 0f 28 d0 ; movapd xmm2, xmm0
+66 0f 2e c1 ; ucomisd xmm0, xmm1
+66 0f 2e c0 ; ucomisd xmm0, xmm0
+44 0f af d8 ; imul r11d, eax
+0f af c1 ; imul eax, ecx
+41 0f af ca ; imul ecx, r10d

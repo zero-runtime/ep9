@@ -522,3 +522,91 @@ pub fn ldrb(rt: Reg, rn: Reg, offset: i64) -> Result<u32, EncError> {
     }
     Ok(0x3940_0000 | (offset as u32) << 10 | sp(rn)? << 5 | zr(rt)?)
 }
+
+// ---- the number paths of T1 (S6 head 2) ----
+
+/// A floating-point register, used as a double (`d0` to `d31`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FReg(u8);
+
+impl FReg {
+    /// `d<n>`; `None` above 31.
+    pub const fn d(n: u8) -> Option<FReg> {
+        if n < 32 { Some(FReg(n)) } else { None }
+    }
+
+    const fn code(self) -> u32 {
+        self.0 as u32
+    }
+}
+
+/// `d0`.
+pub const D0: FReg = FReg(0);
+/// `d1`.
+pub const D1: FReg = FReg(1);
+/// `d2`.
+pub const D2: FReg = FReg(2);
+
+/// `fmov dd, xn`: the 64 bits of `xn`.
+pub fn fmov_dx(dd: FReg, rn: Reg) -> Result<u32, EncError> {
+    Ok(0x9e67_0000 | zr(rn)? << 5 | dd.code())
+}
+
+/// `fmov xd, dn`: the 64 bits of `dn`.
+pub fn fmov_xd(rd: Reg, dn: FReg) -> Result<u32, EncError> {
+    Ok(0x9e66_0000 | dn.code() << 5 | zr(rd)?)
+}
+
+/// `scvtf dd, wn`: the int32 in the low half of `xn` as a double.
+pub fn scvtf_dw(dd: FReg, rn: Reg) -> Result<u32, EncError> {
+    Ok(0x1e62_0000 | zr(rn)? << 5 | dd.code())
+}
+
+/// `fcvtzs wd, dn`: `dn` rounded to zero as an int32 (saturating; a NaN gives 0), zero-extended
+/// into `xd`.
+pub fn fcvtzs_wd(rd: Reg, dn: FReg) -> Result<u32, EncError> {
+    Ok(0x1e78_0000 | dn.code() << 5 | zr(rd)?)
+}
+
+/// A 2-source double operation.
+const fn fp2(op: u32, dd: FReg, dn: FReg, dm: FReg) -> u32 {
+    op | dm.code() << 16 | dn.code() << 5 | dd.code()
+}
+
+/// `fadd dd, dn, dm`.
+pub const fn fadd(dd: FReg, dn: FReg, dm: FReg) -> u32 {
+    fp2(0x1e60_2800, dd, dn, dm)
+}
+
+/// `fsub dd, dn, dm`.
+pub const fn fsub(dd: FReg, dn: FReg, dm: FReg) -> u32 {
+    fp2(0x1e60_3800, dd, dn, dm)
+}
+
+/// `fmul dd, dn, dm`.
+pub const fn fmul(dd: FReg, dn: FReg, dm: FReg) -> u32 {
+    fp2(0x1e60_0800, dd, dn, dm)
+}
+
+/// `fdiv dd, dn, dm`.
+pub const fn fdiv(dd: FReg, dn: FReg, dm: FReg) -> u32 {
+    fp2(0x1e60_1800, dd, dn, dm)
+}
+
+/// `fcmp dn, dm`. Unordered (a NaN): N = 0, Z = 0, C = 1, V = 1.
+pub const fn fcmp(dn: FReg, dm: FReg) -> u32 {
+    0x1e60_2000 | dm.code() << 16 | dn.code() << 5
+}
+
+/// `smull xd, wn, wm`: the 64-bit product of 2 int32.
+pub fn smull(rd: Reg, rn: Reg, rm: Reg) -> Result<u32, EncError> {
+    Ok(0x9b20_7c00 | zr(rm)? << 16 | zr(rn)? << 5 | zr(rd)?)
+}
+
+/// `tst xn, #(1 << bit)`.
+pub fn tst_bit(rn: Reg, bit: u32) -> Result<u32, EncError> {
+    if bit > 63 {
+        return Err(EncError::Range);
+    }
+    Ok(0xf240_001f | ((64 - bit) & 63) << 16 | zr(rn)? << 5)
+}

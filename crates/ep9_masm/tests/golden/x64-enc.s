@@ -139,3 +139,23 @@ movzx rcx, byte ptr [rsp + 0x100]
 movzx r12, byte ptr [r12 - 1]
 sti
 endbr64
+movq xmm0, r11
+movq xmm2, rax
+movq rcx, xmm0
+movq r11, xmm1
+movq r8, xmm9
+cvtsi2sd xmm0, r10d
+cvtsi2sd xmm1, eax
+cvttsd2si r11d, xmm0
+cvttsd2si ecx, xmm2
+addsd xmm0, xmm1
+mulsd xmm1, xmm0
+subsd xmm0, xmm1
+divsd xmm2, xmm1
+addsd xmm8, xmm1
+movapd xmm2, xmm0
+ucomisd xmm0, xmm1
+ucomisd xmm0, xmm0
+imul r11d, eax
+imul eax, ecx
+imul ecx, r10d

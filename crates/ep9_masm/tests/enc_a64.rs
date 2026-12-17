@@ -150,6 +150,27 @@ fn cases() -> Vec<Case> {
         ("ldrb w16, [x1]", ldrb(X16, X1, 0)),
         ("ldrb w0, [sp, #4095]", ldrb(X0, SP, 4095)),
         ("ldrb w17, [x28, #1]", ldrb(X17, X28, 1)),
+        // The number paths of T1 (S6 head 2).
+        ("fmov d0, x17", fmov_dx(D0, X17)),
+        ("fmov d31, xzr", fmov_dx(FReg::d(31).expect("d31"), XZR)),
+        ("fmov x12, d2", fmov_xd(X12, D2)),
+        ("fmov x0, d0", fmov_xd(X0, D0)),
+        ("scvtf d1, w0", scvtf_dw(D1, X0)),
+        ("scvtf d2, w17", scvtf_dw(D2, X17)),
+        ("fcvtzs w17, d0", fcvtzs_wd(X17, D0)),
+        ("fcvtzs w0, d2", fcvtzs_wd(X0, D2)),
+        ("fadd d0, d1, d2", Ok(fadd(D0, D1, D2))),
+        ("fsub d2, d0, d1", Ok(fsub(D2, D0, D1))),
+        ("fmul d0, d0, d1", Ok(fmul(D0, D0, D1))),
+        ("fdiv d1, d2, d0", Ok(fdiv(D1, D2, D0))),
+        ("fcmp d0, d1", Ok(fcmp(D0, D1))),
+        ("fcmp d2, d2", Ok(fcmp(D2, D2))),
+        ("smull x17, w9, w0", smull(X17, X9, X0)),
+        ("smull x0, w30, wzr", smull(X0, LR, XZR)),
+        ("tst x10, #0x4", tst_bit(X10, 2)),
+        ("tst x0, #0x1", tst_bit(X0, 0)),
+        ("tst x9, #0x8000000000000000", tst_bit(X9, 63)),
+        ("tst x9, #0x80000000", tst_bit(X9, 31)),
     ]
 }
 
@@ -201,6 +222,11 @@ fn sp_and_xzr_are_refused_where_number_31_means_the_other() {
     assert_eq!(stp(SP, X0, X1, 0, PairMode::Offset), Err(Sp));
     assert_eq!(movz(SP, 1, 0), Err(Sp));
     assert_eq!(cbz(SP, 0), Err(Sp));
+    assert_eq!(smull(X0, SP, X1), Err(Sp));
+    assert_eq!(fmov_dx(D0, SP), Err(Sp));
+    assert_eq!(tst_bit(SP, 0), Err(Sp));
+    assert_eq!(tst_bit(X0, 64), Err(EncError::Range));
+    assert_eq!(FReg::d(32), None);
     assert_eq!(tbz(SP, 1, 0), Err(Sp));
     assert_eq!(lsl_imm(SP, X0, 1), Err(Sp));
     assert_eq!(adds_imm(SP, X0, 1, false), Err(Sp));

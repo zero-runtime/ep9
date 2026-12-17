@@ -499,6 +499,96 @@ pub fn endbr64() -> Insn {
     Insn::empty().push(0xf3).push(0x0f).push(0x1e).push(0xfa)
 }
 
+// ---- the number paths of T1 (S6 head 2) ----
+
+/// An SSE2 register, used as a double (`xmm0` to `xmm15`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Xmm(u8);
+
+impl Xmm {
+    /// `xmm<n>`; `None` above 15.
+    pub const fn new(n: u8) -> Option<Xmm> {
+        if n < 16 { Some(Xmm(n)) } else { None }
+    }
+}
+
+/// `xmm0`.
+pub const XMM0: Xmm = Xmm(0);
+/// `xmm1`.
+pub const XMM1: Xmm = Xmm(1);
+/// `xmm2`.
+pub const XMM2: Xmm = Xmm(2);
+
+/// `[prefix] [REX] 0f op ModRM(11, reg, rm)`: the REX byte only with W or a register above 7.
+fn op_0f(prefix: Option<u8>, w: bool, op: u8, reg: u8, rm: u8) -> Insn {
+    let mut i = Insn::empty();
+    if let Some(p) = prefix {
+        i = i.push(p);
+    }
+    let rex = 0x40 | u8::from(w) << 3 | (reg >> 3) << 2 | (rm >> 3);
+    if rex != 0x40 {
+        i = i.push(rex);
+    }
+    i.push(0x0f).push(op).push(modrm_reg(reg, rm))
+}
+
+/// `movq dst, src` (`66 REX.W 0f 6e /r`): the 64 bits of `src`.
+pub fn movq_xr(dst: Xmm, src: Reg) -> Insn {
+    op_0f(Some(0x66), true, 0x6e, dst.0, src.0)
+}
+
+/// `movq dst, src` (`66 REX.W 0f 7e /r`): the 64 bits of `src`.
+pub fn movq_rx(dst: Reg, src: Xmm) -> Insn {
+    op_0f(Some(0x66), true, 0x7e, src.0, dst.0)
+}
+
+/// `cvtsi2sd dst, src32` (`f2 0f 2a /r`): the int32 in the low half of `src`.
+pub fn cvtsi2sd(dst: Xmm, src: Reg) -> Insn {
+    op_0f(Some(0xf2), false, 0x2a, dst.0, src.0)
+}
+
+/// `cvttsd2si dst32, src` (`f2 0f 2c /r`): `src` rounded to zero as an int32, zero-extended;
+/// `0x80000000` for a NaN and a value outside int32.
+pub fn cvttsd2si(dst: Reg, src: Xmm) -> Insn {
+    op_0f(Some(0xf2), false, 0x2c, dst.0, src.0)
+}
+
+/// `addsd dst, src` (`f2 0f 58 /r`).
+pub fn addsd(dst: Xmm, src: Xmm) -> Insn {
+    op_0f(Some(0xf2), false, 0x58, dst.0, src.0)
+}
+
+/// `mulsd dst, src` (`f2 0f 59 /r`).
+pub fn mulsd(dst: Xmm, src: Xmm) -> Insn {
+    op_0f(Some(0xf2), false, 0x59, dst.0, src.0)
+}
+
+/// `subsd dst, src` (`f2 0f 5c /r`).
+pub fn subsd(dst: Xmm, src: Xmm) -> Insn {
+    op_0f(Some(0xf2), false, 0x5c, dst.0, src.0)
+}
+
+/// `divsd dst, src` (`f2 0f 5e /r`).
+pub fn divsd(dst: Xmm, src: Xmm) -> Insn {
+    op_0f(Some(0xf2), false, 0x5e, dst.0, src.0)
+}
+
+/// `movapd dst, src` (`66 0f 28 /r`).
+pub fn movapd(dst: Xmm, src: Xmm) -> Insn {
+    op_0f(Some(0x66), false, 0x28, dst.0, src.0)
+}
+
+/// `ucomisd a, b` (`66 0f 2e /r`). Unordered (a NaN): ZF = PF = CF = 1.
+pub fn ucomisd(a: Xmm, b: Xmm) -> Insn {
+    op_0f(Some(0x66), false, 0x2e, a.0, b.0)
+}
+
+/// `imul dst32, src32` (`0f af /r`): the low 32 bits of the product, zero-extended; OF is set
+/// when the int32 product does not fit.
+pub fn imul_r32(dst: Reg, src: Reg) -> Insn {
+    op_0f(None, false, 0xaf, dst.0, src.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -693,6 +783,27 @@ mod tests {
             ),
             ("sti", sti()),
             ("endbr64", endbr64()),
+            // The number paths of T1 (S6 head 2).
+            ("movq xmm0, r11", movq_xr(XMM0, R11)),
+            ("movq xmm2, rax", movq_xr(XMM2, RAX)),
+            ("movq rcx, xmm0", movq_rx(RCX, XMM0)),
+            ("movq r11, xmm1", movq_rx(R11, XMM1)),
+            ("movq r8, xmm9", movq_rx(R8, Xmm::new(9).expect("xmm9"))),
+            ("cvtsi2sd xmm0, r10d", cvtsi2sd(XMM0, R10)),
+            ("cvtsi2sd xmm1, eax", cvtsi2sd(XMM1, RAX)),
+            ("cvttsd2si r11d, xmm0", cvttsd2si(R11, XMM0)),
+            ("cvttsd2si ecx, xmm2", cvttsd2si(RCX, XMM2)),
+            ("addsd xmm0, xmm1", addsd(XMM0, XMM1)),
+            ("mulsd xmm1, xmm0", mulsd(XMM1, XMM0)),
+            ("subsd xmm0, xmm1", subsd(XMM0, XMM1)),
+            ("divsd xmm2, xmm1", divsd(XMM2, XMM1)),
+            ("addsd xmm8, xmm1", addsd(Xmm::new(8).expect("xmm8"), XMM1)),
+            ("movapd xmm2, xmm0", movapd(XMM2, XMM0)),
+            ("ucomisd xmm0, xmm1", ucomisd(XMM0, XMM1)),
+            ("ucomisd xmm0, xmm0", ucomisd(XMM0, XMM0)),
+            ("imul r11d, eax", imul_r32(R11, RAX)),
+            ("imul eax, ecx", imul_r32(RAX, RCX)),
+            ("imul ecx, r10d", imul_r32(RCX, R10)),
         ]
     }
 
@@ -788,5 +899,6 @@ mod tests {
         assert_eq!(jcc_rel32(Cond::E, i64::MAX), Err(EncError::Range));
         assert_eq!(Reg::new(15), Some(R15));
         assert_eq!(Reg::new(16), None);
+        assert_eq!(Xmm::new(16), None);
     }
 }
