@@ -18,10 +18,11 @@
 //!
 //! a Promise    SLOT_OBJECT, ObjectClass::Promise, slots [`promise`]
 //! a record     SLOT_OBJECT, ObjectClass::PromiseReaction, null prototype; JS never sees one:
-//!              a reaction ([`reaction`]), the state of a pair of resolving functions
-//!              ([`resolving`]), the state of a capability executor ([`executor`]), an entry
-//!              of the rejected list ([`rejected`]), an async waiter ([`async_waiter`]), or
-//!              closure data of the builtins
+//!              the state of a pair of resolving functions ([`resolving`]), the state of a
+//!              capability executor ([`executor`]), an entry of the rejected list
+//!              ([`rejected`]), an async waiter ([`async_waiter`]), or closure data of the
+//!              builtins
+//! a reaction   an ELEMENTS list of [`reaction::COUNT`] (one cell; JS never sees one)
 //! a job        an ELEMENTS list of [`job::COUNT`] (one cell; JS never sees one)
 //! ```
 //!
@@ -30,8 +31,8 @@
 //! barrier (E3); a store into a record goes through `object::slot_set` or `object::list_set`
 //! (barriered).
 //!
-//! A reaction record holds both halves of one `then` (§27.2.5.4.1 PerformPromiseThen appends
-//! a fulfill and a reject reaction together, so one list of pairs keeps both lists' order).
+//! A reaction holds both halves of one `then` (§27.2.5.4.1 PerformPromiseThen appends a
+//! fulfill and a reject reaction together, so one list of pairs keeps both lists' order).
 
 use core::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -40,7 +41,7 @@ use std::rc::Rc;
 use ep9_heap::{CellPtr, Heap, Tracer};
 
 use crate::abi::{HostFn, ObjectClass, PromiseRejectionTracker};
-use crate::frame::{TRUE, UNDEFINED};
+use crate::frame::{TRUE, UNDEFINED, int32_bits};
 use crate::kinds::{self as kind, cell_kind};
 use crate::object;
 use crate::runtime::Runtime;
@@ -52,14 +53,14 @@ pub(crate) mod promise {
     pub const STATE: usize = 0;
     /// `[[PromiseResult]]`.
     pub const RESULT: usize = 1;
-    /// `[[PromiseFulfillReactions]]` and `[[PromiseRejectReactions]]`: the first reaction
-    /// record of the chain (undefined: none).
+    /// `[[PromiseFulfillReactions]]` and `[[PromiseRejectReactions]]`: the first reaction of
+    /// the chain ([`super::Reaction`]; undefined: none).
     pub const REACTIONS: usize = 2;
     /// After a rejection with no handler: the promise's entry in the rejected list (undefined:
     /// none), so a handler unlinks it in O(1). It shares the slot of [`REACTIONS`], which a
     /// settled promise no longer uses (`settle` clears it before it sets this).
     pub const REJECTED_ENTRY: usize = 2;
-    /// The last reaction record (undefined: none), for the append.
+    /// The last reaction (undefined: none), for the append.
     pub const REACTIONS_TAIL: usize = 3;
     /// `[[PromiseIsHandled]]`: a boolean.
     pub const IS_HANDLED: usize = 4;
@@ -156,23 +157,99 @@ impl PromiseFields {
 /// `finally` (`Cx::promise_finally_fast`, PROMISE-FINALLY-FAST) has the promise of the call in
 /// PROMISE, the realm record in RESOLVE, the int32 [`reaction::FINALLY`] in REJECT, and
 /// onFinally in both handler slots: its job runs `Cx::finally_reaction_job`.
+///
+/// The fields are the entries of an ELEMENTS list (one cell, as a job; REACTION-ONE-CELL, R35
+/// B4). [`Reaction`] makes and reads it.
 pub(crate) mod reaction {
+    /// The int32 [`PENDING`]: the tag that tells a reaction from a job and from any other
+    /// value that an embedder stores into a slot of a promise
+    /// ([`super::Reaction::from_field`]).
+    pub const KIND: usize = 0;
+    /// The value of [`KIND`]: no job kind.
+    pub const PENDING: i32 = -1;
     /// `[[Capability]].[[Promise]]` (undefined: no capability).
-    pub const PROMISE: usize = 0;
+    pub const PROMISE: usize = 1;
     /// `[[Capability]].[[Resolve]]`.
-    pub const RESOLVE: usize = 1;
+    pub const RESOLVE: usize = 2;
     /// `[[Capability]].[[Reject]]`, or the int32 [`FINALLY`].
-    pub const REJECT: usize = 2;
+    pub const REJECT: usize = 3;
     /// The value of [`REJECT`] in the reaction of a fast `finally` (a reject function is an
     /// object, and the realm record of PROMISE-SPECIES-FAST is no int32).
     pub const FINALLY: i32 = 1;
+    /// The next reaction of the promise (undefined: last).
+    pub const NEXT: usize = 4;
     /// `[[Handler]]` of the Fulfill reaction (undefined: empty).
-    pub const ON_FULFILLED: usize = 3;
+    pub const ON_FULFILLED: usize = 5;
     /// `[[Handler]]` of the Reject reaction (undefined: empty).
-    pub const ON_REJECTED: usize = 4;
-    /// The next reaction record of the promise (undefined: last).
-    pub const NEXT: usize = 5;
-    pub const COUNT: usize = 6;
+    pub const ON_REJECTED: usize = 6;
+    pub const COUNT: usize = 7;
+}
+
+/// A reaction cell: an ELEMENTS list with the fields of [`reaction`].
+#[derive(Clone, Copy)]
+pub(crate) struct Reaction(u64);
+
+impl Reaction {
+    /// A new reaction with `capability` = `[promise, resolve, reject]` and the two handlers.
+    /// GC point.
+    #[inline]
+    pub fn new(rt: &Runtime, capability: [u64; 3], on_fulfilled: u64, on_rejected: u64) -> Self {
+        let [promise, resolve, reject] = capability;
+        let kind = int32_bits(reaction::PENDING);
+        // The order of the constants of `reaction`.
+        let fields: [u64; reaction::COUNT] = [
+            kind,
+            promise,
+            resolve,
+            reject,
+            UNDEFINED,
+            on_fulfilled,
+            on_rejected,
+        ];
+        Reaction(object::new_list_of(rt, fields))
+    }
+
+    /// The reaction that a field holds (a promise's REACTIONS or REACTIONS_TAIL, or NEXT), or
+    /// `None` for undefined. An embedder can write the slots of a promise (`Cx::set_slot`), so
+    /// every other value panics in every build: a field of a reaction is then always inside
+    /// its cell. Not a GC point.
+    #[inline]
+    pub fn from_field(v: u64) -> Option<Reaction> {
+        if v == UNDEFINED {
+            return None;
+        }
+        if cell_kind(v) != kind::ELEMENTS.get()
+            || object::list_len(v) != reaction::COUNT
+            || Reaction(v).get(reaction::KIND) != int32_bits(reaction::PENDING)
+        {
+            forged_reaction();
+        }
+        Some(Reaction(v))
+    }
+
+    pub fn bits(self) -> u64 {
+        self.0
+    }
+
+    /// Field `i`, a constant of [`reaction`].
+    #[inline(always)]
+    pub fn get(self, i: usize) -> u64 {
+        debug_assert!(i < reaction::COUNT);
+        object::rd(object::cell(self.0), object::elems::DATA + 8 * i)
+    }
+
+    /// Links `next` behind this reaction (barriered).
+    #[inline(always)]
+    pub fn set_next(self, rt: &Runtime, next: Reaction) {
+        let off = object::elems::DATA + 8 * reaction::NEXT;
+        object::wr(&rt.heap, object::cell(self.0), off, next.0);
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn forged_reaction() -> ! {
+    panic!("a forged promise reaction: a slot of a promise holds a value that the VM did not store")
 }
 
 /// A queued job (HostEnqueuePromiseJob, §9.5.5): its kind, three operands and the next job,

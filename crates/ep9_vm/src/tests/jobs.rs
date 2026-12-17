@@ -1055,3 +1055,70 @@ fn closure_slots_give_each_behaviour_name_and_length_its_own_function_info() {
     }
     assert_eq!(first.len(), 960);
 }
+
+/// The values that [`a_forged_reaction_slot_panics`] stores into a list slot of a promise.
+const FORGED: [&str; 6] = [
+    "an int32",
+    "null",
+    "an object",
+    "a job of the queue",
+    "a list of another length",
+    "a list with no tag",
+];
+
+/// The value `what` of [`FORGED`].
+fn forged<'s>(cx: &mut Cx<'s>, what: &str) -> Local<'s> {
+    use crate::jobs::{job, reaction};
+    let rt = cx.inner().rt();
+    let list = |n| Local::from_bits(crate::object::new_list(rt, n, UNDEFINED));
+    match what {
+        "an int32" => Local::int32(7),
+        "null" => Local::null(),
+        "an object" => Local::from_bits(crate::object::new_object(rt, crate::frame::NULL)),
+        "a job of the queue" => list(job::COUNT),
+        "a list of another length" => {
+            let l = crate::object::new_list(rt, reaction::COUNT + 1, UNDEFINED);
+            let tag = crate::frame::int32_bits(reaction::PENDING);
+            crate::object::list_set(rt, l, reaction::KIND, tag);
+            Local::from_bits(l)
+        }
+        "a list with no tag" => list(reaction::COUNT),
+        _ => unreachable!("{what}"),
+    }
+}
+
+/// REACTION-ONE-CELL: an embedder can store any value into the 2 list slots of a pending
+/// promise (`Cx::set_slot`). Every value that is not undefined and not a reaction panics in
+/// every build at the first use of the slot: `settle` reads the first reaction, a `then` the
+/// last one. So no word of another cell is taken for a field of a reaction.
+#[test]
+fn a_forged_reaction_slot_panics() {
+    use crate::jobs::promise;
+    for what in FORGED {
+        for slot in [promise::REACTIONS, promise::REACTIONS_TAIL] {
+            let text = on_big_stack(move || {
+                let mut iso = isolate(config(Dispatch::DEFAULT, false));
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let _ = iso.with_cx(|cx| {
+                        let p = cx.new_promise(Local::null());
+                        let v = forged(cx, what);
+                        cx.set_slot(p, crate::ObjectClass::Promise, slot, v)?;
+                        if slot == promise::REACTIONS {
+                            cx.fulfill_promise(p, Local::int32(1));
+                        } else {
+                            cx.perform_promise_then(p, Local::undefined(), Local::null(), None);
+                        }
+                        Ok(())
+                    });
+                }))
+                .err()
+                .and_then(|p| p.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+            });
+            assert!(
+                text.as_deref()
+                    .is_some_and(|t| t.contains("a forged promise reaction")),
+                "slot {slot}, {what}: {text:?}"
+            );
+        }
+    }
+}

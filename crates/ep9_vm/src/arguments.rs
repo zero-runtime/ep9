@@ -308,14 +308,14 @@ fn create_fast(rt: &Runtime, f: FrameRef, s: u64, mapped: bool, map: &[Option<u3
 /// thread that turns it on meanwhile misses at most the stores of this one cell). Not a GC
 /// point.
 #[derive(Clone, Copy)]
-struct InitStores {
+pub(crate) struct InitStores {
     check: bool,
 }
 
 impl InitStores {
     /// Reads the E2 check mode. Call it after the allocation of the cells it stores into.
     #[inline(always)]
-    fn new() -> InitStores {
+    pub(crate) fn new() -> InitStores {
         InitStores {
             check: ep9_heap::e2_check_on(),
         }
@@ -324,7 +324,7 @@ impl InitStores {
     /// [`object::init`] of `v` into the slot at byte `off` of the new cell `c`.
     #[inline(always)]
     #[track_caller]
-    fn init(self, c: CellPtr, off: usize, v: u64) {
+    pub(crate) fn init(self, c: CellPtr, off: usize, v: u64) {
         if self.check {
             init(c, off, v);
         } else {

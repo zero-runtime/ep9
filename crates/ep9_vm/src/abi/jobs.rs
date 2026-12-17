@@ -44,7 +44,7 @@ use crate::builtins::{self, BuiltinId, IntrinsicId};
 use crate::conv::describe;
 use crate::error;
 use crate::frame::{NULL, TRUE, UNDEFINED};
-use crate::jobs::{PromiseFields, executor, job, promise, reaction, rejected, resolving};
+use crate::jobs::{PromiseFields, Reaction, executor, job, promise, reaction, rejected, resolving};
 use crate::object::{self, attr};
 use crate::runtime::{Atom, ErrorKind};
 use crate::{accessor, atoms, call, key::Probe, kinds, props, realm, shape, symbol};
@@ -151,10 +151,10 @@ impl<'s> Cx<'s> {
     /// list (`jobs::job`: KIND, A, B, C, NEXT), stored with no GC point since its allocation (E2).
     fn enqueue(&mut self, kind: i32, a: Local<'s>, b: Local<'s>, c: Local<'s>) {
         let rt = self.rt();
-        let j = object::new_list(rt, job::COUNT, UNDEFINED);
-        for (i, v) in [Local::int32(kind), a, b, c].into_iter().enumerate() {
-            object::init(object::cell(j), object::elems::DATA + 8 * i, v.bits());
-        }
+        let kind = Local::int32(kind);
+        let [kind, a, b, c] = [kind, a, b, c].map(|v: Local<'s>| v.bits());
+        let fields: [u64; job::COUNT] = [kind, a, b, c, UNDEFINED];
+        let j = object::new_list_of(rt, fields);
         let tail = rt.jobs.queue_tail();
         if tail == UNDEFINED {
             rt.jobs.set_queue_head(j);
@@ -293,7 +293,7 @@ impl<'s> Cx<'s> {
         let (a, b, c) = (at(job::A), at(job::B), at(job::C));
         match kind {
             Some(job::REACTION) => {
-                let r = a.as_object().expect("a reaction record");
+                let r = Reaction::from_field(a.bits()).expect("a reaction");
                 self.promise_reaction_job(r, b, c.as_bool() == Some(true))
             }
             Some(job::THENABLE) => {
@@ -315,31 +315,28 @@ impl<'s> Cx<'s> {
     }
 
     /// The Job of NewPromiseReactionJob (§27.2.2.1) for the Fulfill or the Reject half of the
-    /// reaction record `r`. Steps 2-4: the job's realm is GetFunctionRealm(handler) when the
+    /// reaction `r`. Steps 2-4: the job's realm is GetFunctionRealm(handler) when the
     /// handler is not empty (else null: the current realm), so the job runs there
     /// (`realm::switch`), and an error that it makes before the handler runs (a RangeError of
     /// `call::call_with` while it pushes a bound handler's arguments) is that realm's (X-R2-1).
     /// The realm of the checkpoint is current again after the job, also after a throw.
     fn promise_reaction_job(
         &mut self,
-        r: Local<'s, JsObject>,
+        r: Reaction,
         argument: Local<'s>,
         reject: bool,
     ) -> JsResult<()> {
-        if self.rec_get(r, reaction::REJECT).as_int32() == Some(reaction::FINALLY) {
+        if r.get(reaction::REJECT) == crate::frame::int32_bits(reaction::FINALLY) {
             // The reaction of a fast `finally` (`Cx::promise_finally_fast`): its job runs in
             // the realm of `finally`, not in the realm of onFinally.
             return self.finally_reaction_job(r, argument, reject);
         }
         // Job steps b-c. Let type be reaction.[[Type]]; let handler be reaction.[[Handler]].
-        let handler = self.rec_get(
-            r,
-            if reject {
-                reaction::ON_REJECTED
-            } else {
-                reaction::ON_FULFILLED
-            },
-        );
+        let handler = Self::local::<JsValue>(r.get(if reject {
+            reaction::ON_REJECTED
+        } else {
+            reaction::ON_FULFILLED
+        }));
         if let Some(g) = crate::generator::await_object(handler.bits()) {
             // The reaction of an `await` of a pending promise (`Cx::perform_await`).
             return self.await_job(g, argument, reject);
@@ -364,13 +361,13 @@ impl<'s> Cx<'s> {
     /// Steps a-i of the Job of NewPromiseReactionJob, in the job's realm.
     fn promise_reaction_job_in(
         &mut self,
-        r: Local<'s, JsObject>,
+        r: Reaction,
         handler: Local<'s>,
         argument: Local<'s>,
         reject: bool,
     ) -> JsResult<()> {
         // a. Let promiseCapability be reaction.[[Capability]].
-        let cap_promise = self.rec_get(r, reaction::PROMISE);
+        let cap_promise = Self::local::<JsValue>(r.get(reaction::PROMISE));
         // d-f. handlerResult: the argument as a normal (Fulfill) or throw (Reject) completion
         // when the handler is empty, else Completion(HostCallJobCallback(handler, undefined,
         // « argument »)).
@@ -389,14 +386,11 @@ impl<'s> Cx<'s> {
             return Ok(());
         }
         // h-i. Call(promiseCapability.[[Reject]] or .[[Resolve]], undefined, « value »).
-        let f = self.rec_get(
-            r,
-            if normal {
-                reaction::RESOLVE
-            } else {
-                reaction::REJECT
-            },
-        );
+        let f = Self::local::<JsValue>(r.get(if normal {
+            reaction::RESOLVE
+        } else {
+            reaction::REJECT
+        }));
         if realm::is_realm(f.bits()) {
             // The capability of `perform_promise_then_derived`: no functions were made.
             let d = cap_promise.as_object().expect("a derived promise");
@@ -702,7 +696,7 @@ impl<'s> Cx<'s> {
         debug_assert!(self.is_promise(p) && self.state_of(p) == promise::PENDING);
         let (rt, fields) = (self.rt(), PromiseFields::of(p.bits()));
         // 2. Let reactions be promise.[[PromiseFulfillReactions]] (or Reject).
-        let mut r = Self::local::<JsValue>(fields.get(promise::REACTIONS));
+        let mut next = fields.get(promise::REACTIONS);
         // 3-6. Result, both reaction lists cleared, state.
         fields.set(rt, promise::RESULT, value.bits());
         fields.set(rt, promise::REACTIONS, UNDEFINED);
@@ -715,9 +709,10 @@ impl<'s> Cx<'s> {
             self.track_rejection(p, PromiseRejectionOperation::Reject);
         }
         // TriggerPromiseReactions: one job per reaction, in list order.
-        while let Some(rec) = r.as_object() {
-            self.enqueue(job::REACTION, rec.into(), value, Local::boolean(reject));
-            r = self.rec_get(rec, reaction::NEXT);
+        while let Some(r) = Reaction::from_field(next) {
+            let a = Self::local(r.bits());
+            self.enqueue(job::REACTION, a, value, Local::boolean(reject));
+            next = r.get(reaction::NEXT);
         }
     }
 
@@ -1032,30 +1027,28 @@ impl<'s> Cx<'s> {
         capability: Option<PromiseCapability<'s>>,
     ) -> Local<'s> {
         debug_assert!(self.is_promise(p));
+        let rt = self.rt();
         // 1-8. The reaction records.
-        let rec = self.record(reaction::COUNT);
-        if let Some(cap) = capability {
-            self.rec_set(rec, reaction::PROMISE, cap.promise);
-            self.rec_set(rec, reaction::RESOLVE, cap.resolve);
-            self.rec_set(rec, reaction::REJECT, cap.reject);
-        }
-        self.rec_set(rec, reaction::ON_FULFILLED, f);
-        self.rec_set(rec, reaction::ON_REJECTED, r);
-        let (rt, fields) = (self.rt(), PromiseFields::of(p.bits()));
+        let cap = match &capability {
+            Some(c) => [c.promise.bits(), c.resolve.bits(), c.reject.bits()],
+            None => [UNDEFINED; 3],
+        };
+        let rec = Reaction::new(rt, cap, f.bits(), r.bits());
+        let job = Self::local::<JsValue>(rec.bits());
+        let fields = PromiseFields::of(p.bits());
         match fields.state() {
             // 9. Pending: append the reactions.
             promise::PENDING => {
-                let tail = Self::local::<JsValue>(fields.get(promise::REACTIONS_TAIL));
-                match tail.as_object() {
+                match Reaction::from_field(fields.get(promise::REACTIONS_TAIL)) {
                     None => fields.set(rt, promise::REACTIONS, rec.bits()),
-                    Some(t) => self.rec_set(t, reaction::NEXT, rec),
+                    Some(t) => t.set_next(rt, rec),
                 }
                 fields.set(rt, promise::REACTIONS_TAIL, rec.bits());
             }
             // 10. Fulfilled: a job for the fulfill reaction.
             promise::FULFILLED => {
                 let v = Self::local(fields.get(promise::RESULT));
-                self.enqueue(job::REACTION, rec.into(), v, Local::boolean(false));
+                self.enqueue(job::REACTION, job, v, Local::boolean(false));
             }
             // 11. Rejected: "handle" if it had no handler, then a job for the reject reaction.
             _ => {
@@ -1063,7 +1056,7 @@ impl<'s> Cx<'s> {
                 if !fields.is_handled() {
                     self.track_rejection(p, PromiseRejectionOperation::Handle);
                 }
-                self.enqueue(job::REACTION, rec.into(), v, Local::boolean(true));
+                self.enqueue(job::REACTION, job, v, Local::boolean(true));
             }
         }
         // 12. Set promise.[[PromiseIsHandled]] to true.
@@ -1309,11 +1302,11 @@ impl<'s> Cx<'s> {
     /// that realm's. GC point; runs JS.
     fn finally_reaction_job(
         &mut self,
-        r: Local<'s, JsObject>,
+        r: Reaction,
         argument: Local<'s>,
         reject: bool,
     ) -> JsResult<()> {
-        let home = self.rec_get(r, reaction::RESOLVE).bits();
+        let home = r.get(reaction::RESOLVE);
         self.in_finally_frame(home, |cx| {
             cx.finally_reaction_job_in(r, home, argument, reject)
         })
@@ -1322,16 +1315,15 @@ impl<'s> Cx<'s> {
     /// The steps of [`Cx::finally_reaction_job`], in the realm `home`.
     fn finally_reaction_job_in(
         &mut self,
-        r: Local<'s, JsObject>,
+        r: Reaction,
         home: u64,
         argument: Local<'s>,
         reject: bool,
     ) -> JsResult<()> {
-        let d = self
-            .rec_get(r, reaction::PROMISE)
+        let d = Self::local::<JsValue>(r.get(reaction::PROMISE))
             .as_object()
             .expect("a derived promise");
-        let on_finally = self.rec_get(r, reaction::ON_FULFILLED);
+        let on_finally = Self::local::<JsValue>(r.get(reaction::ON_FULFILLED));
         // i. Let result be ? Call(onFinally, undefined).
         let res = match self.call(on_finally, Local::undefined(), &[]) {
             Ok(v) => {

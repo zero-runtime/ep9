@@ -180,37 +180,44 @@ fn long_chains_run_and_the_heap_verifies() {
     }
 }
 
-/// The bytes of one step of each kind.
+/// The bytes of one step of each kind, at most the number beside its name: a promise is 96
+/// bytes (2 cells), a reaction 72 (1 cell) and a job 56 (1 cell); an async call also makes its
+/// generator and its register list.
 #[test]
 fn the_bytes_of_each_step() {
     let pending = "var res, p = new Promise(function (r) { res = r; });";
-    for (name, src) in [
+    for (name, most, src) in [
         (
             "a new promise",
+            328,
             "var f = function () {}; for (var i = 0; i < N; i++) new Promise(f);",
         ),
         (
             "a then on a settled promise",
+            224,
             "var p = Promise.resolve(1), f = function () {}; for (var i = 0; i < N; i++) p.then(f);",
         ),
         (
             "a then on a pending promise",
+            224,
             &format!(
                 "{pending} var f = function () {{}}; for (var i = 0; i < N; i++) p.then(f); res(1);"
             ),
         ),
         (
             "an async call that awaits a settled promise",
+            280,
             "var p = Promise.resolve(1); async function f() { await p; } for (var i = 0; i < N; i++) f();",
         ),
         (
             "an async call that awaits a pending promise",
+            376,
             &format!(
                 "{pending} async function f() {{ await p; }} for (var i = 0; i < N; i++) f(); res(1);"
             ),
         ),
     ] {
         let (on, off) = bytes_per(name, src);
-        assert!(on <= off, "{name}");
+        assert!(on <= most && on <= off, "{name}");
     }
 }

@@ -1855,6 +1855,20 @@ pub(crate) fn engine_slot_set(rt: &Runtime, o: u64, i: usize, v: u64) {
     );
 }
 
+/// A new ELEMENTS cell of the `N` Values `v`: [`new_list`] and its stores in one step, with one
+/// E2 mode test for all of them (`arguments::InitStores`). The records of `jobs.rs` use it.
+/// GC point: `v` lives in Rust locals (CSS).
+#[inline]
+pub(crate) fn new_list_of<const N: usize>(rt: &Runtime, v: [u64; N]) -> u64 {
+    let c = rt.alloc(kind::ELEMENTS, elems::DATA + 8 * N);
+    let put = crate::arguments::InitStores::new();
+    put.init(c, elems::CAPACITY, int32_bits(N as i32));
+    for (i, v) in v.into_iter().enumerate() {
+        put.init(c, elems::DATA + 8 * i, v);
+    }
+    c.to_value().to_bits()
+}
+
 // ---- size forms (V9 SWEEP-NOFNPTR) ---------------------------------------------------------
 
 /// The size form of a JS object cell with `F` fixed fields: [`object_size`] with no call

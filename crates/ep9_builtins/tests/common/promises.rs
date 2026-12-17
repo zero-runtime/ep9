@@ -289,9 +289,18 @@ pub fn check_tracker(cases: &[(&str, &str, &[&str])]) {
     }
 }
 
+/// One case of [`check_hook`]: the script, its hook calls (operation, reason), its log, and the
+/// reasons that stay unhandled.
+pub type HookCase<'a> = (
+    &'a str,
+    &'a [(&'a str, &'a str)],
+    &'a [&'a str],
+    &'a [&'a str],
+);
+
 /// Runs each (script, hook calls, log, unhandled reasons) with the hook [`checkpoint_tracker`]
 /// on, off and under GC stress.
-pub fn check_hook(cases: &[(&str, &[(&str, &str)], &[&str], &[&str])]) {
+pub fn check_hook(cases: &[HookCase<'_>]) {
     let owned = |l: &[&str]| -> Vec<String> { l.iter().map(|s| s.to_string()).collect() };
     for &(src, hook, log, unhandled) in cases {
         let want = Tracked {
