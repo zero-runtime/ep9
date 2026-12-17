@@ -118,7 +118,7 @@ fn with_hooks(
     _: crate::permit::Permit,
 ) -> Result<ExecOptions, &'static str> {
     // The permit has the cfg of this function (doc 13 M-R2): its BUILD allows no T1 here.
-    // With the assert of `crate::t1`, a drift of the T1 cfg is a build error.
+    // With the assert of `crate::t1`, another cfg on its `HAS_T1` is a build error.
     const _: () = assert!(!crate::permit::Permit::BUILD.allows_t1());
     Err("T1 is not in this build (the jit feature is off, or this target has no T1)")
 }

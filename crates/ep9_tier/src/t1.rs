@@ -66,8 +66,9 @@ pub(crate) const CAUSE_PERMIT: u8 = CAUSE_PUBLISH + 1;
 const _: () = assert!((CAUSE_PERMIT as usize) < CAUSES && CAUSE_PERMIT <= ep9_vm::tier::CAUSE_MAX);
 
 // The permit has the cfg of this module (doc 13 M-R2): it names T1 and its BUILD allows T1
-// here. With the assert of the no-T1 `exec::with_hooks`, a drift of the T1 cfg between
-// `crate::permit` and this module is a build error.
+// here. With the assert of the no-T1 `exec::with_hooks`, a `HAS_T1` (and so a BUILD) with
+// another cfg than this module is a build error. A wider cfg on `Permit::T1` alone is not: that
+// permit allows no T1 in a build with no T1, because `allows_t1` reads `HAS_T1`.
 const _: () =
     assert!(crate::permit::Permit::T1.allows_t1() && crate::permit::Permit::BUILD.allows_t1());
 
