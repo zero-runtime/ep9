@@ -1821,7 +1821,7 @@ macro_rules! expand_step {
         pub(crate) unsafe fn step(cx: &mut Cx, pc: *const u8, fp: *mut u64, acc: u64) -> u64 {
             let records = $crate::profile::records(cx);
             // SAFETY: caller contract.
-            let op = unsafe { *pc };
+            let op = unsafe { $crate::interp::dsl::step_byte(pc) };
             match op {
                 $( $code => {
                     // SAFETY: as in the threaded handlers.
@@ -1933,3 +1933,45 @@ macro_rules! expand_native_stubs {
     };
 }
 pub(crate) use expand_native_stubs;
+
+// ---- T1 S6 head 2: the count of the steps that T1 code makes, by opcode --------------------
+//
+// At the end of the file, so no cited line moves.
+
+/// The opcode byte at `pc` for a step of T1 code, with the `tier-stats` count of it
+/// ([`count_step`]).
+///
+/// # Safety
+/// `pc` is an instruction start of verified code.
+#[inline(always)]
+pub(crate) unsafe fn step_byte(pc: *const u8) -> u8 {
+    // SAFETY: caller contract.
+    let op = unsafe { *pc };
+    count_step(op);
+    op
+}
+
+/// The `tier-stats` count of one step of T1 code: 1 more at the byte `op` (the first byte of
+/// the instruction: a prefixed instruction counts at its prefix). Every body behind the
+/// RuntimeTable entries 14, 18, 19, 20 and 22 counts 1 time, so the table ranks the opcodes
+/// that T1 text does not run inline. Nothing without the feature.
+#[inline(always)]
+pub(crate) fn count_step(op: u8) {
+    #[cfg(feature = "tier-stats")]
+    STEPS[op as usize].fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(feature = "tier-stats"))]
+    let _ = op;
+}
+
+/// The counts of [`count_step`]: process totals.
+#[cfg(feature = "tier-stats")]
+static STEPS: [core::sync::atomic::AtomicU64; 256] =
+    [const { core::sync::atomic::AtomicU64::new(0) }; 256];
+
+/// The counts of [`count_step`] so far (`tier::step_counts`): zeros without the feature.
+pub(crate) fn step_counts() -> [u64; 256] {
+    #[cfg(feature = "tier-stats")]
+    return core::array::from_fn(|i| STEPS[i].load(core::sync::atomic::Ordering::Relaxed));
+    #[cfg(not(feature = "tier-stats"))]
+    [0; 256]
+}

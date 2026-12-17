@@ -1773,6 +1773,7 @@ ep9_vm::tier::TierWord :: impl core::marker::StructuralPartialEq for TierWord
 ep9_vm::tier::TierWord :: impl core::marker::Sync for TierWord (auto)
 ep9_vm::tier::TierWord :: struct TierWord(_)
 ep9_vm::tier::family_of :: const fn family_of(ep9_bytecode::opcodes::Opcode) -> core::option::Option<Family>
+ep9_vm::tier::step_counts :: fn step_counts() -> [u64; 256]
 ep9_vm::versions :: mod versions
 ep9_vm::versions::BUILTIN_ABI_VERSION :: const BUILTIN_ABI_VERSION: u32
 ep9_vm::versions::DEOPT_META_VERSION :: const DEOPT_META_VERSION: u32

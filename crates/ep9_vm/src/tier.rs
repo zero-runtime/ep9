@@ -786,3 +786,15 @@ impl<'t> TierCx<'t> {
         Ok(r)
     }
 }
+
+// ---- T1 S6 head 2: the steps of T1 code by opcode -------------------------------------------
+//
+// At the end of the file, so no cited line above moves.
+
+/// The steps and calls that T1 code made through the RuntimeTable entries 14, 18, 19, 20 and
+/// 22, by the first byte of the instruction (a prefixed instruction counts at its prefix): the
+/// totals of the process. A [`STATS`] build only; zeros in every other build. It ranks the
+/// opcodes that T1 text does not run inline.
+pub fn step_counts() -> [u64; 256] {
+    crate::interp::dsl::step_counts()
+}

@@ -1015,3 +1015,41 @@ fn t1_step_entries_refuse_an_offset_inside_an_instruction() {
         assert_eq!(r, want, "{}", d.name());
     }
 }
+
+// ---- tier-stats: the steps by opcode (T1 S6 head 2) ------------------------------------------
+
+/// With the feature `tier-stats`, `tier::step_counts` counts each step of the T1 code at the
+/// first byte of its instruction: at least the steps of this run (the counts are process
+/// totals, and other tests step too), and `wide()` counts at its 2 prefixes, not at the opcodes
+/// after them. Without the feature it stays 0.
+#[test]
+fn t1_step_tier_stats_counts_the_steps_by_opcode() {
+    let (before, after, log) = on_big_stack(|| {
+        MODE.set((Calls::Step, Jumps::Stay));
+        FAULT.set(Fault::None);
+        let mut iso = loaded(Dispatch::DEFAULT, false, true);
+        LOG.with(|l| l.borrow_mut().clear());
+        let before = tier::step_counts();
+        assert_eq!(call(&mut iso, "sum", &[5]), "110");
+        assert_eq!(call(&mut iso, "wide", &[]), "41000");
+        let after = tier::step_counts();
+        (before, after, LOG.with(|l| l.borrow_mut().split_off(0)))
+    });
+    if !tier::STATS {
+        assert_eq!(after, [0; 256]);
+        return;
+    }
+    let mut want = [0u64; 256];
+    for (k, op, _) in &log {
+        let byte = match (k, op) {
+            (10, Opcode::LdaSmi) => Opcode::ExtraWide,
+            (10, Opcode::AddSmi) => Opcode::Wide,
+            (_, op) => *op,
+        };
+        want[byte as usize] += 1;
+    }
+    assert!(want[Opcode::JumpLoop as usize] == 5 && want[Opcode::ExtraWide as usize] == 1);
+    for (i, &n) in want.iter().enumerate() {
+        assert!(after[i] - before[i] >= n, "byte {i}: {n} steps");
+    }
+}
