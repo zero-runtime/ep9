@@ -12,6 +12,7 @@
 
 use std::fmt::Write as _;
 use std::hint::black_box;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use oxc_allocator::Allocator;
 
@@ -287,192 +288,273 @@ const COVER: [(&str, Build); 5] = [
 /// On since the debug unit of `stack.rs` comes from T-A on the 4 CI targets (H01 B2).
 const T_A_ASSERT: bool = true;
 
+/// Nesting counts of the 2 samples of each form: the slope is between them.
+const N1: usize = 500;
+const N2: usize = 1500;
+
+/// Stack of a thread that measures, and the part of it that one measurement paints.
+const PROBE_STACK: usize = 2 << 30;
+const PAINT: usize = 384 << 20;
+
+/// What [`measure_form`] finds for one form: its rows, its slopes, and what is over its budget.
+struct FormResult {
+    /// The row of the main table.
+    row: String,
+    /// The row of the eval walk table ("" for a module form).
+    eval_row: String,
+    /// The parse slope per pre-scan unit, rounded up to a whole byte (T-A), if the form has units.
+    parse_slope: Option<usize>,
+    /// The parse slope per group of a regex row.
+    regex_slope: Option<usize>,
+    /// The join walk slope per AST level (T-PASS), if the form has levels.
+    join_slope: Option<usize>,
+    /// The slopes of the 4 eval walks per AST level (T-PASS).
+    eval_slopes: [Option<usize>; 4],
+    over: Vec<String>,
+    eval_over: Vec<String>,
+}
+
+/// Measures one form on this thread, which has a `PROBE_STACK` stack and the limit of it.
+fn measure_form(form: &Form) -> FormResult {
+    let (mut row, mut eval_row) = (String::new(), String::new());
+    let (mut over, mut eval_over) = (Vec::new(), Vec::new());
+    let a = sample(form, N1, PAINT);
+    let b = sample(form, N2, PAINT);
+    let de = b.estimate - a.estimate;
+    let dast = b.ast_depth - a.ast_depth;
+    let dn = u32::try_from(N2 - N1).unwrap();
+    let parse_slope = (de > 0).then(|| b.parse.saturating_sub(a.parse).div_ceil(de as usize));
+    // A regex row: n is the group or class level, the unit of the regex budget check of layer 1
+    // (`stack::REGEX_PER_GROUP`, the worst of the 4 targets). Whole bytes (the floor), as
+    // `over_budget`: never above the "parse B/n" column.
+    let regex_slope = form
+        .name
+        .starts_with("regex-")
+        .then(|| b.parse.saturating_sub(a.parse) / dn as usize);
+    if let Some(group) = regex_slope
+        && group > crate::stack::REGEX_PER_GROUP
+    {
+        over.push(format!(
+            "{} parse: {group} B/group > REGEX_PER_GROUP {}",
+            form.name,
+            crate::stack::REGEX_PER_GROUP
+        ));
+    }
+    // Base = the stack at N2 minus the slope times the units at N2.
+    let base = |at_b: usize, at_a: usize, units_b: u32, units_a: u32| -> i64 {
+        let du = i64::from(units_b) - i64::from(units_a);
+        if du == 0 {
+            return i64::try_from(at_b).unwrap();
+        }
+        let slope = (i64::try_from(at_b).unwrap() - i64::try_from(at_a).unwrap()) / du;
+        i64::try_from(at_b).unwrap() - slope * i64::from(units_b)
+    };
+    writeln!(
+        row,
+        "| {} | {:.2} | {:.2} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+        form.name,
+        f64::from(de) / f64::from(dn),
+        f64::from(dast) / f64::from(dn),
+        per(b.parse.saturating_sub(a.parse), de),
+        per(b.parse.saturating_sub(a.parse), dn),
+        per(b.depth_pass.saturating_sub(a.depth_pass), dast),
+        per(b.semantic.saturating_sub(a.semantic), dast),
+        per(b.scope.saturating_sub(a.scope), dast),
+        b.estimate,
+        b.ast_depth,
+        base(b.parse, a.parse, b.estimate, a.estimate),
+        base(b.semantic, a.semantic, b.ast_depth, a.ast_depth),
+        base(b.scope, a.scope, b.ast_depth, a.ast_depth),
+        // The pre-scan is a loop: its stack does not grow with the input.
+        b.prescan,
+        per(b.join.saturating_sub(a.join), dast),
+    )
+    .unwrap();
+    let join_slope = (dast > 0).then(|| b.join.saturating_sub(a.join) / dast as usize);
+    let pass = |at_b: usize, at_a: usize| over_budget(at_b.saturating_sub(at_a), dast, PASS_UNIT);
+    for (phase, problem) in [
+        (
+            "parse",
+            over_budget(b.parse.saturating_sub(a.parse), de, PARSE_UNIT_BUDGET),
+        ),
+        ("depth pass", pass(b.depth_pass, a.depth_pass)),
+        ("semantic", pass(b.semantic, a.semantic)),
+        ("scope pass", pass(b.scope, a.scope)),
+        ("join walk", pass(b.join, a.join)),
+        (
+            "pre-scan",
+            over_budget(b.prescan.saturating_sub(a.prescan), 0, 0),
+        ),
+    ] {
+        if let Some(problem) = problem {
+            over.push(format!("{} {phase}: {problem}", form.name));
+        }
+    }
+    // T-PASS columns: the 4 walks of the eval path per AST level.
+    let mut eval_slopes = [None; 4];
+    if !form.module {
+        let walks = |n: usize| {
+            // A lone surrogate (shim text), so that `Shim::patch` walks.
+            let text = format!("\"\u{FDD0}d800\";\n{}", (form.build)(n));
+            crate::eval::measure_walks(&text, &mut |f: &mut dyn FnMut()| measure(PAINT, f).0)
+        };
+        match (walks(N1), walks(N2)) {
+            (Some(wa), Some(wb)) => {
+                let cols: Vec<String> = (0..4)
+                    .map(|k| per(wb[k].saturating_sub(wa[k]), dast))
+                    .collect();
+                writeln!(eval_row, "| {} | {} |", form.name, cols.join(" | ")).unwrap();
+                for k in 0..4 {
+                    let delta = wb[k].saturating_sub(wa[k]);
+                    if let Some(problem) = over_budget(delta, dast, PASS_UNIT) {
+                        eval_over.push(format!("{} {}: {problem}", form.name, WALKS[k]));
+                    }
+                    eval_slopes[k] = (dast > 0).then(|| delta / dast as usize);
+                }
+            }
+            _ => writeln!(eval_row, "| {} | no eval code | | | |", form.name).unwrap(),
+        }
+    }
+    FormResult {
+        row,
+        eval_row,
+        parse_slope,
+        regex_slope,
+        join_slope,
+        eval_slopes,
+        over,
+        eval_over,
+    }
+}
+
+/// [`measure_form`] of every form, in the order of `FORMS`, on at most 4 threads. Each thread has
+/// its own stack and paints `PAINT` of it, so 4 threads touch about 1.5 GiB. A measurement reads
+/// only the stack of its own thread, so the threads do not change each other's numbers.
+fn measure_all_forms() -> Vec<FormResult> {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+    let next = AtomicUsize::new(0);
+    let mut results: Vec<(usize, FormResult)> = std::thread::scope(|s| {
+        let pool: Vec<_> = (0..threads)
+            .map(|_| {
+                std::thread::Builder::new()
+                    .stack_size(PROBE_STACK)
+                    .spawn_scoped(s, || {
+                        // Layer 1: this thread's limit, as a worker has one (l1.rs).
+                        let _limit = crate::l1::LimitScope::of(PROBE_STACK);
+                        let mut mine = Vec::new();
+                        loop {
+                            let i = next.fetch_add(1, Ordering::Relaxed);
+                            let Some(form) = FORMS.get(i) else {
+                                return mine;
+                            };
+                            mine.push((i, measure_form(form)));
+                        }
+                    })
+                    .unwrap()
+            })
+            .collect();
+        pool.into_iter().flat_map(|t| t.join().unwrap()).collect()
+    });
+    results.sort_by_key(|(i, _)| *i);
+    assert_eq!(results.len(), FORMS.len());
+    results.into_iter().map(|(_, r)| r).collect()
+}
+
+/// T-COVER: the cover walks of oxc (class B sites) per level, in the whole parse.
+fn measure_cover(profile: &str) -> String {
+    let mut out = String::new();
+    for (name, build) in COVER {
+        let bytes = |n: usize| {
+            let src = build(n);
+            let allocator = Allocator::default();
+            let (used, parsed) = measure(PAINT, || worker_parse(&allocator, &src, false));
+            assert!(
+                parsed.is_ok_and(|p| !p.diagnostics.has_errors()),
+                "T-COVER {name}"
+            );
+            used
+        };
+        let level = (bytes(N2).saturating_sub(bytes(N1))) / (N2 - N1);
+        writeln!(out, "T-COVER {profile} {name}: {level} B per level (parse)").unwrap();
+    }
+    out
+}
+
 /// Measures every form, and fails when a slope does not fit its share of the worker stack or
 /// its unit: parse per pre-scan unit (the whole worker parse call, [`worker_parse`]); a regex
 /// row per group, against the unit of the regex budget check (`stack::REGEX_PER_GROUP`); the
 /// depth pass, oxc_semantic, the scope pass and the 4 walks of the eval path per AST level,
 /// against the unit of the run-time budget check (`stack::PASS_PER_LEVEL`); the join walk
 /// (`hints::walk`, the join column and its T-PASS row) per AST level, against the same unit.
+///
+/// The forms run on a pool of threads, and 1 thread puts the results together in the order of
+/// `FORMS`: the rows and each "worst" (the first maximum) do not depend on the pool.
 #[test]
 #[ignore = "measurement; run on demand with --ignored --nocapture"]
 fn measure_forms() {
-    let (n1, n2) = (500usize, 1500usize);
+    /// `slope` is the new worst when it is above the old one: the first maximum stays.
+    fn take(worst: &mut Option<(usize, &'static str)>, slope: Option<usize>, name: &'static str) {
+        if let Some(slope) = slope
+            && worst.is_none_or(|(w, _)| slope > w)
+        {
+            *worst = Some((slope, name));
+        }
+    }
     let profile = if cfg!(debug_assertions) {
         "debug"
     } else {
         "release"
     };
-    let (out, over, worst, regex_worst, eval_out, eval_over, eval_worst, join_worst, cover_out) =
-        std::thread::Builder::new()
-        .stack_size(2 << 30)
+    let mut over = Vec::new();
+    // T-A: the worst parse slope per pre-scan unit, rounded up to a whole byte.
+    let mut worst = None;
+    // The worst regex row, per group.
+    let mut regex_worst = None;
+    let mut out = String::new();
+    writeln!(
+        out,
+        "profile {profile}, target {}, n = {N1} -> {N2}",
+        std::env::consts::ARCH
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "| form | dE/dn | dAST/dn | parse B/E | parse B/n | depth B/AST | semantic B/AST | scope B/AST | E@n2 | AST@n2 | parse base | semantic base | scope base | prescan B@n2 | join B/AST |"
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"
+    )
+    .unwrap();
+    let mut eval_out = String::new();
+    writeln!(
+        eval_out,
+        "| form | {} B/AST |\n|---|---|---|---|---|",
+        WALKS.join(" B/AST | ")
+    )
+    .unwrap();
+    let mut eval_over = Vec::new();
+    let mut eval_worst = [None; 4];
+    // The worst join walk slope per AST level (T-PASS).
+    let mut join_worst = None;
+    for (form, result) in FORMS.iter().zip(measure_all_forms()) {
+        out.push_str(&result.row);
+        eval_out.push_str(&result.eval_row);
+        take(&mut worst, result.parse_slope, form.name);
+        take(&mut regex_worst, result.regex_slope, form.name);
+        take(&mut join_worst, result.join_slope, form.name);
+        for (worst, slope) in eval_worst.iter_mut().zip(result.eval_slopes) {
+            take(worst, slope, form.name);
+        }
+        over.extend(result.over);
+        eval_over.extend(result.eval_over);
+    }
+    let cover_out = std::thread::Builder::new()
+        .stack_size(PROBE_STACK)
         .spawn(move || {
-            // Layer 1: this thread's limit, as a worker has one (l1.rs).
-            let _limit = crate::l1::LimitScope::of(2 << 30);
-            let mut over = Vec::new();
-            // T-A: the worst parse slope per pre-scan unit, rounded up to a whole byte.
-            let mut worst: Option<(usize, &'static str)> = None;
-            // The worst regex row, per group.
-            let mut regex_worst: Option<(usize, &'static str)> = None;
-            let mut out = String::new();
-            writeln!(
-                out,
-                "profile {profile}, target {}, n = {n1} -> {n2}",
-                std::env::consts::ARCH
-            )
-            .unwrap();
-            writeln!(
-                out,
-                "| form | dE/dn | dAST/dn | parse B/E | parse B/n | depth B/AST | semantic B/AST | scope B/AST | E@n2 | AST@n2 | parse base | semantic base | scope base | prescan B@n2 | join B/AST |"
-            )
-            .unwrap();
-            writeln!(out, "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|").unwrap();
-            let mut eval_out = String::new();
-            writeln!(eval_out, "| form | {} B/AST |\n|---|---|---|---|---|", WALKS.join(" B/AST | "))
-                .unwrap();
-            let mut eval_over = Vec::new();
-            let mut eval_worst: [Option<(usize, &'static str)>; 4] = [None; 4];
-            // The worst join walk slope per AST level (T-PASS).
-            let mut join_worst: Option<(usize, &'static str)> = None;
-            for form in FORMS {
-                let paint = 384 << 20;
-                let a = sample(form, n1, paint);
-                let b = sample(form, n2, paint);
-                let de = b.estimate - a.estimate;
-                let dast = b.ast_depth - a.ast_depth;
-                let dn = u32::try_from(n2 - n1).unwrap();
-                if de > 0 {
-                    let slope = b.parse.saturating_sub(a.parse).div_ceil(de as usize);
-                    if worst.is_none_or(|(w, _)| slope > w) {
-                        worst = Some((slope, form.name));
-                    }
-                }
-                // A regex row: n is the group or class level, the unit of the regex budget
-                // check of layer 1 (`stack::REGEX_PER_GROUP`, the worst of the 4 targets). Whole
-                // bytes (the floor), as `over_budget`: never above the "parse B/n" column.
-                if form.name.starts_with("regex-") {
-                    let group = b.parse.saturating_sub(a.parse) / dn as usize;
-                    if regex_worst.is_none_or(|(w, _)| group > w) {
-                        regex_worst = Some((group, form.name));
-                    }
-                    if group > crate::stack::REGEX_PER_GROUP {
-                        over.push(format!(
-                            "{} parse: {group} B/group > REGEX_PER_GROUP {}",
-                            form.name,
-                            crate::stack::REGEX_PER_GROUP
-                        ));
-                    }
-                }
-                // Base = the stack at n2 minus the slope times the units at n2.
-                let base = |at_b: usize, at_a: usize, units_b: u32, units_a: u32| -> i64 {
-                    let du = i64::from(units_b) - i64::from(units_a);
-                    if du == 0 {
-                        return i64::try_from(at_b).unwrap();
-                    }
-                    let slope = (i64::try_from(at_b).unwrap() - i64::try_from(at_a).unwrap()) / du;
-                    i64::try_from(at_b).unwrap() - slope * i64::from(units_b)
-                };
-                writeln!(
-                    out,
-                    "| {} | {:.2} | {:.2} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
-                    form.name,
-                    f64::from(de) / f64::from(dn),
-                    f64::from(dast) / f64::from(dn),
-                    per(b.parse.saturating_sub(a.parse), de),
-                    per(b.parse.saturating_sub(a.parse), dn),
-                    per(b.depth_pass.saturating_sub(a.depth_pass), dast),
-                    per(b.semantic.saturating_sub(a.semantic), dast),
-                    per(b.scope.saturating_sub(a.scope), dast),
-                    b.estimate,
-                    b.ast_depth,
-                    base(b.parse, a.parse, b.estimate, a.estimate),
-                    base(b.semantic, a.semantic, b.ast_depth, a.ast_depth),
-                    base(b.scope, a.scope, b.ast_depth, a.ast_depth),
-                    // The pre-scan is a loop: its stack does not grow with the input.
-                    b.prescan,
-                    per(b.join.saturating_sub(a.join), dast),
-                )
-                .unwrap();
-                if dast > 0 {
-                    let slope = b.join.saturating_sub(a.join) / dast as usize;
-                    if join_worst.is_none_or(|(w, _)| slope > w) {
-                        join_worst = Some((slope, form.name));
-                    }
-                }
-                let pass = |at_b: usize, at_a: usize| {
-                    over_budget(at_b.saturating_sub(at_a), dast, PASS_UNIT)
-                };
-                for (phase, problem) in [
-                    (
-                        "parse",
-                        over_budget(b.parse.saturating_sub(a.parse), de, PARSE_UNIT_BUDGET),
-                    ),
-                    ("depth pass", pass(b.depth_pass, a.depth_pass)),
-                    ("semantic", pass(b.semantic, a.semantic)),
-                    ("scope pass", pass(b.scope, a.scope)),
-                    ("join walk", pass(b.join, a.join)),
-                    ("pre-scan", over_budget(b.prescan.saturating_sub(a.prescan), 0, 0)),
-                ] {
-                    if let Some(problem) = problem {
-                        over.push(format!("{} {phase}: {problem}", form.name));
-                    }
-                }
-                // T-PASS columns: the 4 walks of the eval path per AST level.
-                if !form.module {
-                    let walks = |n: usize| {
-                        // A lone surrogate (shim text), so that `Shim::patch` walks.
-                        let text = format!("\"\u{FDD0}d800\";\n{}", (form.build)(n));
-                        crate::eval::measure_walks(&text, &mut |f: &mut dyn FnMut()| {
-                            measure(paint, f).0
-                        })
-                    };
-                    match (walks(n1), walks(n2)) {
-                        (Some(wa), Some(wb)) => {
-                            let cols: Vec<String> =
-                                (0..4).map(|k| per(wb[k].saturating_sub(wa[k]), dast)).collect();
-                            writeln!(eval_out, "| {} | {} |", form.name, cols.join(" | "))
-                                .unwrap();
-                            for k in 0..4 {
-                                if let Some(problem) =
-                                    over_budget(wb[k].saturating_sub(wa[k]), dast, PASS_UNIT)
-                                {
-                                    eval_over.push(format!("{} {}: {problem}", form.name, WALKS[k]));
-                                }
-                                if dast > 0 {
-                                    let slope = wb[k].saturating_sub(wa[k]) / dast as usize;
-                                    if eval_worst[k].is_none_or(|(w, _)| slope > w) {
-                                        eval_worst[k] = Some((slope, form.name));
-                                    }
-                                }
-                            }
-                        }
-                        _ => writeln!(eval_out, "| {} | no eval code | | | |", form.name).unwrap(),
-                    }
-                }
-            }
-            // T-COVER: the cover walks of oxc (class B sites) per level, in the whole parse.
-            let mut cover_out = String::new();
-            for (name, build) in COVER {
-                let bytes = |n: usize| {
-                    let src = build(n);
-                    let allocator = Allocator::default();
-                    let (used, parsed) = measure(384 << 20, || worker_parse(&allocator, &src, false));
-                    assert!(parsed.is_ok_and(|p| !p.diagnostics.has_errors()), "T-COVER {name}");
-                    used
-                };
-                let level = (bytes(n2).saturating_sub(bytes(n1))) / (n2 - n1);
-                writeln!(cover_out, "T-COVER {profile} {name}: {level} B per level (parse)").unwrap();
-            }
-            (
-                out,
-                over,
-                worst,
-                regex_worst,
-                eval_out,
-                eval_over,
-                eval_worst,
-                join_worst,
-                cover_out,
-            )
+            let _limit = crate::l1::LimitScope::of(PROBE_STACK);
+            measure_cover(profile)
         })
         .unwrap()
         .join()
