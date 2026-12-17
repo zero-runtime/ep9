@@ -22,6 +22,7 @@ cargo test $R --no-default-features    # jitless
 node .github/scripts/rt-guards.mjs     # lock, profiles, patches, deps and the H40 grep rules
 cargo xtask gc-lint crates/ep9_rt/src  # no Local or Args in Rust heap memory (H40 rule 3)
 cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
+cargo run $R --bin ep9rt -- --port 0 crates/ep9_rt/tests/hono/serve/bench-app.mjs  # a hono server
 ```
 
 `--target-dir target` keeps one target tree: the root one.
@@ -44,6 +45,7 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
 | R38 U4b node:url | `node:url`, its WHATWG part (src/web/url.rs, lib/url.js) | no |
 | R38 U6c URLPattern | URLPattern (src/web/url_pattern.rs, lib/url_pattern.js, on the URLPattern port of crates/ep9_url) [2026-12-14, a note for this table: also built, with no row here: `node:vm` (map M4 W8; the section "node:vm" below) and the V8 stack API shim (map M4 W16 piece S1: `Error.captureStackTrace`, `Error.stackTraceLimit`, `Error.prepareStackTrace`; `src/node/stack.rs`, `lib/stack.js`)] | no |
 | MVP W2-1, W2-2 FETCH | `Headers`, `Request`, `Response` (lazy; src/web/fetch/, lib/fetch.js), `atob`, `btoa`, `performance`, `global`; the HONO-SET programs 1-20 (tests/hono/) | no |
+| MVP W4-4 SERVE | `Ep9.serve` (lazy; src/serve.rs, lib/serve.js) on src/net/http.rs and `ep9_http`; `ep9rt --port` (the default-export rule) | no |
 
 ## Stage 1 rules
 
@@ -689,3 +691,31 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
   steady write backlog),
   `runtime.rs` R1-R3 (with the VM turn host). The pass runs with no tokio coop budget: a
   budget stop in a pass that ends Ready loses the wake of that socket.
+
+## The HTTP server (MVP item W4-4)
+
+```text
+ POLL   net/http.rs  HttpHandler: ep9_http::Conn parses; 1 complete request ─► Task::Io
+ turn   serve.rs     dispatch ─► lib/serve.js ─► fetch(req) ─► a Response, or a promise
+ drain               a fulfilled promise: the answer now; a pending one: in its own turn
+ flush               1 write for all answers of the task (at most 16 pipelined requests)
+```
+
+- `Ep9.serve({ fetch, port, hostname, maxBodyBytes, headerTimeoutMs, idleTimeoutMs })` gives
+  `{ port, hostname, stop() }`. Defaults: 127.0.0.1, 1 MiB, 60 s (the head and the body), 5 s.
+  `hostname` is an IP address or `localhost`. `stop()` closes the listener and lets the requests
+  in flight end.
+- `ep9rt --port <N> app.mjs`: when the default export has a `fetch` function, it is served on
+  127.0.0.1 and one line on stderr names the port. Any other program is a plain run.
+- A throw, a rejection or a value that is no Response gives a 500 with the body
+  `Internal Server Error` and one report on stderr; the server goes on.
+- The request body is complete before `fetch` runs. `req.headers` is made at its first read; a
+  first read after the answer is a `TypeError`.
+- The differences from node + `@hono/node-server`: `docs/plan/notes/mvp-fetch-gaps.md`, G21 and up.
+- Allocations: the goal is 0 Rust allocations for each request. Not met: `io_wait` calls tokio's
+  `yield_now` after a pass that ended at its first poll, and that allocates 64 bytes.
+  `tests/serve_alloc.rs` prints the count and asserts none: 1 to 11 in 1,000 requests on 1
+  connection in a release build, up to 500 in a debug build (Linux arm64). It is the only site.
+- Tests: `net/http/tests.rs` H1-H3, `serve/tests.rs` S1-S5, `web/fetch/tests.rs` F1,
+  `tests/serve.rs` E1-E22 (a real `ep9rt` and loopback sockets; E20 compares the bench app with
+  the answers of node v24.22.1, E22 is GC stress), `scripts/http-bench-check.sh serve <ep9rt>`.

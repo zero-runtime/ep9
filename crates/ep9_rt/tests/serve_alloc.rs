@@ -4,8 +4,8 @@
 //! it. One site is left, in tokio: `runtime/scheduler/defer.rs:25`. `loop_/reactor.rs` `io_wait`
 //! calls `yield_now` when the last pass ended at its first poll (`turn_first`); tokio makes a new
 //! defer list for each `block_on`, so each such wait allocates 64 bytes. How often that happens
-//! depends on the timing of the client: 0 to 30 times in 1,000 requests on 1 connection
-//! (a debug build on a Mac).
+//! depends on the timing. Seen in 1,000 requests on 1 connection: 1 to 11 times in a release build
+//! on Linux arm64; 189 to 500 times in a debug build there; 0 to 30 times in a debug build on a Mac.
 //!
 //! ```text
 //!  a counting global allocator (this test binary only) counts the calls of one flagged thread
@@ -20,8 +20,8 @@
 //! object, so one run has a heap budget with no collection in it, and one has the default heap.
 //!
 //! The ignored test `sorts_the_allocations_by_site` takes a backtrace of each allocation in the
-//! window with no collection: it counts those of the tokio site and prints all others. It is slow;
-//! run it in a debug build: `cargo test ... --test serve_alloc -- --ignored --nocapture`.
+//! window with no collection: it counts those of the tokio site and prints all others. It is slow:
+//! `cargo test ... --test serve_alloc -- --ignored --nocapture`.
 //! This file is the one place of `ep9_rt` with `unsafe` (a `GlobalAlloc` has no other form);
 //! rt-guards.mjs FORBID allows only the lines of these 4 methods.
 
@@ -69,7 +69,8 @@ fn count(size: usize, align: usize) {
         // The capture and the print allocate: they do not count.
         COUNTED.set(false);
         let at = std::backtrace::Backtrace::force_capture().to_string();
-        if at.contains("defer::Defer>::defer") && at.contains("reactor::io_wait") {
+        // The file names: a release build inlines these functions and prints other names.
+        if at.contains("defer.rs") && at.contains("reactor.rs") {
             TOKIO_DEFER.fetch_add(1, Ordering::Relaxed);
         } else {
             OTHER.fetch_add(1, Ordering::Relaxed);
@@ -233,7 +234,7 @@ fn prints_the_allocations_of_a_request() {
 }
 
 #[test]
-#[ignore = "slow: a backtrace for each allocation; run it in a debug build"]
+#[ignore = "slow: a backtrace for each allocation"]
 fn sorts_the_allocations_by_site() {
     let _one = ONE_RUN.lock().unwrap_or_else(PoisonError::into_inner);
     for _ in 0..3 {

@@ -21,9 +21,10 @@
 //!   dropped. A value that is no token is a `TypeError`.
 //! - No borrow of [`State`] or of [`Http`] lives across a call into JS: a handler can call
 //!   `Ep9.serve` and `stop()`. The buffers leave the state while a function uses them.
-//! - A request allocates nothing on the Rust side in the steady state (the test
-//!   `tests/serve_alloc.rs`): the slot of `net/http.rs`, the buffers here (kept up to
-//!   [`KEEP`] bytes) and the `Date` text of the current second (F5).
+//! - This module allocates nothing for a GET with a short text answer in the steady state: the
+//!   slot of `net/http.rs`, the buffers here (kept up to [`KEEP`] bytes) and the `Date` text of
+//!   the current second (F5). The whole path is not at 0: some POLL waits allocate 64 bytes in
+//!   tokio (`tests/serve_alloc.rs` prints the count and names the site).
 //! - Headers are lazy (F1): `n.requestHeaders` of `lib/fetch.js` makes the list at the first read
 //!   of `req.headers`. After the answer their bytes are gone: a first read is a `TypeError`.
 #![deny(
