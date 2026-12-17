@@ -401,3 +401,6 @@ mod t1_entries;
 // The T1 CALL car: the code form, the stub bytes 0xFD and 0xFB, entry 22 (t1_call.rs). At the
 // file end.
 mod t1_call;
+
+// T1 S6 head 2: the lean steps behind entries 14, 18 and 19 (t1_lean.rs). At the file end.
+mod t1_lean;

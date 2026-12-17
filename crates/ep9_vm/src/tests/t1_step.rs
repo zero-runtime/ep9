@@ -21,7 +21,7 @@
 //! | Tests | What they show |
 //! |---|---|
 //! | `t1_step_runs_*` | each mode of the T1 code gives the T0 result (every dispatch, GC stress on and off) for: a loop (plain and jump results), a call that pushes a T0 frame, a throw with the handler in the frame, in the T0 caller, in a T1 caller, and in no frame, a throw that leaves a T1 frame with no handler for a T0 catcher below it, and a `Wide` and an `ExtraWide` instruction; the result kind of each step |
-//! | `t1_step_family_*` | a family entry refuses an opcode of another family (an internal error), also after a prefix; [`family_of`](crate::tier::family_of) names exactly the members of the S4 design §11 row 4c |
+//! | `t1_step_family_*` | in builds with debug assertions, a family entry refuses an opcode of another family (an internal error), also after a prefix; [`family_of`](crate::tier::family_of) names exactly the members of the S4 design §11 row 4c |
 //! | `t1_step_sites_*` | `record_call` and `poll_loop` give TRUE at their site and an internal error at another slot |
 //! | `t1_step_tier_stats_*` | `Cx.tier_ops[OPS_T0]` counts each T0 instruction with the feature `tier-stats`, and nothing without it; a step counts nothing |
 //! | `t1_step_entries_refuse_*` | in builds with debug assertions, entries 14 and 16-20 refuse an `off` inside an instruction (the opcode byte after a prefix) with an internal error |
@@ -768,8 +768,12 @@ fn scales(id: usize) -> Vec<(Opcode, ep9_bytecode::OperandScale)> {
 /// A family entry runs only an opcode of its family: the Access entry at the `Ldar` of
 /// `id` is an internal error (an exception, the run goes on). After a prefix the test reads
 /// the opcode after it: the Access entry at the ExtraWide `LdaSmi` of `wide` names `LdaSmi`.
+/// Release builds do not check (T1 S6 head 2): the test does nothing there.
 #[test]
 fn t1_step_family_entry_refuses_another_family() {
+    if !cfg!(debug_assertions) {
+        return;
+    }
     for &d in Dispatch::ALL {
         let r = on_big_stack(move || {
             MODE.set((Calls::Step, Jumps::Stay));

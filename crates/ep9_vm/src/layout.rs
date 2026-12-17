@@ -545,15 +545,15 @@ pub const HEAP_TLAB_LIMIT: usize = ep9_heap::Heap::TLAB_LIMIT_OFFSET;
 // version (C-18: the table length is no VM_LAYOUT fact). The next free entry is 23 (offset 184).
 
 /// The [`RuntimeTable`] entries from 14 on (T1 stage S4b, the S4 design §4, §5, §9 and §11 row
-/// 5). They take `(cx, fp, off, ..)` and run `Runtime::enter` first, as entries 0-13 do. The
-/// step entries (`step1` and the family entries) have a new result rule (the S4 design §4):
+/// 5). They take `(cx, fp, off, ..)` and run `Runtime::enter` first, as entries 0-13 do (a plain
+/// step of 14, 18, 19 does not: as in T0). The step entries have their own result rule (§4):
 ///
 /// | Result | The next state |
 /// |---|---|
 /// | not 0 | frame `fp` at the next instruction; the result is the accumulator |
 /// | 0 | in `Cx::out_fp`, `Cx::out_pc` and the accumulator word [`CX_OUT_ACC`]: a jump, a frame push, a handler that `error::unwind` found in frame `fp` (form T: or below it), or the `Exit` stub after a return (the accumulator is the result) or after an exception that left frame `fp` (the accumulator is 0 and the exception is pending) |
 ///
-/// While a step entry runs, the return pc of a form N frame `fp` is the `Exit` stub (the
+/// While a step can leave `fp`, the return pc of a form N frame `fp` is the `Exit` stub (the
 /// entry-frame form), so no step goes below `fp`; form T keeps it (the CALL car). `run_t0`,
 /// `record_call` and `poll_loop` keep the old rule: 0 only with a pending exception.
 ///
@@ -587,11 +587,11 @@ pub struct RuntimeTableTail {
     /// feedback slot of the `JumpLoop` at `off`; the instruction must name it. True bits, or 0
     /// when the isolate terminates.
     pub poll_loop: RtFn1,
-    /// Entry 18, class F: `step1` for the number family only (`tier::Family::Number`); any
-    /// other opcode is an internal error (result 0 at the `Exit` stub). The step result rule.
+    /// Entry 18, class F: `step1` for the number family only (`tier::Family::Number`); debug
+    /// builds refuse any other opcode (an internal error: 0, the `Exit` stub). The step result rule.
     pub family_number: RtFn1,
-    /// Entry 19, class F: `step1` for the access family only (`tier::Family::Access`); any
-    /// other opcode is an internal error. The step result rule.
+    /// Entry 19, class F: `step1` for the access family only (`tier::Family::Access`); debug
+    /// builds refuse any other opcode, as entry 18. The step result rule.
     pub family_access: RtFn1,
     /// Entry 20, the construct seam of form N (route T1-CONSTRUCT-RECORD): runs the
     /// `Construct` instruction at `off` to its end with its T0 code: the T0 arm (the construct

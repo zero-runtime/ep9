@@ -1182,3 +1182,21 @@ pub(crate) fn nullish_pair_bits(l: u64, r: u64) -> Option<u32> {
     };
     Some(u32::from(h))
 }
+
+// ---- T1 S6 head 2: the slot of a record, for the lean steps (`interp::dsl::expand_step_op`) ---
+
+impl Rec {
+    /// The slot of the record.
+    #[inline(always)]
+    pub(crate) fn slot(self) -> FSlot {
+        FSlot((self.0 >> 32) as u32)
+    }
+}
+
+impl Pair {
+    /// The slot of the record.
+    #[inline(always)]
+    pub(crate) fn slot(self) -> FSlot {
+        self.s
+    }
+}

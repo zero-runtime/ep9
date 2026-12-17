@@ -2098,8 +2098,8 @@ fn step_exit(cx: &mut Cx, fp: *mut u64) -> u64 {
     crate::interp::dsl::step_result(cx, fp, core::ptr::null(), to)
 }
 
-/// `step1` and the family entries: [`enter`], the family test of the opcode at `off` (`None`:
-/// every opcode), then `step_one::step` with the return pc of `fp` from [`step_return_pc`].
+/// The generic step ([`step_generic`]) and the errors of [`step_lean`]: [`enter`], the family
+/// test (`None`: no test), then `step_one::step` with the return pc from [`step_return_pc`].
 ///
 /// # Safety
 /// As [`rt_step1`].
@@ -2227,7 +2227,7 @@ native_fns! {
     /// (`insn_start`).
     unsafe fn rt_step1(cx: *mut NativeCx, fp: *mut u64, off: u32, acc: u64) -> u64 {
         // SAFETY: caller contract.
-        unsafe { step_entry(cx, fp, off, acc, None) }
+        unsafe { step_lean(cx, fp, off, acc, None) }
     }
 
     /// [`RuntimeTableTail::run_t0`](crate::layout::RuntimeTableTail::run_t0).
@@ -2353,7 +2353,7 @@ native_fns! {
     /// (`insn_start`).
     unsafe fn rt_family_number(cx: *mut NativeCx, fp: *mut u64, off: u32, acc: u64) -> u64 {
         // SAFETY: caller contract.
-        unsafe { step_entry(cx, fp, off, acc, Some(crate::tier::Family::Number)) }
+        unsafe { step_lean(cx, fp, off, acc, Some(crate::tier::Family::Number)) }
     }
 
     /// [`RuntimeTableTail::family_access`](crate::layout::RuntimeTableTail::family_access).
@@ -2364,7 +2364,7 @@ native_fns! {
     /// (`insn_start`).
     unsafe fn rt_family_access(cx: *mut NativeCx, fp: *mut u64, off: u32, acc: u64) -> u64 {
         // SAFETY: caller contract.
-        unsafe { step_entry(cx, fp, off, acc, Some(crate::tier::Family::Access)) }
+        unsafe { step_lean(cx, fp, off, acc, Some(crate::tier::Family::Access)) }
     }
 }
 
@@ -2914,4 +2914,112 @@ fn push_error(cx: &mut Cx, fp: *mut u64, pc: Option<*const u8>) -> u64 {
     let a = crate::error::unwind(cx, fp, pc);
     let to = (cx.out_fp, cx.out_pc, a);
     crate::interp::dsl::step_result(cx, fp, core::ptr::null(), to)
+}
+
+// ---- T1 S6 head 2: the lean step entry (form 3L) -------------------------------------------
+//
+// At the end of the file, so no cited line above moves.
+//
+// ```text
+// T1 code --14, 18, 19--> step_lean(cx, fp, off, acc): the bound test; pc = code + off
+//   --> step_op::TABLE[*pc](cx, pc, fp, acc): a tail jump
+//         a hot opcode: the T0 fast body --> acc | Cx.out_* | step_cold
+//         any other byte: step_generic --> step_entry (enter, step_one::step)
+// ```
+//
+// The hit path of a hot opcode does not run `Runtime::enter`, as a T0 handler does not: a cold
+// body (and a fast body that allocates) publishes `fp` and saves the offset itself. It does not
+// change the return pc of a form N frame `fp` either: only a cold body can leave the frame, so
+// `step_cold` does it. So the plain steps of entries 14, 18 and 19 cost what their T0 fast body
+// costs, with no call in between.
+
+/// The step entries 14, 18 and 19: the step of the instruction at `off` through
+/// `interp::step_op::TABLE`. An `off` outside the bytecode is the internal error of
+/// [`step_entry`]. Debug builds also refuse an offset inside an instruction and an opcode that
+/// is not of `family` (`None`: every opcode); release builds take both on trust.
+///
+/// # Safety
+/// As [`rt_step1`].
+#[inline(always)]
+unsafe fn step_lean(
+    cx: *mut NativeCx,
+    fp: *mut u64,
+    off: u32,
+    acc: u64,
+    family: Option<crate::tier::Family>,
+) -> u64 {
+    let fi = FrameRef(fp).info();
+    // The function of a frame that T1 code runs is a bytecode function (caller contract).
+    if off >= fi.code_len || (cfg!(debug_assertions) && step_refused(fp, off, family)) {
+        core::hint::cold_path();
+        let family = family.filter(|_| cfg!(debug_assertions));
+        // SAFETY: caller contract; it gives the internal error.
+        return unsafe { step_entry(cx, fp, off, acc, family) };
+    }
+    let pc = fi.code.wrapping_add(off as usize);
+    // SAFETY: `off < code_len`, so `pc` lies in the bytecode of `fp`.
+    let op = unsafe { *pc };
+    // SAFETY: caller contract: `cx` came from `&mut Cx` (`enter_native`), whose borrow is not
+    // used while native code runs; `pc` is an instruction start of verified code in the live top
+    // frame `fp`.
+    unsafe { crate::interp::step_op::TABLE[op as usize](&mut *cx.cast::<Cx>(), pc, fp, acc) }
+}
+
+/// Debug builds: whether [`step_entry`] refuses the step at `off` (`off` < `code_len`).
+fn step_refused(fp: *mut u64, off: u32, family: Option<crate::tier::Family>) -> bool {
+    #[cfg(debug_assertions)]
+    {
+        let fi = FrameRef(fp).info();
+        // SAFETY: as in `site_insn`.
+        let code = unsafe { core::slice::from_raw_parts(fi.code, fi.code_len as usize) };
+        let op = ep9_bytecode::decode_at(code, off).map(|i| i.opcode);
+        !insn_start(fp, off)
+            || family.is_some_and(|f| op.ok().and_then(crate::tier::family_of) != Some(f))
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = (fp, off, family);
+        false
+    }
+}
+
+crate::interp::dsl::handler! {
+    /// The entry of `interp::step_op::TABLE` for every byte that is not on the lean step list
+    /// (`interp::dsl::if_hot`): the whole generic step ([`step_entry`]).
+    ///
+    /// # Safety
+    /// `pc` is an instruction start of verified code in the live top frame `fp`.
+    #[inline(never)]
+    pub(crate) fn step_generic(cx, pc, fp, acc) {
+        let off = (pc.addr() - FrameRef(fp).info().code.addr()) as u32;
+        // SAFETY: caller contract; `pc` is `code + off`.
+        unsafe { step_entry(core::ptr::from_mut(cx).cast(), fp, off, acc, None) }
+    }
+}
+
+/// The cold body `cold` (of `interp::match_loop::cold`) of the instruction of `len` bytes at
+/// `pc`, for a lean step: with the return pc of `fp` from [`step_return_pc`], as [`step_entry`]
+/// runs it. Gives the step result.
+///
+/// # Safety
+/// `pc` is an instruction start of verified code in the live top frame `fp`, and `cold` is the
+/// cold body of its opcode.
+#[cold]
+#[inline(never)]
+pub(crate) unsafe fn step_cold(
+    cx: &mut Cx,
+    pc: *const u8,
+    fp: *mut u64,
+    acc: u64,
+    cold: unsafe fn(&mut Cx, *const u8, *mut u64, u64) -> u64,
+    len: usize,
+) -> u64 {
+    // SAFETY: `fp` is the live frame of the caller; the cold body pushes frames above it only.
+    let saved = unsafe { step_return_pc(fp) };
+    // SAFETY: caller contract.
+    let acc = unsafe { cold(cx, pc, fp, acc) };
+    // SAFETY: as above.
+    unsafe { restore_return_pc(fp, saved) };
+    let to = (cx.out_fp, cx.out_pc, acc);
+    crate::interp::dsl::step_result(cx, fp, pc.wrapping_add(len), to)
 }

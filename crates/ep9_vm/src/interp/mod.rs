@@ -701,3 +701,13 @@ fn construct_throw_pc(caller: *mut u64, ret: *const u8) -> *const u8 {
         ret.wrapping_sub(1)
     }
 }
+
+// ---- T1 S6 head 2: the lean steps, at the file end, so no cited line moves -------------------
+
+/// One step function per hot opcode, and the table that the step entries of T1 code jump
+/// through (`dsl::expand_step_op`, `native::step_lean`). Not `ep9h__` handlers.
+pub(crate) mod step_op {
+    use super::*;
+    use crate::interp::dsl::expand_step_op;
+    ep9_bytecode::for_each_opcode!(expand_step_op[]);
+}
