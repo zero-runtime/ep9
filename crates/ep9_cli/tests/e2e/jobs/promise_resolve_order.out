@@ -1,0 +1,17 @@
+true
+Sub
+Sub
+sync
+value 2
+thenable then
+rejected 4
+finally
+t1
+thenable 3
+t2
+sub 1
+t3
+await 5 1 6
+after finally 7
+t4
+t5

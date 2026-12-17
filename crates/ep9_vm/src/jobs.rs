@@ -8,6 +8,7 @@
 //!                                              rejected head ──> record <─> ... <── rejected tail (both ways)
 //!                                              async modules: ELEMENTS [n, MODULE ..] (module.rs)
 //!                                              async waiters: record ──> record ──> ... (TA-4)
+//!                                              then key: the atom `then`, cached
 //!                                              settling_derived: a mark, not a root ([`js_on_stack`])
 //!                                              resuming_await: a mark, no root ([`js_on_stack`])
 //!                                              closure slots: (address, length) -> FunctionInfo
@@ -71,14 +72,20 @@ pub(crate) mod promise {
 /// (`Cx::perform_await`, ASYNC-AWAIT-FAST) has no capability, and both handler slots hold the
 /// async function or async generator object in place of the two closures of Await: the job
 /// resumes that object itself (`Cx::resume_await`). JS never sees a reaction, and such an
-/// object is not callable, so no other reaction holds one there.
+/// object is not callable, so no other reaction holds one there. The reaction of a fast
+/// `finally` (`Cx::promise_finally_fast`, PROMISE-FINALLY-FAST) has the promise of the call in
+/// PROMISE, the realm record in RESOLVE, the int32 [`reaction::FINALLY`] in REJECT, and
+/// onFinally in both handler slots: its job runs `Cx::finally_reaction_job`.
 pub(crate) mod reaction {
     /// `[[Capability]].[[Promise]]` (undefined: no capability).
     pub const PROMISE: usize = 0;
     /// `[[Capability]].[[Resolve]]`.
     pub const RESOLVE: usize = 1;
-    /// `[[Capability]].[[Reject]]`.
+    /// `[[Capability]].[[Reject]]`, or the int32 [`FINALLY`].
     pub const REJECT: usize = 2;
+    /// The value of [`REJECT`] in the reaction of a fast `finally` (a reject function is an
+    /// object, and the realm record of PROMISE-SPECIES-FAST is no int32).
+    pub const FINALLY: i32 = 1;
     /// `[[Handler]]` of the Fulfill reaction (undefined: empty).
     pub const ON_FULFILLED: usize = 3;
     /// `[[Handler]]` of the Reject reaction (undefined: empty).
@@ -92,7 +99,7 @@ pub(crate) mod reaction {
 /// the entries of an ELEMENTS list (one cell, `object::list_get`; ASYNC-AWAIT-FAST: a job is
 /// made at each `await` step, and a slot object would be two cells).
 pub(crate) mod job {
-    /// An int32: [`REACTION`], [`THENABLE`], [`CALLBACK`] or [`AWAIT`].
+    /// An int32: [`REACTION`], [`THENABLE`], [`CALLBACK`], [`AWAIT`], [`FINALLY`] or [`SETTLE`].
     pub const KIND: usize = 0;
     pub const A: usize = 1;
     pub const B: usize = 2;
@@ -115,6 +122,15 @@ pub(crate) mod job {
     /// argument, C = true for the Reject reaction. No reaction record: PerformPromiseThen
     /// would enqueue its job at once, and nothing else reads it.
     pub const AWAIT: i32 = 3;
+    /// The second and third job of a fast `finally` in one (`Cx::finally_value_job`,
+    /// PROMISE-FINALLY-FAST): A = the promise that `finally` gave, B = the value that passes
+    /// through, C = the realm record of `finally`. The 2 jobs of the spec steps are always next
+    /// to each other in the queue, so no job can run between them. One interrupt budget unit
+    /// fewer per `finally` (not visible to JS).
+    pub const FINALLY: i32 = 4;
+    /// The last job of a fast `finally`: A, B and C as for [`FINALLY`]. It resolves A with B in
+    /// the realm C (`Cx::settle_derived`).
+    pub const SETTLE: i32 = 5;
 }
 
 /// The state that a pair of resolving functions shares (CreateResolvingFunctions,
@@ -161,11 +177,12 @@ pub(crate) mod async_waiter {
 }
 
 /// The roots of the job state: the two lists (head and tail each), the list of the modules
-/// whose async evaluation may still be pending (`module.rs`) and the chain of async waiters.
-/// Also state that is not a root (the trace skips it): the marks `settling_derived`
-/// (PROMISE-SPECIES-FAST) and `resuming_await`, and the closure slots (ASYNC-AWAIT-FAST).
-/// They sit here, behind the `Rc`, so `Runtime` keeps its size and the offsets that handler
-/// code reads in it.
+/// whose async evaluation may still be pending (`module.rs`), the chain of async waiters and
+/// the cached atom `then` ([`JobState::then_key`]).
+/// Also state that is not a root (the trace skips it): the marks `settling_derived` (set by
+/// each caller of `JobState::set_settling_derived`) and `resuming_await`, and the closure
+/// slots (ASYNC-AWAIT-FAST). They sit here, behind the `Rc`, so `Runtime` keeps its size and
+/// the offsets that handler code reads in it.
 struct JobRoots {
     queue_head: Cell<u64>,
     queue_tail: Cell<u64>,
@@ -173,11 +190,13 @@ struct JobRoots {
     rejected_tail: Cell<u64>,
     async_modules: Cell<u64>,
     async_waiters: Cell<u64>,
-    /// True while `Cx::settle_derived` (PROMISE-SPECIES-FAST) runs the steps of a resolving
-    /// function that `then` did not make: it stands for that function's host frame, so
-    /// [`js_on_stack`] is true there as in the call of the function (a tracker hook that the
-    /// settle runs gets the Error of a checkpoint with JS on the stack). Here, behind the
-    /// `Rc`, so `Runtime` keeps its size and the offsets that handler code reads in it.
+    /// The atom `then`, or undefined before its first use.
+    then_key: Cell<u64>,
+    /// True while fast steps run in place of a host function that the spec steps call: in a
+    /// job or not, each caller of `set_settling_derived` (`Cx::settle_derived` of
+    /// PROMISE-SPECIES-FAST is one). It stands for that host frame, so [`js_on_stack`] is true
+    /// there as in the call (a tracker hook gets the Error of a checkpoint with JS on the
+    /// stack). It sits here, behind the `Rc`, for the reason in the doc of this struct.
     settling_derived: Cell<bool>,
     /// True while a reaction job resumes an async function or an async generator after an
     /// `await` with no closure (`Cx::resume_await`): it stands for the host frame of the
@@ -220,6 +239,7 @@ impl JobRoots {
     fn trace(&self, t: &mut Tracer<'_>) {
         t.visit_bits(self.async_modules.get());
         t.visit_bits(self.async_waiters.get());
+        t.visit_bits(self.then_key.get());
         #[cfg(test)]
         if NEGATIVE_CONTROL_UNTRACED_QUEUE.with(Cell::get) {
             return;
@@ -267,6 +287,7 @@ impl JobState {
             rejected_tail: Cell::new(UNDEFINED),
             async_modules: Cell::new(UNDEFINED),
             async_waiters: Cell::new(UNDEFINED),
+            then_key: Cell::new(UNDEFINED),
             settling_derived: Cell::new(false),
             resuming_await: Cell::new(false),
             closure_slots: [const { Cell::new(ClosureSlot::EMPTY) }; CLOSURE_SLOTS],
@@ -288,6 +309,15 @@ impl JobState {
 
     pub fn set_async_waiters(&self, v: u64) {
         self.roots.async_waiters.set(v);
+    }
+
+    /// The atom `then` (a root), or undefined before `Cx::then_key` filled it.
+    pub fn then_key(&self) -> u64 {
+        self.roots.then_key.get()
+    }
+
+    pub fn set_then_key(&self, v: u64) {
+        self.roots.then_key.set(v);
     }
 
     /// The isolate's waiter-list agent.
@@ -354,8 +384,8 @@ impl JobState {
         self.tracker.set(t);
     }
 
-    /// Sets the mark `settling_derived` (in the roots) to `on`; gives the value it had
-    /// (`Cx::settle_derived` puts it back after the settle, on its `Err` path too).
+    /// Sets the mark `settling_derived` (in the roots) to `on`; gives the value it had. Each
+    /// caller puts that value back after its steps, also on an `Err` path (the mark may be on).
     pub fn set_settling_derived(&self, on: bool) -> bool {
         self.roots.settling_derived.replace(on)
     }
@@ -393,10 +423,10 @@ impl JobState {
     }
 }
 
-/// True if JS is on the VM stack, or a reaction job runs the steps of a resolving function that
-/// `then` did not make (`Cx::settle_derived`), or a reaction job resumes an async function or
-/// an async generator after an `await` (`Cx::resume_await`): each mark stands for the host
-/// frame of the function that ran there before (PROMISE-SPECIES-FAST, ASYNC-AWAIT-FAST).
+/// True if JS is on the VM stack, or fast steps run in place of a host function that the spec
+/// steps call (the mark `settling_derived`: `Cx::settle_derived` and each other caller of
+/// `JobState::set_settling_derived`), or a reaction job resumes an async function or an async
+/// generator after an `await` (`Cx::resume_await`): each mark stands for that host frame.
 /// The test of the steps that need an empty JS stack (`Cx::perform_microtask_checkpoint`,
 /// `Cx::cleanup_finalization_registries`, and the checkpoint of a module run).
 pub(crate) fn js_on_stack(rt: &Runtime) -> bool {

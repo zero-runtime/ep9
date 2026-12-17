@@ -573,6 +573,96 @@ fn untraced_job_roots_die_at_a_full_collection() {
     }
 }
 
+/// Resolves a promise with a plain object below a pad: the Get of its `then` fills the key cell
+/// (`JobState::then_key`). Gives a weak handle on that atom.
+#[inline(never)]
+fn then_atom_of_a_resolve(iso: &mut Isolate) -> ep9_heap::WeakHandle {
+    below_a_pad(|| {
+        assert_eq!(iso.rt.jobs.then_key(), UNDEFINED, "empty before its use");
+        iso.with_cx(|cx| {
+            let p = cx.new_promise(Local::null());
+            let (res, _) = cx.create_resolving_functions(p);
+            let o = cx.new_object();
+            cx.call(res, Local::undefined(), &[o.into()])?;
+            assert_eq!(cx.promise_state(p)?, PromiseState::Fulfilled);
+            Ok(())
+        })
+        .unwrap();
+        let key = iso.rt.jobs.then_key();
+        assert_ne!(key, UNDEFINED, "the resolve filled the cell");
+        iso.rt.heap.new_weak(crate::runtime::val(key))
+    })
+}
+
+/// True if the cell of `h` is alive. Read below a pad, from the handle table only.
+#[inline(never)]
+fn cell_alive(iso: &Isolate, h: ep9_heap::WeakHandle) -> bool {
+    below_a_pad(|| std::hint::black_box(iso.rt.heap.weak(h)).is_some())
+}
+
+/// The cached atom `then` (`JobState::then_key`) is a root: the atom table is weak, and in this
+/// isolate (no Promise table) nothing else holds the atom after the resolve that interned it.
+/// It lives over a full collection, and a later resolve with a thenable finds the `then` of
+/// that object and calls it. Negative control (plan rule 8): with the cell emptied, the next
+/// collection frees the atom, so the trace of the cell is all that keeps it. No freed cell is
+/// read. It runs in S0 and in S1.
+#[test]
+fn the_cached_then_atom_is_a_root_of_the_job_state() {
+    fn new_isolate(generational: bool, stress: bool) -> Isolate {
+        let mut c = config(Dispatch::DEFAULT, stress);
+        c.heap.generational = generational;
+        let mut iso = isolate(c);
+        iso.register_host_function("then_impl", 2, thenable_then);
+        take_output();
+        iso
+    }
+    for (generational, stress) in [(false, false), (false, true), (true, false), (true, true)] {
+        let label = format!("generational={generational} stress={stress}");
+        let traced = label.clone();
+        on_big_stack(move || {
+            let mut iso = new_isolate(generational, stress);
+            let atom = then_atom_of_a_resolve(&mut iso);
+            collect(&iso);
+            assert!(cell_alive(&iso, atom), "the cell keeps its atom ({traced})");
+            iso.with_cx(|cx| {
+                let print = cx.global_binding("print")?.expect("print");
+                let then = cx.global_binding("then_impl")?.expect("then_impl");
+                let t = cx.new_object();
+                cx.set(t, "then", then, true)?;
+                let p = cx.new_promise(Local::null());
+                let (res, _) = cx.create_resolving_functions(p);
+                cx.call(res, Local::undefined(), &[t.into()])?;
+                assert_eq!(
+                    cx.promise_state(p)?,
+                    PromiseState::Pending,
+                    "the then of the object runs in a job ({traced})"
+                );
+                cx.perform_promise_then(p, print, Local::undefined(), None);
+                Ok(())
+            })
+            .unwrap();
+            iso.perform_microtask_checkpoint().unwrap();
+            assert_eq!(take_output(), ["via-then"], "{traced}");
+            iso.collect_garbage();
+            iso.verify_heap().unwrap();
+        });
+        on_big_stack(move || {
+            let mut iso = new_isolate(generational, stress);
+            let atom = then_atom_of_a_resolve(&mut iso);
+            collect(&iso);
+            assert!(cell_alive(&iso, atom), "in the cell: alive ({label})");
+            iso.rt.jobs.set_then_key(UNDEFINED);
+            collect(&iso);
+            assert!(
+                !cell_alive(&iso, atom),
+                "out of the cell: the atom must die ({label})"
+            );
+            iso.collect_garbage();
+            iso.verify_heap().unwrap();
+        });
+    }
+}
+
 // ---- M2-P4-RF1: termination drops the queue (Q1, Q2); "handle" unlinks (Q3) -------------
 
 thread_local! {

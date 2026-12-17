@@ -920,3 +920,5 @@ embed (not core): pub const fn family_of(ep9_bytecode::Opcode) -> Option<Family>
 abi: impl<'s> Cx<'s> :: pub fn run_script_from_code_units(&mut self, VerifiedUnit, &str, &[u16]) -> JsResult<Local<'s>>
 embed (not core): impl Isolate :: pub fn set_import_meta_hook(&mut self, Option<for<'s> fn(&mut Cx<'s>, Local<'s, JsObject>, &str) -> JsResult<()>>)
 abi: impl<'s> Cx<'s> :: pub fn create_iterator_result(&mut self, impl Into<Local<'s>>, bool) -> Local<'s, JsObject>
+abi: impl<'s> Cx<'s> :: pub fn promise_reject(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>) -> JsResult<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub fn promise_finally_fast(&mut self, Local<'s, JsObject>, impl Into<Local<'s>>) -> Option<Local<'s, JsObject>>

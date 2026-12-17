@@ -10,8 +10,10 @@
 //! the job queue and its checkpoint: ep9_vm (`Isolate::with_cx_checkpoint` drains it)
 //! then on an ordinary %Promise% promise: promise_species_is_intrinsic (the guard), then
 //!   perform_promise_then_derived (PROMISE-SPECIES-FAST: no Get of `constructor`, no
-//!   `@@species` getter call, no resolving functions); `catch` and `finally` reach it
-//!   through their Invoke of `then`
+//!   `@@species` getter call, no resolving functions); `catch` reaches it through its
+//!   Invoke of `then`
+//! finally of a plain promise: promise_finally_fast (PROMISE-FINALLY-FAST: one reaction, no
+//!   closure; its jobs are in ep9_vm); else the 2 closures and the Invoke of `then`
 //! ```
 //!
 //! Lists that outlive one call (the values of `Promise.all`, the errors of `Promise.any`)
@@ -991,12 +993,10 @@ fn reject<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    // 1-2. Let C be the this value; let promiseCapability be ? NewPromiseCapability(C).
-    let cap = cx.new_promise_capability(this)?;
-    // 3. Perform ? Call(promiseCapability.[[Reject]], undefined, « r »).
-    cx.call(cap.reject, Local::undefined(), &[args.get(0)])?;
-    // 4. Return promiseCapability.[[Promise]].
-    Ok(cap.promise.value())
+    // 1. Let C be the this value. 2-4. NewPromiseCapability(C), a call of its reject function
+    // with r, its promise (`Cx::promise_reject`: for %Promise% a new promise rejected in
+    // place, PROMISE-RESOLVE-FAST).
+    cx.promise_reject(this, args.get(0))
 }
 
 /// Promise.resolve ( x ) (§27.2.4.7).
@@ -1131,6 +1131,11 @@ fn finally<'s>(
 ) -> JsResult<Local<'s>> {
     // 1-2. Let promise be the this value; if it is not an Object, throw a TypeError.
     let p = this_object(cx, this, "Promise.prototype.finally")?;
+    // PROMISE-FINALLY-FAST: steps 3-7 with no closure, if `then` and the species path of the
+    // promise are the built-in ones and onFinally is callable. Else the steps below.
+    if let Some(d) = cx.promise_finally_fast(p, args.get(0)) {
+        return Ok(d.value());
+    }
     // 3. Let C be ? SpeciesConstructor(promise, %Promise%).
     let c = species_constructor(cx, p, IntrinsicId::Promise)?;
     let on_finally = args.get(0);
