@@ -1,0 +1,2 @@
+FOLD raytrace-private-class-fields.ep9 ep9: 33749 samples (18523 with a stack), unresolved 0.1%, top property 59.4%, call 14.0%, arith 8.4%, move 7.2%
+perf data MB 272
