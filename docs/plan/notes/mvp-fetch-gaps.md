@@ -2,8 +2,8 @@
 
 Status: the gap ledger of the first cut of the fetch classes and the small globals in
 `crates/ep9_rt` (R40 W2-1, W2-2; the HONO-SET programs 1-73 of W2-3). One row per known
-difference from node v24.22.1 (undici 7.30.1). Paths only (no line cites). The DL row is
-FETCH-CUT-1.
+difference from node v24.22.1 (undici 7.30.1). Paths only (no line cites). The DL rows are
+FETCH-CUT-1 (G1 to G20) and HONO-SET-1 (G21 to G29).
 
 ## Differences
 
@@ -35,6 +35,9 @@ FETCH-CUT-1.
 | G24 | the parts of hono that use `crypto`: etag, jwt, jwk, signed cookies, the default hash of basic-auth and bearer-auth, the default id of request-id, the default nonce of secure-headers | `crypto.subtle`, `getRandomValues`, `randomUUID` | no `crypto` global. Programs 58, 67 and 68 give their own nonce or `hashFunction`, or use `verifyUser` and `verifyToken` | not in MVP-2 (R40) |
 | G25 | `hono/proxy`; `c.req.raw.signal`; the clone of a request whose body was read (`cloneRawRequest`) | `fetch()`, AbortSignal | `fetch` is absent (G13), `signal` throws (G5) | with G5 and G13 |
 | G26 | `hono/context-storage` | `AsyncLocalStorage` of `node:async_hooks` | no `node:async_hooks` module | not in MVP-2 (R40) |
+| G27 | the parts of hono that write a stream: `hono/streaming` (`stream`, `streamText`, `streamSSE`), `hono/compress`, `hono/jsx/streaming` | `ReadableStream`, `TransformStream`, `CompressionStream` | no such globals: the request answers 500 (`ReferenceError`); `renderToReadableStream` throws the same error | with G7. Not in MVP-2 (R40) |
+| G28 | the old body handle of a Request that a new Request took (`h = a.body; b = new Request(a)`), after a read of `b` | unlocked: `h.locked` is false and `h.cancel()` resolves | stays locked: `h.locked` is true and `h.cancel()` rejects `ERR_INVALID_STATE` | none (no use seen: `hono/mount` gives the old Request as the init, and there both reject) |
+| G29 | the other parts of the R40 list: the globals `AbortController`, `File` and `WebSocket`; a TypeScript source file as the entry | present; node strips the types | absent; a SyntaxError (an app is built to JS first). `caches` is absent in node too, so `hono/cache` does the same in both | not in MVP-2 (R40) |
 
 ## WPT (information, not a gate)
 
