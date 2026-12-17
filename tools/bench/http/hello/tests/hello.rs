@@ -1,14 +1,14 @@
 //! The hello server end to end: the test starts the binary on port 0 (it binds 127.0.0.1:0 and
 //! prints the real port) and talks HTTP/1.1 to it. Every socket has a 5 s read and write
-//! timeout; the start has a 10 s limit; the child is killed through its own `Child` handle (the
-//! PID this test started) by a drop guard.
+//! timeout; the start and the usage exits have a 10 s limit; the child is killed through its own
+//! `Child` handle (the PID this test started) by a drop guard.
 
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::TcpStream;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const ANSWER: &[u8] =
     b"HTTP/1.1 200 OK\r\ncontent-type: text/plain; charset=UTF-8\r\ncontent-length: 2\r\n\r\nHi";
@@ -27,7 +27,13 @@ impl Drop for Server {
 }
 
 fn start() -> Server {
+    start_with(&[])
+}
+
+/// Starts the server with `opts` before the port.
+fn start_with(opts: &[&str]) -> Server {
     let mut child = Command::new(env!("CARGO_BIN_EXE_ep9-http-hello"))
+        .args(opts)
         .arg("0")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -119,4 +125,77 @@ fn connection_close_ends_the_connection() {
     let mut all = Vec::new();
     c.read_to_end(&mut all).expect("read to the end");
     assert_eq!(all, ANSWER);
+}
+
+#[test]
+fn workers_answer_seven_open_connections() {
+    let s = start_with(&["--workers=3"]);
+    let mut cs: Vec<TcpStream> = (0..7).map(|_| connect(&s)).collect();
+    for _ in 0..3 {
+        for c in &mut cs {
+            c.write_all(GET).unwrap();
+            read_answers(c, 1);
+        }
+    }
+    // All 7 at once: every request is out before the first answer is read.
+    for c in &mut cs {
+        c.write_all(GET).unwrap();
+    }
+    for c in &mut cs {
+        read_answers(c, 1);
+    }
+}
+
+#[test]
+fn workers_close_and_post() {
+    let s = start_with(&["--workers=2"]);
+    // 2 connections of each form, so each form runs on both workers.
+    for _ in 0..2 {
+        let mut c = connect(&s);
+        c.write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        let mut all = Vec::new();
+        c.read_to_end(&mut all).expect("read to the end");
+        assert_eq!(all, ANSWER);
+    }
+    for _ in 0..2 {
+        let mut c = connect(&s);
+        c.write_all(b"POST /json HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 17\r\n\r\n{\"hello\":\"world\"}")
+            .unwrap();
+        read_answers(&mut c, 1);
+        c.write_all(GET).unwrap();
+        read_answers(&mut c, 1);
+    }
+}
+
+#[test]
+fn usage_errors_exit_2() {
+    for args in [
+        &["--workers=0", "0"][..],
+        &["--workers=1", "0"],
+        &["--workers=65", "0"],
+        &["--workers=x", "0"],
+        &["--workers=3"],
+        &["0", "0"],
+        &[],
+    ] {
+        let child = Command::new(env!("CARGO_BIN_EXE_ep9-http-hello"))
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("start ep9-http-hello");
+        // The drop guard kills a child that serves in place of the usage exit.
+        let mut s = Server { child, port: 0 };
+        let end = Instant::now() + Duration::from_secs(10);
+        let status = loop {
+            if let Some(st) = s.child.try_wait().expect("try_wait") {
+                break st;
+            }
+            assert!(Instant::now() < end, "{args:?}: no exit in 10 s");
+            thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(status.code(), Some(2), "{args:?}");
+    }
 }

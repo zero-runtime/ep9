@@ -17,10 +17,12 @@
 #   bash scripts/http-bench-check.sh n0 <hello path>
 #     1 the kit tests (node --test n0.test.mjs)
 #     2 n0.mjs check: the node server (NODE_ENV=production) on HR1-HR5; then node and the hello
-#       server on HR1 (the hello answer must be node's HR1 answer)
+#       server on HR1, with 1 runtime and with 6 workers (both answers must be node's HR1 answer)
 #     3 n0.mjs rounds: node against node-aa, routes HR1,HR4, row 1core=2 (no pin with no
-#       taskset), client 8-15 (none below 16 cpus), warm 1, measure 1, rounds 6; n0.mjs headroom:
-#       rounds 3, warm 1, measure 1; summary
+#       taskset), client 8-15 (none below 16 cpus), warm 1, measure 1, rounds 6; the 2 hello runs,
+#       rounds 3 and warm 1 each: n0.mjs kfloor (cpu 2, measure 1) and n0.mjs capacity (6 workers
+#       on cpus 2-7, none below 16 cpus; measure 2, so that the CPU use has 7 samples); summary; on
+#       a pinned host the summary must say which side was the limit
 # Each line names node's binary and its sha256 (the pin check of the VM jobs). Each step has a
 # time limit (timeout). The run goes on after a failed step and prints each
 # result; the exit is 0 only when every step passed (every text equal, no cell REFUSED or FAILED).
@@ -146,7 +148,7 @@ check_b0() {
 }
 
 check_n0() {
-  local hello oha="$kit/.bin/oha" row client cpus
+  local hello oha="$kit/.bin/oha" row client cap cpus
   hello="$(abspath "$1")"
   [ -x "$hello" ] || { failstep "the hello server $hello is not an executable file"; return; }
   [ -x "$oha" ] || { failstep "no $oha: run bash scripts/sync-http-bench.sh all first"; return; }
@@ -163,15 +165,15 @@ check_n0() {
   else
     cat "$work/check1.txt"; failstep "2 n0.mjs check: the node server on HR1-HR5"
   fi
-  if timeout -k 10 120 "$NODE" "$kit/n0.mjs" check "${srv[@]}" --server "hello=$hello" --routes HR1 --env NODE_ENV=production \
-    --work "$work/check2" > "$work/check2.txt" 2>&1; then
-    cat "$work/check2.txt"; pass "2 n0.mjs check: the hello server answers HR1 as node does"
+  if timeout -k 10 120 "$NODE" "$kit/n0.mjs" check "${srv[@]}" --server "hello=$hello" --server "hello-6=$hello,--workers=6" --routes HR1 \
+    --env NODE_ENV=production --work "$work/check2" > "$work/check2.txt" 2>&1; then
+    cat "$work/check2.txt"; pass "2 n0.mjs check: the hello server (1 runtime, 6 workers) answers HR1 as node does"
   else
-    cat "$work/check2.txt"; failstep "2 n0.mjs check: the hello server answers HR1 as node does"
+    cat "$work/check2.txt"; failstep "2 n0.mjs check: the hello server (1 runtime, 6 workers) answers HR1 as node does"
   fi
   cpus="$(getconf _NPROCESSORS_ONLN 2> /dev/null || echo 1)"
   if command -v taskset > /dev/null; then row=1core=2; else row=1core=none; step "NOTE no taskset: no cpu pin"; fi
-  if [ "$cpus" -ge 16 ] && command -v taskset > /dev/null; then client=8-15; else client=none; step "NOTE $cpus cpus: no client pin"; fi
+  if [ "$cpus" -ge 16 ] && command -v taskset > /dev/null; then client=8-15 cap=2-7; else client=none cap=none; step "NOTE $cpus cpus: no client pin"; fi
   if timeout -k 10 600 "$NODE" "$kit/n0.mjs" rounds "${srv[@]}" --server "node-aa=$NODE,$kit/serve-node.mjs" --routes HR1,HR4 \
     --row "$row" --client-cpus "$client" --oha "$oha" --warm 1 --measure 1 --rounds 6 --env NODE_ENV=production \
     --work "$work/rounds" --out "$work/n0.json" 2> "$work/rounds.err"; then
@@ -179,18 +181,32 @@ check_n0() {
   else
     tail -20 "$work/rounds.err"; failstep "3 n0.mjs rounds: exit not 0 (a REFUSED server, a FAILED run, or an error)"
   fi
-  if timeout -k 10 300 "$NODE" "$kit/n0.mjs" headroom --hello "$hello" --cpus "${row#1core=}" --client-cpus "$client" --oha "$oha" \
-    --warm 1 --measure 1 --rounds 3 --work "$work/headroom" --out "$work/headroom.json" 2> "$work/headroom.err"; then
-    pass "3 n0.mjs headroom: 3 runs"
+  if timeout -k 10 300 "$NODE" "$kit/n0.mjs" kfloor --hello "$hello" --cpus "${row#1core=}" --client-cpus "$client" --oha "$oha" \
+    --warm 1 --measure 1 --rounds 3 --work "$work/kfloor" --out "$work/kfloor.json" 2> "$work/kfloor.err"; then
+    pass "3 n0.mjs kfloor: 3 runs (hello on 1 core)"
   else
-    tail -20 "$work/headroom.err"; failstep "3 n0.mjs headroom"
+    tail -20 "$work/kfloor.err"; failstep "3 n0.mjs kfloor"
+  fi
+  if timeout -k 10 300 "$NODE" "$kit/n0.mjs" capacity --hello "$hello" --cpus "$cap" --client-cpus "$client" --oha "$oha" \
+    --warm 1 --measure 2 --rounds 3 --work "$work/capacity" --out "$work/capacity.json" 2> "$work/capacity.err"; then
+    pass "3 n0.mjs capacity: 3 runs (hello workers on cpus $cap)"
+  else
+    tail -20 "$work/capacity.err"; failstep "3 n0.mjs capacity"
   fi
   if [ -f "$work/n0.json" ]; then
     local hr=()
-    [ -f "$work/headroom.json" ] && hr=(--headroom "$work/headroom.json")
+    [ -f "$work/kfloor.json" ] && hr+=(--kfloor "$work/kfloor.json")
+    [ -f "$work/capacity.json" ] && hr+=(--capacity "$work/capacity.json")
     echo "HTTP-CHECK n0: CHECK RUN, NOT A READ (tiny sizes on a shared host; the numbers and words are information only)"
     timeout -k 10 60 "$NODE" "$kit/n0.mjs" summary --n0 "$work/n0.json" ${hr[@]+"${hr[@]}"} --a node --b node-aa \
       --txt "$work/n0-summary.txt" --json "$work/n0-summary.json" || failstep "3 n0.mjs summary"
+    if [ "$cap" != none ]; then
+      if grep -E '(client|server)-limited' "$work/n0-summary.txt" > /dev/null 2>&1; then
+        pass "3 the summary says which side was the limit of the capacity runs"
+      else
+        failstep "3 the summary does not say which side was the limit of the capacity runs (no CPU numbers)"
+      fi
+    fi
   fi
 }
 
