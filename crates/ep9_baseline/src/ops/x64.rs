@@ -13,8 +13,8 @@ use ep9_masm::enc::x64::{
 use ep9_masm::{Arch, Assembler, Form, Label, Target};
 
 use super::{
-    Arg, Base, Bit, Cc, F, FOp, NumberBits, OpError, OpResult, Ops, R, SmiField, UnwindReg,
-    UnwindRow, count32, small, top_run,
+    Arg, Base, Bit, Cc, F, FOp, NumberBits, OpError, OpResult, Ops, PolyFacts, R, SmiField,
+    UnwindReg, UnwindRow, count32, small, top_run,
 };
 
 /// The isolate register.
@@ -832,6 +832,25 @@ impl Ops for X64 {
             disp: small(u64::from(at))?,
         };
         self.put_r(e::mov_store_x(m, reg(src)))
+    }
+
+    fn poly_case(&mut self, cell: R, id: R, p: PolyFacts, miss: Label) -> OpResult {
+        let (t, next, hit) = (reg(cell), self.asm.new_label(), self.asm.new_label());
+        let at = |n: u32| small(u64::from(n));
+        self.put(e::lea(S1, Mem::new(t, at(p.count * p.size)?)));
+        self.bind(next)?;
+        self.put(e::mov_load32(S0, Mem::new(t, at(p.cases)?)));
+        self.put(e::add_ri(t, at(p.size)?));
+        self.put(e::cmp_r32(S0, reg(id)));
+        self.jcc(Cc::Eq, hit)?;
+        self.put(e::cmp(t, S1));
+        self.jcc(Cc::Ne, next)?;
+        self.jmp(miss)?;
+        self.bind(hit)?;
+        // The case before the pointer.
+        let back = at(p.cases + p.handler)? - at(p.size)?;
+        self.put(e::mov_load(t, Mem::new(t, back)));
+        Ok(())
     }
 }
 

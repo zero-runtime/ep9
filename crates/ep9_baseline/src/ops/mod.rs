@@ -131,6 +131,20 @@ pub enum Bit {
     Xor,
 }
 
+/// The POLY_IC cell of a named access with 2 to 4 shapes: `count` cases of `size` bytes from
+/// `cases` on, each with its key first and its handler at `handler`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PolyFacts {
+    /// The byte offset of case 0.
+    pub cases: u32,
+    /// The bytes of 1 case.
+    pub size: u32,
+    /// The byte offset of the handler in a case.
+    pub handler: u32,
+    /// The number of cases.
+    pub count: u32,
+}
+
 /// The encoding of a smi field handler ([`Ops::smi_field`]): the kind in the low bits, the
 /// byte offset above them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -439,6 +453,9 @@ pub trait Ops {
     /// Stores `src` at the byte offset of the smi field handler `h`, plus `at`, in the cell
     /// `base`.
     fn st_field(&mut self, src: R, base: R, h: R, f: SmiField, at: u32) -> OpResult;
+    /// `cell` (a POLY_IC cell) = the handler of its case whose key has the low 32 bits of `id`,
+    /// else `miss`. A loop over the cases.
+    fn poly_case(&mut self, cell: R, id: R, p: PolyFacts, miss: Label) -> OpResult;
 }
 
 /// The op set of `arch` over a new stream.

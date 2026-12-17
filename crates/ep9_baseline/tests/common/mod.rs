@@ -3,7 +3,7 @@
 //! the 2 finalizer envs (the inline table slot of entry i is `CX_RT_INLINE + 8i`, K4).
 #![allow(dead_code)]
 
-use ep9_baseline::ops::SmiField;
+use ep9_baseline::ops::{PolyFacts, SmiField};
 use ep9_baseline::{
     Arch, CompileRequest, Control, DataReg, HeapFacts, IcFacts, NumberFacts, ProtoFacts, RtEntries,
     StoreFacts, TestControls, ValueBits, VmLayout,
@@ -86,6 +86,12 @@ pub fn layout() -> VmLayout {
             }),
             cell_max: IC_CELL_MAX,
             sites_max: IC_SITES_MAX,
+            poly: PolyFacts {
+                cases: l::POLY_CASES,
+                size: l::POLY_CASE_SIZE,
+                handler: l::POLY_HANDLER,
+                count: l::POLY_COUNT,
+            },
         },
         heap: HeapFacts {
             fi_consts: l::FI_CONSTS as u32,

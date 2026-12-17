@@ -501,3 +501,16 @@ str x0, [x9, x17]
 lsr w17, w10, #4
 add x17, x17, #8
 str x0, [x9, x17]
+// op poly_case
+add x12, x10, #64
+.Lnext:
+ldr x17, [x10, #8]
+add x10, x10, #16
+cmp w17, w11
+b.eq .Lhit
+cmp x10, x12
+b.ne .Lnext
+b .Lpoly_case
+.Lhit:
+ldr x10, [x10]
+.Lpoly_case:

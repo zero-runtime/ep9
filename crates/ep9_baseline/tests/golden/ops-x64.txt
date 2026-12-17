@@ -388,3 +388,12 @@ ba 70 11 01 00 ; mov edx, 0x11170
 45 89 c3 ; mov r11d, r8d
 41 c1 eb 04 ; shr r11d, 0x4
 4b 89 44 1a 08 ; mov qword ptr [r10 + r11 + 0x8], rax
+49 8d 48 40 ; lea rcx, [r8 + 0x40]
+45 8b 58 08 ; mov r11d, dword ptr [r8 + 0x8]
+49 83 c0 10 ; add r8, 0x10
+45 39 cb ; cmp r11d, r9d
+0f 84 0e 00 00 00 ; je 0x6ba <.text+0x6ba>
+49 39 c8 ; cmp r8, rcx
+0f 85 e6 ff ff ff ; jne 0x69b <.text+0x69b>
+e9 03 00 00 00 ; jmp 0x6bd <.text+0x6bd>
+4d 8b 00 ; mov r8, qword ptr [r8]

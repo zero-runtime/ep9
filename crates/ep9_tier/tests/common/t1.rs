@@ -13,7 +13,7 @@
 
 use std::cell::RefCell;
 
-use ep9_baseline::ops::{SmiField, UnwindReg, UnwindRow};
+use ep9_baseline::ops::{PolyFacts, SmiField, UnwindReg, UnwindRow};
 use ep9_baseline::{
     Arch, CompileRequest, Control, DataReg, HeapFacts, IcFacts, NumberFacts, ProtoFacts, RtEntries,
     StoreFacts, TestControls, ValueBits, VmLayout, translate,
@@ -192,6 +192,12 @@ pub fn layout() -> VmLayout {
             }),
             cell_max: IC_CELL_MAX,
             sites_max: IC_SITES_MAX,
+            poly: PolyFacts {
+                cases: l::POLY_CASES,
+                size: l::POLY_CASE_SIZE,
+                handler: l::POLY_HANDLER,
+                count: l::POLY_COUNT,
+            },
         },
         heap: HeapFacts {
             fi_consts: l::FI_CONSTS as u32,

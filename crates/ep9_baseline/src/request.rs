@@ -17,7 +17,7 @@
 pub use ep9_bytecode::Handler;
 pub use ep9_masm::Arch;
 
-use crate::ops::SmiField;
+use crate::ops::{PolyFacts, SmiField};
 
 /// The FunctionInfo flag bits that the translator reads (H14 header; `ep9_vm`
 /// `function_info::fi_flags`).
@@ -156,6 +156,8 @@ pub struct IcFacts {
     /// global loads, the keyed accesses and the double paths, 1 count for all of them. The
     /// others keep the call form (a limit of the text size).
     pub sites_max: u32,
+    /// The case cell of a site with 2 to 4 shapes.
+    pub poly: PolyFacts,
 }
 
 /// The facts of the inline named store (T1 S6 head 3b): the checked field kinds of a store

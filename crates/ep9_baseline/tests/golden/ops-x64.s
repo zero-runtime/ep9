@@ -560,3 +560,16 @@ mov qword ptr [r10 + r11], rax
 mov r11d, r8d
 shr r11d, 4
 mov qword ptr [r10 + r11 + 8], rax
+# op poly_case
+lea rcx, [r8 + 64]
+.Lnext:
+mov r11d, dword ptr [r8 + 8]
+add r8, 16
+cmp r11d, r9d
+{disp32} je .Lhit
+cmp r8, rcx
+{disp32} jne .Lnext
+{disp32} jmp .Lpoly_case
+.Lhit:
+mov r8, qword ptr [r8]
+.Lpoly_case:

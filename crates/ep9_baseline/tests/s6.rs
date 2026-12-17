@@ -380,8 +380,8 @@ fn the_site_sizes_with_their_blocks() {
             "o.a = v",
             "function f(o, v) { o.a = v; }",
             O::SetNamedProperty,
-            188,
-            269,
+            248,
+            348,
         ),
         (
             "a global",

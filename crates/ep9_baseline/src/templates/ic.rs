@@ -3,7 +3,8 @@
 //!
 //! ```text
 //!  T0 = the object register       a cell, else miss
-//!  T1 = IC word 2s (the key)      its low 32 bits = the ShapeId of the object, else miss
+//!  T1 = IC word 2s (the key)      its low 32 bits = the ShapeId of the object, else the poly arm
+//!                                 (`templates/poly.rs`)
 //!  T1 = IC word 2s+1 (the value)
 //! FIELD:
 //!  T1 is an int32 handler of the kind in-object, else OTHER
@@ -72,9 +73,9 @@ impl Emitter<'_, '_> {
         self.ops.ld_ic(R::T1, key)?;
         self.ops
             .ld(R::T2, Base::R(R::T0), i64::from(ic.shape_id_off))?;
-        self.ops.cmp32(R::T1, R::T2)?;
-        self.ops.jcc(Cc::Ne, miss)?;
+        let handler = self.poly_site(insn.offset, value, miss)?;
         self.ops.ld_ic(R::T1, value)?;
+        self.ops.bind(handler)?;
         let (other, field, done) = (self.new_label(), self.new_label(), self.new_label());
         self.cold.push(Cold::Field {
             label: other,

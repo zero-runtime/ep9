@@ -39,7 +39,7 @@
 
 use core::sync::atomic::Ordering;
 
-use ep9_baseline::ops::{SmiField, UnwindReg, UnwindRow};
+use ep9_baseline::ops::{PolyFacts, SmiField, UnwindReg, UnwindRow};
 use ep9_baseline::{
     Arch, CompileRequest, Control, DataReg, HeapFacts, IcFacts, NumberFacts, ProtoFacts, RtEntries,
     StoreFacts, TestControls, Translation, ValueBits, VmLayout, translate,
@@ -340,6 +340,12 @@ pub(crate) fn layout() -> VmLayout {
             }),
             cell_max: IC_CELL_MAX,
             sites_max: IC_SITES_MAX,
+            poly: PolyFacts {
+                cases: layout::POLY_CASES,
+                size: layout::POLY_CASE_SIZE,
+                handler: layout::POLY_HANDLER,
+                count: layout::POLY_COUNT,
+            },
         },
         heap: HeapFacts {
             fi_consts: layout::FI_CONSTS as u32,
@@ -996,6 +1002,14 @@ mod tests {
                 NONE,
                 // With no bit for the field kind of `a`: 2 kinds that no handler has.
                 &[|l| l.store.int32 = 15],
+            ),
+            (
+                "a load with 2 shapes",
+                "function f(o) { return o.a; } const p = {c: 0, a: 1, b: 2}, o = {a: 1, b: 2};",
+                "f(p); f(o);",
+                "f(o)",
+                NONE,
+                &[|l| l.ic.poly.count = 1],
             ),
             (
                 "a named store of a double",

@@ -472,10 +472,10 @@ fn the_inline_load_is_what_runs() {
                 "1,2,2",
             ),
             (
-                "a wrong shape misses, and then the site has 2 cases: the inline path has 1",
+                "a wrong shape misses, and then the site has 2 cases",
                 "const o = {a: 1, b: 2}; go(o); go(o); go({c: 0, a: 3, b: 4}); go(o);",
                 "1,1,3,1",
-                "1,2,3,1",
+                "1,2,3,2",
             ),
             (
                 "a deleted property",
@@ -555,7 +555,7 @@ fn the_inline_load_is_what_runs() {
                 "const o = Object.create({a: 1, b: 2}); go(o); go(o);
                  Object.setPrototypeOf(o, {a: 3, b: 4}); go(o); go(o);",
                 "1,1,3,3",
-                "1,2,3,3",
+                "1,2,3,4",
             ),
             (
                 "another prototype of the prototype: the shape of the receiver stays",
@@ -575,7 +575,7 @@ fn the_inline_load_is_what_runs() {
                 "an own property over the field of the prototype",
                 "const o = Object.create({a: 1, b: 2}); go(o); go(o); o.a = 9; go(o); go(o);",
                 "1,1,9,9",
-                "1,2,9,9",
+                "1,2,9,undefined",
             ),
             (
                 "a dictionary-mode prototype: its handler kind is another one",
@@ -610,14 +610,14 @@ fn the_inline_load_is_what_runs() {
                 "const o = {a: 1, b: 2}; const q = Object.create({a: 3, b: 4});
                  go(q); go(q); go(o); go(o); go(q);",
                 "3,3,1,1,3",
-                "3,4,1,1,3",
+                "3,4,1,2,4",
             ),
             (
-                "1 shape, then 2, then 5: the site hits inline only while it has 1",
+                "1 shape, then 2, then 5: the site hits inline up to 4",
                 "const o = {a: 1, b: 2}; go(o); go(o); go({c: 0, a: 3, b: 4}); go(o);
                  go({d: 0, a: 5, b: 6}); go({e: 0, a: 7, b: 8}); go({g: 0, a: 9, b: 10}); go(o); go(o);",
                 "1,1,3,1,5,7,9,1,1",
-                "1,2,3,1,5,7,9,1,1",
+                "1,2,3,2,5,7,9,1,1",
             ),
             (
                 "a value that changes its type under the same shape",
@@ -1481,10 +1481,10 @@ fn head_3b_the_inline_store_is_what_runs() {
                 "3/2,3/4,0.5/4",
             ),
             (
-                "another shape, then 2 cases: the inline path has 1",
+                "another shape, then 2 cases",
                 "const o = {a: 1, b: 2}; go(o, 3); go(o, 4); go({c: 0, a: 1, b: 2}, 5); go(o, 6);",
                 "3/2,4/2,5/2,6/2",
-                "3/2,3/4,5/2,6/4",
+                "3/2,3/4,5/2,3/6",
             ),
             (
                 "a property that the store adds",
@@ -1616,9 +1616,9 @@ fn head_3b_an_old_host_takes_the_miss_entry_one_time() {
     guarded(|| {
         let cells = AFTER.replace("VALUES", "[{n: 1}, {n: 2}, 's' + r, [1]]");
         let others = AFTER.replace("VALUES", "[null, undefined, true, false]");
-        for i in 0..ARMS.len() {
+        for (i, arm) in ARMS.iter().enumerate() {
             for wide in [false, true] {
-                let what = format!("{:?} wide {wide}", ARMS[i]);
+                let what = format!("{arm:?} wide {wide}");
                 let bias = Plan {
                     slot_bias: 8,
                     ..Plan::default()
@@ -1688,4 +1688,80 @@ fn head_3b_the_verifier_finds_a_dropped_barrier() {
             }
         }
     });
+}
+
+/// The arm for 2 to 4 shapes, with the biases: at a site with `n` shapes, seen in order, each
+/// shape hits inline from its second turn on, first and last case alike; the fifth shape makes
+/// the site megamorphic, and then none does. The rows have each handler that a case can hold.
+#[test]
+fn head_3b_2_to_4_shapes_hit_inline() {
+    // A receiver of the shape `i`, whose `a` is an own field (in the object or out of line), or
+    // a field of its prototype.
+    const OWN: &str = "const o = {}; o['u' + i] = 0; o.a = 1; o.b = 2; return o;";
+    const FAR: &str = "const o = {}; o['u' + i] = 0; for (let k = 0; k < 16; k++) o['p' + k] = k; o.a = 1; o.b = 2; return o;";
+    const PROTO: &str = "const o = Object.create({a: 1, b: 2}); o['u' + i] = 0; return o;";
+    const MIXED: &str =
+        "if (i % 2) { const o = Object.create({a: 1, b: 2}); o['u' + i] = 0; return o; }
+        const o = {}; o['u' + i] = 0; o.a = 1; o.b = 2; return o;";
+    guarded_for(120, || {
+        for (make, store) in [
+            (OWN, false),
+            (FAR, false),
+            (PROTO, false),
+            (MIXED, false),
+            (OWN, true),
+            (FAR, true),
+        ] {
+            for n in 1..=5 {
+                let src = format!(
+                    "function f(o) {{ {} }}
+                     function mk(i) {{ {make} }}
+                     const os = []; for (let i = 0; i < {n}; i++) os.push(mk(i));
+                     let r = '';
+                     for (let k = 0; k < 4; k++) for (const o of os) {}
+                     r;",
+                    if store { "o.a = 7;" } else { "return o.a;" },
+                    if store {
+                        "{ o.b = 2; f(o); r += o.b === 7 ? 2 : 1; }"
+                    } else {
+                        "r += f(o);"
+                    }
+                );
+                // Each shape misses 1 time, in turn 1; the turns 2 to 4 of a poly site hit.
+                let hits = |yes: bool| {
+                    let first = "1".repeat(n);
+                    let rest = if yes { "2" } else { "1" }.repeat(3 * n);
+                    first + &rest
+                };
+                for (control, dispatch) in ARMS {
+                    for bias in [0, 8] {
+                        let p = Plan {
+                            only: Some(id_of(&src, "f")),
+                            ic_bias: bias,
+                            slot_bias: bias,
+                            ..arm(control)
+                        };
+                        let mut iso = isolate_of(dispatch, Feedback::FULL, false);
+                        let (r, offers) = run(&mut iso, &src, Some(p));
+                        let what = format!("{make} {n} shapes {control:?} bias {bias}");
+                        all_compiled(&offers, &what);
+                        assert_eq!(r.text, Ok(hits(bias != 0 && n <= 4)), "{what}");
+                    }
+                }
+            }
+        }
+    });
+}
+
+/// The shapes of a poly site die, and new ones come: the results of T0 under GC stress.
+#[test]
+fn head_3b_dead_cases_of_a_poly_site() {
+    let src = "function f(o) { return o.a; } function g(o, v) { o.a = v; }
+        const keep = {z: 0, a: 1}; let s = '';
+        for (let i = 0; i < 9; i++) {
+          const o = {}; o['q' + i % 3] = i; o.a = i; s += f(o) + f(keep); g(o, {i}); g(keep, i);
+          const p = {}; p['w' + i] = 0; p.a = 'p' + i; s += f(p) + f(keep) + f(o).i; g(p, 's'); s += f(p);
+        }
+        s;";
+    guarded(|| under_gc_stress(ARMS.map(|arm| (arm, src.to_string())).to_vec()));
 }

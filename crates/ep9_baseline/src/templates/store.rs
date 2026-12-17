@@ -3,7 +3,7 @@
 //!
 //! ```text
 //!  T0 = the object register       a cell, else miss
-//!  T1 = IC word 2s (the key)      its low 32 bits = the ShapeId of the object, else miss
+//!  T1 = IC word 2s (the key)      its low 32 bits = the ShapeId of the object, else the poly arm
 //!  T1 = IC word 2s+1 (the value)  an int32 handler, else miss (an add, a setter, no case)
 //!       an even kind              -> SLOTS
 //! HOST:
@@ -41,7 +41,7 @@ use ep9_masm::Label;
 
 use super::{Cold, Emitter};
 use crate::classes::Miss;
-use crate::ops::{Base, Cc, R};
+use crate::ops::{Base, R};
 use crate::request::Refusal;
 
 impl Emitter<'_, '_> {
@@ -62,9 +62,9 @@ impl Emitter<'_, '_> {
         self.ops.ld_ic(R::T1, key)?;
         self.ops
             .ld(R::T2, Base::R(R::T0), i64::from(ic.shape_id_off))?;
-        self.ops.cmp32(R::T1, R::T2)?;
-        self.ops.jcc(Cc::Ne, miss)?;
+        let handler = self.poly_site(insn.offset, value, miss)?;
         self.ops.ld_ic(R::T1, value)?;
+        self.ops.bind(handler)?;
         self.ops.is_int32(R::T1, v.int32_tag, miss)?;
         let off = insn.offset;
         let [slots, host, value, kind] = [0; 4].map(|_| self.new_label());

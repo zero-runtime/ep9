@@ -39,6 +39,7 @@ mod elements;
 mod ic;
 mod inline;
 mod number;
+mod poly;
 mod seam;
 mod step;
 mod store;
@@ -80,6 +81,15 @@ enum Cold {
         off: u32,
         field: Label,
         done: Label,
+        miss: Label,
+    },
+    /// A named access at a site with 2 to 4 cases: T1 = the handler of the case of the ShapeId in
+    /// T2, then `handler`. `value` is the IC word of the case cell.
+    Poly {
+        label: Label,
+        off: u32,
+        value: u32,
+        handler: Label,
         miss: Label,
     },
     /// A named store whose field is out of line: T0 = the field store of T0, then `host`.
@@ -519,6 +529,17 @@ impl<'r, 'a> Emitter<'r, 'a> {
                 self.ops.bind(label)?;
                 self.site(off)?;
                 self.field_block(field, done, miss)?;
+            }
+            Cold::Poly {
+                label,
+                off,
+                value,
+                handler,
+                miss,
+            } => {
+                self.ops.bind(label)?;
+                self.site(off)?;
+                self.poly_block(value, handler, miss)?;
             }
             Cold::StoreSlots {
                 label,

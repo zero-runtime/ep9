@@ -6,7 +6,7 @@
 //! `golden/ops-<arch>.txt` (made by `scripts/t1-ops-golden.sh`, never by ep9 code).
 
 use ep9_baseline::ops::{
-    self, Arg, Base, Bit, Cc, F, FOp, NumberBits, OpError, OpResult, Ops, R, SmiField,
+    self, Arg, Base, Bit, Cc, F, FOp, NumberBits, OpError, OpResult, Ops, PolyFacts, R, SmiField,
 };
 use ep9_masm::{Arch, JitEnv, Label, finalize_jit};
 
@@ -256,6 +256,15 @@ fn cases() -> Vec<Case> {
         }),
         ("st_field_at", |o, _| {
             o.st_field(R::Acc, R::T0, R::T1, FIELD, 8)
+        }),
+        ("poly_case", |o, l| {
+            let p = PolyFacts {
+                cases: 8,
+                size: 16,
+                handler: 8,
+                count: 4,
+            };
+            o.poly_case(R::T1, R::T2, p, l)
         }),
     ]
 }
