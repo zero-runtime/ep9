@@ -1,6 +1,7 @@
-//! Tests S1 to S7 of `Ep9.serve` with the VM in the process (R40 W4-4): the lazy start, a round
+//! Tests S1 to S10 of `Ep9.serve` with the VM in the process (R40 W4-4): the lazy start, a round
 //! trip, the keep-table rule (H40 rule 9), the options, their defaults and errors, one write for a
-//! batch, a server that ended, the `Date` text.
+//! batch, a server that ended, the `Date` text, the ticks of a request, the `fetch` function, the
+//! `Host` of a request.
 //! The end-to-end cases are in `tests/serve.rs`.
 //!
 //! A run is on its own thread (60 s); a guard terminates it after 30 s; each socket has a 10 s
@@ -538,6 +539,34 @@ fn s6_a_stopped_server_is_garbage() {
     assert_eq!((r.status, r.out.as_str()), (0, "true true\n"));
 }
 
+/// S6: after the sweep the lib does not know a stopped server, also when it got the last request.
+#[test]
+fn s6_a_stopped_server_gets_no_request() {
+    let r = run(
+        "const { dispatch } = (Ep9, globalThis[Symbol.for('ep9.rt')].mods['ep9:serve']);
+         let left = 500;
+         const check = () => {
+           try {
+             dispatch(2 ** 26, 0, 0, 'http://a/', null, undefined);
+           } catch (e) {
+             print(e.message);
+             return;
+           }
+           if (--left > 0) setTimeout(check, 10);
+           else print('the server is still there');
+         };
+         const s = Ep9.serve({ port: 0, idleTimeoutMs: 400, fetch(req) {
+           if (req.url.endsWith('/stop')) { s.stop(); check(); }
+           return new Response('x');
+         } });
+         print('listening ' + s.port);",
+        |buf| assert!(get(port(&buf, 0), "/stop").ends_with("\nx")),
+    );
+    let (_, out) = r.out.split_once('\n').expect("the listening line");
+    let want = "ep9_rt: Ep9.serve has no such server\n";
+    assert_eq!((r.status, out), (0, want));
+}
+
 /// S7, F5: the `Date` text is made once for a second, and it is the text of that second.
 #[test]
 fn s7_the_date_text() {
@@ -550,4 +579,224 @@ fn s7_the_date_text() {
     assert_eq!(st.date(t), kept, "the same second: not made again");
     assert_eq!(st.date(t + 1), imf_fixdate(t + 1));
     assert_eq!(st.date(t), imf_fixdate(t), "a clock that goes back");
+}
+
+/// S8, H40 rule 2: the ticks that a request pushes run before its promise jobs: from the handler,
+/// from a tick, from a job. An answer can wait for a tick.
+#[test]
+fn s8_the_ticks_of_a_request() {
+    let r = run(
+        "const routes = {
+           '/none': () => new Response('none'),
+           '/sync'() {
+             process.nextTick(() => { print('tick'); process.nextTick(print, 'tick of a tick'); });
+             queueMicrotask(() => { print('job'); process.nextTick(print, 'tick of a job'); });
+             return new Response('sync');
+           },
+           async '/async'() {
+             process.nextTick(print, 'tick');
+             await null;
+             print('job');
+             process.nextTick(print, 'tick of a job');
+             await null;
+             print('next job');
+             return new Response('async');
+           },
+           '/tick': () => new Promise((r) => process.nextTick(r, new Response('tick'))),
+           '/job': () => Promise.resolve().then(routes['/tick']),
+           '/timer': () => new Promise((r) => setTimeout(() => routes['/tick']().then(r), 1)),
+           '/stop'() { s.stop(); return new Response('stop'); },
+         };
+         const s = Ep9.serve({ port: 0, fetch(req) {
+           const path = new URL(req.url).pathname;
+           print(path);
+           return routes[path]();
+         } });
+         print('listening ' + s.port);",
+        |buf| {
+            let p = port(&buf, 0);
+            for (path, end) in [
+                ("/none", "none"),
+                ("/sync", "sync"),
+                ("/none", "none"),
+                ("/async", "async"),
+                ("/tick", "tick"),
+                ("/none", "none"),
+                ("/job", "tick"),
+                ("/timer", "tick"),
+                ("/sync", "sync"),
+                ("/stop", "stop"),
+            ] {
+                let got = get(p, path);
+                assert!(got.ends_with(&format!("\r\n\r\n{end}")), "{path}: {got}");
+            }
+        },
+    );
+    let (_, out) = r.out.split_once('\n').expect("the listening line");
+    let want = "/none\n\
+                /sync\ntick\ntick of a tick\njob\ntick of a job\n\
+                /none\n\
+                /async\ntick\njob\nnext job\ntick of a job\n\
+                /tick\n/none\n/job\n/timer\n\
+                /sync\ntick\ntick of a tick\njob\ntick of a job\n\
+                /stop\n";
+    assert_eq!((r.status, out), (0, want));
+}
+
+/// S8: a tick of a request throws. With a listener the ticks and the jobs behind it run, and the
+/// request gets its answer; with no listener the run ends.
+#[test]
+fn s8_a_tick_that_throws() {
+    let serve = |listener: &str, client: fn(u16)| {
+        let code = format!(
+            "{listener}
+             const ticks = () => {{
+               process.nextTick(() => {{ throw new Error('boom'); }});
+               process.nextTick(print, 'tick behind');
+               queueMicrotask(() => print('job behind'));
+             }};
+             const s = Ep9.serve({{ port: 0, fetch(req) {{
+               if (req.url.endsWith('/stop')) s.stop();
+               else ticks();
+               const r = new Response('sent');
+               return req.url.endsWith('/async') ? Promise.resolve(r) : r;
+             }} }});
+             print('listening ' + s.port);"
+        );
+        let r = run(&code, move |buf| client(port(&buf, 0)));
+        let (_, out) = r.out.split_once('\n').expect("the listening line");
+        (r.status, out.to_string())
+    };
+    let (status, out) = serve(
+        "process.on('uncaughtException', (e, origin) => print(e.message, origin));",
+        |p| {
+            for path in ["/sync", "/async", "/stop"] {
+                let got = get(p, path);
+                assert!(got.ends_with("\r\n\r\nsent"), "{path}: {got}");
+            }
+        },
+    );
+    let once = "boom uncaughtException\ntick behind\njob behind\n";
+    assert_eq!((status, out), (0, once.repeat(2)));
+    for client in [
+        // The answer was made before the drain.
+        (|p| assert!(get(p, "/sync").ends_with("\r\n\r\nsent"))) as fn(u16),
+        |p| {
+            let ask = ask(p, "GET /async HTTP/1.1\r\nHost: h\r\n\r\n");
+            assert!(ask.is_err() || ask.is_ok_and(|got| got.is_empty()));
+        },
+    ] {
+        let (status, out) = serve("", client);
+        assert_eq!(status, 1, "{out}");
+        assert!(out.contains(": Uncaught Error: boom\n"), "{out}");
+        assert!(!out.contains("behind"), "{out}");
+    }
+}
+
+/// S9: each form of `fetch` gets the options as `this` and 1 argument: a Proxy, with or without
+/// traps that throw, and a function whose `name` or `length` cannot be read. The servers answer in
+/// turns.
+#[test]
+fn s9_the_fetch_function() {
+    const FORMS: usize = 7;
+    let r = run(
+        "const serve = (form) => {
+           const o = { port: 0, fetch: form(function (...args) {
+             if (args[0].url.endsWith('/stop')) s.stop();
+             return new Response(`${this === o} ${args.length} ${new.target}`);
+           }) };
+           const s = Ep9.serve(o);
+           print('listening ' + s.port);
+         };
+         const no = () => { throw new Error('a read'); };
+         serve((f) => f);
+         serve((f) => new Proxy(f, {}));
+         serve((f) => new Proxy(f, { apply: (f, self, args) => Reflect.apply(f, self, args) }));
+         serve((f) => new Proxy(f, { get: no }));
+         serve((f) => new Proxy(f, { getOwnPropertyDescriptor: no }));
+         serve((f) => Object.defineProperty(f, 'name', { get: no }));
+         serve((f) => Object.defineProperty(f, 'length', { get: no }));",
+        |buf| {
+            for path in ["/", "/", "/stop"] {
+                for n in 0..FORMS {
+                    let got = get(port(&buf, n), path);
+                    assert!(got.ends_with("\r\n\r\ntrue 1 undefined"), "{n}: {got}");
+                }
+            }
+        },
+    );
+    assert_eq!((r.status, r.out.lines().count()), (0, FORMS), "{}", r.out);
+}
+
+/// S9: a server that stops in its own handler, and a new one that gets its id or the one before it.
+#[test]
+fn s9_a_server_after_a_server() {
+    let r = run(
+        "let s;
+         const serve = (name) => {
+           const o = { name, port: 0, fetch(req) {
+             const text = name + this.name;
+             if (!req.url.endsWith('/')) s.stop();
+             if (req.url.endsWith('/next')) serve(name + 1);
+             return new Response(text);
+           } };
+           s = Ep9.serve(o);
+           print('listening ' + s.port);
+         };
+         serve(1);",
+        |buf| {
+            for n in 0..6 {
+                let last = if n == 5 { "/stop" } else { "/next" };
+                for path in ["/", "/", last] {
+                    let got = get(port(&buf, n), path);
+                    let want = format!("\r\n\r\n{}", 2 * (n + 1));
+                    assert!(got.ends_with(&want), "{n} {path}: {got}");
+                }
+            }
+        },
+    );
+    assert_eq!((r.status, r.out.lines().count()), (0, 6), "{}", r.out);
+}
+
+/// S10: the URL of each request of a connection has the `Host` of that request.
+#[test]
+fn s10_the_host_of_each_request() {
+    let r = run(
+        "const s = Ep9.serve({ port: 0, fetch(req) {
+           if (req.url.endsWith('/stop')) s.stop();
+           return new Response(req.url);
+         } });
+         print('listening ' + s.port);",
+        |buf| {
+            let a = "a.example:3000";
+            let cases = [
+                (a, "/1", "http://a.example:3000/1"),
+                (a, "/", "http://a.example:3000/"),
+                (a, "/long/path?q=1", "http://a.example:3000/long/path?q=1"),
+                ("b.example:3000", "/2", "http://b.example:3000/2"),
+                ("b.example:300", "/3", "http://b.example:300/3"),
+                ("b.example:3000", "/4", "http://b.example:3000/4"),
+                ("b.example:80", "/5", "http://b.example/5"),
+                (a, "/x/../6", "http://a.example:3000/6"),
+                (a, "/7", "http://a.example:3000/7"),
+                (a, "*", ""),
+                (a, "/8", "http://a.example:3000/8"),
+                ("A.example:3000", "/9", "http://a.example:3000/9"),
+                (a, "http://other/10", "http://other/10"),
+                (a, "/stop", "http://a.example:3000/stop"),
+            ];
+            let all = cases
+                .iter()
+                .map(|(host, target, _)| format!("GET {target} HTTP/1.1\r\nHost: {host}\r\n\r\n"))
+                .collect::<String>();
+            let got = ask(port(&buf, 0), &all).expect("the answers");
+            let got = got
+                .split("HTTP/1.1 ")
+                .skip(1)
+                .filter_map(|answer| Some(answer.split_once("\r\n\r\n")?.1))
+                .collect::<Vec<&str>>();
+            assert_eq!(got, cases.map(|(_, _, url)| url));
+        },
+    );
+    assert_eq!(r.status, 0, "{}", r.out);
 }
