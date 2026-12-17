@@ -397,3 +397,6 @@ mod t1_step;
 
 // JSON-KEY-FAST (`shape_cache/json.rs`, `abi/json.rs`): at the file end.
 mod json_shapes;
+
+// E8 PRIVATE-NAME-IC: the private cases of the stub cache (ic/private.rs). At the file end.
+mod private_ic;

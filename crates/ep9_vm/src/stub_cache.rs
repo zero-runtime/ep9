@@ -1,6 +1,6 @@
 //! The megamorphic stub cache (owner M4-P3 IC2; OI-09, H16-Q3): a per-isolate table from
 //! (operation, receiver shape, name) to a handler, probed by the miss path of a megamorphic
-//! named-property site. V8's stub cache, one level.
+//! named-property site, and by each private-name access (`ic/private.rs`). V8's stub cache.
 //!
 //! ```text
 //!  megamorphic site (slot = hole, int32 MEGA)     Runtime::stub_cache (8192 entries, Rust memory)
@@ -695,4 +695,128 @@ mod lean_stats {
     pub(super) fn lost(r: usize) {
         add(|c| &c.overwrote[r]);
     }
+}
+
+// ---- E8 PRIVATE-NAME-IC: the operations of private names (rules: `ic/private.rs`) ------------
+// At the file end: no line above moves. The entries live in the lean regions beside the named
+// ones and leave with them at every GC. `find_private` and `insert_private` are `Lean::find` and
+// `Lean::insert` for a `PrivateOp` code.
+
+/// The operations of private names (`#x`) with their own entries: the high half of an entry's
+/// key, as [`Op`], whose codes they do not use. The name of such an entry is the private symbol.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum PrivateOp {
+    /// `o.#x`, the brand check of a private method or accessor, and a true `#x in o`.
+    Load = 4,
+    /// `o.#x = v`.
+    Store = 5,
+    /// The add of a private field or brand to an object.
+    Define = 6,
+}
+
+const _: () = assert!(
+    PrivateOp::Load as u8 > Op::Define as u8
+        && Op::Define as u8 > Op::Store as u8
+        && Op::Store as u8 > Op::Load as u8
+);
+
+impl PrivateOp {
+    /// The region of the operation: loads in 0, stores and defines in 1 ([`region`]).
+    #[inline(always)]
+    fn region(self) -> usize {
+        usize::from(self != PrivateOp::Load)
+    }
+
+    /// The key word of the entries for the operation on ShapeId `id`.
+    #[inline(always)]
+    fn key(self, id: u32) -> u64 {
+        (u64::from(self as u8) << 32) | u64::from(id)
+    }
+}
+
+/// The handler of (`op`, ShapeId `id`, the private symbol `name`): the primary entry, then the
+/// victim entry, with the swap of [`Lean::find`]. For the runtime calls. An `id` of 0 finds
+/// nothing. Never allocates, never calls JS, not a GC point.
+pub(crate) fn find_private(rt: &Runtime, op: PrivateOp, id: u32, name: u64) -> Option<u64> {
+    let (t, r, key) = (&*rt.stub_cache.lean, op.region(), op.key(id));
+    let p = &t.primary[r][index_lean(id, name)];
+    if p.holds(key, name) {
+        return Some(p.handler.get());
+    }
+    let v = &t.victim[r][victim_index(id, name)];
+    if !v.holds(key, name) {
+        return None;
+    }
+    let h = v.handler.get();
+    let (ok, on, oh) = (p.key.get(), p.name.get(), p.handler.get());
+    v.key.set(0);
+    p.set(key, name, h);
+    if ok != 0 {
+        let w = &t.victim[r][victim_index(ok as u32, on)];
+        #[cfg(feature = "ic-stats")]
+        if w.key.get() != 0 {
+            lean_stats::lost(r);
+        }
+        w.set(ok, on, oh);
+    }
+    #[cfg(test)]
+    VICTIM_HITS.with(|c| c.set(c.get() + 1));
+    #[cfg(feature = "ic-stats")]
+    lean_stats::victim_hit(r);
+    Some(h)
+}
+
+/// The handler of (`op`, ShapeId `id`, the private symbol `name`) in the primary entry: the probe
+/// of the cold handlers of the keyed opcodes (`ic::private::probe_load` and the other 3), as
+/// [`probe_lean`]. Never allocates, never calls.
+#[inline(always)]
+pub(crate) fn probe_private(rt: &Runtime, op: PrivateOp, id: u32, name: u64) -> Option<u64> {
+    let e = &rt.stub_cache.lean.primary[op.region()][index_lean(id, name)];
+    e.holds(op.key(id), name).then(|| e.handler.get())
+}
+
+/// Puts `handler` in the primary entry for (`op`, ShapeId `id`, the private symbol `name`); the
+/// old primary entry goes to its victim slot, as in [`Lean::insert`]. `id` is the ShapeId of a
+/// fast shape (not 0). Called after the last allocation of a fill. Not a GC point.
+pub(crate) fn insert_private(rt: &Runtime, op: PrivateOp, id: u32, name: u64, handler: u64) {
+    debug_assert!(id != 0);
+    let (t, r, key) = (&*rt.stub_cache.lean, op.region(), op.key(id));
+    #[cfg(feature = "ic-stats")]
+    lean_stats::insert(r);
+    let p = &t.primary[r][index_lean(id, name)];
+    let v = &t.victim[r][victim_index(id, name)];
+    if v.holds(key, name) {
+        v.key.set(0);
+    }
+    let (ok, on, oh) = (p.key.get(), p.name.get(), p.handler.get());
+    if ok != 0 && (ok != key || on != name) {
+        let w = &t.victim[r][victim_index(ok as u32, on)];
+        #[cfg(feature = "ic-stats")]
+        lean_stats::displaced(r, w.key.get() != 0);
+        w.set(ok, on, oh);
+    }
+    p.set(key, name, handler);
+    t.used.set(true);
+}
+
+/// Tests: the handler of (`op`, ShapeId `id`, the private symbol `name`) in the primary or the
+/// victim entry, with no swap: [`find_private`] answers exactly when this is `Some`.
+#[cfg(test)]
+pub(crate) fn peek_private(rt: &Runtime, op: PrivateOp, id: u32, name: u64) -> Option<u64> {
+    let (t, r, key) = (&*rt.stub_cache.lean, op.region(), op.key(id));
+    let p = &t.primary[r][index_lean(id, name)];
+    let v = &t.victim[r][victim_index(id, name)];
+    [p, v]
+        .into_iter()
+        .find(|e| e.holds(key, name))
+        .map(|e| e.handler.get())
+}
+
+/// Tests: empties the whole table, as a GC does (the twin runs of `tests::private_ic`).
+#[cfg(test)]
+pub(crate) fn flush_for_test(rt: &Runtime) {
+    let c = &rt.stub_cache;
+    flush(&c.entries[..], &c.lean.base_used);
+    c.lean.flush();
 }
