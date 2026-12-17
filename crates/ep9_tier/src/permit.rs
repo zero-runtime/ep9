@@ -65,6 +65,11 @@ impl Permit {
     }
 }
 
+// BUILD holds the T1 bit only. A T1 flag gives BUILD (ep9 `permit_of`, the runner
+// `t1_permit`), so a new producer bit in BUILD is a build error here: its author first decides
+// which flag gives that producer.
+const _: () = assert!(Permit::BUILD.0 & !T1_BIT == 0);
+
 /// The error of a second [`set_permit`].
 const TWICE: &str = "the process permit is set once: this is a second set";
 /// The error of a [`set_permit`] after the first read.
