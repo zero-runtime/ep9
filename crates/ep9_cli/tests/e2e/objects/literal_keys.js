@@ -5,17 +5,20 @@ function show(label, o) {
   for (var k of Object.keys(o)) out.push(k + "=" + o[k]);
   print(label + ": " + out.join(","));
 }
-// `n` distinct keys, then key `again` a second time, then one more key.
-function source(n, again) {
-  var s = "";
-  for (var i = 0; i < n; i++) s += "a" + i + ":" + i + ",";
-  return "{" + s + "a" + again + ":'again', z:'last'}";
+// `n` distinct keys, then key `again` a second time, then one more key: n + 2 properties. The
+// front end checks for repeats in a list up to 32 properties and in a set above. Only a few keys
+// are printed, and the keys are made once: each allocation is a collection under --gc-stress.
+function some(label, o, n, again) {
+  var k = Object.keys(o);
+  print(label + ":", k.length, k[0], k[n - 1], k[n], o.a0, o["a" + again], o.z);
 }
-for (var n of [1, 2, 16, 17, 31, 32, 33, 34, 80]) {
+var list = "", made = 0;
+for (var n of [2, 30, 31, 33]) {
+  for (; made < n; made++) list += "a" + made + ":" + made + ",";
   for (var again of [0, n - 1]) {
-    var src = source(n, again);
-    show(n + "/" + again, (0, eval)("(" + src + ")"));
-    show(n + "/" + again + " in an array", (0, eval)("[" + src + "]")[0]);
+    var src = "{" + list + "a" + again + ":'again',z:'last'}";
+    some(n + "/" + again, (0, eval)("(" + src + ")"), n, again);
+    some(n + "/" + again + " in an array", (0, eval)("[" + src + "]")[0], n, again);
   }
 }
 
@@ -67,7 +70,7 @@ function early(between) {
     return e.name;
   }
 }
-print(early(0), early(16), early(32), early(80));
+print(early(0), early(33));
 
 // A computed key with the name of an earlier key.
 show("computed", { a: 0, ["b"]: 1, ["a"]: 2, b: 3 });
