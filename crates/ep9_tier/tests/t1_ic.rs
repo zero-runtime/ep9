@@ -1,14 +1,17 @@
-//! T1 S6 code runs: the inline int32 paths. The hook of `common/t1.rs` translates each function
+//! T1 S6 code runs: the inline int32 paths and the inline named load. The hook of `common/t1.rs` translates each function
 //! at its offer under `TierStart::FirstEntry`, and the next calls of the function enter the code.
 //! Each script runs in 2 arms against T0: form N with the default dispatch, and form T with
 //! `Dispatch::Sibling` (Windows: the hook makes form N there).
 //!
 //! | Test | It shows |
 //! |---|---|
-//! | `int32_scripts_give_the_t0_results` | with and without the instruction count (a compare jumps for the `JumpIf` after it only without it), each opcode with an int32 path (`js/int32.js`), with small values, the int32 edges, overflow both ways, `>>> 0` of a negative value, shift counts past 31, and the operands that miss (doubles, -0, NaN, strings, null, undefined, a boolean, objects with a `valueOf` that gives a value or throws): the T0 result of each call |
+//! | `int32_scripts_give_the_t0_results` | with and without the instruction count (a compare jumps for the `JumpIf` after it only without it), each opcode with an int32 path (the e2e program `arith/int32-edges.js`), with small values, the int32 edges, overflow both ways, `>>> 0` of a negative value, shift counts past 31, and the operands that miss (doubles, -0, NaN, strings, null, undefined, a boolean, objects with a `valueOf` that gives a value or throws): the T0 result of each call |
+//! | `ic_scripts_give_the_t0_results` | the e2e program `objects/ic-states.js`: own fields in the object and out of line, 2 to 6 shapes at 1 site, a property added, deleted, made an accessor and back, a dictionary-mode object, a prototype whose value is set, deleted, made an accessor, hidden, or that changes, receivers that are no object, a proxy, the Star form into the object register, shapes that die: the T0 result of each load |
 //! | `the_inline_int32_op_is_what_runs` | the negative controls: code with another int32 tag gives another result of the arithmetic, and code with `true` and `false` changed gives the other answer of each compare. So the inline paths make the results, not the miss entry |
+//! | `the_inline_load_is_what_runs` | the negative control `ic_bias`: the inline path gives the value of the next field, the miss entry gives the right one. So the result of each call shows which path gave it, for each guard: the first execution, a wrong shape, a deleted property, an accessor in the place of the field, a dictionary-mode object, a receiver that is no object, a prototype field |
+//! | `the_site_hits_after_a_gc_in_the_frame` | a collection between 2 loads of 1 frame, with the same control: both loads hit (the data register and the slot are good after the GC) |
 //! | `r11_facts_are_the_t0_facts` | rule R11: the facts records of every function after a T1 run are those after a T0 run, under feedback `full` and `ics_only`; no GC runs in a compared run |
-//! | `s6_scripts_under_gc_stress` | the scripts with a GC before each allocation and the heap check after it |
+//! | `s6_scripts_under_gc_stress` | the scripts (debug: a small one) with a GC before each allocation and the heap check after it |
 //! | `r1_a_leave_at_each_offset_of_the_s6_scripts` | rule R1 in form T: a leave for T0 at each offset of each function gives the T0 result (release only: 1 run per offset) |
 //!
 //! Every test body runs on a worker thread with a 60 s guard (R1: 120 s).
@@ -131,11 +134,26 @@ fn all_compiled(offers: &[t1::Seen], what: &str) {
     }
 }
 
-/// The int32 script with the values `v`.
+/// The program `src` of the e2e corpus as a script whose completion is the text it prints.
+fn as_script(src: &str) -> String {
+    assert!(
+        src.ends_with("\nprint(out.trimEnd());\n"),
+        "the program prints `out`"
+    );
+    src.replace("\nprint(out.trimEnd());\n", "\nout;\n")
+}
+
+/// The int32 program with the values `v`.
 fn int32_script(v: &str) -> String {
-    let src = include_str!("js/int32.js");
-    assert!(src.contains("const V = VALUES;"));
-    src.replace("const V = VALUES;", &format!("const V = {v};"))
+    let src = as_script(include_str!("../../ep9_cli/tests/e2e/arith/int32-edges.js"));
+    let at = src.find("\nconst V = ").expect("the values") + 1;
+    let end = at + src[at..].find('\n').expect("the end of the line");
+    format!("{}const V = {v};{}", &src[..at], &src[end..])
+}
+
+/// The named-load program.
+fn ic_script() -> String {
+    as_script(include_str!("../../ep9_cli/tests/e2e/objects/ic-states.js"))
 }
 
 /// Every kind of operand.
@@ -154,6 +172,42 @@ fn values(dispatch: Dispatch) -> &'static str {
     } else {
         ALL_VALUES
     }
+}
+
+/// Each arm with each program.
+fn arms_and_scripts() -> Vec<((Control, Dispatch), String)> {
+    ARMS.into_iter()
+        .flat_map(|arm| [(arm, int32_script(FEW_VALUES)), (arm, ic_script())])
+        .collect()
+}
+
+/// A small script for GC stress in a debug build (a collection with its heap check takes about
+/// 20 ms there): shapes that die, a warm site with other shapes, int32 hits and misses.
+const SMALL: &str = "function f(o) { return o.a; }
+    function g(a, b) { const c = a - b; return (c | 1) > b ? c : c - 1; }
+    const keep = {a: 1, b: 2}; let s = 0;
+    for (let i = 0; i < 10; i++) {
+      const o = {}; o['q' + i % 4] = i; o.a = i;
+      s = s + f(o) + f(keep) + f(o) + g(i, 3) + g(i, 0.5) + f({a: i});
+    }
+    s;";
+
+/// The id of the function `name` in the unit of `src` (its index in the unit's functions).
+fn id_of(src: &str, name: &str) -> u32 {
+    let unit = ep9_frontend::compile_script_with_completion(src, ep9_frontend::Strictness::Sloppy)
+        .expect("the script compiles");
+    let want: Vec<u16> = name.encode_utf16().collect();
+    let i = unit
+        .functions
+        .iter()
+        .position(|f| {
+            f.name.is_some_and(|sid| {
+                let s = unit.string(sid);
+                s.len() == want.len() && (0..s.len()).all(|i| s.code_unit(i) == want[i])
+            })
+        })
+        .unwrap_or_else(|| panic!("no function {name}"));
+    i as u32
 }
 
 #[test]
@@ -241,11 +295,175 @@ fn the_inline_int32_op_is_what_runs() {
 }
 
 #[test]
+fn ic_scripts_give_the_t0_results() {
+    guarded(|| {
+        let src = ic_script();
+        for (control, dispatch) in ARMS {
+            let want = t0(&src, dispatch, Feedback::FULL);
+            assert!(want.text.is_ok(), "T0: {:?}", want.text);
+            for count in [false, true] {
+                let p = Plan {
+                    count,
+                    ..arm(control)
+                };
+                let what = format!("{control:?} count {count}");
+                let mut iso = isolate_of(dispatch, Feedback::FULL, false);
+                let (got, offers) = run(&mut iso, &src, Some(p));
+                same_text(&got.text, &want.text, &what);
+                all_compiled(&offers, &what);
+            }
+        }
+    });
+}
+
+#[test]
+fn the_inline_load_is_what_runs() {
+    guarded(|| {
+        // Each script pushes the result of each execution of the 1 load of `f` into `r`.
+        // `real`: T0 and T1. `biased`: T1 code whose inline path reads the next field, so `2`
+        // in the place of `1` is an inline hit, and a right value is the miss entry.
+        let rows: [(&str, &str, &str, &str); 9] = [
+            (
+                "the first execution fills the slot, the next ones hit",
+                "const o = {a: 1, b: 2}; go(o); go(o); go(o);",
+                "1,1,1",
+                "1,2,2",
+            ),
+            (
+                "a wrong shape misses, and then the site has 2 cases: the inline path has 1",
+                "const o = {a: 1, b: 2}; go(o); go(o); go({c: 0, a: 3, b: 4}); go(o);",
+                "1,1,3,1",
+                "1,2,3,1",
+            ),
+            (
+                "a deleted property",
+                "const o = {a: 1, b: 2}; go(o); go(o); delete o.a; go(o); go(o);",
+                "1,1,undefined,undefined",
+                "1,2,undefined,undefined",
+            ),
+            (
+                "an accessor in the place of the field",
+                "const o = {a: 1, b: 2}; go(o); go(o);
+                 Object.defineProperty(o, 'a', {get() { return 77; }}); go(o); go(o);",
+                "1,1,77,77",
+                "1,2,77,77",
+            ),
+            (
+                "a receiver that is no object",
+                "const o = {a: 1, b: 2}; go(o); go(o); go(5); go(2.5); go('s'); go(true); go(null);",
+                "1,1,undefined,undefined,undefined,undefined,TypeError",
+                "1,2,undefined,undefined,undefined,undefined,TypeError",
+            ),
+            (
+                "a field out of line",
+                "const o = {}; for (let i = 0; i < 20; i++) o['p' + i] = i; o.a = 1; o.b = 2;
+                 go(o); go(o); go(o);",
+                "1,1,1",
+                "1,2,2",
+            ),
+            (
+                "a dictionary-mode object",
+                "const o = {}; for (let i = 0; i < 40; i++) o['p' + i] = i; o.a = 1; o.b = 2;
+                 for (let i = 0; i < 30; i++) delete o['p' + i]; go(o); go(o); go(o);",
+                "1,1,1",
+                "1,1,1",
+            ),
+            (
+                "a field of the prototype",
+                "const o = Object.create({a: 1, b: 2}); go(o); go(o); go(o);",
+                "1,1,1",
+                "1,1,1",
+            ),
+            (
+                "a value that changes its type under the same shape",
+                "const o = {a: 1, b: 2}; go(o); go(o); o.b = 'x'; go(o); o.b = 0.5; go(o);",
+                "1,1,1,1",
+                "1,2,x,0.5",
+            ),
+        ];
+        for (name, calls, real, biased) in rows {
+            let src = format!(
+                "function f(o) {{ return o.a; }}
+                 const r = [];
+                 function go(o) {{ try {{ r.push(String(f(o))); }} catch (e) {{ r.push(e.name); }} }}
+                 {calls} r.join();"
+            );
+            let f = id_of(&src, "f");
+            for (control, dispatch) in ARMS {
+                let go = |ic_bias: u32| {
+                    let p = Plan {
+                        only: Some(f),
+                        ic_bias,
+                        ..arm(control)
+                    };
+                    let mut iso = isolate_of(dispatch, Feedback::FULL, false);
+                    let (r, offers) = run(&mut iso, &src, Some(p));
+                    all_compiled(&offers, name);
+                    r.text
+                };
+                assert_eq!(
+                    t0(&src, dispatch, Feedback::FULL).text,
+                    Ok(real.into()),
+                    "{name}: T0"
+                );
+                assert_eq!(go(0), Ok(real.into()), "{name}: {control:?}");
+                assert_eq!(go(8), Ok(biased.into()), "{name}: {control:?}, biased");
+            }
+        }
+        // The Star form: the next field goes to the register too, also to the object register.
+        for (body, real, biased) in [
+            ("const x = o.a; return x;", "1,1,1", "1,2,2"),
+            ("o = o.a; return o;", "1,1,1", "1,2,2"),
+        ] {
+            let src = format!(
+                "function f(o) {{ {body} }}
+                 const r = []; const o = {{a: 1, b: 2}}; for (let k = 0; k < 3; k++) r.push(f(o)); r.join();"
+            );
+            for (control, dispatch) in ARMS {
+                for (ic_bias, want) in [(0, real), (8, biased)] {
+                    let p = Plan {
+                        ic_bias,
+                        ..arm(control)
+                    };
+                    let mut iso = isolate_of(dispatch, Feedback::FULL, false);
+                    let (r, _) = run(&mut iso, &src, Some(p));
+                    assert_eq!(r.text, Ok(want.into()), "{body} {control:?} {ic_bias}");
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn the_site_hits_after_a_gc_in_the_frame() {
+    guarded(|| {
+        let src = "function junk() { const a = []; for (let i = 0; i < 4; i++) a.push({i, s: 'j' + i}); return a; }
+            function f(o) { const x = o.a; junk(); const y = o.a; junk(); return x + '/' + y + '/' + o.a; }
+            const r = []; const o = {a: 1, b: 2};
+            for (let k = 0; k < 3; k++) r.push(f(o));
+            r.join();";
+        for (control, dispatch) in ARMS {
+            for (ic_bias, want) in [(0, "1/1/1,1/1/1,1/1/1"), (8, "1/1/1,2/2/2,2/2/2")] {
+                let p = Plan {
+                    only: Some(id_of(src, "f")),
+                    ic_bias,
+                    ..arm(control)
+                };
+                let mut iso = isolate_of(dispatch, Feedback::FULL, true);
+                let (r, offers) = run(&mut iso, src, Some(p));
+                all_compiled(&offers, "f");
+                assert_eq!(r.text, Ok(want.into()), "{control:?} bias {ic_bias}");
+                assert!(r.gcs > 24, "{control:?}: {} collections", r.gcs);
+            }
+        }
+    });
+}
+
+#[test]
 fn r11_facts_are_the_t0_facts() {
     guarded(|| {
         for feedback in [Feedback::FULL, Feedback::ICS_ONLY] {
-            for (control, dispatch) in ARMS {
-                let src = int32_script(FEW_VALUES);
+            for ((control, dispatch), src) in arms_and_scripts() {
                 let what = format!("{control:?} {}", feedback.name());
                 let want = t0(&src, dispatch, feedback);
                 let mut iso = isolate_of(dispatch, feedback, false);
@@ -270,13 +488,12 @@ fn r11_facts_are_the_t0_facts() {
 #[test]
 fn s6_scripts_under_gc_stress() {
     guarded(|| {
-        // 1 collection and 1 heap check per allocation: a debug build gets 2 values only.
-        let src = int32_script(if cfg!(debug_assertions) {
-            "[-1, 0.5]"
+        let runs = if cfg!(debug_assertions) {
+            ARMS.map(|arm| (arm, SMALL.to_string())).to_vec()
         } else {
-            FEW_VALUES
-        });
-        for (control, dispatch) in ARMS {
+            arms_and_scripts()
+        };
+        for ((control, dispatch), src) in runs {
             let what = format!("{control:?} under GC stress");
             let want = t0(&src, dispatch, Feedback::FULL);
             let mut iso = isolate_of(dispatch, Feedback::FULL, true);
@@ -294,23 +511,24 @@ fn s6_scripts_under_gc_stress() {
 fn r1_a_leave_at_each_offset_of_the_s6_scripts() {
     guarded_for(120, || {
         let (control, dispatch) = ARMS[1];
-        let src = int32_script(FEW_VALUES);
-        let want = t0(&src, dispatch, Feedback::FULL);
-        let go = |p: Plan| {
-            let mut iso = isolate_of(dispatch, Feedback::FULL, false);
-            run(&mut iso, &src, Some(p))
-        };
-        let (_, offers) = go(arm(control));
-        all_compiled(&offers, "R1");
-        for s in offers.into_iter().filter(|s| s.function_id != 0) {
-            for off in 0..s.len {
-                let p = Plan {
-                    only: Some(s.function_id),
-                    leave_at: Some(off),
-                    ..arm(control)
-                };
-                let what = format!("function {} with a leave at offset {off}", s.function_id);
-                same_text(&go(p).0.text, &want.text, &what);
+        for src in [int32_script("[1, -2147483648, 0.5]"), ic_script()] {
+            let want = t0(&src, dispatch, Feedback::FULL);
+            let go = |p: Plan| {
+                let mut iso = isolate_of(dispatch, Feedback::FULL, false);
+                run(&mut iso, &src, Some(p))
+            };
+            let (_, offers) = go(arm(control));
+            all_compiled(&offers, "R1");
+            for s in offers.into_iter().filter(|s| s.function_id != 0) {
+                for off in 0..s.len {
+                    let p = Plan {
+                        only: Some(s.function_id),
+                        leave_at: Some(off),
+                        ..arm(control)
+                    };
+                    let what = format!("function {} with a leave at offset {off}", s.function_id);
+                    same_text(&go(p).0.text, &want.text, &what);
+                }
             }
         }
     });

@@ -1,7 +1,7 @@
-// The int32 operators of T1 S6: 1 function or more per inline opcode, each called with each
-// value of V (or each pair of them). The test puts an array literal of values in the place of
-// VALUES (small values, the int32 edges, the operands that miss). The completion is 1 line per
-// call. `the_s6_scripts_hold_each_opcode` (ep9_baseline) reads this file too.
+// The int32 operators at their edges (the inline int32 paths of T1 S6): 1 function or more per
+// opcode, each called with each value of V (or each pair of them). `t1_ic.rs` of ep9_tier runs
+// this program too, with more values in V; the tests of ep9_baseline translate it. 1 line per
+// function (and first operand).
 function add(a, b) { return a + b; }
 function sub(a, b) { return a - b; }
 function or(a, b) { return a | b; }
@@ -51,27 +51,16 @@ function tand(a, b) { return a <= b && a >= b ? 1 : 2; }
 function oror(a, b) { return a < b || a > b; }
 function andand(a, b) { return a <= b && a >= b; }
 function down(a, b) { let n = 0; while (a > b) { n++; if (n >= 3) break; a--; } return n; }
-function show(v) { return typeof v + ' ' + (Object.is(v, -0) ? '-0' : String(v)); }
+function show(v) { return typeof v === 'number' ? (Object.is(v, -0) ? '-0' : String(v)) : typeof v + ' ' + String(v); }
+function run(f, a, b) { try { return show(f(a, b)); } catch (e) { return 'throws ' + e; } }
 const PAIRS = [add, sub, or, xor, and, lt, gt, le, ge, eq, seq, chain,
   jlt, jgt, jle, jge, jeq, jseq, jne, nlt, nge, tor, tand, oror, andand, down];
 const ONES = [adds, subs, submax, inc, dec, ors, orz, xors, ands, not, shl0, shl1, shl31, shl33,
   sar0, sar3, sar31, sar32, shr0, shr1, shr31, shr32];
-const V = VALUES;
+const V = [1, -2, 2147483647, -2147483648, 0.5, '7'];
 let out = '';
-for (const f of ONES) {
-  for (let i = 0; i < V.length; i++) {
-    let r;
-    try { r = show(f(V[i])); } catch (e) { r = 'throws ' + e; }
-    out += f.name + ' ' + i + ': ' + r + '\n';
-  }
-}
+for (const f of ONES) out += f.name + ': ' + V.map((a) => run(f, a)).join(' | ') + '\n';
 for (const f of PAIRS) {
-  for (let i = 0; i < V.length; i++) {
-    for (let j = 0; j < V.length; j++) {
-      let r;
-      try { r = show(f(V[i], V[j])); } catch (e) { r = 'throws ' + e; }
-      out += f.name + ' ' + i + ' ' + j + ': ' + r + '\n';
-    }
-  }
+  for (let i = 0; i < V.length; i++) out += f.name + ' ' + i + ': ' + V.map((b) => run(f, V[i], b)).join(' | ') + '\n';
 }
-out;
+print(out.trimEnd());

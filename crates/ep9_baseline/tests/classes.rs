@@ -76,6 +76,8 @@ fn the_inline_subset_is_named() {
         O::TestGreaterThanOrEqual,
         O::TestEqual,
         O::TestEqualStrict,
+        O::GetNamedProperty,
+        O::GetNamedPropertyStar,
         O::JumpLoop,
         O::Jump,
         O::JumpIfTrue,

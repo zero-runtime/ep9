@@ -62,7 +62,7 @@ impl Share {
 #[derive(Clone, Debug)]
 pub struct Translation {
     /// The text and its relocations (Local labels, Runtime entries through the isolate
-    /// register; nothing else).
+    /// register, IC words through the data register; nothing else).
     pub desc: CodeDesc,
     /// The site table (`ep9_unit::sites` form 1): a site at each instruction start and at
     /// each cold block, with its bytecode offset.

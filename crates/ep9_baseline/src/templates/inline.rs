@@ -11,6 +11,7 @@
 //! | `BitwiseOr`, `BitwiseXor`, `BitwiseAnd`, their Smi forms, `BitwiseNot` | 1 logic operation on 2 int32 | `family_number` |
 //! | `ShiftLeftSmi`, `ShiftRightSmi`, `ShiftRightLogicalSmi` | int32 shift by the count modulo 32; a `>>> 0` of a negative value misses (the result is no int32) | `family_number` |
 //! | `TestLessThan`, `TestGreaterThan`, `TestLessThanOrEqual`, `TestGreaterThanOrEqual`, `TestEqual`, `TestEqualStrict` | int32 compare | `family_number` |
+//! | `GetNamedProperty`, `GetNamedPropertyStar` | an own data field (`templates/ic.rs`) | `family_access` |
 //!
 //! A compare whose next instruction is `JumpIfTrue` or `JumpIfFalse` jumps for it on the int32
 //! path (T1 S6, rules CB-1 to CB-3; `Emitter::fused_jump`):
@@ -190,6 +191,7 @@ impl Emitter<'_, '_> {
                     None => self.ops.set_bool(R::Acc, cc, v.true_, v.false_)?,
                 }
             }
+            O::GetNamedProperty | O::GetNamedPropertyStar => self.named_load(insn, miss)?,
             // Every other opcode of class I: a class table row with no template here is a
             // translator bug (the `TEMPLATED` test); the step entry runs it (S4b compiles
             // every opcode).
@@ -265,7 +267,7 @@ impl Emitter<'_, '_> {
         Ok(())
     }
 
-    fn miss_entry(&self, miss: Miss, insn: &Instruction<'_>) -> Result<u32, Refusal> {
+    pub(super) fn miss_entry(&self, miss: Miss, insn: &Instruction<'_>) -> Result<u32, Refusal> {
         let rt = self.req.layout.rt;
         Ok(match miss {
             Miss::Family(f) => self.family_entry(f),
@@ -323,6 +325,8 @@ pub(crate) const TEMPLATED: &[Opcode] = &[
     Opcode::TestGreaterThanOrEqual,
     Opcode::TestEqual,
     Opcode::TestEqualStrict,
+    Opcode::GetNamedProperty,
+    Opcode::GetNamedPropertyStar,
 ];
 
 #[cfg(test)]

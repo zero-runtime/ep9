@@ -39,10 +39,10 @@
 
 use core::sync::atomic::Ordering;
 
-use ep9_baseline::ops::{UnwindReg, UnwindRow};
+use ep9_baseline::ops::{SmiField, UnwindReg, UnwindRow};
 use ep9_baseline::{
-    Arch, CompileRequest, Control, DataReg, RtEntries, TestControls, Translation, ValueBits,
-    VmLayout, translate,
+    Arch, CompileRequest, Control, DataReg, IcFacts, RtEntries, TestControls, Translation,
+    ValueBits, VmLayout, translate,
 };
 use ep9_masm::{JitEnv, finalize_jit};
 use ep9_vm::layout;
@@ -187,7 +187,7 @@ pub(crate) fn compile(
         data: DataReg::Vector,
         count,
         layout,
-        tests: TestControls { leave_at: None },
+        tests: TestControls::default(),
     };
     let t = translate(&req).map_err(|e| e.cause())?;
     let mut held = Held::take(cx).map_err(|_| CAUSE_STATE)?;
@@ -237,6 +237,19 @@ fn place(
     published.map(|_| ()).map_err(|_| CAUSE_PUBLISH)
 }
 
+// IC word `c` of a FEEDBACK cell is at `FEEDBACK_SLOTS + 8c`: word `2 * slot` is the key of a
+// slot and `2 * slot + 1` its value (`Env::ic_offset`; the templates of `ep9_baseline`).
+const _: () = assert!(
+    layout::FEEDBACK_SLOT_SIZE == 16 && layout::FEEDBACK_KEY == 0 && layout::FEEDBACK_VALUE == 8
+);
+
+/// The last IC word in reach of the data register on both targets: an aarch64 64-bit `ldr`
+/// reaches 8 x 4095 bytes.
+const IC_CELL_MAX: u32 = (8 * 4095 - layout::FEEDBACK_SLOTS) / 8;
+/// The inline named loads per function, a tuning number: it bounds the text that 1 function
+/// takes of the code chunk.
+const IC_SITES_MAX: u32 = 256;
+
 /// The VM layout of this build (the facts the translator bakes in). The one native-code feed
 /// of the native-word offset (H25 Rules; extref-lint `NATIVE_FEED`): the field init
 /// `native_word_offset: layout::NATIVE_WORD_OFFSET` hands the value to the translator, which
@@ -284,11 +297,25 @@ pub(crate) fn layout() -> VmLayout {
             false_: Value::FALSE.to_bits(),
             hole: layout::HOLE,
             int32_tag: Value::int32(0).to_bits(),
+            not_cell_mask: Value::int32(0).to_bits() | Value::NULL.to_bits(),
+        },
+        ic: IcFacts {
+            shape_id_off: layout::SHAPE_ID_BYTE,
+            field: SmiField {
+                kind_mask: layout::SMI_KIND_MASK as u32,
+                shift: layout::SMI_SHIFT,
+                in_object: layout::SMI_FIELD_IN_OBJECT as u32,
+                out_of_line: layout::SMI_FIELD_OUT_OF_LINE as u32,
+            },
+            object_slots: layout::OBJECT_SLOTS,
+            cell_max: IC_CELL_MAX,
+            sites_max: IC_SITES_MAX,
         },
     }
 }
 
-/// The JIT env of T1 code: the table slot of entry i is `CX_RT_INLINE + 8i` (K4).
+/// The JIT env of T1 code: the table slot of entry i is `CX_RT_INLINE + 8i` (K4), and IC word c
+/// is at `FEEDBACK_SLOTS + 8c` of the FEEDBACK cell in the data register.
 struct Env {
     at: u64,
 }
@@ -312,6 +339,9 @@ impl JitEnv for Env {
     }
     fn ic_cell(&self, _: u32) -> Option<u64> {
         None
+    }
+    fn ic_offset(&self, c: u32) -> Option<i64> {
+        Some(i64::from(layout::FEEDBACK_SLOTS) + 8 * i64::from(c))
     }
     fn root_slot(&self, _: u32) -> Option<i64> {
         None
@@ -550,6 +580,46 @@ mod tests {
         lay.values.int32_tag |= 2;
         if let Err(cause) = compile(cx, f, lay, control, false) {
             cx.refuse(f, cause);
+        }
+    }
+
+    /// Rule I-7 of S6: the mask of the request says "cell" for the Values that
+    /// `Value::is_cell` says it for: not for each immediate, the int32 edges and doubles; yes
+    /// for each address bit of a cell.
+    #[test]
+    fn the_cell_mask_is_the_value_rule() {
+        let mask = layout().values.not_cell_mask;
+        let mut samples = vec![
+            Value::UNDEFINED,
+            Value::NULL,
+            Value::TRUE,
+            Value::FALSE,
+            Value::EMPTY,
+        ];
+        samples.extend([0, 1, -1, i32::MIN, i32::MAX].map(Value::int32));
+        samples.extend(
+            [
+                0.0,
+                -0.0,
+                0.5,
+                -1.5,
+                f64::NAN,
+                f64::INFINITY,
+                f64::MIN,
+                5e-324,
+            ]
+            .map(Value::double),
+        );
+        for v in samples {
+            let bits = v.to_bits();
+            assert!(!v.is_cell(), "{bits:#x}");
+            assert_ne!(bits & mask, 0, "{bits:#x}");
+        }
+        // The bits of a cell Value are the address of the cell: 8-byte aligned, below 2^47.
+        for bit in 3..47 {
+            let bits = 1u64 << bit;
+            assert!(Value::is_valid_bits(bits), "{bits:#x}");
+            assert_eq!(bits & mask, 0, "{bits:#x}");
         }
     }
 

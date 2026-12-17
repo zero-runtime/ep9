@@ -35,6 +35,7 @@
 //! | `Resume` (form T) | - | the leave with `Cx.out_acc`; R: `marker`; P: the pad, `enter_record_t`, the data register, acc = arg 3; jump to the next instruction |
 //! | step result 0 (`Emitter::zero`) | the leave with `Cx.out_acc` | the same; but `Cx.out_acc` 0 (a throw with no handler in this frame: the step entry stopped its walk at this frame) goes to the throw seam first |
 
+mod ic;
 mod inline;
 mod seam;
 mod step;
@@ -98,6 +99,8 @@ pub(crate) struct Emitter<'r, 'a> {
     pub(crate) calls: Vec<CallSite>,
     pub(crate) unwind: Vec<UnwindRow>,
     pub(crate) share: Share,
+    /// The named loads that have the inline form (the limit `IcFacts::sites_max`).
+    ic_sites: u32,
 }
 
 /// The emit error of an op, as a refusal.
@@ -121,6 +124,7 @@ impl<'r, 'a> Emitter<'r, 'a> {
             calls: Vec::new(),
             unwind: Vec::new(),
             share: Share::default(),
+            ic_sites: 0,
         }
     }
 
@@ -314,7 +318,7 @@ impl<'r, 'a> Emitter<'r, 'a> {
         if self.req.tests.leave_at == Some(off) {
             self.leave_here(off)?;
         }
-        let class = self.class_here(insn);
+        let class = self.class_here(insn)?;
         if self.req.count {
             let at = self.req.layout.cx_tier_ops + 8 * class.ops_index() as u32;
             self.ops.add_counter(at)?;
@@ -334,15 +338,27 @@ impl<'r, 'a> Emitter<'r, 'a> {
     }
 
     /// The class of `insn` at its place: the table row of its opcode, but a site whose operand
-    /// the inline path has no form for keeps the call form of its family.
-    fn class_here(&self, insn: &Instruction<'_>) -> Class {
-        match insn.opcode {
+    /// the inline path has no form for, or a named load past the limits of the request, keeps
+    /// the call form of its family. Called 1 time per instruction (it counts the inline named
+    /// loads).
+    fn class_here(&mut self, insn: &Instruction<'_>) -> Result<Class, Refusal> {
+        Ok(match insn.opcode {
             // The inline path adds the negated value, which is no int32 for this one.
             Opcode::SubSmi if insn.operand(0) == i64::from(i32::MIN) => {
                 Class::Family(Family::Number)
             }
+            Opcode::GetNamedProperty | Opcode::GetNamedPropertyStar => {
+                let ic = self.req.layout.ic;
+                let reach = Self::ic_words(insn)?.is_some_and(|(_, value)| value <= ic.cell_max);
+                if reach && self.ic_sites < ic.sites_max {
+                    self.ic_sites += 1;
+                    class_of(insn.opcode)
+                } else {
+                    Class::Family(Family::Access)
+                }
+            }
             op => class_of(op),
-        }
+        })
     }
 
     /// Rule R1 (a test control): leave for T0 at the start of the instruction at `off`, with

@@ -24,7 +24,8 @@
 //! | the Spike B set `Add`, `AddSmi`, `Inc`, `TestLessThan` on int32; since S6 also `Sub`, `SubSmi`, `Dec`, the logic operators, the shifts by a constant, and the other compares | I, the miss is the number family entry |
 //! | other arithmetic (`Mul`, `Div`, `Mod`, `Exp`, the shifts by a register, `Negate`) | F (number family) |
 //! | calls and constructs | the call seam (`call_any`), for the `Call*` opcodes `call_any` takes; `Construct`: the construct seam (`construct`); the others S |
-//! | named load and store, global load, context slots, `LdaConstant` | F (access family) |
+//! | named load `GetNamedProperty`, `GetNamedPropertyStar` (S6) | I, the miss is the access family entry; a site past the limits of the request (`IcFacts`) is F |
+//! | named store, global load, context slots, `LdaConstant` | F (access family) |
 //! | all other opcodes | S |
 //! | `Wide`, `ExtraWide` | decoded at compile time (never an instruction of their own) |
 
@@ -112,6 +113,7 @@ pub const fn class_of(op: Opcode) -> Class {
     use Opcode as O;
     const NONE: Miss = Miss::None;
     const NUM: Miss = Miss::Family(N);
+    const ACC: Miss = Miss::Family(A);
     const CALL_R: Seam = Seam::Call { record: true };
     match op {
         O::Wide | O::ExtraWide => Class::Prefix,
@@ -146,10 +148,8 @@ pub const fn class_of(op: Opcode) -> Class {
         O::LdaLookupSlot | O::LdaLookupSlotInsideTypeof | O::StaLookupSlot => S,
         O::LdaModuleVariable | O::StaModuleVariable => S,
         // ---- properties ----
-        O::GetNamedProperty
-        | O::GetNamedPropertyStar
-        | O::SetNamedProperty
-        | O::DefineNamedOwnProperty => F(A),
+        O::GetNamedProperty | O::GetNamedPropertyStar => I(ACC),
+        O::SetNamedProperty | O::DefineNamedOwnProperty => F(A),
         O::GetNamedPropertyFromSuper
         | O::GetKeyedProperty
         | O::SetKeyedProperty

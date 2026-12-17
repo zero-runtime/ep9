@@ -58,7 +58,10 @@ fn round_trip(control: Control) {
                 for r in &t.desc.relocs {
                     let k = r.kind();
                     assert!(
-                        matches!(k, Some(RelocKind::Local | RelocKind::Runtime)),
+                        matches!(
+                            k,
+                            Some(RelocKind::Local | RelocKind::Runtime | RelocKind::IcCell)
+                        ),
                         "{what}: relocation {r:?}"
                     );
                 }

@@ -13,9 +13,10 @@
 
 use std::cell::RefCell;
 
-use ep9_baseline::ops::{UnwindReg, UnwindRow};
+use ep9_baseline::ops::{SmiField, UnwindReg, UnwindRow};
 use ep9_baseline::{
-    Arch, CompileRequest, Control, DataReg, RtEntries, TestControls, ValueBits, VmLayout, translate,
+    Arch, CompileRequest, Control, DataReg, IcFacts, RtEntries, TestControls, ValueBits, VmLayout,
+    translate,
 };
 use ep9_masm::{JitEnv, finalize_jit};
 use ep9_tier::{Held, UnwindSpec};
@@ -44,6 +45,9 @@ pub struct Plan {
     /// The second negative control: `true` and `false` of the T1 code change places, so a
     /// compare that T1 code answers itself gives the other boolean (a miss gives T0's).
     pub flip_bool: bool,
+    /// The negative control of the inline named load: bytes added to the field offset (8: the
+    /// next field), so a load that the inline path answers gives the field after the right one.
+    pub ic_bias: u32,
     /// The code counts each instruction (`Cx.tier_ops`). The library code does not, and only
     /// code that does not count has a compare that jumps for the `JumpIf` after it.
     pub count: bool,
@@ -59,6 +63,7 @@ impl Default for Plan {
             leave_at: None,
             tag_bits: 0,
             flip_bool: false,
+            ic_bias: 0,
             count: true,
             control: Control::Nested,
         }
@@ -109,6 +114,10 @@ pub static HOOKS: TierHooks = TierHooks {
     on_invalidate: |_, _| {},
 };
 
+/// The limits of the library producer (`src/t1.rs`).
+const IC_CELL_MAX: u32 = (8 * 4095 - l::FEEDBACK_SLOTS) / 8;
+const IC_SITES_MAX: u32 = 256;
+
 /// The VM layout of this build (the facts the translator bakes in).
 pub fn layout() -> VmLayout {
     let rt = |off: usize| (off / 8) as u32;
@@ -153,6 +162,19 @@ pub fn layout() -> VmLayout {
             false_: Value::FALSE.to_bits(),
             hole: l::HOLE,
             int32_tag: Value::int32(0).to_bits(),
+            not_cell_mask: Value::int32(0).to_bits() | Value::NULL.to_bits(),
+        },
+        ic: IcFacts {
+            shape_id_off: l::SHAPE_ID_BYTE,
+            field: SmiField {
+                kind_mask: l::SMI_KIND_MASK as u32,
+                shift: l::SMI_SHIFT,
+                in_object: l::SMI_FIELD_IN_OBJECT as u32,
+                out_of_line: l::SMI_FIELD_OUT_OF_LINE as u32,
+            },
+            object_slots: l::OBJECT_SLOTS,
+            cell_max: IC_CELL_MAX,
+            sites_max: IC_SITES_MAX,
         },
     }
 }
@@ -180,6 +202,9 @@ impl JitEnv for Env {
     }
     fn ic_cell(&self, _: u32) -> Option<u64> {
         None
+    }
+    fn ic_offset(&self, c: u32) -> Option<i64> {
+        Some(i64::from(l::FEEDBACK_SLOTS) + 8 * i64::from(c))
     }
     fn root_slot(&self, _: u32) -> Option<i64> {
         None
@@ -314,6 +339,7 @@ fn on_hot(cx: &mut TierCx<'_>, f: FunctionRef<'_>, _: HotReason) {
         layout: lay,
         tests: TestControls {
             leave_at: plan.leave_at,
+            ic_bias: plan.ic_bias,
         },
     };
     let result = match translate(&req) {

@@ -11,11 +11,13 @@
 //! | `has_vector`, `debug` | the facts behind the function-level refusals (section 4) |
 //! | `arch`, `control`, `data` | the target, the control form (H38 D2, Q1) and the data register form |
 //! | `count` | add to `Cx.tier_ops` per instruction (the share report, section 10) |
-//! | `layout` | the VM facts (`ep9_vm::layout`, VM_LAYOUT 2, FRAME 2, the Value encoding) |
-//! | `tests` | test controls (rule R1) |
+//! | `layout` | the VM facts (`ep9_vm::layout`, VM_LAYOUT 2, FRAME 2, the Value encoding, the IC facts) |
+//! | `tests` | test controls (rule R1, the IC bias) |
 
 pub use ep9_bytecode::Handler;
 pub use ep9_masm::Arch;
+
+use crate::ops::SmiField;
 
 /// The FunctionInfo flag bits that the translator reads (H14 header; `ep9_vm`
 /// `function_info::fi_flags`).
@@ -111,6 +113,26 @@ pub struct ValueBits {
     /// The int32 tag: an int32 Value is `tag | n as u32`, and a Value is an int32 when its bits
     /// are at or above the tag (unsigned).
     pub int32_tag: u64,
+    /// The bits that a cell Value has not: a Value is a cell when `bits & mask == 0`.
+    pub not_cell_mask: u64,
+}
+
+/// The IC facts of the inline named load (T1 S6; IC_LAYOUT and OBJECT_LAYOUT in
+/// `ep9_vm::layout`), and its 2 limits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct IcFacts {
+    /// The byte offset in an object cell of the word whose low 32 bits are its ShapeId.
+    pub shape_id_off: u32,
+    /// The encoding of a smi field handler (the value half of a slot).
+    pub field: SmiField,
+    /// The byte offset in an object cell of its out-of-line field store.
+    pub object_slots: u32,
+    /// The last IC word that a load through the data register reaches (word `2 * slot` is the
+    /// key of a slot, `2 * slot + 1` its value). A site past it keeps the call form.
+    pub cell_max: u32,
+    /// The most sites of one function that get the inline form, in bytecode order; the others
+    /// keep the call form (a limit of the text size).
+    pub sites_max: u32,
 }
 
 /// The VM facts that T1 text bakes in. Each one has its owner version in `ep9_vm`
@@ -160,6 +182,8 @@ pub struct VmLayout {
     pub rt: RtEntries,
     /// The Value bits.
     pub values: ValueBits,
+    /// The IC facts of the inline named load.
+    pub ic: IcFacts,
 }
 
 /// The test controls of a request (none in production code).
@@ -170,6 +194,10 @@ pub struct TestControls {
     /// pc of the offset, the accumulator). Only here does T1 code make a pc: from
     /// `FunctionInfo.code` at run time (no absolute address in the text, R3).
     pub leave_at: Option<u32>,
+    /// A negative control of the inline named load: bytes added to the field offset of the
+    /// handler, so the inline path gives the value of another field and a result shows which
+    /// path gave it. 0 in the library: then no code.
+    pub ic_bias: u32,
 }
 
 /// What the translator compiles (the S4 design, section 12). Plain data; the caller fills it.

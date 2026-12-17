@@ -3,13 +3,20 @@
 //! the 2 finalizer envs (the inline table slot of entry i is `CX_RT_INLINE + 8i`, K4).
 #![allow(dead_code)]
 
+use ep9_baseline::ops::SmiField;
 use ep9_baseline::{
-    Arch, CompileRequest, Control, DataReg, RtEntries, TestControls, ValueBits, VmLayout,
+    Arch, CompileRequest, Control, DataReg, IcFacts, RtEntries, TestControls, ValueBits, VmLayout,
 };
 use ep9_bytecode::{Function, VerifiedUnit};
 use ep9_masm::{JitEnv, UnitEnv};
 use ep9_vm::Value;
 use ep9_vm::layout as l;
+
+/// The limits of the library producer (`ep9_tier::t1`): the last IC word in reach of an aarch64
+/// `ldr` through the data register, and the inline named loads per function.
+pub const IC_CELL_MAX: u32 = (32_760 - l::FEEDBACK_SLOTS) / 8;
+/// See [`IC_CELL_MAX`].
+pub const IC_SITES_MAX: u32 = 256;
 
 /// The VM layout of this build.
 pub fn layout() -> VmLayout {
@@ -55,6 +62,19 @@ pub fn layout() -> VmLayout {
             false_: Value::FALSE.to_bits(),
             hole: l::HOLE,
             int32_tag: Value::int32(0).to_bits(),
+            not_cell_mask: Value::int32(0).to_bits() | Value::NULL.to_bits(),
+        },
+        ic: IcFacts {
+            shape_id_off: l::SHAPE_ID_BYTE,
+            field: SmiField {
+                kind_mask: l::SMI_KIND_MASK as u32,
+                shift: l::SMI_SHIFT,
+                in_object: l::SMI_FIELD_IN_OBJECT as u32,
+                out_of_line: l::SMI_FIELD_OUT_OF_LINE as u32,
+            },
+            object_slots: l::OBJECT_SLOTS,
+            cell_max: IC_CELL_MAX,
+            sites_max: IC_SITES_MAX,
         },
     }
 }
@@ -108,17 +128,20 @@ pub const CORPUS: &[&str] = &[
     "function re() { return /a+/g.test('aa'); } re();",
     "function d(a = 1, {b} = {b: 2}) { return a + b + arguments.length; } d();",
     INT32,
+    IC_STATES,
 ];
 
-/// The int32 script of the run tests of `ep9_tier` (T1 S6).
-pub const INT32: &str = include_str!("../../../ep9_tier/tests/js/int32.js");
+/// The int32 program of the e2e corpus and of the run tests of `ep9_tier` (T1 S6).
+pub const INT32: &str = include_str!("../../../ep9_cli/tests/e2e/arith/int32-edges.js");
+/// The named-load program of the same 2 places.
+pub const IC_STATES: &str = include_str!("../../../ep9_cli/tests/e2e/objects/ic-states.js");
 
 /// The table slot of entry `id` (K4).
 fn slot(id: u32) -> Option<i64> {
     ((id as usize) < l::RT_INLINE_CAP).then(|| (l::CX_RT_INLINE + 8 * id as usize) as i64)
 }
 
-/// The unit env of the round trip: table slots only, no pads (the form of the S4b text:
+/// The unit env of the round trip: table slots and IC words only, no pads (the form of the S4b text:
 /// `check_pads` has no proof for a `blr` after the enter seam writes x28; route
 /// UNIT-PADS-WIRING, O-11).
 pub struct Unit;
@@ -133,8 +156,10 @@ impl UnitEnv for Unit {
     fn link_word(&self, _: u32) -> Option<u32> {
         None
     }
-    fn ic_word(&self, _: u32) -> Option<u32> {
-        None
+    /// IC word `c` is data word `c + 3`: the offset of the FEEDBACK cell form, so the unit text
+    /// is the JIT text.
+    fn ic_word(&self, c: u32) -> Option<u32> {
+        Some(l::FEEDBACK_SLOTS / 8 + c)
     }
     fn root_slot(&self, _: u32) -> Option<i64> {
         None
@@ -144,7 +169,7 @@ impl UnitEnv for Unit {
     }
 }
 
-/// The JIT env: code at `at`, table slots only.
+/// The JIT env: code at `at`, table slots and the IC words of the data register only.
 pub struct Jit {
     pub at: u64,
 }
@@ -167,6 +192,9 @@ impl JitEnv for Jit {
     }
     fn ic_cell(&self, _: u32) -> Option<u64> {
         None
+    }
+    fn ic_offset(&self, c: u32) -> Option<i64> {
+        Some(i64::from(l::FEEDBACK_SLOTS) + 8 * i64::from(c))
     }
     fn root_slot(&self, _: u32) -> Option<i64> {
         None
