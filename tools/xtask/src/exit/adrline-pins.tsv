@@ -5,7 +5,7 @@
 #   history  <doc file name> <token> <text the doc line holds> <commit> <pattern> [<path>]
 # A pattern is a literal with optional ^ and $ anchors; write \ before a punctuation character.
 pin	H09-pages-and-side-metadata.md	crates/ep9_heap/src/layout.rs:67	crates/ep9_heap/src/layout.rs	^pub const PAGE_REMEMBERED_OFFSET: usize = 16;$	0
-pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/slow/call.rs:600	crates/ep9_vm/src/interp/slow/call.rs	// One unit, also when the frame does not fit \(R3-2\), as in `do_call`\.	1
+pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/slow/call.rs:613	crates/ep9_vm/src/interp/slow/call.rs	// One unit, also when the frame does not fit \(R3-2\), as in `do_call`\.	1
 pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/mod.rs:175	crates/ep9_vm/src/interp/mod.rs	pub const TERMINATE: u32 = 1;	0
 pin	H20-builtin-abi.md	crates/ep9_vm/src/abi/mod.rs:379	crates/ep9_vm/src/abi/mod.rs	^pub struct ScratchList<'s> \{	0
 pin	H19-strings.md	crates/ep9_vm/src/symbol.rs:412	crates/ep9_vm/src/symbol.rs	^pub\(crate\) fn well_known\(	0
@@ -437,8 +437,8 @@ history	H17-object-layout.md	crates/ep9_vm/src/tests/layout6.rs:211	| 4 Data (sp
 # number of another exec.rs cite of the same H23 lines, so the diff map (from bfea3c7e) reads the
 # old token as the install_panic_hook line; the pin names the line it means.
 # TypedArray TA-4 R2: the TA-4 test262 runner code (CanBlock and the async-waiter host loop) moved
-# the line to 989; the pin token follows it (H23:44).
-pin	H23-limits-and-failure-policy.md	tools/test262/src/exec.rs:989	tools/test262/src/exec.rs	^        let run = catch\_unwind\(AssertUnwindSafe\(\|\| \{$	0
+# the line to 989, and A1 EVAL-LAZY (2026-12-17) to 994; the pin token follows it (H23:44).
+pin	H23-limits-and-failure-policy.md	tools/test262/src/exec.rs:994	tools/test262/src/exec.rs	^        let run = catch\_unwind\(AssertUnwindSafe\(\|\| \{$	0
 history	H20-builtin-abi.md	.github/scripts/dep-guards.sh:159	T1 Temporal namespace, ep9_temporal edge (Frozen-part route)	17a0c841	^deps_within 8 ep9_builtins ep9_vm ep9_math ep9_temporal$
 history	H20-builtin-abi.md	.github/scripts/dep-guards.sh:159	T9 clock row provider (part 2)	17a0c841	^deps_within 8 ep9_builtins ep9_vm ep9_math ep9_temporal$
 history	H36-fp-semantics.md	tools/xtask/src/fpcheck.rs:1669	3 Verifier (spec-int amendment: the 2026-11-06 rewrite row, T0 allow-crate form (Frozen, G8))	17a0c841	^    fn allow_crate_via_is_only_ep9_temporal\(\) \{$
@@ -626,3 +626,9 @@ history	H13-snapshot-stable-indices.md	crates/ep9_vm/src/native.rs:93-108	| 4 Da
 history	H13-snapshot-stable-indices.md	crates/ep9_vm/src/native.rs:109	| 4 Data (M7-P3 amendment: the 2026-11-08 clarify row, the RuntimeTable list note	9e455b2b	^#\[cfg\(feature = "spike-native"\)\]$
 history	H23-limits-and-failure-policy.md	crates/ep9_vm/src/native.rs:93-108	| 4 Data (M7-P3 amendment: the 2026-11-08 clarify row, the Failed deopt note	140871c65	^pub\(crate\) static RUNTIME_TABLE: RuntimeTable = RuntimeTable \{$
 pin	H40-runtime-host-contract.md	docs/plan/07-runtime.md:18-19	docs/plan/07-runtime.md	^\| Event loop \| tokio 1\.54\.0, one current-thread runtime per isolate thread\.	0	^\| Job order \|	0
+# A1 EVAL-LAZY (2026-12-17): H14:69 got a dated note (kind byte 5), so the line text changed; H32:49
+# still means that line. The pin finds it by its first words.
+pin	H32-guard-failure-policy.md	docs/adr/H14-frames-and-dispatch.md:69	docs/adr/H14-frames-and-dispatch.md	^\*\*Dispatch slots\.\*\* 	0
+# H23:33 cites the budget line of the construct path, now slow/call.rs:223. H23 had the token :223 for
+# another line before (from 1709c9eb), so the diff map reads it from there; the pin names the line.
+pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/slow/call.rs:223	crates/ep9_vm/src/interp/slow/call.rs	^        // must not keep the budget from running out, or the poll never comes\.$	1
