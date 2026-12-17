@@ -38,6 +38,7 @@
 mod elements;
 mod ic;
 mod inline;
+mod number;
 mod seam;
 mod step;
 mod value;
@@ -50,6 +51,7 @@ use crate::classes::{Class, Family, class_of};
 use crate::ops::{Arg, Base, Cc, OpError, OpResult, Ops, R, UnwindRow};
 use crate::request::{CompileRequest, Control, DataReg, Refusal};
 use crate::translate::{CallSite, Share};
+use number::NumberOp;
 
 /// A cold block, emitted after the return seam.
 #[derive(Clone, Copy, Debug)]
@@ -75,6 +77,15 @@ enum Cold {
         label: Label,
         off: u32,
         field: Label,
+        miss: Label,
+    },
+    /// 2 operands (T0 and the accumulator) that are not 2 int32: the double path of the number
+    /// operator `op`, or `miss`. `cell` is the IC word of its hints.
+    Number {
+        label: Label,
+        off: u32,
+        cell: u32,
+        op: NumberOp,
         miss: Label,
     },
     /// The poll of a `JumpLoop` that used up the budget.
@@ -381,11 +392,12 @@ impl<'r, 'a> Emitter<'r, 'a> {
                 Class::Family(Family::Access)
             }
             Opcode::GetKeyedProperty | Opcode::SetKeyedProperty => {
-                let ic = self.req.layout.ic;
-                let reach = insn.opcode == Opcode::GetKeyedProperty
-                    || Self::ic_words(insn)?.is_some_and(|(key, _)| key <= ic.cell_max);
-                if reach && self.ic_sites < ic.sites_max {
-                    self.ic_sites += 1;
+                // A load reads no IC word.
+                let word = match insn.opcode {
+                    Opcode::GetKeyedProperty => Some(0),
+                    _ => Self::ic_words(insn)?.map(|(key, _)| key),
+                };
+                if self.take_site(word) {
                     class_of(insn.opcode)
                 } else {
                     Class::Step
@@ -447,6 +459,17 @@ impl<'r, 'a> Emitter<'r, 'a> {
                 self.ops.bind(label)?;
                 self.site(off)?;
                 self.proto_load(field, miss)?;
+            }
+            Cold::Number {
+                label,
+                off,
+                cell,
+                op,
+                miss,
+            } => {
+                self.ops.bind(label)?;
+                self.site(off)?;
+                self.number_block(cell, op, miss)?;
             }
             Cold::Poll {
                 label,

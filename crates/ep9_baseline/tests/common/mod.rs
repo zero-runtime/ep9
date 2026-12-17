@@ -5,7 +5,7 @@
 
 use ep9_baseline::ops::SmiField;
 use ep9_baseline::{
-    Arch, CompileRequest, Control, DataReg, HeapFacts, IcFacts, ProtoFacts, RtEntries,
+    Arch, CompileRequest, Control, DataReg, HeapFacts, IcFacts, NumberFacts, ProtoFacts, RtEntries,
     TestControls, ValueBits, VmLayout,
 };
 use ep9_bytecode::{Function, VerifiedUnit};
@@ -102,6 +102,11 @@ pub fn layout() -> VmLayout {
             elements_data: l::ELEMENTS_DATA,
             window_floor: l::PROFILE_WINDOW_FLOOR as u64,
         },
+        number: NumberFacts {
+            double_offset: Value::number(0.5).to_bits() - 0.5f64.to_bits(),
+            nan: Value::number(f64::NAN).to_bits(),
+            binary_hint: l::BINARY_HINT_NUMBER,
+        },
     }
 }
 
@@ -157,6 +162,7 @@ pub const CORPUS: &[&str] = &[
     IC_STATES,
     CONTEXT_LOADS,
     KEYED_ELEMENTS,
+    NUMBER_EDGES,
 ];
 
 /// The int32 program of the e2e corpus and of the run tests of `ep9_tier` (T1 S6).
@@ -168,6 +174,8 @@ pub const CONTEXT_LOADS: &str = include_str!("../../../ep9_cli/tests/e2e/scope/c
 /// The program of the head 2 keyed loads and stores, of the same 2 places.
 pub const KEYED_ELEMENTS: &str =
     include_str!("../../../ep9_cli/tests/e2e/arrays/keyed-elements.js");
+/// The program of the head 2 number paths, of the same 2 places.
+pub const NUMBER_EDGES: &str = include_str!("../../../ep9_cli/tests/e2e/arith/number-edges.js");
 
 /// The table slot of entry `id` (K4).
 fn slot(id: u32) -> Option<i64> {

@@ -15,7 +15,7 @@ use std::cell::RefCell;
 
 use ep9_baseline::ops::{SmiField, UnwindReg, UnwindRow};
 use ep9_baseline::{
-    Arch, CompileRequest, Control, DataReg, HeapFacts, IcFacts, ProtoFacts, RtEntries,
+    Arch, CompileRequest, Control, DataReg, HeapFacts, IcFacts, NumberFacts, ProtoFacts, RtEntries,
     TestControls, ValueBits, VmLayout, translate,
 };
 use ep9_masm::{JitEnv, finalize_jit};
@@ -204,6 +204,11 @@ pub fn layout() -> VmLayout {
             elements_capacity: l::ELEMENTS_CAPACITY,
             elements_data: l::ELEMENTS_DATA,
             window_floor: l::PROFILE_WINDOW_FLOOR as u64,
+        },
+        number: NumberFacts {
+            double_offset: Value::number(0.5).to_bits() - 0.5f64.to_bits(),
+            nan: Value::number(f64::NAN).to_bits(),
+            binary_hint: l::BINARY_HINT_NUMBER,
         },
     }
 }

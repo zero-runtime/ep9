@@ -16,8 +16,8 @@
 mod common;
 
 use common::{
-    CONTEXT_LOADS, CORPUS, IC_CELL_MAX, IC_SITES_MAX, IC_STATES, INT32, Jit, KEYED_ELEMENTS, Unit,
-    request, unit,
+    CONTEXT_LOADS, CORPUS, IC_CELL_MAX, IC_SITES_MAX, IC_STATES, INT32, Jit, KEYED_ELEMENTS,
+    NUMBER_EDGES, Unit, request, unit,
 };
 use ep9_baseline::ops::{self, R};
 use ep9_baseline::{Arch, Class, Control, DataReg, Family, Miss, class_of, translate};
@@ -47,7 +47,13 @@ fn the_s6_scripts_hold_each_opcode() {
 #[test]
 fn the_run_programs_hold_each_inline_opcode() {
     let mut used = std::collections::HashSet::new();
-    for src in [INT32, IC_STATES, CONTEXT_LOADS, KEYED_ELEMENTS] {
+    for src in [
+        INT32,
+        IC_STATES,
+        CONTEXT_LOADS,
+        KEYED_ELEMENTS,
+        NUMBER_EDGES,
+    ] {
         for f in &unit(src).functions {
             used.extend(Instructions::new(&f.bytecode).map(|i| i.expect("decodes").opcode as u8));
         }

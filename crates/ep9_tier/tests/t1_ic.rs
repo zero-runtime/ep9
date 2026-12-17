@@ -790,16 +790,25 @@ fn head_2_scripts() -> Vec<String> {
     [
         include_str!("../../ep9_cli/tests/e2e/scope/context-loads.js"),
         include_str!("../../ep9_cli/tests/e2e/arrays/keyed-elements.js"),
+        include_str!("../../ep9_cli/tests/e2e/arith/number-edges.js"),
     ]
     .map(as_script)
     .to_vec()
 }
 
-/// Each arm with each program of head 2.
+/// Each arm with each program of head 2. A debug sibling call is a real call, so there form T
+/// runs [`SMALL_2`] only (see [`values`]).
 fn head_2_runs() -> Runs {
-    ARMS.into_iter()
-        .flat_map(|arm| head_2_scripts().into_iter().map(move |src| (arm, src)))
-        .collect()
+    let mut runs: Runs = head_2_scripts()
+        .into_iter()
+        .map(|src| (ARMS[0], src))
+        .collect();
+    if cfg!(debug_assertions) {
+        runs.push((ARMS[1], SMALL_2.to_string()));
+    } else {
+        runs.extend(head_2_scripts().into_iter().map(|src| (ARMS[1], src)));
+    }
+    runs
 }
 
 #[test]
@@ -836,6 +845,8 @@ const SMALL_2: &str = "function mk(a) { let x = a; const y = {v: a};
     const k = [1, 2, 3], d = [0.5, 1.5], t = ['a', {}];
     for (let i = 0; i < 80; i++) el(k, i % 3, i);
     for (let i = 0; i < 4; i++) { s += el(k, i, i) + el(d, i, i / 2) + el(t, i, 'v' + i) + el([i, 'n' + i], 1, i); }
+    function num(a, b) { const c = a * b; return c / 3 - a + (c < b ? b : 'n' + c); }
+    for (let i = 0; i < 6; i++) s += num(i, 2) + num(i + 0.5, i) + num(i * 0.1, -0.5) + num('3', i);
     s;";
 
 #[test]
@@ -861,8 +872,10 @@ fn r1_a_leave_at_each_offset_of_the_head_2_scripts() {
 #[test]
 fn the_head_2_path_is_what_runs() {
     guarded(|| {
-        /// The text reads the next slot (or constant).
+        /// The text uses the next slot, element or constant, and doubles a double result.
         const SLOT: fn(&mut Plan) = |p| p.slot_bias = 8;
+        /// The int32 tag of the text has bit 1 set: an int32 result that it boxes has it too.
+        const TAG: fn(&mut Plan) = |p| p.tag_bits = 2;
         /// `true` and `false` of the text change places.
         const FLIP: fn(&mut Plan) = |p| p.flip_bool = true;
         // (the path, the script up to `f`, the calls that fill the slots, the calls, the
@@ -976,12 +989,40 @@ fn the_head_2_path_is_what_runs() {
                 "9/2/3",
                 SLOT,
             ),
+            (
+                "a sum of doubles: the first pair misses (no hint), int32 and other types too",
+                "function f(a, b) { return a + b; }",
+                "",
+                "go(1, 2); go(0.5, 0.25); go(0.5, 0.25); go(1, 0.25); go(0.5, 2); go(1, 2);
+                 go('a', 0.5); go(0.5, null); go(2147483647, 1);",
+                "3,0.75,0.75,1.25,2.5,3,a0.5,0.5,2147483648",
+                "3,0.75,1.5,2.5,5,3,a0.5,0.5,2147483648",
+                SLOT,
+            ),
+            (
+                "the other 3 operators on doubles, with an int32 result",
+                "function f(a, b, c) { return c === 0 ? a - b : c === 1 ? a * b : a / b; }",
+                "go(0.5, 2, 0); go(0.5, 2, 1); go(0.5, 2, 2);",
+                "go(2.5, 0.5, 0); go(2.5, 2, 1); go(2.5, 0.5, 2); go(6, 2, 2);",
+                "2,5,5,3",
+                "4,10,10,3",
+                SLOT,
+            ),
+            (
+                "an int32 product: an overflow misses",
+                "function f(a, b) { return a * b; }",
+                "go(3, 3);",
+                "go(3, 3); go(65536, 65536); go(2147483647, 2);",
+                "9,4294967296,4294967294",
+                "11,4294967296,4294967294",
+                TAG,
+            ),
         ];
         for &(name, f, warm, calls, real, changed, edit) in rows {
             let src = format!(
                 "{f}
                  const r = [];
-                 function go(...a) {{ try {{ r.push(String(f(...a))); }} catch (e) {{ r.push(e.name); }} }}
+                 function go(...a) {{ try {{ r.push('' + f(...a)); }} catch (e) {{ r.push(e.name); }} }}
                  {warm} r.length = 0; {calls} r.join();"
             );
             let id = id_of(&src, "f");

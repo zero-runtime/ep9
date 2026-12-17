@@ -208,6 +208,8 @@ pub struct VmLayout {
     pub ic: IcFacts,
     /// The cell facts of the inline paths of T1 S6 head 2.
     pub heap: HeapFacts,
+    /// The facts of the inline number paths of T1 S6 head 2.
+    pub number: NumberFacts,
 }
 
 /// The test controls of a request (none in production code).
@@ -223,7 +225,7 @@ pub struct TestControls {
     /// path gave it. 0 in the library: then no code.
     pub ic_bias: u32,
     /// The same control for the inline paths of T1 S6 head 2: bytes added to the offset of a
-    /// context slot, an element or a constant. 0 in the library.
+    /// context slot, an element or a constant; a double result is doubled. 0 in the library.
     pub slot_bias: u32,
 }
 
@@ -354,4 +356,16 @@ pub struct HeapFacts {
     /// The window floor of the keyed record: at or below it in `Cx::budget` a load hit of an
     /// Array records nothing.
     pub window_floor: u64,
+}
+
+/// The facts of the inline number paths of T1 S6 head 2 (the Value encoding, and the hint bits of
+/// FACT_SCHEMA in `ep9_vm::layout`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct NumberFacts {
+    /// A double Value is the bits of the double plus this, and the int32 tag is its negation.
+    pub double_offset: u64,
+    /// The Value of NaN.
+    pub nan: u64,
+    /// The bit of the value half of a BinaryOp slot for 2 numbers that are not 2 int32.
+    pub binary_hint: u32,
 }

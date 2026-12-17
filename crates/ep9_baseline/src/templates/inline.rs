@@ -8,6 +8,7 @@
 //! | `JumpLoop` | 1 budget unit, then the jump; at 0 the poll block (`poll_loop`) | none |
 //! | `JumpIfToBooleanTrue`, `JumpIfToBooleanFalse` | the T0 `fast_truthy` tests: true, false / undefined / null, int32 | `step1` (it may jump) |
 //! | `Add`, `AddSmi`, `Inc`, `Sub`, `SubSmi`, `Dec` | int32 add or subtract with the overflow test | `family_number` |
+//! | `Add`, `Sub`, `Mul`, `Div` on other numbers, `Mul` on 2 int32 | `templates/number.rs` | `family_number` |
 //! | `BitwiseOr`, `BitwiseXor`, `BitwiseAnd`, their Smi forms, `BitwiseNot` | 1 logic operation on 2 int32 | `family_number` |
 //! | `ShiftLeftSmi`, `ShiftRightSmi`, `ShiftRightLogicalSmi` | int32 shift by the count modulo 32; a `>>> 0` of a negative value misses (the result is no int32) | `family_number` |
 //! | `TestLessThan`, `TestGreaterThan`, `TestLessThanOrEqual`, `TestGreaterThanOrEqual`, `TestEqual`, `TestEqualStrict` | int32 compare | `family_number` |
@@ -37,7 +38,7 @@ use ep9_masm::Label;
 
 use super::{Cold, Emitter};
 use crate::classes::Miss;
-use crate::ops::{Base, Bit, Cc, R};
+use crate::ops::{Base, Bit, Cc, FOp, R};
 use crate::request::Refusal;
 
 impl Emitter<'_, '_> {
@@ -119,14 +120,10 @@ impl Emitter<'_, '_> {
             O::ToNumeric | O::ToNumber => {
                 self.int32_acc(miss, insn)?;
             }
-            O::Add => {
-                let miss = self.int32_pair(miss, insn)?;
-                self.ops.add32_ovf(R::Acc, R::T0, R::Acc, tag, miss)?;
-            }
-            O::Sub => {
-                let miss = self.int32_pair(miss, insn)?;
-                self.ops.sub32_ovf(R::Acc, R::T0, R::Acc, tag, miss)?;
-            }
+            O::Add => self.number_arith(insn, miss, FOp::Add)?,
+            O::Sub => self.number_arith(insn, miss, FOp::Sub)?,
+            O::Mul => self.number_arith(insn, miss, FOp::Mul)?,
+            O::Div => self.number_arith(insn, miss, FOp::Div)?,
             O::AddSmi | O::Inc | O::SubSmi | O::Dec => {
                 let miss = self.int32_acc(miss, insn)?;
                 let imm = match insn.opcode {
@@ -340,6 +337,8 @@ pub(crate) const TEMPLATED: &[Opcode] = &[
     Opcode::ToNumber,
     Opcode::GetKeyedProperty,
     Opcode::SetKeyedProperty,
+    Opcode::Mul,
+    Opcode::Div,
 ];
 
 #[cfg(test)]

@@ -41,7 +41,7 @@ use core::sync::atomic::Ordering;
 
 use ep9_baseline::ops::{SmiField, UnwindReg, UnwindRow};
 use ep9_baseline::{
-    Arch, CompileRequest, Control, DataReg, HeapFacts, IcFacts, ProtoFacts, RtEntries,
+    Arch, CompileRequest, Control, DataReg, HeapFacts, IcFacts, NumberFacts, ProtoFacts, RtEntries,
     TestControls, Translation, ValueBits, VmLayout, translate,
 };
 use ep9_masm::{JitEnv, finalize_jit};
@@ -338,6 +338,11 @@ pub(crate) fn layout() -> VmLayout {
             elements_capacity: layout::ELEMENTS_CAPACITY,
             elements_data: layout::ELEMENTS_DATA,
             window_floor: layout::PROFILE_WINDOW_FLOOR as u64,
+        },
+        number: NumberFacts {
+            double_offset: Value::number(0.5).to_bits() - 0.5f64.to_bits(),
+            nan: Value::number(f64::NAN).to_bits(),
+            binary_hint: layout::BINARY_HINT_NUMBER,
         },
     }
 }

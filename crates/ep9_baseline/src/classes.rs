@@ -172,9 +172,8 @@ pub const fn class_of(op: Opcode) -> Class {
         | O::ShiftLeftSmi
         | O::ShiftRightSmi
         | O::ShiftRightLogicalSmi => I(NUM),
-        O::Mul
-        | O::Div
-        | O::Mod
+        O::Mul | O::Div => I(NUM),
+        O::Mod
         | O::Exp
         | O::ShiftLeft
         | O::ShiftRight
