@@ -40,7 +40,7 @@ pub const CHUNK_LEN: usize = 512 << 10;
 /// smallest power of 2 that is at least 1.5 times the text of all functions that
 /// octane-typescript offers with `--tier=baseline` (4,009,840 bytes on aarch64). The unit
 /// tests have 2 chunks, so that they can fill them.
-pub const CODE_MAX: usize = CHUNK_LEN;
+pub const CODE_MAX: usize = if cfg!(test) { 2 * CHUNK_LEN } else { 8 << 20 };
 
 /// What the tier manager of one isolate counts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
