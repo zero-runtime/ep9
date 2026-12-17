@@ -632,6 +632,9 @@ pub mod lazy;
 pub use bytecodegen::lazy_unit::{LazyEval, LazyMode, lazy_unit_matches};
 pub use eval::{LazyCompiled, compile_eval_lazy};
 pub use function_ctor::compile_function_ctor_lazy;
+// A2 PREPARSE: the kept parse state of the newest lazy eval text.
+mod keep;
+pub use keep::{KeepCounts, keep_counts, release_kept};
 #[cfg(test)]
 mod probe;
 #[cfg(test)]

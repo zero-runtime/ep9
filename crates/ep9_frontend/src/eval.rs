@@ -37,6 +37,9 @@
 //! | E8 | (M7-P2 FE-SHIM; H05-Q3) `source` is shim text: the VM writes a lone surrogate of the JS string as U+FDD0 and 4 hex digits, and U+FDD0 as U+FDD0 U+FDD0 (`eval_source_text`). This function decodes it (surrogate.rs): oxc parses the text with U+FFFD for each lone surrogate, regex literals with one are checked again with escapes, and string, template and regex values get the real code units. Before M7-P2 the VM threw a not-implemented Error for such text. [2026-12-13, SHIM-TOSTRING:] [`compile_shim_script_with_completion`] (the test262 runner's `$262.evalScript` of a text with a lone surrogate) decodes its shim text the same way and compiles it as `compile_script_with_completion` does (`script_completion_job`) | The hook type stays `fn(&str, ..)` (the H20 core golden); 07-runtime.md §7 |
 //! | E9 | (M3-P4) A `#x` that only the caller's class declares (`EvalContext::private_names`) resolves `Dynamic` in the scope pass; BytecodeGen compiles it by its kind from the `EvalContext` lists (`ScopeAnalysis::caller_private`; bytecodegen/private.rs `caller_private`): a field by `LdaLookupSlot "#x"` (the key), a method or accessor by the slots of the `#x` class context (`ResolveLookupSlot` once, then `LoadLookupSlotResolved` of `#x`, the brand and `#.set-x`). Before M3-P4 it was Unsupported | No new id or opcode (ABI 5). The kind is not in the unit's slot modes (all `const`), so the scope pass adds kind marker slots to a class whose body holds a direct eval (scope/collect.rs `private_kind_markers`), and the VM reads them (ep9_bytecode `eval_context.rs`) |
 
+use std::borrow::Cow;
+use std::sync::Arc;
+
 use ep9_bytecode::{EvalContext, VerifiedUnit};
 use oxc_allocator::{Allocator, CloneIn, GetAllocator, TakeIn};
 use oxc_ast::ast::{
@@ -54,6 +57,7 @@ use oxc_semantic::{ScopeFlags, SemanticBuilder};
 use oxc_span::{GetSpan, SPAN, SourceType, Span};
 
 use crate::bytecodegen::{self, CodegenError, CompileOptions, EVAL_RESULT, LazyEval, LazyMode};
+use crate::keep;
 use crate::scope::{self, EvalKind, PrivateKind};
 use crate::surrogate::Shim;
 use crate::{
@@ -103,25 +107,42 @@ pub(crate) fn compile_lazy_at(
     stack: crate::l1::Stack,
     lazy: Option<LazyMode>,
 ) -> Result<(VerifiedUnit, bool), CodegenError> {
-    let lazy = lazy.filter(|&mode| {
-        let long = source.len() >= LazyEval::MIN_TEXT || mode == LazyMode::Force;
-        long && options.embed_source && !source.contains('\u{FDD0}')
-    });
-    // E8: the shim text of a JS string (lone surrogates, U+FDD0) -> the parse text.
+    // The first call of a lazy text: from its kept parse state (keep.rs).
+    if lazy.is_none()
+        && let Some(unit) = keep::resume(source, ctx, options, stack)
+    {
+        return unit.map(|unit| (unit, false));
+    }
+    // E8: the shim text of a JS string (lone surrogates, U+FDD0) -> the parse text. A text with
+    // no U+FDD0 comes back borrowed.
+    let len = source.len();
     let (source, mut shim) = crate::surrogate::decode(source);
+    let plain = matches!(source, Cow::Borrowed(_));
+    let lazy = lazy.filter(|&mode| {
+        let long = len >= LazyEval::MIN_TEXT || mode == LazyMode::Force;
+        long && options.embed_source && plain
+    });
     let estimate = crate::prescan::estimate(source.as_bytes(), false);
     if estimate.depth > PRESCAN_CAP && !crate::depth::layer0_off() {
         return Err(too_deep(DepthLayer::PreScan, &source, estimate.at));
     }
     let owned = source.into_owned();
     let allow = Allow::from_context(ctx);
-    let job = move || {
-        let (unit, stubs) = on_worker(&owned, &allow, &mut shim, |fe, analysis| {
-            bytecodegen::lazy_unit::generate_lazy(fe, analysis, options, lazy)
-        })?;
-        Ok((shim.finish(unit)?, stubs))
+    let ran = match stack {
+        // A `Function()` text compiles inside a job (function_ctor.rs): never kept.
+        crate::l1::Stack::Worker(bytes) if lazy.is_some() && !crate::worker::on_worker() => {
+            let key = keep::Key::new(owned, ctx.clone(), options);
+            let job = kept_job(Arc::clone(&key), allow, options, lazy);
+            keep::run_lazy(bytes, key, job)
+        }
+        _ => crate::l1::run(stack, move || {
+            let (unit, stubs) = on_worker(&owned, &allow, &mut shim, |fe, analysis, _| {
+                bytecodegen::lazy_unit::generate_lazy(fe, analysis, options, lazy)
+            })?;
+            Ok((shim.finish(unit)?, stubs))
+        }),
     };
-    match crate::l1::run(stack, job) {
+    match ran {
         Ok(result) => result,
         Err(spawn) => Err(CompileError::Range(RangeError {
             kind: RangeErrorKind::StackUnavailable,
@@ -130,6 +151,36 @@ pub(crate) fn compile_lazy_at(
             position: None,
         })
         .into()),
+    }
+}
+
+/// The job of a lazy eval text with no U+FDD0 (an empty shim), for [`keep::run_lazy`]: a unit with
+/// stubs goes out through the desk, and the frame parks with the parse state; on a request it
+/// makes the eager unit of the same state.
+fn kept_job(
+    key: Arc<keep::Key>,
+    allow: Allow,
+    options: CompileOptions,
+    lazy: Option<LazyMode>,
+) -> impl FnOnce(&keep::Desk<'_>) -> Result<Option<(VerifiedUnit, bool)>, CodegenError> + Send + 'static
+{
+    let generate = bytecodegen::lazy_unit::generate_lazy;
+    move |desk| {
+        on_worker(
+            key.text(),
+            &allow,
+            &mut Shim::default(),
+            |fe, analysis, arena| {
+                let (unit, stubs) = generate(fe, analysis, options, lazy)?;
+                if !stubs || !desk.keeps(arena.capacity()) {
+                    return Ok(Some((unit, stubs)));
+                }
+                if !desk.park(unit) {
+                    return Ok(None);
+                }
+                generate(fe, analysis, options, None).map(Some)
+            },
+        )
     }
 }
 
@@ -236,12 +287,12 @@ impl Allow {
 }
 
 /// Everything after the pre-scan, on the front-end worker: the checks and the scope pass,
-/// then `codegen`.
+/// then `codegen`, which also gets the arena of the AST.
 fn on_worker<R>(
     source: &str,
     allow: &Allow,
     shim: &mut Shim,
-    codegen: impl FnOnce(&FrontEnd<'_>, &scope::ScopeAnalysis) -> Result<R, CodegenError>,
+    codegen: impl FnOnce(&FrontEnd<'_>, &scope::ScopeAnalysis, &Allocator) -> Result<R, CodegenError>,
 ) -> Result<R, CodegenError> {
     let allocator = Allocator::default();
     // As crate::parse: oxc_parser, then the regex literal check (regex_check::parse). A
@@ -323,7 +374,7 @@ fn on_worker<R>(
     };
     let mut analysis = scope::analyze_eval(&fe, kind)?;
     analysis.set_caller_private(allow.caller_private());
-    codegen(&fe, &analysis)
+    codegen(&fe, &analysis, &allocator)
 }
 
 /// Layer 1: the backstop of `rewrite_completion` stopped the walk.
@@ -1136,7 +1187,7 @@ mod tests {
         let allow = Allow::from_context(ctx);
         let owned = src.to_owned();
         let r = crate::worker::run(crate::stack::WORKER_STACK_BYTES, move || {
-            on_worker(&owned, &allow, &mut Shim::default(), |_, _| Ok(()))
+            on_worker(&owned, &allow, &mut Shim::default(), |_, _, _| Ok(()))
         })
         .expect("a worker");
         match r {

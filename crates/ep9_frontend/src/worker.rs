@@ -11,22 +11,16 @@
 //! - One worker per calling thread, kept in a thread local. The caller blocks until the job ends,
 //!   so one worker and one job slot are enough, and isolates on one thread (D14) share it.
 //! - A job that runs on a worker thread runs inline: a nested call does not spawn a second worker.
+//! - The job of a lazy eval text can answer and then park with its parse state (keep.rs).
 //! - A panic inside the job is caught on the worker and resumed on the caller. The worker lives on.
-//!   Under `panic = "abort"` (P2-INFRA2) the `catch_unwind` in `run` never runs: the process
-//!   aborts in the job. So nothing relies on it for isolation (ep9-test262 uses worker processes).
+//!   Under `panic = "abort"` the process aborts in the job, so nothing relies on the catch.
 //! - The stack is a reservation. The OS commits pages only as deep as a job really goes.
-//! - Dropping a worker sets the mailbox close flag and unparks the thread: no join
-//!   (M2-P1-WIN-TLSJOIN), no lock, no allocation, no free (M7-P3-WIN-EXITHANG). The thread sees
-//!   the flag and ends on its own. The drop usually runs in the caller's thread-local destructor.
-//!   On Windows, when the caller thread ends the process (returns from `main`, or
-//!   `std::process::exit`), the OS has already ended every other thread, maybe while one held a
-//!   lock. A join of such a thread panics, and a panic in a thread-local destructor aborts
-//!   (0xC0000409). A lock that a killed thread held stays locked: the old std job channel took
-//!   its waker lock in its close, and such an exit waited for ever (CI 42484485512). The one OS
-//!   call left in the drop is `Thread::unpark` (`WakeByAddressSingle` on Windows); the old close
-//!   made it too (it unparked the parked worker) at every exit before. Nothing is freed: the
-//!   worker thread's own references (never released by a killed thread) keep the mailbox and its
-//!   `Thread` alive.
+//! - Dropping a worker sets the mailbox close flag and unparks the thread, which then ends on its
+//!   own: no join (M2-P1-WIN-TLSJOIN), no lock, no allocation, no free (M7-P3-WIN-EXITHANG). The
+//!   drop usually runs in the caller's thread-local destructor. At a Windows process exit the OS
+//!   has then ended every other thread, maybe while one held a lock: a join panics (0xC0000409),
+//!   and the lock stays locked for ever (CI 42484485512). Nothing is freed: the worker thread's
+//!   own references keep the mailbox, its `Thread` and the key (keep.rs) alive.
 //! - No job is left in the slot at the close: `run` waits for its reply, which the job sends after
 //!   the thread took it out. The loop reads the flag before the slot, so such a job would run.
 
@@ -37,7 +31,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 
-type Job = Box<dyn FnOnce() + Send>;
+use crate::keep::{self, Key, Reply};
+
+pub(crate) type Job = Box<dyn FnOnce(&Mailbox) + Send>;
 
 /// The worker thread could not be created (the OS refused the stack reservation).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,26 +42,30 @@ pub(crate) struct SpawnError {
 }
 
 /// The one-slot job mailbox of a worker, shared by the [`Worker`] and its thread.
-struct Mailbox {
+pub(crate) struct Mailbox {
     /// Taken by [`Worker::send`] and by the worker thread, never by [`Worker`]'s drop.
     slot: Mutex<Slot>,
     /// Set by [`Worker`]'s drop: the thread ends when it finds the slot empty.
     closed: AtomicBool,
+    /// Set by [`release_kept`]: the parked job returns.
+    release: AtomicBool,
 }
 
 #[derive(Default)]
 struct Slot {
     job: Option<Job>,
+    resume: Option<Reply>,
     /// The worker thread left its loop. Set under the lock, so a send after it is refused.
     gone: bool,
 }
 
-/// A front-end worker thread, owned through its mailbox. Dropping it closes the mailbox; the
-/// thread is never joined (see the module doc).
+/// A front-end worker thread, owned through its mailbox; never joined (see the module doc).
 struct Worker {
     stack_bytes: usize,
     mailbox: Arc<Mailbox>,
     thread: thread::Thread,
+    /// The input of the parse state that the parked job of the thread holds (keep.rs).
+    kept: Option<Arc<Key>>,
 }
 
 thread_local! {
@@ -89,35 +89,12 @@ where
         return Ok(job());
     }
     let (reply_tx, reply_rx) = mpsc::sync_channel::<thread::Result<R>>(1);
-    let mut wrapped: Option<Job> = Some(Box::new(move || {
+    let wrapped: Job = Box::new(move |_| {
         let result = panic::catch_unwind(AssertUnwindSafe(job));
         // The caller waits for this reply; it is gone only if the caller itself unwound.
         let _ = reply_tx.send(result);
-    }));
-    WORKER.with(|cell| -> Result<(), SpawnError> {
-        let mut slot = cell.borrow_mut();
-        // At most two tries: the second one follows a worker thread that ended (never expected).
-        for _ in 0..2 {
-            // A caller that needs a bigger stack than the current worker has gets a new worker.
-            if slot.as_ref().is_some_and(|w| w.stack_bytes < stack_bytes) {
-                *slot = None;
-            }
-            if slot.is_none() {
-                *slot = Some(Worker::spawn(stack_bytes)?);
-            }
-            let worker = slot.as_ref().expect("set above");
-            match worker.send(wrapped.take().expect("sent at most once")) {
-                Ok(()) => return Ok(()),
-                Err(job) => {
-                    wrapped = Some(job);
-                    *slot = None;
-                }
-            }
-        }
-        Err(SpawnError {
-            message: "the front-end worker stopped twice".into(),
-        })
-    })?;
+    });
+    post(stack_bytes, wrapped)?;
     match reply_rx.recv() {
         Ok(Ok(value)) => Ok(value),
         Ok(Err(payload)) => resume(payload),
@@ -128,8 +105,115 @@ where
     }
 }
 
+/// Put `job` in the slot of this thread's worker, made or replaced if it has none of
+/// `stack_bytes`. It ends the kept parse state (keep.rs): the parked job sees `job` and returns,
+/// and the loop takes `job`. Not on a worker thread.
+///
+/// # Errors
+///
+/// Returns [`SpawnError`] if the worker thread cannot be created.
+pub(crate) fn post(stack_bytes: usize, job: Job) -> Result<(), SpawnError> {
+    let mut job = Some(job);
+    WORKER.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if slot.as_mut().is_some_and(Worker::forget_kept) {
+            keep::count_dropped();
+        }
+        // At most two tries: the second one follows a worker thread that ended (never expected).
+        for _ in 0..2 {
+            // A caller that needs a bigger stack than the current worker has gets a new worker.
+            if slot.as_ref().is_some_and(|w| w.stack_bytes < stack_bytes) {
+                *slot = None;
+            }
+            if slot.is_none() {
+                *slot = Some(Worker::spawn(stack_bytes)?);
+            }
+            let worker = slot.as_ref().expect("set above");
+            match worker.send(job.take().expect("sent at most once")) {
+                Ok(()) => return Ok(()),
+                Err(refused) => {
+                    job = Some(refused);
+                    *slot = None;
+                }
+            }
+        }
+        Err(SpawnError {
+            message: "the front-end worker stopped twice".into(),
+        })
+    })
+}
+
 fn resume<R>(payload: Box<dyn Any + Send>) -> R {
     panic::resume_unwind(payload)
+}
+
+// The kept parse state of this thread (keep.rs). `Worker::kept` is set exactly while a job is
+// parked in `Mailbox::wait_kept`: each way to end the wait starts here, in `post` or in the drop
+// of the worker, on the caller thread, and clears `kept` first.
+
+/// The last job of this thread's worker answered and parked with the parse state of `key`.
+pub(crate) fn set_kept(key: Arc<Key>) {
+    WORKER.with(|cell| {
+        if let Some(worker) = cell.borrow_mut().as_mut() {
+            worker.kept = Some(key);
+        }
+    });
+}
+
+/// Test only: the key of this thread's kept parse state. The parked job holds the key as long as
+/// its state lives.
+#[cfg(test)]
+pub(crate) fn kept_key() -> Option<std::sync::Weak<Key>> {
+    WORKER.with(|cell| {
+        let slot = cell.borrow();
+        let key = slot.as_ref()?.kept.as_ref()?;
+        Some(Arc::downgrade(key))
+    })
+}
+
+/// If this thread keeps the parse state of a key that `same` takes, on a worker of at least
+/// `stack_bytes`: asks the parked job to go on. The receiver gets its answer, or an error when
+/// the job is gone (never expected; the caller then compiles again).
+pub(crate) fn ask_kept(
+    stack_bytes: usize,
+    same: impl FnOnce(&Key) -> bool,
+) -> Option<mpsc::Receiver<thread::Result<keep::Answer>>> {
+    WORKER.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let worker = slot.as_mut().filter(|w| w.stack_bytes >= stack_bytes)?;
+        if !same(worker.kept.as_deref()?) {
+            return None;
+        }
+        worker.forget_kept();
+        let (reply, answer) = mpsc::sync_channel(1);
+        {
+            let mut slot = worker.mailbox.lock();
+            if slot.gone {
+                return None;
+            }
+            slot.resume = Some(reply);
+        }
+        worker.thread.unpark();
+        Some(answer)
+    })
+}
+
+/// Ends the kept parse state of this thread, if it has one: one flag and one unpark, no lock,
+/// no allocation, no wait. True: there was one.
+pub(crate) fn release_kept() -> bool {
+    // No thread local any more: the thread ends, and so did its worker.
+    WORKER
+        .try_with(|cell| {
+            let mut slot = cell.borrow_mut();
+            let Some(worker) = slot.as_mut().filter(|w| w.kept.is_some()) else {
+                return false;
+            };
+            worker.forget_kept();
+            worker.mailbox.release.store(true, Ordering::Release);
+            worker.thread.unpark();
+            true
+        })
+        .unwrap_or(false)
 }
 
 impl Mailbox {
@@ -138,21 +222,41 @@ impl Mailbox {
         // sound slot.
         self.slot.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    /// The wait of a job that parks with its parse state (keep.rs), on the worker thread. A
+    /// request to go on, or `None` when the job must return: another job is in the slot (it stays
+    /// there for the loop), a release, or the close.
+    pub(crate) fn wait_kept(&self) -> Option<Reply> {
+        loop {
+            // The flag first, then the slot, as in the loop of the thread.
+            let closed = self.closed.load(Ordering::Acquire);
+            let (resume, job) = {
+                let mut slot = self.lock();
+                (slot.resume.take(), slot.job.is_some())
+            };
+            // After the slot: a release before that job is then seen, and taken back, here.
+            let release = self.release.swap(false, Ordering::AcqRel);
+            if resume.is_some() || job || release || closed {
+                return resume;
+            }
+            thread::park();
+        }
+    }
 }
 
 /// Owned by the worker thread. On every end of the thread (a return or an unwind), it marks the
-/// mailbox gone and drops a job left in the slot, so that job's caller gets no reply and fails.
+/// mailbox gone and drops a job or a request left in the slot, so its caller gets no reply.
 /// A thread killed by the OS runs no drop; its caller is then the thread that ends the process.
 struct Gone(Arc<Mailbox>);
 
 impl Drop for Gone {
     fn drop(&mut self) {
-        let job = {
+        let left = {
             let mut slot = self.0.lock();
             slot.gone = true;
-            slot.job.take()
+            (slot.job.take(), slot.resume.take())
         };
-        drop(job);
+        drop(left);
     }
 }
 
@@ -161,6 +265,7 @@ impl Worker {
         let mailbox = Arc::new(Mailbox {
             slot: Mutex::new(Slot::default()),
             closed: AtomicBool::new(false),
+            release: AtomicBool::new(false),
         });
         let inbox = Gone(Arc::clone(&mailbox));
         // The handle is dropped at the end of this function: that detaches the thread.
@@ -177,9 +282,14 @@ impl Worker {
                     // The flag first, then the slot: a job put before the close (the store
                     // below is Release, this load is Acquire) is then in the slot.
                     let closed = mailbox.closed.load(Ordering::Acquire);
-                    let job = mailbox.lock().job.take();
+                    let job = {
+                        let mut slot = mailbox.lock();
+                        // A request is for a parked job only, and none is parked here.
+                        slot.resume = None;
+                        slot.job.take()
+                    };
                     match job {
-                        Some(job) => job(),
+                        Some(job) => job(mailbox),
                         None if closed => return,
                         // An unpark before this park leaves a token, so park returns at once.
                         None => thread::park(),
@@ -196,7 +306,14 @@ impl Worker {
             stack_bytes,
             mailbox,
             thread: handle.thread().clone(),
+            kept: None,
         })
+    }
+
+    /// Forget the key of the kept parse state; true if there was one. Before the parked job is
+    /// told to end: it holds its own reference until then, so nothing is freed here.
+    fn forget_kept(&mut self) -> bool {
+        self.kept.take().is_some()
     }
 
     /// Put `job` in the slot and wake the thread. `Err(job)` when the thread has left its loop.
@@ -217,6 +334,7 @@ impl Worker {
 impl Drop for Worker {
     /// No join, no lock, no allocation and no free (see the module doc).
     fn drop(&mut self) {
+        self.forget_kept();
         self.mailbox.closed.store(true, Ordering::Release);
         self.thread.unpark();
         // The fields drop next: two `Arc` decrements that the thread's references keep above 0.
@@ -224,7 +342,6 @@ impl Drop for Worker {
 }
 
 /// True on a front-end worker thread.
-#[cfg(test)]
 pub(crate) fn on_worker() -> bool {
     ON_WORKER.with(Cell::get)
 }
@@ -332,7 +449,7 @@ mod tests {
         let worker = Worker::spawn(SMALL).unwrap();
         let (gate_tx, gate_rx) = mpsc::channel::<()>();
         let (ended_tx, ended_rx) = mpsc::channel::<()>();
-        let job: Job = Box::new(move || {
+        let job: Job = Box::new(move |_| {
             AT_THREAD_END.with(|end| *end.borrow_mut() = Some(SendOnDrop(ended_tx)));
             let _ = gate_rx.recv();
         });
@@ -360,7 +477,7 @@ mod tests {
         let worker = Worker::spawn(SMALL).unwrap();
         let (ended_tx, ended_rx) = mpsc::channel::<()>();
         let (ran_tx, ran_rx) = mpsc::channel::<()>();
-        let job: Job = Box::new(move || {
+        let job: Job = Box::new(move |_| {
             AT_THREAD_END.with(|end| *end.borrow_mut() = Some(SendOnDrop(ended_tx)));
             let _ = ran_tx.send(());
         });
@@ -455,8 +572,9 @@ mod tests {
             stack_bytes: SMALL,
             mailbox,
             thread: thread_end,
+            kept: None,
         };
-        let refused = again.send(Box::new(|| ()));
+        let refused = again.send(Box::new(|_| ()));
         assert!(refused.is_err(), "a send to a gone thread was taken");
     }
 }

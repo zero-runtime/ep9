@@ -327,11 +327,15 @@ mod unix {
     ///                              E Syntax      panic: U lost an early error
     ///                              E Range, Unsupported    no bug: the first call throws it (R2)
     ///                              E a unit      lazy_unit_matches(U, E), else panic
+    ///                              E again       the same result, else panic
     /// ```
+    ///
+    /// The first E of eval code comes from the parse state that U kept (A2 PREPARSE), the second
+    /// one from a new compile.
     fn crash_on_difference(
         texts: &[&str],
         lazy: impl FnOnce() -> LazyCompileResult,
-        eager: impl FnOnce() -> CompileResult,
+        eager: impl Fn() -> CompileResult,
     ) -> LazyCompileResult {
         let result = match test_fault(texts) {
             Some(Err(e)) => Err(e),
@@ -341,20 +345,26 @@ mod unix {
             Err(CompileFailure::Internal(m)) => {
                 panic!("internal BytecodeGen error: {m} (the lazy entry)")
             }
-            Ok(u) if u.lazy => match test_eager(texts).unwrap_or_else(eager) {
-                Ok(e) => {
-                    if let Err(m) = ep9_frontend::lazy_unit_matches(&u.unit, &e) {
-                        panic!("the lazy unit differs from the eager unit: {m}");
+            Ok(u) if u.lazy => {
+                let first = test_eager(texts, TEST_LAZY_FAULT).unwrap_or_else(&eager);
+                match &first {
+                    Ok(e) => {
+                        if let Err(m) = ep9_frontend::lazy_unit_matches(&u.unit, e) {
+                            panic!("the lazy unit differs from the eager unit: {m}");
+                        }
                     }
+                    Err(CompileFailure::Internal(m)) => {
+                        panic!("internal BytecodeGen error: {m} (the eager unit of a lazy one)")
+                    }
+                    Err(CompileFailure::Syntax(m)) => {
+                        panic!("the lazy entry gave no early error, the eager entry gave: {m}")
+                    }
+                    Err(CompileFailure::Range(_) | CompileFailure::Unsupported(_)) => {}
                 }
-                Err(CompileFailure::Internal(m)) => {
-                    panic!("internal BytecodeGen error: {m} (the eager unit of a lazy one)")
+                if test_eager(texts, TEST_KEEP_FAULT).unwrap_or_else(eager) != first {
+                    panic!("the eager unit of the kept parse state differs from a new one");
                 }
-                Err(CompileFailure::Syntax(m)) => {
-                    panic!("the lazy entry gave no early error, the eager entry gave: {m}")
-                }
-                Err(CompileFailure::Range(_) | CompileFailure::Unsupported(_)) => {}
-            },
+            }
             _ => {}
         }
         result
@@ -362,20 +372,23 @@ mod unix {
 
     /// The second test-only fault: a lazy text that contains this is checked against the eager
     /// unit of another text.
-    #[cfg(test)]
     pub(super) const TEST_LAZY_FAULT: &str = "ep9-reprl-test-lazy-unit-differs";
 
+    /// The third test-only fault: the second eager unit of a lazy text that contains this is the
+    /// one of another text.
+    pub(super) const TEST_KEEP_FAULT: &str = "ep9-reprl-test-kept-unit-differs";
+
     #[cfg(test)]
-    fn test_eager(texts: &[&str]) -> Option<CompileResult> {
+    fn test_eager(texts: &[&str], fault: &str) -> Option<CompileResult> {
         texts
             .iter()
-            .any(|t| t.contains(TEST_LAZY_FAULT))
+            .any(|t| t.contains(fault))
             .then(|| (run::COMPILER.compile_eval)("0", &EvalContext::default()))
     }
 
     /// No fault outside the tests.
     #[cfg(not(test))]
-    fn test_eager(_: &[&str]) -> Option<CompileResult> {
+    fn test_eager(_: &[&str], _fault: &str) -> Option<CompileResult> {
         None
     }
 
@@ -1211,12 +1224,14 @@ mod tests {
         }
     }
 
-    /// With lazy hooks, an internal error of the lazy entry and a lazy unit that differs from
-    /// the eager unit end the child by SIGABRT, also when the script catches every error.
+    /// With lazy hooks, an internal error of the lazy entry, a lazy unit that differs from the
+    /// eager unit, and two eager units of one text that differ (the kept parse state against a
+    /// new compile) end the child by SIGABRT, also when the script catches every error.
     #[test]
     fn a_lazy_unit_that_differs_aborts() {
         let internal = super::unix::TEST_INTERNAL_FAULT;
         let differs = super::unix::TEST_LAZY_FAULT;
+        let kept = super::unix::TEST_KEEP_FAULT;
         for (script, want) in [
             (
                 format!("try {{ (0, eval)('{internal}') }} catch (e) {{}} 1"),
@@ -1235,6 +1250,10 @@ mod tests {
             (
                 format!("try {{ Function('/* {differs} */') }} catch (e) {{}} 1"),
                 "the lazy unit differs from the eager unit: ",
+            ),
+            (
+                format!("try {{ (0, eval)('function f() {{}} /* {kept} */') }} catch (e) {{}} 1"),
+                "the eager unit of the kept parse state differs from a new one",
             ),
         ] {
             let mut p = FakeParent::spawn(&[("EP9_REPRL_LAZY_EVAL", "force")]);
