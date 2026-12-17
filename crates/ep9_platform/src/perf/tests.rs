@@ -896,3 +896,94 @@ fn maps_line(path: &Path) -> Option<String> {
         .find(|l| l.ends_with(p))
         .map(str::to_owned)
 }
+
+/// The cleanup of a failed `JitDumpFile::create_in` (route T1-PERF-CLEANUP) does not follow a
+/// link at the path: the hook moves the new file away and puts a symbolic link to it at the
+/// path. The link has its own device and inode, so the cleanup finds another file there and
+/// keeps it, and the moved new file stays too. A check that followed the link would find the
+/// new file, remove the link and say that the new file is removed.
+#[cfg(unix)]
+#[test]
+fn a_failed_start_keeps_a_link_put_at_the_path() {
+    let dir = temp_dir("startfail-link");
+    let path = jitdump_path(&dir, std::process::id());
+    let moved = path.with_extension("moved");
+    let to = moved.clone();
+    fail_next_start(move |p| {
+        std::fs::rename(p, &to).unwrap();
+        std::os::unix::fs::symlink(&to, p).unwrap();
+        io::Error::other("planted header failure")
+    });
+    let e = JitDumpFile::create_in(&dir).unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::Other);
+    assert!(
+        e.to_string()
+            .ends_with(": not removed: another file is at the path now"),
+        "{e}"
+    );
+    let m = std::fs::symlink_metadata(&path).unwrap();
+    assert!(m.file_type().is_symlink(), "the link is kept: {m:?}");
+    assert_eq!(std::fs::read_link(&path).unwrap(), moved);
+    let m = std::fs::symlink_metadata(&moved).unwrap();
+    assert!(
+        m.is_file() && m.len() == 0,
+        "the moved new file is kept: {m:?}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// `FF 00` is the file name of the entry just before it (perf jitdump.h), not the first name of
+/// the record: in [a.js, FF 00, b.js, FF 00] the second repeat takes b.js and shares its `Arc`
+/// (route T1-PERF-FF00-MEM). The other `FF 00` tests have one named entry, so there the first
+/// and the last name before a repeat are the same. The bytes are made by hand, as in
+/// `ff_00_repeats_share_one_name`.
+#[test]
+fn ff_00_takes_the_name_of_the_entry_before() {
+    let names: [&[u8]; 4] = [b"a.js\0", &[0xFF, 0], b"b.js\0", &[0xFF, 0]];
+    let mut r = Vec::new();
+    r.extend((RecordId::DebugInfo as u32).to_ne_bytes());
+    r.extend(0u32.to_ne_bytes()); // total_size, set below
+    r.extend(0u64.to_ne_bytes());
+    r.extend(0x10u64.to_ne_bytes());
+    r.extend((names.len() as u64).to_ne_bytes());
+    for (i, name) in names.iter().enumerate() {
+        r.extend((0x10 + 4 * i as u64).to_ne_bytes());
+        r.extend((1 + i as u32).to_ne_bytes());
+        r.extend(0u32.to_ne_bytes());
+        r.extend(*name);
+    }
+    r.resize(r.len().next_multiple_of(8), 0);
+    let n = u32::try_from(r.len()).unwrap();
+    r[4..8].copy_from_slice(&n.to_ne_bytes());
+    let mut b = JitDump::new(
+        Vec::new(),
+        &DumpHeader {
+            elf_mach: EM_AARCH64,
+            pid: 1,
+            timestamp: 0,
+        },
+    )
+    .unwrap()
+    .into_inner_for_test();
+    b.extend(r);
+    let (_, recs) = read_jitdump(&b).unwrap();
+    let [ReadRecord::DebugInfo { entries, .. }] = &recs[..] else {
+        panic!("not one DEBUG_INFO record: {} records", recs.len());
+    };
+    let got: Vec<(u64, u32, &str)> = entries.iter().map(|e| (e.0, e.1, &*e.3)).collect();
+    assert_eq!(
+        got,
+        [
+            (0x10, 1, "a.js"),
+            (0x14, 2, "a.js"),
+            (0x18, 3, "b.js"),
+            (0x1c, 4, "b.js")
+        ]
+    );
+    assert!(Arc::ptr_eq(&entries[1].3, &entries[0].3));
+    assert!(
+        Arc::ptr_eq(&entries[3].3, &entries[2].3),
+        "the second FF 00 shares the name just before it"
+    );
+    assert!(!Arc::ptr_eq(&entries[3].3, &entries[0].3));
+}
