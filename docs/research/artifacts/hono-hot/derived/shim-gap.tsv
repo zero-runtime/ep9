@@ -1,0 +1,4 @@
+what	host	HR1	HR2	HR3	HR4	HR5
+time, ep9 / node --jitless	x64	2.82	2.81	2.70	2.72	2.93
+time, ep9 / node --jitless	arm64	2.27	2.45	2.27	2.30	2.50
+instructions, ep9 / node --jitless	arm64	2.21	2.31	2.03	2.19	2.28

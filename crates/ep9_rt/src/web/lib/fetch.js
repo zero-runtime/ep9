@@ -35,12 +35,17 @@
 //   n.headerValue(s)  s itself when no HTTP whitespace (tab, LF, CR, space) is at either end;
 //                     else the trimmed string; -1 when NUL, CR or LF is inside; i >= 0 as above
 //   n.isToken(s)      whether s is an RFC 9110 token (a method name)
+//   n.wellFormed(s)   s itself when it has no lone surrogate; else a new string with U+FFFD for
+//                     each one (the USVString step; String.prototype.toWellFormed always makes
+//                     a new string, and this runs for each text answer of a server)
 //   n.requestUrl(s, any)  the href of the URL s (s itself when equal); 0 when s does not
 //                     parse; 1 when it has a user name or password and `any` is false
 //   n.encode(s)       a Uint8Array of exact size with the UTF-8 bytes of s (web/encoding.rs)
 //   n.decode(bytes, n.utf8, 0, 0)   { text, state }: the UTF-8 text; a BOM is dropped, a bad
 //                     byte is U+FFFD (web/encoding.rs)
 //   n.isURLSearchParams(v)  the brand check of the record of web/lib/url.js
+//   n.requestHeaders(rid)  the header list of the request `rid` of Ep9.serve (src/serve.rs); a
+//                     TypeError after its answer was sent
 // It runs after user code, so it reads no global and no prototype that user code can change
 // after this point (the built-ins below are taken once, at the start). TextEncoder,
 // TextDecoder and URL are not used: the host functions do that work.
@@ -65,8 +70,11 @@
 //  Request   #s = { method, url, src, used, hs, h,
 //                   stream,                                     the body came from a handle
 //                                                               (undici: a stream, no source)
-//                   hlist, headers, opts }                      opts: null (the 8 options are
+//                   hlist, headers, opts,                       opts: null (the 8 options are
 //                                                               the defaults) | the 8 options
+//                   rid }                                       0 | the request of Ep9.serve: its
+//                                                               hlist is null until the first
+//                                                               read (requestList)
 //  handle    #s = { src, disturbed, locked }                    the state of res.body (node: a
 //                                                               ReadableStream), shared by
 //                                                               new Response(res.body, res)
@@ -97,7 +105,6 @@
   const StringPrototypeCharCodeAt = String.prototype.charCodeAt;
   const StringPrototypeSlice = String.prototype.slice;
   const StringPrototypeToUpperCase = String.prototype.toUpperCase;
-  const StringPrototypeToWellFormed = String.prototype.toWellFormed;
   const SymbolAsyncIterator = Symbol.asyncIterator;
   const SymbolIterator = Symbol.iterator;
   const SymbolToStringTag = Symbol.toStringTag;
@@ -737,7 +744,7 @@
 
   // webidl.converters.USVString
   function usvString(v) {
-    return call(StringPrototypeToWellFormed, typeof v === 'string' ? v : `${v}`);
+    return n.wellFormed(typeof v === 'string' ? v : `${v}`);
   }
 
   // webidl.converters.DOMString
@@ -754,7 +761,7 @@
   function convertBody(v, prefix, argument) {
     if (handleStateOf(v) !== null) return v;
     if (v !== undefined && v !== null && v[SymbolAsyncIterator]) throw notInMvp('ReadableStream');
-    if (typeof v === 'string') return call(StringPrototypeToWellFormed, v);
+    if (typeof v === 'string') return n.wellFormed(v);
     if (bufferSource(v, false) !== null) return v;
     if (n.isURLSearchParams(v)) return v;
     return domString(v, prefix, argument);
@@ -978,6 +985,8 @@
 
   // The record that the next `new Response(kConstruct)` adopts.
   let adoptResponse = null;
+  // Hook of the static block: the state of the object `v` when it is a Response, else null.
+  let responseStateOf;
 
   function newResponseState() {
     return {
@@ -1077,6 +1086,17 @@
     }
 
     static {
+      // The prototype check first: it answers for nearly every object without a private name.
+      const ResponsePrototype = this.prototype;
+      responseStateOf = (v) => {
+        if (ObjectGetPrototypeOf(v) !== ResponsePrototype && !(#s in v)) return null;
+        try {
+          return v.#s;
+        } catch {
+          return null;
+        }
+      };
+
       const statics = ObjectGetOwnPropertyDescriptors({
         error() {
           throw notInMvp('Response.error');
@@ -1260,12 +1280,35 @@
     }
   }
 
+  // The record of the Response `v` for Ep9.serve (web/lib/serve.js), its body marked as read; null
+  // when `v` is not a Response. A body that was read, or is locked, is a TypeError. One read of
+  // the private field; no throw for a promise (an async handler gives one for each request).
+  function takeResponse(v) {
+    if (!isObject(v)) return null;
+    const s = responseStateOf(v);
+    if (s === null) return null;
+    if (unusable(s)) throw new TypeErrorCtor('Response body object should not be disturbed or locked');
+    if (s.src !== null) take(s);
+    return s;
+  }
+
   // ---- Request (undici lib/web/fetch/request.js) ----------------------------------------------
 
   // The record that the next `new Request(kConstruct)` adopts.
   let adoptRequest = null;
   // Hook of the static block: the state of a Request, or null for another value.
   let requestStateOf;
+
+  // The header list of the Request record `s`. A request of Ep9.serve has none until this first
+  // read: a handler that reads no header makes no header string (R40 3.4, F1).
+  function requestList(s) {
+    let list = s.hlist;
+    if (list === null) {
+      list = n.requestHeaders(s.rid);
+      s.hlist = list;
+    }
+    return list;
+  }
 
   // The options of a Request whose `opts` is null.
   const kDefaultOpts = {
@@ -1429,7 +1472,7 @@
       if (modeIn === 'no-cors' && m !== 'GET' && m !== 'HEAD' && m !== 'POST') {
         throw new TypeErrorCtor(`'${m} is unsupported in no-cors mode.`);
       }
-      const hlist = headers !== undefined ? normalizeList(headers) : inputS !== null ? copyList(inputS.hlist) : [];
+      const hlist = headers !== undefined ? normalizeList(headers) : inputS !== null ? copyList(requestList(inputS)) : [];
       const inputHasBody = inputS !== null && inputS.src !== null;
       if ((body !== null || inputHasBody) && (m === 'GET' || m === 'HEAD')) {
         throw new TypeErrorCtor('Request with GET/HEAD method cannot have body.');
@@ -1485,6 +1528,7 @@
           referrer: rReferrer, referrerPolicy: rReferrerPolicy, integrity: rIntegrity,
           keepalive: rKeepalive,
         },
+        rid: 0,
       };
     }
 
@@ -1519,7 +1563,7 @@
           }
           let h = s.headers;
           if (h === null) {
-            h = adoptHeaders(s.hlist);
+            h = adoptHeaders(requestList(s));
             s.headers = h;
           }
           return h;
@@ -1662,10 +1706,11 @@
             throw illegalInvocation();
           }
           if (unusable(s)) throw new TypeErrorCtor('unusable');
+          const hlist = copyList(requestList(s));
           teeBody(s);
           return newRequest({
             method: s.method, url: s.url, src: s.src, used: false, hs: null, h: null,
-            stream: s.stream, hlist: copyList(s.hlist), headers: null, opts: s.opts,
+            stream: s.stream, hlist, headers: null, opts: s.opts, rid: 0,
           });
         },
         blob() {
@@ -1731,10 +1776,22 @@
     }
   }
 
+  // A Request of Ep9.serve (web/lib/serve.js) on the values that the server checked: the method,
+  // the href, the body (null or a Uint8Array) and the request id (requestList).
+  function serveRequest(method, url, body, rid) {
+    return newRequest({
+      method, url, src: body, used: false, hs: null, h: null,
+      stream: false, hlist: null, headers: null, opts: null,
+      rid,
+    });
+  }
+
   return {
     __proto__: null,
     Headers,
     Request,
     Response,
+    serveRequest,
+    takeResponse,
   };
 });

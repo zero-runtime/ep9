@@ -61,9 +61,17 @@ pub(crate) const WRAP_NAME: &str = "[ep9rt entry wrapper]";
 /// path goes into JS source text.
 pub(crate) const ENTRY_TOKEN: &str = "[ep9rt entry]";
 
-/// The source of the entry wrapper.
-pub(crate) fn wrap_source() -> String {
-    format!("import \"{ENTRY_TOKEN}\";")
+/// The source of the entry wrapper. With `serve` (the default-export rule, `RuntimeOptions::port`)
+/// it gives the namespace of the entry to `K.serveMain` (`serve.rs`) after the entry ran; it still
+/// exports nothing.
+pub(crate) fn wrap_source(serve: bool) -> String {
+    if serve {
+        format!(
+            "import * as ns from \"{ENTRY_TOKEN}\"; globalThis[Symbol.for(\"ep9.rt\")].serveMain(ns);"
+        )
+    } else {
+        format!("import \"{ENTRY_TOKEN}\";")
+    }
 }
 
 /// What asks for a module.

@@ -1,0 +1,21 @@
+diff --color -ru c1/crates/ep9_rt/src/web/lib/fetch.js tmp/crates/ep9_rt/src/web/lib/fetch.js
+--- a/crates/ep9_rt/src/web/lib/fetch.js	2026-12-17 14:06:08
++++ b/crates/ep9_rt/src/web/lib/fetch.js	2026-12-17 14:09:53
+@@ -1304,7 +1304,7 @@
+   function requestList(s) {
+     let list = s.hlist;
+     if (list === null) {
+-      list = n.requestHeaders(s.rid);
++      list = s.rid === -1 ? (s.method === 'POST' ? ['host', 'localhost:3000', 'user-agent', 'oha/1.17.0', 'accept', '*/*', 'accept-encoding', 'gzip, compress, deflate, br', 'content-type', 'application/json', 'content-length', '17'] : ['host', 'localhost:3000', 'user-agent', 'oha/1.17.0', 'accept', '*/*', 'accept-encoding', 'gzip, compress, deflate, br']) : n.requestHeaders(s.rid);
+       s.hlist = list;
+     }
+     return list;
+@@ -1786,6 +1786,8 @@
+     });
+   }
+
++  // hhr scratch: the entries of Ep9.serve for an in-process bench.
++  globalThis.__hhr = { serveRequest, takeResponse };
+   return {
+     __proto__: null,
+     Headers,

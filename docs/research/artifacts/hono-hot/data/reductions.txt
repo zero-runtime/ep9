@@ -1,0 +1,63 @@
+hhj-red3	RED red-global -: Ir/call ep9rt 1844 node-jitless 1980 ratio 0.93; ns/call ep9rt 128 [126-131], node-jitless 196 [193-201], node-jit 42 [40-43]; ns ratio 0.65
+hhj-red3	RED red-global lazy: Ir/call ep9rt 5969 node-jitless 1860 ratio 3.21; ns/call ep9rt 499 [496-504], node-jitless 117 [116-119], node-jit 13 [13-14]; ns ratio 4.27
+hhj-red3	RED red-compose -: Ir/call ep9rt 158940 node-jitless 42838 ratio 3.71; ns/call ep9rt 12912 [12849-12979], node-jitless 3643 [3620-3649], node-jit 2119 [2104-2142]; ns ratio 3.54
+hhj-red3	RED red-compose nofinally: Ir/call ep9rt 62323 node-jitless 28013 ratio 2.22; ns/call ep9rt 5128 [5121-5168], node-jitless 2424 [2407-2461], node-jit 1161 [1147-1167]; ns ratio 2.12
+hhj-red3	RED red-bytes -: Ir/call ep9rt 45477 node-jitless 19335 ratio 2.35; ns/call ep9rt 3663 [3640-3698], node-jitless 1807 [1765-1852], node-jit 93 [90-96]; ns ratio 2.03
+hhj-red3	RED red-bytes direct: Ir/call ep9rt 10663 node-jitless 15410 ratio 0.69; ns/call ep9rt 710 [707-713], node-jitless 1307 [1286-1319], node-jit 67 [67-69]; ns ratio 0.54
+hhj-red3	RED red-pairs -: Ir/call ep9rt 77705 node-jitless 26159 ratio 2.97; ns/call ep9rt 6669 [6648-6799], node-jitless 2247 [2245-2255], node-jit 122 [120-124]; ns ratio 2.97
+hhj-red3	RED red-pairs index: Ir/call ep9rt 5585 node-jitless 9993 ratio 0.56; ns/call ep9rt 418 [406-443], node-jitless 816 [815-822], node-jit 72 [71-73]; ns ratio 0.51
+hhj-red4	RED red-global -: Ir/call ep9rt 1839 node-jitless 1716 ratio 1.07; ns/call ep9rt 128 [124-129], node-jitless 200 [196-200], node-jit 41 [40-41]; ns ratio 0.64
+hhj-red4	RED red-global lazy: Ir/call ep9rt 5971 node-jitless 1724 ratio 3.46; ns/call ep9rt 506 [503-509], node-jitless 116 [116-119], node-jit 12 [12-12]; ns ratio 4.35
+hhe-un1	UNIT empty ep9=108.9 node=199.1
+hhe-un1	UNIT privGet ep9=561.1 node=707.6
+hhe-un1	UNIT pubGet ep9=326.5 node=553.5
+hhe-un1	UNIT privSet ep9=552.8 node=545.6
+hhe-un1	UNIT pubSet ep9=302.6 node=481.9
+hhe-un1	UNIT privIn ep9=565.7 node=643.8
+hhe-un1	UNIT newPriv ep9=1635.0 node=1191.4
+hhe-un1	UNIT newPub ep9=1011.7 node=1049.7
+hhe-un1	UNIT newNoField ep9=494.2 node=743.4
+hhe-un1	UNIT undef ep9=166.8 node=161.7
+hhe-un1	UNIT globalFn ep9=174.2 node=324.7
+hhe-un1	UNIT getter ep9=574.0 node=407.0
+hhe-un1	UNIT method ep9=327.4 node=543.6
+hhe-un1	UNIT arrLit2 ep9=1123.6 node=713.1
+hhe-un1	UNIT objLit2 ep9=496.6 node=637.7
+hhe-un1	UNIT arrEmpty ep9=344.2 node=347.8
+hhe-un1	UNIT arrAppend2 ep9=1105.9 node=882.5
+hhe-un1	UNIT arrPush2 ep9=1414.6 node=1086.5
+hhe-un1	UNIT forOf3 ep9=7761.1 node=2475.8
+hhe-un1	UNIT forIdx3 ep9=902.0 node=1438.9
+hhe-un1	UNIT forOfPairs3 ep9=21034.6 node=6734.5
+hhe-un1	UNIT forOfPairsIdx3 ep9=8497.1 node=3189.2
+hhe-un1	UNIT mapForOf2 ep9=19142.4 node=4849.5
+hhe-un1	UNIT strNe ep9=442.8 node=317.2
+hhe-un1	UNIT strEq ep9=472.1 node=847.6
+hhe-un1	UNIT strSame ep9=228.2 node=268.6
+hhe-un1	UNIT strGt ep9=548.8 node=516.4
+hhe-un1	UNIT callBind ep9=1649.5 node=680.8
+hhe-un1	UNIT callDirect ep9=469.9 node=489.3
+hhe-un1	UNIT callCall ep9=1049.5 node=616.3
+hhe-un1	UNIT stringOf ep9=402.5 node=380.4
+hhe-un1	UNIT numberOf ep9=389.4 node=315.4
+hhe-un1	UNIT lower ep9=1607.9 node=992.5
+hhe-un1	UNIT concat2 ep9=415.2 node=418.7
+hhe-un1	UNIT closure ep9=778.1 node=1154.1
+hhe-un1	UNIT newMap1 ep9=2441.7 node=1156.4
+hhe-un1	UNIT forIn3 ep9=6285.0 node=903.4
+hhe-un1	UNIT objEntries3 ep9=9870.4 node=2956.5
+hhe-un1	UNIT objKeys3 ep9=7236.7 node=606.1
+hhe-un1	UNIT spreadArr3 ep9=1402.0 node=506.4
+hhe-un1	UNIT spreadObj3 ep9=413.1 node=510.3
+hhe-un1	UNIT restArgs ep9=869.2 node=674.8
+hhe-un1	UNIT tryCatch ep9=124.1 node=253.6
+hhe-un1	UNIT regexp ep9=3577.6 node=1703.8
+hhe-un1	UNIT jsonStr ep9=5600.9 node=2268.9
+hhe-un1	UNIT asyncCall ep9=3434.2 node=1808.6
+hhe-un1	UNIT awaitRes ep9=1806.1 node=1121.6
+hhe-un1	UNIT awaitVal ep9=3941.5 node=1233.7
+hhe-un1	UNIT thenRes ep9=5710.5 node=1898.1
+hhe-un1	UNIT awaitObj ep9=4442.5 node=1485.0
+hhe-un1	UNIT finallyRes ep9=20687.5 node=3367.8
+hhe-un1	UNIT undefFetch ep9=622.9 node=-
+hhe-un1	UNIT globalFnFetch ep9=627.0 node=-

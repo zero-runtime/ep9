@@ -1,0 +1,55 @@
+--- a/crates/ep9_rt/src/web/fetch/headers.rs	2026-12-17 13:30:23
++++ b/crates/ep9_rt/src/web/fetch/headers.rs	2026-12-17 13:30:23
+@@ -173,6 +173,20 @@
+     }
+ }
+
++/// hhe variant: the lower-case form of each token byte, 0 for any other byte.
++static HHE_NAME: [u8; 256] = {
++    let mut t = [0u8; 256];
++    let mut i = 0;
++    while i < 256 {
++        let c = i as u8;
++        if matches!(c, b'!' | b'#'..=b'\'' | b'*' | b'+' | b'-' | b'.' | b'0'..=b'9' | b'A'..=b'Z' | b'^'..=b'z' | b'|' | b'~') {
++            t[i] = c.to_ascii_lowercase();
++        }
++        i += 1;
++    }
++    t
++};
++
+ /// `n.headerName(s)`.
+ pub(super) fn host_header_name<'s>(
+     cx: &mut Cx<'s>,
+@@ -182,6 +196,31 @@
+ ) -> JsResult<Local<'s>> {
+     let s = string_arg(cx, &args, "headerName")?;
+     let flat = cx.flatten(s)?;
++    // hhe variant: a table over the bytes of a Latin-1 name.
++    let mut low = [0u8; 64];
++    let mut n = 0;
++    if let JsStr::Latin1(b) = cx.json_units(flat)
++        && !b.is_empty()
++        && b.len() <= 64
++    {
++        let mut ok = 1u8;
++        let mut upper = 0u8;
++        for (d, &c) in low.iter_mut().zip(b) {
++            let l = HHE_NAME[usize::from(c)];
++            ok &= u8::from(l != 0);
++            upper |= l ^ c;
++            *d = l;
++        }
++        if ok != 0 {
++            if upper == 0 {
++                return Ok(s.into());
++            }
++            n = b.len();
++        }
++    }
++    if n != 0 && let Ok(t) = core::str::from_utf8(&low[..n]) {
++        return Ok(cx.new_string(t)?.into());
++    }
+     // The view ends here: no allocation while it lives.
+     let out = match cx.json_units(flat) {
+         JsStr::Latin1(b) => name_out(b),

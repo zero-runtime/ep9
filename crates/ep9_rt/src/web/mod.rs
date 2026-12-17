@@ -31,6 +31,8 @@
 //!       EventTarget form); the first read of one runs lib/fetch.js (own code; undici 7.30.1
 //!       texts and steps, MIT) ─► K.mods["ep9:fetch"] = { Headers, Request, Response }, then
 //!       node's data property
+//!    ─► crate::serve::install: globalThis.Ep9 (R40 W4-4): a lazy global in the same form
+//!       (lib/serve.js; its host functions are in src/serve.rs)
 //!  require("node:url") (first use) ─► url::make_node_url: a new object of 8 record entries
 //!  base64.rs     the forgiving-base64 codec of node's atob and btoa (plain Rust) and the 2
 //!                host functions
@@ -64,8 +66,10 @@ mod performance;
 mod url;
 mod url_pattern;
 
-pub(crate) use fetch::{RECORD as FETCH_RECORD, make as make_fetch};
-pub(crate) use url::{NODE_URL, is_uncloneable, make_node_url};
+// The byte moves of the HTTP bridge (`src/serve.rs`).
+pub(crate) use encoding::{new_uint8_array, read_bytes};
+pub(crate) use fetch::{RECORD as FETCH_RECORD, define_lazy, make as make_fetch};
+pub(crate) use url::{NODE_URL, is_uncloneable, make_node_url, utf8_of};
 pub(crate) use url_pattern::Patterns;
 
 use ep9_vm::{Cx, JsObject, JsResult, Local, PropertyDescriptor};
@@ -94,5 +98,7 @@ pub(crate) fn install<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<(
     performance::install(cx, k)?;
     // R40 W2-1: the lazy globals Headers, Request and Response (lib/fetch.js runs at the first
     // read of one of them).
-    fetch::install(cx, k)
+    fetch::install(cx, k)?;
+    // R40 W4-4: the lazy global Ep9 (web/lib/serve.js runs at its first read).
+    crate::serve::install(cx, k)
 }

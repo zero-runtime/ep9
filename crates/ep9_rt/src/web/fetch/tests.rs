@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use ep9_vm::{Cx, HostFn, JsResult, Local};
 
-use super::headers::{host_header_name, host_header_value, host_is_token};
+use super::headers::{host_header_name, host_header_value, host_is_token, host_well_formed};
 use super::request::host_request_url;
 use crate::options::{ClockKind, Entry, EntryKind, RuntimeOptions, Stdio};
 use crate::runtime::Runtime;
@@ -145,8 +145,28 @@ fn host_functions_give_the_lib_contract() {
     let mut lone = units("http://a/");
     lone.push(0xd800);
     assert_eq!(call_host(host_request_url, &lone), "s:http://a/%EF%BF%BD");
+    // wellFormed: the string itself, or U+FFFD for each lone surrogate.
+    for text in ["", "hi", "\u{e9}", "\u{20ac}", "\u{1f600}x"] {
+        assert_eq!(
+            call_host(host_well_formed, &units(text)),
+            "same",
+            "{text:?}"
+        );
+    }
+    for (input, want) in [
+        (&[0xd800][..], "s:\u{fffd}"),
+        (&[0xdc00, 0xd83d, 0xde00], "s:\u{fffd}\u{1f600}"),
+        (&[0x61, 0xd83d], "s:a\u{fffd}"),
+        (&[0xd83d, 0xd83d, 0xde00], "s:\u{fffd}\u{1f600}"),
+    ] {
+        assert_eq!(call_host(host_well_formed, input), want, "{input:x?}");
+    }
     // The lib passes strings only; another value is a TypeError, not a panic.
     for (f, text) in [
+        (
+            host_well_formed as HostFn,
+            "TypeError: ep9_rt: n.wellFormed needs a string",
+        ),
         (
             host_header_name as HostFn,
             "TypeError: ep9_rt: n.headerName needs a string",
@@ -612,5 +632,63 @@ fn a_broken_url_record_is_a_type_error() {
         BROKEN_URL,
         "TypeError ep9_rt: the keep table entry ep9:url is broken\n\
          function true\n",
+    );
+}
+
+/// R40 W4-4: the 2 entries of the record for `Ep9.serve`. A Request of `serveRequest` is a full
+/// Request (its header list comes from the server at the first read: `src/serve.rs`; here the
+/// request is closed, so each place that reads it throws). `takeResponse` gives the record of a
+/// Response once, and null for any other value, with no throw.
+const SERVE_ENTRIES: &str = r#"const { serveRequest, takeResponse } = (Response, globalThis[Symbol.for('ep9.rt')].mods['ep9:fetch']);
+const t = (f) => { try { print(f()); } catch (e) { print(e.name + ': ' + e.message); } };
+const rid = 2 ** 26;
+const q = serveRequest('POST', 'http://a.example/x', new Uint8Array([104, 105]), rid);
+print(q instanceof Request, q.method, q.url, q.bodyUsed, q.mode, q.redirect, Object.keys(q).length);
+t(() => q.headers);
+t(() => q.clone());
+t(() => new Request(q));
+print(new Request(q, { headers: { a: 'b' } }).headers.get('a'), q.bodyUsed);
+const r = new Response('body', { status: 201, headers: { 'X-A': 'b' } });
+const s = takeResponse(r);
+print(s.status, s.src, JSON.stringify(s.hlist), r.bodyUsed);
+t(() => takeResponse(r));
+const empty = new Response(null);
+print(takeResponse(empty).src, takeResponse(empty).src, empty.bodyUsed);
+class Sub extends Response {}
+print(takeResponse(new Sub('sub')).src);
+const moved = new Response('moved');
+Object.setPrototypeOf(moved, null);
+print(takeResponse(moved).src);
+const h = new Response('handle');
+const copy = new Response(h.body, h);
+print(takeResponse(copy).src, h.bodyUsed);
+for (const v of [undefined, null, 1, 'x', {}, () => 1, Promise.resolve(1), { __proto__: Response.prototype }]) {
+  if (takeResponse(v) !== null) print('not null', typeof v);
+}
+t(() => takeResponse(new Proxy({}, { getPrototypeOf() { throw new Error('trap'); } })));
+const locked = new Response('x');
+locked.text();
+t(() => takeResponse(locked));
+"#;
+
+#[test]
+fn the_entries_for_the_server() {
+    let closed = "TypeError: ep9: the request is closed\n";
+    let used = "TypeError: Response body object should not be disturbed or locked\n";
+    check(
+        SERVE_ENTRIES,
+        &format!(
+            "true POST http://a.example/x false cors follow 0\n\
+             {closed}{closed}{closed}\
+             b true\n\
+             201 body [\"x-a\",\"b\",\"content-type\",\"text/plain;charset=UTF-8\"] true\n\
+             {used}\
+             null null false\n\
+             sub\n\
+             moved\n\
+             handle true\n\
+             Error: trap\n\
+             {used}"
+        ),
     );
 }
