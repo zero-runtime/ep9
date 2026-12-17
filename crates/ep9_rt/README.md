@@ -718,7 +718,8 @@ cargo run $R --bin ep9rt -- --port 0 crates/ep9_rt/tests/hono/serve/bench-app.mj
   `lib/serve.js` by the next sweep (the timer of the servers), so its options can be collected.
 - A slow client: the next pipelined request starts only when the answers before it left the
   process, and the idle timer starts then. So a client that does not read holds at most the
-  answers of one task.
+  answers of one task. A client that stops reading keeps its connection, and so the process after
+  `stop()`; there is no limit and no way to force the end (gap row G43).
 - A timer counts to the last look at the sockets: JS work longer than a timeout does not close a
   connection whose bytes wait in its socket.
 - A client that leaves while its handler waits is seen: the connection closes. The handler is

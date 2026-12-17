@@ -140,7 +140,7 @@ pub(crate) enum Stop {
 
 struct Core {
     /// The cached time (ms): the last clock read (the start of the iteration, before and after
-    /// POLL, in `add_timer`, before an interval callback). It never goes back.
+    /// POLL, in `add_timer` and `io_age`, before an interval callback). It never goes back.
     now: u64,
     /// The time after the last POLL that looked for new OS events ([`Reactor::saw_io`]).
     io_seen: u64,
