@@ -63,14 +63,16 @@ const NODE_FLAGS: [&str; 2] = ["--expose-internals", "--expose-gc"];
 const MIN_PROGRAMS: usize = 20;
 /// At least this many ep9 CLI programs (its M0 gate).
 const MIN_CLI_PROGRAMS: usize = 150;
-/// At least this many HONO-SET programs (R40 W2-3: programs 1-20 in this cut).
-const MIN_HONO: usize = 20;
+/// At least this many HONO-SET programs (R40 W2-3: programs 1-73).
+const MIN_HONO: usize = 73;
 /// The `--gc-stress=<n>` of the hono programs in a debug build (a collection before every n-th
 /// allocation); a release build uses n = 1. The rule of the fetch plan (VM job ff-05): the sum
 /// of the debug program times / the test threads <= 360 s, else the smallest n of 4, 16, 64
-/// under it. A CI runner has 4 test threads (the VM lane 8): at n = 1 the sum of VM job ff-11 is
-/// 1,795 s / 4 = 449 s, and this test took 898-1151 s on the CI debug legs of PR #131.
-const HONO_DEBUG_STRESS: u32 = 4;
+/// under it. A CI runner has 4 test threads (a VM lane 8) and takes about 1.9 times as long as
+/// a VM lane. With 20 programs, a CI-like run at n = 4 took 943-973 s in sum, 48.5 s for each
+/// program, so 73 programs give 3,540 s / 4 = 885 s. At n = 16 they take about 0.34-0.4 of
+/// that: 302-350 s.
+const HONO_DEBUG_STRESS: u32 = 16;
 /// The time limit of one child process in seconds, when `EP9_RT_E2E_LIMIT_S` is not set.
 const DEFAULT_LIMIT_S: u64 = 1200;
 
