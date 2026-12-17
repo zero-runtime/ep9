@@ -43,8 +43,8 @@ use super::{Cx, HostFn, JsFunction, JsKey, JsObject, JsString, JsValue, Local, O
 use crate::builtins::{self, BuiltinId, IntrinsicId};
 use crate::conv::describe;
 use crate::error;
-use crate::frame::{NULL, UNDEFINED};
-use crate::jobs::{executor, job, promise, reaction, rejected, resolving};
+use crate::frame::{NULL, TRUE, UNDEFINED};
+use crate::jobs::{PromiseFields, executor, job, promise, reaction, rejected, resolving};
 use crate::object::{self, attr};
 use crate::runtime::{Atom, ErrorKind};
 use crate::{accessor, atoms, call, key::Probe, kinds, props, realm, shape, symbol};
@@ -569,8 +569,9 @@ impl<'s> Cx<'s> {
     /// state pending, no reactions, not handled); `proto` is an object or null. GC point.
     pub fn new_promise(&mut self, proto: impl Into<Local<'s>>) -> Local<'s, JsObject> {
         let p = self.new_object_with_slots(proto.into(), ObjectClass::Promise, promise::COUNT);
-        self.rec_set(p, promise::STATE, Local::int32(promise::PENDING));
-        self.rec_set(p, promise::IS_HANDLED, Local::boolean(false));
+        let (rt, f) = (self.rt(), PromiseFields::of(p.bits()));
+        f.set(rt, promise::STATE, Local::int32(promise::PENDING).bits());
+        f.set(rt, promise::IS_HANDLED, Local::boolean(false).bits());
         p
     }
 
@@ -586,9 +587,7 @@ impl<'s> Cx<'s> {
     }
 
     fn state_of(&self, p: Local<'s, JsObject>) -> i32 {
-        self.rec_get(p, promise::STATE)
-            .as_int32()
-            .expect("[[PromiseState]] is an int32")
+        PromiseFields::of(p.bits()).state()
     }
 
     /// `[[PromiseState]]` of the promise `p`; TypeError if `p` is not a promise.
@@ -701,17 +700,18 @@ impl<'s> Cx<'s> {
     /// (§27.2.1.8).
     fn settle(&mut self, p: Local<'s, JsObject>, state: i32, value: Local<'s>) {
         debug_assert!(self.is_promise(p) && self.state_of(p) == promise::PENDING);
+        let (rt, fields) = (self.rt(), PromiseFields::of(p.bits()));
         // 2. Let reactions be promise.[[PromiseFulfillReactions]] (or Reject).
-        let mut r = self.rec_get(p, promise::REACTIONS);
+        let mut r = Self::local::<JsValue>(fields.get(promise::REACTIONS));
         // 3-6. Result, both reaction lists cleared, state.
-        self.rec_set(p, promise::RESULT, value);
-        self.rec_set(p, promise::REACTIONS, Local::undefined());
-        self.rec_set(p, promise::REACTIONS_TAIL, Local::undefined());
-        self.rec_set(p, promise::STATE, Local::int32(state));
+        fields.set(rt, promise::RESULT, value.bits());
+        fields.set(rt, promise::REACTIONS, UNDEFINED);
+        fields.set(rt, promise::REACTIONS_TAIL, UNDEFINED);
+        fields.set(rt, promise::STATE, Local::int32(state).bits());
         let reject = state == promise::REJECTED;
         // RejectPromise 7. If promise.[[PromiseIsHandled]] is false, perform
         // HostPromiseRejectionTracker(promise, "reject").
-        if reject && self.rec_get(p, promise::IS_HANDLED).as_bool() != Some(true) {
+        if reject && !fields.is_handled() {
             self.track_rejection(p, PromiseRejectionOperation::Reject);
         }
         // TriggerPromiseReactions: one job per reaction, in list order.
@@ -1041,32 +1041,33 @@ impl<'s> Cx<'s> {
         }
         self.rec_set(rec, reaction::ON_FULFILLED, f);
         self.rec_set(rec, reaction::ON_REJECTED, r);
-        match self.state_of(p) {
+        let (rt, fields) = (self.rt(), PromiseFields::of(p.bits()));
+        match fields.state() {
             // 9. Pending: append the reactions.
             promise::PENDING => {
-                let tail = self.rec_get(p, promise::REACTIONS_TAIL);
+                let tail = Self::local::<JsValue>(fields.get(promise::REACTIONS_TAIL));
                 match tail.as_object() {
-                    None => self.rec_set(p, promise::REACTIONS, rec),
+                    None => fields.set(rt, promise::REACTIONS, rec.bits()),
                     Some(t) => self.rec_set(t, reaction::NEXT, rec),
                 }
-                self.rec_set(p, promise::REACTIONS_TAIL, rec);
+                fields.set(rt, promise::REACTIONS_TAIL, rec.bits());
             }
             // 10. Fulfilled: a job for the fulfill reaction.
             promise::FULFILLED => {
-                let v = self.rec_get(p, promise::RESULT);
+                let v = Self::local(fields.get(promise::RESULT));
                 self.enqueue(job::REACTION, rec.into(), v, Local::boolean(false));
             }
             // 11. Rejected: "handle" if it had no handler, then a job for the reject reaction.
             _ => {
-                let v = self.rec_get(p, promise::RESULT);
-                if self.rec_get(p, promise::IS_HANDLED).as_bool() != Some(true) {
+                let v = Self::local(fields.get(promise::RESULT));
+                if !fields.is_handled() {
                     self.track_rejection(p, PromiseRejectionOperation::Handle);
                 }
                 self.enqueue(job::REACTION, rec.into(), v, Local::boolean(true));
             }
         }
         // 12. Set promise.[[PromiseIsHandled]] to true.
-        self.rec_set(p, promise::IS_HANDLED, Local::boolean(true));
+        fields.set(rt, promise::IS_HANDLED, TRUE);
         // 13-14. The capability's promise, or undefined.
         capability.map_or(Local::undefined(), |c| c.promise.into())
     }
@@ -1507,21 +1508,22 @@ impl<'s> Cx<'s> {
         debug_assert!(crate::generator::await_object(g).is_some());
         debug_assert!(self.is_promise(promise));
         let g = Self::local::<super::JsValue>(g);
-        let state = self.state_of(promise);
+        let (rt, fields) = (self.rt(), PromiseFields::of(promise.bits()));
+        let state = fields.state();
         if state == promise::PENDING {
             // 1-9 and 12.
             self.add_reaction(promise, g, g, None);
             return;
         }
         // 10-11. The job of the reaction of `state`, with its argument.
-        let v = self.rec_get(promise, promise::RESULT);
+        let v = Self::local(fields.get(promise::RESULT));
         let reject = state == promise::REJECTED;
-        if reject && self.rec_get(promise, promise::IS_HANDLED).as_bool() != Some(true) {
+        if reject && !fields.is_handled() {
             self.track_rejection(promise, PromiseRejectionOperation::Handle);
         }
         self.enqueue(job::AWAIT, g, v, Local::boolean(reject));
         // 12. Set promise.[[PromiseIsHandled]] to true.
-        self.rec_set(promise, promise::IS_HANDLED, Local::boolean(true));
+        fields.set(rt, promise::IS_HANDLED, TRUE);
     }
 
     /// The Job of NewPromiseReactionJob (§27.2.2.1) for a reaction of [`Cx::perform_await`]:

@@ -37,10 +37,12 @@ use core::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use ep9_heap::{Heap, Tracer};
+use ep9_heap::{CellPtr, Heap, Tracer};
 
-use crate::abi::{HostFn, PromiseRejectionTracker};
-use crate::frame::UNDEFINED;
+use crate::abi::{HostFn, ObjectClass, PromiseRejectionTracker};
+use crate::frame::{TRUE, UNDEFINED};
+use crate::kinds::{self as kind, cell_kind};
+use crate::object;
 use crate::runtime::Runtime;
 use crate::unit::FunctionInfo;
 
@@ -65,6 +67,84 @@ pub(crate) mod promise {
     pub const PENDING: i32 = 0;
     pub const FULFILLED: i32 = 1;
     pub const REJECTED: i32 = 2;
+}
+
+/// The fields of a promise ([`promise`]) behind one check of its cells (PROMISE-DIRECT): a
+/// step of `abi/jobs.rs` reads and writes several fields of one promise, and
+/// `object::slot_get` and `object::slot_set` check the object, its slots cell, the count and
+/// the class at each of them.
+#[derive(Clone, Copy)]
+pub(crate) struct PromiseFields {
+    promise: u64,
+    /// The slots cell, if [`PromiseFields::of`] found the cells of a promise.
+    slots: Option<CellPtr>,
+}
+
+impl PromiseFields {
+    /// The fields of `p`. The direct path needs a SLOT_OBJECT of class Promise (so no engine
+    /// object of `array_buffer.rs`, which has another class) whose slots word is an ELEMENTS
+    /// cell of at least [`promise::COUNT`] entries. An embedder makes such objects too, with
+    /// any slot count and any slot values: for every other `p` each access goes through the
+    /// checked functions of `object.rs`, which panic as before. A promise keeps its slots
+    /// cell, so the check holds while `p` lives. Not a GC point.
+    #[inline]
+    pub fn of(p: u64) -> PromiseFields {
+        let mut slots = None;
+        if object::slot_class(p) == Some(ObjectClass::Promise.id()) {
+            let s = object::rd(object::cell(p), object::slot_obj::SLOTS);
+            if cell_kind(s) == kind::ELEMENTS.get() && object::list_len(s) >= promise::COUNT {
+                slots = Some(object::cell(s));
+            }
+        }
+        PromiseFields { promise: p, slots }
+    }
+
+    /// Field `i`, a constant of [`promise`].
+    #[inline(always)]
+    pub fn get(self, i: usize) -> u64 {
+        debug_assert!(i < promise::COUNT);
+        match self.slots {
+            Some(c) => object::rd(c, object::elems::DATA + 8 * i),
+            None => self.get_checked(i),
+        }
+    }
+
+    /// Stores field `i`, a constant of [`promise`] (barriered).
+    #[inline(always)]
+    pub fn set(self, rt: &Runtime, i: usize, v: u64) {
+        debug_assert!(i < promise::COUNT);
+        match self.slots {
+            Some(c) => object::wr(&rt.heap, c, object::elems::DATA + 8 * i, v),
+            None => self.set_checked(rt, i, v),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn get_checked(self, i: usize) -> u64 {
+        object::slot_get(self.promise, i)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn set_checked(self, rt: &Runtime, i: usize, v: u64) {
+        object::slot_set(rt, self.promise, i, v);
+    }
+
+    /// `[[PromiseState]]`: an int32. Panics in every build if it is not one (an object of class
+    /// Promise that an embedder made and did not fill).
+    #[inline]
+    pub fn state(self) -> i32 {
+        crate::runtime::val(self.get(promise::STATE))
+            .as_int32()
+            .expect("[[PromiseState]] is an int32")
+    }
+
+    /// `[[PromiseIsHandled]]`.
+    #[inline(always)]
+    pub fn is_handled(self) -> bool {
+        self.get(promise::IS_HANDLED) == TRUE
+    }
 }
 
 /// A PromiseReaction Record pair (§27.2.1.2): the capability (undefined in all three slots
