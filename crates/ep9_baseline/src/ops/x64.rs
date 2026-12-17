@@ -135,6 +135,15 @@ impl X64 {
         self.put(e::or(reg(dst), S1));
         Ok(())
     }
+
+    /// `S0 = base + 8 * i`, `i` the int32 in `key` (not negative).
+    fn elem(&mut self, base: R, key: R) -> OpResult {
+        self.put(e::mov_rr(S0, reg(key)));
+        self.put_r(e::shl_ri(S0, 32))?;
+        self.put_r(e::shr_ri(S0, 29))?;
+        self.put(e::add(S0, reg(base)));
+        Ok(())
+    }
 }
 
 impl Ops for X64 {
@@ -567,6 +576,20 @@ impl Ops for X64 {
         self.put(e::movzx_load8(S0, m));
         self.put(e::cmp_ri(S0, i32::from(kind)));
         self.jcc(Cc::Ne, miss)
+    }
+
+    fn ld_elem(&mut self, dst: R, base: R, key: R, at: u32) -> OpResult {
+        self.elem(base, key)?;
+        let m = Mem::new(S0, disp(i64::from(at))?);
+        self.put(e::mov_load(reg(dst), m));
+        Ok(())
+    }
+
+    fn st_elem(&mut self, src: R, base: R, key: R, at: u32) -> OpResult {
+        self.elem(base, key)?;
+        let m = Mem::new(S0, disp(i64::from(at))?);
+        self.put(e::mov_store(m, reg(src)));
+        Ok(())
     }
 }
 

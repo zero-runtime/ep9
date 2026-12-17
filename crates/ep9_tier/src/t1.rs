@@ -331,6 +331,13 @@ pub(crate) fn layout() -> VmLayout {
             context_previous: layout::CONTEXT_PREVIOUS,
             context_length: layout::CONTEXT_LENGTH,
             context_slots: layout::CONTEXT_SLOTS,
+            kind_array: layout::KIND_ARRAY,
+            array_length: layout::ARRAY_LENGTH,
+            array_elements: layout::ARRAY_ELEMENTS,
+            kind_elements: layout::KIND_ELEMENTS,
+            elements_capacity: layout::ELEMENTS_CAPACITY,
+            elements_data: layout::ELEMENTS_DATA,
+            window_floor: layout::PROFILE_WINDOW_FLOOR as u64,
         },
     }
 }

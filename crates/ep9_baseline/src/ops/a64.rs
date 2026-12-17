@@ -160,6 +160,12 @@ impl A64 {
         self.imm(S1, tag)?;
         self.put(e::orr(reg(dst), S0, S1, Shift::NONE))
     }
+
+    /// `S0 = base + 8 * i`, `i` the int32 in `key` (not negative).
+    fn elem(&mut self, base: R, key: R) -> OpResult {
+        self.put(e::lsl_imm(S0, reg(key), 32))?;
+        self.put(e::add(S0, reg(base), S0, Shift::Lsr(29)))
+    }
 }
 
 impl Ops for A64 {
@@ -543,6 +549,16 @@ impl Ops for A64 {
         self.put(e::ldrb(S0, reg(r), i64::from(off)))?;
         self.put(e::cmp_imm(S0, u32::from(kind), false))?;
         self.jcc(Cc::Ne, miss)
+    }
+
+    fn ld_elem(&mut self, dst: R, base: R, key: R, at: u32) -> OpResult {
+        self.elem(base, key)?;
+        self.put(e::ldr(reg(dst), S0, i64::from(at)))
+    }
+
+    fn st_elem(&mut self, src: R, base: R, key: R, at: u32) -> OpResult {
+        self.elem(base, key)?;
+        self.put(e::str(reg(src), S0, i64::from(at)))
     }
 }
 

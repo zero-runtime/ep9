@@ -32,6 +32,11 @@ fn every_opcode_has_a_class() {
 #[test]
 fn the_families_are_the_vm_families_in_both_directions() {
     for op in all() {
+        // An inline path with no miss calls no entry (`LdaConstant`, in the VM an opcode of
+        // the family Access: entry 19 still takes it from class F code).
+        if class_of(op) == Class::Inline(Miss::None) {
+            continue;
+        }
         let ours = class_of(op).family().map(vm);
         assert_eq!(ours, family_of(op), "{op:?}: class {:?}", class_of(op));
     }
@@ -104,6 +109,8 @@ fn the_inline_subset_is_named() {
         O::ThrowReferenceErrorIfHole,
         O::ToNumber,
         O::ToNumeric,
+        O::GetKeyedProperty,
+        O::SetKeyedProperty,
     ];
     let mut got: Vec<Opcode> = all()
         .into_iter()

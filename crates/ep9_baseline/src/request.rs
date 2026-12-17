@@ -339,4 +339,19 @@ pub struct HeapFacts {
     pub context_length: u32,
     /// Context cell: slot 0.
     pub context_slots: u32,
+    /// The kind id of an Array.
+    pub kind_array: u8,
+    /// Array cell: the length (an int32 Value, or a double Value that is below every int32).
+    pub array_length: u32,
+    /// Array cell: its elements cell, or undefined.
+    pub array_elements: u32,
+    /// The kind id of an elements cell of Values.
+    pub kind_elements: u8,
+    /// Elements cell (each kind): the capacity (an int32 Value).
+    pub elements_capacity: u32,
+    /// Elements cell (each kind): element 0.
+    pub elements_data: u32,
+    /// The window floor of the keyed record: at or below it in `Cx::budget` a load hit of an
+    /// Array records nothing.
+    pub window_floor: u64,
 }

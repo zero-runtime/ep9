@@ -197,6 +197,13 @@ pub fn layout() -> VmLayout {
             context_previous: l::CONTEXT_PREVIOUS,
             context_length: l::CONTEXT_LENGTH,
             context_slots: l::CONTEXT_SLOTS,
+            kind_array: l::KIND_ARRAY,
+            array_length: l::ARRAY_LENGTH,
+            array_elements: l::ARRAY_ELEMENTS,
+            kind_elements: l::KIND_ELEMENTS,
+            elements_capacity: l::ELEMENTS_CAPACITY,
+            elements_data: l::ELEMENTS_DATA,
+            window_floor: l::PROFILE_WINDOW_FLOOR as u64,
         },
     }
 }

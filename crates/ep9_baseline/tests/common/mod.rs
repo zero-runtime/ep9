@@ -94,6 +94,13 @@ pub fn layout() -> VmLayout {
             context_previous: l::CONTEXT_PREVIOUS,
             context_length: l::CONTEXT_LENGTH,
             context_slots: l::CONTEXT_SLOTS,
+            kind_array: l::KIND_ARRAY,
+            array_length: l::ARRAY_LENGTH,
+            array_elements: l::ARRAY_ELEMENTS,
+            kind_elements: l::KIND_ELEMENTS,
+            elements_capacity: l::ELEMENTS_CAPACITY,
+            elements_data: l::ELEMENTS_DATA,
+            window_floor: l::PROFILE_WINDOW_FLOOR as u64,
         },
     }
 }
@@ -149,6 +156,7 @@ pub const CORPUS: &[&str] = &[
     INT32,
     IC_STATES,
     CONTEXT_LOADS,
+    KEYED_ELEMENTS,
 ];
 
 /// The int32 program of the e2e corpus and of the run tests of `ep9_tier` (T1 S6).
@@ -157,6 +165,9 @@ pub const INT32: &str = include_str!("../../../ep9_cli/tests/e2e/arith/int32-edg
 pub const IC_STATES: &str = include_str!("../../../ep9_cli/tests/e2e/objects/ic-states.js");
 /// The program of the head 2 loads and tests with no feedback, of the same 2 places.
 pub const CONTEXT_LOADS: &str = include_str!("../../../ep9_cli/tests/e2e/scope/context-loads.js");
+/// The program of the head 2 keyed loads and stores, of the same 2 places.
+pub const KEYED_ELEMENTS: &str =
+    include_str!("../../../ep9_cli/tests/e2e/arrays/keyed-elements.js");
 
 /// The table slot of entry `id` (K4).
 fn slot(id: u32) -> Option<i64> {

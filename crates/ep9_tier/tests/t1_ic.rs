@@ -784,9 +784,10 @@ fn a_leave_at_each_offset(scripts: Vec<String>) {
 
 /// The e2e programs of the inline paths of head 2, 1 per family.
 fn head_2_scripts() -> Vec<String> {
-    [include_str!(
-        "../../ep9_cli/tests/e2e/scope/context-loads.js"
-    )]
+    [
+        include_str!("../../ep9_cli/tests/e2e/scope/context-loads.js"),
+        include_str!("../../ep9_cli/tests/e2e/arrays/keyed-elements.js"),
+    ]
     .map(as_script)
     .to_vec()
 }
@@ -828,6 +829,10 @@ const SMALL_2: &str = "function mk(a) { let x = a; const y = {v: a};
       return (b) => { let z = b; const g = () => [x, y.v, z].join(); x = {t: 1, toString() { return 's' + b; }}; return g; }; }
     let s = '';
     for (let i = 0; i < 6; i++) { const f = mk(i), g = f(i + 1); s += g() + (i === null) + !g + (i != null); }
+    function el(a, i, v) { const x = a[i]; a[i] = v; return x + '/' + a[i]; }
+    const k = [1, 2, 3], d = [0.5, 1.5], t = ['a', {}];
+    for (let i = 0; i < 80; i++) el(k, i % 3, i);
+    for (let i = 0; i < 4; i++) { s += el(k, i, i) + el(d, i, i / 2) + el(t, i, 'v' + i) + el([i, 'n' + i], 1, i); }
     s;";
 
 #[test]
@@ -936,6 +941,44 @@ fn the_head_2_path_is_what_runs() {
                 "false,true,true,true,false",
                 "true,false,false,true,false",
                 FLIP,
+            ),
+            (
+                "a keyed load: a hole, a negative key and a receiver that is no Array miss",
+                "function f(a, i) { return a[i]; }",
+                "for (let i = 0; i < 200; i++) go([1, 2], 0);",
+                "go([1, 2, 3], 0); go([1, 2, 3], 1); go(['x', 'y'], 0); go([1, , 3], 1); go([1, 2], -1);
+                 go([1, 2], 2); go([1, 2], '0'); go({0: 1, 1: 2}, 0); go('ab', 0); go(null, 0);",
+                "1,2,x,undefined,undefined,undefined,1,1,a,TypeError",
+                "2,3,y,undefined,undefined,undefined,1,1,a,TypeError",
+                SLOT,
+            ),
+            (
+                "a keyed load in the record window misses",
+                "function f(a, i) { return a[i]; }",
+                "",
+                "go([1, 2], 0); go([1, 2], 0);",
+                "1,1",
+                "1,1",
+                SLOT,
+            ),
+            (
+                "a keyed store: the first one, another value, a frozen array and a 2nd shape miss",
+                "function f(a, i, v) { a[i] = v; return a.join('/'); }",
+                "go([1, 2, 3], 0, 5);",
+                "go([1, 2, 3], 0, 9); go([1, 2, 3], 1, 9); go([1, 2, 3], 0, 'x'); go([1, 2, 3], 3, 9);
+                 go(Object.freeze([1, 2, 3]), 0, 9); go([1, 2, 3], 0, 9);",
+                "9/2/3,1/9/3,x/2/3,1/2/3/9,1/2/3,9/2/3",
+                "1/9/3,1/2/9,x/2/3,1/2/3/9,1/2/3,1/9/3",
+                SLOT,
+            ),
+            (
+                "a keyed store with 2 shapes at its site is the step entry",
+                "function f(a, i, v) { a[i] = v; return a.join('/'); }",
+                "go([1, 2, 3], 0, 5); go(['a', 'b'], 0, 5); go([0.5, 1.5], 0, 5);",
+                "go([1, 2, 3], 0, 9);",
+                "9/2/3",
+                "9/2/3",
+                SLOT,
             ),
         ];
         for &(name, f, warm, calls, real, changed, edit) in rows {

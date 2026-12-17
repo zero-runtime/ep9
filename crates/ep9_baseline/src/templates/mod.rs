@@ -35,6 +35,7 @@
 //! | `Resume` (form T) | - | the leave with `Cx.out_acc`; R: `marker`; P: the pad, `enter_record_t`, the data register, acc = arg 3; jump to the next instruction |
 //! | step result 0 (`Emitter::zero`) | the leave with `Cx.out_acc` | the same; but `Cx.out_acc` 0 (a throw with no handler in this frame: the step entry stopped its walk at this frame) goes to the throw seam first |
 
+mod elements;
 mod ic;
 mod inline;
 mod seam;
@@ -378,6 +379,17 @@ impl<'r, 'a> Emitter<'r, 'a> {
                 if !Self::context_inline(insn) =>
             {
                 Class::Family(Family::Access)
+            }
+            Opcode::GetKeyedProperty | Opcode::SetKeyedProperty => {
+                let ic = self.req.layout.ic;
+                let reach = insn.opcode == Opcode::GetKeyedProperty
+                    || Self::ic_words(insn)?.is_some_and(|(key, _)| key <= ic.cell_max);
+                if reach && self.ic_sites < ic.sites_max {
+                    self.ic_sites += 1;
+                    class_of(insn.opcode)
+                } else {
+                    Class::Step
+                }
             }
             op => class_of(op),
         })

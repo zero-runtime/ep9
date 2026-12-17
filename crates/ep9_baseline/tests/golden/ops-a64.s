@@ -336,3 +336,11 @@ ldrb w17, [x9, #1]
 cmp x17, #26
 b.ne .Lis_kind
 .Lis_kind:
+// op ld_elem
+lsl x17, x0, #32
+add x17, x9, x17, lsr #29
+ldr x10, [x17, #16]
+// op st_elem
+lsl x17, x10, #32
+add x17, x9, x17, lsr #29
+str x0, [x17, #16]

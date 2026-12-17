@@ -379,3 +379,15 @@ movzx r11, byte ptr [r10 + 1]
 cmp r11, 26
 {disp32} jne .Lis_kind
 .Lis_kind:
+# op ld_elem
+mov r11, rax
+shl r11, 32
+shr r11, 29
+add r11, r10
+mov r8, [r11 + 16]
+# op st_elem
+mov r11, r8
+shl r11, 32
+shr r11, 29
+add r11, r10
+mov [r11 + 16], rax

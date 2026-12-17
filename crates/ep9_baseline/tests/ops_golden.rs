@@ -173,6 +173,8 @@ fn cases() -> Vec<Case> {
         ("mov_keep", |o, _| o.mov_keep(R::Acc, 10)),
         // T1 S6 head 2.
         ("is_kind", |o, l| o.is_kind(R::T0, 1, 26, l)),
+        ("ld_elem", |o, _| o.ld_elem(R::T1, R::T0, R::Acc, 16)),
+        ("st_elem", |o, _| o.st_elem(R::Acc, R::T0, R::T1, 16)),
     ]
 }
 

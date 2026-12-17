@@ -13,6 +13,7 @@
 //! | `TestLessThan`, `TestGreaterThan`, `TestLessThanOrEqual`, `TestGreaterThanOrEqual`, `TestEqual`, `TestEqualStrict` | int32 compare | `family_number` |
 //! | `LdaConstant`, the context loads, `LogicalNot`, `TestNull`, .. , `ToNumeric` | `templates/value.rs` | by opcode |
 //! | `GetNamedProperty`, `GetNamedPropertyStar` | a data field of the object or of a prototype (`templates/ic.rs`) | `family_access` |
+//! | `GetKeyedProperty`, `SetKeyedProperty` | a present element of an Array (`templates/elements.rs`) | `step1` |
 //!
 //! A compare whose next instruction is `JumpIfTrue` or `JumpIfFalse` jumps for it on the int32
 //! path (T1 S6, rules CB-1 to CB-3; `Emitter::fused_jump`):
@@ -187,6 +188,8 @@ impl Emitter<'_, '_> {
                 self.bool_result(insn, cc)?;
             }
             O::GetNamedProperty | O::GetNamedPropertyStar => self.named_load(insn, miss)?,
+            O::GetKeyedProperty => self.keyed_load(insn, miss)?,
+            O::SetKeyedProperty => self.keyed_store(insn, miss)?,
             // Every other opcode of class I: a class table row with no template here is a
             // translator bug (the `TEMPLATED` test); the step entry runs it (S4b compiles
             // every opcode).
@@ -340,6 +343,8 @@ pub(crate) const TEMPLATED: &[Opcode] = &[
     Opcode::ThrowReferenceErrorIfHole,
     Opcode::ToNumeric,
     Opcode::ToNumber,
+    Opcode::GetKeyedProperty,
+    Opcode::SetKeyedProperty,
 ];
 
 #[cfg(test)]

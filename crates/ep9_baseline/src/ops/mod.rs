@@ -381,6 +381,10 @@ pub trait Ops {
     fn leave_t(&mut self, pc: R, fp: R, table: u32) -> OpResult<Vec<UnwindRow>>;
     /// Jumps to `miss` unless the cell in `r` has the kind id `kind` (the byte at `off`).
     fn is_kind(&mut self, r: R, off: u32, kind: u8, miss: Label) -> OpResult;
+    /// `dst = [base + at + 8 * i]`, `i` the int32 in `key` (not negative).
+    fn ld_elem(&mut self, dst: R, base: R, key: R, at: u32) -> OpResult;
+    /// `[base + at + 8 * i] = src`, `i` the int32 in `key` (not negative).
+    fn st_elem(&mut self, src: R, base: R, key: R, at: u32) -> OpResult;
 }
 
 /// The op set of `arch` over a new stream.

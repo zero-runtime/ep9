@@ -149,9 +149,8 @@ pub const fn class_of(op: Opcode) -> Class {
         // ---- properties ----
         O::GetNamedProperty | O::GetNamedPropertyStar => I(ACC),
         O::SetNamedProperty | O::DefineNamedOwnProperty => F(A),
+        O::GetKeyedProperty | O::SetKeyedProperty => I(Miss::Step),
         O::GetNamedPropertyFromSuper
-        | O::GetKeyedProperty
-        | O::SetKeyedProperty
         | O::DefineKeyedOwnProperty
         | O::StaInArrayLiteral
         | O::DefineKeyedOwnPropertyInLiteral => S,
