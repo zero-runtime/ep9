@@ -269,7 +269,7 @@ const IC_CELL_MAX: u32 = (8 * 4095 - layout::FEEDBACK_SLOTS) / 8;
 /// accesses and the double paths, 1 count for all of them), a tuning number: it bounds the text
 /// that 1 function takes of a code chunk, at about 350 bytes per site. The number is from
 /// octane-typescript (T1 S6 head 3b, proposed), which has 1 hot function with more than 256.
-const IC_SITES_MAX: u32 = 1024;
+const IC_SITES_MAX: u32 = 256;
 
 /// The VM layout of this build (the facts the translator bakes in). The one native-code feed
 /// of the native-word offset (H25 Rules; extref-lint `NATIVE_FEED`): the field init
