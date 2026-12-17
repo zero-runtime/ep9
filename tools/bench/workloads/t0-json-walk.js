@@ -1,8 +1,8 @@
-// JSON.stringify twin "walk" (JSON-KEY-FAST, JSON-NUM-DIRECT): one big tree, many calls. The mix
-// of object sizes, key lengths and value kinds is close to the JetStream json-stringify-inspector
-// payload (counted, not copied): 3,000 objects of 100 key orders, about 4 keys of 7.4 units each;
-// values 39% strings, 29% small integers, 7% doubles of 16-17 digits, 21% objects, 5% arrays. The
-// tree comes from a seeded generator. It checks its own output.
+// JSON.stringify twin "walk" (JSON-KEY-FAST, JSON-NUM-DIRECT): one big tree, many calls. The tree
+// comes from a seeded generator. Its mix of object sizes, key lengths and value kinds is close to
+// the JetStream json-stringify-inspector payload (counted, not copied). Counted in this tree: 3,000
+// objects of 98 key orders, 3.9 keys of 7.6 units each; values 39% strings, 28% integers, 8% doubles
+// (most of 16-17 digits), 21% objects, 5% arrays. It checks its own output.
 let seed = 20261217;
 function rnd(n) {
   seed ^= seed << 13;
