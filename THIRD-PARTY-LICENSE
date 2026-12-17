@@ -932,7 +932,7 @@ hono (MIT)
 
 Project:  hono, the honojs/hono repository on GitHub (npm package hono)
 Vendored: crates/ep9_rt/tests/hono/node_modules/hono (hono 5.0.3 from npm:
-          LICENSE, a reduced package.json and 48 dist files, byte-identical;
+          LICENSE, a reduced package.json and 61 dist files, byte-identical;
           crates/ep9_rt/tests/hono/VENDOR.md lists them with their sha256).
           Test data of the HONO-SET programs: it never ships.
 Copyright: "Copyright (c) 2021 - present, Yusuke Wada and Hono contributors"

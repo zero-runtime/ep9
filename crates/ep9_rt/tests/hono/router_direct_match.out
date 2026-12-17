@@ -1,0 +1,19 @@
+GET / all{} root{} true
+GET /users/7 all{} user{id=7} true
+GET /users/7/books/12 all{} book{b=12 id=7} true
+GET /users/7/books/x all{} true
+POST /users all{} create{} true
+GET /static/a/b all{} static{} true
+GET /static all{} static{} true
+GET /opt all{} opt{} true
+GET /opt/1 all{} opt{a=1} true
+PUT /any/x all{} any{} true
+DELETE /none all{} true
+/:__proto__ RegExpRouter UnsupportedPathError /:__proto__; TrieRouter UnsupportedPathError /:__proto__; PatternRouter UnsupportedPathError /:__proto__; LinearRouter UnsupportedPathError /:__proto__
+/a/*/:b RegExpRouter -; TrieRouter -; PatternRouter -; LinearRouter UnsupportedPathError /a/*/:b
+/x/:a{^a} RegExpRouter UnsupportedPathError /x/:a{^a}; TrieRouter -; PatternRouter UnsupportedPathError /x/:a{^a}; LinearRouter -
+/x/:a{(a)b} RegExpRouter UnsupportedPathError /x/:a{(a)b}; TrieRouter -; PatternRouter -; LinearRouter -
+/x/:a{a*} RegExpRouter UnsupportedPathError /x/:a{a*}; TrieRouter h{a=aa}; PatternRouter h{a=aa}; LinearRouter UnsupportedPathError /x/:a{a*}
+/x/:a{a+} RegExpRouter h{a=aa}; TrieRouter h{a=aa}; PatternRouter h{a=aa}; LinearRouter h{a=aa}
+RegExpRouter Error Can not add a route since the matcher is already built.
+TrieRouter takes a late route b{}
