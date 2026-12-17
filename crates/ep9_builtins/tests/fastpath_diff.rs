@@ -385,6 +385,17 @@ const INVENTORY: &[FastPath] = &[
                closures, and the job resumes it; off: the closures, PerformPromiseThen and \
                the closures' call",
     },
+    // ---- ITER-RESULT-SHAPE (the switch) ----
+    FastPath {
+        id: "iter-result",
+        site: "crates/ep9_vm/src/object.rs new_iter_result (from natives.rs, generator.rs, the \
+               CreateIterResultObject arm of interp/slow/runtime.rs and abi/iter.rs \
+               create_iterator_result)",
+        off: Off::Switch,
+        what: "CreateIteratorResultObject takes the kept shape of the current realm and writes \
+               its 2 in-object slots; off, or with no free place in the shape tree: an empty \
+               object and 2 defines",
+    },
 ];
 
 /// Prints `typeof this`, the count and the joined arguments (the forwarded callee).
@@ -2468,6 +2479,36 @@ const CASES: &[Case] = &[
               async function f() { for await (var v of src()) o.push('a' + v); for await (var w of [Promise.resolve(4), 5, { then: function (r) { r(6); } }]) o.push('b' + w); return 'f'; }\n\
               f().then(function (v) { o.push(v); print(o.join()); });\n\
               Promise.resolve().then(function () { o.push('T1'); }).then(function () { o.push('T2'); }).then(function () { o.push('T3'); });",
+        spec: None,
+    },
+    // ---- iter-result ----
+    Case {
+        path: "iter-result",
+        name: "the results of every maker: keys, attributes, prototype, next and return after \
+               the end, async generators",
+        src: "var P0 = Object.prototype; function show(r) { return Reflect.ownKeys(r).map(function (k) { var d = Object.getOwnPropertyDescriptor(r, k); return String(k) + '=' + (Object.hasOwn(d, 'value') ? String(d.value) : 'accessor') + d.writable + d.enumerable + d.configurable; }).join(' ') + (Object.getPrototypeOf(r) === P0) + Object.isExtensible(r); }\n\
+              function makers() { return [['a', 1.5].values(), ['a'].entries(), ['a'].keys(), 'a\\u{1F600}'[Symbol.iterator](), new Uint8Array([1, 2]).values(), new Map([['k', 1]]).entries(), new Set(['s']).values(), 'a1b2'.matchAll(/\\d/g), [1, 2].values().map(function (x) { return x + 0.5; }), [1, 2].values().filter(function (x) { return x > 1; }), [1, 2].values().take(1), [1, 2].values().drop(1), [1].values().flatMap(function (x) { return [x, x]; }), (function* () { var x = yield 'y'; return x; })()]; }\n\
+              makers().forEach(function (it, i) { var a = it.next(), b = it.next('sent'), c = it.next(); print(i, show(a), show(b), show(c), a !== b && b !== c); if (it.return) print(i, show(it.return(5))); });\n\
+              makers().forEach(function (it, i) { if (it.return) print(i, show(it.return('early')), show(it.next())); });\n\
+              print(show(Iterator.from({ next: function () {} }).return()));\n\
+              var n = 0; makers().forEach(function (it) { for (var v of it) n++; }); print(n, makers().map(function (it) { return [...it].join(); }).join('|'));\n\
+              Object.defineProperty(P0, 'then', { configurable: true, get: function () { if (Object.hasOwn(this, 'done')) print('then', show(this)); } });\n\
+              async function* g() { yield 'x'; yield* [1]; return 'r'; }\n\
+              (async function () { var it = g(); for (var i = 0; i < 4; i++) print(show(await it.next())); for await (var v of ['p', Promise.resolve('q')]) print(v); print((await Array.fromAsync([1, 2])).join()); })();",
+        spec: None,
+    },
+    Case {
+        path: "iter-result",
+        name: "user literals with the same keys first, a changed result, setters, a read-only \
+               and a frozen Object.prototype",
+        src: "var P0 = Object.prototype; function show(r) { return Reflect.ownKeys(r).map(function (k) { var d = Object.getOwnPropertyDescriptor(r, k); return String(k) + '=' + (Object.hasOwn(d, 'value') ? String(d.value) : 'accessor') + d.writable + d.enumerable + d.configurable; }).join(' ') + (Object.getPrototypeOf(r) === P0) + Object.isExtensible(r); }\n\
+              var l = []; for (var i = 0; i < 20; i++) l.push({ value: i, done: 1 });\n\
+              function get(o) { return String(o.value) + o.done; } var it = ['s', 1.5, undefined, 7].values(); for (var i = 0; i < 6; i++) { var r = it.next(); print(get(l[i]), get(r), show(r)); }\n\
+              [function (r) { delete r.value; }, function (r) { r.x = 1; r[0] = 2; }, function (r) { for (var i = 0; i < 70; i++) r['k' + i] = i; }, function (r) { Object.defineProperty(r, 'done', { get: function () { return 'g'; } }); }, Object.freeze, function (r) { Object.setPrototypeOf(r, null); }, function (r) { var c = Object.create(r); r.value = 2.5; print(c.value, c.done); }].forEach(function (f) {\n\
+                var it = [1, 'b'].values(), a = it.next(); f(a); print(show(a)); print(show(it.next()), show(it.next())); });\n\
+              ['value', 'done'].forEach(function (k) { Object.defineProperty(P0, k, { __proto__: null, configurable: true, set: function () { print('set', k); } }); }); print(show([3].values().next()), show(new Map().keys().next()));\n\
+              ['value', 'done'].forEach(function (k) { Object.defineProperty(P0, k, { __proto__: null, value: 'ro', writable: false }); }); print(show([4].values().next()), show(new Set([5]).values().next())); delete P0.value; delete P0.done;\n\
+              Object.freeze(P0); print(show([6].values().next()), show('s'.matchAll(/s/g).next()));",
         spec: None,
     },
 ];

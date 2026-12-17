@@ -1157,11 +1157,11 @@ fn incompatible_receiver(cx: &mut Cx, what: &str, this: u64) -> ep9_value::Throw
 
 /// CreateIteratorResultObject(value, done) (§7.4.14). GC point: `value` lives in a Rust local.
 fn iter_result(rt: &Runtime, value: u64, done: bool) -> u64 {
-    let result = object::new_plain_object(rt);
-    own_define(rt, result, rt.atom(Atom::ValueKey), value, attr::DEFAULT);
-    let done = if done { TRUE } else { FALSE };
-    own_define(rt, result, rt.atom(Atom::Done), done, attr::DEFAULT);
-    result
+    // ITER-RESULT-SHAPE: every native maker of `{ value, done }` (this file, `generator.rs`,
+    // the runtime call of `yield`, `abi/iter.rs` for the builtin crates) takes one function. It
+    // gives the object the kept shape of the current realm; with the human fast paths off, or
+    // with no free place in the shape tree, it defines the 2 properties as the spec does.
+    object::new_iter_result(rt, value, done)
 }
 
 /// %ArrayIteratorPrototype%.next (§23.1.5.2.1): one step of the CreateArrayIterator closure

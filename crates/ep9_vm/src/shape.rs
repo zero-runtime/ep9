@@ -264,7 +264,7 @@ mod root {
     /// %AsyncGeneratorFunction.prototype% as the prototype (a cache; undefined until the
     /// first async generator function).
     pub const ASYNC_GENERATOR_FUNCTION_SHAPE: usize = 4;
-    pub const COUNT: usize = 5;
+    pub const COUNT: usize = 6; // the last one is `ITER_RESULT_SHAPE`, below `install_keep`
     /// The first function shape cache slot: the slots from here to [`COUNT`] hold a shape
     /// over a prototype of the current realm (`clear_realm_caches`).
     pub const FIRST_REALM_CACHE: usize = FUNCTION_SHAPE;
@@ -1590,11 +1590,11 @@ pub(crate) fn generator_function_shape(rt: &Runtime) -> u64 {
     cached_function_shape(rt, gfp, root::GENERATOR_FUNCTION_SHAPE)
 }
 
-/// Empties the function shape caches ([`function_shape`], [`generator_function_shape`],
-/// [`async_function_shape`], [`async_generator_function_shape`]): the realm switch
-/// (`realm::switch`) calls it, so a cache holds only a shape of the current realm.
-/// A cache that kept the shape of the last realm that made a function would keep that realm
-/// live (shape -> PROTO_INFO -> its `%Function.prototype%` -> its REALM record) after nothing
+/// Empties the realm's shape caches ([`function_shape`], [`generator_function_shape`],
+/// [`async_function_shape`], [`async_generator_function_shape`], [`iter_result_shape`]): the
+/// realm switch (`realm::switch`) calls it, so a cache holds only a shape of the current realm.
+/// A cache that kept the shape of the last realm that made a function or a result would keep
+/// that realm live (shape -> PROTO_INFO -> its prototype -> its REALM record) after nothing
 /// else holds it. A hit checks the prototype, so this is not needed for correct prototypes.
 /// Not a GC point.
 pub(crate) fn clear_realm_caches(rt: &Runtime) {
@@ -2297,6 +2297,58 @@ pub(crate) fn install_keep(rt: &Runtime, o: u64, shape: u64) {
     let id = rt.heap.shape_id_of(cell(shape));
     // SAFETY: `o` is live (crate invariant).
     crate::interp::keepcall::set_shape(unsafe { cell(o).header() }, id, rt.heap.barrier());
+}
+
+// ---- the iterator result shape (ITER-RESULT-SHAPE, hono lever L5) ---------------------------
+
+/// The ShapeState root slot of [`iter_result_shape`]: a realm cache like the function shapes
+/// (undefined until the first iterator result of the current realm).
+const ITER_RESULT_SHAPE: usize = 5;
+const _: () = assert!(ITER_RESULT_SHAPE == root::COUNT - 1);
+
+/// The kept shape of CreateIteratorResultObject (§7.4.14) in the current realm: OBJECT,
+/// %Object.prototype%, 2 in-object slots, `value` in slot 0 and `done` in slot 1, both writable,
+/// enumerable and configurable. An object literal `{ value, done }` has the same shape (one slot
+/// for each named key). Both fields are ANY and not const (`field_rep::widen_all`), so a caller
+/// may store each Value in them with no field hook. `None` when the shape tree has no free place
+/// (its root has [`MAX_TRANSITIONS`] live children): the caller takes the spec steps.
+///
+/// A hit tests the prototype: `realm::create` fills the roots of a new realm before the first
+/// switch, so the slot can still hold the shape of the caller's realm there. GC point only when
+/// the slot has no shape of this realm.
+#[inline(always)]
+pub(crate) fn iter_result_shape(rt: &Runtime) -> Option<u64> {
+    let s = rt.shapes.roots[ITER_RESULT_SHAPE].bits();
+    if s != UNDEFINED && proto(s) == rt.root(Root::ObjectPrototype) {
+        return Some(s);
+    }
+    fill_iter_result_shape(rt)
+}
+
+/// The cold part of [`iter_result_shape`]: finds or makes the shape and keeps it. `None` keeps
+/// nothing. GC point.
+#[cold]
+#[inline(never)]
+fn fill_iter_result_shape(rt: &Runtime) -> Option<u64> {
+    use crate::runtime::Atom;
+    // GC points: `s` lives in a Rust local (CSS).
+    let mut s = initial_shape(rt, rt.root(Root::ObjectPrototype), kind::OBJECT, 2);
+    for a in [Atom::ValueKey, Atom::Done] {
+        match add(rt, s, rt.atom(a), attr::DEFAULT) {
+            Added::Shape(c) => s = c,
+            Added::Dictionary => return None,
+        }
+    }
+    crate::field_rep::widen_all(rt, s);
+    // E3: a store into a root takes no barrier.
+    rt.shapes.roots[ITER_RESULT_SHAPE].init(val(s));
+    Some(s)
+}
+
+/// Tests: the bits of the slot of [`iter_result_shape`] (undefined when it is empty).
+#[cfg(test)]
+pub(crate) fn kept_iter_result_shape(rt: &Runtime) -> u64 {
+    rt.shapes.roots[ITER_RESULT_SHAPE].bits()
 }
 
 // ---- the scan copy of the shadow test ------------------------------------------------------

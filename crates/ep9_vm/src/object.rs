@@ -1961,3 +1961,40 @@ pub(crate) fn wr_keep(heap: &Heap, c: CellPtr, off: usize, v: u64) {
     let h = unsafe { c.header() };
     crate::interp::keepcall::slot_set(slot_of(c, off), h, val(v), heap.barrier());
 }
+
+// ---- the iterator result object (ITER-RESULT-SHAPE, hono lever L5) ---------------------------
+
+/// CreateIteratorResultObject(value, done) (§7.4.14) in the current realm: the one function of
+/// every native maker (`natives.rs`, `generator.rs`, the runtime call of `yield`,
+/// `abi::Cx::create_iterator_result`). It takes the kept shape of the realm
+/// (`shape::iter_result_shape`) and writes its 2 in-object slots; with no kept shape, or with the
+/// human fast paths off, it runs the spec steps. GC point: `value` lives in a Rust local.
+#[inline(never)]
+pub(crate) fn new_iter_result(rt: &Runtime, value: u64, done: bool) -> u64 {
+    if crate::call::human_fast_paths(rt)
+        && let Some(s) = shape::iter_result_shape(rt)
+    {
+        // The last GC point: `value` and `s` live in Rust locals (CSS).
+        let o = alloc_from_shape(rt, kind::OBJECT, s);
+        // E2: `o` is new, so the stores take no barrier. The fields are ANY, so they need no
+        // field hook.
+        init(o, obj::FIXED, value);
+        init(o, obj::FIXED + 8, crate::conv::boolean(done));
+        crate::call::fast_hit!(20);
+        return o.to_value().to_bits();
+    }
+    new_iter_result_slow(rt, value, done)
+}
+
+/// The spec steps of [`new_iter_result`]: OrdinaryObjectCreate(%Object.prototype%), then
+/// CreateDataPropertyOrThrow of `value` and `done` (a define on a new object: it calls no
+/// setter). GC point.
+#[cold]
+#[inline(never)]
+fn new_iter_result_slow(rt: &Runtime, value: u64, done: bool) -> u64 {
+    let o = new_plain_object(rt);
+    own_define(rt, o, rt.atom(Atom::ValueKey), value, attr::DEFAULT);
+    let done = crate::conv::boolean(done);
+    own_define(rt, o, rt.atom(Atom::Done), done, attr::DEFAULT);
+    o
+}

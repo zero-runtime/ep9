@@ -95,11 +95,11 @@ pub(crate) fn call_runtime(
             "Result of the Symbol.iterator method is not an object",
         )),
         Some(Id::CreateIterResultObject) => {
-            let rt = cx.rt();
-            let o = object::new_plain_object(rt);
-            own_define(rt, o, rt.atom(Atom::ValueKey), a(0), attr::DEFAULT);
-            let done = conv::boolean(conv::to_boolean(a(1)));
-            own_define(rt, o, rt.atom(Atom::Done), done, attr::DEFAULT);
+            // §7.4.14, for each `yield`: the kept shape of the current realm, or the 2 defines
+            // (`object::new_iter_result`, ITER-RESULT-SHAPE). `done` is a boolean constant of
+            // the bytecode. GC point: the value is in the frame and in a Rust local.
+            let done = conv::to_boolean(a(1));
+            let o = object::new_iter_result(cx.rt(), a(0), done);
             Ok(o)
         }
         Some(Id::DefineClass) => define_class(cx, a(0), a(1)),
