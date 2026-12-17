@@ -303,6 +303,9 @@ cargo run $R --bin ep9rt -- --port 0 crates/ep9_rt/tests/hono/serve/bench-app.mj
                                            a method; the input string itself when it is normal)
   n.wideAt                                 src/web/fetch/headers.rs (the ByteString step: the
                                            first char above 0xFF)
+  n.setPair(list, length, name, value)     src/web/fetch/headers.rs (Headers.set on the flat
+                                           list of a Headers; false: nothing was changed, the JS
+                                           steps run)
   n.requestUrl(s, any)                     src/web/fetch/request.rs (over crates/ep9_url)
   n.encode, n.decode, n.utf8               src/web/encoding.rs (UTF-8 bytes and text)
   n.isURLSearchParams                      the brand check of the record of lib/url.js

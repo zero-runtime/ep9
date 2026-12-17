@@ -39,6 +39,10 @@
 //   n.wellFormed(s)   s itself when it has no lone surrogate; else a new string with U+FFFD for
 //                     each one (the USVString step; String.prototype.toWellFormed always makes
 //                     a new string, and this runs for each text answer of a server)
+//   n.setPair(list, length, name, value)  Headers.set on the flat list [name, value, ...] of
+//                     `length` elements: true = done; false = nothing was changed, and the JS
+//                     steps must run (a name or value that is not valid, or a name that is in the
+//                     list more than once)
 //   n.requestUrl(s, any)  the href of the URL s (s itself when equal); 0 when s does not
 //                     parse; 1 when it has a user name or password and `any` is false
 //   n.encode(s)       a Uint8Array of exact size with the UTF-8 bytes of s (web/encoding.rs)
@@ -539,6 +543,12 @@
             s = this.#s;
           } catch {
             throw illegalInvocation();
+          }
+          // 2 strings (so 2 arguments): one host call. On false the steps below give the error, or
+          // remove the other pairs of the name.
+          if (typeof name === 'string' && typeof value === 'string' && n.setPair(s.list, s.list.length, name, value)) {
+            s.sorted = null;
+            return;
           }
           argumentLengthCheck(arguments.length, 2, 'Headers.set');
           name = byteStringOf(name, 'Headers.set', 'name');

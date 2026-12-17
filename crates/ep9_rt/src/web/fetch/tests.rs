@@ -22,7 +22,8 @@ use std::time::Duration;
 use ep9_vm::{Cx, HostFn, JsResult, Local};
 
 use super::headers::{
-    host_header_name, host_header_value, host_is_token, host_well_formed, host_wide_at,
+    host_header_name, host_header_value, host_is_token, host_set_pair, host_well_formed,
+    host_wide_at,
 };
 use super::request::host_request_url;
 use crate::options::{ClockKind, Entry, EntryKind, RuntimeOptions, Stdio};
@@ -218,6 +219,148 @@ fn host_functions_give_the_lib_contract() {
         });
         assert_eq!(r.err().as_deref(), Some(text));
     }
+}
+
+/// An element of the list of [`set_pair`], or an argument.
+#[derive(Clone, Copy)]
+enum El {
+    S(&'static str),
+    N(f64),
+    Undef,
+}
+
+fn local_of<'s>(cx: &mut Cx<'s>, el: El) -> JsResult<Local<'s>> {
+    Ok(match el {
+        El::S(s) => cx.new_string(s)?.into(),
+        El::N(n) => Local::number(n),
+        El::Undef => Local::undefined(),
+    })
+}
+
+/// Calls `n.setPair(list, length, name, value)` on a new array of `list` (`length` `None`: the
+/// real one): `<result> [<the elements after the call>]`.
+fn set_pair(list: &[El], length: Option<El>, name: El, value: El) -> String {
+    let list = list.to_vec();
+    with_cx(move |cx| {
+        let a = cx.new_array();
+        for (i, &el) in list.iter().enumerate() {
+            let v = local_of(cx, el)?;
+            cx.create_data_property_index_or_throw(a, i as u64, v)?;
+        }
+        let args = [
+            a.into(),
+            local_of(cx, length.unwrap_or(El::N(list.len() as f64)))?,
+            local_of(cx, name)?,
+            local_of(cx, value)?,
+        ];
+        let func = cx.new_builtin_closure(host_set_pair, "host", 4, Local::undefined());
+        let r = cx.call(func, Local::undefined(), &args)?.as_bool();
+        let end = cx.get(a, "length")?.as_number().unwrap_or(0.0) as u64;
+        let mut text = String::new();
+        for i in 0..end {
+            let v = cx.get_index(a, i)?;
+            let sep = if i == 0 { "" } else { " | " };
+            text += &format!("{sep}{}", cx.to_rust_string(v)?);
+        }
+        Ok(format!("{r:?} [{text}]"))
+    })
+    .unwrap_or_else(|e| format!("throws {e}"))
+}
+
+#[test]
+fn set_pair_gives_the_lib_contract() {
+    // A walk that does not end fails after 60 s (its thread is then left).
+    let (done, wait) = mpsc::channel::<Vec<(String, &'static str)>>();
+    std::thread::spawn(move || {
+        use El::{N, S, Undef};
+        let abc = [S("a"), S("1"), S("b"), S("2"), S("c"), S("3")];
+        let same = "Some(false) [a | 1 | b | 2 | c | 3]";
+        let twice = [S("a"), S("1"), S("b"), S("2"), S("a"), S("3")];
+        let odd = [S("a"), S("1"), N(5.0), S("2"), S("b"), S("3")];
+        let rows = vec![
+            // Done: a new pair at the end, or the value in its place.
+            (set_pair(&[], None, S("a"), S("1")), "Some(true) [a | 1]"),
+            (
+                set_pair(&[], None, S("X-Id"), S(" \tv w\r\n")),
+                "Some(true) [x-id | v w]",
+            ),
+            (
+                set_pair(&abc, None, S("a"), S("9")),
+                "Some(true) [a | 9 | b | 2 | c | 3]",
+            ),
+            (
+                set_pair(&abc, None, S("B"), S("")),
+                "Some(true) [a | 1 | b |  | c | 3]",
+            ),
+            (
+                set_pair(&abc, None, S("c"), S("\u{e9}")),
+                "Some(true) [a | 1 | b | 2 | c | \u{e9}]",
+            ),
+            (
+                set_pair(&abc, None, S("3"), S("9")),
+                "Some(true) [a | 1 | b | 2 | c | 3 | 3 | 9]",
+            ),
+            (
+                set_pair(&twice, None, S("b"), S("9")),
+                "Some(true) [a | 1 | b | 9 | a | 3]",
+            ),
+            // Not changed: a bad or a wide name or value, also with a good other one.
+            (set_pair(&abc, None, S("a b"), S("9")), same),
+            (set_pair(&abc, None, S(""), S("9")), same),
+            (set_pair(&abc, None, S("a\u{100}"), S("9")), same),
+            (set_pair(&abc, None, S("a"), S("x\ny")), same),
+            (set_pair(&abc, None, S("a"), S("x\0")), same),
+            (set_pair(&abc, None, S("a"), S("\u{100}")), same),
+            (set_pair(&abc, None, S("new"), S("\u{20ac}")), same),
+            (set_pair(&abc, None, S("a b"), S("\u{100}")), same),
+            // Not changed: arguments of another type, a length that is no even whole number.
+            (set_pair(&abc, None, N(1.0), S("9")), same),
+            (set_pair(&abc, None, S("a"), N(9.0)), same),
+            (set_pair(&abc, None, S("a"), Undef), same),
+            (set_pair(&abc, Some(Undef), S("a"), S("9")), same),
+            (set_pair(&abc, Some(S("6")), S("a"), S("9")), same),
+            (set_pair(&abc, Some(N(5.0)), S("a"), S("9")), same),
+            (set_pair(&abc, Some(N(0.5)), S("a"), S("9")), same),
+            (set_pair(&abc, Some(N(-2.0)), S("a"), S("9")), same),
+            (set_pair(&abc, Some(N(f64::NAN)), S("a"), S("9")), same),
+            (set_pair(&abc, Some(N(f64::INFINITY)), S("a"), S("9")), same),
+            // Not changed: a length above the real one (the walk ends at the first gap).
+            (set_pair(&abc, Some(N(8.0)), S("a"), S("9")), same),
+            (
+                set_pair(&abc, Some(N(4_294_967_294.0)), S("a"), S("9")),
+                same,
+            ),
+            // Not changed: the name 2 times, a name that is no string.
+            (
+                set_pair(&twice, None, S("A"), S("9")),
+                "Some(false) [a | 1 | b | 2 | a | 3]",
+            ),
+            (
+                set_pair(&odd, None, S("a"), S("9")),
+                "Some(false) [a | 1 | 5 | 2 | b | 3]",
+            ),
+            (
+                set_pair(&odd, None, S("new"), S("9")),
+                "Some(false) [a | 1 | 5 | 2 | b | 3]",
+            ),
+        ];
+        let _ = done.send(rows);
+    });
+    let rows = wait
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the calls of n.setPair end in 60 s");
+    assert_eq!(rows.len(), 31);
+    for (i, (got, want)) in rows.iter().enumerate() {
+        assert_eq!(got, want, "row {i}");
+    }
+    // A list that is no object.
+    let r = with_cx(|cx| {
+        let s = cx.new_string("a")?;
+        let func = cx.new_builtin_closure(host_set_pair, "host", 4, Local::undefined());
+        let args = [Local::number(1.0), Local::number(0.0), s.into(), s.into()];
+        Ok(cx.call(func, Local::undefined(), &args)?.as_bool())
+    });
+    assert_eq!(r, Ok(Some(false)));
 }
 
 /// Runs the eval code `code` on a runtime of a thread with a large stack (with `gc_stress`,
@@ -487,6 +630,50 @@ fn many_headers_keep_their_lists_across_collections() {
     assert_eq!(status, 0);
 }
 
+/// Many Headers with sets and copies kept across collections: each copy has its own list.
+fn many_sets(rounds: u32) -> String {
+    format!(
+        r#"const ROUNDS = {rounds};
+const keep = [];
+for (let r = 0; r < ROUNDS; r++) {{
+  const h = new Headers({{ a: String(r) }});
+  h.set('X-B', ' v' + r + ' ');
+  h.set('A', 'n' + r);
+  for (let j = 0; j < 4; j++) h.set('K-' + j, r + '-' + j);
+  const c = new Headers(h);
+  c.set('x-b', 'w' + r);
+  c.set('only-c', 'c' + r);
+  keep[keep.length] = [h, new Response('b', {{ headers: c }}).headers];
+  if (r % 25 === 0) gc();
+}}
+gc();
+let bad = 0;
+let sum = 0;
+for (let r = 0; r < ROUNDS; r++) {{
+  const [h, c] = keep[r];
+  if (h.get('a') !== 'n' + r || c.get('a') !== 'n' + r) bad++;
+  if (h.get('x-b') !== 'v' + r || c.get('x-b') !== 'w' + r) bad++;
+  if (h.has('only-c') || c.get('only-c') !== 'c' + r) bad++;
+  for (let j = 0; j < 4; j++) if (h.get('k-' + j) !== r + '-' + j || c.get('k-' + j) !== r + '-' + j) bad++;
+  for (const [k, v] of h) sum += k.length + v.length;
+  for (const [k, v] of c) sum += k.length + v.length;
+}}
+print('rounds', ROUNDS, 'bad', bad, 'sum', sum);
+"#
+    )
+}
+
+#[test]
+fn many_sets_and_copies_keep_their_lists() {
+    // 500 rounds plain; 30 under GC stress (a collection before every allocation).
+    let (out, status) = run(&many_sets(500), false);
+    assert_eq!(out, "rounds 500 bad 0 sum 65570\n");
+    assert_eq!(status, 0);
+    let (out, status) = run(&many_sets(30), true);
+    assert_eq!(out, "rounds 30 bad 0 sum 3500\n");
+    assert_eq!(status, 0);
+}
+
 /// Many Responses and Requests kept across collections: each keeps its body, status, headers
 /// and url (no cross-talk after a GC).
 fn many_bodies(rounds: u32) -> String {
@@ -557,6 +744,60 @@ fn patched_built_ins_do_not_change_results() {
         "v [\"a\",\"b\"] [[\"accept\",\"x, y\"],[\"set-cookie\",\"a\"],[\"set-cookie\",\"b\"],[\"x-y\",\"v\"]]\n\
          body 201 5 hi http://a.example/x POST [[\"a\",\"1\"]]\n\
          \"hi\"\n",
+    );
+}
+
+/// A patch of a built-in after the first read of `Headers` does not reach a set, a record or a
+/// copy: `go` gives the same texts before and after the patches, and no patch is called. With a
+/// setter at `Array.prototype[0]`, only a set on an empty Headers is run: the stores of the JS
+/// steps (convertRecord) call such a setter.
+const PATCHED_LATER: &str = r#"const go = () => {
+  const out = [];
+  const add = (v) => { out[out.length] = v; };
+  const h = new Headers({ 'X-Y': ' v ', b: '2' });
+  h.set('X-Y', ' 9 ');
+  h.set('C', '3');
+  const c = new Headers(h);
+  c.set('b', '');
+  add([...h]);
+  add([...c]);
+  add([...new Response('x', { headers: c }).headers]);
+  for (const f of [() => h.set('a', 'x\u0100'), () => h.set('a b', 'x'), () => new Headers({ 'a\u0100': '1' }), () => new Headers({ a: Symbol('v') })]) {
+    try { f(); add('no throw'); } catch (e) { add(e.message); }
+  }
+  return JSON.stringify(out);
+};
+const before = go();
+let calls = 0;
+const patched = () => { calls++; throw new Error('patched'); };
+String.prototype.charCodeAt = patched;
+String.prototype.toLowerCase = patched;
+Array.prototype.slice = patched;
+Array.prototype.push = patched;
+Object.defineProperty(Array, Symbol.species, { get: patched, configurable: true });
+Object.defineProperty(Array.prototype, 'constructor', { get: patched, configurable: true });
+const after = go();
+print(calls, before === after);
+print(after);
+const h = new Headers();
+Object.defineProperty(Array.prototype, 0, { get: patched, set: patched, configurable: true });
+h.set('X-A', ' 1 ');
+delete Array.prototype[0];
+print(calls, JSON.stringify([...h]));
+"#;
+
+#[test]
+fn patched_built_ins_after_the_first_read() {
+    let wide = "Cannot convert argument to a ByteString because the character at index 1 has a \
+                value of 256 which is greater than 255.";
+    let lists = r#"[["b","2"],["c","3"],["x-y","9"]],[["b",""],["c","3"],["x-y","9"]],[["b",""],["c","3"],["content-type","text/plain;charset=UTF-8"],["x-y","9"]]"#;
+    let name = r#"Headers.set: \"a b\" is an invalid header name."#;
+    let symbol = r#"Headers constructor: init[\"a\"] is a symbol, which cannot be converted to a ByteString."#;
+    check(
+        PATCHED_LATER,
+        &format!(
+            "0 true\n[{lists},\"{wide}\",\"{name}\",\"{wide}\",\"{symbol}\"]\n0 [[\"x-a\",\"1\"]]\n"
+        ),
     );
 }
 
