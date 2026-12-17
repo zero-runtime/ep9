@@ -680,15 +680,18 @@ cargo run $R --bin ep9rt -- --port 0 crates/ep9_rt/tests/hono/serve/bench-app.mj
   turn (`Task::Io`; W4-4: the request turn); a pushed task ends the POLL wait, and it is
   dropped if its connection closes in that POLL (ids are given again; `on_close` tells the
   handler). Open sockets keep the loop alive. `on_data` that used none of its bytes gets them
-  again only with new bytes, a resume or an empty out buffer.
+  again only with new bytes, a resume or an empty out buffer. `on_sent`: a write that had to
+  wait is complete.
 - Backpressure: a connection with bytes left to write, or paused, is not read; its in-buffer
-  waits. The out buffer frees the bytes it sent also while it never empties. Not built: EMFILE
-  back-off on accept, `unref()` of a listener, a close callback.
-- Tests: `loop_/tests.rs` K1-K6 (the IO wait), `net/tests.rs` N1-N17 (loopback echo, 16
+  waits. A paused connection that is watched (`net_watch`) reads up to 64 KiB ahead with no
+  `on_data`, so a peer that leaves closes it. `finish` ends the write side after the bytes
+  before it (a FIN); the reads go on. The out buffer frees the bytes it sent also while it
+  never empties. Not built: EMFILE back-off on accept, `unref()` of a listener, a close callback.
+- Tests: `loop_/tests.rs` K1-K6 (the IO wait), `net/tests.rs` N1-N19 (loopback echo, 16
   clients, a 0-timeout POLL, the W4-4 seam, a port in use, a reset peer, IPv6, a dropped loop,
   70 sockets in one pass, a source with work in every pass, a listener id given again,
   backpressure, a part request, the task of a closed connection, a task with no IO work, a
-  steady write backlog),
+  steady write backlog, a watched peer that leaves, reads after `finish`),
   `runtime.rs` R1-R3 (with the VM turn host). The pass runs with no tokio coop budget: a
   budget stop in a pass that ends Ready loses the wake of that socket.
 
@@ -698,13 +701,27 @@ cargo run $R --bin ep9rt -- --port 0 crates/ep9_rt/tests/hono/serve/bench-app.mj
  POLL   net/http.rs  HttpHandler: ep9_http::Conn parses; 1 complete request ─► Task::Io
  turn   serve.rs     dispatch ─► lib/serve.js ─► fetch(req) ─► a Response, or a promise
  drain               a fulfilled promise: the answer now; a pending one: in its own turn
- flush               1 write for all answers of the task (at most 16 pipelined requests)
+ flush               1 write for all answers of the task (at most 16 pipelined requests, and
+                     none starts after 64 KiB of answers)
 ```
 
 - `Ep9.serve({ fetch, port, hostname, maxBodyBytes, headerTimeoutMs, idleTimeoutMs })` gives
   `{ port, hostname, stop() }`. Defaults: 127.0.0.1, 1 MiB, 60 s (the head and the body), 5 s.
-  `hostname` is an IP address or `localhost`. `stop()` closes the listener and lets the requests
-  in flight end.
+  `hostname` is an IP address or `localhost`. `stop()` closes the listener and the idle
+  connections; a request that is here, also one that is half read, gets its answer with
+  `Connection: close`.
+  A stopped server with no connection left is dropped from the table of `lib/serve.js` by the
+  next sweep (the timer of the servers), so its options can be collected.
+- A slow client: the next pipelined request starts only when the answers before it left the
+  process, and the idle timer starts then. So a client that does not read holds at most the
+  answers of one task.
+- A client that leaves while its handler waits is seen: the connection closes. The handler is
+  not told.
+- A refusal (400, 408, 413, ...) ends with a FIN. Then the server drops what still comes until
+  the client closes, 2 s with no byte, the header timeout in total, or 16 MiB: a close with
+  unread bytes would be a reset, and the client could lose the refusal.
+- The answer to HEAD with a null body has the `Content-Length` of the handler, else no length
+  line (the length of the GET answer is not known).
 - `ep9rt --port <N> app.mjs`: when the default export has a `fetch` function, it is served on
   127.0.0.1 and one line on stderr names the port. Any other program is a plain run.
 - A throw, a rejection or a value that is no Response gives a 500 with the body
@@ -714,8 +731,9 @@ cargo run $R --bin ep9rt -- --port 0 crates/ep9_rt/tests/hono/serve/bench-app.mj
 - The differences from node + `@hono/node-server`: `docs/plan/notes/mvp-fetch-gaps.md`, G21 and up.
 - Allocations: the goal is 0 Rust allocations for each request. Not met: `io_wait` calls tokio's
   `yield_now` after a pass that ended at its first poll, and that allocates 64 bytes.
-  `tests/serve_alloc.rs` prints the count and asserts none: 1 to 11 in 1,000 requests on 1
-  connection in a release build, up to 500 in a debug build (Linux arm64). It is the only site.
-- Tests: `net/http/tests.rs` H1-H3, `serve/tests.rs` S1-S5, `web/fetch/tests.rs` F1,
+  `tests/serve_alloc.rs` prints the count: 0 to 11 in 1,000 requests on 1 connection in a release
+  build, up to 500 in a debug build (Linux arm64). It asserts less than 1 for each request, and
+  on Linux that no other site allocates.
+- Tests: `net/http/tests.rs` H1-H5, `serve/tests.rs` S1-S7, `web/fetch/tests.rs` F1,
   `tests/serve.rs` E1-E22 (a real `ep9rt` and loopback sockets; E20 compares the bench app with
   the answers of node v24.22.1, E22 is GC stress), `scripts/http-bench-check.sh serve <ep9rt>`.
