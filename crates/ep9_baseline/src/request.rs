@@ -353,6 +353,10 @@ pub struct HeapFacts {
     pub elements_capacity: u32,
     /// Elements cell (each kind): element 0.
     pub elements_data: u32,
+    /// The kind id of an elements cell of raw f64.
+    pub kind_elements_double: u8,
+    /// The hole of raw f64 elements.
+    pub double_hole: u64,
     /// The window floor of the keyed record: at or below it in `Cx::budget` a load hit of an
     /// Array records nothing.
     pub window_floor: u64,

@@ -100,6 +100,8 @@ pub fn layout() -> VmLayout {
             kind_elements: l::KIND_ELEMENTS,
             elements_capacity: l::ELEMENTS_CAPACITY,
             elements_data: l::ELEMENTS_DATA,
+            kind_elements_double: l::KIND_ELEMENTS_DOUBLE,
+            double_hole: l::ELEMENTS_DOUBLE_HOLE,
             window_floor: l::PROFILE_WINDOW_FLOOR as u64,
         },
         number: NumberFacts {

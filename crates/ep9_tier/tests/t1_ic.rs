@@ -955,7 +955,7 @@ fn the_head_2_path_is_what_runs() {
                 "a keyed load: a hole, a negative key and a receiver that is no Array miss",
                 "function f(a, i) { return a[i]; }",
                 "for (let i = 0; i < 200; i++) go([1, 2], 0);",
-                "go([1, 2, 3], 0); go([1, 2, 3], 1); go(['x', 'y'], 0); go([1, , 3], 1); go([1, 2], -1);
+                "go([1, 2, 3], 0); go([1, 2, 3], 1); go(['x', 'y'], 0); go([1, , , 4], 1); go([1, 2], -1);
                  go([1, 2], 2); go([1, 2], '0'); go({0: 1, 1: 2}, 0); go('ab', 0); go(null, 0);",
                 "1,2,x,undefined,undefined,undefined,1,1,a,TypeError",
                 "2,3,y,undefined,undefined,undefined,1,1,a,TypeError",
@@ -981,12 +981,49 @@ fn the_head_2_path_is_what_runs() {
                 SLOT,
             ),
             (
+                "a keyed store to a hole misses",
+                "function f(a, i, v) { a[i] = v; return a.join('/'); }",
+                "go([1, , , 4], 0, 5);",
+                "go([1, , , 4], 1, 9);",
+                "1/9//4",
+                "1/9//4",
+                SLOT,
+            ),
+            (
+                "a keyed store of doubles to a hole misses",
+                "function f(a, i, v) { a[i] = v; return a.join('/'); }",
+                "go([0.5, , , 1.5], 0, 5);",
+                "go([0.5, , , 1.5], 1, 9);",
+                "0.5/9//1.5",
+                "0.5/9//1.5",
+                SLOT,
+            ),
+            (
                 "a keyed store with 2 shapes at its site is the step entry",
                 "function f(a, i, v) { a[i] = v; return a.join('/'); }",
                 "go([1, 2, 3], 0, 5); go(['a', 'b'], 0, 5); go([0.5, 1.5], 0, 5);",
                 "go([1, 2, 3], 0, 9);",
                 "9/2/3",
                 "9/2/3",
+                SLOT,
+            ),
+            (
+                "a keyed load of doubles: a hole misses",
+                "function f(a, i) { return a[i]; }",
+                "for (let i = 0; i < 200; i++) go([0.5, 1.5], 0);",
+                "go([0.5, 1.5], 0); go([0.5, 2], 0); go([0.5, , , 1.5], 1);",
+                "0.5,0.5,undefined",
+                "1.5,2,undefined",
+                SLOT,
+            ),
+            (
+                "a keyed store of doubles: a string and a hole miss",
+                "function f(a, i, v) { a[i] = v; return a.join('/'); }",
+                "go([0.5, 1.5, 2.5], 0, 3.5);",
+                "go([0.5, 1.5, 2.5], 0, 9.5); go([0.5, 1.5, 2.5], 1, 3); go([0.5, 1.5, 2.5], 0, 'x');
+                 go([0.5, , , 2.5], 1, 1.5);",
+                "9.5/1.5/2.5,0.5/3/2.5,x/1.5/2.5,0.5/1.5//2.5",
+                "0.5/9.5/2.5,0.5/1.5/3,x/1.5/2.5,0.5/1.5//2.5",
                 SLOT,
             ),
             (

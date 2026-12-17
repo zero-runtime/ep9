@@ -2,7 +2,6 @@
 //!
 //! | Test | It shows |
 //! |---|---|
-//! | `the_s6_scripts_hold_each_opcode` | the run tests of `ep9_tier` (`tests/t1_ic.rs`) meet each opcode with an int32 path |
 //! | `the_run_programs_hold_each_inline_opcode` | each class I opcode is in a program that the run tests compare with T0 |
 //! | `a_fused_compare_keeps_the_plain_jump` | a compare with a `JumpIf` after it ends with its own jump (rule CB-1), and the `JumpIf` keeps its site and its plain template (CB-2) |
 //! | `no_fusion_under_count` | a counted translation, and one with the test leave at the jump, has the 2 plain templates (CB-3) |
@@ -20,26 +19,10 @@ use common::{
     NUMBER_EDGES, Unit, request, unit,
 };
 use ep9_baseline::ops::{self, R};
-use ep9_baseline::{Arch, Class, Control, DataReg, Family, Miss, class_of, translate};
+use ep9_baseline::{Arch, Class, Control, DataReg, class_of, translate};
 use ep9_bytecode::{Instructions, Opcode};
 use ep9_masm::{finalize_jit, finalize_unit};
 use ep9_unit::sites::SiteTable;
-
-#[test]
-fn the_s6_scripts_hold_each_opcode() {
-    let u = unit(INT32);
-    let used: Vec<Opcode> = u
-        .functions
-        .iter()
-        .flat_map(|f| Instructions::new(&f.bytecode))
-        .map(|i| i.expect("verified code decodes").opcode)
-        .collect();
-    for op in (0..=u8::MAX).filter_map(Opcode::from_u8) {
-        if class_of(op) == Class::Inline(Miss::Family(Family::Number)) {
-            assert!(used.contains(&op), "{op:?} is not in int32-edges.js");
-        }
-    }
-}
 
 /// Each opcode with an inline path is in a program that runs against T0 in `t1_ic.rs` (the
 /// head 2 programs, or the 2 of head 1), but 5 of T1 S4 that the front end makes in few

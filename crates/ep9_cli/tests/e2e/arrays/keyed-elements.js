@@ -3,6 +3,9 @@
 // kinds that change. `t1_ic.rs` of ep9_tier runs this program too. 1 line per case.
 function get(a, k) { return a[k]; }
 function set(a, k, v) { return a[k] = v; }
+// 1 receiver shape at each site.
+function setInts(a, k, v) { a[k] = v; return a; }
+function setDoubles(a, k, v) { a[k] = v; return a; }
 function rmw(a, k, v) { return a[k] += v; }
 function sum(a) { let s = 0; for (let i = 0; i < a.length; i++) s = s + a[i]; return s; }
 function fill(a, n, v) { for (let i = 0; i < n; i++) a[i] = v; return a; }
@@ -47,10 +50,15 @@ const MAKE = {
 for (const name in MAKE) row('get ' + name, (t) => { const a = MAKE[name](); for (const k of KEYS) t(() => get(a, k)); });
 for (const bad of [null, undefined]) row('get of ' + bad, (t) => { t(() => get(bad, 0)); t(() => set(bad, 0, 1)); });
 const VALUES = [7, -0, NaN, 'v', null];
-for (const name in MAKE) for (const v of VALUES) row('set ' + name + ' ' + show(v), (t) => {
-  for (const k of [0, 1, 4, -1, 'x']) {
+for (const name in MAKE) row('set ' + name, (t) => {
+  for (const v of VALUES) for (const k of [0, 1, 4, -1, 'x']) {
     const a = MAKE[name]();
     t(() => set(a, k, 5)); t(() => set(a, k, v)); t(() => a); t(() => a[k]);
+  }
+});
+row('ints and doubles', (t) => {
+  for (const v of [7, -2147483648, 0.25, -0, NaN, 1e999, 'v']) for (const k of [0, 3, 4, -1, 0.5]) {
+    t(() => setInts([1, 2, 3, -4], k, v)); t(() => setDoubles([0.5, -0, NaN, 1e300], k, v));
   }
 });
 // The same array through kinds that change: ints, doubles, values, holes, frozen.

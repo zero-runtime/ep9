@@ -88,6 +88,16 @@ enum Cold {
         op: NumberOp,
         miss: Label,
     },
+    /// A keyed load or store of an Array (its elements cell in T0, the key below the bounds in
+    /// `store`, or in the accumulator for a load) whose elements cell holds no Values: the
+    /// raw f64 elements, or `miss`.
+    Doubles {
+        label: Label,
+        off: u32,
+        store: Option<R>,
+        next: Label,
+        miss: Label,
+    },
     /// The poll of a `JumpLoop` that used up the budget.
     Poll {
         label: Label,
@@ -470,6 +480,17 @@ impl<'r, 'a> Emitter<'r, 'a> {
                 self.ops.bind(label)?;
                 self.site(off)?;
                 self.number_block(cell, op, miss)?;
+            }
+            Cold::Doubles {
+                label,
+                off,
+                store,
+                next,
+                miss,
+            } => {
+                self.ops.bind(label)?;
+                self.site(off)?;
+                self.doubles_block(store, next, miss)?;
             }
             Cold::Poll {
                 label,

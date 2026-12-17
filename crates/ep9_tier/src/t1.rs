@@ -337,6 +337,8 @@ pub(crate) fn layout() -> VmLayout {
             kind_elements: layout::KIND_ELEMENTS,
             elements_capacity: layout::ELEMENTS_CAPACITY,
             elements_data: layout::ELEMENTS_DATA,
+            kind_elements_double: layout::KIND_ELEMENTS_DOUBLE,
+            double_hole: layout::ELEMENTS_DOUBLE_HOLE,
             window_floor: layout::PROFILE_WINDOW_FLOOR as u64,
         },
         number: NumberFacts {
@@ -346,6 +348,12 @@ pub(crate) fn layout() -> VmLayout {
         },
     }
 }
+
+// `HeapFacts` has 1 offset for both kinds of elements cell.
+const _: () = assert!(
+    layout::ELEMENTS_CAPACITY == layout::ELEMENTS_DOUBLE_CAPACITY
+        && layout::ELEMENTS_DATA == layout::ELEMENTS_DOUBLE_DATA
+);
 
 /// The JIT env of T1 code: the table slot of entry i is `CX_RT_INLINE + 8i` (K4), and IC word c
 /// is at `FEEDBACK_SLOTS + 8c` of the FEEDBACK cell in the data register.

@@ -101,6 +101,16 @@ impl Emitter<'_, '_> {
         Ok(())
     }
 
+    /// The Value bits of a number that the code boxes.
+    pub(super) fn number_bits(&self) -> NumberBits {
+        let n = self.req.layout.number;
+        NumberBits {
+            tag: self.req.layout.values.int32_tag,
+            offset: n.double_offset,
+            nan: n.nan,
+        }
+    }
+
     /// The block of [`Cold::Number`]: the left operand is in T0, the right one is the
     /// accumulator.
     pub(super) fn number_block(
@@ -109,7 +119,7 @@ impl Emitter<'_, '_> {
         op: NumberOp,
         miss: Label,
     ) -> Result<(), Refusal> {
-        let (v, n) = (self.req.layout.values, self.req.layout.number);
+        let n = self.req.layout.number;
         let hint = match op {
             NumberOp::Arith { .. } => n.binary_hint,
         };
@@ -124,11 +134,7 @@ impl Emitter<'_, '_> {
                 if self.req.tests.slot_bias != 0 {
                     self.ops.f_op(FOp::Add, F::F0, F::F0)?;
                 }
-                let bits = NumberBits {
-                    tag: v.int32_tag,
-                    offset: n.double_offset,
-                    nan: n.nan,
-                };
+                let bits = self.number_bits();
                 self.ops.box_f(R::Acc, F::F0, bits, next)?;
             }
         }

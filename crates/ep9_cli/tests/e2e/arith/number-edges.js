@@ -1,6 +1,6 @@
 // The number operators and compares on doubles and on int32 pairs at their edges (the inline
 // number paths of T1 S6 head 2). `t1_ic.rs` of ep9_tier runs this program too. 1 line per
-// function and first operand.
+// function.
 function add(a, b) { return a + b; }
 function sub(a, b) { return a - b; }
 function mul(a, b) { return a * b; }
@@ -29,18 +29,14 @@ function run(f, a, b) { try { return show(f(a, b)); } catch (e) { return 'throws
 const V = [0, -0, 1, -3, 65536, 2147483647, -2147483648, 0.5, -2.5, 2147483647.5, 2147483648, 4294967296.25,
   NaN, 1e999, -1e999, 5e-324, 1.7976931348623157e308];
 let out = '';
-for (const f of [add, sub, mul, div]) for (const a of V) out += f.name + ' ' + show(a) + ': ' + V.map((b) => run(f, a, b)).join(' ') + '\n';
-for (const f of [lt, gt, le, ge, eq, seq, ne, jlt, jge, nle, jseq, jne]) {
-  for (const a of V) out += f.name + ' ' + show(a) + ': ' + V.map((b) => run(f, a, b)).join('') + '\n';
-}
-for (const a of V) out += 'poly ' + show(a) + ': ' + V.map((b) => run(poly, a, b)).join(' ') + '\n';
+// Each pair of `A` and `B`, 1 group per first operand.
+function row(f, A, B) { out += f.name + ': ' + A.map((a) => B.map((b) => run(f, a, b)).join(' ')).join(' | ') + '\n'; }
+for (const f of [add, sub, mul, div, lt, gt, le, ge, eq, seq, ne, jlt, jge, nle, jseq, jne, poly]) row(f, V, V);
 const I = [0, 1, -1, 7, 46341, -46341, 2147483647, -2147483648], D = [0.5, -0.25, 1e-9, 3e9, -0.5];
-for (const a of I) out += 'onlyint ' + a + ': ' + I.map((b) => run(onlyint, a, b)).join(' ') + '\n';
-for (const a of D) out += 'onlydouble ' + a + ': ' + D.map((b) => run(onlydouble, a, b)).join(' ') + '\n';
+row(onlyint, I, I);
+row(onlydouble, D, D);
 const M = [1, 0.5, 'x', null, undefined, true, { valueOf() { return 2.5; } }, 2, 0.25, { valueOf() { throw new TypeError('v'); } }];
-for (const f of [mixed, mul, div, lt, eq, seq, jlt]) {
-  for (let i = 0; i < M.length; i++) out += f.name + ' m' + i + ': ' + M.map((b) => run(f, M[i], b)).join(' ') + '\n';
-}
+for (const f of [mixed, mul, div, lt, eq, seq, jlt]) row(f, M, M);
 out += 'horner: ' + [0, 1, 2, 0.5, -0.1, 100].map(horner).join(' ') + '\n';
 out += 'dot: ' + [0, 1, 5, 40].map(dot).join(' ') + '\n';
 print(out.trimEnd());
