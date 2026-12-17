@@ -14,12 +14,15 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use ep9_frontend::LazyEval;
+
 mod agent;
 mod exec;
 mod expect;
 mod frontmatter;
 mod index;
 mod json;
+mod lazy;
 mod parse;
 mod pool;
 mod provenance;
@@ -28,6 +31,7 @@ mod suite;
 /// The target triple this binary was built for (from build.rs).
 const TRIPLE: &str = env!("EP9_TARGET_TRIPLE");
 
+/// [`usage_text`] adds the lines of `--lazy-eval`.
 const USAGE: &str = "\
 usage: ep9-test262 <command> [flags]
 
@@ -65,9 +69,6 @@ commands:
                             jit with the default `jit` feature; jit needs that feature)
           --feedback <mode>  type-feedback mode of every isolate: full or ics_only (default:
                             the default of the preset: full for jit, ics_only for jitless)
-          --lazy-eval <mode>  (A1 prototype) lazy inner functions of eval code: off (default),
-                            on (eval code whose top level makes no call) or force (all eval
-                            code and Function() bodies)
           --causes <n>      failure causes in the report (default 20)
           --progress        print progress to stderr
           --verbose         print every failure
@@ -85,7 +86,7 @@ fn default_threads() -> usize {
 }
 
 fn usage_error(msg: &str) -> ExitCode {
-    eprintln!("ep9-test262: {msg}\n\n{USAGE}");
+    eprintln!("ep9-test262: {msg}\n\n{}", usage_text());
     ExitCode::from(2)
 }
 
@@ -117,7 +118,7 @@ fn main() -> ExitCode {
             Err(e) => usage_error(&e),
         },
         "-h" | "--help" | "help" => {
-            print!("{USAGE}");
+            print!("{}", usage_text());
             ExitCode::SUCCESS
         }
         other => usage_error(&format!("unknown command {other:?}")),
@@ -261,7 +262,7 @@ fn parse_exec_args(args: &[String]) -> Result<exec::Options, String> {
         causes: 20,
         filters: Vec::new(),
         triple: TRIPLE,
-        lazy_eval: exec::LazyEval::Off,
+        lazy_eval: LazyEval::DEFAULT,
     };
     let mut it = args.iter();
     let mut feedback_given = None;
@@ -302,8 +303,22 @@ fn parse_exec_args(args: &[String]) -> Result<exec::Options, String> {
     Ok(opts)
 }
 
-fn lazy_eval(v: &str) -> Result<exec::LazyEval, String> {
-    exec::LazyEval::from_name(v)
+/// The usage text: [`USAGE`] with the lines of `exec --lazy-eval` before those of `--causes`.
+/// They name the default from [`LazyEval::DEFAULT`], never by hand.
+fn usage_text() -> String {
+    let lazy = format!(
+        "          --lazy-eval <mode>  eval code compiles its inner functions at their first call:
+                            off, on (eval code whose top level makes no call) or force (all
+                            eval code and Function() bodies); default: {}
+",
+        LazyEval::DEFAULT.name()
+    );
+    let before = "          --causes ";
+    USAGE.replacen(before, &format!("{lazy}{before}"), 1)
+}
+
+fn lazy_eval(v: &str) -> Result<LazyEval, String> {
+    LazyEval::from_name(v)
         .ok_or_else(|| format!("bad --lazy-eval value {v:?} (one of: off, on, force)"))
 }
 
@@ -314,7 +329,7 @@ fn parse_worker_args(args: &[String]) -> Result<exec::WorkerOptions, String> {
         gc_stress: 0,
         feedback_threshold: ep9_vm::IsolateConfig::DEFAULT_FEEDBACK_THRESHOLD,
         exec: ep9_vm::ExecOptions::default(),
-        lazy_eval: exec::LazyEval::Off,
+        lazy_eval: LazyEval::DEFAULT,
     };
     let mut it = args.iter();
     let mut preset_given = opts.exec.preset();
@@ -405,14 +420,16 @@ mod tests {
         assert!(parse_worker_args(&strings(&["--feedback"])).is_err());
     }
 
-    /// `--lazy-eval` (A1 EVAL-LAZY prototype): off, on or force, for the parent and its
-    /// workers; off by default.
+    /// `--lazy-eval` (A1 EVAL-LAZY): off, on or force, for the parent and its workers; the
+    /// default of the engine with no flag. The usage text names that default.
     #[test]
     fn lazy_eval_reaches_exec_and_worker() {
-        use exec::LazyEval;
-        assert_eq!(parse_exec_args(&[]).unwrap().lazy_eval, LazyEval::Off);
-        assert_eq!(parse_worker_args(&[]).unwrap().lazy_eval, LazyEval::Off);
-        for l in [LazyEval::Off, LazyEval::On, LazyEval::Force] {
+        let default = LazyEval::DEFAULT;
+        assert_eq!(parse_exec_args(&[]).unwrap().lazy_eval, default);
+        assert_eq!(parse_worker_args(&[]).unwrap().lazy_eval, default);
+        let line = format!("Function() bodies); default: {}\n", default.name());
+        assert_eq!(usage_text().matches(&line).count(), 1, "{}", usage_text());
+        for l in LazyEval::ALL {
             let args = strings(&["--lazy-eval", l.name()]);
             assert_eq!(parse_exec_args(&args).unwrap().lazy_eval, l);
             assert_eq!(parse_worker_args(&args).unwrap().lazy_eval, l);

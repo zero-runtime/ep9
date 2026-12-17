@@ -32,20 +32,17 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use ep9_bytecode::{EvalContext, FunctionCtorKind};
-use ep9_frontend::{
-    CodegenError, CompileError, CompileOptions, LazyCompiled, LazyMode, SourceOpts, Strictness,
-};
+use ep9_frontend::{CodegenError, CompileError, CompileOptions, LazyEval, SourceOpts, Strictness};
 use ep9_heap::HeapConfig;
 use ep9_vm::{
     Args, CompileFailure, CompileResult, CompilerHooks, Cx, Exception, ExecOptions, Feedback,
-    Isolate, IsolateConfig, JsResult, LazyCompileResult, LazyEvalHooks, LazyUnit, Local, Preset,
-    PropertyDescriptor, TerminateHandle,
+    Isolate, IsolateConfig, JsResult, Local, Preset, PropertyDescriptor, TerminateHandle,
 };
 
 use crate::frontmatter::{self, Meta};
 use crate::parse::{Mode, STRICT_PREFIX, modes};
 use crate::suite::{self, TestFile};
-use crate::{agent, expect, json, provenance};
+use crate::{agent, expect, json, lazy, provenance};
 
 /// Native stack of the thread that runs the isolates in a worker (the CLI uses the same).
 pub(crate) const RUN_STACK_BYTES: usize = 64 << 20;
@@ -92,7 +89,7 @@ pub struct Options {
     /// Path prefixes relative to the test262 root. Empty = everything.
     pub filters: Vec<String>,
     pub triple: &'static str,
-    /// `--lazy-eval` (A1 EVAL-LAZY prototype): the lazy compiler hooks of every isolate.
+    /// `--lazy-eval`: the lazy compiler hooks of every isolate (`lazy.rs`).
     pub lazy_eval: LazyEval,
 }
 
@@ -102,7 +99,7 @@ pub struct WorkerOptions {
     pub gc_stress: u32,
     pub feedback_threshold: u32,
     pub exec: ExecOptions,
-    /// `--lazy-eval` (A1 EVAL-LAZY prototype).
+    /// `--lazy-eval`.
     pub lazy_eval: LazyEval,
 }
 
@@ -604,86 +601,8 @@ fn hook_compile_script(source: &str) -> CompileResult {
     ep9_frontend::compile_script_with_completion(source, Strictness::Sloppy).map_err(hook_failure)
 }
 
-/// `--lazy-eval` (A1 EVAL-LAZY prototype): off (the default: no lazy hooks), on (eval code in
-/// mode Auto, `Function()` eager) or force (eval code and `Function()` in mode Force).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LazyEval {
-    Off,
-    On,
-    Force,
-}
-
-impl LazyEval {
-    pub fn name(self) -> &'static str {
-        match self {
-            LazyEval::Off => "off",
-            LazyEval::On => "on",
-            LazyEval::Force => "force",
-        }
-    }
-
-    pub fn from_name(name: &str) -> Option<LazyEval> {
-        [LazyEval::Off, LazyEval::On, LazyEval::Force]
-            .into_iter()
-            .find(|l| l.name() == name)
-    }
-
-    /// The lazy hooks of the mode (`Isolate::set_lazy_eval_hooks`).
-    pub(crate) fn hooks(self) -> Option<&'static LazyEvalHooks> {
-        match self {
-            LazyEval::Off => None,
-            LazyEval::On => Some(&LAZY_ON),
-            LazyEval::Force => Some(&LAZY_FORCE),
-        }
-    }
-}
-
-static LAZY_ON: LazyEvalHooks = LazyEvalHooks {
-    compile_eval: hook_lazy_eval_auto,
-    compile_function: None,
-};
-
-static LAZY_FORCE: LazyEvalHooks = LazyEvalHooks {
-    compile_eval: hook_lazy_eval_force,
-    compile_function: Some(hook_lazy_function_force),
-};
-
-fn lazy_result(r: Result<LazyCompiled, CodegenError>) -> LazyCompileResult {
-    r.map(|c| LazyUnit {
-        unit: c.unit,
-        lazy: c.lazy,
-    })
-    .map_err(hook_failure)
-}
-
-fn hook_lazy_eval_auto(source: &str, ctx: &EvalContext) -> LazyCompileResult {
-    let o = CompileOptions::default();
-    lazy_result(ep9_frontend::compile_eval_lazy(
-        source,
-        ctx,
-        o,
-        LazyMode::Auto,
-    ))
-}
-
-fn hook_lazy_eval_force(source: &str, ctx: &EvalContext) -> LazyCompileResult {
-    let o = CompileOptions::default();
-    lazy_result(ep9_frontend::compile_eval_lazy(
-        source,
-        ctx,
-        o,
-        LazyMode::Force,
-    ))
-}
-
-fn hook_lazy_function_force(kind: FunctionCtorKind, params: &str, body: &str) -> LazyCompileResult {
-    let o = CompileOptions::default();
-    let r = ep9_frontend::compile_function_ctor_lazy(kind, params, body, o, LazyMode::Force);
-    lazy_result(r)
-}
-
 /// A front-end error as the VM's [`CompileFailure`] (the message without a position).
-fn hook_failure(e: CodegenError) -> CompileFailure {
+pub(crate) fn hook_failure(e: CodegenError) -> CompileFailure {
     match e {
         CodegenError::Compile(CompileError::Syntax(errors)) => {
             CompileFailure::Syntax(errors.first().message.clone())
@@ -725,7 +644,7 @@ impl RunCtx<'_> {
         for (name, length, f) in HOST_FUNCTIONS {
             iso.register_host_function(name, length, f);
         }
-        iso.set_lazy_eval_hooks(self.opts.lazy_eval.hooks());
+        iso.set_lazy_eval_hooks(lazy::hooks(self.opts.lazy_eval));
         Ok(iso)
     }
 
@@ -1797,7 +1716,7 @@ pub fn run(opts: &Options) -> ExitCode {
         } else {
             format!(", feedback threshold {}", opts.feedback_threshold)
         },
-        if opts.lazy_eval == LazyEval::Off {
+        if opts.lazy_eval == LazyEval::DEFAULT {
             String::new()
         } else {
             format!(", lazy-eval {}", opts.lazy_eval.name())
@@ -2008,14 +1927,15 @@ fn summary_json(
     );
     let _ = write!(
         out,
-        ",\"workers\":{},\"timeout_ms\":{},\"gc_stress\":{},\"feedback_threshold\":{},\"lazy_eval\":\"{}\",\"skipped\":{}",
+        ",\"workers\":{},\"timeout_ms\":{},\"gc_stress\":{},\"feedback_threshold\":{},\"lazy_eval\":\"{}\",\"lazy_eval_default\":\"{}\",\"skipped\":{}",
         opts.threads,
         opts.timeout.as_millis(),
         opts.gc_stress,
         opts.feedback_threshold,
-        // A1 EVAL-LAZY prototype: the `--lazy-eval` mode (before "skipped": tests read
-        // "skipped" and "skipped_paths" side by side).
+        // The mode of this run and the engine's default: the m3-exit gate reads a run only
+        // when they are equal. Before "skipped": tests read it and "skipped_paths" side by side.
         opts.lazy_eval.name(),
+        LazyEval::DEFAULT.name(),
         skipped.len(),
     );
     // The skipped tests by path, sorted (`cargo xtask m0-exit` item 6 compares them with the

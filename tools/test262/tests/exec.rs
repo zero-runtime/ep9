@@ -6,6 +6,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use ep9_frontend::LazyEval;
+
 // The compiled paths of `runner_dirty` (gates5 high 1); this file uses `compiled_dirty` only.
 #[allow(dead_code)]
 #[path = "../runner_build.rs"]
@@ -329,31 +331,67 @@ fn the_json_names_its_build() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
-/// A1 EVAL-LAZY prototype: `--lazy-eval` reaches the workers, the summary line and the JSON
-/// (`lazy_eval`); the tree's pass set is the same in each mode (exit 0 against one
-/// expectation file); a bad value is a usage error.
+/// A1 EVAL-LAZY: `--lazy-eval` reaches the summary line (a mode that is not the engine's default)
+/// and the JSON (`lazy_eval` and, beside it, `lazy_eval_default`, which the gates compare); the
+/// tree's pass set is the same in each mode (exit 0 against one expectation file); a bad value
+/// is a usage error.
 #[test]
 fn lazy_eval_reaches_the_summary_and_the_json() {
     let root = tree("lazy");
     let expect = expect_file(&root, FAILING);
     let json = root.join("summary.json");
-    for (mode, line) in [("off", false), ("on", true), ("force", true)] {
-        let args = ["--json", json.to_str().unwrap(), "--lazy-eval", mode];
+    let default = LazyEval::DEFAULT.name();
+    let mut cases = vec![(None, default)];
+    cases.extend(LazyEval::ALL.map(|l| (Some(l.name()), l.name())));
+    for (flag, mode) in cases {
+        let mut args = vec!["--json", json.to_str().unwrap()];
+        args.extend(flag.iter().flat_map(|m| ["--lazy-eval", m]));
         let (code, text) = exec(&root, &expect, &args, None);
         assert_eq!(code, Some(0), "{mode}: {text}");
         assert_eq!(
             text.contains(&format!(", lazy-eval {mode}")),
-            line,
+            mode != default,
             "{mode}: {text}"
         );
         let summary = std::fs::read_to_string(&json).unwrap();
         assert!(
-            summary.contains(&format!(",\"lazy_eval\":\"{mode}\"")),
+            summary.contains(&format!(
+                ",\"lazy_eval\":\"{mode}\",\"lazy_eval_default\":\"{default}\",\"skipped\":"
+            )),
             "{mode}: {summary}"
         );
     }
     let (code, text) = exec(&root, &expect, &["--lazy-eval", "yes"], None);
     assert_eq!(code, Some(2), "{text}");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A1 EVAL-LAZY, the probe of rule R2 in the workers: an inner function that BytecodeGen does not
+/// support throws at the eval when the text compiles eagerly, and at the first call when it
+/// compiles lazily. `eager.js` passes in the first case only, `lazy.js` in the second only. No
+/// flag = `LazyEval::DEFAULT`.
+#[test]
+fn the_default_reaches_eval() {
+    let root = tree("lazy-probe");
+    let probe = |want: &str| {
+        let body = "var r = 'eager';\n\
+            try { (0, eval)('function g() { class C { accessor x = 1 } }' + ' '.repeat(65536));\n\
+                  r = 'no error'; try { g() } catch (e) { r = 'lazy' } } catch (e) {}\n";
+        test("", &format!("{body}assert.sameValue(r, '{want}');"))
+    };
+    write(&root, "test/lazy/eager.js", &probe("eager"));
+    write(&root, "test/lazy/lazy.js", &probe("lazy"));
+    let mut cases = vec![(None, LazyEval::DEFAULT)];
+    cases.extend(LazyEval::ALL.map(|l| (Some(l.name()), l)));
+    for (flag, l) in cases {
+        let lazy = l.eval_mode().is_some();
+        let fails = if lazy { "eager.js" } else { "lazy.js" };
+        let expect = expect_file(&root, &[&format!("test/lazy/{fails}")]);
+        let mut args = vec!["test/lazy"];
+        args.extend(flag.iter().flat_map(|m| ["--lazy-eval", m]));
+        let (code, text) = exec(&root, &expect, &args, None);
+        assert_eq!(code, Some(0), "{flag:?}: {text}");
+    }
     std::fs::remove_dir_all(root).unwrap();
 }
 

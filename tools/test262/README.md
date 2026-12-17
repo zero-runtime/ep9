@@ -161,6 +161,11 @@ preset's, `full` for `jit`, `ics_only` for `jitless`; `ics_only` runs the second
 table, which writes no record bit). The result must not depend on either (doc 13 M-R9), so every
 preset and mode uses the same expectation file. The workers get both flags from the parent.
 
+`--lazy-eval off|on|force` picks the lazy compiler hooks of every isolate (A1 EVAL-LAZY; the same
+words as `ep9 --lazy-eval`; default `ep9_frontend::LazyEval::DEFAULT`). Every mode uses the same
+expectation file. The JSON has `lazy_eval` (the mode of the run) and `lazy_eval_default` (the
+engine's default): `cargo xtask m3-exit` reads a run only when the two are equal.
+
 | CI column (`ci.yml` test262 job) | Build | Flags |
 |---|---|---|
 | `test262 exec` | default (`jit`) | none (`jit`, `full`) |

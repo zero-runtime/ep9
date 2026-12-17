@@ -43,7 +43,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use ep9_frontend::{SourceOpts, Strictness};
+use ep9_frontend::{LazyEval, SourceOpts, Strictness};
 use ep9_vm::{
     Args, Cx, ErrorKind, ExecOptions, HostFn, IntrinsicId, Isolate, JsResult, Local,
     TerminateHandle, Throw,
@@ -51,6 +51,7 @@ use ep9_vm::{
 
 use crate::exec::{self, Run, RunCtx};
 use crate::frontmatter::Meta;
+use crate::lazy;
 use crate::parse::Mode;
 
 /// The `[[CanBlock]]` of the main agent, the one that runs the test file. The main agent can
@@ -147,8 +148,8 @@ struct AgentConfig {
     gc_stress: u32,
     feedback_threshold: u32,
     exec: ExecOptions,
-    /// `--lazy-eval` (A1 EVAL-LAZY prototype).
-    lazy_eval: exec::LazyEval,
+    /// `--lazy-eval`.
+    lazy_eval: LazyEval,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -531,7 +532,7 @@ fn agent_body(
     for (n, length, f) in exec::HOST_FUNCTIONS {
         iso.register_host_function(n, length, f);
     }
-    iso.set_lazy_eval_hooks(config.lazy_eval.hooks());
+    iso.set_lazy_eval_hooks(lazy::hooks(config.lazy_eval));
     {
         let mut g = shared.lock();
         let handle = iso.terminate_handle();
@@ -1123,7 +1124,7 @@ var out = [first, stored, second, d.getInt32(0, true), errs.join()].join(' | ');
                 gc_stress,
                 feedback_threshold: 0,
                 exec: ExecOptions::default(),
-                lazy_eval: exec::LazyEval::Off,
+                lazy_eval: LazyEval::DEFAULT,
             };
             // The session deadline ends every wait (no hang); it is not a time bound.
             let session = Session::begin(config, Duration::from_secs(120), Hooks::default(), true);
@@ -1185,7 +1186,7 @@ try {
             gc_stress: 0,
             feedback_threshold: 0,
             exec: ExecOptions::default(),
-            lazy_eval: exec::LazyEval::Off,
+            lazy_eval: LazyEval::DEFAULT,
         };
         let session = Session::begin(config, Duration::from_millis(300), Hooks::default(), true);
         let r = iso.with_cx(|cx| {
