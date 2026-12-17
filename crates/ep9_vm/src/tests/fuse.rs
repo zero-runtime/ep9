@@ -1459,11 +1459,13 @@ fn the_initial_fuse_pops_after_the_wide_one() {
 /// as the new prototype pops fuse 6 too: it became a prototype). The same prototype again, a
 /// cycle and the current realm's `%Object.prototype%` (§10.4.7 refuses it) change nothing.
 /// `property::set_prototype_of` still changes another realm's `%Object.prototype%`, so that
-/// pops fuse 11 too.
+/// pops fuse 11 too. Another realm's `%Array.prototype%` pops it before that realm has an
+/// array, when the object is not in prototype mode yet. A new array of a subclass and an array
+/// under null are Arrays too, and change nothing.
 #[test]
 fn a_new_prototype_of_an_initial_prototype_pops_only_the_initial_fuse() {
     let fresh = fresh_words();
-    for case in 0..4 {
+    for case in 0..5 {
         let fresh = fresh.clone();
         for stress in [false, true] {
             let fresh = fresh.clone();
@@ -1487,6 +1489,11 @@ fn a_new_prototype_of_an_initial_prototype_pops_only_the_initial_fuse() {
                     // A change of another object's prototype.
                     let other = object::new_plain_object(rt);
                     assert!(property::set_prototype_of(rt, other, o));
+                    let list = object::new_array(rt, 0);
+                    for p in [below, NULL, o] {
+                        assert!(property::set_prototype_of(rt, list, p));
+                    }
+                    assert!(property::set_prototype_of(rt, below, o), "a prototype");
                     assert_words(rt, &both, &fresh, "not an initial prototype");
                     let mut want = initial_popped_words();
                     match case {
@@ -1500,9 +1507,14 @@ fn a_new_prototype_of_an_initial_prototype_pops_only_the_initial_fuse() {
                             assert!(property::set_prototype_of(rt, ap, p), "a proxy");
                             want = both_popped_words();
                         }
-                        _ => {
+                        3 => {
                             let op2 = realm::intrinsic_in(rt, second, IntrinsicId::ObjectPrototype);
                             assert!(property::set_prototype_of(rt, op2, o), "realm 2's");
+                        }
+                        _ => {
+                            let ap2 = realm::intrinsic_in(rt, second, IntrinsicId::ArrayPrototype);
+                            assert!(!shape::is_prototype_object(ap2), "no array in realm 2 yet");
+                            assert!(property::set_prototype_of(rt, ap2, o), "realm 2's");
                         }
                     }
                     let rt: &Runtime = cx.inner().rt();

@@ -1248,16 +1248,33 @@ pub(crate) fn note_initial_prototypes(rt: &Runtime) {
 }
 
 /// The `[[Prototype]]` of `o` changes (`object::set_proto`, the one caller, after its checks
-/// that change nothing): pops [`NO_ELEMENTS_INITIAL_PROTOTYPES`] if `o` is an initial
-/// prototype, as its new chain may have an index key. After the pop: one load and a branch.
-/// Not a GC point.
+/// that change nothing and before the change): pops [`NO_ELEMENTS_INITIAL_PROTOTYPES`] if `o`
+/// is an initial prototype, as its new chain may have an index key. After the pop: one load and
+/// a branch. Not a GC point.
+///
+/// While the fuse is intact, most objects need no search of the list (2 handles per realm). An
+/// initial `%Object.prototype%` is in prototype mode since `realm::init_core` made objects
+/// under it. An initial `%Array.prototype%` is in prototype mode too, or it is an Array under
+/// its first prototype, the plain `%Object.prototype%`; a new array of a subclass is an Array
+/// under an Array.
 ///
 /// `property::set_prototype_of` refuses a change of the current realm's `%Object.prototype%`
 /// (§10.4.7); this pop covers `%Array.prototype%` and the objects of the other realms.
 #[inline]
 pub(crate) fn note_initial_set_proto(rt: &Runtime, o: u64) {
-    if rt.fuses.no_elements.initial.intact() {
+    if !rt.fuses.no_elements.initial.intact() {
+        return;
+    }
+    let p = object::proto_of(o);
+    if crate::shape::is_prototype_object(o)
+        || (kind::is_array(o) && p != NULL && !kind::is_array(p))
+    {
         note_initial_set_proto_now(rt, o);
+    } else {
+        debug_assert!(
+            !rt.fuses.no_elements.is_initial(rt, o),
+            "an initial prototype that the 2 tests above miss"
+        );
     }
 }
 
