@@ -1,9 +1,9 @@
 # MVP fetch gaps (R40 W2-1, W2-2, W2-3 first cut)
 
 Status: the gap ledger of the first cut of the fetch classes and the small globals in
-`crates/ep9_rt` (R40 W2-1, W2-2; the HONO-SET programs 1-20 of W2-3). One row per known
-difference from node v24.22.1 (undici 7.30.1). Paths only (no line cites). The DL row is
-FETCH-CUT-1.
+`crates/ep9_rt` (R40 W2-1, W2-2; the HONO-SET programs 1-73 of W2-3). One row per known
+difference from node v24.22.1 (undici 7.30.1). Paths only (no line cites). The DL rows are
+FETCH-CUT-1 (G1 to G20) and HONO-SET-1 (G21 to G29).
 
 ## Differences
 
@@ -15,7 +15,7 @@ FETCH-CUT-1.
 | G4 | `blob()`, `formData()` | Blob, FormData | a rejected TypeError `ep9_rt: Request.prototype.blob is not in the MVP` (same form for each) | O-4, M6 |
 | G5 | `signal` (getter, RequestInit) | AbortSignal; a Request as the init gives its signal to the new Request | the getter throws; a `signal` other than undefined or null throws (`ep9_rt: Request.prototype.signal is not in the MVP`); a Request as the init gives no signal; `for...in` or another read of every key of a Request throws at `signal` | O-4, M6 |
 | G6 | `Response.error`, `Response.redirect` | a Response (immutable headers) | TypeError `ep9_rt: Response.error is not in the MVP` (and `Response.redirect`); no header guard modes | O-4, M6 |
-| G7 | the body stream | a ReadableStream (`getReader`, `tee`, `pipeTo`, async iteration); a stream or an async iterable as a body | a handle object (`[object ReadableStream]`, `locked`); its stream methods and an async-iterable body throw `ep9_rt: ReadableStream is not in the MVP`; no `ReadableStream` global | O-4, M6 |
+| G7 | the body stream | a ReadableStream (`getReader`, `tee`, `pipeTo`, async iteration); a stream or an async iterable as a body | a handle object (`[object ReadableStream]`, `locked`, `cancel`); its other stream methods and an async-iterable body throw `ep9_rt: ReadableStream is not in the MVP`; no `ReadableStream` global | O-4, M6 |
 | G8 | the time of a body read | settles after some jobs (a stream read) | settles at once | none (programs must not print job order; the twin rules) |
 | G9 | brand checks | prototype-based (`Symbol.hasInstance` of the class) | the private field: `Object.create(Headers.prototype)` is a wrong receiver at once (node: later, another error) | none |
 | G10 | the record form of HeadersInit for a Proxy | `Reflect.ownKeys` and the enumerable test | own names then own symbols, as for any object | none |
@@ -29,6 +29,15 @@ FETCH-CUT-1.
 | G18 | 6 WPT fetch files (the WPT table below) | the node counts | lower counts, or the run stops with exit 1 | the causes under the WPT table (`crates/ep9_rt/tests/wpt_fetch.rs` prints the failed tests); the 4 files that stop with exit 1: not read (the run drops stderr) |
 | G19 | `bodyUsed` of a record that shares its body with a record that is then cloned (`a = new Response(r.body)`, then `r.clone()` and a read of either branch) | the clone tees the stream; a read of a branch reads the old stream, so `a.bodyUsed` turns true | the clone moves `r` and the clone to new handles and locks the old one; a read of a branch does not mark the old handle, so `a.bodyUsed` stays false (`text()` and `clone()` of `a` still throw, as in node) | none (codex review r1, F3: no use seen; hono drops the old response when it wraps one). Fix sketch: each branch keeps a link to the old handle state, and a read marks it |
 | G20 | a detached or out-of-bounds DataView as the body of a Request or Response | the body converter reads only the view's `buffer`; the init keys after `body` are read, then (Request) the GET/HEAD check; the copy then reads the bounds and throws V8's TypeError | the body converter reads the bounds, so the TypeError of `DataView.prototype.byteOffset` comes before the later init keys are read and before the GET/HEAD check (a GET with such a body gets that error, not node's GET/HEAD one); a detached TypedArray or ArrayBuffer body gives 0 bytes, as in node | none (codex review r1, F4: no use seen). Fix sketch: read the bounds only at the copy |
+| G21 | body-limit of hono on a body with no `Content-Length` header | reads the body through `getReader` and counts the bytes | the request answers 500 (`getReader`, G7) | with G7. A chunked request of a server has no `Content-Length` |
+| G22 | `cancel()` of one branch of a clone | the promise stays pending until the other branch is read or cancelled | the promise is settled at once | none (no use seen: pretty-json and etag of hono read the other branch before the cancel) |
+| G23 | the parts of hono that read a form: `c.req.parseBody` and `c.req.formData` of a form body, `validator('form')` of a form, `methodOverride` with the form option | FormData | `formData` rejects (G4), so the request answers 500, and 400 under `validator('form')`; a body that is not a form gives `{}`, as in node | with G4 |
+| G24 | the parts of hono that use `crypto`: etag, jwt, jwk, signed cookies, the default hash of basic-auth and bearer-auth, the default id of request-id, the default nonce of secure-headers | `crypto.subtle`, `getRandomValues`, `randomUUID` | no `crypto` global. Programs 58, 67 and 68 give their own nonce or `hashFunction`, or use `verifyUser` and `verifyToken` | not in MVP-2 (R40) |
+| G25 | `hono/proxy`; `c.req.raw.signal`; the clone of a request whose body was read (`cloneRawRequest`) | `fetch()`, AbortSignal | `fetch` is absent (G13), `signal` throws (G5) | with G5 and G13 |
+| G26 | `hono/context-storage` | `AsyncLocalStorage` of `node:async_hooks` | no `node:async_hooks` module | not in MVP-2 (R40) |
+| G27 | the parts of hono that write a stream: `hono/streaming` (`stream`, `streamText`, `streamSSE`), `hono/compress`, `hono/jsx/streaming` | `ReadableStream`, `TransformStream`, `CompressionStream` | no such globals: the request answers 500 (`ReferenceError`); `renderToReadableStream` throws the same error | with G7. Not in MVP-2 (R40) |
+| G28 | the old body handle of a Request that a new Request took (`h = a.body; b = new Request(a)`), after a read of `b` | unlocked: `h.locked` is false and `h.cancel()` resolves | stays locked: `h.locked` is true and `h.cancel()` rejects `ERR_INVALID_STATE` | none (no use seen: `hono/mount` gives the old Request as the init, and there both reject) |
+| G29 | the other parts of the R40 list: the globals `AbortController`, `File` and `WebSocket`; a TypeScript source file as the entry | present; node strips the types | absent; a SyntaxError (an app is built to JS first). `caches` is absent in node too, so `hono/cache` does the same in both | not in MVP-2 (R40) |
 
 ## WPT (information, not a gate)
 
