@@ -1,0 +1,8 @@
+GET /user/42 200 content-type=text/plain;charset=UTF-8 "user 42"
+GET /user/abc 200 content-type=text/plain;charset=UTF-8 "user abc"
+GET /post/1/comment/9 200 content-type=application/json "{\"id\":\"1\",\"cid\":\"9\",\"keys\":[\"cid\",\"id\"],\"all\":{\"cid\":\"9\",\"id\":\"1\"}}"
+GET /post/x-y/comment/z_z 200 content-type=application/json "{\"id\":\"x-y\",\"cid\":\"z_z\",\"keys\":[\"cid\",\"id\"],\"all\":{\"cid\":\"z_z\",\"id\":\"x-y\"}}"
+GET /file/a%20b.txt 200 content-type=text/plain;charset=UTF-8 "file a b.txt"
+GET /file/caf%C3%A9 200 content-type=text/plain;charset=UTF-8 "file café"
+GET /user/ 404 content-type=text/plain; charset=UTF-8 "404 Not Found"
+GET /user/1/extra 404 content-type=text/plain; charset=UTF-8 "404 Not Found"

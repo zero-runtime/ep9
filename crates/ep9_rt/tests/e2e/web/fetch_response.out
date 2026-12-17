@@ -1,0 +1,84 @@
+defaults 200 "" true default "" false true false []
+null 200 "" true default "" false true false []
+undefined 200 "" true default "" false true false []
+string 200 "" true default "" false false false [["content-type","text/plain;charset=UTF-8"]]
+empty string 200 "" true default "" false false false [["content-type","text/plain;charset=UTF-8"]]
+status 201 "Created" true default "" false false false [["content-type","text/plain;charset=UTF-8"]]
+headers record 200 "" true default "" false false false [["content-type","text/html"],["x-a","1"]]
+headers pairs 200 "" true default "" false false false [["content-type","text/plain;charset=UTF-8"],["set-cookie","a"],["set-cookie","b"]]
+headers object 200 "" true default "" false true false [["b","2"]]
+content-type kept 200 "" true default "" false false false [["content-type","a/b"]]
+bytes 200 "" true default "" false false false []
+array buffer 200 "" true default "" false false false []
+data view 200 "" true default "" false false false []
+search params 200 "" true default "" false false false [["content-type","application/x-www-form-urlencoded;charset=UTF-8"]]
+number 200 "" true default "" false false false [["content-type","text/plain;charset=UTF-8"]]
+object 200 "" true default "" false false false [["content-type","text/plain;charset=UTF-8"]]
+array 200 "" true default "" false false false [["content-type","text/plain;charset=UTF-8"]]
+shared buffer 200 "" true default "" false false false [["content-type","text/plain;charset=UTF-8"]]
+same headers true [object Headers]
+headers change [["a","1"],["b","2"],["content-type","text/plain;charset=UTF-8"]]
+read order 202 "OK" true default "" false false false [["content-type","text/plain;charset=UTF-8"],["k","v"]] ["headers","status","statusText"]
+HEAD form 404 "Nope" false default "" false true false [["content-type","text/plain;charset=UTF-8"],["x-id","7"]]
+copy form 404 "Nope" false default "" false false false [["content-type","text/plain;charset=UTF-8"],["x-id","7"]]
+status 201 gives 201
+status 200.7 gives 200
+status 299.999 gives 299
+status 1000 RangeError  "init[\"status\"] must be in the range of 200 to 599, inclusive."
+status 199 RangeError  "init[\"status\"] must be in the range of 200 to 599, inclusive."
+status 600 RangeError  "init[\"status\"] must be in the range of 200 to 599, inclusive."
+status -1 RangeError  "init[\"status\"] must be in the range of 200 to 599, inclusive."
+status 65736 gives 200
+status NaN RangeError  "init[\"status\"] must be in the range of 200 to 599, inclusive."
+status Infinity RangeError  "init[\"status\"] must be in the range of 200 to 599, inclusive."
+status null RangeError  "init[\"status\"] must be in the range of 200 to 599, inclusive."
+status true RangeError  "init[\"status\"] must be in the range of 200 to 599, inclusive."
+status 0x12c gives 300
+status 300 gives 300
+status 204 with a body TypeError  "Response constructor: Invalid response status code 204"
+status 204 with null gives 204
+status 101 with a body RangeError  "init[\"status\"] must be in the range of 200 to 599, inclusive."
+status 205 with a body TypeError  "Response constructor: Invalid response status code 205"
+status 304 with a body TypeError  "Response constructor: Invalid response status code 304"
+status 103 RangeError  "init[\"status\"] must be in the range of 200 to 599, inclusive."
+statusText "ok" gives "ok"
+statusText "a\tb" gives "a\tb"
+statusText "é" gives "é"
+statusText "" TypeError  "Invalid statusText"
+statusText "a\nb" TypeError  "Invalid statusText"
+statusText "Ā" TypeError  "Cannot convert argument to a ByteString because the character at index 0 has a value of 256 which is greater than 255."
+statusText "\u0000" TypeError  "Invalid statusText"
+statusText symbol TypeError  "undefined: undefined.statusText is a symbol, which cannot be converted to a ByteString."
+statusText object gives "Fine"
+init number TypeError  "undefined: Expected 5 to be one of: Null, Undefined, Object."
+init string TypeError  "undefined: Expected x to be one of: Null, Undefined, Object."
+init boolean TypeError  "undefined: Expected true to be one of: Null, Undefined, Object."
+init null gives 200
+init function gives 203
+init headers bad name TypeError  "Headers.append: \"a b\" is an invalid header name."
+init headers bad pair TypeError  "Headers constructor: expected name/value pair to be length 2, found 1."
+init headers not iterable TypeError  "undefined: undefined.headers[0] (5) is not iterable."
+init headers symbol TypeError  "undefined: undefined.headers[\"a\"] is a symbol, which cannot be converted to a ByteString."
+init headers wide TypeError  "Cannot convert argument to a ByteString because the character at index 0 has a value of 256 which is greater than 255."
+init headers number TypeError  "Headers constructor: Argument 1 could not be converted to one of: sequence<sequence<ByteString>>, record<ByteString, ByteString>."
+body symbol TypeError  "Response: body is a symbol, which cannot be converted to a DOMString."
+status and statusText bad RangeError  "init[\"status\"] must be in the range of 200 to 599, inclusive."
+statusText and headers bad TypeError  "Invalid statusText"
+headers bad and 204 body TypeError  "Headers.append: \"a b\" is an invalid header name."
+json 202 "" true default "" false false false [["content-type","application/json"],["x-j","1"]]
+json defaults 200 "" true default "" false false false [["content-type","application/json"]]
+json own type 200 "" true default "" false false false [["content-type","text/x"]]
+json undefined TypeError  "Value is not JSON serializable"
+json no argument TypeError  "Response.json: 1 argument required, but 0 found."
+json function TypeError  "Value is not JSON serializable"
+json bigint TypeError
+json cycle TypeError
+json init null TypeError
+json status 204 TypeError  "Response constructor: Invalid response status code 204"
+json init number TypeError  "undefined: Expected 5 to be one of: Null, Undefined, Object."
+clone 203 "S" true default "" false false false [["a","1"],["content-type","text/plain;charset=UTF-8"]] false true
+clone headers apart 1 2
+clone of null body 404 "" false default "" false true false []
+[object Response] true true
+subclass 299 true
+call TypeError

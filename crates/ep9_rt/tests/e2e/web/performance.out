@@ -1,0 +1,13 @@
+desc true false get performance set performance 0 1 true true
+keys true
+same true true true
+tag [object Performance] 0 0
+now function now 0 true true true
+ordered number true true 499500
+receiver plain TypeError ERR_INVALID_THIS "Value of \"this\" must be of type Performance"
+receiver inherits TypeError ERR_INVALID_THIS "Value of \"this\" must be of type Performance"
+receiver undefined TypeError ERR_INVALID_THIS "Value of \"this\" must be of type Performance"
+write true true true 5 5
+set with another receiver 7
+undefined kept undefined true
+delete undefined false

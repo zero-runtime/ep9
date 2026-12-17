@@ -179,7 +179,8 @@ pub(crate) fn is_uncloneable<'s>(
     Ok(false)
 }
 
-fn broken_record(cx: &mut Cx<'_>) -> ep9_vm::Throw {
+/// The `TypeError` of a broken `K.mods["ep9:url"]` (`web/fetch/mod.rs` uses it too).
+pub(super) fn broken_record(cx: &mut Cx<'_>) -> ep9_vm::Throw {
     cx.throw_type_error("ep9_rt: the keep table entry ep9:url is broken")
 }
 
@@ -222,8 +223,8 @@ thread_local! {
 
 /// The UTF-8 bytes of the code units `units`: the units themselves for ASCII Latin-1 (`true`:
 /// the bytes are the string, so an equal href can give the string back), else their UTF-8 form
-/// in `buf` (a lone surrogate becomes U+FFFD).
-fn utf8_of<'a>(units: JsStr<'a>, buf: &'a mut Vec<u8>) -> (&'a [u8], bool) {
+/// in `buf` (a lone surrogate becomes U+FFFD). `web/fetch/request.rs` uses it too.
+pub(super) fn utf8_of<'a>(units: JsStr<'a>, buf: &'a mut Vec<u8>) -> (&'a [u8], bool) {
     match units {
         JsStr::Latin1(bytes) if bytes.is_ascii() => (bytes, true),
         JsStr::Latin1(bytes) => {
@@ -241,8 +242,8 @@ fn utf8_of<'a>(units: JsStr<'a>, buf: &'a mut Vec<u8>) -> (&'a [u8], bool) {
 
 /// Runs `f` with the 2 scratch buffers (fresh ones if a caller holds them: no host function
 /// here calls another, so that does not happen), then drops a buffer that grew past
-/// [`SCRATCH_KEEP`].
-fn with_scratch<R>(f: impl FnOnce(&mut Vec<u8>, &mut Vec<u8>) -> R) -> R {
+/// [`SCRATCH_KEEP`]. `web/fetch/request.rs` uses it too.
+pub(super) fn with_scratch<R>(f: impl FnOnce(&mut Vec<u8>, &mut Vec<u8>) -> R) -> R {
     SCRATCH.with(|cell| match cell.try_borrow_mut() {
         Ok(mut s) => {
             let Scratch { a, b } = &mut *s;
@@ -262,8 +263,9 @@ fn with_scratch<R>(f: impl FnOnce(&mut Vec<u8>, &mut Vec<u8>) -> R) -> R {
     })
 }
 
-/// The string argument `i`, or a `TypeError` (lib/url.js passes strings only).
-fn string_arg<'s>(
+/// The string argument `i`, or a `TypeError` (lib/url.js passes strings only; so does
+/// lib/fetch.js to `web/fetch/request.rs`).
+pub(super) fn string_arg<'s>(
     cx: &mut Cx<'s>,
     args: &Args<'s>,
     i: usize,
@@ -306,8 +308,8 @@ fn write_components<'s>(cx: &mut Cx<'s>, out: Local<'s>, url: &Url) -> JsResult<
 }
 
 /// The href of `url` as a JS string: `input` itself when `reuse` (the href is the input's
-/// ASCII bytes), else a new string.
-fn href_string<'s>(
+/// ASCII bytes), else a new string. `web/fetch/request.rs` uses it too.
+pub(super) fn href_string<'s>(
     cx: &mut Cx<'s>,
     url: &Url,
     input: Local<'s, JsString>,

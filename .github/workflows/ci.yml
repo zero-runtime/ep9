@@ -1841,9 +1841,9 @@ jobs:
         run: cargo rustdoc --manifest-path crates/ep9_rt/Cargo.toml --locked --target-dir target --lib -- -D warnings --document-private-items
       - if: ${{ matrix.leg == 'debug' }}
         run: cargo test --manifest-path crates/ep9_rt/Cargo.toml --locked --target-dir target
-      - name: rt-guards.mjs (self-test, then the checks)
+      - name: rt-guards.mjs and hono-vendor.mjs (self-test, then the checks)
         if: ${{ !cancelled() && matrix.target.name == 'linux-x64' && matrix.leg == 'debug' }}
-        run: node .github/scripts/rt-guards.mjs --self-test && node .github/scripts/rt-guards.mjs
+        run: node .github/scripts/rt-guards.mjs --self-test && node .github/scripts/rt-guards.mjs && node .github/scripts/hono-vendor.mjs --self-test && node .github/scripts/hono-vendor.mjs
       - name: gc-lint of crates/ep9_rt/src
         if: ${{ !cancelled() && matrix.target.name == 'linux-x64' && matrix.leg == 'debug' }}
         run: cargo xtask gc-lint crates/ep9_rt/src

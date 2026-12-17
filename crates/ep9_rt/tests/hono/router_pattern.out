@@ -1,0 +1,8 @@
+router PatternRouter
+GET / 200 content-type=text/plain;charset=UTF-8 "tiny root"
+GET /item/5 200 content-type=application/json "{\"id\":\"5\"}"
+GET /item/5/abc 200 content-type=application/json "{\"id\":\"5\",\"part\":\"abc\"}"
+GET /item/5/123 404 content-type=text/plain; charset=UTF-8 "404 Not Found"
+GET /assets/x/y.png 200 content-type=text/plain;charset=UTF-8 "asset /assets/x/y.png"
+GET /none 404 content-type=text/plain; charset=UTF-8 "404 Not Found"
+PUT /item/9 200 content-type=application/json "{\"put\":\"9\",\"body\":\"new value\"}"

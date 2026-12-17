@@ -146,8 +146,9 @@ pub(crate) fn install<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<(
     Ok(())
 }
 
-/// The getter of a lazy global `name`: its class from the record `key`, then a data property.
-fn global_value<'s>(
+/// The getter of a lazy global `name`: its class from the record `key`, then a data property
+/// (`web/fetch/mod.rs` uses it too).
+pub(crate) fn global_value<'s>(
     cx: &mut Cx<'s>,
     args: &Args<'s>,
     name: &str,
@@ -213,8 +214,9 @@ fn global_message_event<'s>(
 /// So a write through an object that inherits from the global (or `Reflect.set` with another
 /// receiver) never replaces the global, and the global stays lazy. Where node's `[[Set]]` gives
 /// false, a setter cannot: `Reflect.set` gives true and strict code gets no TypeError (node:
-/// false, a TypeError); the write does nothing, as in sloppy code.
-fn set_lazy<'s>(
+/// false, a TypeError); the write does nothing, as in sloppy code. `web/fetch/mod.rs` uses it
+/// too.
+pub(crate) fn set_lazy<'s>(
     cx: &mut Cx<'s>,
     this: Local<'s>,
     args: Args<'s>,
@@ -255,8 +257,8 @@ fn set_lazy<'s>(
 }
 
 /// `n.now()`: the ms since the runtime started, with a fraction (node's `performance.now()`,
-/// the `timeStamp` of an Event).
-fn host_now<'s>(
+/// the `timeStamp` of an Event; `web/performance.rs` calls it after its receiver check).
+pub(crate) fn host_now<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     _args: Args<'s>,
