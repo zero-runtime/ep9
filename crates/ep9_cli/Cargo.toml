@@ -10,12 +10,14 @@ license.workspace = true
 name = "ep9"
 path = "src/main.rs"
 
-# Engine crates only. The one crates.io dependency is libc on unix (below).
+# Engine crates only (the T1 tier manager ep9_tier among them). The one crates.io dependency is
+# libc on unix (below).
 [dependencies]
 ep9_builtins = { path = "../ep9_builtins" }
 ep9_bytecode = { path = "../ep9_bytecode" }
 ep9_frontend = { path = "../ep9_frontend" }
 ep9_heap = { path = "../ep9_heap" }
+ep9_tier = { path = "../ep9_tier", default-features = false }
 ep9_vm = { path = "../ep9_vm" }
 
 # The Fuzzilli REPRL mode (`ep9 --reprl`, src/reprl.rs): fds, shared memory and the sancov
@@ -25,10 +27,11 @@ libc = "0.2.191"
 
 [features]
 default = ["jit"]
-# H27: the JIT chain ep9_cli -> ep9_vm -> ep9_platform. The jitless ep9 is
-# `cargo build -p ep9_cli --no-default-features`; .github/scripts/dep-guards.sh checks 5 and 9
-# keep `jit` out of it.
-jit = ["ep9_vm/jit"]
+# H27: the JIT chain ep9_cli -> ep9_vm -> ep9_platform, and the T1 chain ep9_cli -> ep9_tier ->
+# ep9_baseline, ep9_masm (the `--tier` and `--force-tier` flags). The jitless ep9 is
+# `cargo build -p ep9_cli --no-default-features`; .github/scripts/dep-guards.sh checks 5, 9 and
+# 29 keep `jit` and the T1 crates out of it (ep9_tier with no feature stays: `exec_options`).
+jit = ["ep9_vm/jit", "ep9_tier/jit"]
 
 [lints]
 workspace = true

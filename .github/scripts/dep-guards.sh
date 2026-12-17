@@ -566,18 +566,18 @@ bash tools/ep9-typecheck/lock-guard.sh || fail=1
 #     edge (the translator places no code).
 deps_within 28 ep9_baseline ep9_masm ep9_bytecode ep9_unit
 
-# 29) ep9_tier is the one workspace member that depends on ep9_baseline (any edge kind; since
-#     the S4b translator PR its tests run translated code), and no workspace member depends on
-#     ep9_tier: no binary links the T1 code yet (the `--force-tier` PR gives the CLI its edge;
-#     the jitless ep9 never links either, check 5). Control: check 14's query on its sample
-#     graph (above).
+# 29) ep9_tier is the one workspace member that depends on ep9_baseline (any edge kind), and
+#     only ep9_cli and ep9_test262 depend on ep9_tier, each with `default-features = false` (check
+#     9 refuses the default `jit`) and `jit` forwarded (the ep9_tier lines below). The jitless ep9
+#     and runner link ep9_tier with no `jit` and no T1 crate (check 5 and the lines below).
+#     Control: check 14's query on its sample graph (above).
 for c in ep9_baseline ep9_tier; do
   if ! member_exists "$c"; then
     ok "(29) $c does not exist yet"
     continue
   fi
   users="$(dependents_of "$c" "$meta" | paste -sd ' ' -)"
-  allowed=""
+  allowed="ep9_cli ep9_test262"
   [ "$c" = ep9_baseline ] && allowed=ep9_tier
   if [ -z "$users" ] || [ "$users" = "$allowed" ]; then
     ok "(29) the dependents of $c are within {${allowed}}"
@@ -585,6 +585,20 @@ for c in ep9_baseline ep9_tier; do
     bad "(29) $c may have only {${allowed}} as a dependent; it has: $users"
   fi
 done
+# 29, the T1 edges of the binaries: ep9_masm comes in with `jit` only, never `aot` (H27; control:
+# -p ep9_masm, whose defaults have it); ep9_tier has `jit` in the default ep9 and runner; the
+# jitless runner has no `jit` and no T1 crate (the check 9 and check 5 forms for ep9_test262).
+if member_exists ep9_tier; then
+  feature_check 29 ep9_masm aot on "control: -p ep9_masm" -p ep9_masm
+  feature_check 29 ep9_masm aot off "the default ep9 (-p ep9_cli)" -p ep9_cli
+  feature_check 29 ep9_tier jit on "the default ep9 (-p ep9_cli)" -p ep9_cli
+  feature_check 29 ep9_tier jit on "the default runner (-p ep9_test262)" -p ep9_test262
+  feature_check 29 ep9_platform jit on "control: the default runner (-p ep9_test262)" -p ep9_test262
+  feature_check 29 ep9_platform jit off "the jitless runner (-p ep9_test262 --no-default-features)" -p ep9_test262 --no-default-features
+  for c in ep9_masm ep9_baseline; do
+    if absent_from -p ep9_test262 --no-default-features -e normal,build -i "$c"; then ok "(29) the jitless runner has no $c"; else bad "(29) the jitless runner links $c"; fi
+  done
+fi
 
 # 30) The source of ep9_baseline has no feature gate (H38 R5: the finalizer call of A3 is the
 #     one allowed gate; it is not built yet): no `feature =` of a cfg, cfg_attr or cfg! in any

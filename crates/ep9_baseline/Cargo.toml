@@ -12,9 +12,9 @@ license.workspace = true
 # 3). The site table form (I3) is ep9_unit::sites. Since the S4b translator PR (DL T1-UNLOCK: the
 # H38 R7 lock ended) it reads verified bytecode: .github/scripts/dep-guards.sh check 28 keeps its
 # normal and build dependencies within {ep9_masm, ep9_bytecode, ep9_unit}; check 29: ep9_tier is
-# its one dependent, and nothing depends on ep9_tier; check 30: no feature gate in its source
-# (H38 R5). The jitless ep9 never links it (check 5). No [features] table, and ep9_masm with no
-# finalizer.
+# its one dependent (ep9_cli and ep9_test262 reach it only through the jit of ep9_tier); check 30:
+# no feature gate in its source (H38 R5). The jitless ep9 never links it (check 5). No [features]
+# table, and ep9_masm with no finalizer.
 [dependencies]
 ep9_bytecode = { path = "../ep9_bytecode" }
 ep9_masm = { path = "../ep9_masm", default-features = false }

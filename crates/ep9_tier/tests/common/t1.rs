@@ -3,8 +3,8 @@
 //! `FunctionRef` and `ep9_vm::layout`, translates it with `ep9_baseline`, finalizes the text
 //! with `finalize_jit` at the address that the code space reserved, maps the unwind rows to the
 //! host unwind form, and publishes it through `ep9_tier::publish` (the D6 order). A refusal
-//! goes to `TierCx::refuse` with its cause. The hook is test code: the library `on_hot` and the
-//! `--force-tier=baseline` flag come with a later PR.
+//! goes to `TierCx::refuse` with its cause. The hook is test code; the library hook is
+//! `ep9_tier::exec_options` (`src/t1.rs`), which `ep9 --force-tier=baseline` installs.
 //!
 //! The plan of a thread says which function ids to compile, the control form (form N, or form
 //! T of the CALL car: it runs only under `Dispatch::Sibling`, and Windows keeps form N), and the
