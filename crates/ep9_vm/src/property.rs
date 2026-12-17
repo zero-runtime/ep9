@@ -511,9 +511,9 @@ fn define_on_receiver(cx: &mut Cx, receiver: u64, key: u64, v: u64) -> Res<bool>
 /// `a[i] = v` on the array `a` (receiver `a`) without the walk: an existing element is a
 /// writable own data property (§10.1.9.2 step 2.d). A missing one is added (step 2.e) only
 /// if `a` is extensible and no prototype has an index key (`shape::proto_index_keys`).
-/// Otherwise the caller takes the walk (step 1.b), where an inherited setter, a getter
-/// without a setter or a read-only property `i` decides. False if it stored nothing (also
-/// past the v0 dense limit).
+/// Once one has, only if none above `a` has one (`shape::store_walks`). Else the caller takes
+/// the walk (step 1.b), where an inherited setter, a getter without a setter or a read-only
+/// property `i` decides. False if it stored nothing (also past the v0 dense limit).
 fn array_store(rt: &Runtime, a: u64, i: u32, v: u64) -> bool {
     if object::array_get(a, i).is_none() && (!is_extensible(a) || shape::proto_index_keys(rt)) {
         // Some prototype has an index key, but maybe none above `a` (static fuse 11).
@@ -1959,11 +1959,11 @@ pub(crate) fn ordinary_own_property_keys(cx: &mut Cx, o: u64) -> u64 {
 //   routed kind (ARGUMENTS, MODULE_NAMESPACE,
 //                PROXY, PROXY_CALLABLE)          -> Unknown: its hooks, with the key
 //   array element / String wrapper index        -> found
-//   array-index i: fast shape                    -> absent (an array-index key makes a
-//                                                   dictionary, OM-10)
+//   array-index i: fast shape                    -> absent (OM-10: such a key makes a dictionary)
 //   stored keys ≤ INDEX_SCAN_MAX                 -> scan them: array_index_of, or the digits
 //   more stored keys                             -> Unknown: the key path from that object
 //   array-index i and no proto_index_keys        -> the walk stops after the receiver
+//   array-index i and read_ends_at(next object)  -> the walk stops before that object
 // i > 2^53 - 1, or Unknown: the key (number_key, an atom) and the ordinary path
 // ```
 

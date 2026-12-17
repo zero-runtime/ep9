@@ -7,6 +7,9 @@
 //! cleanup point after a GC. Each test runs with and without GC stress (a collection
 //! before every allocation, then the heap verifier).
 
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::Duration;
+
 use ep9_facts::{FunctionRef, ProtoRef};
 
 use super::ic::{int, key, object_prototype, object_with};
@@ -909,8 +912,9 @@ fn way_view_prototype(cx: &mut crate::interp::Cx) {
 /// MC-w25-11 (V8 4635ddd858: one write path that did not pop its protector): each way an index
 /// key reaches a prototype pops "no-elements prototypes", in realm 1 or in realm 2, and the
 /// pop shows in every realm: both blocks read 0 at entry 6 (the other entries keep their
-/// value: entry 11 stays intact, as no initial prototype got a key), `shape::proto_index_keys` is true in each realm, a dependent is Invalidated, a new
-/// one is refused, and a realm made after the pop starts popped.
+/// value: entry 11 stays intact, as no initial prototype got a key),
+/// `shape::proto_index_keys` is true in each realm, a dependent is Invalidated, a new one is
+/// refused, and a realm made after the pop starts popped.
 #[test]
 fn each_way_an_index_key_reaches_a_prototype_pops_the_fuse_in_every_realm() {
     for (name, way) in WAYS {
@@ -1122,7 +1126,9 @@ fn make_a_realm_and_drop_it(iso: &mut Isolate) -> usize {
 /// index key must call it and add a test above; this list then fails until it is updated.
 /// Fuse 11 (E1 NOELEM-SCOPED): only `fuse.rs` names it, pops it at one place, and has the one
 /// other pop site `note_initial_set_proto`, whose one caller is `object::set_proto` (the one
-/// caller of `shape::with_proto`, which makes the shape of a new `[[Prototype]]`).
+/// caller of `shape::with_proto`, which makes the shape of a new `[[Prototype]]`). The scan
+/// finds a call with or without a path before the name, so the 2 calls of the closure
+/// `with_proto` in `natives::array_constructor` (over `object::set_proto`) are in the list.
 #[test]
 fn note_proto_index_key_is_the_one_writer() {
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -1161,9 +1167,13 @@ fn note_proto_index_key_is_the_one_writer() {
                     "Static(NO_ELEMENTS_INITIAL_PROTOTYPES)",
                     "note_initial_set_proto(",
                     "note_initial_prototypes(",
-                    "shape::with_proto(",
+                    "with_proto(",
                 ] {
-                    if code.contains(call) && !code.contains("fn ") {
+                    // Not the end of a longer name (`new_object_with_proto(`).
+                    let found = code.match_indices(call).any(|(at, _)| {
+                        !code[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_')
+                    });
+                    if found && !code.contains("fn ") {
                         initial.push(format!("{rel}: {call}"));
                     }
                 }
@@ -1189,8 +1199,10 @@ fn note_proto_index_key_is_the_one_writer() {
         initial,
         [
             "fuse.rs: Static(NO_ELEMENTS_INITIAL_PROTOTYPES)",
+            "natives.rs: with_proto(",
+            "natives.rs: with_proto(",
             "object.rs: note_initial_set_proto(",
-            "object.rs: shape::with_proto(",
+            "object.rs: with_proto(",
             "realm.rs: note_initial_prototypes(",
         ],
         "the pop sites of fuse 11 and the list of initial prototypes"
@@ -1263,6 +1275,25 @@ fn a_table_or_an_embedder_cannot_read_or_replace_the_fuse_block() {
 // Fuse 11 pops when an initial `%Array.prototype%` or `%Object.prototype%` of any realm gets an
 // index key (with fuse 6, at the same site) or a new `[[Prototype]]` (alone).
 
+/// [`on_big_stack`] with a time guard, so a hang fails the test and frees the machine: 60 s,
+/// 300 s under GC stress. A panic of `f` is a panic here.
+fn guarded(stress: bool, f: impl FnOnce() + Send + 'static) {
+    let limit = Duration::from_secs(if stress { 300 } else { 60 });
+    let (done, wait) = mpsc::channel();
+    let t = std::thread::Builder::new()
+        .stack_size(512 << 20)
+        .spawn(move || {
+            f();
+            let _ = done.send(());
+        })
+        .unwrap();
+    match wait.recv_timeout(limit) {
+        Err(RecvTimeoutError::Timeout) => panic!("no end after {limit:?}"),
+        // The thread ended, or it panicked and dropped its sender.
+        Ok(()) | Err(RecvTimeoutError::Disconnected) => t.join().unwrap(),
+    }
+}
+
 /// The blocks of `realms` all read `want`.
 fn assert_words(rt: &Runtime, realms: &[u64], want: &[u32], what: &str) {
     for (n, &r) in realms.iter().enumerate() {
@@ -1302,43 +1333,62 @@ fn define_index_key(cx: &mut crate::interp::Cx, p: u64, k: usize) {
     assert!(property::define_own_property(cx, p, name, desc).unwrap());
 }
 
+/// Whose initial prototype gets the key, and whose code adds it: (text, the prototype is realm
+/// 2's, realm 2 is current at the add). In the last one only the list of initial prototypes
+/// (`fuse::note_initial_prototypes`) can tell: the current realm's 2 roots do not match.
+const WHO: [(&str, bool, bool); 3] = [
+    ("realm 1's, from realm 1", false, false),
+    ("realm 2's, from realm 2", true, true),
+    ("realm 2's, from realm 1", true, false),
+];
+
+/// Runs `f` with realm 2 (its global object is `g`) current, or in the current realm.
+fn in_realm<'s>(
+    cx: &mut crate::Cx<'s>,
+    g: crate::Local<'s, crate::JsObject>,
+    second: bool,
+    f: impl FnOnce(&mut crate::interp::Cx),
+) -> crate::JsResult<()> {
+    if second {
+        return cx.with_realm(g, |cx| {
+            f(cx.inner());
+            Ok(())
+        });
+    }
+    f(cx.inner());
+    Ok(())
+}
+
+/// The 2 initial prototypes of a realm.
+const INITIAL: [IntrinsicId; 2] = [IntrinsicId::ArrayPrototype, IntrinsicId::ObjectPrototype];
+
 /// An index key on `%Array.prototype%` or `%Object.prototype%`, of realm 1 or realm 2, pops
 /// both fuses: both words read 0 in every realm, and a realm made after it starts popped. The
-/// same when `%Array.prototype%` gets the key before it is in prototype mode: the first array
-/// of its realm then pops them.
+/// same when code of the other realm adds the key ([`WHO`]), and when `%Array.prototype%` gets
+/// it before it is in prototype mode: the first array of its realm then pops them.
 #[test]
 fn an_index_key_on_an_initial_prototype_pops_both_fuses_in_every_realm() {
-    for root in [Root::ArrayPrototype, Root::ObjectPrototype] {
+    for id in INITIAL {
         for (k, kind) in KEYS.iter().enumerate() {
-            for in_second in [false, true] {
+            for (who, of_second, in_second) in WHO {
                 for array_first in [true, false] {
                     for stress in [false, true] {
-                        let what = format!("{root:?}, {kind}, realm 2 {in_second}, {array_first}");
-                        on_big_stack(move || {
+                        let what = format!("{id:?}, {kind}, {who}, {array_first}");
+                        guarded(stress, move || {
                             let mut iso = isolate(config(Dispatch::DEFAULT, stress));
                             let r = iso.with_cx(|cx| {
                                 let g = cx.create_realm()?;
                                 let rt: &Runtime = cx.inner().rt();
                                 let second = realm::of_global(rt, g.bits()).unwrap();
                                 let both = [cx.inner().realm, second];
+                                let p = realm::intrinsic_in(rt, both[usize::from(of_second)], id);
                                 assert_words(rt, &both, &fresh_words(), &what);
                                 assert_eq!(rt.fuses.initial_proto_count(), 4);
-                                let pop = |cx: &mut crate::interp::Cx| {
-                                    if array_first {
-                                        make_an_array(cx.rt());
-                                    }
-                                    let p = cx.rt().root(root);
-                                    define_index_key(cx, p, k);
-                                    make_an_array(cx.rt());
-                                };
-                                if in_second {
-                                    cx.with_realm(g, |cx| {
-                                        pop(cx.inner());
-                                        Ok(())
-                                    })?;
-                                } else {
-                                    pop(cx.inner());
+                                if array_first {
+                                    in_realm(cx, g, of_second, |cx| make_an_array(cx.rt()))?;
                                 }
+                                in_realm(cx, g, in_second, |cx| define_index_key(cx, p, k))?;
+                                in_realm(cx, g, of_second, |cx| make_an_array(cx.rt()))?;
                                 let rt: &Runtime = cx.inner().rt();
                                 assert_words(rt, &both, &both_popped_words(), &what);
                                 assert_eq!(rt.fuses.initial_proto_count(), 0, "the list went");
@@ -1361,14 +1411,14 @@ fn an_index_key_on_an_initial_prototype_pops_both_fuses_in_every_realm() {
 }
 
 /// A Proxy that becomes a prototype pops fuse 6 alone. An index key on a prototype that is not
-/// an initial one then changes nothing; one on an initial prototype (of either realm) still
-/// pops fuse 11.
+/// an initial one then changes nothing; one on an initial prototype (of either realm, from
+/// either realm: [`WHO`]) still pops fuse 11.
 #[test]
 fn the_initial_fuse_pops_after_the_wide_one() {
-    for root in [Root::ArrayPrototype, Root::ObjectPrototype] {
-        for in_second in [false, true] {
+    for id in INITIAL {
+        for (who, of_second, in_second) in WHO {
             for stress in [false, true] {
-                on_big_stack(move || {
+                guarded(stress, move || {
                     let mut iso = isolate(config(Dispatch::DEFAULT, stress));
                     let r = iso.with_cx(|cx| {
                         let g = cx.create_realm()?;
@@ -1377,6 +1427,7 @@ fn the_initial_fuse_pops_after_the_wide_one() {
                             cx.inner().realm,
                             realm::of_global(rt, g.bits()).expect("realm 2"),
                         ];
+                        let initial = realm::intrinsic_in(rt, both[usize::from(of_second)], id);
                         way_routed_prototype(cx.inner());
                         let rt: &Runtime = cx.inner().rt();
                         assert_words(rt, &both, &popped_words(), "a proxy");
@@ -1387,21 +1438,10 @@ fn the_initial_fuse_pops_after_the_wide_one() {
                         let code = CodeHandle::new();
                         let f = FuseRef::Static(NO_ELEMENTS_INITIAL_PROTOTYPES);
                         rt.fuses.depend(rt, f, NULL, &code).unwrap();
-                        let pop = |cx: &mut crate::interp::Cx| {
-                            make_an_array(cx.rt());
-                            let p = cx.rt().root(root);
-                            define_index_key(cx, p, 0);
-                        };
-                        if in_second {
-                            cx.with_realm(g, |cx| {
-                                pop(cx.inner());
-                                Ok(())
-                            })?;
-                        } else {
-                            pop(cx.inner());
-                        }
+                        in_realm(cx, g, of_second, |cx| make_an_array(cx.rt()))?;
+                        in_realm(cx, g, in_second, |cx| define_index_key(cx, initial, 0))?;
                         let rt: &Runtime = cx.inner().rt();
-                        assert_words(rt, &both, &both_popped_words(), "an initial prototype");
+                        assert_words(rt, &both, &both_popped_words(), who);
                         assert!(code.is_invalidated());
                         assert!(!rt.fuses.intact(rt, f, NULL));
                         Ok(())
@@ -1427,7 +1467,7 @@ fn a_new_prototype_of_an_initial_prototype_pops_only_the_initial_fuse() {
         let fresh = fresh.clone();
         for stress in [false, true] {
             let fresh = fresh.clone();
-            on_big_stack(move || {
+            guarded(stress, move || {
                 let mut iso = isolate(config(Dispatch::DEFAULT, stress));
                 let r = iso.with_cx(|cx| {
                     let g = cx.create_realm()?;
@@ -1487,7 +1527,7 @@ fn a_new_prototype_of_an_initial_prototype_pops_only_the_initial_fuse() {
 #[test]
 fn dead_realms_prototype_handles_are_dropped() {
     for stress in [false, true] {
-        on_big_stack(move || {
+        guarded(stress, move || {
             let mut c = config(Dispatch::DEFAULT, stress);
             c.heap.record_conservative_roots = true;
             let mut iso = isolate(c);
@@ -1578,7 +1618,7 @@ fn push_store_and_read(cx: &mut crate::interp::Cx, inherited: Option<u64>) {
 #[test]
 fn push_stores_and_hole_reads_stay_fast_after_a_proxy_became_a_prototype() {
     for stress in [false, true] {
-        on_big_stack(move || {
+        guarded(stress, move || {
             let mut iso = super::profile::isolate(crate::IsolateConfig {
                 feedback_threshold: 0,
                 ..config(Dispatch::DEFAULT, stress)

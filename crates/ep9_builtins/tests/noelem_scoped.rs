@@ -505,4 +505,70 @@ log(go());"##,
             "g,true,false,,1,g,false,,g,true,false,,3,true,false,,g,true,false,,g,true,false,,g,true,false,,g,true,false,,g,true,false,,g,true,false,",
         ],
     },
+    Case {
+        name: "this realm's code adds an index setter to another realm's Array.prototype",
+        clean: false,
+        src: r##"var R = createRealm(), a = new R.Array(0, 1);
+log(a.push('p'), a.hasOwnProperty(2), a.indexOf('G'));
+Object.defineProperty(R.Array.prototype, 2, { set: function (v) { log('set', v, this === a); }, get: function () { return 'G'; }, configurable: true });
+a = new R.Array(0, 1); log(a.push('x'), a.length, a.hasOwnProperty(2));
+a = new R.Array(0, 1); a[2] = 'y'; log(a.length, a.hasOwnProperty(2));
+a = new R.Array(0, 1, 5, 3); delete a[2]; log(a[2], 2 in a, a.indexOf('G'), a.includes('G'));
+var b = [0, 1]; log(b.push('x'), b.join());"##,
+        want: &[
+            "3 true -1",
+            "set x true",
+            "3 3 false",
+            "set y true",
+            "2 false",
+            "G true 2 true",
+            "3 0,1,x",
+        ],
+    },
+    Case {
+        name: "this realm's code stores an index key on another realm's Array.prototype",
+        clean: false,
+        src: r##"var R = createRealm(), a = new R.Array(0, 1, 5, 3);
+delete a[2]; log(a[2], 2 in a, a.indexOf('v'), a.includes('v'));
+R.Array.prototype[2] = 'v';
+log(a[2], 2 in a, a.indexOf('v'), a.includes('v'));
+var b = [0, 1, , 3]; log(b[2], 2 in b, b.indexOf('v'));"##,
+        want: &[
+            "undefined false -1 false",
+            "v true 2 true",
+            "undefined false -1",
+        ],
+    },
+    Case {
+        name: "this realm's code stores an index key on another realm's Object.prototype",
+        clean: false,
+        src: r##"var R = createRealm(), a = new R.Array(0, 1, 5, 3), o = new R.Object();
+delete a[2]; o.length = 4; log(a.indexOf('v'), R.Array.prototype.indexOf.call(o, 'v'));
+R.Object.prototype[2] = 'v';
+log(a[2], 2 in a, a.indexOf('v'), R.Array.prototype.indexOf.call(o, 'v'));
+var b = [0, 1, , 3]; log(b[2], 2 in b, b.indexOf('v'));"##,
+        want: &["-1 -1", "v true 2 2", "undefined false -1"],
+    },
+    Case {
+        name: "integer keys past the array indices on both prototypes: the fuse says nothing about them",
+        clean: false,
+        src: r##"var o = { 0: 1, length: 4294967300 }, I = Array.prototype.includes, X = Array.prototype.indexOf;
+log(I.call(o, 'x', 4294967294), X.call(o, 'y', 4294967294));
+Object.prototype[4294967295] = 'w'; Object.prototype[4294967296] = 'x'; Array.prototype[4294967297] = 'y';
+log(I.call(o, 'w', 4294967295), I.call(o, 'x', 4294967296), X.call(o, 'x', 4294967294), X.call(o, 'y', 4294967294));
+var p = Object.create(Array.prototype); p.length = 4294967300;
+log(X.call(p, 'w', 4294967294), X.call(p, 'x', 4294967294), X.call(p, 'y', 4294967294));
+log(o[4294967296], 4294967296 in o, [][4294967297], 4294967297 in []);
+Object.defineProperty(Object.prototype, 4294967298, { set: function (v) { log('set', v); }, configurable: true });
+o[4294967298] = 5; log(Object.prototype.hasOwnProperty.call(o, '4294967298')); [][4294967298] = 6;"##,
+        want: &[
+            "false -1",
+            "true true 4294967296 -1",
+            "4294967295 4294967296 4294967297",
+            "x true y true",
+            "set 5",
+            "false",
+            "set 6",
+        ],
+    },
 ];
