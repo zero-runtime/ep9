@@ -71,13 +71,11 @@ enum Cold {
         next: u32,
         jump: Option<u32>,
     },
-    /// A named load whose handler is no in-object field (it is in T1, the object in T0): a
-    /// prototype load sets T0 = the holder and T1 = its field, then goes on at `field`; an
+    /// A named load whose handler (in T1) is no in-object field of the cell in T0: an
     /// out-of-line field is loaded here, then goes on at `done`. Everything else goes to `miss`.
     Field {
         label: Label,
         off: u32,
-        field: Label,
         done: Label,
         miss: Label,
     },
@@ -142,6 +140,8 @@ pub(crate) struct Emitter<'r, 'a> {
     /// The sites that [`Emitter::take_site`] gave an inline path, of each kind (the limit
     /// `IcFacts::sites_max`).
     ic_sites: u32,
+    /// The named loads that get the method form ([`ic::method_sites`]).
+    methods: Vec<bool>,
 }
 
 /// The emit error of an op, as a refusal.
@@ -169,6 +169,7 @@ impl<'r, 'a> Emitter<'r, 'a> {
             tail: None,
             tail_jumps: Vec::new(),
             ic_sites: 0,
+            methods: Vec::new(),
         }
     }
 
@@ -297,6 +298,7 @@ impl<'r, 'a> Emitter<'r, 'a> {
         self.enter_seam()?;
         let mut from = self.text_since(0, TextClass::Other, 0);
         let code = self.req.bytecode;
+        self.methods = ic::method_sites(code, self.req.register_count)?;
         for item in ep9_bytecode::Instructions::new(code) {
             let insn = item.map_err(|(at, _)| Refusal::Bytecode(at))?;
             let class = TextClass::of(insn.opcode, self.instruction(&insn)?);
@@ -494,13 +496,12 @@ impl<'r, 'a> Emitter<'r, 'a> {
             Cold::Field {
                 label,
                 off,
-                field,
                 done,
                 miss,
             } => {
                 self.ops.bind(label)?;
                 self.site(off)?;
-                self.field_block(field, done, miss)?;
+                self.field_block(done, miss)?;
             }
             Cold::Number {
                 label,

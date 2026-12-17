@@ -171,6 +171,7 @@ pub const CORPUS: &[&str] = &[
     "function d(a = 1, {b} = {b: 2}) { return a + b + arguments.length; } d();",
     INT32,
     IC_STATES,
+    IC_METHODS,
     CONTEXT_LOADS,
     KEYED_ELEMENTS,
     NUMBER_EDGES,
@@ -181,6 +182,8 @@ pub const CORPUS: &[&str] = &[
 pub const INT32: &str = include_str!("../../../ep9_cli/tests/e2e/arith/int32-edges.js");
 /// The named-load program of the same 2 places.
 pub const IC_STATES: &str = include_str!("../../../ep9_cli/tests/e2e/objects/ic-states.js");
+/// The method-load program of the same 2 places (T1 S6 head 3b).
+pub const IC_METHODS: &str = include_str!("../../../ep9_cli/tests/e2e/objects/ic-methods.js");
 /// The program of the head 2 loads and tests with no feedback, of the same 2 places.
 pub const CONTEXT_LOADS: &str = include_str!("../../../ep9_cli/tests/e2e/scope/context-loads.js");
 /// The program of the head 2 keyed loads and stores, of the same 2 places.

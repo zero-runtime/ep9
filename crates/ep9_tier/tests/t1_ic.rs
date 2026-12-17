@@ -6,9 +6,9 @@
 //! | Test | It shows |
 //! |---|---|
 //! | `int32_scripts_give_the_t0_results` | with and without the instruction count (a compare jumps for the `JumpIf` after it only without it), each opcode with an int32 path (the e2e program `arith/int32-edges.js`), with small values, the int32 edges, overflow both ways, `>>> 0` of a negative value, shift counts past 31, and the operands that miss (doubles, -0, NaN, strings, null, undefined, a boolean, objects with a `valueOf` that gives a value or throws): the T0 result of each call |
-//! | `ic_scripts_give_the_t0_results` | the e2e program `objects/ic-states.js`: own fields in the object and out of line, 2 to 6 shapes at 1 site, a property added, deleted, made an accessor and back, a dictionary-mode object, a prototype whose value is set, deleted, made an accessor, hidden, or that changes, receivers that are no object, a proxy, the Star form into the object register, shapes that die: the T0 result of each load |
+//! | `ic_scripts_give_the_t0_results` | the e2e programs `objects/ic-methods.js` (method sites) and `objects/ic-states.js`: own fields in the object and out of line, 2 to 6 shapes at 1 site, a property added, deleted, made an accessor and back, a dictionary-mode object, a prototype whose value is set, deleted, made an accessor, hidden, or that changes, receivers that are no object, a proxy, the Star form into the object register, shapes that die: the T0 result of each load |
 //! | `the_inline_int32_op_is_what_runs` | the negative controls: code with another int32 tag gives another result of the arithmetic, and code with `true` and `false` changed gives the other answer of each compare. So the inline paths make the results, not the miss entry |
-//! | `the_inline_load_is_what_runs` | the negative control `ic_bias`: the inline path gives the value of the next field, the miss entry gives the right one. So the result of each call shows which path gave it: the first execution, a wrong shape, 2 and 5 shapes at 1 site, a deleted property, an accessor in the place of the field, a dictionary-mode object, a receiver that is no object; and for a prototype field: a new value, a deleted property, an accessor, another prototype at each step of the chain, a nearer property, the other handler kinds, a string and a symbol |
+//! | `the_inline_load_is_what_runs` | the negative control `ic_bias`: the inline path gives the value of the next field, the miss entry gives the right one. So the result of each call shows which path gave it: the first execution, a wrong shape, 2 and 5 shapes at 1 site, a deleted property, an accessor in the place of the field, a dictionary-mode object, a receiver that is no object; and for a prototype field: a new value, a deleted property, an accessor, another prototype at each step of the chain, a nearer property, the other handler kinds, a string and a symbol. Each row runs at a data site and at a method site (head 3b); a data site has no prototype path |
 //! | `the_site_hits_after_a_gc_in_the_frame` | a collection between 2 loads of 1 frame, with the same control: both loads hit (the data register and the slot are good after the GC) |
 //! | `r11_facts_are_the_t0_facts` | rule R11: the facts records of every function after a T1 run are those after a T0 run, under feedback `full` and `ics_only`; no GC runs in a compared run |
 //! | `s6_scripts_under_gc_stress` | the scripts (debug: a small one) with a GC before each allocation and the heap check after it |
@@ -275,6 +275,13 @@ fn ic_script() -> String {
     as_script(include_str!("../../ep9_cli/tests/e2e/objects/ic-states.js"))
 }
 
+/// The program of the method form of the load (head 3b).
+fn method_script() -> String {
+    as_script(include_str!(
+        "../../ep9_cli/tests/e2e/objects/ic-methods.js"
+    ))
+}
+
 /// Every kind of operand.
 const ALL_VALUES: &str = "[0, 1, -1, 5, -7, 2147483647, -2147483648, 2147483646, -2147483647,
     1073741824, 0.5, -0, NaN, 1e10, '12', 'x', null, undefined, true,
@@ -299,7 +306,13 @@ type Runs = Vec<((Control, Dispatch), String)>;
 /// Each arm with each program.
 fn arms_and_scripts() -> Runs {
     ARMS.into_iter()
-        .flat_map(|arm| [(arm, int32_script(FEW_VALUES)), (arm, ic_script())])
+        .flat_map(|arm| {
+            [
+                (arm, int32_script(FEW_VALUES)),
+                (arm, ic_script()),
+                (arm, method_script()),
+            ]
+        })
         .collect()
 }
 
@@ -433,23 +446,48 @@ fn the_inline_int32_op_is_what_runs() {
 #[test]
 fn ic_scripts_give_the_t0_results() {
     guarded(|| {
-        let src = ic_script();
-        for (control, dispatch) in ARMS {
-            let want = t0(&src, dispatch, Feedback::FULL);
-            assert!(want.text.is_ok(), "T0: {:?}", want.text);
-            for count in [false, true] {
-                let p = Plan {
-                    count,
-                    ..arm(control)
-                };
-                let what = format!("{control:?} count {count}");
-                let mut iso = isolate_of(dispatch, Feedback::FULL, false);
-                let (got, offers) = run(&mut iso, &src, Some(p));
-                same_text(&got.text, &want.text, &what);
-                all_compiled(&offers, &what);
+        for src in [ic_script(), method_script()] {
+            for arm in ARMS {
+                gives_the_t0_results(arm, &src);
             }
         }
     });
+}
+
+/// `src` in the arm `arm`, with and without the instruction count, against T0.
+fn gives_the_t0_results((control, dispatch): (Control, Dispatch), src: &str) {
+    let want = t0(src, dispatch, Feedback::FULL);
+    for count in [false, true] {
+        let p = Plan {
+            count,
+            ..arm(control)
+        };
+        let what = format!("{control:?} count {count}");
+        let mut iso = isolate_of(dispatch, Feedback::FULL, false);
+        let (got, offers) = run(&mut iso, src, Some(p));
+        same_text(&got.text, &want.text, &what);
+        all_compiled(&offers, &what);
+    }
+}
+
+/// `calls` with a function that gives the number in the place of each number of the fields `a`
+/// and `b`.
+fn with_functions(calls: &str) -> String {
+    let (mut out, mut rest) = (String::new(), calls);
+    while let Some(i) = rest.find(|c: char| c.is_ascii_digit()) {
+        let (head, tail) = rest.split_at(i);
+        let end = tail.find(|c: char| !c.is_ascii_digit());
+        let (digits, after) = tail.split_at(end.unwrap_or(tail.len()));
+        out.push_str(head);
+        let of_field = ["a: ", "b: ", ".a = ", ".b = ", "return "];
+        if of_field.iter().any(|p| head.ends_with(p)) {
+            out += &format!("K({digits})");
+        } else {
+            out += digits;
+        }
+        rest = after;
+    }
+    out + rest
 }
 
 #[test]
@@ -457,7 +495,9 @@ fn the_inline_load_is_what_runs() {
     guarded(|| {
         // Each script pushes the result of each execution of the 1 load of `f` into `r`.
         // `real`: T0 and T1. `biased`: T1 code whose inline path reads the next field, so `2`
-        // in the place of `1` is an inline hit, and a right value is the miss entry.
+        // in the place of `1` is an inline hit, and a right value is the miss entry. The rows
+        // run 2 times: the load of a data site has no prototype path, and the load of a method
+        // site (the fields hold functions that give the number) has the own path too.
         let rows: [(&str, &str, &str, &str); 24] = [
             (
                 "the first execution fills the slot, the next ones hit",
@@ -621,32 +661,49 @@ fn the_inline_load_is_what_runs() {
             ),
         ];
         for (name, calls, real, biased) in rows {
-            let src = format!(
-                "function f(o) {{ return o.a; }}
-                 const r = [];
-                 function go(o) {{ try {{ r.push(String(f(o))); }} catch (e) {{ r.push(e.name); }} }}
-                 {calls} r.join();"
+            let of_proto = calls.contains("Object.create(") || calls.contains("String.prototype");
+            let data = (
+                calls.to_string(),
+                real.to_string(),
+                if of_proto { real } else { biased },
             );
-            let f = id_of(&src, "f");
-            for (control, dispatch) in ARMS {
-                let go = |ic_bias: u32| {
-                    let p = Plan {
-                        only: Some(f),
-                        ic_bias,
-                        ..arm(control)
-                    };
-                    let mut iso = isolate_of(dispatch, Feedback::FULL, false);
-                    let (r, offers) = run(&mut iso, &src, Some(p));
-                    all_compiled(&offers, name);
-                    r.text
+            let called = |t: &str| t.replace("undefined", "TypeError");
+            let method = (with_functions(calls), called(real), biased);
+            for (body, (calls, real, biased)) in [("o.a", data), ("o.a()", method)] {
+                let biased = if body == "o.a()" {
+                    called(biased)
+                } else {
+                    biased.to_string()
                 };
-                assert_eq!(
-                    t0(&src, dispatch, Feedback::FULL).text,
-                    Ok(real.into()),
-                    "{name}: T0"
+                // A value that is no function has no call.
+                if body == "o.a()" && calls.contains("'x'") {
+                    continue;
+                }
+                let src = format!(
+                    "function f(o) {{ return {body}; }}
+                     const K = (n) => () => n; const r = [];
+                     function go(o) {{ try {{ r.push(String(f(o))); }} catch (e) {{ r.push(e.name); }} }}
+                     {calls} r.join();"
                 );
-                assert_eq!(go(0), Ok(real.into()), "{name}: {control:?}");
-                assert_eq!(go(8), Ok(biased.into()), "{name}: {control:?}, biased");
+                let f = id_of(&src, "f");
+                for (control, dispatch) in ARMS {
+                    let what = format!("{name}: {body} {control:?}");
+                    let go = |ic_bias: u32| {
+                        let p = Plan {
+                            only: Some(f),
+                            ic_bias,
+                            ..arm(control)
+                        };
+                        let mut iso = isolate_of(dispatch, Feedback::FULL, false);
+                        let (r, offers) = run(&mut iso, &src, Some(p));
+                        all_compiled(&offers, &what);
+                        r.text
+                    };
+                    let want = t0(&src, dispatch, Feedback::FULL).text;
+                    assert_eq!(want, Ok(real.clone()), "{what}: T0");
+                    assert_eq!(go(0), Ok(real.clone()), "{what}");
+                    assert_eq!(go(8), Ok(biased.clone()), "{what}, biased");
+                }
             }
         }
         // The Star form: the next field goes to the register too, also to the object register.
@@ -677,14 +734,17 @@ fn the_inline_load_is_what_runs() {
 fn the_site_hits_after_a_gc_in_the_frame() {
     guarded(|| {
         let src = "function junk() { const a = []; for (let i = 0; i < 4; i++) a.push({i, s: 'j' + i}); return a; }
-            function f(o) { const x = o.a; junk(); const y = o.a; junk(); return x + '/' + y + '/' + o.a; }
+            function f(o) { const x = LOAD; junk(); const y = LOAD; junk(); return x + '/' + y + '/' + LOAD; }
             const r = []; const o = OBJECT;
             for (let k = 0; k < 3; k++) r.push(f(o));
             r.join();";
         // An own field and a field of a prototype (its handler, its validity cell and its holder
         // are cells that the collections see).
-        for object in ["{a: 1, b: 2}", "Object.create({a: 1, b: 2})"] {
-            let src = &src.replace("OBJECT", object);
+        for (object, load) in [
+            ("{a: 1, b: 2}", "o.a"),
+            ("Object.create({a: () => 1, b: () => 2})", "o.a()"),
+        ] {
+            let src = &src.replace("OBJECT", object).replace("LOAD", load);
             for (control, dispatch) in ARMS {
                 for (ic_bias, want) in [(0, "1/1/1,1/1/1,1/1/1"), (8, "1/1/1,2/2/2,2/2/2")] {
                     let p = Plan {
@@ -763,7 +823,11 @@ fn under_gc_stress(runs: Runs) {
 #[test]
 fn r1_a_leave_at_each_offset_of_the_s6_scripts() {
     guarded_for(120, || {
-        a_leave_at_each_offset(vec![int32_script("[1, -2147483648, 0.5]"), ic_script()]);
+        a_leave_at_each_offset(vec![
+            int32_script("[1, -2147483648, 0.5]"),
+            ic_script(),
+            method_script(),
+        ]);
     });
 }
 
