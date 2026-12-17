@@ -749,7 +749,6 @@ fn e11_clients_that_leave_while_their_handler_waits() {
 
 /// An error of a handler whose client left: no answer, and the one report on stderr.
 #[test]
-#[ignore = "fails until its fix: the review of W4-4, finding R2-8"]
 fn e11_an_error_after_the_client_left() {
     let s = Server::routes();
     let mut c = s.connect();

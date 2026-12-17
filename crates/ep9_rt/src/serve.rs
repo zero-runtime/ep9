@@ -593,13 +593,13 @@ fn send(rt: &Shared, id: u32, seq: u32, a: &Answer<'_>) {
     debug_assert!(sent.is_ok(), "{sent:?}");
 }
 
-/// The 500 answer of the request (`id`, `seq`), and `text` as one report on stderr. Nothing for
-/// a late one.
+/// `text` as one report on stderr, and the 500 answer of the request (`id`, `seq`). A late one (its
+/// client left) has the report only: nothing else tells of the error.
 fn fail(rt: &Shared, id: u32, seq: u32, text: &str) {
+    rt.out.error_line(&format!("ep9rt: Ep9.serve: {text}"));
     if rt.serve.http().borrow().asked(id, seq).is_none() {
         return;
     }
-    rt.out.error_line(&format!("ep9rt: Ep9.serve: {text}"));
     let headers: [Pair<'_>; 1] = [(b"content-type", TEXT_PLAIN_NODE)];
     send(
         rt,

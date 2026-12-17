@@ -8,7 +8,8 @@
 //   n.stop(id)        stops the server `id`
 //   n.respond(token, status, body, list)   the answer of the request `token`; nothing when that
 //                     request waits for no answer
-//   n.fail(token, text)   the 500 answer and one line on stderr
+//   n.fail(token, text)   one line on stderr and the 500 answer; only the line when that request
+//                     waits for no answer
 //   n.serveRequest, n.takeResponse   entries of the record of lib/fetch.js: a Request on
 //                     checked values; the record of a Response with its body taken
 // It runs after user code, so it reads no global and no prototype that user code can change

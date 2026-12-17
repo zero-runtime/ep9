@@ -241,7 +241,8 @@ fn s3_broken_records_and_tokens() {
         token,
         token,
         token,
-        "no error undefined\n",
+        // A late error: the report, and no answer.
+        "ep9rt: Ep9.serve: a: 1\nno error undefined\n",
         "no error undefined\n",
         "TypeError: ep9_rt: Ep9.serve has no such server\n",
         "TypeError: ep9: the request is closed\n",
