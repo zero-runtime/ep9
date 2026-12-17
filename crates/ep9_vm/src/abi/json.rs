@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! Cx::json_quote_into   QuoteJSONString (§25.5.2.3) of a flat string, appended   quote, keys
-//! Cx::json_push_flat    the units of a flat string, appended as they are         numbers, rawJSON
+//! Cx::json_push_flat    the units of a flat string, appended as they are         rawJSON
 //! Cx::json_text_finish  the string of the text                                   the result
 //! ```
 //!
@@ -74,7 +74,7 @@ impl<'s> Cx<'s> {
 use super::{JsKey, JsObject};
 use crate::frame::HOLE;
 use crate::object::{self, attr};
-use crate::{call, key, kinds, property, props, shape, symbol};
+use crate::{call, key, kinds, property, props, shape, shape_cache, symbol};
 
 impl<'s> Cx<'s> {
     /// SerializeJSONObject ( state, value ) (§25.5.2.5) steps 6 and 8 for a `state` with no
@@ -165,5 +165,177 @@ impl<'s> Cx<'s> {
             member(self, Self::local(k), Self::local(v))?;
         }
         Ok(true)
+    }
+}
+
+// ---- numbers (H20 part 2; route JSON-NUM-DIRECT) --------------------------------------------
+
+impl<'s> Cx<'s> {
+    /// Appends Number::toString(`n`, 10) (§6.1.6.1.20) to `out`: the text that the steps
+    /// [`Cx::to_string`], [`Cx::flatten`] and [`Cx::json_push_flat`] append, with no string
+    /// cell. The digits of an int32 go in place; a double goes through a buffer on the stack,
+    /// and the isolate keeps the texts of some doubles for the next time.
+    /// `false`, and nothing is appended, if `n` is not a Number or the human fast paths are off
+    /// (FASTDIFF row `json-number`): the caller runs those steps. Not a GC point.
+    ///
+    /// ```
+    /// # use ep9_vm::{Isolate, IsolateConfig, JsonText, Local};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// let t = iso
+    ///     .with_cx(|cx| {
+    ///         let mut out = JsonText::new();
+    ///         assert!(cx.json_push_number(Local::int32(-120), &mut out));
+    ///         out.push_ascii(b" ");
+    ///         assert!(cx.json_push_number(Local::number(1.5e-7), &mut out));
+    ///         let r = cx.json_text_finish(out)?;
+    ///         cx.to_rust_string(r)
+    ///     })
+    ///     .unwrap();
+    /// assert_eq!(t, "-120 1.5e-7");
+    /// ```
+    pub fn json_push_number(&self, n: Local<'s>, out: &mut JsonText) -> bool {
+        if !call::human_fast_paths(self.rt()) {
+            return false;
+        }
+        if let Some(i) = n.as_int32() {
+            out.push_int(i);
+        } else if let Some(d) = n.as_number() {
+            shape_cache::json::push_double(self.rt(), d, out);
+        } else {
+            return false;
+        }
+        call::fast_hit!(24);
+        true
+    }
+}
+
+// ---- the member walk with the key text of the shape (H20 part 2; route JSON-KEY-FAST) -------
+
+impl<'s> Cx<'s> {
+    /// [`Cx::json_members`], with the finished text of each key: `member(cx, P, text, Get(o,
+    /// P))`, where `text` is `,` + QuoteJSONString(P) (§25.5.2.3) + `:` in one-byte units, or
+    /// `None` if there is no such text (then `member` quotes P itself). K, each Get, the
+    /// polls, the errors and the objects that the walk declines are those of `json_members`.
+    /// GC point (`[[Get]]`, `member`).
+    ///
+    /// A human fast path (FASTDIFF row `json-key-text`). The isolate keeps K and the text per
+    /// shape from the second object of a shape on, until the next collection; the first one,
+    /// a shape with more than 256 keys or 8 KiB of key text, and a full table take
+    /// `json_members` (every `text` is `None`). `text` stays readable while `member` runs,
+    /// whatever user code it calls.
+    ///
+    /// ```
+    /// # use ep9_vm::{Isolate, IsolateConfig, Local};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// let texts = iso
+    ///     .with_cx(|cx| {
+    ///         let o = cx.new_object();
+    ///         cx.set(o, "a\"b", Local::int32(1), true)?;
+    ///         let mut texts = Vec::new();
+    ///         for _ in 0..2 {
+    ///             assert!(cx.json_shape_members(o, |_, _, text, _| {
+    ///                 texts.push(text.map(<[u8]>::to_vec));
+    ///                 Ok(())
+    ///             })?);
+    ///         }
+    ///         Ok(texts)
+    ///     })
+    ///     .unwrap();
+    /// assert_eq!(texts, [None, Some(br#","a\"b":"#.to_vec())]);
+    /// ```
+    pub fn json_shape_members(
+        &mut self,
+        o: impl Into<Local<'s, JsObject>>,
+        mut member: impl FnMut(&mut Self, Local<'s, JsKey>, Option<&[u8]>, Local<'s>) -> JsResult<()>,
+    ) -> JsResult<bool> {
+        let o = o.into();
+        let ob = o.bits();
+        // The guards of `json_members`.
+        if kinds::cell_kind(ob) != kinds::OBJECT.get()
+            || object::has_elements_cell(ob)
+            || !call::human_fast_paths(self.rt())
+        {
+            return Ok(false);
+        }
+        // S, held in this Rust local for the whole walk: its ShapeId and its keys stay.
+        let s = shape::shape_of(ob);
+        if shape::is_dictionary(s) {
+            return Ok(false);
+        }
+        // This walk's own reference: user code in `member` can collect, which empties the table.
+        let Some(text) = shape_cache::json::text_of(self.rt(), s) else {
+            return self.json_members(o, |cx, k, v| member(cx, k, None, v));
+        };
+        call::fast_hit!(13);
+        call::fast_hit!(25);
+        // EnumerableOwnProperties step 3: the polls of the keys, in one step when the budget
+        // does not end in them.
+        let polls = text.polls;
+        if self.cx.budget > polls.into() {
+            self.cx.budget -= i64::from(polls);
+        } else {
+            for _ in 0..polls {
+                self.poll_interrupt()?;
+            }
+        }
+        for key in &text.keys {
+            // SerializeJSONObject step 8: the poll of each key of K.
+            self.poll_interrupt()?;
+            let k = shape::key_at(s, key.index.into());
+            // Step 8.a, SerializeJSONProperty step 1: Get(O, P), as in `json_members`.
+            let fast = if shape::shape_of(ob) == s && !key.accessor {
+                props::field_get(ob, s, key.field.into())
+            } else {
+                HOLE
+            };
+            let v = if fast != HOLE {
+                fast
+            } else {
+                property::get(self.cx, ob, k)?
+            };
+            member(self, Self::local(k), text.of(key), Self::local(v))?;
+        }
+        Ok(true)
+    }
+}
+
+// ---- the toJSON that is not there (H20 part 2; route JSON-KEY-FAST) -------------------------
+
+impl<'s> Cx<'s> {
+    /// True if GetV(`v`, "toJSON") (SerializeJSONProperty step 2.a, §25.5.2.2) is surely
+    /// undefined and runs no user code, so the caller can leave steps 2.a-b out for this value
+    /// now. `v` is then a plain object or an Array, so it has none of the internal slots of
+    /// step 4 and is not callable. `false` says nothing: the caller takes the steps. GC point.
+    ///
+    /// A human fast path (FASTDIFF row `json-no-tojson`), for a plain object or an Array that
+    /// is not in dictionary mode: from the second object of a shape on, the isolate knows per
+    /// shape that the object and its prototype chain have no "toJSON". It is true until a
+    /// prototype on the chain changes, or the next collection; then the chain is looked at
+    /// again. A key that user code adds to `v` gives it another shape.
+    ///
+    /// ```
+    /// # use ep9_vm::{Isolate, IsolateConfig};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// iso.with_cx(|cx| {
+    ///     let proto = cx.new_object();
+    ///     let o = cx.new_object_with_proto(proto);
+    ///     assert!(!cx.json_lacks_to_json(o.value()));
+    ///     assert!(cx.json_lacks_to_json(o.value()));
+    ///     cx.set(proto, "toJSON", o, true)?;
+    ///     assert!(!cx.json_lacks_to_json(o.value()));
+    ///     Ok(())
+    /// })
+    /// .unwrap();
+    /// ```
+    pub fn json_lacks_to_json(&mut self, v: Local<'s>) -> bool {
+        let b = v.bits();
+        let k = kinds::cell_kind(b);
+        let lacks = (k == kinds::OBJECT.get() || k == kinds::ARRAY.get())
+            && call::human_fast_paths(self.rt())
+            && shape_cache::json::lacks_to_json(self.rt(), shape::shape_of(b));
+        if lacks {
+            call::fast_hit!(26);
+        }
+        lacks
     }
 }

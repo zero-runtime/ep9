@@ -429,6 +429,37 @@ const INVENTORY: &[FastPath] = &[
                new promise; off: thenFinally and catchFinally, PromiseResolve, the value \
                closure and 2 calls of then",
     },
+    // ---- JSON-NUM-DIRECT (the switch) ----
+    FastPath {
+        id: "json-number",
+        site: "crates/ep9_vm/src/abi/json.rs json_push_number (from ep9_builtins \
+               json/stringify.rs write_value)",
+        off: Off::Switch,
+        what: "Number::toString of a finite number in JSON.stringify: the digits of an int32 \
+               go into the text in place, a double through a buffer on the stack; off: a \
+               string cell (Cx::to_string), then its copy",
+    },
+    // ---- JSON-KEY-FAST (the switch) ----
+    FastPath {
+        id: "json-key-text",
+        site: "crates/ep9_vm/src/abi/json.rs json_shape_members, \
+               crates/ep9_vm/src/shape_cache/json.rs (from ep9_builtins \
+               json/stringify.rs serialize_object)",
+        off: Off::Switch,
+        what: "the json-members walk with K and the quoted keys from a table by ShapeId, from \
+               the second object of a shape on until the next collection; off: \
+               EnumerableOwnProperties, Get of each key, QuoteJSONString(P)",
+    },
+    FastPath {
+        id: "json-no-tojson",
+        site: "crates/ep9_vm/src/abi/json.rs json_lacks_to_json, \
+               crates/ep9_vm/src/shape_cache/json.rs (from ep9_builtins \
+               json/stringify.rs resolve)",
+        off: Off::Switch,
+        what: "SerializeJSONProperty step 2.a for a plain object or an Array whose shape and \
+               prototype chain have no toJSON, guarded by the chain's validity cell; off: \
+               GetV(value, \"toJSON\")",
+    },
 ];
 
 /// Prints `typeof this`, the count and the joined arguments (the forwarded callee).
@@ -2669,6 +2700,85 @@ const CASES: &[Case] = &[
                   then0.call(w, function () { back(); print(out.join()); });\n\
                 });\n\
               });",
+        spec: None,
+    },
+    // ---- json-number ----
+    Case {
+        path: "json-number",
+        name: "int32 and double edges in a one-byte and a two-byte text, with a gap and a replacer",
+        src: "var v = [0, -0, 2147483647, 2147483648, -2147483648, -2147483649, 4294967295, 1e21, 1e20, 1e-6, 1e-7, 5e-324, 1.7976931348623157e308, -1.5, 0.1, 900719925474099.25, NaN, Infinity];\n\
+              for (var e = 1; e < 1e22; e *= 10) v.push(e - 1, e, -e, e + 1);\n\
+              var out = [JSON.stringify(v), JSON.stringify(['\\u4e2d', v]), JSON.stringify({ a: v, b: 7 }, null, 1)];\n\
+              out.push(JSON.stringify(v, function (k, x) { return typeof x === 'number' ? x / 3 : x; }), JSON.stringify({ 1: 2, a: 3.25 }, [1, 'a']), JSON.stringify(12), JSON.stringify(-0.5));\n\
+              print(out.join('|'));",
+        spec: None,
+    },
+    Case {
+        path: "json-number",
+        name: "number wrappers, raw JSON numbers, numbers from toJSON, random doubles that repeat",
+        src: "var n = new Number(3); n.valueOf = function () { return 4.5; };\n\
+              var out = [JSON.stringify([n, new Number(-7), JSON.rawJSON('1e1000'), { toJSON: function () { return 0.125; } }])];\n\
+              var s = 1, a = []; function r() { s ^= s << 13; s ^= s >>> 17; s ^= s << 5; return s >>> 0; }\n\
+              for (var i = 0; i < 60; i++) a.push(r() / 1000, r() / r(), r() * r(), r() - 2147483648, a[i] || 0);\n\
+              out.push(JSON.stringify(a), JSON.stringify(a) === JSON.stringify(a.map(function (x) { return JSON.rawJSON(String(x)); })));\n\
+              print(out.join('|'));",
+        spec: None,
+    },
+    // ---- json-key-text ----
+    Case {
+        path: "json-key-text",
+        name: "many objects of one shape: escapes, two-byte keys, accessors, symbols, a gap, undefined members",
+        src: "var s = Symbol('s'), n = 0;\n\
+              function make(i) { var o = { a: i, 'q\"\\n': 's' + i, u: undefined, '\\u4e2d': i, '\\ud800': null, '\\u00e9': true, '': [] }; o[s] = 1; Object.defineProperty(o, 'h', { value: 1, enumerable: false, configurable: true }); Object.defineProperty(o, 'g', { get: function () { n++; return this.a; }, enumerable: true, configurable: true }); o.z = { a: i, b: { a: -i } }; return o; }\n\
+              var v = []; for (var i = 0; i < 6; i++) v.push(make(i));\n\
+              var out = [JSON.stringify(v), JSON.stringify(v, null, 2), JSON.stringify(v, null, '\\u4e2d'), n];\n\
+              class C { #p = 1; constructor(i) { this.x = i; this.y = this.#p; } } out.push(JSON.stringify([new C(1), new C(2), new C(3)]));\n\
+              delete v[2].a; v[3]['q\"\\n'] = undefined; v[4].more = 1; Object.defineProperty(v[5], 'a', { enumerable: false });\n\
+              out.push(JSON.stringify(v), JSON.stringify(v, ['a', 'q\"\\n']), JSON.stringify(v, function (k, x) { return k === 'z' ? undefined : x; }));\n\
+              print(out.join('|'));",
+        spec: None,
+    },
+    Case {
+        path: "json-key-text",
+        name: "user code in the walk of a shape that has a text: the object, its shape and the table change",
+        src: "var out = [], log = [];\n\
+              function make(i, f) { return { a: i, b: { toJSON: function (k) { log.push(k + i); if (f) f(this); return i; } }, c: i, d: 'd' }; }\n\
+              function run(f) { var v = [make(0), make(1), make(2)], o = make(3, function () { f(o); }); v.push(o, make(4)); for (var r = 0; r < 2; r++) { try { out.push(JSON.stringify(v)); } catch (e) { out.push(e.name); } } }\n\
+              run(function (o) { delete o.c; }); run(function (o) { o.c = 'new'; o.e = 1; }); run(function (o) { o.x = 1; delete o.x; o.d = 'again'; });\n\
+              run(function (o) { Object.defineProperty(o, 'c', { get: function () { return 'got'; } }); }); run(function (o) { Object.defineProperty(o, 'd', { enumerable: false }); });\n\
+              run(function (o) { Object.setPrototypeOf(o, { c: 'proto' }); delete o.c; }); run(function (o) { out.push(JSON.stringify([make(7), make(8), make(9)])); });\n\
+              run(function (o) { for (var i = 0; i < 40; i++) { var x = { a: 1 }; x['k' + i] = 1; JSON.stringify([x, x]); } }); run(function (o) { throw new RangeError('x'); }); run(function (o) { o.c = o; });\n\
+              print(out.join('|'), log.join());",
+        spec: None,
+    },
+    // ---- json-no-tojson ----
+    Case {
+        path: "json-no-tojson",
+        name: "toJSON that comes and goes between the calls: on the object, a class, the realm's prototypes, a getter, a new prototype",
+        src: "var out = [], n = 0, OP = Object.prototype, AP = Array.prototype;\n\
+              class B { constructor(i) { this.i = i; } } class D extends B {}\n\
+              function all() { var v = []; for (var i = 0; i < 4; i++) v.push({ a: i, b: [i, [i]] }, new D(i), [{ c: i }], Object.create(null), Object.create({ z: 1 })); return v; }\n\
+              var v = all(); function go() { var s; try { s = JSON.stringify(v); } catch (e) { s = e.name; } out.push(s, n); n = 0; }\n\
+              function tj(k) { n++; return typeof this + k; }\n\
+              go(); [OP, AP, B.prototype, D.prototype, v[0], v[2], Object.getPrototypeOf(v[4])].forEach(function (p) { p.toJSON = tj; go(); delete p.toJSON; go(); p.toJSON = 3; go(); delete p.toJSON; });\n\
+              [OP, AP, B.prototype].forEach(function (p) { Object.defineProperty(p, 'toJSON', { get: function () { n++; return undefined; }, configurable: true }); go(); delete p.toJSON; go(); });\n\
+              Object.setPrototypeOf(B.prototype, { toJSON: tj }); go(); Object.setPrototypeOf(B.prototype, new Proxy({}, { get: function (t, k) { n += String(k).length; return undefined; } })); go(); Object.setPrototypeOf(B.prototype, null); go();\n\
+              Object.setPrototypeOf(AP, { toJSON: tj }); go(); Object.setPrototypeOf(AP, OP); go(); for (var i = 0; i < 9; i++) { OP['x' + i] = i; go(); delete OP['x' + i]; } go();\n\
+              print(out.join('|'));",
+        spec: None,
+    },
+    Case {
+        path: "json-no-tojson",
+        name: "toJSON that user code adds or deletes in the walk; other kinds, wrappers and a replacer",
+        src: "var out = [], OP = Object.prototype, AP = Array.prototype;\n\
+              function go(f, r) { var v = []; for (var i = 0; i < 3; i++) v.push({ a: i, b: [] }); v.push({ get g() { f(v); return { h: 1 }; } }); for (i = 0; i < 3; i++) v.push({ a: i, b: [i] }); try { out.push(JSON.stringify(v, r), JSON.stringify(v, r)); } catch (e) { out.push(e.name); } delete OP.toJSON; delete AP.toJSON; }\n\
+              function name(k) { return 'J' + k; } function pass(k, x) { return x; }\n\
+              go(function () {}); go(function () { OP.toJSON = name; }); go(function () { AP.toJSON = name; }); go(function (v) { v[5].toJSON = name; }); go(function (v) { v[5].b.toJSON = name; }); go(function (v) { Object.setPrototypeOf(v[6], { toJSON: name }); });\n\
+              go(function () { OP.toJSON = name; }, pass); go(function () { OP.toJSON = function () { delete OP.toJSON; return 'once'; }; }); go(function () { throw new RangeError('x'); });\n\
+              BigInt.prototype.toJSON = function () { return 'big' + this; }; go(function (v) { v[4].a = 5n; }); delete BigInt.prototype.toJSON; go(function (v) { v[4].a = 5n; });\n\
+              Number.prototype.toJSON = name; out.push(JSON.stringify([1, new Number(2), { a: 3 }])); delete Number.prototype.toJSON;\n\
+              class L extends Array { toJSON() { return this.length; } } out.push(JSON.stringify([L.of(1, 2), L.of(3), [4], new Date(0), function () {}, (function () { return arguments; })(5), new Map(), new Uint8Array(2)]));\n\
+              print(out.join('|'));",
         spec: None,
     },
 ];

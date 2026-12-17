@@ -394,3 +394,6 @@ mod tier;
 
 // T1 stage S4b PR 4a: the step entry and RuntimeTable entries 14-19 (t1_step.rs). At the file end.
 mod t1_step;
+
+// JSON-KEY-FAST (`shape_cache/json.rs`, `abi/json.rs`): at the file end.
+mod json_shapes;

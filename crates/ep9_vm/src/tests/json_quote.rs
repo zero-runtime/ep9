@@ -591,3 +591,80 @@ fn the_process_body_is_the_forced_one_and_matches_the_reference() {
         check_utf16(&[k], &s, "process body");
     }
 }
+
+/// JSON-NUM-DIRECT: `Cx::json_push_number` appends Number::toString of an int32 (each power of
+/// 10 and 2 with its neighbors, the int32 edges) and of a double (edges and 100,000 random bit
+/// patterns) after the text that is there, one-byte and two-byte; the steps of
+/// `Cx::to_string` give the same text. Anything else, and the fast paths off: nothing.
+#[test]
+fn cx_pushes_the_digits_of_each_number() {
+    super::json_shapes::in_time(|| {
+        let mut ints = vec![0, 1, -1, 9, i32::MAX, i32::MIN, i32::MAX - 1, i32::MIN + 1];
+        for base in [2i32, 10] {
+            let mut p = 1i32;
+            while let Some(n) = p.checked_mul(base) {
+                p = n;
+                ints.extend([p - 1, p, p + 1, -p - 1, -p, 1 - p]);
+            }
+        }
+        let mut g = Lcg(0x0d16_1755);
+        ints.extend((0..10_000).map(|_| ((g.next() << 1) as i32) >> g.below(32)));
+        let mut doubles = vec![
+            -0.0,
+            0.1,
+            1e21,
+            1e20,
+            1e-6,
+            1e-7,
+            5e-324,
+            f64::MAX,
+            f64::MIN_POSITIVE,
+            // 900719925474099.25: two shortest texts, and the even digit wins.
+            3_602_879_701_896_397.0 / 4.0,
+            2_147_483_648.0,
+            -2_147_483_649.0,
+            1.5,
+            -0.0000012345678901234567,
+        ];
+        doubles.extend(
+            (0..100_000).map(|_| f64::from_bits((g.next() << 33) ^ (g.next() << 16) ^ g.next())),
+        );
+        doubles.retain(|d| d.is_finite());
+        let mut iso = isolate(config(Dispatch::DEFAULT, false));
+        iso.with_cx(|cx| {
+            // The Rust text of an integer is its Number::toString.
+            for start in starts() {
+                let (mut out, mut want) = (copy(&start), start.to_utf16());
+                for &i in &ints {
+                    assert!(cx.json_push_number(Local::int32(i), &mut out));
+                    want.extend(i.to_string().encode_utf16());
+                }
+                assert!(out.to_utf16() == want, "int32 digits");
+                assert_eq!(out.is_two_byte(), start.is_two_byte());
+                for (k, &d) in doubles.iter().enumerate() {
+                    let (mut out, mut want) = (copy(&start), start.to_utf16());
+                    assert!(cx.json_push_number(Local::number(d), &mut out));
+                    want.extend(crate::numconv::number_to_string(d).encode_utf16());
+                    assert!(out.to_utf16() == want, "{d:e}");
+                    if k < 200 {
+                        let s = cx.to_string(Local::number(d))?;
+                        let s = cx.to_rust_string(s)?;
+                        assert_eq!(s, crate::numconv::number_to_string(d));
+                    }
+                }
+                let (mut out, want) = (copy(&start), start.to_utf16());
+                let text = cx.new_string("1")?;
+                for v in [Local::undefined(), Local::null(), text.value()] {
+                    assert!(!cx.json_push_number(v, &mut out));
+                }
+                cx.set_human_fast_paths(false);
+                assert!(!cx.json_push_number(Local::int32(5), &mut out));
+                assert!(!cx.json_push_number(Local::number(0.5), &mut out));
+                cx.set_human_fast_paths(true);
+                assert!(out.to_utf16() == want, "nothing is appended");
+            }
+            Ok(())
+        })
+        .unwrap();
+    });
+}

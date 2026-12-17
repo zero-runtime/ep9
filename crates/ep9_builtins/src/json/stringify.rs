@@ -5,13 +5,14 @@
 //! ```text
 //! stringify   replacer: a function, or an array -> PropertyList (a ScratchList of keys)
 //!             space -> gap (at most 10 code units)
-//!             SerializeJSONProperty(wrapper, "") ─┐
+//!             SerializeJSONProperty(wrapper, "") ─┐   (no wrapper with no function)
 //!   property    Get, toJSON, the replacer, unwrap ├─ object -> serialize_object ─┐
 //!               primitives -> the text            └─ array  -> serialize_array  ─┴─ property
 //!               a raw JSON object -> its `rawJSON` string, as it is (json-parse-with-source)
 //!   object      no PropertyList, no ReplacerFunction, a plain object: K and each Get from the
-//!               shape and the fields (Cx::json_members); else EnumerableOwnProperties and Get
-//!               (or the PropertyList); then the same member steps for each key (`member`)
+//!               shape and the fields, the quoted key from the shape's text
+//!               (Cx::json_shape_members); else EnumerableOwnProperties and Get (or the
+//!               PropertyList); then the same member steps for each key (`member`)
 //! state       out: the text so far (a JsonText: one-byte until the first code unit above
 //!             0xFF, then two-byte; no Values), indent depth, the cycle stack (a ScratchList:
 //!             the objects being serialized, innermost last)
@@ -27,8 +28,10 @@
 //!
 //! A string is quoted by `Cx::json_quote_into` (OXC-PERF wave 3 W3-JSON-QUOTE): the VM reads
 //! the flat payload in place and writes the escapes into the text with a SIMD body (no call
-//! per code unit); numbers and raw JSON text go in with `Cx::json_push_flat`, and the result
-//! is one copy of the one-byte text (`Cx::json_text_finish`).
+//! per code unit); toJSON is not read while `Cx::json_lacks_to_json` says that the object and
+//! its prototype chain have none (JSON-KEY-FAST); the digits of a number go into the text with no string cell
+//! (`Cx::json_push_number`), raw JSON text goes in with `Cx::json_push_flat`, and the result is
+//! one copy of the one-byte text (`Cx::json_text_finish`).
 
 use ep9_vm::{
     Args, Cx, JsKey, JsObject, JsResult, JsString, JsonText, Local, ObjectClass, ScratchList,
@@ -59,10 +62,10 @@ struct State<'s, 'l> {
     depth: usize,
     /// `[[Gap]]`.
     gap: Vec<u16>,
-    /// The key `toJSON`.
-    to_json: Local<'s, JsKey>,
-    /// The key `rawJSON`.
-    raw_json: Local<'s, JsKey>,
+    /// The key `toJSON`, made at its first use.
+    to_json: Option<Local<'s, JsKey>>,
+    /// The key `rawJSON`, made at its first use.
+    raw_json: Option<Local<'s, JsKey>>,
     /// The text.
     out: JsonText,
     /// The text grew longer than MAX_STRING_LENGTH (`out` is then dropped). It stays set;
@@ -169,17 +172,22 @@ pub(super) fn stringify<'s>(
         Vec::new()
     };
     // 10. Let wrapper be OrdinaryObjectCreate(%Object.prototype%).
-    let wrapper = cx.new_object();
     // 11. Perform ! CreateDataPropertyOrThrow(wrapper, the empty String, value).
-    let empty = cx.key("");
-    cx.create_data_property_or_throw(wrapper, empty, value)?;
+    // Only a ReplacerFunction sees the wrapper (it is the `this` of its first call), so with
+    // none no wrapper is made: the Get of step 13 gives value.
+    let wrapper = if replacer_function.is_undefined() {
+        None
+    } else {
+        let wrapper = cx.new_object();
+        let empty = cx.key("");
+        cx.create_data_property_or_throw(wrapper, empty, value)?;
+        Some(wrapper)
+    };
     // 12. Let state be the JSON Serialization Record { [[ReplacerFunction]]: ReplacerFunction,
     //     [[Stack]]: stack, [[Indent]]: indent, [[Gap]]: gap, [[PropertyList]]: PropertyList }.
     // The stack list comes after the property list (both LIFO), and only the stack gets
     // pushes from here on.
     let stack = cx.scratch_list();
-    let to_json = cx.key("toJSON");
-    let raw_json = cx.key("rawJSON");
     let mut state = State {
         replacer_function,
         property_list: has_property_list.then_some((&property_list, property_count)),
@@ -187,13 +195,14 @@ pub(super) fn stringify<'s>(
         stack_len: 0,
         depth: 0,
         gap,
-        to_json,
-        raw_json,
+        to_json: None,
+        raw_json: None,
         out: JsonText::new(),
         overflow: false,
     };
     // 13. Return ? SerializeJSONProperty(state, the empty String, wrapper).
-    if !serialize_property(cx, &mut state, Name::Key(empty), wrapper)? {
+    let value = resolve(cx, &mut state, Name::Root, wrapper, value)?;
+    if !write_value(cx, &mut state, value)? {
         return Ok(Local::undefined());
     }
     if state.overflow {
@@ -202,9 +211,11 @@ pub(super) fn stringify<'s>(
     Ok(cx.json_text_finish(state.out)?.value())
 }
 
-/// The name of a property: a key, or an array index (made into a key only when JS sees it).
+/// The name of a property: a key, the empty String of the wrapper, or an array index (the
+/// last two are made into a key only when JS sees it).
 #[derive(Clone, Copy)]
 enum Name<'s> {
+    Root,
     Key(Local<'s, JsKey>),
     Index(u64),
 }
@@ -212,21 +223,24 @@ enum Name<'s> {
 impl<'s> Name<'s> {
     fn key(self, cx: &mut Cx<'s>) -> Local<'s, JsKey> {
         match self {
+            Name::Root => cx.key(""),
             Name::Key(k) => k,
             Name::Index(i) => index_key(cx, i),
         }
     }
 }
 
-/// SerializeJSONProperty ( state, key, holder ) (§25.5.2.2): appends the text of the value
-/// and gives true, or appends nothing and gives false (the spec's undefined).
-fn serialize_property<'s>(
+/// SerializeJSONProperty ( state, ! ToString(𝔽(index)), holder ) (§25.5.2.2): appends the text
+/// of the value and gives true, or appends nothing and gives false (the spec's undefined).
+fn serialize_index<'s>(
     cx: &mut Cx<'s>,
     state: &mut State<'s, '_>,
-    key: Name<'s>,
+    index: u64,
     holder: Local<'s, JsObject>,
 ) -> JsResult<bool> {
-    let value = property_value(cx, state, key, holder)?;
+    // 1. Let value be ? Get(holder, key).
+    let value = cx.get_index(holder, index)?;
+    let value = resolve(cx, state, Name::Index(index), Some(holder), value)?;
     write_value(cx, state, value)
 }
 
@@ -235,46 +249,37 @@ fn serialize_property<'s>(
 #[derive(Clone, Copy)]
 enum Resolved<'s> {
     Value(Local<'s>),
+    /// A plain object or an Array (`Cx::json_lacks_to_json`): no wrapper, no raw JSON object,
+    /// not callable, no proxy. So steps 4-10 do nothing with it, and step 11 takes it.
+    Plain(Local<'s, JsObject>),
     Raw(Local<'s, JsString>),
 }
 
-/// SerializeJSONProperty steps 1-4: the value after Get, toJSON, the replacer and the
-/// unwrap of a Number, String or Boolean object, or the text of a raw JSON object.
-fn property_value<'s>(
-    cx: &mut Cx<'s>,
-    state: &mut State<'s, '_>,
-    key: Name<'s>,
-    holder: Local<'s, JsObject>,
-) -> JsResult<Resolved<'s>> {
-    // 1. Let value be ? Get(holder, key).
-    let value = match key {
-        Name::Key(k) => cx.get(holder, k)?,
-        Name::Index(i) => cx.get_index(holder, i)?,
-    };
-    resolve(cx, state, key, holder, value)
-}
-
-/// SerializeJSONProperty steps 2-4 on `value`, the result of step 1 (Get(holder, key)).
+/// SerializeJSONProperty steps 2-4 on `value`, the result of step 1 (Get(holder, key)): the
+/// value after toJSON, the replacer and the unwrap of a Number, String or Boolean object, or
+/// the text of a raw JSON object. `holder` is `None` only with no ReplacerFunction.
 fn resolve<'s>(
     cx: &mut Cx<'s>,
     state: &mut State<'s, '_>,
     key: Name<'s>,
-    holder: Local<'s, JsObject>,
+    holder: Option<Local<'s, JsObject>>,
     mut value: Local<'s>,
 ) -> JsResult<Resolved<'s>> {
-    // 2. If value is an Object or value is a BigInt, then
-    if value.is_object() || cx.is_bigint(value) {
-        // a. Let toJSON be ? GetV(value, "toJSON").
-        let to_json = cx.get_v(value, state.to_json)?;
-        // b. If IsCallable(toJSON) is true, then set value to ? Call(toJSON, value, « key »).
-        if to_json.is_callable() {
-            let k = key.key(cx);
-            value = cx.call(to_json, value, &[k.into()])?;
+    // 2. If value is an Object or value is a BigInt, then (steps a-b do nothing for an object
+    //    that has no toJSON, and JSON-KEY-FAST knows most of them by the shape)
+    if let Some(o) = value.as_object() {
+        if !cx.json_lacks_to_json(value) {
+            value = apply_to_json(cx, state, key, value)?;
+        } else if state.replacer_function.is_undefined() {
+            return Ok(Resolved::Plain(o));
         }
+    } else if cx.is_bigint(value) {
+        value = apply_to_json(cx, state, key, value)?;
     }
     // 3. If state.[[ReplacerFunction]] is not undefined, then set value to
     //    ? Call(state.[[ReplacerFunction]], holder, « key, value »).
     if !state.replacer_function.is_undefined() {
+        let holder = holder.expect("a ReplacerFunction gets a holder");
         let k = key.key(cx);
         value = cx.call(state.replacer_function, holder, &[k.into(), value])?;
     }
@@ -285,7 +290,8 @@ fn resolve<'s>(
     if let Some(o) = value.as_object()
         && cx.object_class(o) == Some(ObjectClass::RawJson)
     {
-        let raw = cx.get(o, state.raw_json)?;
+        let name = *state.raw_json.get_or_insert_with(|| cx.key("rawJSON"));
+        let raw = cx.get(o, name)?;
         let raw = raw
             .as_string()
             .expect("the rawJSON property of a raw JSON object");
@@ -312,12 +318,30 @@ fn resolve<'s>(
     Ok(Resolved::Value(value))
 }
 
-/// True if SerializeJSONProperty gives a text for `value` (from `property_value`), not
+/// SerializeJSONProperty steps 2.a-b on the Object or BigInt `value`.
+fn apply_to_json<'s>(
+    cx: &mut Cx<'s>,
+    state: &mut State<'s, '_>,
+    key: Name<'s>,
+    value: Local<'s>,
+) -> JsResult<Local<'s>> {
+    // a. Let toJSON be ? GetV(value, "toJSON").
+    let name = *state.to_json.get_or_insert_with(|| cx.key("toJSON"));
+    let to_json = cx.get_v(value, name)?;
+    // b. If IsCallable(toJSON) is true, then set value to ? Call(toJSON, value, « key »).
+    if to_json.is_callable() {
+        let k = key.key(cx);
+        return cx.call(to_json, value, &[k.into()]);
+    }
+    Ok(value)
+}
+
+/// True if SerializeJSONProperty gives a text for `value` (from `resolve`), not
 /// undefined: what `write_value` gives true for. A BigInt counts: `write_value` throws its
 /// TypeError (step 10), which must not be skipped as an undefined member.
 fn has_text(cx: &Cx<'_>, value: Resolved<'_>) -> bool {
     let value = match value {
-        Resolved::Raw(_) => return true,
+        Resolved::Raw(_) | Resolved::Plain(_) => return true,
         Resolved::Value(v) => v,
     };
     value.is_null()
@@ -329,7 +353,7 @@ fn has_text(cx: &Cx<'_>, value: Resolved<'_>) -> bool {
 }
 
 /// SerializeJSONProperty step 4.a's text, or steps 5-12: appends the text of `value` (from
-/// `property_value`) and gives true, or appends nothing and gives false (the spec's
+/// `resolve`) and gives true, or appends nothing and gives false (the spec's
 /// undefined).
 fn write_value<'s>(
     cx: &mut Cx<'s>,
@@ -339,6 +363,10 @@ fn write_value<'s>(
     let value = match value {
         Resolved::Raw(s) => {
             push_string(cx, state, s)?;
+            return Ok(true);
+        }
+        Resolved::Plain(o) => {
+            serialize_container(cx, state, o)?;
             return Ok(true);
         }
         Resolved::Value(v) => v,
@@ -362,9 +390,11 @@ fn write_value<'s>(
     if let Some(n) = value.as_number() {
         // a. If value is finite, return ! ToString(value). b. Return "null".
         if n.is_finite() {
-            let s = cx.to_string(value)?;
-            let flat = cx.flatten(s)?;
-            cx.json_push_flat(flat, &mut state.out);
+            if !cx.json_push_number(value, &mut state.out) {
+                let s = cx.to_string(value)?;
+                let flat = cx.flatten(s)?;
+                cx.json_push_flat(flat, &mut state.out);
+            }
         } else {
             push_ascii(cx, state, "null")?;
         }
@@ -378,18 +408,27 @@ fn write_value<'s>(
     if let Some(o) = value.as_object()
         && !o.is_callable()
     {
-        // a. Let isArray be ? IsArray(value).
-        // b. If isArray is true, return ? SerializeJSONArray(state, value).
-        // c. Return ? SerializeJSONObject(state, value).
-        if cx.is_array_or_throw(o)? {
-            serialize_array(cx, state, o)?;
-        } else {
-            serialize_object(cx, state, o)?;
-        }
+        serialize_container(cx, state, o)?;
         return Ok(true);
     }
     // 12. Return undefined.
     Ok(false)
+}
+
+/// SerializeJSONProperty step 11 on the object `value`, which is not callable.
+fn serialize_container<'s>(
+    cx: &mut Cx<'s>,
+    state: &mut State<'s, '_>,
+    value: Local<'s, JsObject>,
+) -> JsResult<()> {
+    // a. Let isArray be ? IsArray(value).
+    // b. If isArray is true, return ? SerializeJSONArray(state, value).
+    // c. Return ? SerializeJSONObject(state, value).
+    if cx.is_array_or_throw(value)? {
+        serialize_array(cx, state, value)
+    } else {
+        serialize_object(cx, state, value)
+    }
 }
 
 /// The cycle check and push of SerializeJSONObject and SerializeJSONArray steps 1-2, after
@@ -447,13 +486,15 @@ fn serialize_object<'s>(
     //    first.)
     state.out.push_ascii(b"{");
     let mut any = false;
-    // Steps 6 and 8 from the shape (JSON-STRINGIFY-FAST, `Cx::json_members`): K and each
-    // Get(value, P) are read from the shape and the fields of a plain object; each member
-    // then takes the steps below (`member`). Not with a PropertyList (its K is the list) or
+    // Steps 6 and 8 from the shape (JSON-STRINGIFY-FAST and JSON-KEY-FAST,
+    // `Cx::json_shape_members`): K and each Get(value, P) are read from the shape and the
+    // fields of a plain object, and the quoted key from the shape's text; each member then
+    // takes the steps below (`member`). Not with a PropertyList (its K is the list) or
     // a ReplacerFunction (the spec steps run for each call).
     if state.property_list.is_none()
         && state.replacer_function.is_undefined()
-        && cx.json_members(value, |cx, p, v| {
+        && cx.json_shape_members(value, |cx, key, text, v| {
+            let p = MemberKey { key, text };
             member(cx, state, value, indent, &mut any, p, v)
         })?
     {
@@ -486,9 +527,18 @@ fn serialize_object<'s>(
         };
         // a. Let strP be ? SerializeJSONProperty(state, P, value): step 1, Get(value, P).
         let v = cx.get(value, p)?;
+        let p = MemberKey { key: p, text: None };
         member(cx, state, value, indent, &mut any, p, v)?;
     }
     close_object(cx, state, indent, any)
+}
+
+/// The key P of a member, and `,` + QuoteJSONString(P) + `:` if the shape has that text
+/// (`Cx::json_shape_members`).
+#[derive(Clone, Copy)]
+struct MemberKey<'s, 't> {
+    key: Local<'s, JsKey>,
+    text: Option<&'t [u8]>,
 }
 
 /// SerializeJSONObject step 8.a after its Get (SerializeJSONProperty steps 2-12 on `v`, the
@@ -500,7 +550,7 @@ fn member<'s>(
     value: Local<'s, JsObject>,
     indent: usize,
     any: &mut bool,
-    p: Local<'s, JsKey>,
+    p: MemberKey<'s, '_>,
     v: Local<'s>,
 ) -> JsResult<()> {
     // a. Let strP be ? SerializeJSONProperty(state, P, value).
@@ -514,21 +564,38 @@ fn member<'s>(
     // The value is resolved first (steps 1-4 of strP: the user code); then, if strP is
     // not undefined, the separator of steps 10-11, the member's key and strP's text go
     // into the buffer.
-    let v = resolve(cx, state, Name::Key(p), value, v)?;
+    let v = resolve(cx, state, Name::Key(p.key), Some(value), v)?;
     if !has_text(cx, v) {
         return Ok(());
     }
-    if *any {
-        state.out.push_ascii(b",");
-    }
-    if !state.gap.is_empty() {
-        newline_indent(cx, state, indent)?;
-    }
-    let s = p.value().as_string().expect("a key of K is a string");
-    quote(cx, state, s)?;
-    state.out.push_ascii(b":");
-    if !state.gap.is_empty() {
-        state.out.push_ascii(b" ");
+    let gap = !state.gap.is_empty();
+    if let Some(text) = p.text
+        && !gap
+        && !state.overflow
+    {
+        // The separator, the quoted key and the colon in one copy.
+        state.out.push_ascii(&text[usize::from(!*any)..]);
+        check_length(cx, state)?;
+    } else {
+        if *any {
+            state.out.push_ascii(b",");
+        }
+        if gap {
+            newline_indent(cx, state, indent)?;
+        }
+        if let Some(text) = p.text
+            && !state.overflow
+        {
+            state.out.push_ascii(&text[1..]);
+            check_length(cx, state)?;
+        } else {
+            let s = p.key.value().as_string().expect("a key of K is a string");
+            quote(cx, state, s)?;
+            state.out.push_ascii(b":");
+        }
+        if gap {
+            state.out.push_ascii(b" ");
+        }
     }
     let wrote = write_value(cx, state, v)?;
     debug_assert!(wrote, "has_text and write_value agree");
@@ -582,7 +649,7 @@ fn serialize_array<'s>(
         }
         // a. Let strP be ? SerializeJSONProperty(state, ! ToString(𝔽(index)), value).
         // b. If strP is undefined, append "null" to partial. c. Else, append strP.
-        if !serialize_property(cx, state, Name::Index(index), value)? {
+        if !serialize_index(cx, state, index, value)? {
             push_ascii(cx, state, "null")?;
         }
         check_length(cx, state)?;
@@ -667,6 +734,8 @@ fn check_length<'s>(_cx: &mut Cx<'s>, state: &mut State<'s, '_>) -> JsResult<()>
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+    use std::sync::mpsc;
+    use std::time::Duration;
 
     use ep9_frontend::{CompileOptions, SourceOpts, Strictness};
     use ep9_vm::{Args, Cx, Isolate, IsolateConfig, JsResult, Local};
@@ -790,5 +859,99 @@ print(t(function () { return JSON.stringify('\u0001'.repeat(10000)); }));
                 "RangeError",
             ]
         );
+    }
+
+    /// JSON-KEY-FAST: the length limit (MAX_STRING_LENGTH is 64 here) with the key text of the
+    /// shape (from its second walk on): the results of `output_limit_comes_after_user_code`
+    /// and `quote_checks_the_length_before_the_escapes`. Each line has the answers of 4 walks
+    /// of one shape, then how many walks had the text (3 for 3 or more: the first walk quotes
+    /// the key). With the human fast paths off no walk has it, and the answers are the same.
+    #[test]
+    fn the_length_limit_is_the_same_with_the_key_text_of_a_shape() {
+        let src = r#"
+function t(f) { try { var s = f(); return s.length + ':' + s.charCodeAt(s.length - 2); } catch (e) { return e === 'S' ? 'sentinel' : e.name; } }
+function four(f) { var a = []; keyTexts(); for (var i = 0; i < 4; i++) a.push(t(f)); print(a.join(' '), Math.min(keyTexts(), 3)); }
+function of(k, v) { return function () { var o = {}; o[k] = v; return JSON.stringify(o); }; }
+four(of('a'.repeat(58), 1)); four(of('b'.repeat(59), 1));
+four(of('\n'.repeat(29), 1)); four(of('\n'.repeat(29) + 'x', 1));
+four(of('c'.repeat(63), undefined)); four(of('d'.repeat(63), 1));
+four(function () { var o = {}; Object.defineProperty(o, 'e'.repeat(63), { get: function () { throw 'S'; }, enumerable: true }); return JSON.stringify(o); });
+four(function () { var o = {}; o['f'.repeat(63)] = { get x() { throw 'S'; } }; return JSON.stringify(o); });
+four(function () { var o = {}; o['g'.repeat(63)] = 1; o.h = 2; o.i = { get x() { throw 'S'; } }; return JSON.stringify(o); });
+four(function () { var o = {}; o['j'.repeat(63)] = 1; var a = [o]; a.push(a); return JSON.stringify(a); });
+four(function () { var o = { k: 1 }; o['l'.repeat(45)] = 2; return JSON.stringify(o, null, 1); });
+four(function () { var o = { k: 1 }; o['m'.repeat(46)] = 2; return JSON.stringify(o, null, 1); });
+four(function () { var o = { k: 1 }; o['n'.repeat(52)] = 2; return JSON.stringify(o); });
+four(function () { var o = { k: 1 }; o['o'.repeat(53)] = 2; return JSON.stringify(o); });
+"#;
+        let want = [
+            "64:49",
+            "RangeError",
+            "64:49",
+            "RangeError",
+            "2:123",
+            "RangeError",
+            "sentinel",
+            "sentinel",
+            "sentinel",
+            "TypeError",
+            "64:10",
+            "RangeError",
+            "64:50",
+            "RangeError",
+        ];
+        for (on, walks) in [(true, 3), (false, 0)] {
+            // On its own thread: a run that does not end is a failure, not a hang.
+            let (tx, rx) = mpsc::channel();
+            std::thread::Builder::new()
+                .stack_size(256 << 20)
+                .spawn(move || tx.send(lines_and_key_texts(src, on)))
+                .expect("a thread");
+            let out = rx
+                .recv_timeout(Duration::from_secs(120))
+                .unwrap_or_else(|e| panic!("fast paths {on}: {e}"));
+            let want = want.map(|w| format!("{} {walks}", [w; 4].join(" ")));
+            assert_eq!(out, want, "fast paths {on}");
+        }
+    }
+
+    /// `keyTexts()`: the walks with the key text of the shape on this thread since the last
+    /// call (the FASTDIFF counter of `json-key-text`).
+    fn key_texts<'s>(
+        _cx: &mut Cx<'s>,
+        _this: Local<'s>,
+        _args: Args<'s>,
+        _nt: Local<'s>,
+    ) -> JsResult<Local<'s>> {
+        let hits = ep9_vm::internals::take_fastdiff_hits();
+        let row = hits.iter().find(|(name, _)| *name == "json-key-text");
+        Ok(Local::number(row.expect("a row").1 as f64))
+    }
+
+    /// The lines that the script `src` prints with the human fast paths `on` or off.
+    fn lines_and_key_texts(src: &str, on: bool) -> Vec<String> {
+        let unit = ep9_frontend::compile(
+            src,
+            SourceOpts::script(Strictness::Sloppy),
+            CompileOptions::default(),
+        )
+        .expect("compiles");
+        let mut iso = Isolate::new(IsolateConfig {
+            builtins: Some(&crate::TABLE),
+            ..IsolateConfig::default()
+        })
+        .expect("an isolate");
+        iso.register_host_function("print", 1, print);
+        iso.register_host_function("keyTexts", 0, key_texts);
+        iso.with_cx_checkpoint(|cx| {
+            cx.set_human_fast_paths(on);
+            let r = cx.run_script(unit, "t.js").map(|_| ());
+            // The switch is process-wide and keyed by the isolate id: on again.
+            cx.set_human_fast_paths(true);
+            r
+        })
+        .map_err(|e| e.message)
+        .expect("no uncaught exception");
+        OUT.with(|o| core::mem::take(&mut *o.borrow_mut()))
     }
 }

@@ -922,3 +922,6 @@ embed (not core): impl Isolate :: pub fn set_import_meta_hook(&mut self, Option<
 abi: impl<'s> Cx<'s> :: pub fn create_iterator_result(&mut self, impl Into<Local<'s>>, bool) -> Local<'s, JsObject>
 abi: impl<'s> Cx<'s> :: pub fn promise_reject(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>) -> JsResult<Local<'s>>
 abi: impl<'s> Cx<'s> :: pub fn promise_finally_fast(&mut self, Local<'s, JsObject>, impl Into<Local<'s>>) -> Option<Local<'s, JsObject>>
+abi: impl<'s> Cx<'s> :: pub fn json_push_number(&self, Local<'s>, &mut JsonText) -> bool
+abi: impl<'s> Cx<'s> :: pub fn json_shape_members(&mut self, impl Into<Local<'s, JsObject>>, impl FnMut(&mut Self, Local<'s, JsKey>, Option<&[u8]>, Local<'s>) -> JsResult<()>) -> JsResult<bool>
+abi: impl<'s> Cx<'s> :: pub fn json_lacks_to_json(&mut self, Local<'s>) -> bool
