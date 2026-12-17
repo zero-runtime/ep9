@@ -453,28 +453,19 @@ fn count_up<'s>(cx: &mut Cx<'s>, remaining: Local<'s, JsObject>) -> JsResult<()>
 }
 
 /// The one element function of a call of `Promise.all` for its plain promises
-/// (PROMISE-ALL-FAST), made at the first element that can use it: `None` unless `next` is a
-/// promise whose species path is the built-in one, with the fast paths on
-/// (`Cx::promise_then_element` tests the rest).
+/// (PROMISE-ALL-FAST).
 fn plain_element_function<'s>(
     cx: &mut Cx<'s>,
-    next: Local<'s>,
     cap: PromiseCapability<'s>,
     list: Local<'s, JsObject>,
     remaining: Local<'s, JsObject>,
-) -> JsResult<Option<Local<'s>>> {
-    let plain = next
-        .as_object()
-        .is_some_and(|p| cx.promise_species_is_intrinsic(p, MODULE.id(def::SPECIES)));
-    if !plain {
-        return Ok(None);
-    }
+) -> JsResult<Local<'s>> {
     let data = record(cx, element::COUNT);
     rec_set(cx, data, element::LIST, list)?;
     rec_set(cx, data, element::SETTLE, cap.resolve)?;
     rec_set(cx, data, element::REMAINING, remaining)?;
     let f = cx.new_builtin_closure(all_plain_element, "", 2, data);
-    Ok(Some(f.into()))
+    Ok(f.into())
 }
 
 /// A newly created AggregateError object whose `errors` is `list` (PerformPromiseAny step
@@ -533,8 +524,9 @@ fn perform_list<'s>(
         // c. Append undefined to values (errors).
         list_set(cx, list, index, Local::undefined())?;
         // d-n for a plain promise: one reaction with the index (no JS runs in d to m).
-        if fast && on_plain.is_none() {
-            on_plain = plain_element_function(cx, next, cap, list, remaining)?;
+        // The function is made at the first promise: a call with values only has none.
+        if fast && on_plain.is_none() && cx.is_promise(next) {
+            on_plain = Some(plain_element_function(cx, cap, list, remaining)?);
         }
         if let Some(f) = on_plain
             && index <= f64::from(i32::MAX)
