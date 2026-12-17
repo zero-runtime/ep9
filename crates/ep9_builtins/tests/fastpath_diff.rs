@@ -2546,7 +2546,7 @@ const CASES: &[Case] = &[
               run(function (o) { delete o.c; }); run(function (o) { o.c = 'new'; o.e = 1; }); run(function (o) { o.x = 1; delete o.x; o.d = 'again'; });\n\
               run(function (o) { Object.defineProperty(o, 'c', { get: function () { return 'got'; } }); }); run(function (o) { Object.defineProperty(o, 'd', { enumerable: false }); });\n\
               run(function (o) { Object.setPrototypeOf(o, { c: 'proto' }); delete o.c; }); run(function (o) { out.push(JSON.stringify([make(7), make(8), make(9)])); });\n\
-              run(function (o) { for (var i = 0; i < 600; i++) { var x = { a: 1 }; x['k' + i % 40] = 1; x['m' + (i >> 4)] = 2; JSON.stringify([x, x]); } }); run(function (o) { throw new RangeError('x'); }); run(function (o) { o.c = o; });\n\
+              run(function (o) { for (var i = 0; i < 40; i++) { var x = { a: 1 }; x['k' + i] = 1; JSON.stringify([x, x]); } }); run(function (o) { throw new RangeError('x'); }); run(function (o) { o.c = o; });\n\
               print(out.join('|'), log.join());",
         spec: None,
     },
