@@ -63,7 +63,7 @@ const HOST: Arch = Arch::X64;
 /// Refusal: `Held::take` failed (no code chunk: the process code range is full, or the slot
 /// holds the state of another tier manager).
 pub(crate) const CAUSE_STATE: u8 = ep9_baseline::Refusal::LAST_CAUSE + 1;
-/// Refusal: the code space of the isolate is full (`CodeSpace::reserve`, H38-Q4).
+/// Refusal: the code spaces of the isolate are full (`IsolateTier::reserve`, H38-Q4).
 pub(crate) const CAUSE_SPACE: u8 = CAUSE_STATE + 1;
 /// Refusal: `finalize_jit` failed.
 pub(crate) const CAUSE_FINALIZE: u8 = CAUSE_SPACE + 1;
@@ -220,7 +220,7 @@ fn place(
     count_text(t);
     let spec = unwind_spec(&t.unwind).ok_or(CAUSE_WRITE)?;
     let len = t.desc.text.len();
-    let reserved = held.space().reserve(len, spec).map_err(|_| {
+    let reserved = held.reserve(len, spec).map_err(|_| {
         REFUSED_TEXT.fetch_add(len as u64, Ordering::Relaxed);
         CAUSE_SPACE
     })?;
@@ -534,6 +534,7 @@ mod tests {
     #[cfg(all(not(debug_assertions), not(windows)))]
     use crate::exec::exec_options_for;
     use crate::exec::{TierFlags, exec_options, report};
+    use crate::vm::{CHUNK_LEN, CODE_MAX};
     use ep9_vm::tier::TierStart;
     use ep9_vm::{ExecOptions, Isolate, IsolateConfig, Preset};
     use std::cell::Cell;
@@ -1256,14 +1257,16 @@ mod tests {
         let n = 3000;
         for i in 0..n {
             src.push_str(&format!(
-                "function f{i}(x) {{ let s = x + {i}; if (s > 5) {{ s = s - 1; }} else {{ s = s + 1; }} return s; }}\n"
+                "function f{i}(x, d) {{ if (d === 1) throw x; if (d) return fs[d * 389 % {n}](x, d - 1) - 1;
+                   let s = x + {i}; if (s > 5) {{ s = s - 1; }} else {{ s = s + 1; }} return s; }}\n"
             ));
         }
         src.push_str("const fs = [");
         for i in 0..n {
             src.push_str(&format!("f{i},"));
         }
-        src.push_str("];\nlet r = 0; for (let k = 0; k < 2; k++) { for (const g of fs) r = (r + g(k)) | 0; } r;");
+        src.push_str("];\nlet r = 0; for (let k = 0; k < 2; k++) { for (const g of fs) r = (r + g(k)) | 0; }
+              for (let d = 2; d < 99; d++) try { r = r + fs[d](d, d); } catch (e) { r = r * 3 + e | 0; } r;");
         let cause = usize::from(CAUSE_SPACE);
         let before = report();
         let (want, got) = t0_and(FORCE, &src);
@@ -1274,7 +1277,13 @@ mod tests {
             after.refused[cause] > before.refused[cause],
             "no refusal with cause {cause} (space full): {before} -> {after}"
         );
-        assert!(after.compiled > before.compiled, "{before} -> {after}");
+        // The text of the 1 isolate with T1 is in 2 chunks, and the calls and the throws of the
+        // last loop go from one to the other and to T0.
+        let text = after.text - before.text;
+        assert!(
+            text > CHUNK_LEN as u64 && text <= CODE_MAX as u64,
+            "{before} -> {after}"
+        );
     }
 
     /// The env of the P4 child process.

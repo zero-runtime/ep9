@@ -4,7 +4,8 @@
 //!
 //! | Rule | Where |
 //! |---|---|
-//! | The isolate's code chunk and its `CodeSpace` live in the isolate's tier slot, made at the first compile: an isolate that compiles nothing pays nothing, and no process-wide store holds a chunk | [`Held::take`] |
+//! | The isolate's code chunks, each with its `CodeSpace`, live in the isolate's tier slot; the first is made at the first compile, so an isolate that compiles nothing pays nothing, and no process-wide store holds a chunk | [`Held::take`] |
+//! | The code grows by chunks of [`CHUNK_LEN`] up to [`CODE_MAX`]: an object goes to the first chunk with room | [`IsolateTier::reserve`] |
 //! | S-5: the state is out of the slot for the length of one hook call (the space lives in it, and the publish needs the `TierCx`) | [`Held`] |
 //! | A hook that panics while it holds the state leaks the state: a slot may name code in its space | `Drop for Held` |
 //! | A hook that panics before [`Held::take`] or after [`Held::put_back`] leaks the space too: the VM's sample call holds the state out of the slot then, and drops it in the unwind while the isolate lives | `Drop for IsolateTier` |
@@ -23,15 +24,23 @@ use ep9_platform::CodeRange;
 use ep9_vm::DispatchKind;
 use ep9_vm::tier::{CodeForm, FunctionRef, InstallRefused, Registered, TierCx};
 
-use crate::space::{CodeSpace, PublishSink, Published, Unwound};
+use crate::space::{CodeSpace, PublishSink, Published, Reserved, UnwindSpec, Unwound};
 
-/// The bytes of the code chunk of one isolate: a multiple of the page size and of the
+/// The bytes of one code chunk of an isolate: a multiple of the page size and of the
 /// allocation granularity on every host (16 KiB, 64 KiB). The process code range has 128 MiB,
-/// so 256 isolates can hold a chunk at a time. A full space refuses the next object (H38-Q4).
+/// so 256 isolates can hold a chunk at a time. An object longer than a chunk is refused.
 /// The number is from the T1 S6 size report (aarch64, `--tier-report`): the most text of 4
 /// v8-v7 kernels is 145,636 bytes with `--tier=baseline` (raytrace), and the rule is 2 times
 /// that, up to a power of 2. The forced tier filled 256 KiB on raytrace.
 pub const CHUNK_LEN: usize = 512 << 10;
+
+/// The most code memory of one isolate, taken [`CHUNK_LEN`] by [`CHUNK_LEN`]; then the next
+/// object is refused (H38-Q4). 16 isolates at the limit fill the process code range, and then
+/// the others get no more chunks. The rule of the number (T1 S6 head 3b, proposed): the
+/// smallest power of 2 that is at least 1.5 times the text of all functions that
+/// octane-typescript offers with `--tier=baseline` (4,009,840 bytes on aarch64). The unit
+/// tests have 2 chunks, so that they can fill them.
+pub const CODE_MAX: usize = if cfg!(test) { 2 * CHUNK_LEN } else { 8 << 20 };
 
 /// What the tier manager of one isolate counts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -43,12 +52,12 @@ pub struct Counts {
     pub refused: u64,
 }
 
-/// The tier state of one isolate, in its tier slot (`TierCx::state`): the code space, which
-/// owns the isolate's chunk of the process code range, and the counts. It drops with the
+/// The tier state of one isolate, in its tier slot (`TierCx::state`): the code spaces, each
+/// the owner of one chunk of the process code range, and the counts. It drops with the
 /// isolate, after `Cx`, when no code of the isolate runs (`ep9_vm` `tier.rs`): the unwind
 /// registrations, then the code memory, then the chunk (its pages go back to the range).
 ///
-/// A drop while the thread panics leaks the space. A hook that panics before [`Held::take`]
+/// A drop while the thread panics leaks the spaces. A hook that panics before [`Held::take`]
 /// or after [`Held::put_back`] unwinds out of the VM's sample call, which holds the state out
 /// of the slot for the hook call, so the state drops while the isolate lives and a dispatch
 /// slot may name code in its space; an embedder can catch the panic and call that code. Only a
@@ -56,29 +65,52 @@ pub struct Counts {
 #[derive(Debug)]
 pub struct IsolateTier {
     /// Dropped by `Drop for IsolateTier` only when the thread does not panic.
-    space: ManuallyDrop<CodeSpace>,
+    spaces: ManuallyDrop<Vec<CodeSpace>>,
     counts: Counts,
 }
 
+/// A code space with a new chunk of the process code range.
+fn new_space() -> io::Result<CodeSpace> {
+    let range = CodeRange::process().map_err(io::Error::other)?;
+    CodeSpace::new(range.alloc(CHUNK_LEN)?)
+}
+
 impl IsolateTier {
-    /// A state with a new code space of [`CHUNK_LEN`] bytes from the process code range.
+    /// A state with 1 code space of [`CHUNK_LEN`] bytes from the process code range.
     pub fn new() -> io::Result<IsolateTier> {
-        let range = CodeRange::process().map_err(io::Error::other)?;
-        let space = CodeSpace::new(range.alloc(CHUNK_LEN)?)?;
         Ok(IsolateTier {
-            space: ManuallyDrop::new(space),
+            spaces: ManuallyDrop::new(vec![new_space()?]),
             counts: Counts::default(),
         })
     }
 
-    /// The code space.
-    pub fn space(&mut self) -> &mut CodeSpace {
-        &mut self.space
+    /// Room for one object ([`CodeSpace::reserve`]) in the first space that has it, else in a
+    /// new space. `OutOfMemory`, a refusal that the caller keeps, if the isolate has
+    /// [`CODE_MAX`] bytes, if the object is longer than a chunk (then no chunk is taken), or if
+    /// the process code range has no chunk left.
+    pub fn reserve(&mut self, text_len: usize, unwind: UnwindSpec) -> io::Result<Reserved<'_>> {
+        let room = |s: &CodeSpace| s.has_room(text_len, &unwind);
+        let at = match self.spaces.iter().position(room) {
+            Some(at) => at,
+            None => {
+                let more = self.spaces.len() < CODE_MAX / CHUNK_LEN;
+                let fits = unwind.object_len(text_len).is_some_and(|n| n <= CHUNK_LEN);
+                if !more || !fits {
+                    return Err(io::Error::new(
+                        io::ErrorKind::OutOfMemory,
+                        "the code spaces of the isolate are full",
+                    ));
+                }
+                self.spaces.push(new_space()?);
+                self.spaces.len() - 1
+            }
+        };
+        self.spaces[at].reserve(text_len, unwind)
     }
 
-    /// The code space, to read.
-    pub fn code_space(&self) -> &CodeSpace {
-        &self.space
+    /// The code spaces, in the order of their first object.
+    pub fn spaces(&self) -> &[CodeSpace] {
+        &self.spaces
     }
 
     /// The counts.
@@ -96,11 +128,11 @@ impl IsolateTier {
 }
 
 impl Drop for IsolateTier {
-    /// Drops the space, or leaks it while the thread panics (the doc of [`IsolateTier`]).
+    /// Drops the spaces, or leaks them while the thread panics (the doc of [`IsolateTier`]).
     fn drop(&mut self) {
         if !std::thread::panicking() {
-            // SAFETY: this is the one drop of `space`; nothing reads the field after it.
-            unsafe { ManuallyDrop::drop(&mut self.space) }
+            // SAFETY: this is the one drop of `spaces`; nothing reads the field after it.
+            unsafe { ManuallyDrop::drop(&mut self.spaces) }
         }
     }
 }

@@ -7,7 +7,8 @@
 //!   Held::take(cx)                    the isolate's IsolateTier, out of its slot for the hook;
 //!                                     made at the first compile: a chunk of the process code
 //!                                     range, committed (CodeSpace owns it)
-//!   held.space().reserve -> write -> register_unwind          D6: write, close, unwind
+//!   held.reserve -> write -> register_unwind                  D6: write, close, unwind; more
+//!                                     chunks, up to CODE_MAX, as the code grows
 //!   publish(unwound, cx, f, name, profiler)                   D6 through VmSink:
 //!     registry  TierCx::register      the last step that can refuse
 //!     profiler  the closure           advisory (H38 D6 failure rule)
@@ -41,7 +42,7 @@ pub use space::{
     Unwound,
 };
 #[cfg(feature = "jit")]
-pub use vm::{CHUNK_LEN, Counts, Held, IsolateTier, PublishError, publish, publish_form};
+pub use vm::{CHUNK_LEN, CODE_MAX, Counts, Held, IsolateTier, PublishError, publish, publish_form};
 
 // The process permit (doc 13 L-P): every build.
 mod permit;

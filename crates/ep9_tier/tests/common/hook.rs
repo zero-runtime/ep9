@@ -126,7 +126,6 @@ fn on_hot(cx: &mut TierCx<'_>, f: FunctionRef<'_>, reason: HotReason) {
     let stub = word_stub(Value::int32(plan.value).to_bits());
     let unwound = {
         let r = held
-            .space()
             .reserve(stub.desc.text.len(), stub.unwind.clone())
             .expect("reserve");
         let env = Env {
@@ -190,9 +189,9 @@ fn on_hot(cx: &mut TierCx<'_>, f: FunctionRef<'_>, reason: HotReason) {
         result,
         not_written,
         error,
-        chunk: held.code_space().chunk_range(),
+        chunk: held.spaces()[0].chunk_range(),
         counts: held.counts(),
-        registrations: held.code_space().registrations(),
+        registrations: held.spaces()[0].registrations(),
     };
     held.put_back(cx);
     SEEN.with(|s| s.borrow_mut().push(seen));

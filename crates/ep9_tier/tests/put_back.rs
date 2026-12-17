@@ -64,7 +64,6 @@ fn on_hot(cx: &mut TierCx<'_>, f: FunctionRef<'_>, _reason: HotReason) {
     let stub = word_stub(Value::int32(42).to_bits());
     let unwound = {
         let r = second
-            .space()
             .reserve(stub.desc.text.len(), stub.unwind.clone())
             .expect("reserve");
         let env = Env {
@@ -85,8 +84,8 @@ fn on_hot(cx: &mut TierCx<'_>, f: FunctionRef<'_>, _reason: HotReason) {
     let r = unsafe { ep9_tier::publish(unwound, cx, f, "ep9 t1 put_back test", |_, _| {}) };
     second.count(&r);
     let (first_chunk, second_chunk) = (
-        first.code_space().chunk_range(),
-        second.code_space().chunk_range(),
+        first.spaces()[0].chunk_range(),
+        second.spaces()[0].chunk_range(),
     );
     second.put_back(cx);
     // The slot is full: the first state is not put back; it leaks.
@@ -99,7 +98,7 @@ fn on_hot(cx: &mut TierCx<'_>, f: FunctionRef<'_>, _reason: HotReason) {
         result: r.map(|p| p.range()).map_err(|e| format!("{e:?}")),
         free_after_takes,
         free_after_puts,
-        slot_chunk: third.code_space().chunk_range(),
+        slot_chunk: third.spaces()[0].chunk_range(),
         slot_counts: third.counts(),
     };
     third.put_back(cx);
