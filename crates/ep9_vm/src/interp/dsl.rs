@@ -2175,3 +2175,109 @@ pub(crate) unsafe fn step_record_pair<const PLACE: u64>(
     }
     acc
 }
+
+// ---- T1 S6 head 2: the lean calls of entry 22 `call_push` -------------------------------------
+
+/// The lean call list: the call opcodes whose fast body pushes the frame of the callee
+/// (`Construct`: the construct stub frame and the callee frame).
+macro_rules! if_lean_call {
+    (CallAnyReceiver { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (CallProperty { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (CallProperty0 { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (CallProperty1 { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (CallProperty2 { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (CallUndefinedReceiver { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (CallUndefinedReceiver0 { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (CallUndefinedReceiver1 { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (CallUndefinedReceiver2 { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (Construct { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    ($other:ident { $($y:tt)* } else { $($n:tt)* }) => { $($n)* };
+}
+pub(crate) use if_lean_call;
+
+/// `interp::step_call`: one function per lean call ([`if_lean_call`]) with the handler ABI, but
+/// with `resume` (the pad P of entry 22) in place of the accumulator, and the table of them. It
+/// runs the T0 fast body of the one-byte-scale call at `pc`. The frame that the body pushed
+/// right above `fp` gets the resume marker before P as its return pc; the sampled call record
+/// runs after the push, as in T0. A cold call is `native::step_call_cold`. Every other byte is
+/// `native::call_generic`.
+macro_rules! expand_step_call {
+    ( []
+      $( $(#[$doc:meta])* $name:ident = $code:literal, $snake:ident, acc: $acc:ident,
+         flags: [$($flag:ident),*],
+         operands: ($($oname:ident : $okind:ident $(($oparam:tt))?),*); )*
+    ) => {
+        $( $crate::interp::dsl::if_lean_call!($name {
+            $crate::interp::dsl::handler! {
+                /// # Safety
+                /// `pc` is the start of this one-byte-scale call in the bytecode of the live top
+                /// frame `fp`, whose offset slot names it; `resume` follows a resume marker in
+                /// the text of the form T code of `fp`.
+                #[inline(never)]
+                #[allow(non_snake_case, unused_mut, unused_unsafe)]
+                fn $name(cx, pc, fp, resume) {
+                    $crate::interp::dsl::count_step($code);
+                    // SAFETY: caller contract.
+                    let (len, ($($oname,)*)) = unsafe {
+                        $crate::interp::dsl::decode!($crate::interp::dsl::S1, pc; $($oname: $okind),*)
+                    };
+                    let end = pc.wrapping_add(len);
+                    let acc = $crate::native::call_acc(cx, $code);
+                    // SAFETY: caller contract, as in the threaded handlers.
+                    let mut st = unsafe { St::new(&mut *cx, pc, fp, acc, end) };
+                    let (to, sampled) =
+                        match $crate::interp::ops::$name::fast(&mut st, $($oname),*) {
+                            Flow::Jump(t) => (t, None),
+                            Flow::JumpRecordCall(t, s) => (t, Some(s)),
+                            _ => {
+                                let cold = $crate::interp::match_loop::cold::$name;
+                                // SAFETY: caller contract; the cold body of this call.
+                                return unsafe {
+                                    $crate::native::step_call_cold(cx, pc, fp, resume, cold, len)
+                                };
+                            }
+                        };
+                    let (new, acc) = (st.fp, st.acc);
+                    if let Some(s) = sampled {
+                        // SAFETY: the fast body just pushed the frame `new`.
+                        unsafe { $crate::interp::dsl::step_call_record(cx, to, new, s) };
+                    }
+                    // SAFETY: the frames of the call are live, and `resume` follows a marker.
+                    unsafe { $crate::native::call_resumes_at(fp, new, resume) };
+                    cx.out_fp = new;
+                    cx.out_pc = to;
+                    cx.tier.out_acc = acc;
+                    0
+                }
+            }
+        } else {}); )*
+
+        /// The lean call of each first byte of an instruction.
+        pub(crate) static TABLE: [Handler; 256] = {
+            let mut t = [$crate::native::call_generic as Handler; 256];
+            $( $crate::interp::dsl::if_lean_call!($name { t[$code] = $name as Handler; } else {}); )*
+            t
+        };
+    };
+}
+pub(crate) use expand_step_call;
+
+/// The sampled record of a lean call (`Flow::JumpRecordCall`) for the Call slot `s`, after the
+/// push: nothing in an `ics_only` isolate.
+///
+/// # Safety
+/// `fp` is the frame that the fast body of the call just pushed, and `pc` its first pc.
+#[cold]
+#[inline(never)]
+pub(crate) unsafe fn step_call_record(
+    cx: &mut crate::interp::Cx,
+    pc: *const u8,
+    fp: *mut u64,
+    s: FSlot,
+) {
+    if crate::profile::records(cx) {
+        // SAFETY: caller contract.
+        let st = unsafe { crate::interp::St::new(cx, pc, fp, crate::frame::UNDEFINED, pc) };
+        crate::profile::record_call_pushed(&st, s);
+    }
+}

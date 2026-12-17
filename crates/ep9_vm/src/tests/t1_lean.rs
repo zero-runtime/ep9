@@ -1,17 +1,20 @@
 //! Tests of the lean steps (T1 S6 head 2, form 3L): the RuntimeTable entries 14, 18 and 19 jump
 //! through `interp::step_op::TABLE` to one function per hot opcode (`interp::dsl::if_hot`), or
-//! to `native::step_generic`. Every test name starts with `t1_lean_`.
+//! to `native::step_generic`; and entry 22 `call_push` jumps through `interp::step_call::TABLE`
+//! (`interp::dsl::if_lean_call`) or to `native::call_generic`. Every test name starts with
+//! `t1_lean_`.
 //!
 //! The T1 code of these tests is Rust: it runs the bytecode of its frame one step at a time and
 //! leaves the frame by the seam of its form (form N: entry 15 `run_t0`; form T: the jump to
 //! `cx.table[*out_pc]`). Each hot opcode has 2 functions of `(x, y)`: one with no handler and
 //! one that catches its own throw; they run on pairs of values that hit, record, jump, go cold
-//! and throw.
+//! and throw. Each call opcode has 2 functions of (callee, argument) too.
 //!
 //! | Tests | What they show |
 //! |---|---|
-//! | `t1_lean_steps_give_the_t0_results_and_facts` | for each hot opcode, in form N and form T and in both feedback modes: the results, the exceptions and the feedback slots of T0; and the step results (plain, or the next state) of the generic step |
-//! | `t1_lean_table_names_the_hot_opcodes` | the table has a lean step for exactly the hot opcodes; a prefix, a call, a cold opcode and a stub byte are generic |
+//! | `t1_lean_steps_give_the_t0_results_and_facts` | for each hot opcode and each lean call, in form N and form T and in both feedback modes, in the record window, outside it and with a budget that runs out: the results, the exceptions and the feedback slots of T0; and, after each step, the kind of the result and the budget of the generic step |
+//! | `t1_lean_tables_name_the_hot_opcodes` | each table has a lean function for exactly its opcodes; every other byte is generic |
+//! | `t1_lean_calls_on_a_full_stack_throw` | a lean call whose frame does not fit: the RangeError of the generic call |
 //! | `t1_lean_entries_refuse_an_offset_past_the_code` | entries 14, 18 and 19 with an `off` at or past the end of the code give the internal error, in every build |
 
 use core::cell::{Cell, RefCell};
@@ -25,8 +28,8 @@ use crate::dispatch::DispatchKind;
 use crate::error::FrameRef;
 use crate::frame::UNDEFINED;
 use crate::interp::{BUDGET, Cx, dsl};
-use crate::layout::{self, NativeCx, RtFn1};
-use crate::native::{form_ok, install_code_form, step_generic, uninstall_code};
+use crate::layout::{self, NativeCx, RtFn0, RtFn1};
+use crate::native::{call_generic, form_ok, install_code_form, step_generic, uninstall_code};
 use crate::tests::{Asm, config, meta, unit_with_scopes};
 use crate::tier::{self, CodeForm, Family};
 use crate::unit::FunctionInfo;
@@ -83,6 +86,20 @@ const HOT: [Opcode; 42] = {
     ]
 };
 
+/// The lean calls: the list of `interp::dsl::if_lean_call`.
+const CALLS: [Opcode; 10] = [
+    Opcode::CallAnyReceiver,
+    Opcode::CallProperty,
+    Opcode::CallProperty0,
+    Opcode::CallProperty1,
+    Opcode::CallProperty2,
+    Opcode::CallUndefinedReceiver,
+    Opcode::CallUndefinedReceiver0,
+    Opcode::CallUndefinedReceiver1,
+    Opcode::CallUndefinedReceiver2,
+    Opcode::Construct,
+];
+
 // ---- the T1 code ---------------------------------------------------------------------------
 
 /// What a run passes to the step entries.
@@ -90,27 +107,103 @@ const HOT: [Opcode; 42] = {
 enum Steps {
     /// The entries of the table, as T1 text calls them.
     Table,
-    /// `native::step_generic` for every instruction (the step of head 1).
+    /// `native::step_generic` and `native::call_generic` (the step and the call of head 1).
     Generic,
     /// The table entry at this `layout::RT_*` offset, at the end of the code + this number.
     Past(usize, u32),
 }
 
-/// One step: its opcode, and 0 for a plain result, 1 for a state in the frame, 2 for a state
-/// outside it.
-type Step = (Opcode, u8);
+/// One step: its opcode; 0 for a plain result, 1 for a state in the frame, 2 for a state
+/// outside it, 3 for a call that pushed a frame; and the budget after it.
+type Step = (Opcode, u8, i64);
+
+/// A resume marker: its first byte is the RESUME stub (`interp::OP_RESUME_NATIVE`).
+static MARKER: [u8; 4] = [crate::interp::OP_RESUME_NATIVE; 4];
 
 thread_local! {
     static STEPS: Cell<Steps> = const { Cell::new(Steps::Table) };
+    /// Set: no frame fits above the caller at a call of entry 22.
+    static FULL: Cell<bool> = const { Cell::new(false) };
     static LOG: RefCell<Vec<Step>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Runs the bytecode of frame `fp` by steps until a step leaves the frame; gives the offset of
-/// that instruction. The next state is in `Cx::out_fp`, `Cx::out_pc` and `Cx.tier.out_acc`.
+/// Entry `rt` (a `layout::RT_*` offset) of the inline table copy of the Cx.
+///
+/// # Safety
+/// `cx` is a live Cx, and the entry has the type `T`.
+unsafe fn entry<T: Copy>(cx: *mut NativeCx, rt: usize) -> T {
+    // SAFETY: caller contract.
+    unsafe {
+        cx.cast::<u8>()
+            .add(layout::CX_RT_INLINE + rt)
+            .cast::<T>()
+            .read()
+    }
+}
+
+/// The call at `off` through entry 22 (form T), with the resume address after [`MARKER`]. A
+/// pushed callee returns to the marker; this checks that, and then runs the callee in a nested
+/// T0 run in place of the resume. Gives the result and the kind for the log: the result rule of
+/// a step, after the callee.
+///
+/// # Safety
+/// As [`run_steps`], with `off` a call.
+unsafe fn call(cx: *mut NativeCx, fp: *mut u64, off: u32, acc: u64) -> (u64, u8) {
+    // SAFETY: caller contract; no other reference to the Cx is in use.
+    let c = unsafe { &mut *cx.cast::<Cx>() };
+    c.tier.out_acc = acc;
+    let resume = MARKER.as_ptr().addr() + crate::interp::MARKER_LEN;
+    let limit = c.stack_limit;
+    if FULL.get() {
+        c.stack_limit = fp;
+    }
+    // SAFETY: the entry of the table, or the generic call at an instruction start.
+    let r = unsafe {
+        if STEPS.get() == Steps::Generic {
+            let pc = FrameRef(fp).info().code.add(off as usize);
+            call_generic(&mut *cx.cast::<Cx>(), pc, fp, resume as u64)
+        } else {
+            entry::<RtFn1>(cx, layout::RT_CALL_PUSH)(cx, fp, off, resume as u64)
+        }
+    };
+    // SAFETY: as above.
+    let c = unsafe { &mut *cx.cast::<Cx>() };
+    c.stack_limit = limit;
+    if r != 0 || c.out_fp.addr() <= fp.addr() {
+        return (r, u8::from(r == 0));
+    }
+    assert_eq!(c.tier.out_acc, UNDEFINED);
+    assert_eq!(
+        FrameRef(fp).saved_offset(),
+        off,
+        "the offset slot names the call"
+    );
+    let mut low = FrameRef(c.out_fp);
+    while low.caller().0 != fp {
+        low = low.caller();
+    }
+    assert!(core::ptr::eq(low.return_pc(), MARKER.as_ptr()));
+    let (to_pc, to_fp) = (c.out_pc, c.out_fp);
+    // SAFETY: the header of the live frame `low`; the frames up to `to_fp` are live, and the
+    // callee starts at `to_pc`. A throw that leaves the callee unwinds from the call.
+    unsafe {
+        let exit = crate::interp::EXIT_STUB.as_ptr();
+        *low.0.offset(crate::frame::slot::RETURN_PC) = crate::frame::native_of(exit);
+        let v = crate::interp::run_from(c, to_pc, to_fp, UNDEFINED);
+        if v == 0 {
+            (*cx.cast::<Cx>()).tier.out_acc = entry::<RtFn0>(cx, layout::RT_UNWIND)(cx, fp, off);
+        }
+        (v, 3)
+    }
+}
+
+/// Runs the bytecode of frame `fp` by steps (form T: a call through entry 22) until a step leaves
+/// the frame; gives the offset of that instruction. The next state is in `Cx::out_fp`,
+/// `Cx::out_pc` and `Cx.tier.out_acc`.
 ///
 /// # Safety
 /// `cx` is the Cx that T1 code got, and `fp` its live frame.
-unsafe fn run_steps(cx: *mut NativeCx, fp: *mut u64) -> u32 {
+unsafe fn run_steps(cx: *mut NativeCx, fp: *mut u64, form: CodeForm) -> u32 {
     let fi = FrameRef(fp).info();
     // SAFETY: the code of a bytecode FunctionInfo is `code_len` bytes of verified bytecode.
     let code = unsafe { core::slice::from_raw_parts(fi.code, fi.code_len as usize) };
@@ -124,36 +217,38 @@ unsafe fn run_steps(cx: *mut NativeCx, fp: *mut u64) -> u32 {
             (_, Some(Family::Access)) => (layout::RT_FAMILY_ACCESS, off),
             (_, None) => (layout::RT_STEP1, off),
         };
-        // SAFETY: `cx` is live (caller contract); an entry of the inline table copy of this
-        // type, or the generic step at an instruction start.
-        let r = unsafe {
-            if STEPS.get() == Steps::Generic {
-                step_generic(&mut *cx.cast::<Cx>(), fi.code.add(off as usize), fp, acc)
+        // SAFETY: `cx` is live (caller contract); an entry of the table, or the generic step at
+        // an instruction start.
+        let (r, kind) = unsafe {
+            if form == CodeForm::Threaded && CALLS.contains(&op) {
+                call(cx, fp, off, acc)
+            } else if STEPS.get() == Steps::Generic {
+                let pc = fi.code.add(off as usize);
+                (step_generic(&mut *cx.cast::<Cx>(), pc, fp, acc), 0)
             } else {
-                let e: RtFn1 = cx
-                    .cast::<u8>()
-                    .add(layout::CX_RT_INLINE + rt)
-                    .cast::<RtFn1>()
-                    .read();
-                e(cx, fp, at, acc)
+                (entry::<RtFn1>(cx, rt)(cx, fp, at, acc), 0)
             }
         };
-        if r != 0 {
-            LOG.with(|l| l.borrow_mut().push((op, 0)));
-            acc = r;
-            off = insn.next_offset();
-            continue;
-        }
         // SAFETY: as above; no other reference to the Cx is in use.
         let c = unsafe { &*cx.cast::<Cx>() };
         let to = c.out_pc.addr().wrapping_sub(fi.code.addr());
         let stay = c.out_fp == fp && to < code.len();
-        LOG.with(|l| l.borrow_mut().push((op, if stay { 1 } else { 2 })));
-        if !stay {
+        let kind = match (r != 0, kind, stay) {
+            (_, 3, _) => 3,
+            (true, ..) => 0,
+            (false, _, true) => 1,
+            (false, _, false) => 2,
+        };
+        LOG.with(|l| l.borrow_mut().push((op, kind, c.budget)));
+        if r != 0 {
+            acc = r;
+            off = insn.next_offset();
+        } else if stay {
+            acc = c.tier.out_acc;
+            off = to as u32;
+        } else {
             return off;
         }
-        acc = c.tier.out_acc;
-        off = to as u32;
     }
 }
 
@@ -164,14 +259,9 @@ unsafe fn run_steps(cx: *mut NativeCx, fp: *mut u64) -> u32 {
 unsafe fn body_n(cx: *mut NativeCx, fp: *mut u64) -> u64 {
     // SAFETY: caller contract; entry 15 takes the state of the last step.
     unsafe {
-        let off = run_steps(cx, fp);
+        let off = run_steps(cx, fp, CodeForm::Nested);
         let acc = (*cx.cast::<Cx>()).tier.out_acc;
-        let e: RtFn1 = cx
-            .cast::<u8>()
-            .add(layout::CX_RT_INLINE + layout::RT_RUN_T0)
-            .cast::<RtFn1>()
-            .read();
-        e(cx, fp, off, acc)
+        entry::<RtFn1>(cx, layout::RT_RUN_T0)(cx, fp, off, acc)
     }
 }
 
@@ -195,7 +285,7 @@ dsl::handler! {
     fn code_t(cx, pc, fp, acc) {
         // SAFETY: caller contract; the last step gave a live state, whose handler takes it.
         unsafe {
-            run_steps(core::ptr::from_mut(cx).cast(), fp);
+            run_steps(core::ptr::from_mut(cx).cast(), fp, CodeForm::Threaded);
             let (pc, fp, acc) = (cx.out_pc, cx.out_fp, cx.tier.out_acc);
             let h = cx.table[*pc as usize];
             h(cx, pc, fp, acc)
@@ -209,6 +299,10 @@ dsl::handler! {
 const VALUES: [&str; 14] = [
     "one", "neg", "max", "half", "nan", "p", "nul", "und", "yes", "o", "arr", "dbl", "F", "inst",
 ];
+
+/// The callees of the calls: `k(a)` gives `a`, `self_()` its receiver, `thr()` throws, `print` is
+/// a host function, `one` is no function, `F` is a constructor.
+const CALLEES: [&str; 6] = ["k", "self_", "thr", "print", "one", "F"];
 
 /// `f(x, y)` around `op`: with `caught`, in a `try` whose handler gives the exception, and with
 /// the operand that throws for an opcode whose other function cannot (a missing global, an
@@ -350,29 +444,67 @@ fn body(a: &mut Asm, op: Opcode, caught: bool, [x, y, ctx, r]: [Register; 4]) {
             a.b.create_mapped_arguments().star(r);
             a.get_named(r, "length");
         }
+        _ => call_body(a, op, x, y),
+    }
+}
+
+/// The call `op` of `x` with `y` as the receiver and as each argument.
+fn call_body(a: &mut Asm, op: Opcode, x: Register, y: Register) {
+    use Opcode as O;
+    let (list, s) = (a.a, a.call);
+    for i in 0..3 {
+        a.b.ldar(y).star(list.get(i));
+    }
+    a.b.ldar(x);
+    match op {
+        O::CallAnyReceiver => _ = a.b.call_any_receiver(x, list, 3, s),
+        O::CallProperty => _ = a.b.call_property(x, list, 3, s),
+        O::CallProperty0 => _ = a.b.call_property0(x, y, s),
+        O::CallProperty1 => _ = a.b.call_property1(x, y, y, s),
+        O::CallProperty2 => _ = a.b.call_property2(x, y, y, y, s),
+        O::CallUndefinedReceiver => _ = a.b.call_undefined_receiver(x, list, 3, s),
+        O::CallUndefinedReceiver0 => _ = a.b.call_undefined_receiver0(x, s),
+        O::CallUndefinedReceiver1 => _ = a.b.call_undefined_receiver1(x, y, s),
+        O::CallUndefinedReceiver2 => _ = a.b.call_undefined_receiver2(x, y, y, s),
+        O::Construct => _ = a.b.construct(x, list, 3, s),
         _ => unreachable!("{op:?} has no case"),
     }
 }
 
-/// The script: the globals of [`VALUES`], `g`, and the functions `t0`, `t1`, ... (2 per opcode
-/// of [`HOT`]).
+/// The opcodes with test functions, in order.
+fn all_ops() -> impl Iterator<Item = Opcode> {
+    HOT.into_iter().chain(CALLS)
+}
+
+/// The script: the globals of [`VALUES`] and [`CALLEES`], `g`, and the functions `t0`, `t1`, ...
+/// (2 per opcode of [`all_ops`]).
 fn program() -> VerifiedUnit {
     let mut fns = Vec::new();
-    for op in HOT {
+    for op in all_ops() {
         fns.push(function(op, false));
         fns.push(function(op, true));
     }
+    let tests = fns.len();
     let mut ctor = Asm::new(meta("F", 0, 0, 0, 0));
     ctor.b.lda_undefined().return_();
+    let mut k = Asm::new(meta("k", 1, 0, 0, 0));
+    let a = k.b.parameter(0);
+    k.b.ldar(a).return_();
+    let mut this = Asm::new(meta("self_", 0, 0, 0, 0));
+    let r = this.b.receiver();
+    this.b.ldar(r).return_();
+    let mut thr = Asm::new(meta("thr", 0, 0, 0, 0));
+    thr.b.lda_smi(7).throw();
+    fns.extend([ctor, k, this, thr].map(Asm::finish));
     let mut s = Asm::script(0);
     for i in 0..fns.len() {
         let c = s.b.function_constant(FunctionId(i as u32 + 1));
         s.b.create_closure(c, s.closure, 0);
-        s.sta_global(&format!("t{i}"));
+        match i.checked_sub(tests) {
+            None => _ = s.sta_global(&format!("t{i}")),
+            Some(j) => _ = s.sta_global(["F", "k", "self_", "thr"][j]),
+        }
     }
-    let c = s.b.function_constant(FunctionId(fns.len() as u32 + 1));
-    s.b.create_closure(c, s.closure, 0);
-    s.sta_global("F");
     let none = s.b.new_register_list(0);
     s.construct_global("F", none).sta_global("inst");
     for (name, v) in [("one", 1), ("neg", -3), ("max", i32::MAX), ("g", 5)] {
@@ -402,7 +534,6 @@ fn program() -> VerifiedUnit {
     s.b.lda_undefined().return_();
     let mut all = vec![s.finish()];
     all.extend(fns);
-    all.push(ctor.finish());
     let names = vec![("a", VariableMode::Var), ("b", VariableMode::Let)];
     unit_with_scopes("", vec![(ScopeKind::Function, None, names)], all)
 }
@@ -420,10 +551,13 @@ fn info<'i>(iso: &'i Isolate, name: &str) -> &'i FunctionInfo {
     crate::object::function_info(iso.global_raw(name).unwrap().to_bits())
 }
 
-/// A word of a feedback slot in a form that 2 isolates share: a cell is its kind.
+/// A word of a feedback slot in a form that 2 isolates share: a cell is its kind, and a native
+/// word (the target of a Call slot) has no address.
 fn word(w: u64) -> String {
     if crate::kinds::is_cell_bits(w) {
         format!("cell of kind {}", crate::kinds::cell_kind(w))
+    } else if (1 << 49..0xFFFE << 48).contains(&w) {
+        "a native word".to_string()
     } else {
         format!("{w:#x}")
     }
@@ -443,6 +577,9 @@ fn slots(iso: &Isolate, name: &str) -> Vec<String> {
 /// The pairs of values of `op`: every pair for an opcode with 2 operands, else every value.
 fn cases(op: Opcode) -> Vec<(&'static str, &'static str)> {
     use Opcode as O;
+    if CALLS.contains(&op) {
+        return CALLEES.map(|g| ["o", "half"].map(|y| (g, y))).concat();
+    }
     let two = matches!(
         op,
         O::GetKeyedProperty
@@ -474,19 +611,21 @@ fn cases(op: Opcode) -> Vec<(&'static str, &'static str)> {
 /// The result lines and the steps of one run.
 type Out = (Vec<String>, Vec<Step>);
 
-/// Runs every function on its cases, in the record window of the keyed hits and outside it;
-/// gives each result and the feedback slots of each function.
+/// Runs every function on its cases, in the record window, outside it, and with a budget that
+/// runs out at the first call of the function; gives each result and the feedback slots of each
+/// function.
 fn run(d: Dispatch, feedback: Feedback, who: Who) -> Out {
     let c = IsolateConfig {
         feedback_threshold: 0,
         ..config(d, false)
     };
     let mut iso = Isolate::new_with(c, ExecOptions::default().feedback(feedback)).unwrap();
+    iso.register_host_function("print", 1, crate::tests::print);
     iso.with_cx_checkpoint(|cx| cx.run_script(program(), "lean.js").map(|_| ()))
         .unwrap();
     LOG.with(|l| l.borrow_mut().clear());
     let mut out = Vec::new();
-    for (i, op) in HOT.iter().flat_map(|op| [op, op]).enumerate() {
+    for (i, op) in all_ops().flat_map(|op| [op, op]).enumerate() {
         let name = format!("t{i}");
         if let Who::T1(form, steps) = who {
             STEPS.set(steps);
@@ -505,15 +644,12 @@ fn run(d: Dispatch, feedback: Feedback, who: Who) -> Out {
             r.unwrap();
         }
         let f = iso.global_raw(&name).unwrap();
-        for (x, y) in cases(*op) {
-            for budget in [BUDGET - 1, BUDGET / 2] {
+        for (x, y) in cases(op) {
+            for budget in [BUDGET - 1, BUDGET / 2, 2] {
                 iso.cx.budget = budget;
                 let args = [iso.global_raw(x).unwrap(), iso.global_raw(y).unwrap()];
                 let r = iso.call_raw(f, Value::UNDEFINED, &args);
-                let t = match r {
-                    Ok(v) => iso.display_raw(v),
-                    Err(e) => format!("throw {}", e.message),
-                };
+                let t = text(&iso, r);
                 out.push(format!("{op:?} {i} ({x}, {y}) at budget {budget}: {t}"));
             }
         }
@@ -525,6 +661,13 @@ fn run(d: Dispatch, feedback: Feedback, who: Who) -> Out {
     iso.collect_garbage();
     iso.verify_heap().unwrap();
     (out, LOG.with(|l| l.borrow_mut().split_off(0)))
+}
+
+fn text(iso: &Isolate, r: Result<Value, crate::Exception>) -> String {
+    match r {
+        Ok(v) => iso.display_raw(v),
+        Err(e) => format!("throw {}", e.message),
+    }
 }
 
 /// [`run`] on a thread with a 512 MiB stack (a debug build makes no tail call) and a time guard
@@ -561,42 +704,104 @@ fn t1_lean_steps_give_the_t0_results_and_facts() {
             let (generic, generic_steps) = nested(Steps::Generic);
             same(&format!("{what}: the generic steps"), &generic, &want);
             assert!(steps == generic_steps, "{what}: the step results");
+            let ran = |steps: &[Step], op, kinds: &[u8]| {
+                let n = steps.iter().filter(|s| s.0 == op && kinds.contains(&s.1));
+                assert!(n.count() > 0, "{what}: {op:?} ran, {kinds:?}");
+            };
             for op in HOT {
-                let n = |k: u8| steps.iter().filter(|s| **s == (op, k)).count();
-                // Each opcode has a plain step or (a jump, an always cold one) another result.
-                assert!(n(0) + n(1) > 0, "{what}: {op:?} ran");
+                ran(&steps, op, &[0, 1]);
             }
             // The form T code runs only where a T0 push enters it (D4), and not on Windows.
             if d == Dispatch::Match || form_ok(DispatchKind::Baseline, CodeForm::Threaded).is_err()
             {
                 continue;
             }
-            let (t, t_steps) = guarded(d, fb, Who::T1(CodeForm::Threaded, Steps::Table));
-            same(&format!("{what}: form T"), &t, &want);
-            assert!(t_steps == steps, "{what}: the step results of form T");
+            let threaded = |s| guarded(d, fb, Who::T1(CodeForm::Threaded, s));
+            let (lean, steps) = threaded(Steps::Table);
+            same(&format!("{what}: form T"), &lean, &want);
+            let (generic, generic_steps) = threaded(Steps::Generic);
+            same(&format!("{what}: form T, generic"), &generic, &want);
+            assert!(steps == generic_steps, "{what}: the step results of form T");
+            for op in CALLS {
+                // A pushed callee, a host function (a construct: none), a throw.
+                ran(&steps, op, &[3]);
+                ran(&steps, op, &[2]);
+                if op != Opcode::Construct {
+                    ran(&steps, op, &[0]);
+                }
+            }
         }
     }
 }
 
+/// The opcodes whose entry of `table` is not `generic`.
+fn lean_bytes(
+    table: &[crate::interp::Handler; 256],
+    generic: crate::interp::Handler,
+) -> Vec<Opcode> {
+    (0..=u8::MAX)
+        .filter(|&b| table[b as usize] as usize != generic as usize)
+        .map(|b| Opcode::from_u8(b).expect("a lean function of an opcode"))
+        .collect()
+}
+
 #[test]
-fn t1_lean_table_names_the_hot_opcodes() {
-    let table = &crate::interp::step_op::TABLE;
-    let generic = step_generic as crate::interp::Handler as usize;
-    let mut lean = Vec::new();
-    for b in 0..=u8::MAX {
-        if table[b as usize] as usize != generic {
-            lean.push(Opcode::from_u8(b).expect("a lean step of an opcode"));
-        }
-    }
-    let mut hot = HOT.to_vec();
-    hot.sort_by_key(|op| *op as u8);
-    assert_eq!(lean, hot);
-    for op in hot {
+fn t1_lean_tables_name_the_hot_opcodes() {
+    let sorted = |ops: &[Opcode]| {
+        let mut v = ops.to_vec();
+        v.sort_by_key(|op| *op as u8);
+        v
+    };
+    let steps = lean_bytes(&crate::interp::step_op::TABLE, step_generic);
+    assert_eq!(steps, sorted(&HOT));
+    for op in steps {
         let f = op.info().flags;
         assert!(op.prefix_scale().is_none(), "{op:?}");
         // A call pushes a frame in its fast body: never a lean step.
         assert!(!f.contains(ep9_bytecode::OpcodeFlags::CALL), "{op:?}");
         assert!(!f.contains(ep9_bytecode::OpcodeFlags::RETURN), "{op:?}");
+    }
+    let calls = lean_bytes(&crate::interp::step_call::TABLE, call_generic);
+    assert_eq!(calls, sorted(&CALLS));
+}
+
+#[test]
+fn t1_lean_calls_on_a_full_stack_throw() {
+    if form_ok(DispatchKind::Baseline, CodeForm::Threaded).is_err() {
+        return;
+    }
+    let r = crate::tests::on_big_stack(|| {
+        let mut iso = crate::tests::isolate(config(Dispatch::DEFAULT, false));
+        iso.with_cx_checkpoint(|cx| cx.run_script(program(), "lean.js").map(|_| ()))
+            .unwrap();
+        let start = code_t as crate::interp::Handler as usize;
+        let mut out = Vec::new();
+        for (i, op) in CALLS.into_iter().enumerate() {
+            let name = format!("t{}", 2 * (HOT.len() + i));
+            // SAFETY: as in `run`.
+            let r = unsafe {
+                let (fi, kind) = (info(&iso, &name), DispatchKind::Baseline);
+                install_code_form(&iso.rt, fi, kind, CodeForm::Threaded, start..start + 1)
+            };
+            r.unwrap();
+            let f = iso.global_raw(&name).unwrap();
+            let args = [iso.global_raw("F").unwrap(), Value::int32(1)];
+            for steps in [Steps::Table, Steps::Generic] {
+                STEPS.set(steps);
+                FULL.set(true);
+                let r = iso.call_raw(f, Value::UNDEFINED, &args);
+                FULL.set(false);
+                out.push((op, steps, text(&iso, r)));
+                let r = iso.call_raw(f, Value::UNDEFINED, &args);
+                assert!(r.is_ok(), "{op:?}: the isolate goes on");
+            }
+            uninstall_code(&iso.rt, info(&iso, &name)).unwrap();
+        }
+        STEPS.set(Steps::Table);
+        out
+    });
+    for (op, steps, t) in r {
+        assert!(t.starts_with("throw RangeError"), "{op:?} {steps:?}: {t}");
     }
 }
 

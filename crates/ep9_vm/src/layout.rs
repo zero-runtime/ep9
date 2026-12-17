@@ -545,8 +545,8 @@ pub const HEAP_TLAB_LIMIT: usize = ep9_heap::Heap::TLAB_LIMIT_OFFSET;
 // version (C-18: the table length is no VM_LAYOUT fact). The next free entry is 23 (offset 184).
 
 /// The [`RuntimeTable`] entries from 14 on (T1 stage S4b, the S4 design §4, §5, §9 and §11 row
-/// 5). They take `(cx, fp, off, ..)` and run `Runtime::enter` first, as entries 0-13 do (a plain
-/// step of 14, 18, 19 does not: as in T0). The step entries have their own result rule (§4):
+/// 5). They take `(cx, fp, off, ..)` and run `Runtime::enter` first, as entries 0-13 do; 14, 18,
+/// 19 and 22 do it only on a cold path, as T0. The step entries have their own result rule (§4):
 ///
 /// | Result | The next state |
 /// |---|---|

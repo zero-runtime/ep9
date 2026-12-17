@@ -2025,7 +2025,7 @@ const RUNTIME_TABLE_TAIL: crate::layout::RuntimeTableTail = crate::layout::Runti
     family_access: rt_family_access,
     construct: rt_construct,
     unwind_frame: rt_unwind_frame,
-    call_push: rt_call_push,
+    call_push: rt_call_lean,
 };
 
 /// The entries from 14 on in declaration order (the tail of `RuntimeTable::ENTRIES`).
@@ -3022,4 +3022,130 @@ pub(crate) unsafe fn step_cold(
     unsafe { restore_return_pc(fp, saved) };
     let to = (cx.out_fp, cx.out_pc, acc);
     crate::interp::dsl::step_result(cx, fp, pc.wrapping_add(len), to)
+}
+
+// ---- T1 S6 head 2: the lean call of entry 22 (form 3L) -------------------------------------
+//
+// ```text
+// T1 code (form T) --22--> rt_call_lean(cx, fp, off, P): the bound test; the offset slot = off
+//   --> step_call::TABLE[*pc](cx, pc, fp, P): a tail jump
+//         a lean call: the T0 fast body --> 0 + Cx.out_* (the new frame returns to R) | cold
+//         any other byte: call_generic --> rt_call_push
+// ```
+//
+// It does not publish `fp`, as a T0 call handler does not. It does write the offset slot: the
+// return pc of the new frame is a marker, so a walker reads the offset of `fp` there (H14).
+
+native_fns! {
+    /// [`RuntimeTableTail::call_push`](crate::layout::RuntimeTableTail::call_push): the call at
+    /// `off` through `interp::step_call::TABLE`. An `off` outside the bytecode is the internal
+    /// error of [`rt_call_push`]. Debug builds also refuse what [`call_refused`] names.
+    ///
+    /// # Safety
+    /// As [`rt_call_push`].
+    unsafe fn rt_call_lean(cx: *mut NativeCx, fp: *mut u64, off: u32, resume: u64) -> u64 {
+        let fi = FrameRef(fp).info();
+        if off >= fi.code_len || (cfg!(debug_assertions) && call_refused(fp, off, resume)) {
+            core::hint::cold_path();
+            // SAFETY: caller contract; it gives the internal error.
+            return unsafe { rt_call_push(cx, fp, off, resume) };
+        }
+        let pc = fi.code.wrapping_add(off as usize);
+        // SAFETY: the offset slot of the live frame `fp`; `off < code_len`, so `pc` lies in the
+        // bytecode of `fp`.
+        let op = unsafe {
+            *fp.offset(slot::BYTECODE_OFFSET) = crate::frame::int32_bits(off as i32);
+            *pc
+        };
+        // SAFETY: caller contract, as in `step_lean`.
+        unsafe { crate::interp::step_call::TABLE[op as usize](&mut *cx.cast::<Cx>(), pc, fp, resume) }
+    }
+}
+
+/// Debug builds: whether [`rt_call_push`] refuses the call at `off` (`off` < `code_len`).
+fn call_refused(fp: *mut u64, off: u32, resume: u64) -> bool {
+    #[cfg(debug_assertions)]
+    {
+        let marker = (resume as usize).wrapping_sub(crate::interp::MARKER_LEN) as *const u8;
+        !insn_start(fp, off)
+            || site_insn(fp, off, is_call_seam).is_none()
+            || resume == 0
+            // SAFETY: as in `rt_call_push`.
+            || unsafe { *marker } != crate::interp::OP_RESUME_NATIVE
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = (fp, off, resume);
+        false
+    }
+}
+
+crate::interp::dsl::handler! {
+    /// The entry of `interp::step_call::TABLE` for every byte that is not on the lean call list
+    /// (`interp::dsl::if_lean_call`): the whole [`rt_call_push`].
+    ///
+    /// # Safety
+    /// As [`rt_call_push`], for the instruction at `pc` of `fp`.
+    #[inline(never)]
+    pub(crate) fn call_generic(cx, pc, fp, resume) {
+        let off = (pc.addr() - FrameRef(fp).info().code.addr()) as u32;
+        // SAFETY: caller contract; `pc` is `code + off`.
+        unsafe { rt_call_push(core::ptr::from_mut(cx).cast(), fp, off, resume) }
+    }
+}
+
+/// The accumulator of the call with the opcode byte `op`: new.target for a construct (T1 code
+/// put it into `Cx.tier.out_acc`), else undefined.
+#[inline(always)]
+pub(crate) fn call_acc(cx: &Cx, op: u8) -> u64 {
+    if op == Opcode::Construct as u8 {
+        cx.tier.out_acc
+    } else {
+        UNDEFINED
+    }
+}
+
+/// Makes the lowest frame of a call that pushed frames above `fp` up to `top` return to the
+/// resume marker before `resume`.
+///
+/// # Safety
+/// The frames from `top` down to `fp` are live, and `resume` follows a resume marker in the text
+/// of the form T code of `fp`.
+#[inline(always)]
+pub(crate) unsafe fn call_resumes_at(fp: *mut u64, top: *mut u64, resume: u64) {
+    let marker = (resume as usize).wrapping_sub(crate::interp::MARKER_LEN) as *const u8;
+    let low = lowest_above(top, fp);
+    debug_assert!(low.is_some(), "the frames of a call lie above its frame");
+    if let Some(low) = low {
+        // SAFETY: caller contract.
+        unsafe { resume_as_return_pc(low.0, marker) };
+    }
+}
+
+/// The cold body `cold` of the lean call of `len` bytes at `pc`: a call that ran to its end (its
+/// result), frames that `slow::call` pushed, or a throw (the step result rule). The return pc of
+/// `fp` stays, as in [`rt_call_push`].
+///
+/// # Safety
+/// As the functions of `interp::step_call`; `cold` is the cold body of the opcode at `pc`.
+#[inline(never)]
+pub(crate) unsafe fn step_call_cold(
+    cx: &mut Cx,
+    pc: *const u8,
+    fp: *mut u64,
+    resume: u64,
+    cold: unsafe fn(&mut Cx, *const u8, *mut u64, u64) -> u64,
+    len: usize,
+) -> u64 {
+    // SAFETY: `pc` is an instruction of verified code (caller contract).
+    let acc = call_acc(cx, unsafe { *pc });
+    // SAFETY: caller contract.
+    let acc = unsafe { cold(cx, pc, fp, acc) };
+    let to = (cx.out_fp, cx.out_pc, acc);
+    let r = crate::interp::dsl::step_result(cx, fp, pc.wrapping_add(len), to);
+    if r == 0 && cx.out_fp.addr() > fp.addr() {
+        // SAFETY: the cold body pushed the frames from `fp` up to `out_fp`.
+        unsafe { call_resumes_at(fp, cx.out_fp, resume) };
+    }
+    r
 }

@@ -711,3 +711,11 @@ pub(crate) mod step_op {
     use crate::interp::dsl::expand_step_op;
     ep9_bytecode::for_each_opcode!(expand_step_op[]);
 }
+
+/// One function per call opcode of entry 22 `call_push`, and its table
+/// (`dsl::expand_step_call`, `native::rt_call_lean`). Not `ep9h__` handlers.
+pub(crate) mod step_call {
+    use super::*;
+    use crate::interp::dsl::expand_step_call;
+    ep9_bytecode::for_each_opcode!(expand_step_call[]);
+}
