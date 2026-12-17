@@ -379,11 +379,11 @@ impl<'r, 'a> Emitter<'r, 'a> {
             Opcode::SubSmi if insn.operand(0) == i64::from(i32::MIN) => {
                 Class::Family(Family::Number)
             }
-            Opcode::GetNamedProperty | Opcode::GetNamedPropertyStar => {
-                let ic = self.req.layout.ic;
-                let reach = Self::ic_words(insn)?.is_some_and(|(_, value)| value <= ic.cell_max);
-                if reach && self.ic_sites < ic.sites_max {
-                    self.ic_sites += 1;
+            Opcode::GetNamedProperty
+            | Opcode::GetNamedPropertyStar
+            | Opcode::LdaGlobal
+            | Opcode::LdaGlobalInsideTypeof => {
+                if self.take_site(Self::ic_words(insn)?.map(|(_, value)| value)) {
                     class_of(insn.opcode)
                 } else {
                     Class::Family(Family::Access)

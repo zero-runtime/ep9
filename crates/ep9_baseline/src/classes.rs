@@ -134,7 +134,7 @@ pub const fn class_of(op: Opcode) -> Class {
         | O::LdaNewTarget => I(NONE),
         O::LdaConstant => I(NONE),
         // ---- globals, contexts, lookup slots, modules ----
-        O::LdaGlobal | O::LdaGlobalInsideTypeof => F(A),
+        O::LdaGlobal | O::LdaGlobalInsideTypeof => I(ACC),
         O::StaGlobal => S,
         O::PushContext | O::PopContext | O::LdaCurrentContext => S,
         O::LdaContextSlot

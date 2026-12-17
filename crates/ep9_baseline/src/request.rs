@@ -353,6 +353,14 @@ pub struct HeapFacts {
     pub elements_capacity: u32,
     /// Elements cell (each kind): element 0.
     pub elements_data: u32,
+    /// `Cx`: the global object.
+    pub cx_global: u32,
+    /// `Cx`: the current realm.
+    pub cx_realm: u32,
+    /// REALM cell: the lexical record.
+    pub realm_lexical: u32,
+    /// The handler kind of a property of the global object.
+    pub global_handler: u32,
     /// The kind id of a plain object.
     pub kind_object: u8,
     /// The kind id of an elements cell of raw f64.

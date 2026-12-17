@@ -100,6 +100,10 @@ pub fn layout() -> VmLayout {
             kind_elements: l::KIND_ELEMENTS,
             elements_capacity: l::ELEMENTS_CAPACITY,
             elements_data: l::ELEMENTS_DATA,
+            cx_global: l::CX_GLOBAL_THIS as u32,
+            cx_realm: l::CX_REALM as u32,
+            realm_lexical: l::REALM_GLOBAL_LEXICAL,
+            global_handler: l::IC_HANDLER_GLOBAL as u32,
             kind_object: l::KIND_OBJECT,
             kind_elements_double: l::KIND_ELEMENTS_DOUBLE,
             double_hole: l::ELEMENTS_DOUBLE_HOLE,
@@ -169,6 +173,7 @@ pub const CORPUS: &[&str] = &[
     CONTEXT_LOADS,
     KEYED_ELEMENTS,
     NUMBER_EDGES,
+    GLOBAL_LOADS,
 ];
 
 /// The int32 program of the e2e corpus and of the run tests of `ep9_tier` (T1 S6).
@@ -182,6 +187,8 @@ pub const KEYED_ELEMENTS: &str =
     include_str!("../../../ep9_cli/tests/e2e/arrays/keyed-elements.js");
 /// The program of the head 2 number paths, of the same 2 places.
 pub const NUMBER_EDGES: &str = include_str!("../../../ep9_cli/tests/e2e/arith/number-edges.js");
+/// The program of the head 2 global loads, of the same 2 places.
+pub const GLOBAL_LOADS: &str = include_str!("../../../ep9_cli/tests/e2e/scope/global-loads.js");
 
 /// The table slot of entry `id` (K4).
 fn slot(id: u32) -> Option<i64> {

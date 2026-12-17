@@ -14,6 +14,7 @@
 //! | `TestLessThan`, `TestGreaterThan`, `TestLessThanOrEqual`, `TestGreaterThanOrEqual`, `TestEqual`, `TestEqualStrict` | int32 compare | `family_number` |
 //! | `LdaConstant`, the context loads, `LogicalNot`, `TestNull`, .. , `ToNumeric` | `templates/value.rs` | by opcode |
 //! | `GetNamedProperty`, `GetNamedPropertyStar` | a data field of the object or of a prototype (`templates/ic.rs`) | `family_access` |
+//! | `LdaGlobal`, `LdaGlobalInsideTypeof` | a field of the global object or a lexical binding (`templates/ic.rs`) | `family_access` |
 //! | `GetKeyedProperty`, `SetKeyedProperty` | a present element of an Array (`templates/elements.rs`) | `step1` |
 //!
 //! A compare whose next instruction is `JumpIfTrue` or `JumpIfFalse` jumps for it on the int32
@@ -183,6 +184,7 @@ impl Emitter<'_, '_> {
                 self.bool_result(insn, cc)?;
             }
             O::GetNamedProperty | O::GetNamedPropertyStar => self.named_load(insn, miss)?,
+            O::LdaGlobal | O::LdaGlobalInsideTypeof => self.global_load(insn, miss)?,
             O::GetKeyedProperty => self.keyed_load(insn, miss)?,
             O::SetKeyedProperty => self.keyed_store(insn, miss)?,
             // Every other opcode of class I: a class table row with no template here is a
@@ -340,6 +342,8 @@ pub(crate) const TEMPLATED: &[Opcode] = &[
     Opcode::SetKeyedProperty,
     Opcode::Mul,
     Opcode::Div,
+    Opcode::LdaGlobal,
+    Opcode::LdaGlobalInsideTypeof,
 ];
 
 #[cfg(test)]

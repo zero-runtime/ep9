@@ -1,5 +1,5 @@
 //! The inline named load (T1 S6): the own-field hit and the prototype-field hit of
-//! `ep9_vm::ic::load`, test for test.
+//! `ep9_vm::ic::load`, test for test; and the inline global load (head 2).
 //!
 //! ```text
 //!  T0 = the object register       a cell, else miss
@@ -86,12 +86,76 @@ impl Emitter<'_, '_> {
                 miss,
             });
         }
-        self.field(miss)?;
+        self.field(R::Acc, self.req.tests.ic_bias, miss)?;
         if insn.opcode == Opcode::GetNamedPropertyStar {
             let dst = self.slot(insn.operand(3));
             self.ops.st_slot(R::Acc, dst)?;
         }
         Ok(())
+    }
+
+    /// `LdaGlobal name, slot` and `LdaGlobalInsideTypeof name, slot`: the hit of
+    /// `ep9_vm::ic::load_global` on a site with 1 case.
+    ///
+    /// ```text
+    ///  the key = the ShapeId of the global object:    the value half is a GLOBAL handler cell, made
+    ///                                                 under the ShapeId that the lexical record has
+    ///                                                 now; its field of the global object
+    ///  the key = the ShapeId of the lexical record:   an int32 handler; its field of the record
+    ///  another key, or the hole in the field:         miss
+    /// ```
+    ///
+    /// The global object, the realm and its record are cells while JS runs (`realm::switch`). A
+    /// new binding in the record changes its ShapeId, so a binding that hides a property of the
+    /// global object ends the hits. The accumulator is written after the last miss branch.
+    pub(super) fn global_load(
+        &mut self,
+        insn: &Instruction<'_>,
+        miss: Miss,
+    ) -> Result<(), Refusal> {
+        let l = self.req.layout;
+        let (v, ic, h) = (l.values, l.ic, l.heap);
+        let (key, value) = Self::ic_words(insn)?.ok_or(Refusal::Bytecode(insn.offset))?;
+        let entry = self.miss_entry(miss, insn)?;
+        let miss = self.miss(entry, insn)?;
+        let Some(p) = ic.proto else {
+            return Ok(self.ops.jmp(miss)?);
+        };
+        let at = |off: u32| i64::from(off);
+        let (lexical, field) = (self.new_label(), self.new_label());
+        self.ops.ld_ic(R::T1, key)?;
+        self.ops.ld(R::T0, Base::Cx, at(h.cx_global))?;
+        self.ops.ld(R::T2, Base::R(R::T0), at(ic.shape_id_off))?;
+        self.ops.cmp32(R::T1, R::T2)?;
+        self.ops.jcc(Cc::Ne, lexical)?;
+        self.ops.ld_ic(R::T1, value)?;
+        self.ops.is_cell(R::T1, v.not_cell_mask, miss)?;
+        self.ops.ld(R::T2, Base::R(R::T1), at(p.kind))?;
+        self.ops
+            .cmp_imm(R::T2, v.int32_tag | u64::from(h.global_handler))?;
+        self.ops.jcc(Cc::Ne, miss)?;
+        self.ops.ld(R::T2, Base::R(R::T1), at(p.holder))?;
+        self.ops.ld(R::T0, Base::Cx, at(h.cx_realm))?;
+        self.ops.ld(R::T0, Base::R(R::T0), at(h.realm_lexical))?;
+        self.ops.ld(R::T0, Base::R(R::T0), at(ic.shape_id_off))?;
+        self.ops.cmp32(R::T2, R::T0)?;
+        self.ops.jcc(Cc::Ne, miss)?;
+        self.ops.ld(R::T1, Base::R(R::T1), at(p.location))?;
+        self.ops.ld(R::T0, Base::Cx, at(h.cx_global))?;
+        self.ops.jmp(field)?;
+        self.ops.bind(lexical)?;
+        self.ops.ld(R::T0, Base::Cx, at(h.cx_realm))?;
+        self.ops.ld(R::T0, Base::R(R::T0), at(h.realm_lexical))?;
+        self.ops.ld(R::T2, Base::R(R::T0), at(ic.shape_id_off))?;
+        self.ops.cmp32(R::T1, R::T2)?;
+        self.ops.jcc(Cc::Ne, miss)?;
+        self.ops.ld_ic(R::T1, value)?;
+        self.ops.is_int32(R::T1, v.int32_tag, miss)?;
+        self.ops.bind(field)?;
+        self.field(R::T0, self.req.tests.slot_bias, miss)?;
+        self.ops.cmp_imm(R::T0, v.hole)?;
+        self.ops.jcc(Cc::Eq, miss)?;
+        Ok(self.ops.mov(R::Acc, R::T0)?)
     }
 
     /// The block of [`Cold::Proto`]. No block is made with no [`crate::ProtoFacts`].
@@ -119,10 +183,10 @@ impl Emitter<'_, '_> {
         Ok(())
     }
 
-    /// `acc = ` the field that the smi field handler in T1 names in the object cell in T0 (the
-    /// object, or the holder).
+    /// `dst = ` the field that the smi field handler in T1 names in the object cell in T0 (the
+    /// object, or the holder), `bias` bytes on (a test control).
     /// Changes T0 and T2.
-    fn field(&mut self, miss: Label) -> Result<(), Refusal> {
+    fn field(&mut self, dst: R, bias: u32, miss: Label) -> Result<(), Refusal> {
         let l = self.req.layout;
         let in_object = self.new_label();
         self.ops
@@ -131,10 +195,10 @@ impl Emitter<'_, '_> {
             .ld(R::T0, Base::R(R::T0), i64::from(l.ic.object_slots))?;
         self.ops.is_cell(R::T0, l.values.not_cell_mask, miss)?;
         self.ops.bind(in_object)?;
-        if self.req.tests.ic_bias != 0 {
-            self.ops.add_imm(R::T2, self.req.tests.ic_bias)?;
+        if bias != 0 {
+            self.ops.add_imm(R::T2, bias)?;
         }
-        self.ops.ld_at(R::Acc, R::T0, R::T2)?;
+        self.ops.ld_at(dst, R::T0, R::T2)?;
         Ok(())
     }
 }

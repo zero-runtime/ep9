@@ -791,6 +791,7 @@ fn head_2_scripts() -> Vec<String> {
         include_str!("../../ep9_cli/tests/e2e/scope/context-loads.js"),
         include_str!("../../ep9_cli/tests/e2e/arrays/keyed-elements.js"),
         include_str!("../../ep9_cli/tests/e2e/arith/number-edges.js"),
+        include_str!("../../ep9_cli/tests/e2e/scope/global-loads.js"),
     ]
     .map(as_script)
     .to_vec()
@@ -865,6 +866,32 @@ fn head_2_scripts_under_gc_stress() {
 #[test]
 fn r1_a_leave_at_each_offset_of_the_head_2_scripts() {
     guarded_for(300, || a_leave_at_each_offset(head_2_scripts()));
+}
+
+/// A lexical binding of a later script hides a property of the global object. The shape of the
+/// global object stays, so only the shape of the lexical record ends the hits of the site.
+#[test]
+fn a_later_binding_hides_the_global_property() {
+    guarded(|| {
+        for (control, dispatch) in ARMS {
+            let mut iso = isolate_of(dispatch, Feedback::FULL, false);
+            plan(Some(arm(control)));
+            for (src, want) in [
+                (
+                    "this.ga = 1; function f() { return ga; } [f(), f(), f()] + ''",
+                    "1,1,1",
+                ),
+                ("let ga = 2; [f(), f()] + ''", "2,2"),
+            ] {
+                let sloppy = ep9_frontend::Strictness::Sloppy;
+                let unit = ep9_frontend::compile_script_with_completion(src, sloppy)
+                    .expect("the script compiles");
+                let got = iso.with_cx(|cx| cx.run_script(unit, "t.js").map(|v| cx.display(v)));
+                assert_eq!(got.map_err(|e| e.message), Ok(want.into()), "{control:?}");
+            }
+            plan(None);
+        }
+    });
 }
 
 /// The negative controls of the head 2 paths: the changed code of `f` gives a changed result
@@ -1057,7 +1084,7 @@ fn the_head_2_path_is_what_runs() {
             (
                 "a compare of doubles: the first pair and 2 strings miss",
                 "function f(a, b) { return a < b; }",
-                "",
+                "go(1, 2);",
                 "go(1, 2); go(0.5, 1); go(0.5, 1); go(NaN, 1); go('a', 'b');",
                 "true,true,true,false,true",
                 "false,true,false,true,true",
@@ -1080,6 +1107,24 @@ fn the_head_2_path_is_what_runs() {
                 "false,false,true,false",
                 "false,true,false,true",
                 FLIP,
+            ),
+            (
+                "a property of the global object: a new one changes its shape",
+                "var ga = 1, gb = 2; function f() { return ga; }",
+                "go();",
+                "go(); ga = 5; gb = 6; go(); this.gz = 0; go();",
+                "1,5,5",
+                "2,6,5",
+                SLOT,
+            ),
+            (
+                "a lexical binding: the hole of the next one misses",
+                "let la = 1; function f() { return la; }",
+                "go();",
+                "go(); let lb = 2; go(); la = 3; go();",
+                "1,1,3",
+                "1,2,2",
+                SLOT,
             ),
         ];
         let mut bad = Vec::new();
