@@ -856,8 +856,8 @@ fn s11_the_header_lines_of_a_request() {
                 let mut head = format!("GET {path} HTTP/1.1\r\nconnection: close\r\n");
                 let mut want = "connection=close;".to_string();
                 for i in 1..lines {
-                    head += &format!("X-Line-{i:02}: Value {i}\r\n");
-                    want += &format!("x-line-{i:02}=Value {i};");
+                    head += &format!("X-Line-{i:02}: Text {i}\r\n");
+                    want += &format!("x-line-{i:02}=Text {i};");
                 }
                 let got = ask(p, &format!("{head}Host: h\r\n\r\n")).expect("an answer");
                 let (_, got) = got.split_once("\r\n\r\n").expect("a head");
