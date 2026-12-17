@@ -8,7 +8,7 @@ function answer(i) {
     id: i,
     uuid: "5f2b7c1e-9a4d-4c55-8c37-0d6f1b2a" + (1000 + (i & 1023)),
     status: "shipped",
-    customer: { id: 7000 + (i & 255), name: "Ada Lovelace", email: "ada@example.com", verified: true, address: { street: "12 St James's Square", city: "London", zip: "SW1Y 4JH", country: "GB" } },
+    customer: { id: 7000 + (i & 255), name: "Ada Lovelace", email: "ada.example.com", verified: true, address: { street: "12 St James's Square", city: "London", zip: "SW1Y 4JH", country: "GB" } },
     currency: "EUR",
     createdAt: "2026-12-17T10:15:30.000Z",
     updatedAt: "2026-12-17T11:20:45.000Z",
