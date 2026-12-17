@@ -78,7 +78,7 @@ fn a_hook_of_promise_all_cannot_run_a_checkpoint() {
 #[test]
 fn a_termination_in_an_element_job_drops_the_queue() {
     check_terminations(&[(
-        "var p = [Promise.resolve(1), Promise.resolve(2)]; Object.defineProperty(Array.prototype, 'then', { get: function () { log('get'); stop(); for (;;) {} }, configurable: true }); Promise.all(p).then(function () { log('never'); }); Promise.resolve(3).then(function () { log('first'); });",
+        "var p = [Promise.resolve(1), Promise.resolve(2)]; Object.defineProperty(Array.prototype, 'then', { get: function () { log('get'); stop(); for (;;) {} }, configurable: true }); Promise.resolve(3).then(function () { log('first'); }); Promise.all(p).then(function () { log('never'); }); Promise.resolve(4).then(function () { log('never'); });",
         &["first", "get"],
     )]);
 }
