@@ -327,8 +327,8 @@ fn a_private_set_checks_the_representation() {
 }
 
 /// U3: an add hits the transition that the first add of that name to that shape took: the same
-/// shape as the own operation gives. A value that does not fit the new field, and an add with
-/// no room in the SLOTS cell, miss and are right.
+/// shape as the own operation gives. A value that does not fit the new field misses and is right.
+/// An add with no room in the SLOTS cell hits and grows it.
 #[test]
 fn a_private_define_hits_the_add_transition() {
     each(|p| {
@@ -358,13 +358,14 @@ fn a_private_define_hits_the_add_transition() {
         p.def(o, k, d, FILL);
         p.def(q, k, d, HIT);
         assert_eq!((shape::shape_of(o), shape::shape_of(q)), (to, to));
-        // The object is full: the first add past it makes the SLOTS cell, so it never hits; the
-        // next one has room in that cell.
+        // The object is full: the first add past it makes the SLOTS cell (U15), and the next one
+        // has room in that cell.
         let n = p.in_place();
         let full = [p.object(n), p.object(n), p.object(n)];
         for (i, &o) in full.iter().enumerate() {
-            p.def(o, k, int(i as i32), FILL);
-            p.def(o, k2, int(10 + i as i32), if i == 0 { FILL } else { HIT });
+            let did = if i == 0 { FILL } else { HIT };
+            p.def(o, k, int(i as i32), did);
+            p.def(o, k2, int(10 + i as i32), did);
             assert_eq!(shape::shape_of(o), shape::shape_of(full[0]));
         }
         for (i, &o) in full.iter().enumerate() {
@@ -380,7 +381,6 @@ fn a_private_define_hits_the_add_transition() {
 /// first one hits and makes no ADD cell: an object that is full in place, and an Array, which holds
 /// no named property in place. A value that does not fit the new field grows nothing that way.
 #[test]
-#[ignore = "fails before the fix of the add with no room (review finding A-A1)"]
 fn an_add_with_no_room_grows_the_slots_cell_and_hits() {
     use super::ic::grow_adds as grown;
     /// The capacity of the SLOTS cell of `o` (0 if it has none).
@@ -724,8 +724,8 @@ fn a_non_extensible_object_throws_as_before() {
                 }
             });
             p.def(sibling, k, int(0), FILL);
-            // The first named property of an Array makes its SLOTS cell, so it never hits.
-            p.def(o, k, int(1), if array { FILL } else { HIT });
+            // The first named property of an Array makes its SLOTS cell (U15).
+            p.def(o, k, int(1), HIT);
             assert!(property::prevent_extensions(p.rt(), late));
             assert!(property::prevent_extensions(p.rt(), o));
             for i in 0..3 {

@@ -151,6 +151,7 @@ pub(crate) fn keyed_set(cx: &mut Cx, o: u64, k: u64, v: u64, _strict: bool) -> R
 pub(crate) fn keyed_define(cx: &mut Cx, o: u64, k: u64, v: u64, flags: u8) -> Res<()> {
     debug_assert!(symbol::is_private_key(k));
     let cached = flags & SET_NAME == 0;
+    // GC point (a hit can grow the SLOTS cell): `o`, `k` and `v` live in Rust locals (CSS).
     if cached && cache::define(cx.rt(), o, k, v) {
         return Ok(());
     }

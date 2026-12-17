@@ -33,10 +33,13 @@
 //!   hit there makes no runtime call and the site records what it did before. And the runtime
 //!   calls, for the callers that do not run those bodies. The fast bodies do not ask: a case there
 //!   costs the Array path (`keyed_ic.rs`, "The view cases").
-//! - **A hit never throws and never allocates.** An entry exists only after the own operation
-//!   gave its normal result for that shape and that name, so a wrong access (a missing name, a
-//!   second add, a non-object, a non-extensible object) finds no entry, or an entry that does not
-//!   apply, and takes the own operation, which throws as before.
+//! - **A hit never throws.** An entry exists only after the own operation gave its normal result
+//!   for that shape and that name, so a wrong access (a missing name, a second add, a non-object, a
+//!   non-extensible object) finds no entry, or an entry that does not apply, and takes the own
+//!   operation, which throws as before.
+//! - **A hit does not allocate, but for one case:** an add whose new field has no room in the SLOTS
+//!   cell. The cold body misses there. The runtime call ([`define`]) grows the cell and stores
+//!   through the same entry, as the miss path of a named add does ([`super::grow_add`]).
 //! - A private name never reads the prototype chain, so no case has a validity cell.
 //! - **No entry** for a proxy (an add asks its `isExtensible` trap), a module namespace or a
 //!   dictionary-mode object (every non-extensible object is one, OM-10). No `Define` entry for a
@@ -133,13 +136,27 @@ pub(crate) fn store(rt: &Runtime, o: u64, k: u64, v: u64) -> bool {
 }
 
 /// The add of the private name `k` to `o` from the cache: true once `o` has the entry with the
-/// value `v`; false: nothing changed. `o` is any value. Not a GC point.
+/// value `v`; false: `o` does not have it (at most its SLOTS cell grew). `o` is any value. GC
+/// point: the growth of the SLOTS cell, if only its room is missing.
 pub(crate) fn define(rt: &Runtime, o: u64, k: u64, v: u64) -> bool {
     debug_assert!(symbol::is_private_key(k));
     match stub_cache::find_private(rt, PrivateOp::Define, receiver_id(o), k) {
-        Some(h) => define_hit(rt, o, k, v, h),
+        Some(h) => define_hit(rt, o, k, v, h) || define_grown(rt, o, k, v, h),
         None => false,
     }
+}
+
+/// [`define_hit`] after it missed: if the define case `h` applies except that the SLOTS cell of `o`
+/// has no room, grows the cell as the own add does and stores through `h`. Without it each such add
+/// (field 9, 13, ... of a class, the first private field of an Array) misses for ever, and each one
+/// fills a new ADD cell. GC point (the growth): all five live in Rust locals (conservative scan).
+fn define_grown(rt: &Runtime, o: u64, k: u64, v: u64, h: u64) -> bool {
+    let done = super::grow_add::<false>(rt, o, k, v, h);
+    if done {
+        debug_assert!(own(o, k) == Some(v));
+        note(Access::Define, Event::Hit);
+    }
+    done
 }
 
 // ---- hits: the cold bodies of the 4 keyed opcodes (`keyed_ic.rs`) ------------------------------
