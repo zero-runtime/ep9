@@ -648,10 +648,10 @@ history	13-execution-modes.md	crates/ep9_vm/src/interp/ops.rs:441	Today the ship
 # T1 CALL car (round-2 fix, H14-2): a dated note at the end of H14:69 (the dispatch slot form byte) changes that line in
 # place. H32 cites it as the H14 dispatch slots paragraph, which it still is (pin).
 pin	H32-guard-failure-policy.md	docs/adr/H14-frames-and-dispatch.md:69	docs/adr/H14-frames-and-dispatch.md	^\*\*Dispatch slots\.\*\* Each FunctionInfo holds one slot	0
-# A1 EVAL-LAZY (2026-12-17): H14:69 got a dated note (kind byte 5), so the line text changed; H32:49
-# still means that line. The pin finds it by its first words.
-pin	H32-guard-failure-policy.md	docs/adr/H14-frames-and-dispatch.md:69	docs/adr/H14-frames-and-dispatch.md	^\*\*Dispatch slots\.\*\* 	0
+# A1 EVAL-LAZY (2026-12-17) put one more dated note in H14:69 (kind byte 5); H32:49 still means that line.
 # H23:33 cites the budget line of the construct path, now slow/call.rs:223. H23 had the token :223 for
 # another line before (from 1709c9eb), so the diff map reads it from there; the pin names the line.
 pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/slow/call.rs:223	crates/ep9_vm/src/interp/slow/call.rs	^        // must not keep the budget from running out, or the poll never comes\.$	1
 pin	H01-front-end-boundary.md	.github/workflows/ci.yml:1285-1286	.github/workflows/ci.yml	^      \- name\: release tests \(ep9_vm, ep9_builtins, ep9_frontend\)$	0	^        run\: cargo test \-\-release \-\-locked \-p ep9_vm \-p ep9_frontend 	0
+# T1 S6 head 3b (2026-12-17): `mod strf` is `pub(crate)` now, so the first line of H19:29 changed in place (pin).
+pin	H19-strings.md	crates/ep9_vm/src/string.rs:73-76	crates/ep9_vm/src/string.rs	^pub\(crate\) mod strf \{$	0	^    pub const DATA: usize = 16;$	0
