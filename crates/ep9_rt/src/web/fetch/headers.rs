@@ -46,9 +46,9 @@
 //! name of at most 64 chars gets its lower case in a buffer on the Rust stack.
 //!
 //! No JS runs here for a list with no hole: `n.setPair` defines its elements, so a setter that
-//! user code put on `Array.prototype` is not called. A list gets a hole only when such a setter
-//! was there while the lib made the list. `find` reads the hole through the prototype, so a
-//! getter there runs, as it does in the JS steps.
+//! user code put on `Array.prototype` is not called. A list can have a hole when user code
+//! changed the prototypes of arrays (a setter at an index) before the lib made the list. `find`
+//! reads the hole through the prototypes, so a getter there runs, as it does in the JS steps.
 
 use std::borrow::Cow;
 
