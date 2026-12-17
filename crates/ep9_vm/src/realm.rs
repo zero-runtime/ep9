@@ -140,6 +140,7 @@ fn init_core(rt: &Runtime, first: bool) {
     rt.set_root(Root::ArrayPrototype, object_proto); // `new_array` reads it: the [[Prototype]]
     let array_proto = object::new_array(rt, 0); // an Array exotic object (§23.1.3)
     rt.set_root(Root::ArrayPrototype, array_proto);
+    crate::fuse::note_initial_prototypes(rt); // static fuse 11 (E1 NOELEM-SCOPED)
     for (r, v) in [
         (Root::StringPrototype, rt.atom(Atom::Empty)),
         (Root::NumberPrototype, num(0.0)),
@@ -219,10 +220,9 @@ pub(crate) fn new_realm_record(rt: &Runtime) -> u64 {
     realm
 }
 
-/// Copies every intrinsic of the realm (`builtins::intrinsic`; undefined for one nothing made
-/// and for the intrinsics of a lazy group, which `builtins::install_group` writes later) into
-/// the intrinsics list of the `Root::Realm` record, at index `IntrinsicId`. Runs after
-/// `builtins::install`. Allocates nothing.
+/// Copies every intrinsic of the realm (`builtins::intrinsic`; undefined for one nothing made and
+/// for those of a lazy group, which `builtins::install_group` writes later) into the intrinsics
+/// list of the `Root::Realm` record, at its index. After `builtins::install`. Allocates nothing.
 pub(crate) fn fill_intrinsics(rt: &Runtime) {
     let realm = rt.root(Root::Realm);
     let list = object::record_get(realm, realmf::INTRINSICS);

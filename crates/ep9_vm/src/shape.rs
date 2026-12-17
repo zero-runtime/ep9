@@ -1502,12 +1502,12 @@ pub(crate) fn proto_index_keys(rt: &Runtime) -> bool {
 }
 
 /// Records that the prototype-mode object `o` gets an array-index own property: pops the fuse
-/// of [`proto_index_keys`] in the isolate and every realm (`fuse::pop_no_elements`). The one
-/// writer; its callers check that `o` is a prototype and the key an index. Not a GC point.
+/// of [`proto_index_keys`], and fuse 11 for an initial prototype (`fuse::pop_no_elements`). The
+/// one writer; its callers check that `o` is a prototype and the key an index. Not a GC point.
 #[inline]
 pub(crate) fn note_proto_index_key(rt: &Runtime, o: u64) {
     debug_assert!(is_prototype_object(o));
-    crate::fuse::pop_no_elements(rt);
+    crate::fuse::pop_no_elements(rt, o);
 }
 
 /// True if the object `o` may have an array-index own property: an array with a non-zero
