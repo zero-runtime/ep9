@@ -13,7 +13,8 @@
 //            third_party/bench-jetstream), --iterations N (slow only, default 5), --top N (the
 //            lines of a function list, default 20)
 //
-//   slow   JetStream programs with no eval text. tools/bench/jetstream/ep9-host.mjs --keep writes
+//   slow   JetStream programs with no eval text, and with --only first-inspector the load of a
+//          2 MB bundle through eval (its on/off ratio is the gain of the switch). tools/bench/jetstream/ep9-host.mjs --keep writes
 //          the realm script of each one; that file runs on both sides.
 //
 //          | result of r = median Ir(on) / median Ir(off), s = the spread | word                |
@@ -37,6 +38,9 @@
 // no valgrind (EP9_MEM_TIME replaces it), the median. A child that runs for 20 minutes is killed
 // and its program is an ERROR.
 //
+//          big-load makes the texts and evaluates none: the other counts of the same text minus
+//          this one are the cost of the eval and the calls alone.
+//
 // Exit status: 0 = every program was measured (also when a ratio is above its line: the caller
 // reads the table), 1 = an ERROR or a failed self-test, 2 = usage.
 
@@ -54,12 +58,16 @@ const CHILD_LIMIT_MS = 20 * 60 * 1000;
 /** The cells of the A1 read that were slower with the switch on, in 1 run each. */
 const SLOW = { basic: "Basic", box2d: "Box2D", "js-tokens": "js-tokens", flightplanner: "FlightPlanner" };
 
+/** Programs of `slow` that run only when --only names them. */
+const ON_DEMAND = { "first-inspector": "first-inspector-code-load" };
+
 /** Program name -> { line, make }: `line` is the highest on/off ratio, null = information. */
 const PROGRAMS = {
   "big-flat": { line: 1.35, make: () => arrayProgram([flatText(2000)], "all") },
   "big-nested": { line: 1.35, make: () => arrayProgram([nestedText(200, 9)], "all") },
   small: { line: 1.1, make: () => arrayProgram(smallTexts(10000), "all") },
   "big-none": { line: null, make: () => arrayProgram([flatText(2000)], "none") },
+  "big-load": { line: null, make: () => arrayProgram([flatText(2000)], "load") },
   "big-one": { line: null, make: () => arrayProgram([flatText(2000)], "one") },
   same: { line: null, make: () => sameProgram(smallTexts(1)[0], 10000) },
   ...Object.fromEntries(
@@ -143,17 +151,18 @@ function ladderTexts(kib) {
   return Array.from({ length: (4 * 1024) / kib }, (_, i) => flatText(each, i));
 }
 
-/** A program that evaluates each text, calls `all`, `one` or `none` of its functions and prints the checksum. */
+/** A program that evaluates each text (not with `load`: the cost of the program file alone), calls `all`, `one` or `none` of its functions and prints the checksum. */
 function arrayProgram(texts, calls) {
   const loop = {
     all: "for (var j = 0; j < fs.length; j++) sum = (Math.imul(sum, 31) + fs[j](i + 3, j)) | 0;",
     one: "sum = (Math.imul(sum, 31) + fs[0](i + 3, 5)) | 0;",
     none: "sum = (sum + fs.length) | 0;",
+    load: "sum = (sum + fs.length) | 0;",
   }[calls];
   return `var texts = [\n${texts.map((t) => JSON.stringify(t)).join(",\n")}\n];
 var sum = 0;
 for (var i = 0; i < texts.length; i++) {
-  var fs = (0, eval)(texts[i]);
+  var fs = ${calls === "load" ? "[]" : "(0, eval)(texts[i])"};
   ${loop}
 }
 print("sum", sum, texts.length);
@@ -288,8 +297,9 @@ async function slow(o, work) {
   const errors = [];
   await pool(o.only, o.jobs, async (key) => {
     try {
+      const name = SLOW[key] ?? ON_DEMAND[key];
       const dir = path.join(work, key);
-      const file = await realmScript(o, SLOW[key], dir);
+      const file = await realmScript(o, name, dir);
       const sides = { off: [], on: [] };
       for (let i = 0; i < o.runs; i++) {
         for (const mode of ["off", "on"]) sides[mode].push(await count(o, mode, file, path.join(dir, `${mode}-${i}`)));
@@ -299,8 +309,8 @@ async function slow(o, work) {
       const word = slowWord(c);
       const text = readFileSync(file, "utf8");
       const uses = (re) => String((text.match(re) ?? []).length);
-      rows.push([SLOW[key], M(median(irs("off"))), M(median(irs("on"))), R(c.r), R(c.s), uses(/\beval\s*\(/g), uses(/\bFunction\s*\(/g), word]);
-      if (word === "MORE WORK") lists.push([SLOW[key], sides.off[0].fns, sides.on[0].fns]);
+      rows.push([name, M(median(irs("off"))), M(median(irs("on"))), R(c.r), R(c.s), uses(/\beval\s*\(/g), uses(/\bFunction\s*\(/g), word]);
+      if (word === "MORE WORK") lists.push([name, sides.off[0].fns, sides.on[0].fns]);
     } catch (e) {
       errors.push(`${key}: ${e.message}`);
     }
@@ -422,7 +432,7 @@ function parseArgs(argv) {
     top: 20,
   };
   const [command, ...rest] = argv;
-  const known = { slow: SLOW, bad: PROGRAMS }[command];
+  const known = { slow: { ...SLOW, ...ON_DEMAND }, bad: PROGRAMS }[command];
   if (!known) usage(`unknown command ${command ?? "(none)"}`);
   const count = (a, v) => (/^[1-9]\d{0,3}$/.test(v) ? Number(v) : usage(`${a} needs a whole number from 1`));
   for (let i = 0; i < rest.length; i += 2) {
@@ -440,7 +450,7 @@ function parseArgs(argv) {
     else if (a === "--jetstream") o.jetstream = path.resolve(v);
     else usage(`unknown option ${a}`);
   }
-  o.only ??= Object.keys(known);
+  o.only ??= Object.keys(command === "slow" ? SLOW : known);
   for (const k of o.only) if (!Object.hasOwn(known, k)) usage(`unknown program ${k} (${Object.keys(known).join(", ")})`);
   return { command, o };
 }
