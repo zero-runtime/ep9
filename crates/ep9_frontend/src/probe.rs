@@ -32,7 +32,7 @@ fn measure<R>(bytes: usize, f: impl FnOnce() -> R) -> (usize, R) {
     (used, result)
 }
 
-/// One step of [`paint_pages`] and [`first_changed_page`]: at most 1 page of every target.
+/// One step of [`paint_pages`] and [`skip_painted_pages`]: at most 1 page of every target.
 const STEP: usize = 4 << 10;
 /// One painted step.
 static PAINTED: [u64; STEP / 8] = [PATTERN; STEP / 8];
@@ -61,24 +61,22 @@ unsafe fn paint_pages(low: usize, top: usize) {
     }
 }
 
-/// An address in `[low, high]` with `PATTERN` in every word of `[low, address)`: the start of the
-/// first step from `low` up that has another word, or of the last step, which may be a part.
+/// Move `addr` up, page by page, to the first step of `[addr, high)` that has another word than
+/// `PATTERN`, or to the last step, which may be a part.
 ///
 /// # Safety
-/// `[low, high)` is painted memory of this thread's stack, 8-aligned, below every live frame.
+/// `[addr, high)` is painted memory of this thread's stack, 8-aligned, below every live frame.
 #[inline(never)]
-unsafe fn first_changed_page(low: usize, high: usize) -> usize {
-    let mut addr = low;
-    while high - addr >= STEP {
+unsafe fn skip_painted_pages(addr: &mut usize, high: usize) {
+    while high - *addr >= STEP {
         // SAFETY: the caller's contract: `STEP` initialized bytes that nothing writes during this
         // call.
-        let step = unsafe { std::slice::from_raw_parts(addr as *const u64, STEP / 8) };
+        let step = unsafe { std::slice::from_raw_parts(*addr as *const u64, STEP / 8) };
         if step != PAINTED {
-            break;
+            return;
         }
-        addr += STEP;
+        *addr += STEP;
     }
-    addr
 }
 
 /// As [`measure`], but reports a full region instead of panicking.
@@ -87,8 +85,9 @@ unsafe fn first_changed_page(low: usize, high: usize) -> usize {
 /// paint from `high` down to `low`), because Windows commits a thread stack one guard page at
 /// a time from the top and a first touch below the guard page is an access violation. From the
 /// first page start below `high` on, the paint and the scan go page by page in functions of
-/// their own. The 2 loops here keep the locals of this frame: its size is a part of each
-/// measured number.
+/// their own. This frame is a part of each measured number, so it has no local for them: the 2
+/// loops stay here, and the scan moves `addr` in place (a returned value has its own slot at
+/// opt-level 0).
 #[inline(never)]
 fn measure_or_full<R>(bytes: usize, f: impl FnOnce() -> R) -> (usize, R, bool) {
     let anchor = 0u8;
@@ -115,8 +114,9 @@ fn measure_or_full<R>(bytes: usize, f: impl FnOnce() -> R) -> (usize, R, bool) {
     // of the call lie in the gap.
     unsafe { paint_pages(low, addr) };
     let result = black_box(f());
+    let mut addr = low;
     // SAFETY: as above: reads of this thread's own stack below every live frame.
-    let mut addr = unsafe { first_changed_page(low, high) };
+    unsafe { skip_painted_pages(&mut addr, high) };
     // SAFETY: as above.
     while addr < high && unsafe { std::ptr::read_volatile(addr as *const u64) } == PATTERN {
         addr += 8;
