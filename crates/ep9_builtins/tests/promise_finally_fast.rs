@@ -11,11 +11,12 @@ mod common;
 use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
+use ep9_bytecode::{EvalContext, FunctionCtorKind};
 use ep9_frontend::{CompileOptions, SourceOpts, Strictness};
 use ep9_heap::HeapConfig;
 use ep9_vm::{
-    Args, CompileResult, Cx, IntrinsicId, Isolate, IsolateConfig, JsObject, JsResult, Local,
-    PromiseRejectionOperation, TerminateHandle,
+    Args, CompileFailure, CompileResult, CompilerHooks, Cx, IntrinsicId, Isolate, IsolateConfig,
+    JsObject, JsResult, Local, PromiseRejectionOperation, TerminateHandle,
 };
 
 thread_local! {
@@ -101,6 +102,26 @@ fn take_log() -> Vec<String> {
     LOG.with(|o| core::mem::take(&mut *o.borrow_mut()))
 }
 
+fn hook_eval(_: &str, _: &EvalContext) -> CompileResult {
+    unreachable!("no eval in these scripts")
+}
+
+fn hook_function(kind: FunctionCtorKind, params: &str, body: &str) -> CompileResult {
+    ep9_frontend::compile_function_ctor(kind, params, body, CompileOptions::default())
+        .map_err(|e| CompileFailure::Internal(format!("{e:?}")))
+}
+
+fn hook_script(_: &str) -> CompileResult {
+    unreachable!("no evalScript in these scripts")
+}
+
+/// The compiler of `other.Function(...)`.
+static HOOKS: CompilerHooks = CompilerHooks {
+    compile_eval: hook_eval,
+    compile_function: hook_function,
+    compile_script: hook_script,
+};
+
 /// A fresh isolate with the table, `log`, `createRealm` and `stop`, and the tracker hook
 /// `tracker`. `stress`: a collection before every allocation, then the heap verifier.
 fn isolate(stress: bool, tracker: Option<ep9_vm::PromiseRejectionTracker>) -> Isolate {
@@ -111,6 +132,7 @@ fn isolate(stress: bool, tracker: Option<ep9_vm::PromiseRejectionTracker>) -> Is
             ..HeapConfig::default()
         },
         builtins: Some(&ep9_builtins::TABLE),
+        compiler: Some(&HOOKS),
         promise_rejection_tracker: tracker,
         ..IsolateConfig::default()
     })
