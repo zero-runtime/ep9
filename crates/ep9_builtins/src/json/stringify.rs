@@ -734,6 +734,8 @@ fn check_length<'s>(_cx: &mut Cx<'s>, state: &mut State<'s, '_>) -> JsResult<()>
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+    use std::sync::mpsc;
+    use std::time::Duration;
 
     use ep9_frontend::{CompileOptions, SourceOpts, Strictness};
     use ep9_vm::{Args, Cx, Isolate, IsolateConfig, JsResult, Local};
@@ -862,12 +864,13 @@ print(t(function () { return JSON.stringify('\u0001'.repeat(10000)); }));
     /// JSON-KEY-FAST: the length limit (MAX_STRING_LENGTH is 64 here) with the key text of the
     /// shape (from its second walk on): the results of `output_limit_comes_after_user_code`
     /// and `quote_checks_the_length_before_the_escapes`. Each line has the answers of 4 walks
-    /// of one shape; the first one quotes the key.
+    /// of one shape, then how many walks had the text (3 for 3 or more: the first walk quotes
+    /// the key). With the human fast paths off no walk has it, and the answers are the same.
     #[test]
     fn the_length_limit_is_the_same_with_the_key_text_of_a_shape() {
         let src = r#"
 function t(f) { try { var s = f(); return s.length + ':' + s.charCodeAt(s.length - 2); } catch (e) { return e === 'S' ? 'sentinel' : e.name; } }
-function four(f) { var a = []; for (var i = 0; i < 4; i++) a.push(t(f)); print(a.join(' ')); }
+function four(f) { var a = []; keyTexts(); for (var i = 0; i < 4; i++) a.push(t(f)); print(a.join(' '), Math.min(keyTexts(), 3)); }
 function of(k, v) { return function () { var o = {}; o[k] = v; return JSON.stringify(o); }; }
 four(of('a'.repeat(58), 1)); four(of('b'.repeat(59), 1));
 four(of('\n'.repeat(29), 1)); four(of('\n'.repeat(29) + 'x', 1));
@@ -881,23 +884,6 @@ four(function () { var o = { k: 1 }; o['m'.repeat(46)] = 2; return JSON.stringif
 four(function () { var o = { k: 1 }; o['n'.repeat(52)] = 2; return JSON.stringify(o); });
 four(function () { var o = { k: 1 }; o['o'.repeat(53)] = 2; return JSON.stringify(o); });
 "#;
-        let unit = ep9_frontend::compile(
-            src,
-            SourceOpts::script(Strictness::Sloppy),
-            CompileOptions::default(),
-        )
-        .expect("compiles");
-        let mut iso = Isolate::new(IsolateConfig {
-            builtins: Some(&crate::TABLE),
-            ..IsolateConfig::default()
-        })
-        .expect("an isolate");
-        iso.register_host_function("print", 1, print);
-        OUT.with(|o| o.borrow_mut().clear());
-        iso.with_cx_checkpoint(|cx| cx.run_script(unit, "t.js").map(|_| ()))
-            .map_err(|e| e.message)
-            .expect("no uncaught exception");
-        let out = OUT.with(|o| core::mem::take(&mut *o.borrow_mut()));
         let want = [
             "64:49",
             "RangeError",
@@ -914,9 +900,58 @@ four(function () { var o = { k: 1 }; o['o'.repeat(53)] = 2; return JSON.stringif
             "64:50",
             "RangeError",
         ];
-        assert_eq!(
-            out,
-            want.iter().map(|w| [*w; 4].join(" ")).collect::<Vec<_>>()
-        );
+        for (on, walks) in [(true, 3), (false, 0)] {
+            // On its own thread: a run that does not end is a failure, not a hang.
+            let (tx, rx) = mpsc::channel();
+            std::thread::Builder::new()
+                .stack_size(256 << 20)
+                .spawn(move || tx.send(lines_and_key_texts(src, on)))
+                .expect("a thread");
+            let out = rx
+                .recv_timeout(Duration::from_secs(120))
+                .unwrap_or_else(|e| panic!("fast paths {on}: {e}"));
+            let want = want.map(|w| format!("{} {walks}", [w; 4].join(" ")));
+            assert_eq!(out, want, "fast paths {on}");
+        }
+    }
+
+    /// `keyTexts()`: the walks with the key text of the shape on this thread since the last
+    /// call (the FASTDIFF counter of `json-key-text`).
+    fn key_texts<'s>(
+        _cx: &mut Cx<'s>,
+        _this: Local<'s>,
+        _args: Args<'s>,
+        _nt: Local<'s>,
+    ) -> JsResult<Local<'s>> {
+        let hits = ep9_vm::internals::take_fastdiff_hits();
+        let row = hits.iter().find(|(name, _)| *name == "json-key-text");
+        Ok(Local::number(row.expect("a row").1 as f64))
+    }
+
+    /// The lines that the script `src` prints with the human fast paths `on` or off.
+    fn lines_and_key_texts(src: &str, on: bool) -> Vec<String> {
+        let unit = ep9_frontend::compile(
+            src,
+            SourceOpts::script(Strictness::Sloppy),
+            CompileOptions::default(),
+        )
+        .expect("compiles");
+        let mut iso = Isolate::new(IsolateConfig {
+            builtins: Some(&crate::TABLE),
+            ..IsolateConfig::default()
+        })
+        .expect("an isolate");
+        iso.register_host_function("print", 1, print);
+        iso.register_host_function("keyTexts", 0, key_texts);
+        iso.with_cx_checkpoint(|cx| {
+            cx.set_human_fast_paths(on);
+            let r = cx.run_script(unit, "t.js").map(|_| ());
+            // The switch is process-wide and keyed by the isolate id: on again.
+            cx.set_human_fast_paths(true);
+            r
+        })
+        .map_err(|e| e.message)
+        .expect("no uncaught exception");
+        OUT.with(|o| core::mem::take(&mut *o.borrow_mut()))
     }
 }
