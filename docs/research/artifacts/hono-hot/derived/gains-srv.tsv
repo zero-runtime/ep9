@@ -1,0 +1,39 @@
+run	name	against	variant	HR1_kir	HR2_kir	HR3_kir	HR4_kir	HR5_kir	HR1_pct	HR2_pct	HR3_pct	HR4_pct	HR5_pct
+hhc-co1	L1	hhr-s3	hook+jstext+lset+copyok	53.7	79.9	107.5	149.1	546.4	+0.3	-37.3	-8.7	-24.0	-15.4
+hhc-co1	all	hhr-s3	hook+undef+gdict+jstext+bound+finok+iter+streq+stalit+hname+lset+copyok	47.8	73.4	100.1	138.8	450.8	-10.6	-42.4	-15.0	-29.2	-30.2
+hhc-co2	L1 without the copy	hhr-s3	hook+jstext+lset	53.6	83.0	111.0	151.4	586.0	+0.1	-34.9	-5.7	-22.8	-9.2
+hhc-co2	L1 old	hhr-s3	hook+jstext+lset+copy	53.8	78.6	112.5	147.3	573.9	+0.6	-38.3	-4.5	-24.9	-11.1
+hhc-fo1	L2	hhr-s3	hook+finok	53.6	127.5	117.6	194.9	588.4	+0.2	-0.0	-0.2	-0.6	-8.9
+hhc-fo1	all (finok, old copy)	hhr-s3	hook+undef+gdict+jstext+bound+finok+iter+streq+stalit+hname+lset+copy	47.9	71.9	104.7	137.4	475.9	-10.5	-43.6	-11.1	-29.9	-26.3
+hhc-pf1	L4 form S-F	hhr-s3	hook+privfast	52.4	126.1	114.3	193.6	634.4	-2.1	-1.1	-2.9	-1.3	-1.7
+hhc-pf2	base	hhr-s3	hook	53.6	127.2	117.6	196.1	643.0	+0.1	-0.2	-0.1	-0.0	-0.4
+hhc-pf3	all (old) + L4 form S-F	hhr-s3	hook+undef+gdict+jstext+bound+finrs+iter+streq+stalit+hname+lset+copy+privfast	46.7	70.9	101.5	135.0	459.9	-12.8	-44.4	-13.8	-31.2	-28.8
+hhn-ir1	L1 L2 L3	hhr-s3	hook+undef+gdict+jstext+lset+copyok+finok	47.8	73.8	100.0	141.6	480.1	-10.7	-42.1	-15.1	-27.8	-25.6
+hhr-all3c	all (old) - lset - copy	hhr-s3	hook+undef+gdict+jstext+bound+finrs+iter+streq+stalit+hname	47.8	76.2	105.8	141.4	491.8	-10.7	-40.2	-10.2	-27.9	-23.8
+hhr-d6	L2 limit: no finally in hono	hhr-s3	hook+finnone	53.5	127.5	117.9	196.0	558.6	+0.1	+0.0	+0.1	-0.0	-13.5
+hhr-d6	L4 limit: names made public	hhr-s3	hook+pub	49.5	123.1	110.1	190.2	617.7	-7.5	-3.5	-6.5	-3.0	-4.3
+hhr-f3c	L2 old	hhr-s3	hook+finrs	53.6	127.2	117.7	195.0	583.8	+0.1	-0.2	-0.0	-0.6	-9.6
+hhr-g3	L3	hhr-s3	hook+undef+gdict	47.6	121.2	110.1	190.2	626.0	-11.0	-5.0	-6.5	-3.0	-3.0
+hhr-i3	L5	hhr-s3	hook+iter	53.8	127.8	118.4	196.5	621.1	+0.5	+0.2	+0.6	+0.2	-3.8
+hhr-i3	L6	hhr-s3	hook+streq+stalit+hname	53.5	126.6	116.4	194.9	619.8	-0.0	-0.7	-1.1	-0.6	-4.0
+hhr-j3	L1 text only	hhr-s3	hook+jstext	53.6	82.6	114.3	151.3	615.4	+0.2	-35.2	-3.0	-22.8	-4.7
+hhr-j3	L1 text only + L7	hhr-s3	hook+jstext+bound	53.5	82.8	114.2	149.3	614.8	+0.1	-35.1	-3.0	-23.8	-4.8
+hhr-k1	L1 old	hhr-s3	hook+jstext+lset+copy	53.7	79.0	112.7	147.3	579.4	+0.4	-38.0	-4.3	-24.9	-10.3
+hhr-k1	all (old)	hhr-s3	hook+undef+gdict+jstext+bound+finrs+iter+streq+stalit+hname+lset+copy	47.9	72.2	104.6	137.6	472.7	-10.6	-43.4	-11.2	-29.8	-26.8
+hhr-k2	all (old) + L4 limit: names made public	hhr-s3	hook+undef+gdict+jstext+bound+finrs+iter+streq+stalit+hname+lset+copy+pub	43.8	67.8	92.9	131.3	449.1	-18.2	-46.8	-21.1	-33.0	-30.4
+hhr-k3	L3	hhr-s1	hook+undef+gdict	53.8	127.4	121.6	201.0	684.2	-9.6	-4.8	-5.6	-3.0	-2.7
+hhr-k4	L3 undefined only	hhr-s3	hook+undef	49.5	123.3	112.8	192.7	627.6	-7.4	-3.3	-4.2	-1.8	-2.8
+hhr-k4	L3 global object only	hhr-s3	hook+gdict	48.0	121.5	110.7	190.5	627.5	-10.3	-4.7	-6.0	-2.8	-2.8
+hhr-k4	L7	hhr-s3	hook+bound	53.6	110.0	117.9	176.8	644.7	+0.2	-13.7	+0.1	-9.8	-0.1
+hhr-l1	L1 without the copy	hhr-s3	hook+jstext+lset	53.6	82.4	111.4	151.4	583.1	+0.1	-35.3	-5.4	-22.8	-9.7
+hhr-l1	all (old) - copy	hhr-s3	hook+undef+gdict+jstext+bound+finrs+iter+streq+stalit+hname+lset	47.8	76.1	103.3	141.5	478.6	-10.7	-40.3	-12.3	-27.8	-25.9
+hhr-l2	all (old) - copy + L4 limit: names made public	hhr-s3	hook+undef+gdict+jstext+bound+finrs+iter+streq+stalit+hname+lset+pub	43.7	72.0	91.7	135.4	455.4	-18.3	-43.5	-22.2	-30.9	-29.4
+hhr-q1	all (old) - gdict - undef	hhr-s3	hook+jstext+lset+copy+bound+finrs+iter+streq+stalit+hname	53.7	78.2	111.8	143.4	491.1	+0.4	-38.6	-5.1	-26.8	-23.9
+hhr-q1	all (old) - L2	hhr-s3	hook+jstext+lset+copy+undef+gdict+bound+iter+streq+stalit+hname	47.9	72.0	104.4	138.6	528.9	-10.5	-43.5	-11.3	-29.3	-18.1
+hhr-q2	all (old) - iter	hhr-s3	hook+jstext+lset+copy+undef+gdict+bound+finrs+streq+stalit+hname	47.6	72.0	104.0	136.9	497.6	-11.0	-43.5	-11.7	-30.2	-22.9
+hhr-q2	all (old) - bound	hhr-s3	hook+jstext+lset+copy+undef+gdict+finrs+iter+streq+stalit+hname	47.9	72.1	105.2	139.1	475.8	-10.5	-43.4	-10.7	-29.1	-26.3
+hhr-q3	jstext+lset+copy+undef+gdict+bound+finrs+iter	hhr-s3	hook+jstext+lset+copy+undef+gdict+bound+finrs+iter	48.1	72.7	105.0	138.9	476.0	-10.2	-43.0	-10.9	-29.1	-26.3
+hhr-q3	L1 set only	hhr-s3	hook+lset	53.7	127.4	111.0	196.1	585.0	+0.3	-0.1	-5.7	+0.0	-9.4
+hhr-q3	L1 copy, old	hhr-s3	hook+copy	53.7	78.7	119.1	147.5	635.7	+0.3	-38.2	+1.1	-24.8	-1.5
+hhr-s1	base	hhr-s3	hook	59.5	133.8	128.8	207.3	703.5	+11.2	+5.0	+9.4	+5.7	+9.0
+hhr-s3	base	hhr-s3	hook	53.5	127.5	117.8	196.1	645.6	+0.0	+0.0	+0.0	+0.0	+0.0

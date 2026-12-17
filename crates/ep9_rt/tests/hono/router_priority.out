@@ -1,0 +1,41 @@
+router RegExpRouter
+paramFirst refused UnsupportedPathError /book/new
+staticFirst refused UnsupportedPathError /book/:id
+GET /page/one 200 content-type=text/plain;charset=UTF-8 "page wildcard"
+GET /pages 404 content-type=text/plain; charset=UTF-8 "404 Not Found"
+GET /w/one 200 content-type=text/plain;charset=UTF-8 "w one"
+GET /w/two 200 content-type=text/plain;charset=UTF-8 "w wildcard"
+GET /c 200 content-type=text/plain;charset=UTF-8 "second"
+GET /d 404 content-type=text/plain; charset=UTF-8 "404 Not Found"
+POST /c 200 content-type=text/plain;charset=UTF-8 "post"
+order 1,star,2,1 end,star
+router TrieRouter
+GET /book/new 200 content-type=text/plain;charset=UTF-8 "param new"
+GET /book/7 200 content-type=text/plain;charset=UTF-8 "param 7"
+GET /book 404 content-type=text/plain; charset=UTF-8 "404 Not Found"
+GET /book/new 200 content-type=text/plain;charset=UTF-8 "static"
+GET /book/7 200 content-type=text/plain;charset=UTF-8 "param 7"
+GET /book/7/8 200 content-type=text/plain;charset=UTF-8 "rest"
+GET /page/one 200 content-type=text/plain;charset=UTF-8 "page wildcard"
+GET /pages 404 content-type=text/plain; charset=UTF-8 "404 Not Found"
+GET /w/one 200 content-type=text/plain;charset=UTF-8 "w one"
+GET /w/two 200 content-type=text/plain;charset=UTF-8 "w wildcard"
+GET /c 200 content-type=text/plain;charset=UTF-8 "second"
+GET /d 404 content-type=text/plain; charset=UTF-8 "404 Not Found"
+POST /c 200 content-type=text/plain;charset=UTF-8 "post"
+order 1,star,2,1 end,star
+router LinearRouter
+GET /book/new 200 content-type=text/plain;charset=UTF-8 "param new"
+GET /book/7 200 content-type=text/plain;charset=UTF-8 "param 7"
+GET /book 404 content-type=text/plain; charset=UTF-8 "404 Not Found"
+GET /book/new 200 content-type=text/plain;charset=UTF-8 "static"
+GET /book/7 200 content-type=text/plain;charset=UTF-8 "param 7"
+GET /book/7/8 200 content-type=text/plain;charset=UTF-8 "rest"
+GET /page/one 200 content-type=text/plain;charset=UTF-8 "page wildcard"
+GET /pages 404 content-type=text/plain; charset=UTF-8 "404 Not Found"
+GET /w/one 200 content-type=text/plain;charset=UTF-8 "w one"
+GET /w/two 200 content-type=text/plain;charset=UTF-8 "w wildcard"
+GET /c 200 content-type=text/plain;charset=UTF-8 "second"
+GET /d 404 content-type=text/plain; charset=UTF-8 "404 Not Found"
+POST /c 200 content-type=text/plain;charset=UTF-8 "post"
+order 1,star,2,1 end,star

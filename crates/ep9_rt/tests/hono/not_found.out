@@ -1,0 +1,6 @@
+GET /here 200 content-type=text/plain;charset=UTF-8 "here"
+GET /nowhere 404 content-type=text/plain; charset=UTF-8 "404 Not Found"
+POST /here 404 content-type=text/plain; charset=UTF-8 "404 Not Found"
+GET /nowhere/deep?x=1 404 content-type=application/json "{\"error\":\"not found\",\"path\":\"/nowhere/deep\"}"
+GET /maybe/1 200 content-type=text/plain;charset=UTF-8 "one"
+GET /maybe/2 404 content-type=text/plain; charset=UTF-8 "404 Not Found"

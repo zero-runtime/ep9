@@ -1,0 +1,14 @@
+GET /item/7 200 content-type=application/json "{\"id\":\"7\",\"tags\":[\"seen\"]}"
+trace load,guard,handler,load end
+GET /item/0 403 content-type=application/json "{\"error\":\"no item 0\"}"
+trace load,guard,load end
+POST /item/7 201 content-type=application/json "{\"posted\":\"7\"}"
+trace load,load end
+DELETE /item/7 404 content-type=text/plain; charset=UTF-8 "404 Not Found"
+trace 
+PUT /any 200 content-type=text/plain; charset=UTF-8;x-method=PUT "any"
+GET /any 200 content-type=text/plain; charset=UTF-8;x-method=GET "any"
+PUT /on/a 200 content-type=text/plain;charset=UTF-8 "PUT /on/a"
+PATCH /on/b 200 content-type=text/plain;charset=UTF-8 "PATCH /on/b"
+POST /on/b 404 content-type=text/plain; charset=UTF-8 "404 Not Found"
+GET /params/1/2 200 content-type=application/json "{\"first\":{\"b\":\"2\",\"a\":\"1\"},\"second\":\"2\"}"

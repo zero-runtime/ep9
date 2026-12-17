@@ -133,9 +133,9 @@ for d in "${corpus[@]}"; do
   mkdir -p "$d"
 done
 
-# The dictionary: dict/url.dict for the URL targets (url_*), dict/js.dict for the others.
+# The dictionary: dict/url.dict for url_*, dict/http.dict for http_*, dict/js.dict for the others.
 dict=dict/js.dict
-case "$target" in url_*) dict=dict/url.dict ;; esac
+case "$target" in url_*) dict=dict/url.dict ;; http_*) dict=dict/http.dict ;; esac
 args=(
   "-artifact_prefix=$art/"
   "-dict=$dict"

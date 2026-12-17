@@ -1,0 +1,10 @@
+GET /h 200 content-type=application/json "{\"all\":{},\"cookie\":null,\"multi\":null,\"raw\":false}"
+GET /h 200 content-type=application/json "{\"all\":{\"a\":\"1\",\"b\":\"2\",\"x-multi\":\"m\"},\"cookie\":null,\"multi\":\"m\",\"raw\":true}"
+GET /h 200 content-type=application/json "{\"all\":{\"cookie\":\"a=1; b=2\",\"x-multi\":\"1, 2\"},\"cookie\":\"a=1; b=2\",\"multi\":\"1, 2\",\"raw\":true}"
+GET /h 200 content-type=application/json "{\"all\":{\"empty\":\"\",\"x-multi\":\"padded value\"},\"cookie\":null,\"multi\":\"padded value\",\"raw\":true}"
+POST /h 200 content-type=application/json "{\"all\":{\"accept-language\":\"de\",\"content-length\":\"1\",\"content-type\":\"text/plain;charset=UTF-8\",\"z\":\"é\"},\"cookie\":null,\"multi\":null,\"raw\":false}"
+GET /names 200 content-type=application/json "{\"names\":[\"a\",\"b-b\",\"c\",\"constructor\"],\"proto\":true}"
+refused TypeError
+refused TypeError
+refused TypeError
+refused TypeError

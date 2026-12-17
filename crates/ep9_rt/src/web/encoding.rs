@@ -142,10 +142,13 @@ pub(crate) fn encoding_of_label(label: &str) -> Option<&'static str> {
     })
 }
 
+/// The id of UTF-8 in `n.decode` (`web/fetch/mod.rs` gives it to `lib/fetch.js` as `n.utf8`).
+pub(super) const UTF8_ID: i32 = 0;
+
 /// The id of an encoding in `n.decode` (`lib/encoding.js` keeps it per decoder).
 fn encoding_of_id(id: f64) -> Option<Encoding> {
     match id as i32 {
-        0 => Some(Encoding::Utf8),
+        UTF8_ID => Some(Encoding::Utf8),
         1 => Some(Encoding::Utf16Le),
         2 => Some(Encoding::Utf16Be),
         _ => None,
@@ -171,8 +174,8 @@ fn host_lookup<'s>(
 }
 
 /// `n.encode(string)`: a new Uint8Array (on a new ArrayBuffer of that length) with the UTF-8
-/// bytes of the string (a lone surrogate gives U+FFFD).
-fn host_encode<'s>(
+/// bytes of the string (a lone surrogate gives U+FFFD). `lib/fetch.js` calls it too.
+pub(super) fn host_encode<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     args: Args<'s>,
@@ -188,7 +191,7 @@ fn host_encode<'s>(
 }
 
 /// A new Uint8Array of the current realm with `bytes`.
-fn new_uint8_array<'s>(cx: &mut Cx<'s>, bytes: &[u8]) -> JsResult<Local<'s, JsObject>> {
+pub(crate) fn new_uint8_array<'s>(cx: &mut Cx<'s>, bytes: &[u8]) -> JsResult<Local<'s, JsObject>> {
     let len = bytes.len() as u64;
     let ab_proto = cx.intrinsic(IntrinsicId::ArrayBufferPrototype);
     let buffer = cx.allocate_array_buffer(ab_proto, len, None)?;
@@ -276,8 +279,9 @@ fn buffer_source<'s>(
 /// caller throws node's error for its path; the state stays). Else `{ text, state }`: `text`
 /// is the text of one `decode` call (undefined `input` is no bytes), or null for a fatal error
 /// (the caller throws node's `ERR_ENCODING_INVALID_ENCODED_DATA` TypeError); `state` is the
-/// next state in both cases. No JS runs in this call.
-fn host_decode<'s>(
+/// next state in both cases. No JS runs in this call. `lib/fetch.js` calls it too (UTF-8, flags
+/// 0, state 0: a BOM is dropped, a bad byte gives U+FFFD).
+pub(super) fn host_decode<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     args: Args<'s>,

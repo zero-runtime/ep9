@@ -1,0 +1,217 @@
+--- a/crates/ep9_builtins/src/promise.rs	2026-12-17 16:07:05
++++ b/crates/ep9_builtins/src/promise.rs	2026-12-17 16:07:05
+@@ -1129,6 +1129,12 @@
+ ) -> JsResult<Local<'s>> {
+     // 1-2. Let promise be the this value; if it is not an Object, throw a TypeError.
+     let p = this_object(cx, this, "Promise.prototype.finally")?;
++    // hhr scratch.
++    if args.get(0).is_callable()
++        && let Some(d) = cx.promise_finally_fast(p, args.get(0), MODULE.id(def::SPECIES))
++    {
++        return Ok(d.value());
++    }
+     // 3. Let C be ? SpeciesConstructor(promise, %Promise%).
+     let c = species_constructor(cx, p, IntrinsicId::Promise)?;
+     let on_finally = args.get(0);
+--- a/crates/ep9_vm/src/abi/jobs.rs	2026-12-17 16:07:05
++++ b/crates/ep9_vm/src/abi/jobs.rs	2026-12-17 16:07:05
+@@ -302,6 +302,7 @@
+             }
+             Some(job::CALLBACK) => self.call(a, Local::undefined(), &[b]).map(|_| ()),
+             Some(job::AWAIT) => self.await_job(a.bits(), b, c.as_bool() == Some(true)),
++            Some(job::FINALLY) => self.finally_end_job(a, b, c),
+             k => unreachable!("job kind {k:?}"),
+         }
+     }
+@@ -358,6 +359,10 @@
+     ) -> JsResult<()> {
+         // a. Let promiseCapability be reaction.[[Capability]].
+         let cap_promise = self.rec_get(r, reaction::PROMISE);
++        // hhr scratch: an int32 in the place of the reject function marks a fast `finally`.
++        if let Some(k) = self.rec_get(r, reaction::REJECT).as_int32() {
++            return self.finally_job(r, cap_promise, handler, argument, reject, k);
++        }
+         // d-f. handlerResult: the argument as a normal (Fulfill) or throw (Reject) completion
+         // when the handler is empty, else Completion(HostCallJobCallback(handler, undefined,
+         // « argument »)).
+@@ -390,6 +395,130 @@
+             return self.settle_derived(d, f.bits(), normal, value);
+         }
+         self.call(f, Local::undefined(), &[value]).map(|_| ())
++    }
++
++    /// hhc scratch: the job of a fast `finally`: calls onFinally. A result that is no object, while
++    /// `then` and the species are still the intrinsic ones, takes 2 small jobs; every other result
++    /// runs the steps of thenFinally and catchFinally (27.2.5.3 steps 6.a, 6.c) as written.
++    fn finally_job(
++        &mut self,
++        _r: Local<'s, JsObject>,
++        d: Local<'s>,
++        handler: Local<'s>,
++        argument: Local<'s>,
++        reject: bool,
++        _k: i32,
++    ) -> JsResult<()> {
++        let d = d.as_object().expect("a derived promise");
++        let r = match self.call(handler, Local::undefined(), &[]) {
++            Ok(v) if v.as_object().is_none() && self.finally_is_plain(d) => {
++                self.enqueue(job::FINALLY, d.into(), argument, Local::int32(2 | i32::from(reject)));
++                return Ok(());
++            }
++            Ok(v) => self.finally_steps(v, argument, reject),
++            Err(t) => Err(t),
++        };
++        let (ok, v) = match r {
++            Ok(v) => (true, v),
++            Err(t) => (false, self.catch_exception(t)?),
++        };
++        let home = self.cx.realm;
++        self.settle_derived(d, home, ok, v)
++    }
++
++    /// hhc scratch: steps ii-v of the 2 closures: PromiseResolve, then Invoke(p, "then").
++    fn finally_steps(&mut self, v: Local<'s>, argument: Local<'s>, reject: bool) -> JsResult<Local<'s>> {
++        let c = self.intrinsic(IntrinsicId::Promise);
++        let q = self.promise_resolve(c, v)?;
++        let f = self.new_builtin_closure(if reject { finally_throw } else { finally_value }, "", 0, argument);
++        let key = self.key("then");
++        let then = self.get(q.as_object().expect("a promise"), key)?;
++        self.call(then, q, &[f.into()])
++    }
++
++    /// hhc scratch: `then` of %Promise.prototype% and the species path of the new promise `d` are
++    /// the intrinsic ones now.
++    fn finally_is_plain(&self, d: Local<'s, JsObject>) -> bool {
++        let rt = self.rt();
++        let Some((species, then_id)) = builtins::promise_ids(rt) else { return false };
++        let proto = builtins::intrinsic(rt, IntrinsicId::PromisePrototype);
++        matches!(
++            props::own_get_with(rt, proto, rt.atom(Atom::Then), Probe::Bits),
++            Some((v, a)) if a & attr::ACCESSOR == 0 && builtins::existing_function(rt, then_id) == Some(v)
++        ) && self.promise_species_is_intrinsic(d, species)
++    }
++
++    /// hhc scratch: [`job::FINALLY`]. With bit 1 it stands for the job of the value thunk: the
++    /// promise that `then` made resolves with `v`, so an object `v` is asked for its `then`.
++    fn finally_end_job(&mut self, d: Local<'s>, v: Local<'s>, c: Local<'s>) -> JsResult<()> {
++        let bits = c.as_int32().unwrap_or(0);
++        let home = self.cx.realm;
++        if bits & 2 == 0 {
++            return self.settle_derived(d.as_object().expect("a derived promise"), home, bits & 1 == 0, v);
++        }
++        let (mut v, mut rejected) = (v, bits & 1);
++        if rejected == 0
++            && let Some(o) = v.as_object()
++        {
++            let key = self.atom(Atom::Then);
++            match self.get(o, key) {
++                Ok(t) if t.is_callable() => {
++                    let proto = self.intrinsic(IntrinsicId::PromisePrototype);
++                    let p2 = self.new_promise(proto);
++                    self.enqueue(job::THENABLE, p2.into(), v, t);
++                    let home = Self::local::<JsValue>(home);
++                    let cap = PromiseCapability {
++                        promise: d.as_object().expect("a derived promise"),
++                        resolve: home,
++                        reject: home,
++                    };
++                    self.add_reaction(p2, Local::undefined(), Local::undefined(), Some(cap));
++                    return Ok(());
++                }
++                Ok(_) => {}
++                Err(t) => (v, rejected) = (self.catch_exception(t)?, 1),
++            }
++        }
++        self.enqueue(job::FINALLY, d, v, Local::int32(rejected));
++        Ok(())
++    }
++
++    /// hhr scratch: `p.finally(f)` for a plain promise (species and `then` are the intrinsic
++    /// ones): 1 reaction, no closures. `None`: the spec steps.
++    pub fn promise_finally_fast(
++        &mut self,
++        p: Local<'s, JsObject>,
++        f: Local<'s>,
++        species: BuiltinId,
++    ) -> Option<Local<'s, JsObject>> {
++        if !self.promise_species_is_intrinsic(p, species) {
++            return None;
++        }
++        let rt = self.rt();
++        let (_, then_id) = builtins::promise_ids(rt)?;
++        let key = rt.atom(Atom::Then);
++        let s = shape::shape_of(p.bits());
++        if (shape::is_dictionary(s) || shape::count(s) != 0)
++            && props::own_get_with(rt, p.bits(), key, Probe::Bits).is_some()
++        {
++            return None;
++        }
++        let proto = builtins::intrinsic(rt, IntrinsicId::PromisePrototype);
++        match props::own_get_with(rt, proto, key, Probe::Bits) {
++            Some((v, a))
++                if a & attr::ACCESSOR == 0 && builtins::existing_function(rt, then_id) == Some(v) => {}
++            _ => return None,
++        }
++        let proto = self.intrinsic(IntrinsicId::PromisePrototype);
++        let d = self.new_promise(proto);
++        let home = Self::local::<JsValue>(self.cx.realm);
++        let cap = PromiseCapability {
++            promise: d,
++            resolve: home,
++            reject: Local::int32(1),
++        };
++        self.add_reaction(p, f, f, Some(cap));
++        Some(d)
+     }
+
+     /// Steps h-i of a reaction job whose capability [`Cx::perform_promise_then_derived`] made
+@@ -1292,7 +1421,16 @@
+     }
+     cx.rec_set(state, resolving::ALREADY_RESOLVED, Local::boolean(true));
+     false
++}
++
++/// hhc scratch: the value thunk and the thrower of `finally`.
++fn finally_value<'s>(cx: &mut Cx<'s>, _this: Local<'s>, args: super::Args<'s>, _nt: Local<'s>) -> JsResult<Local<'s>> {
++    Ok(cx.closure_data(args.callee()))
+ }
++fn finally_throw<'s>(cx: &mut Cx<'s>, _this: Local<'s>, args: super::Args<'s>, _nt: Local<'s>) -> JsResult<Local<'s>> {
++    let reason = cx.closure_data(args.callee());
++    Err(cx.throw(reason))
++}
+
+ /// A promise resolve function (§27.2.1.3.2).
+ fn resolve_function<'s>(
+--- a/crates/ep9_vm/src/atoms.rs	2026-12-17 16:07:05
++++ b/crates/ep9_vm/src/atoms.rs	2026-12-17 16:07:05
+@@ -107,6 +107,8 @@
+     Throw = "throw",
+     // ---- M5-P0 (plan v10 §2.3; V10-D11: the ARGS fast path names it without a lookup) ----
+     Callee = "callee",
++    // hhr scratch
++    Then = "then",
+ }
+
+ // ---- the table -------------------------------------------------------------------------------
+--- a/crates/ep9_vm/src/jobs.rs	2026-12-17 16:07:05
++++ b/crates/ep9_vm/src/jobs.rs	2026-12-17 16:07:05
+@@ -115,6 +115,9 @@
+     /// argument, C = true for the Reject reaction. No reaction record: PerformPromiseThen
+     /// would enqueue its job at once, and nothing else reads it.
+     pub const AWAIT: i32 = 3;
++    /// hhr scratch: the end of a fast `finally`: A = the derived promise, B = the value or the
++    /// reason, C = an int32: bit 0 a rejection, bit 1 one more job first.
++    pub const FINALLY: i32 = 4;
+ }
+
+ /// The state that a pair of resolving functions shares (CreateResolvingFunctions,
+--- a/crates/ep9_vm/src/runtime.rs	2026-12-17 16:07:05
++++ b/crates/ep9_vm/src/runtime.rs	2026-12-17 16:07:05
+@@ -622,6 +622,7 @@
+     // Slot 327 (M9-P2 LEVER-9, V8 ARGS-CREATE): %Array.prototype.values% for the @@iterator of
+     // arguments objects, isolate-wide (`arguments::array_values` fills it on its first use).
+     Appended::root(Root::ArrayValues),
++    Appended::Atom(Atom::Then as u16), // hhr scratch
+ ];
+
+ /// The slots of the whole table: the A2 ranges and [`APPENDED`].

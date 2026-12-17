@@ -82,6 +82,8 @@ pub struct Runtime {
     base: PathBuf,
     /// The name of a module entry (the report of a top-level await that never settled).
     main: Option<String>,
+    /// The entry wrapper calls `K.serveMain` (the default-export rule: `RuntimeOptions::port`).
+    serve_main: bool,
     /// The exit status once a turn ended the run; then no turn runs.
     status: Option<u8>,
     trace: Trace,
@@ -108,11 +110,20 @@ impl Runtime {
         trace.mark("isolate");
         isolate.register_host_function("print", 1, globals::print);
         isolate.register_host_function("gc", 0, globals::gc);
+        // The default-export rule is for module files (R40 MD-8); `-e` code has no port.
+        let port = match &opts.entry {
+            Entry::Eval { .. } => None,
+            Entry::File(_) | Entry::Module(_) | Entry::Script(_) => opts.port,
+        };
         isolate
             .with_cx(|cx| {
                 let k = keep::install(cx)?;
                 cjs::install(cx, k)?;
-                globals::install(cx, k)
+                globals::install(cx, k)?;
+                match port {
+                    Some(port) => crate::serve::install_main(cx, k, port),
+                    None => Ok(()),
+                }
             })
             .map_err(|e| RtError::Isolate(format!("the bootstrap failed: {}", e.message)))?;
         let clock: Box<dyn Clock> = match opts.clock {
@@ -156,6 +167,7 @@ impl Runtime {
             terminate: isolate.terminate_handle(),
             vm: RefCell::default(),
             patterns: RefCell::default(),
+            serve: crate::serve::State::default(),
         });
         state::install(Rc::clone(&shared))?;
         trace.mark("bootstrap");
@@ -166,6 +178,7 @@ impl Runtime {
             cwd,
             base,
             main: None,
+            serve_main: port.is_some(),
             status: None,
             trace,
         })
@@ -401,7 +414,7 @@ impl Runtime {
                         RtError::Isolate(format!("the boot script does not compile: {e:?}"))
                     })?;
                 let wrap = ep9_frontend::compile(
-                    &wrap_source(),
+                    &wrap_source(self.serve_main),
                     SourceOpts::module(),
                     CompileOptions::default(),
                 )
@@ -612,5 +625,200 @@ mod tests {
             .expect("a thread")
             .join()
             .expect("no panic");
+    }
+
+    // ---- W4-2: the network reactor with the VM turn host (tests R1-R3 of the plan) --------
+
+    use std::io::{Read, Write};
+    use std::net::{Shutdown, SocketAddr, TcpStream};
+    use std::sync::mpsc;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use crate::net::{ByteHandler, ConnCx, ListenOptions};
+    use crate::options::Stdio;
+
+    const LIMIT: Duration = Duration::from_secs(30);
+
+    /// Echoes every byte; closes its listener after the first connection.
+    struct Echo;
+
+    impl ByteHandler for Echo {
+        fn on_accept(&mut self, cx: &mut ConnCx<'_>) {
+            cx.close_listener();
+        }
+
+        fn on_data(&mut self, cx: &mut ConnCx<'_>, input: &[u8]) -> usize {
+            cx.write(input);
+            input.len()
+        }
+    }
+
+    fn opts(code: &str, buf: &Arc<Mutex<Vec<u8>>>) -> RuntimeOptions {
+        RuntimeOptions {
+            entry: Entry::Eval {
+                code: code.to_string(),
+                kind: EntryKind::Script,
+            },
+            stdio: Stdio::Capture(Arc::clone(buf)),
+            ..RuntimeOptions::default()
+        }
+    }
+
+    fn text(buf: &Arc<Mutex<Vec<u8>>>) -> String {
+        String::from_utf8(buf.lock().expect("the output").clone()).expect("UTF-8")
+    }
+
+    fn lo() -> SocketAddr {
+        SocketAddr::from(([127, 0, 0, 1], 0))
+    }
+
+    /// The time guard of a runtime test (the form of tests/turn.rs): after 30 s it terminates
+    /// the isolate and wakes its loop, so the run ends with status 1. Dropping the sender ends
+    /// it.
+    fn guard(rt: &mut Runtime) -> mpsc::Sender<()> {
+        let term = rt.isolate().terminate_handle();
+        let waker = rt.waker();
+        let (tx, rx) = mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            if rx.recv_timeout(LIMIT) == Err(mpsc::RecvTimeoutError::Timeout) {
+                eprintln!("time guard 30 s: terminate the runtime");
+                term.terminate();
+                waker.wake();
+            }
+        });
+        tx
+    }
+
+    /// Runs `f` on a thread with a 64 MiB stack; the test thread reads its result with a 60 s
+    /// limit.
+    fn on_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tx, rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(move || {
+                let _ = tx.send(f());
+            })
+            .expect("a thread");
+        rx.recv_timeout(2 * LIMIT)
+            .expect("the runtime thread reports in 60 s")
+    }
+
+    /// A client thread: connects, runs `before`, writes `data` while a second thread reads,
+    /// shuts its write side, reads to EOF (10 s read and write timeouts); reports on the
+    /// channel.
+    fn echo_client(
+        addr: SocketAddr,
+        data: Vec<u8>,
+        before: impl FnOnce() -> std::io::Result<()> + Send + 'static,
+    ) -> mpsc::Receiver<std::io::Result<Vec<u8>>> {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let run = || -> std::io::Result<Vec<u8>> {
+                let s = TcpStream::connect_timeout(&addr, Duration::from_secs(10))?;
+                s.set_read_timeout(Some(Duration::from_secs(10)))?;
+                s.set_write_timeout(Some(Duration::from_secs(10)))?;
+                before()?;
+                let mut r = s.try_clone()?;
+                let reader = std::thread::spawn(move || {
+                    let mut got = Vec::new();
+                    r.read_to_end(&mut got).map(|_| got)
+                });
+                (&s).write_all(&data)?;
+                s.shutdown(Shutdown::Write)?;
+                reader
+                    .join()
+                    .map_err(|_| std::io::Error::other("the reader panicked"))?
+            };
+            let _ = tx.send(run());
+        });
+        rx
+    }
+
+    /// R1, the e2e: JS timers run while the loop serves a socket; the run ends when both are
+    /// done. The client connects, then sends only when the output has "timers done" (10 s
+    /// limit), so the timers must run while the sockets are open (review B F7).
+    #[test]
+    fn net_echo_while_js_timers_run() {
+        let data: Vec<u8> = (0..(64u32 << 10))
+            .map(|i| (i * 7 + i / 251) as u8)
+            .collect();
+        let sent = data.clone();
+        let (status, out, echoed) = on_thread(move || {
+            let buf = Arc::new(Mutex::new(Vec::new()));
+            let code = "let n = 0; const t = setInterval(() => { if (++n === 3) { \
+                        clearInterval(t); print('timers done'); } }, 5);";
+            let mut rt = Runtime::new(opts(code, &buf)).expect("a runtime");
+            let id = rt
+                .shared()
+                .lp
+                .listen(ListenOptions::new(lo()), Box::new(Echo))
+                .expect("listen");
+            let addr = rt.shared().lp.local_addr(id).expect("an address");
+            let out = Arc::clone(&buf);
+            let client = echo_client(addr, sent, move || {
+                let start = std::time::Instant::now();
+                while !text(&out).contains("timers done") {
+                    if start.elapsed() > Duration::from_secs(10) {
+                        return Err(std::io::Error::other(
+                            "the timers did not run while the sockets were open",
+                        ));
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Ok(())
+            });
+            let _g = guard(&mut rt);
+            let status = rt.run_main();
+            let echoed = client.recv_timeout(LIMIT).expect("the client reports");
+            (status, text(&buf), echoed)
+        });
+        assert_eq!((status, out.as_str()), (0, "timers done\n"));
+        let echoed = echoed.expect("the client");
+        assert!(echoed == data, "the echo differs ({} bytes)", echoed.len());
+    }
+
+    /// R2: a termination from another thread ends a POLL that waits on a listener (the tokio
+    /// park): status 1, at once.
+    #[test]
+    fn a_termination_ends_a_poll_that_waits_on_a_listener() {
+        let (status, took) = on_thread(|| {
+            let buf = Arc::new(Mutex::new(Vec::new()));
+            let mut rt = Runtime::new(opts("", &buf)).expect("a runtime");
+            rt.shared()
+                .lp
+                .listen(ListenOptions::new(lo()), Box::new(Echo))
+                .expect("listen");
+            let term = rt.isolate().terminate_handle();
+            let waker = rt.waker();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                term.terminate();
+                waker.wake();
+            });
+            let _g = guard(&mut rt);
+            let start = std::time::Instant::now();
+            let status = rt.run_main();
+            (status, start.elapsed())
+        });
+        assert_eq!(status, 1);
+        assert!(took < Duration::from_secs(10), "{took:?}");
+    }
+
+    /// R3: timers, an immediate and a promise job make no IO runtime (no tokio cost).
+    #[test]
+    fn a_run_with_no_listen_makes_no_io_runtime() {
+        let (status, out, started) = on_thread(|| {
+            let buf = Arc::new(Mutex::new(Vec::new()));
+            let code = "setTimeout(() => print('t'), 1); setImmediate(() => print('i')); \
+                        Promise.resolve().then(() => print('p'));";
+            let mut rt = Runtime::new(opts(code, &buf)).expect("a runtime");
+            let _g = guard(&mut rt);
+            let status = rt.run_main();
+            (status, text(&buf), rt.shared().lp.io_started())
+        });
+        let mut lines: Vec<&str> = out.lines().collect();
+        lines.sort_unstable();
+        assert_eq!((status, lines, started), (0, vec!["i", "p", "t"], false));
     }
 }

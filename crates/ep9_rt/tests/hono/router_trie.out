@@ -1,0 +1,9 @@
+router TrieRouter
+GET /a/1 200 content-type=text/plain;charset=UTF-8 "a x=1"
+GET /b/2/c 200 content-type=text/plain;charset=UTF-8 "b-c x=2"
+GET /b/3/d 200 content-type=text/plain;charset=UTF-8 "b-d y=3"
+GET /w/deep/x 200 content-type=text/plain; charset=UTF-8;x-wild=1 "leaf x"
+GET /w/other 404 content-type=text/plain; charset=UTF-8;x-wild=1 "404 Not Found"
+GET /opt 200 content-type=application/json "{\"a\":null}"
+GET /opt/z 200 content-type=application/json "{\"a\":\"z\"}"
+GET /b/4/e 404 content-type=text/plain; charset=UTF-8 "404 Not Found"

@@ -1,0 +1,2 @@
+FOLD proxy-vue.ep9 ep9: 1997 samples (605 with a stack), unresolved 1.5%, top property 27.3%, call 23.7%, move 10.6%, t0-other 7.9%
+perf data MB 17

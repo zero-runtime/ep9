@@ -14,7 +14,10 @@
 //!     │          └─ TurnHost::run_task ─► Turn: 1 callback, then the drain (turn.rs)
 //!     ├─ keep table K = globalThis[Symbol.for("ep9.rt")]: JS values by u32 id (keep.rs)
 //!     ├─ Loader: resolve, format, graph; the 3 module hooks of every turn; require (module/)
-//!     └─ node:* modules and the process hooks, made at first use (node/)
+//!     ├─ node:* modules and the process hooks, made at first use (node/)
+//!     ├─ net/: TCP on the reactor (listen, accept, read, write) and the HTTP/1.1 handler
+//!     │        (net/http.rs over the crate ep9_http); no ep9_vm type
+//!     └─ serve.rs: Ep9.serve, the request turn's dispatch and the answers (R40 W4-4)
 //! ```
 #![forbid(unsafe_code)]
 
@@ -25,9 +28,11 @@ mod hooks;
 mod keep;
 mod loop_;
 mod module;
+mod net;
 mod node;
 mod options;
 mod runtime;
+mod serve;
 mod state;
 mod turn;
 mod web;

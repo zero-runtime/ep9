@@ -1,0 +1,239 @@
+# Copyright © 2018 Fedor Indutny. MIT License: the licence text is in THIRD-PARTY-LICENSE,
+# entry "llhttp (MIT)".
+# Ported for ep9 from llhttp test/request/connection.md at 82755cf32a23b88c87ac8ef9b8bec649fb06ddf5
+# Made by crates/ep9_http/data/port-llhttp.py from that file (do not edit by hand): the
+# request cases, as input bytes and the events that ep9_http must give.
+
+@file-opt host=off
+
+@case setting-flag
+@src test/request/connection.md:6-32
+@in PUT /url HTTP/1.1\r\n
+@in Connection: keep-alive\r\n
+@in \r\n
+@want head PUT /url HTTP/1.1 body=none keep=1
+@want hdr Connection: keep-alive
+@want needmore
+@end
+
+@case restarting-when-keep-alive-is-explicitly
+@src test/request/connection.md:34-79
+@in PUT /url HTTP/1.1\r\n
+@in Connection: keep-alive\r\n
+@in \r\n
+@in PUT /url HTTP/1.1\r\n
+@in Connection: keep-alive\r\n
+@in \r\n
+@want head PUT /url HTTP/1.1 body=none keep=1
+@want hdr Connection: keep-alive
+@want head PUT /url HTTP/1.1 body=none keep=1
+@want hdr Connection: keep-alive
+@want needmore
+@end
+
+@case no-restart-when-keep-alive-is-off-1-0
+@src test/request/connection.md:81-105
+@in PUT /url HTTP/1.0\r\n
+@in \r\n
+@in PUT /url HTTP/1.1\r\n
+@in \r\n
+@differs state diagram: after a keep=0 message the Conn gives Close and drops the rest; llhttp refuses the bytes after it
+@want head PUT /url HTTP/1.0 body=none keep=0
+@want close
+@end
+
+@case crlf-between-requests-implicit-keep-alive
+@src test/request/connection.md:156-206
+@in POST / HTTP/1.1\r\n
+@in Host: www.example.com\r\n
+@in Content-Type: application/x-www-form-urlencoded\r\n
+@in Content-Length: 4\r\n
+@in \r\n
+@in q=42\r\n
+@in \r\n
+@in GET / HTTP/1.1
+@want head POST / HTTP/1.1 body=len:4 keep=1
+@want hdr Host: www.example.com
+@want hdr Content-Type: application/x-www-form-urlencoded
+@want hdr Content-Length: 4
+@want body q=42
+@want needmore
+@end
+
+@case not-treating-r-as
+@src test/request/connection.md:208-232
+@in PUT /url HTTP/1.1\r\n
+@in Connection: keep\ralive\r\n
+@in \r\n
+@want reject any
+@end
+
+@case setting-flag-on-close
+@src test/request/connection.md:236-262
+@in PUT /url HTTP/1.1\r\n
+@in Connection: close\r\n
+@in \r\n
+@want head PUT /url HTTP/1.1 body=none keep=0
+@want hdr Connection: close
+@want close
+@end
+
+@case setting-flag-on-close-followed-by-tab
+@src test/request/connection.md:264-290
+@in PUT /url HTTP/1.1\r\n
+@in Connection: close\t\r\n
+@in \r\n
+@want head PUT /url HTTP/1.1 body=none keep=0
+@want hdr Connection: close
+@want close
+@end
+
+@case crlf-between-requests-explicit-close
+@src test/request/connection.md:292-340
+@in POST / HTTP/1.1\r\n
+@in Host: www.example.com\r\n
+@in Content-Type: application/x-www-form-urlencoded\r\n
+@in Content-Length: 4\r\n
+@in Connection: close\r\n
+@in \r\n
+@in q=42\r\n
+@in \r\n
+@in GET / HTTP/1.1
+@differs state diagram: after a keep=0 message the Conn gives Close and drops the rest; llhttp refuses the bytes after it
+@want head POST / HTTP/1.1 body=len:4 keep=0
+@want hdr Host: www.example.com
+@want hdr Content-Type: application/x-www-form-urlencoded
+@want hdr Content-Length: 4
+@want hdr Connection: close
+@want body q=42
+@want close
+@end
+
+@case crlf-between-requests-explicit-close-followed-by-tab
+@src test/request/connection.md:342-390
+@in POST / HTTP/1.1\r\n
+@in Host: www.example.com\r\n
+@in Content-Type: application/x-www-form-urlencoded\r\n
+@in Content-Length: 4\r\n
+@in Connection: close\t\r\n
+@in \r\n
+@in q=42\r\n
+@in \r\n
+@in GET / HTTP/1.1
+@differs state diagram: after a keep=0 message the Conn gives Close and drops the rest; llhttp refuses the bytes after it
+@want head POST / HTTP/1.1 body=len:4 keep=0
+@want hdr Host: www.example.com
+@want hdr Content-Type: application/x-www-form-urlencoded
+@want hdr Content-Length: 4
+@want hdr Connection: close
+@want body q=42
+@want close
+@end
+
+@case sample
+@src test/request/connection.md:453-479
+@in PUT /url HTTP/1.1\r\n
+@in Connection: close, token, upgrade, token, keep-alive\r\n
+@in \r\n
+@want head PUT /url HTTP/1.1 body=none keep=0
+@want hdr Connection: close, token, upgrade, token, keep-alive
+@want close
+@end
+
+@case multiple-tokens-with-folding-and-lws
+@src test/request/connection.md:542-574
+@in GET /demo HTTP/1.1\r\n
+@in Connection: keep-alive, upgrade\r\n
+@in Upgrade: WebSocket\r\n
+@in \r\n
+@in Hot diggity dogg
+@differs plan 1.3: Upgrade is a plain header with no effect; the bytes after the message parse as the next request (llhttp pauses on Upgrade)
+@want head GET /demo HTTP/1.1 body=none keep=1
+@want hdr Connection: keep-alive, upgrade
+@want hdr Upgrade: WebSocket
+@want needmore
+@end
+
+@case invalid-whitespace-token-with-connection-header-field
+@src test/request/connection.md:611-635
+@in PUT /url HTTP/1.1\r\n
+@in Connection : upgrade\r\n
+@in Content-Length: 4\r\n
+@in Upgrade: ws\r\n
+@in \r\n
+@in abcdefgh
+@want reject any
+@end
+
+@case setting-a-flag-and-pausing
+@src test/request/connection.md:679-711
+@in PUT /url HTTP/1.1\r\n
+@in Connection: upgrade\r\n
+@in Upgrade: ws\r\n
+@in \r\n
+@differs plan 1.3: Upgrade is a plain header with no effect; the bytes after the message parse as the next request (llhttp pauses on Upgrade)
+@want head PUT /url HTTP/1.1 body=none keep=1
+@want hdr Connection: upgrade
+@want hdr Upgrade: ws
+@want needmore
+@end
+
+@case emitting-part-of-body-and-pausing
+@src test/request/connection.md:713-751
+@in PUT /url HTTP/1.1\r\n
+@in Connection: upgrade\r\n
+@in Content-Length: 4\r\n
+@in Upgrade: ws\r\n
+@in \r\n
+@in abcdefgh
+@differs plan 1.3: Upgrade is a plain header with no effect; the bytes after the message parse as the next request (llhttp pauses on Upgrade)
+@want head PUT /url HTTP/1.1 body=len:4 keep=1
+@want hdr Connection: upgrade
+@want hdr Content-Length: 4
+@want hdr Upgrade: ws
+@want body abcd
+@want needmore
+@end
+
+@case upgrade-get-request
+@src test/request/connection.md:753-810
+@in GET /demo HTTP/1.1\r\n
+@in Host: example.com\r\n
+@in Connection: Upgrade\r\n
+@in Sec-WebSocket-Key2: 12998 5 Y3 1  .P00\r\n
+@in Sec-WebSocket-Protocol: sample\r\n
+@in Upgrade: WebSocket\r\n
+@in Sec-WebSocket-Key1: 4 @1  46546xW%0l 1 5\r\n
+@in Origin: http://example.com\r\n
+@in \r\n
+@in Hot diggity dogg
+@differs plan 1.3: Upgrade is a plain header with no effect; the bytes after the message parse as the next request (llhttp pauses on Upgrade)
+@want head GET /demo HTTP/1.1 body=none keep=1
+@want hdr Host: example.com
+@want hdr Connection: Upgrade
+@want hdr Sec-WebSocket-Key2: 12998 5 Y3 1  .P00
+@want hdr Sec-WebSocket-Protocol: sample
+@want hdr Upgrade: WebSocket
+@want hdr Sec-WebSocket-Key1: 4 @1  46546xW%0l 1 5
+@want hdr Origin: http://example.com
+@want needmore
+@end
+
+@case upgrade-post-request
+@src test/request/connection.md:812-856
+@in POST /demo HTTP/1.1\r\n
+@in Host: example.com\r\n
+@in Connection: Upgrade\r\n
+@in Upgrade: HTTP/2.0\r\n
+@in Content-Length: 15\r\n
+@in \r\n
+@in sweet post bodyHot diggity dogg
+@differs plan 1.3: Upgrade is a plain header with no effect; the bytes after the message parse as the next request (llhttp pauses on Upgrade)
+@want head POST /demo HTTP/1.1 body=len:15 keep=1
+@want hdr Host: example.com
+@want hdr Connection: Upgrade
+@want hdr Upgrade: HTTP/2.0
+@want hdr Content-Length: 15
+@want body sweet post body
+@want needmore
+@end

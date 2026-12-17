@@ -36,6 +36,8 @@ pub(crate) struct Shared {
     /// The URLPatterns (`web/url_pattern.rs`; Rust data by id, rule G-8: the slab of research
     /// 38 section 7, decision 4, while HH-8 is not built).
     pub(crate) patterns: RefCell<crate::web::Patterns>,
+    /// The HTTP servers of `Ep9.serve` (`serve.rs`; R40 W4-4): empty until the first one.
+    pub(crate) serve: crate::serve::State,
 }
 
 /// The facts of the process that `process` and `node:os` show. Rust data only (rule G-1).

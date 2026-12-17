@@ -1,0 +1,19 @@
+GET / 200 content-type=text/plain;charset=UTF-8 "empty"
+GET /count/A 200 content-type=application/json "{\"name\":\"a\",\"count\":0}"
+POST /count/A/add 201 content-type=application/json "{\"count\":1}"
+POST /count/a/add/5 201 content-type=application/json "{\"count\":6}"
+POST /count/b/add/x 400 content-type=text/plain; charset=UTF-8 "n is not a number"
+GET /count/a 200 content-type=application/json "{\"name\":\"a\",\"count\":6}"
+POST /count/b/add/-2 201 content-type=application/json "{\"count\":-2}"
+GET / 200 content-type=text/plain;charset=UTF-8 "a,b"
+DELETE /count/b 200 content-type=application/json "{\"gone\":true}"
+DELETE /count/b 200 content-type=application/json "{\"gone\":false}"
+GET /count 404 content-type=text/plain; charset=UTF-8 "404 Not Found"
+GET /count/a/b/c 404 content-type=text/plain; charset=UTF-8 "404 Not Found"
+router SmartRouter + LinearRouter
+GET /files/a/b 200 content-type=text/plain;charset=UTF-8 "file b"
+GET /files/a 404 content-type=text/plain; charset=UTF-8 "404 Not Found"
+router SmartRouter + TrieRouter
+preset PatternRouter 200 value
+preset SmartRouter + LinearRouter 200 value
+preset SmartRouter + RegExpRouter 200 value

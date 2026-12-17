@@ -1,0 +1,14 @@
+--- a/crates/ep9_vm/src/interp/ops.rs	2026-12-17 13:30:23
++++ b/crates/ep9_vm/src/interp/ops.rs	2026-12-17 13:30:23
+@@ -1459,6 +1459,11 @@
+         && object::is_string(r)
+         && !(crate::string::is_atom(l) && crate::string::is_atom(r))
+     {
++        // hhe variant: texts of other lengths differ.
++        if crate::string::str_len(l) != crate::string::str_len(r) {
++            st.acc = FALSE;
++            return Flow::RecordPair(profile::Pair::new(s, l, r));
++        }
+         return Flow::Cold;
+     }
+     // Two BigInt cells with other bits: equal by their value (the cold body).
