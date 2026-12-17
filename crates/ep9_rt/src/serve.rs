@@ -1059,8 +1059,10 @@ fn host_listen<'s>(
     Ok(o.into())
 }
 
-/// `n.stop(id)`: the listener and the idle connections close; a request that is here, also one that
-/// is half read, gets its answer with `Connection: close`.
+/// `n.stop(id)`: closes the listener and the connections with no request. The request that runs, or
+/// the one that is half read, gets its answer with `Connection: close`; a request behind it gets no
+/// answer. An answer that was made before this call does not have that line, and its connection
+/// closes too.
 fn host_stop<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,

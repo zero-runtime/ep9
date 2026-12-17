@@ -688,14 +688,15 @@ cargo run $R --bin ep9rt -- --port 0 crates/ep9_rt/tests/hono/serve/bench-app.mj
   waits. A paused connection that is watched (`net_watch`) reads up to 64 KiB ahead with no
   `on_data`, so a peer that leaves closes it. `finish` ends the write side after the bytes
   before it (a FIN); the reads go on. The out buffer frees the bytes it sent also while it
-  never empties. Not built: EMFILE back-off on accept, `unref()` of a listener, a close callback.
-- Tests: `loop_/tests.rs` K1-K6 (the IO wait), `net/tests.rs` N1-N19 (loopback echo, 16
+  never empties, and an empty one keeps at most 256 KiB. Not built: EMFILE back-off on accept,
+  `unref()` of a listener, a close callback.
+- Tests: `loop_/tests.rs` K1-K7 (the IO wait), `net/tests.rs` N1-N20 (loopback echo, 16
   clients, a 0-timeout POLL, the W4-4 seam, a port in use, a reset peer, IPv6, a dropped loop,
   70 sockets in one pass, a source with work in every pass, a listener id given again,
   backpressure, a part request, the task of a closed connection, a task with no IO work, a
-  steady write backlog, a watched peer that leaves, reads after `finish`),
-  `runtime.rs` R1-R3 (with the VM turn host). The pass runs with no tokio coop budget: a
-  budget stop in a pass that ends Ready loses the wake of that socket.
+  steady write backlog, a watched peer that leaves, reads after `finish`, the room of an empty
+  out buffer), `runtime.rs` R1-R3 (with the VM turn host). The pass runs with no tokio coop
+  budget: a budget stop in a pass that ends Ready loses the wake of that socket.
 
 ## The HTTP server (MVP item W4-4)
 
@@ -709,25 +710,30 @@ cargo run $R --bin ep9rt -- --port 0 crates/ep9_rt/tests/hono/serve/bench-app.mj
 
 - `Ep9.serve({ fetch, port, hostname, maxBodyBytes, headerTimeoutMs, idleTimeoutMs })` gives
   `{ port, hostname, stop() }`. Defaults: 127.0.0.1, 1 MiB, 60 s (the head and the body), 5 s.
-  `hostname` is an IP address or `localhost`. `stop()` closes the listener and the idle
-  connections; a request that is here, also one that is half read, gets its answer with
-  `Connection: close`.
-  A stopped server with no connection left is dropped from the table of `lib/serve.js` by the
-  next sweep (the timer of the servers), so its options can be collected.
+  `hostname` is an IP address or `localhost`.
+- `stop()` closes the listener and the connections with no request. The request that runs, or the
+  one that is half read, gets its answer with `Connection: close`; a request behind it gets no
+  answer. An answer that was made before `stop()` does not have this line, and its connection
+  closes too. A stopped server with no connection left is dropped from the table of
+  `lib/serve.js` by the next sweep (the timer of the servers), so its options can be collected.
 - A slow client: the next pipelined request starts only when the answers before it left the
   process, and the idle timer starts then. So a client that does not read holds at most the
   answers of one task.
+- A timer counts to the last look at the sockets: JS work longer than a timeout does not close a
+  connection whose bytes wait in its socket.
 - A client that leaves while its handler waits is seen: the connection closes. The handler is
   not told.
-- A refusal (400, 408, 413, ...) ends with a FIN. Then the server drops what still comes until
-  the client closes, 2 s with no byte, the header timeout in total, or 16 MiB: a close with
-  unread bytes would be a reset, and the client could lose the refusal.
+- A refusal (400, 408, 413, ...) and the last answer of a connection (`Connection: close`,
+  `stop()`) end with a FIN. Then the server drops what still comes until the client closes, 2 s
+  with no byte, the header timeout in total, or 16 MiB: a close with unread bytes would be a
+  reset, and the client could lose the end of the answer.
 - The answer to HEAD with a null body has the `Content-Length` of the handler, else no length
   line (the length of the GET answer is not known).
 - `ep9rt --port <N> app.mjs`: when the default export has a `fetch` function, it is served on
   127.0.0.1 and one line on stderr names the port. Any other program is a plain run.
 - A throw, a rejection or a value that is no Response gives a 500 with the body
-  `Internal Server Error` and one report on stderr; the server goes on.
+  `Internal Server Error` and one report on stderr (the report also when the client left); the
+  server goes on.
 - The request body is complete before `fetch` runs. `req.headers` is made at its first read; a
   first read after the answer is a `TypeError`.
 - The differences from node + `@hono/node-server`: `docs/plan/notes/mvp-fetch-gaps.md`, G30 and up.
@@ -737,6 +743,6 @@ cargo run $R --bin ep9rt -- --port 0 crates/ep9_rt/tests/hono/serve/bench-app.mj
   The site: `io_wait` calls tokio's `yield_now` after a pass that ended at its first poll. All
   reads on 1 connection (Linux arm64): 0 to 11 in 1,000 requests in a release build, up to 500 in
   a debug build. The test also asserts less than 1 for each request at all sites together.
-- Tests: `net/http/tests.rs` H1-H5, `serve/tests.rs` S1-S7, `web/fetch/tests.rs` F1,
+- Tests: `net/http/tests.rs` H1-H6, `serve/tests.rs` S1-S7, `web/fetch/tests.rs` F1,
   `tests/serve.rs` E1-E22 (a real `ep9rt` and loopback sockets; E20 compares the bench app with
   the answers of node v24.22.1, E22 is GC stress), `scripts/http-bench-check.sh serve <ep9rt>`.

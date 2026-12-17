@@ -276,9 +276,10 @@ impl Http {
     }
 
     /// Stops the server `sid`: no new connection. `close` gets its listener and each connection
-    /// with no byte of a request. A request that is here, also one that is half read, gets its
-    /// answer first, the last one of its connection; the header timer ends one that does not come.
-    /// A second call does nothing.
+    /// with no request. The request that runs, or the one that is half read, gets its answer with
+    /// `Connection: close` (the header timer ends one that does not come); a request behind it gets
+    /// no answer. An answer that was made before this call does not have that line, and its
+    /// connection closes too. A second call does nothing.
     pub(crate) fn stop_server(&mut self, sid: u32, close: &mut dyn FnMut(u32)) {
         let Some(Some(server)) = self.servers.get_mut(sid as usize) else {
             return;

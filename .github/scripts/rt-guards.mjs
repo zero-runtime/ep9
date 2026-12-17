@@ -40,9 +40,9 @@
 //   MODE        no Preset, ExecOptions::jit, ExecOptions::jitless, build_default, from_name
 //               (the runtime reads no mode name; H40 rule 6)
 //   VALUE       no type name Value in src (gc-lint does not see a raw Value; H40 rule 3)
-//   VEC         in turn.rs, keep.rs, globals.rs, module/cjs.rs, the node/ files that hold JS values
-//               (all but node/path.rs), clone/ (but its tests) and web/ (TextEncoder, TextDecoder,
-//               URLSearchParams, URL, URLPattern, atob, btoa, performance, the fetch classes;
+//   VEC         in turn.rs, serve.rs, keep.rs, globals.rs, module/cjs.rs, the node/ files that hold
+//               JS values (all but node/path.rs), clone/ (but its tests) and web/ (TextEncoder,
+//               TextDecoder, URLSearchParams, URL, URLPattern, atob, btoa, performance, the fetch classes;
 //               all but web/codec.rs)
 //               every Vec names its
 //               element type on its line, not _, Local or Value, and every .collect has a
