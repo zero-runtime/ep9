@@ -2694,6 +2694,53 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// A1 EVAL-LAZY, F3: the shards of one run have the same `lazy_eval` and `lazy_eval_default`,
+    /// and the merged JSON keeps both (m3-exit item 4 and the readers of a merged run).
+    #[test]
+    fn gc_shards_agree_on_lazy_eval() {
+        let (root, files, fails) = shard_repo("gc-shards-lazy");
+        let committed = root.join(format!("expectations/test262.{HOST}.jit.txt"));
+        let committed = committed.to_str().unwrap().to_string();
+        let split = gc_split(&files, 3).unwrap();
+        let merge = |modes: [&str; 3]| {
+            let shards: Vec<(PathBuf, Json)> = (0..3)
+                .map(|k| {
+                    let j = shard_json(&files, &fails, &split[k].0, &committed, None);
+                    let j = j.replacen("\"skipped\":", &format!("{}\"skipped\":", modes[k]), 1);
+                    let j = parse_json(&j).unwrap();
+                    (PathBuf::from(format!("gc-{k}.json")), j)
+                })
+                .collect();
+            merge_gc_shards(&root, &shards)
+        };
+        let on = r#""lazy_eval":"on","lazy_eval_default":"on","#;
+        let force = r#""lazy_eval":"force","lazy_eval_default":"on","#;
+        let off = r#""lazy_eval":"on","lazy_eval_default":"off","#;
+        let field = |j: &Json, k: &str| j.get(k).and_then(Json::str).map(str::to_string);
+        for (modes, want) in [
+            ([on; 3], [Some("on"), Some("on")]),
+            ([force; 3], [Some("force"), Some("on")]),
+            ([""; 3], [None, None]),
+        ] {
+            let (_, m) = merge(modes).unwrap_or_else(|c| panic!("{modes:?}: {}", c.evidence));
+            let got = [field(&m, "lazy_eval"), field(&m, "lazy_eval_default")];
+            assert_eq!(got, want.map(|w| w.map(str::to_string)), "{modes:?}");
+        }
+        for (modes, key) in [
+            ([on, on, force], "lazy_eval"),
+            ([on, "", on], "lazy_eval"),
+            ([on, off, on], "lazy_eval_default"),
+        ] {
+            let Err(c) = merge(modes) else {
+                panic!("{modes:?}: merged");
+            };
+            assert_eq!(c.status, Status::Fail, "{}", c.evidence);
+            let text = format!("has another {key} than");
+            assert!(c.evidence.contains(&text), "{}", c.evidence);
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// M3-P3 fix round 2, C-G1: item 6 checks the exact paths of each shard (`run_paths` plus
     /// `skipped_paths`), not only its file count and its non-passing paths. A shard that ran a
     /// passing test of another shard in place of one of its own gave PASS before.

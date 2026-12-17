@@ -213,6 +213,8 @@ pub(crate) fn merge_gc_shards(
         &["gc_stress"][..],
         &["timeout_ms"],
         &["feedback_threshold"],
+        &["lazy_eval"],
+        &["lazy_eval_default"],
         &["expectations", "file"],
     ] {
         let first = shards[0].1.path(key);
@@ -328,6 +330,8 @@ pub(crate) fn merge_gc_shards(
         ("timeout_ms".into(), copy("timeout_ms")),
         ("gc_stress".into(), copy("gc_stress")),
         ("feedback_threshold".into(), copy("feedback_threshold")),
+        ("lazy_eval".into(), copy("lazy_eval")),
+        ("lazy_eval_default".into(), copy("lazy_eval_default")),
         ("skipped".into(), Json::Num(skipped)),
         ("skipped_paths".into(), Json::Arr(skipped_paths)),
         (
