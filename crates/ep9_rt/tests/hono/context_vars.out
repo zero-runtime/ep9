@@ -1,0 +1,10 @@
+GET /vars 200 content-type=application/json "{\"before\":1,\"now\":2,\"vars\":{\"n\":2,\"o\":{\"a\":1}},\"missing\":true,\"same\":true}"
+GET /vars?skip=1 200 content-type=application/json "{\"before\":null,\"now\":2,\"vars\":{\"n\":2},\"missing\":true,\"same\":true}"
+GET /env 200 content-type=application/json "{\"env\":null,\"key\":null}"
+GET /env 200 content-type=application/json "{\"env\":{\"KEY\":\"value\",\"n\":2},\"key\":\"value\"}"
+GET /wait 200 content-type=text/plain;charset=UTF-8 "waiting"
+waited job,pass
+GET /without 200 content-type=application/json "[\"Error: This context has no ExecutionContext\",\"Error: This context has no FetchEvent\"]"
+GET /without 200 content-type=application/json "[\"object\",\"Error: This context has no FetchEvent\"]"
+GET /without 200 content-type=application/json "[\"object\",\"object\"]"
+fetch {"env":{"z":1},"key":null}
