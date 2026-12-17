@@ -38,6 +38,11 @@ export const WORKLOADS = {
   "t0-prop": { file: `${T0_DIR}/t0-prop.js`, classes: ["M", "R"], expect: "354392" },
   "t0-gen": { file: `${T0_DIR}/t0-gen.js`, classes: ["M", "R"], expect: "351381" },
   "ci-v0": { file: `${T0_DIR}/ci-v0.js`, classes: ["R"], expect: "6765 37492500 2000 545003" },
+  // Twin pairs for an instruction count (E1 NOELEM-SCOPED; workloads/README.md): in no set.
+  "noelem-astar": { file: `${T0_DIR}/noelem-astar.js`, classes: ["R"], expect: "156394" },
+  "noelem-astar-proxy": { file: `${T0_DIR}/noelem-astar-proxy.js`, classes: ["R"], expect: "156394" },
+  "noelem-store": { file: `${T0_DIR}/noelem-store.js`, classes: ["R"], expect: "565943" },
+  "noelem-store-proxy": { file: `${T0_DIR}/noelem-store-proxy.js`, classes: ["R"], expect: "565943" },
   richards: { v8v7: "richards", classes: ["M", "R"] },
   deltablue: { v8v7: "deltablue", classes: ["M", "R"] },
   crypto: { v8v7: "crypto", classes: ["M", "R"] },
