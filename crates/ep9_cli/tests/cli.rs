@@ -512,6 +512,37 @@ fn tier_plain_runs_t1_and_reports() {
     assert!(n.is_some_and(|n| n >= 1), "{n:?}: {}", o.stderr);
 }
 
+/// A JS call from T1 code to T1 code takes the direct path in `ep9 --tier=baseline`: a deep
+/// recursion of a function with T1 code gives the output of the run with no flag. The stack of
+/// 8 MiB holds no native frame per JS call at this depth. Release only (a debug build runs the
+/// match loop, so the code has form N); not Windows (form N there).
+#[cfg(all(
+    feature = "jit",
+    not(debug_assertions),
+    unix,
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn tier_baseline_depth_is_the_t0_depth() {
+    let src = "function d(n) { return n === 0 ? 0 : 1 + d(n - 1); }
+               let r = 0;
+               for (let k = 0; k < 400; k++) r = (r + d(100)) | 0;
+               for (let k = 0; k < 3; k++) {
+                 try { r = r + d(50000); } catch (e) { r = e.name + ' ' + k; break; }
+               }
+               print(r)";
+    let plain = ep9_guarded(&["--stack-size", "8", "-e", src]);
+    assert_eq!(plain.code, Some(0), "{}", plain.stderr);
+    assert_eq!(plain.stdout, "190000\n");
+    for flag in ["--tier=baseline", "--force-tier=baseline"] {
+        let o = ep9_guarded(&["--stack-size", "8", flag, "--tier-report", "-e", src]);
+        assert_eq!(o.code, Some(0), "{flag}: {}", o.stderr);
+        assert_eq!(o.stdout, plain.stdout, "{flag}");
+        let n = t1_compiled(&o.stderr);
+        assert!(n.is_some_and(|n| n >= 1), "{flag}: {n:?}: {}", o.stderr);
+    }
+}
+
 /// The T1 flag errors are usage errors (exit 2, the usage text), in every build; with no T1
 /// flag there is no report line (default OFF).
 #[test]

@@ -20,7 +20,7 @@
 //! | H38 I2 code space, the D6 publish order, unwind registration | [`space`] (moved from `ep9_baseline`, seam S-1) | `jit` |
 //! | the per-isolate tier state (it owns the code chunk) | `IsolateTier`, `Held` | `jit` |
 //! | the publish into the VM | `publish`, `publish_form` (form T, the CALL car; through the crate-private `VmSink`) | `jit` |
-//! | `exec_options`, `TierFlags`, `report` (every build); the hook tables and `on_hot` (`t1`) | [`exec_options`], [`TierFlags`], [`report`]; `t1` | `jit` for `t1` |
+//! | `exec_options`, `exec_options_for`, `TierFlags`, `report` (every build); the hook tables and `on_hot` (`t1`) | [`exec_options`], [`exec_options_for`], [`TierFlags`], [`report`]; `t1` | `jit` for `t1` |
 //! | the process permit (doc 13 L-P): `Permit`, `set_permit`, `permit()` | [`Permit`], [`set_permit`], [`permit()`] | every build (`Permit::T1`: `jit` on a T1 target) |
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
@@ -50,7 +50,7 @@ pub use permit::{Permit, permit, set_permit};
 // The T1 flags, `exec_options` and the counts: every build. The hook tables and the library
 // `on_hot` (`t1`): the `jit` feature on a T1 target (the targets of `tests/t1_run.rs`).
 mod exec;
-pub use exec::{Report, TierFlags, exec_options, report};
+pub use exec::{Report, TierFlags, exec_options, exec_options_for, report};
 #[cfg(all(
     feature = "jit",
     any(

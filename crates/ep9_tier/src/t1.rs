@@ -1,22 +1,34 @@
 //! The T1 hook tables and the library `on_hot` (the T1 S4 design, section 12: "the TierHooks
 //! table: on_hot = request -> translate -> finalize_jit -> publish"; H38 D6, D8, R10, R14).
-//! `crate::exec_options` installs one of the 2 tables.
+//! `crate::exec_options` installs one of the 4 tables: sampled or forced, for form N or form T.
 //!
 //! ```text
 //! on_hot (SAMPLED: LoopPoll and CallPoll only, H38 D8; FORCED: every offer)
 //!   offer: skip a function that is not Idle (installed or refused) or has no vector (R10)
 //!   compile:
 //!     the process permit has no T1 (crate::permit)                                   13 PERMIT
-//!     CompileRequest (Control::Nested, DataReg::Vector) -> ep9_baseline::translate   refusal 1-7
+//!     CompileRequest (the form of the table, DataReg::Vector) -> ep9_baseline::translate  refusal 1-7
 //!     Held::take                                                                     8 STATE
 //!       unwind rows -> UnwindSpec                                                    11 WRITE
 //!       space.reserve                                                                9 SPACE
 //!       finalize_jit at the reserved address                                         10 FINALIZE
 //!       write + close, register_unwind                                               11 WRITE
-//!       publish (D6: registry, profiler no-op, slot last)                            12 PUBLISH
+//!       publish_form (D6: registry, profiler no-op, slot last)                       12 PUBLISH
 //!     held.put_back (on every path after the take)
 //!   Ok: COMPILED + 1     Err(cause): TierCx::refuse(f, cause), REFUSED[cause] + 1
 //! ```
+//!
+//! The control form (H38 D2; the CALL car). A hook cannot ask the isolate for its dispatch, so
+//! the form comes with the table ([`control_for`]):
+//!
+//! | Host | Dispatch of the isolate | Form | Why |
+//! |---|---|---|---|
+//! | unix | Sibling or Become | T | a JS call from T1 code to T1 code is a frame push and a jump: no native level per JS call |
+//! | unix | Match | N | form T code never runs under the match loop (`ep9_vm` `tier.rs`) |
+//! | Windows x64 | any | N | the VM refuses form T there (one prolog per range in the Win64 unwind info) |
+//!
+//! A wrong pair is safe: a form T table under the match loop runs the bytecode in T0; form N
+//! code runs under every dispatch.
 //!
 //! This module has no panic of its own: a release build aborts on a panic (H23), and a debug
 //! build would leak the tier state (`Held`). Every failure it sees is a refusal with a cause;
@@ -33,13 +45,13 @@ use ep9_baseline::{
     VmLayout, translate,
 };
 use ep9_masm::{JitEnv, finalize_jit};
-use ep9_vm::Value;
 use ep9_vm::layout;
-use ep9_vm::tier::{FunctionRef, HotReason, TierCx, TierHooks, TierState};
+use ep9_vm::tier::{CodeForm, FunctionRef, HotReason, TierCx, TierHooks, TierState};
+use ep9_vm::{Dispatch, Value};
 
 use crate::exec::{CAUSES, COMPILED, REFUSED};
 use crate::space::{Closed, UnwindSpec};
-use crate::vm::{Held, publish};
+use crate::vm::{Held, publish_form};
 
 /// The target of the code.
 #[cfg(target_arch = "aarch64")]
@@ -72,39 +84,70 @@ const _: () = assert!((CAUSE_PERMIT as usize) < CAUSES && CAUSE_PERMIT <= ep9_vm
 const _: () =
     assert!(crate::permit::Permit::T1.allows_t1() && crate::permit::Permit::BUILD.allows_t1());
 
-/// The table of `--tier=baseline` (`TierStart::Sampled`).
+/// The table of `--tier=baseline` (`TierStart::Sampled`) with form N code.
 pub(crate) static SAMPLED: TierHooks = TierHooks {
-    on_hot: on_hot_sampled,
+    on_hot: |cx, f, reason| on_hot_sampled(cx, f, reason, Control::Nested),
     on_osr: |_, _, _| 0,
     on_invalidate: |_, _| {},
 };
 
-/// The table of `--force-tier=baseline` (`TierStart::FirstEntry`).
+/// [`SAMPLED`] with form T code.
+pub(crate) static SAMPLED_T: TierHooks = TierHooks {
+    on_hot: |cx, f, reason| on_hot_sampled(cx, f, reason, Control::Threaded),
+    on_osr: |_, _, _| 0,
+    on_invalidate: |_, _| {},
+};
+
+/// The table of `--force-tier=baseline` (`TierStart::FirstEntry`) with form N code. The forced
+/// tier takes every offer (the vector at the first call, the first entry).
 pub(crate) static FORCED: TierHooks = TierHooks {
-    on_hot: on_hot_forced,
+    on_hot: |cx, f, _| offer(cx, f, Control::Nested),
     on_osr: |_, _, _| 0,
     on_invalidate: |_, _| {},
 };
 
-/// H38 D8: a function with a vector that runs at a budget poll is hot.
-fn on_hot_sampled(cx: &mut TierCx<'_>, f: FunctionRef<'_>, reason: HotReason) {
-    if matches!(reason, HotReason::LoopPoll | HotReason::CallPoll) {
-        offer(cx, f);
+/// [`FORCED`] with form T code.
+pub(crate) static FORCED_T: TierHooks = TierHooks {
+    on_hot: |cx, f, _| offer(cx, f, Control::Threaded),
+    on_osr: |_, _, _| 0,
+    on_invalidate: |_, _| {},
+};
+
+/// The control form of the code for an isolate with the dispatch `dispatch` on this host (the
+/// table of the module docs).
+pub(crate) fn control_for(dispatch: Dispatch) -> Control {
+    if cfg!(windows) || dispatch == Dispatch::Match {
+        Control::Nested
+    } else {
+        Control::Threaded
     }
 }
 
-/// The forced tier: every offer (the vector at the first call, the first entry).
-fn on_hot_forced(cx: &mut TierCx<'_>, f: FunctionRef<'_>, _: HotReason) {
-    offer(cx, f);
+/// The hook table of the forced (`force`) or the sampled tier that makes code of the form
+/// `control`.
+pub(crate) fn hooks(force: bool, control: Control) -> &'static TierHooks {
+    match (force, control) {
+        (false, Control::Nested) => &SAMPLED,
+        (false, Control::Threaded) => &SAMPLED_T,
+        (true, Control::Nested) => &FORCED,
+        (true, Control::Threaded) => &FORCED_T,
+    }
+}
+
+/// H38 D8: a function with a vector that runs at a budget poll is hot.
+fn on_hot_sampled(cx: &mut TierCx<'_>, f: FunctionRef<'_>, reason: HotReason, control: Control) {
+    if matches!(reason, HotReason::LoopPoll | HotReason::CallPoll) {
+        offer(cx, f, control);
+    }
 }
 
 /// One compile per function: an installed or refused function stays as it is, and a function
 /// with no vector waits for the offer of its vector (H38 R10).
-fn offer(cx: &mut TierCx<'_>, f: FunctionRef<'_>) {
+fn offer(cx: &mut TierCx<'_>, f: FunctionRef<'_>, control: Control) {
     if f.tier().state() != TierState::Idle || !f.has_vector() {
         return;
     }
-    match compile(cx, f, layout(), false) {
+    match compile(cx, f, layout(), control, false) {
         Ok(()) => {
             COMPILED.fetch_add(1, Ordering::Relaxed);
         }
@@ -117,13 +160,15 @@ fn offer(cx: &mut TierCx<'_>, f: FunctionRef<'_>) {
     }
 }
 
-/// Translates `f` with the VM facts `layout` and publishes its code: `Ok` when calls of `f`
-/// enter the code, else the refusal cause. The one place that builds the `CompileRequest`.
-/// With no T1 in the process permit it refuses first: no translate, no tier state.
+/// Translates `f` with the VM facts `layout` to code of the form `control` and publishes it:
+/// `Ok` when calls of `f` enter the code, else the refusal cause. The one place that builds the
+/// `CompileRequest`. With no T1 in the process permit it refuses first: no translate, no tier
+/// state.
 pub(crate) fn compile(
     cx: &mut TierCx<'_>,
     f: FunctionRef<'_>,
     layout: VmLayout,
+    control: Control,
     count: bool,
 ) -> Result<(), u8> {
     if !crate::permit::permit().allows_t1() {
@@ -138,7 +183,7 @@ pub(crate) fn compile(
         has_vector: f.has_vector(),
         debug: false,
         arch: HOST,
-        control: Control::Nested,
+        control,
         data: DataReg::Vector,
         count,
         layout,
@@ -146,17 +191,19 @@ pub(crate) fn compile(
     };
     let t = translate(&req).map_err(|e| e.cause())?;
     let mut held = Held::take(cx).map_err(|_| CAUSE_STATE)?;
-    let r = place(&mut held, cx, f, &t);
+    let r = place(&mut held, cx, f, &t, control);
     held.put_back(cx);
     r
 }
 
-/// Places the code of `t` in the space of `held` and publishes it for `f` (the D6 order).
+/// Places the code of `t`, made in the form `control`, in the space of `held` and publishes it
+/// for `f` (the D6 order).
 fn place(
     held: &mut Held,
     cx: &mut TierCx<'_>,
     f: FunctionRef<'_>,
     t: &Translation,
+    control: Control,
 ) -> Result<(), u8> {
     let spec = unwind_spec(&t.unwind).ok_or(CAUSE_WRITE)?;
     let reserved = held
@@ -171,15 +218,21 @@ fn place(
         .write(&code.text)
         .and_then(Closed::register_unwind)
         .map_err(|_| CAUSE_WRITE)?;
-    // SAFETY: the translator's code has the NativeEntry ABI and runs the bytecode of `f`
-    // (`req.bytecode` is `f.bytecode()`; every instruction goes through its template, a table
-    // entry or the leave to T0) and follows the RuntimeTable rules (each table call passes its
-    // own cx, frame and offset; no Value in a caller-saved register across a call, H38 R2). It
-    // was finalized at the address the space reserved for it. Its space is in the isolate's
-    // tier state, which `compile` puts back into the slot after this call, so the code stays
-    // mapped and unchanged while the isolate lives (a put back into a full slot leaks the
-    // state, so the space is never freed then either).
-    let published = unsafe { publish(unwound, cx, f, "ep9 t1", |_, _| {}) };
+    let form = match control {
+        Control::Nested => CodeForm::Nested,
+        Control::Threaded => CodeForm::Threaded,
+    };
+    // SAFETY: the translator's code has the ABI of its control form (form N: the NativeEntry
+    // ABI; form T: the T0 handler ABI, entered by a jump from the handler of byte 0xFD, and it
+    // leaves only by a jump through `Cx.table`) and runs the bytecode of `f` (`req.bytecode` is
+    // `f.bytecode()`; every instruction goes through its template, a table entry or the leave
+    // to T0) and follows the RuntimeTable rules (each table call passes its own cx, frame and
+    // offset; no Value in a caller-saved register across a call, H38 R2). It was finalized at
+    // the address the space reserved for it. Its space is in the isolate's tier state, which
+    // `compile` puts back into the slot after this call, so the code stays mapped and unchanged
+    // while the isolate lives (a put back into a full slot leaks the state, so the space is
+    // never freed then either).
+    let published = unsafe { publish_form(unwound, cx, f, "ep9 t1", form, |_, _| {}) };
     held.count(&published);
     published.map(|_| ()).map_err(|_| CAUSE_PUBLISH)
 }
@@ -362,12 +415,14 @@ fn unwind_spec(rows: &[UnwindRow]) -> Option<UnwindSpec> {
 #[cfg(test)]
 mod tests {
     //! The library hook in isolates (G-T: each body runs on a worker thread with a 512 MiB
-    //! stack and a 60 s guard). The counts are process totals, so a test that reads them
+    //! stack and a 60 s guard; the depth test has an 8 MiB stack and 120 s). The counts are process totals, so a test that reads them
     //! holds `LOCK` (only the tests of this module, `exec` and `permit` run in this binary, and
     //! only this module runs hooks). `lock()` gives the test process the T1 permit first
     //! (`crate::permit::grant_for_tests`); the permit test P4 runs its child in a new process.
 
     use super::*;
+    #[cfg(all(not(debug_assertions), not(windows)))]
+    use crate::exec::exec_options_for;
     use crate::exec::{TierFlags, exec_options, report};
     use ep9_vm::tier::TierStart;
     use ep9_vm::{ExecOptions, Isolate, IsolateConfig, Preset};
@@ -384,25 +439,43 @@ mod tests {
         force: false,
     };
 
-    /// Runs `f` on a thread with a 512 MiB stack; fails the test if it has no result after
-    /// 60 s. A hung thread ends with the test process. A panic in the worker drops the
-    /// sender, so the wait ends at once.
-    fn guarded<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    /// Runs `f` on a thread with a stack of `mib` MiB; fails the test if it has no result after
+    /// `secs` seconds. A hung thread ends with the test process. A panic in the worker drops
+    /// the sender, so the wait ends at once.
+    fn on_stack<T: Send + 'static>(
+        mib: usize,
+        secs: u64,
+        f: impl FnOnce() -> T + Send + 'static,
+    ) -> T {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::Builder::new()
-            .stack_size(512 << 20)
+            .stack_size(mib << 20)
             .spawn(move || {
                 let _ = tx.send(f());
             })
             .unwrap();
-        rx.recv_timeout(std::time::Duration::from_secs(60))
-            .unwrap_or_else(|e| panic!("time guard: no result after 60 s ({e})"))
+        rx.recv_timeout(std::time::Duration::from_secs(secs))
+            .unwrap_or_else(|e| panic!("time guard: no result after {secs} s ({e})"))
     }
 
-    /// Runs `src` as a script in a new isolate with `exec`: its completion value as an int32,
-    /// or the message of the uncaught exception.
+    /// [`on_stack`] with a 512 MiB stack and 60 s.
+    fn guarded<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+        on_stack(512, 60, f)
+    }
+
+    /// Runs `src` as a script in a new isolate with the default dispatch and `exec`: its
+    /// completion value as an int32, or the message of the uncaught exception.
     fn run(exec: ExecOptions, src: &str) -> Result<Option<i32>, String> {
-        let mut iso = Isolate::new_with(IsolateConfig::default(), exec).expect("an isolate");
+        run_under(Dispatch::DEFAULT, exec, src)
+    }
+
+    /// [`run`] in an isolate with the dispatch `dispatch`.
+    fn run_under(dispatch: Dispatch, exec: ExecOptions, src: &str) -> Result<Option<i32>, String> {
+        let config = IsolateConfig {
+            dispatch,
+            ..IsolateConfig::default()
+        };
+        let mut iso = Isolate::new_with(config, exec).expect("an isolate");
         let unit =
             ep9_frontend::compile_script_with_completion(src, ep9_frontend::Strictness::Sloppy)
                 .expect("the script compiles");
@@ -467,36 +540,128 @@ mod tests {
         }
     }
 
-    /// The test table: the private `compile` with an int32 tag with bit 1 set, so code made by
+    /// The test hook: the private `compile` with an int32 tag with bit 1 set, so code made by
     /// it gives 7 for `LdaSmi 5`.
-    static TAGGED: TierHooks = TierHooks {
-        on_hot: |cx, f, _| {
-            if f.tier().state() != TierState::Idle || !f.has_vector() {
-                return;
-            }
-            let mut lay = layout();
-            lay.values.int32_tag |= 2;
-            if let Err(cause) = compile(cx, f, lay, false) {
-                cx.refuse(f, cause);
-            }
-        },
-        on_osr: |_, _, _| 0,
-        on_invalidate: |_, _| {},
-    };
+    fn tagged(cx: &mut TierCx<'_>, f: FunctionRef<'_>, control: Control) {
+        if f.tier().state() != TierState::Idle || !f.has_vector() {
+            return;
+        }
+        let mut lay = layout();
+        lay.values.int32_tag |= 2;
+        if let Err(cause) = compile(cx, f, lay, control, false) {
+            cx.refuse(f, cause);
+        }
+    }
+
+    /// The table of [`tagged`] that makes code of the form `control`.
+    fn tagged_hooks(control: Control) -> &'static TierHooks {
+        static N: TierHooks = TierHooks {
+            on_hot: |cx, f, _| tagged(cx, f, Control::Nested),
+            on_osr: |_, _, _| 0,
+            on_invalidate: |_, _| {},
+        };
+        static T: TierHooks = TierHooks {
+            on_hot: |cx, f, _| tagged(cx, f, Control::Threaded),
+            on_osr: |_, _, _| 0,
+            on_invalidate: |_, _| {},
+        };
+        match control {
+            Control::Nested => &N,
+            Control::Threaded => &T,
+        }
+    }
+
+    const FIVES: &str = "function five() { return 5; }
+                         let r = 0; for (let k = 0; k < 3; k++) r = r * 10 + five(); r;";
+
+    /// The result of [`FIVES`] with the [`tagged`] code of the form `control`. Form N: the
+    /// first call is the offer, which runs in T0 (5), and the next 2 run the code (7). Form T:
+    /// the offer call enters the new code too.
+    fn tagged_result(control: Control) -> i32 {
+        match control {
+            Control::Nested => 577,
+            Control::Threaded => 777,
+        }
+    }
 
     #[test]
     fn the_library_code_runs() {
         let _l = lock();
-        let src = "function five() { return 5; }
-                   let r = 0; for (let k = 0; k < 3; k++) r = r * 10 + five(); r;";
-        let (t0, forced) = t0_and(FORCE, src);
+        let (t0, forced) = t0_and(FORCE, FIVES);
         assert_eq!(t0, Ok(Some(555)));
         assert_eq!(forced, Ok(Some(555)));
-        // The negative control: the first call is the offer (T0), the next 2 run the code of
-        // `compile`.
-        let exec = ExecOptions::jit().tier_hooks(&TAGGED, TierStart::FirstEntry);
-        let tagged = guarded(move || run(exec, src));
-        assert_eq!(tagged, Ok(Some(577)));
+        // The negative control, with the form that the library takes for this build.
+        let control = control_for(Dispatch::DEFAULT);
+        assert_eq!(
+            control,
+            if cfg!(windows) || cfg!(debug_assertions) {
+                Control::Nested
+            } else {
+                Control::Threaded
+            }
+        );
+        let exec = ExecOptions::jit().tier_hooks(tagged_hooks(control), TierStart::FirstEntry);
+        let tagged = guarded(move || run(exec, FIVES));
+        assert_eq!(tagged, Ok(Some(tagged_result(control))));
+    }
+
+    /// The form that the library takes for a dispatch runs in an isolate with that dispatch, in
+    /// debug and release: form T under Sibling (form N on Windows), form N under Match. The
+    /// last part is the pair that must be safe: form T code in an isolate with the match loop
+    /// never runs, so the result is the T0 result.
+    #[test]
+    fn the_library_form_follows_the_dispatch() {
+        let _l = lock();
+        assert_eq!(control_for(Dispatch::Match), Control::Nested);
+        assert_eq!(
+            control_for(Dispatch::Sibling),
+            if cfg!(windows) {
+                Control::Nested
+            } else {
+                Control::Threaded
+            }
+        );
+        for dispatch in [Dispatch::Match, Dispatch::Sibling] {
+            let control = control_for(dispatch);
+            let exec = ExecOptions::jit().tier_hooks(tagged_hooks(control), TierStart::FirstEntry);
+            let got = guarded(move || run_under(dispatch, exec, FIVES));
+            assert_eq!(got, Ok(Some(tagged_result(control))), "{dispatch:?}");
+        }
+        if cfg!(not(windows)) {
+            let exec = ExecOptions::jit()
+                .tier_hooks(tagged_hooks(Control::Threaded), TierStart::FirstEntry);
+            let got = guarded(move || run_under(Dispatch::Match, exec, FIVES));
+            assert_eq!(got, Ok(Some(555)), "form T code under the match loop");
+        }
+    }
+
+    /// A JS call from T1 code to T1 code takes the direct path through the library: no native
+    /// frame per JS call. On an 8 MiB thread `d(5e4)` fits the VM stack and gives the T0 result
+    /// under the forced tier. The negative control: form N code (the table of the match loop)
+    /// in the same isolate meets the native stack limit at `d(5e4)`. Release only (a debug
+    /// sibling call is a real call); not Windows (form N there).
+    #[cfg(all(not(debug_assertions), not(windows)))]
+    #[test]
+    fn the_library_depth_is_the_vm_stack() {
+        let _l = lock();
+        let src = "function d(n) { return n === 0 ? 0 : 1 + d(n - 1); }
+                   let r = 0;
+                   for (let k = 0; k < 3; k++) {
+                     try { r = r + d(5e4); } catch (e) { r = r + (e instanceof RangeError ? 7 : 9); }
+                   }
+                   r;";
+        let sibling = Dispatch::Sibling;
+        let t0 = on_stack(8, 120, move || run_under(sibling, ExecOptions::jit(), src));
+        assert_eq!(t0, Ok(Some(150_000)));
+        let before = report().compiled;
+        let form_t = exec_options_for(Preset::JIT, FORCE, sibling).expect("T1 in this build");
+        let got = on_stack(8, 120, move || run_under(sibling, form_t, src));
+        assert_eq!(got, t0, "form T");
+        assert!(report().compiled > before, "no function got T1 code");
+        let form_n =
+            exec_options_for(Preset::JIT, FORCE, Dispatch::Match).expect("T1 in this build");
+        let got = on_stack(8, 120, move || run_under(sibling, form_n, src));
+        assert_eq!(got, Ok(Some(21)), "form N nests: a RangeError each time");
     }
 
     #[test]

@@ -52,7 +52,7 @@ fn main() -> ExitCode {
         eprintln!("ep9: {msg}");
         return ExitCode::from(run::EXIT_USAGE);
     }
-    match exec_of(tier) {
+    match exec_of(tier, opts.dispatch) {
         Ok(exec) => run::set_exec(exec),
         Err(msg) => {
             eprintln!("ep9: {msg}");
@@ -68,9 +68,16 @@ fn main() -> ExitCode {
 
 /// The execution options of a run with the T1 flags `tier` (W1-7): no flag gives the preset's
 /// own options, as `Isolate::new` used; a flag this build cannot run is an error (M-R6), never
-/// a silent T0 run.
-fn exec_of(tier: args::Tier) -> Result<ep9_vm::ExecOptions, &'static str> {
-    ep9_tier::exec_options(ep9_vm::ExecOptions::default().preset(), tier.flags)
+/// a silent T0 run. `dispatch` is the dispatch of the run's isolate: the T1 code form follows it.
+fn exec_of(
+    tier: args::Tier,
+    dispatch: ep9_vm::Dispatch,
+) -> Result<ep9_vm::ExecOptions, &'static str> {
+    ep9_tier::exec_options_for(
+        ep9_vm::ExecOptions::default().preset(),
+        tier.flags,
+        dispatch,
+    )
 }
 
 /// The process permit of a run with the T1 flags `tier` (doc 13 L-P): every producer of the
@@ -104,13 +111,21 @@ mod tests {
         ep9_tier::set_permit(permit_of(tier_of(&["--force-tier=baseline", "x.js"])))
             .expect("the one set of this test process");
         let default = Ok(ep9_vm::ExecOptions::default());
-        assert_eq!(exec_of(tier_of(&["x.js"])), default);
-        assert_eq!(exec_of(args::Tier::default()), default);
+        for dispatch in ep9_vm::Dispatch::ALL.iter().copied() {
+            assert_eq!(exec_of(tier_of(&["x.js"]), dispatch), default);
+            assert_eq!(exec_of(args::Tier::default(), dispatch), default);
+        }
         for a in [
             &["--force-tier=baseline", "x.js"][..],
             &["--tier=baseline", "x.js"][..],
         ] {
-            assert_ne!(exec_of(tier_of(a)), default, "{a:?}");
+            for dispatch in ep9_vm::Dispatch::ALL.iter().copied() {
+                assert_ne!(
+                    exec_of(tier_of(a), dispatch),
+                    default,
+                    "{a:?}, {dispatch:?}"
+                );
+            }
         }
     }
 

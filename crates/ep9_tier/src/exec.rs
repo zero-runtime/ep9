@@ -1,19 +1,23 @@
 //! The T1 flags of a binary and the [`ExecOptions`] they give (the T1 S4 design, sections 10
-//! and 12; H38 D8): the one builder [`exec_options`], in every build. Also the T1 counts of
-//! the process ([`report`]).
+//! and 12; H38 D8): the one builder [`exec_options_for`], and [`exec_options`] for the default
+//! dispatch, in every build. Also the T1 counts of the process ([`report`]).
 //!
 //! ```text
-//! exec_options(preset, flags)          reads the process permit (the first read fixes it)
+//! exec_options(preset, flags)       =  exec_options_for(preset, flags, Dispatch::DEFAULT)
+//! exec_options_for(preset, flags, dispatch)
+//!                                      reads the process permit (the first read fixes it)
 //!   flags OFF                       -> ExecOptions::jit() / jitless()   (the preset's own; no hooks)
 //!   T1 flag, no T1 in this build    -> Err (the jit feature is off, or the target has no T1)
 //!   T1 flag, the permit has no T1   -> Err (doc 13 L-P; set_permit before the first isolate)
 //!   T1 flag, preset not jit         -> Err (M-R6: never a silent drop)
-//!   --tier=baseline   (t1)          -> .tier_hooks(&SAMPLED, TierStart::Sampled)
-//!   --force-tier=baseline (force)   -> .tier_hooks(&FORCED, TierStart::FirstEntry)
+//!   --tier=baseline   (t1)          -> .tier_hooks(SAMPLED or SAMPLED_T, TierStart::Sampled)
+//!   --force-tier=baseline (force)   -> .tier_hooks(FORCED or FORCED_T, TierStart::FirstEntry)
+//!                                      (the _T tables: form T code, for a threaded dispatch on unix)
 //! ```
 //!
 //! | Rule | Where |
 //! |---|---|
+//! | The code form follows the dispatch of the isolate, which the host passes: give the same dispatch to `IsolateConfig` | [`exec_options_for`] |
 //! | Default OFF: with no flag the options are the preset's own, as before this crate had a caller | [`exec_options`] |
 //! | A flag the build or the preset cannot run is an error (M-R6; `ep9_vm` `exec::install` uses the same error type) | [`exec_options`] |
 //! | Every call reads the process permit, so the first isolate's options fix it (doc 13 L-P; a later `set_permit` is refused) | [`exec_options`], [`permit()`](fn@crate::permit) |
@@ -22,7 +26,7 @@
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use ep9_vm::{ExecOptions, Preset};
+use ep9_vm::{Dispatch, ExecOptions, Preset};
 
 /// The T1 flags of a binary (`ep9 --tier=baseline`, `ep9 --force-tier=baseline`). Both off is
 /// the default: no tier hooks.
@@ -54,6 +58,9 @@ impl TierFlags {
 /// [`ExecOptions::jitless`]), so `exec_options(ExecOptions::default().preset(), TierFlags::OFF)`
 /// is `ExecOptions::default()`. With `force` and `t1` both on, `force` wins.
 ///
+/// The isolate has the default dispatch ([`Dispatch::DEFAULT`]); a host that sets another one in
+/// its `IsolateConfig` calls [`exec_options_for`].
+///
 /// Every call reads the process permit ([`permit()`](fn@crate::permit)), so the first call
 /// fixes it (doc 13 L-P).
 ///
@@ -62,6 +69,22 @@ impl TierFlags {
 /// generator), with a process permit that has no T1, or with a preset that is not `jit`. The
 /// order is build, permit, preset (doc 13 L-A, L-P, L-B), so a jitless binary names its build.
 pub fn exec_options(preset: Preset, flags: TierFlags) -> Result<ExecOptions, &'static str> {
+    exec_options_for(preset, flags, Dispatch::DEFAULT)
+}
+
+/// [`exec_options`] for an isolate with the dispatch `dispatch` (its `IsolateConfig::dispatch`).
+/// The T1 code form follows it: form T (a JS call is a frame push and a jump) under a threaded
+/// dispatch on unix, else form N (a JS call nests a native frame). Another dispatch in the
+/// isolate than here is safe: form T code never runs under the match loop (T0 runs), and form N
+/// code runs under every dispatch.
+///
+/// # Errors
+/// As [`exec_options`].
+pub fn exec_options_for(
+    preset: Preset,
+    flags: TierFlags,
+    dispatch: Dispatch,
+) -> Result<ExecOptions, &'static str> {
     let permit = crate::permit::permit();
     let base = if preset == Preset::JIT {
         ExecOptions::jit()
@@ -71,11 +94,11 @@ pub fn exec_options(preset: Preset, flags: TierFlags) -> Result<ExecOptions, &'s
     if !flags.on() {
         return Ok(base);
     }
-    with_hooks(base, flags.force, permit)
+    with_hooks(base, flags.force, dispatch, permit)
 }
 
-/// `base` with the T1 hook tables of `crate::t1`; with T1 in the process permit `permit` and
-/// the jit preset only.
+/// `base` with the T1 hook table of `crate::t1` for the dispatch `dispatch`; with T1 in the
+/// process permit `permit` and the jit preset only.
 #[cfg(all(
     feature = "jit",
     any(
@@ -86,6 +109,7 @@ pub fn exec_options(preset: Preset, flags: TierFlags) -> Result<ExecOptions, &'s
 fn with_hooks(
     base: ExecOptions,
     force: bool,
+    dispatch: Dispatch,
     permit: crate::permit::Permit,
 ) -> Result<ExecOptions, &'static str> {
     use ep9_vm::tier::TierStart;
@@ -97,11 +121,13 @@ fn with_hooks(
     if base.preset() != Preset::JIT {
         return Err("T1 needs the jit preset");
     }
-    Ok(if force {
-        base.tier_hooks(&crate::t1::FORCED, TierStart::FirstEntry)
+    let hooks = crate::t1::hooks(force, crate::t1::control_for(dispatch));
+    let start = if force {
+        TierStart::FirstEntry
     } else {
-        base.tier_hooks(&crate::t1::SAMPLED, TierStart::Sampled)
-    })
+        TierStart::Sampled
+    };
+    Ok(base.tier_hooks(hooks, start))
 }
 
 /// No T1 in this build.
@@ -115,6 +141,7 @@ fn with_hooks(
 fn with_hooks(
     _: ExecOptions,
     _: bool,
+    _: Dispatch,
     _: crate::permit::Permit,
 ) -> Result<ExecOptions, &'static str> {
     // The permit has the cfg of this function (doc 13 M-R2): its BUILD allows no T1 here.
@@ -255,15 +282,35 @@ mod tests {
                     Err("T1 needs the jit preset")
                 );
             }
-            // Equal by the table's address and the start.
-            assert_eq!(
-                exec_options(Preset::JIT, force),
-                Ok(ExecOptions::jit().tier_hooks(&crate::t1::FORCED, TierStart::FirstEntry))
-            );
-            assert_eq!(
-                exec_options(Preset::JIT, t1),
-                Ok(ExecOptions::jit().tier_hooks(&crate::t1::SAMPLED, TierStart::Sampled))
-            );
+            // Equal by the table's address and the start: the form N tables for the match loop
+            // and on Windows, the form T tables for a threaded dispatch.
+            use crate::t1::{FORCED, FORCED_T, SAMPLED, SAMPLED_T};
+            let threaded = if cfg!(windows) {
+                (&FORCED, &SAMPLED)
+            } else {
+                (&FORCED_T, &SAMPLED_T)
+            };
+            for (dispatch, (f, s)) in [
+                (Dispatch::Match, (&FORCED, &SAMPLED)),
+                (Dispatch::Sibling, threaded),
+            ] {
+                assert_eq!(
+                    exec_options_for(Preset::JIT, force, dispatch),
+                    Ok(ExecOptions::jit().tier_hooks(f, TierStart::FirstEntry)),
+                    "{dispatch:?}"
+                );
+                assert_eq!(
+                    exec_options_for(Preset::JIT, t1, dispatch),
+                    Ok(ExecOptions::jit().tier_hooks(s, TierStart::Sampled)),
+                    "{dispatch:?}"
+                );
+            }
+            for flags in [t1, force] {
+                assert_eq!(
+                    exec_options(Preset::JIT, flags),
+                    exec_options_for(Preset::JIT, flags, Dispatch::DEFAULT)
+                );
+            }
             let both = TierFlags {
                 t1: true,
                 force: true,
