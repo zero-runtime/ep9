@@ -66,6 +66,15 @@ enum Cold {
         next: u32,
         jump: Option<u32>,
     },
+    /// A named load whose handler is no int32 (it is in T1, the object in T0, its word with the
+    /// ShapeId in T2): a prototype load sets T0 = the holder and T1 = its field, then goes on at
+    /// `field`. Everything else goes to `miss`.
+    Proto {
+        label: Label,
+        off: u32,
+        field: Label,
+        miss: Label,
+    },
     /// The poll of a `JumpLoop` that used up the budget.
     Poll {
         label: Label,
@@ -403,6 +412,16 @@ impl<'r, 'a> Emitter<'r, 'a> {
                 self.ops.cmp_imm(R::Acc, 0)?;
                 self.ops.jcc(Cc::Ne, resume)?;
                 self.zero(off, jump)?;
+            }
+            Cold::Proto {
+                label,
+                off,
+                field,
+                miss,
+            } => {
+                self.ops.bind(label)?;
+                self.site(off)?;
+                self.proto_load(field, miss)?;
             }
             Cold::Poll {
                 label,

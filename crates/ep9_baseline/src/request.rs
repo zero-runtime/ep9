@@ -117,6 +117,26 @@ pub struct ValueBits {
     pub not_cell_mask: u64,
 }
 
+/// The facts of a prototype load: the handler cell (`IC_HANDLER_*`) and the validity cell that
+/// it names (`VALIDITY_*` in `ep9_vm::layout`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ProtoFacts {
+    /// Handler cell: the handler kind, an int32 Value.
+    pub kind: u32,
+    /// Handler cell: the validity cell.
+    pub cell: u32,
+    /// Handler cell: the holder (weak).
+    pub holder: u32,
+    /// Handler cell: the field of the holder, a smi field handler.
+    pub location: u32,
+    /// The handler kind of a prototype load.
+    pub proto_load: u32,
+    /// Validity cell: the state word.
+    pub state: u32,
+    /// The state word of a valid cell.
+    pub valid: u64,
+}
+
 /// The IC facts of the inline named load (T1 S6; IC_LAYOUT and OBJECT_LAYOUT in
 /// `ep9_vm::layout`), and its 2 limits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -127,6 +147,8 @@ pub struct IcFacts {
     pub field: SmiField,
     /// The byte offset in an object cell of its out-of-line field store.
     pub object_slots: u32,
+    /// The facts of a prototype load; `None` = a site with a handler cell misses.
+    pub proto: Option<ProtoFacts>,
     /// The last IC word that a load through the data register reaches (word `2 * slot` is the
     /// key of a slot, `2 * slot + 1` its value). A site past it keeps the call form.
     pub cell_max: u32,

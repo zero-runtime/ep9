@@ -218,6 +218,13 @@ impl Ops for A64 {
         self.jcc(Cc::Ne, miss)
     }
 
+    fn jz32(&mut self, r: R, l: Label) -> OpResult {
+        self.put(e::lsl_imm(S0, reg(r), 32))?;
+        self.asm
+            .a64(e::cbz(S0, 0)?, Form::A64Branch19, Target::Local(l))?;
+        Ok(())
+    }
+
     fn smi_field(&mut self, off: R, h: R, f: SmiField, in_object: Label, other: Label) -> OpResult {
         debug_assert!(off != h);
         self.imm(S0, u64::from(f.kind_mask))?;

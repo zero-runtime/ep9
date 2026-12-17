@@ -253,6 +253,11 @@ or rcx, r11
 test r10, rcx
 {disp32} jne .Lis_cell
 .Lis_cell:
+# op jz32
+mov r11, r9
+shl r11, 32
+{disp32} je .Ljz32
+.Ljz32:
 # op smi_field
 mov r11, r8
 and r11, 15

@@ -5,7 +5,8 @@
 
 use ep9_baseline::ops::SmiField;
 use ep9_baseline::{
-    Arch, CompileRequest, Control, DataReg, IcFacts, RtEntries, TestControls, ValueBits, VmLayout,
+    Arch, CompileRequest, Control, DataReg, IcFacts, ProtoFacts, RtEntries, TestControls,
+    ValueBits, VmLayout,
 };
 use ep9_bytecode::{Function, VerifiedUnit};
 use ep9_masm::{JitEnv, UnitEnv};
@@ -73,6 +74,15 @@ pub fn layout() -> VmLayout {
                 out_of_line: l::SMI_FIELD_OUT_OF_LINE as u32,
             },
             object_slots: l::OBJECT_SLOTS,
+            proto: Some(ProtoFacts {
+                kind: l::IC_HANDLER_KIND,
+                cell: l::IC_HANDLER_CELL,
+                holder: l::IC_HANDLER_REF,
+                location: l::IC_HANDLER_LOCATION,
+                proto_load: l::IC_HANDLER_PROTO_LOAD as u32,
+                state: l::VALIDITY_STATE,
+                valid: l::VALIDITY_VALID,
+            }),
             cell_max: IC_CELL_MAX,
             sites_max: IC_SITES_MAX,
         },

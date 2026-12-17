@@ -1,15 +1,32 @@
-//! The inline named load (T1 S6): the own-field hit of `ep9_vm::ic::load`, test for test.
+//! The inline named load (T1 S6): the own-field hit and the prototype-field hit of
+//! `ep9_vm::ic::load`, test for test.
 //!
 //! ```text
 //!  T0 = the object register       a cell, else miss
 //!  T1 = IC word 2s (the key)      its low 32 bits = the ShapeId of the object, else miss
-//!  T1 = IC word 2s+1 (the value)  an int32 handler, else miss
-//!  T2 = the byte offset           kind in-object:    from the object cell
+//!  T1 = IC word 2s+1 (the value)  an int32 handler, else PROTO
+//! FIELD:
+//!  T2 = the byte offset           kind in-object:    from the cell T0
 //!                                 kind out-of-line:  from its field store (a cell, else miss)
 //!                                 any other kind:    miss
 //!  acc = the field;  Star form: frame[dst] = acc
+//!
+//! PROTO (a cold block):
+//!  T1 = the handler               a cell, else miss
+//!       ShapeId of the object     0 (a string or a symbol): miss
+//!       the handler kind          PROTO_LOAD, else miss
+//!       the state of its validity cell (a cell)   VALID, else miss
+//!  T0 = the holder                a cell, else miss
+//!  T1 = the field of the holder   go to FIELD
+//!
 //!  miss = family_access: the T0 body (other hits, the cold path, its record)
 //! ```
+//!
+//! T0 serves a string receiver from a prototype case too; this code leaves it to the miss entry
+//! (a symbol has the same ShapeId 0 and must not hit). A validity cell goes invalid when the
+//! prototype or an object above it changes its shape (`ep9_vm::validity`), so a delete, an
+//! accessor, a new prototype or a nearer property of that name ends the hits at the next
+//! execution. A new value in the same field keeps it valid: the field is read at run time.
 //!
 //! The 2 IC words come from the FEEDBACK cell at each execution, through the data register (an
 //! `IcCell` relocation, so the text holds no slot address and is the same for the JIT and for a
@@ -22,8 +39,9 @@
 //! branch; there is no heap write (H38 R15).
 
 use ep9_bytecode::{Instruction, Opcode};
+use ep9_masm::Label;
 
-use super::Emitter;
+use super::{Cold, Emitter};
 use crate::classes::Miss;
 use crate::ops::{Base, Cc, R};
 use crate::request::Refusal;
@@ -53,7 +71,21 @@ impl Emitter<'_, '_> {
         self.ops.cmp32(R::T1, R::T2)?;
         self.ops.jcc(Cc::Ne, miss)?;
         self.ops.ld_ic(R::T1, value)?;
-        self.ops.is_int32(R::T1, v.int32_tag, miss)?;
+        let other = match ic.proto {
+            None => miss,
+            Some(_) => self.new_label(),
+        };
+        self.ops.is_int32(R::T1, v.int32_tag, other)?;
+        if ic.proto.is_some() {
+            let field = self.new_label();
+            self.ops.bind(field)?;
+            self.cold.push(Cold::Proto {
+                label: other,
+                off: insn.offset,
+                field,
+                miss,
+            });
+        }
         self.field(miss)?;
         if insn.opcode == Opcode::GetNamedPropertyStar {
             let dst = self.slot(insn.operand(3));
@@ -62,9 +94,35 @@ impl Emitter<'_, '_> {
         Ok(())
     }
 
-    /// `acc = ` the field that the smi field handler in T1 names in the object cell in T0.
+    /// The block of [`Cold::Proto`]. No block is made with no [`crate::ProtoFacts`].
+    pub(super) fn proto_load(&mut self, field: Label, miss: Label) -> Result<(), Refusal> {
+        let (v, ic) = (self.req.layout.values, self.req.layout.ic);
+        let Some(p) = ic.proto else {
+            return Ok(self.ops.jmp(miss)?);
+        };
+        let at = |off: u32| i64::from(off);
+        self.ops.is_cell(R::T1, v.not_cell_mask, miss)?;
+        self.ops.jz32(R::T2, miss)?;
+        self.ops.ld(R::T2, Base::R(R::T1), at(p.kind))?;
+        self.ops
+            .cmp_imm(R::T2, v.int32_tag | u64::from(p.proto_load))?;
+        self.ops.jcc(Cc::Ne, miss)?;
+        self.ops.ld(R::T2, Base::R(R::T1), at(p.cell))?;
+        self.ops.is_cell(R::T2, v.not_cell_mask, miss)?;
+        self.ops.ld(R::T2, Base::R(R::T2), at(p.state))?;
+        self.ops.cmp_imm(R::T2, p.valid)?;
+        self.ops.jcc(Cc::Ne, miss)?;
+        self.ops.ld(R::T0, Base::R(R::T1), at(p.holder))?;
+        self.ops.is_cell(R::T0, v.not_cell_mask, miss)?;
+        self.ops.ld(R::T1, Base::R(R::T1), at(p.location))?;
+        self.ops.jmp(field)?;
+        Ok(())
+    }
+
+    /// `acc = ` the field that the smi field handler in T1 names in the object cell in T0 (the
+    /// object, or the holder).
     /// Changes T0 and T2.
-    fn field(&mut self, miss: ep9_masm::Label) -> Result<(), Refusal> {
+    fn field(&mut self, miss: Label) -> Result<(), Refusal> {
         let l = self.req.layout;
         let in_object = self.new_label();
         self.ops

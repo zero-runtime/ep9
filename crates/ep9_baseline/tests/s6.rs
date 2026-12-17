@@ -7,6 +7,7 @@
 //! | `no_fusion_under_count` | a counted translation, and one with the test leave at the jump, has the 2 plain templates (CB-3) |
 //! | `r15_no_store_through_the_data_register` | H38 R15: no aarch64 load or store of the corpus text but a 64-bit `ldr` has the data register as its base (the op of a store with that base is an error: `ops_golden.rs`) |
 //! | `the_site_sizes` | the text bytes of 1 site of each inline form and of the call form: a change of the size shows |
+//! | `the_size_of_the_prototype_block` | the same for the cold block of a prototype load; with no `ProtoFacts` there is no block |
 //! | `a_far_cell_takes_the_family_entry` | a slot past the reach of the data register keeps the call form, and the last slot in reach finalizes (rule I-4) |
 //! | `the_site_cap` | the named loads past `IcFacts::sites_max` keep the call form (rule I-5) |
 //! | `a_sub_smi_of_the_least_int32_is_class_f` | `SubSmi` adds the negated value, so a value with no negation keeps the call form |
@@ -254,6 +255,25 @@ fn the_site_sizes() {
         .map(|&(name, _, _, _, a, x)| (name, a, x))
         .collect();
     assert_eq!(got, want, "(name, aarch64, x86-64)");
+}
+
+#[test]
+fn the_size_of_the_prototype_block() {
+    let u = unit("function f(o) { return o.a; }");
+    for (arch, want) in [(Arch::A64, 112), (Arch::X64, 183)] {
+        let size = |on: bool| {
+            let mut r = request(&u.functions[1], arch, DataReg::Vector);
+            if !on {
+                r.layout.ic.proto = None;
+            }
+            let t = translate(&r).expect("translates");
+            finalize_unit(&t.desc, &Unit)
+                .expect("finalizes")
+                .text()
+                .len()
+        };
+        assert_eq!(size(true) - size(false), want, "{arch:?}");
+    }
 }
 
 #[test]

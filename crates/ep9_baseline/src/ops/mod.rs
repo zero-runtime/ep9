@@ -277,6 +277,8 @@ pub trait Ops {
     fn ld_ic(&mut self, dst: R, cell: u32) -> OpResult;
     /// Branches to `miss` unless `r` is a cell Value (`r & not_cell == 0`).
     fn is_cell(&mut self, r: R, not_cell: u64, miss: Label) -> OpResult;
+    /// Branches to `l` if the low 32 bits of `r` are 0.
+    fn jz32(&mut self, r: R, l: Label) -> OpResult;
     /// Reads the smi field handler `h` (an int32 Value): `off` = its byte offset; jumps to
     /// `in_object` for a field in the object, goes on for an out-of-line field, and jumps to
     /// `other` for every other kind. `h` stays; `off` is another register.

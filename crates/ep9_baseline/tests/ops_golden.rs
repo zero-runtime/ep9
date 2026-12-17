@@ -109,6 +109,7 @@ fn cases() -> Vec<Case> {
         ("ld_ic", |o, _| o.ld_ic(R::T1, 3)),
         ("ld_ic_last", |o, _| o.ld_ic(R::T2, 4092)),
         ("is_cell", |o, l| o.is_cell(R::T0, NOT_CELL, l)),
+        ("jz32", |o, l| o.jz32(R::T2, l)),
         // The out-of-line arm is 1 move here, so the 2 labels are 2 places.
         ("smi_field", |o, l| {
             let in_object = o.asm().new_label();

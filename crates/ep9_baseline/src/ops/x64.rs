@@ -200,6 +200,13 @@ impl Ops for X64 {
         self.jcc(Cc::Ne, miss)
     }
 
+    fn jz32(&mut self, r: R, l: Label) -> OpResult {
+        // A shift by a count that is not 0 sets ZF from its result.
+        self.put(e::mov_rr(S0, reg(r)));
+        self.put_r(e::shl_ri(S0, 32))?;
+        self.jcc(Cc::Eq, l)
+    }
+
     fn smi_field(&mut self, off: R, h: R, f: SmiField, in_object: Label, other: Label) -> OpResult {
         debug_assert!(off != h);
         let shift = 32 + count32(f.shift)?;

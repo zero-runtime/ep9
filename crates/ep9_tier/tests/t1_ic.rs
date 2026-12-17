@@ -8,7 +8,7 @@
 //! | `int32_scripts_give_the_t0_results` | with and without the instruction count (a compare jumps for the `JumpIf` after it only without it), each opcode with an int32 path (the e2e program `arith/int32-edges.js`), with small values, the int32 edges, overflow both ways, `>>> 0` of a negative value, shift counts past 31, and the operands that miss (doubles, -0, NaN, strings, null, undefined, a boolean, objects with a `valueOf` that gives a value or throws): the T0 result of each call |
 //! | `ic_scripts_give_the_t0_results` | the e2e program `objects/ic-states.js`: own fields in the object and out of line, 2 to 6 shapes at 1 site, a property added, deleted, made an accessor and back, a dictionary-mode object, a prototype whose value is set, deleted, made an accessor, hidden, or that changes, receivers that are no object, a proxy, the Star form into the object register, shapes that die: the T0 result of each load |
 //! | `the_inline_int32_op_is_what_runs` | the negative controls: code with another int32 tag gives another result of the arithmetic, and code with `true` and `false` changed gives the other answer of each compare. So the inline paths make the results, not the miss entry |
-//! | `the_inline_load_is_what_runs` | the negative control `ic_bias`: the inline path gives the value of the next field, the miss entry gives the right one. So the result of each call shows which path gave it, for each guard: the first execution, a wrong shape, a deleted property, an accessor in the place of the field, a dictionary-mode object, a receiver that is no object, a prototype field |
+//! | `the_inline_load_is_what_runs` | the negative control `ic_bias`: the inline path gives the value of the next field, the miss entry gives the right one. So the result of each call shows which path gave it, for each guard: the first execution, a wrong shape, a deleted property, an accessor in the place of the field, a dictionary-mode object, a receiver that is no object; and for a prototype field: a new value, a deleted property, an accessor, another prototype at each step of the chain, a nearer property, the other handler kinds, a string and a symbol |
 //! | `the_site_hits_after_a_gc_in_the_frame` | a collection between 2 loads of 1 frame, with the same control: both loads hit (the data register and the slot are good after the GC) |
 //! | `r11_facts_are_the_t0_facts` | rule R11: the facts records of every function after a T1 run are those after a T0 run, under feedback `full` and `ics_only`; no GC runs in a compared run |
 //! | `s6_scripts_under_gc_stress` | the scripts (debug: a small one) with a GC before each allocation and the heap check after it |
@@ -299,13 +299,17 @@ fn arms_and_scripts() -> Vec<((Control, Dispatch), String)> {
 }
 
 /// A small script for GC stress in a debug build (a collection with its heap check takes about
-/// 20 ms there): shapes that die, a warm site with other shapes, int32 hits and misses.
+/// 20 ms there): shapes that die, a warm site with other shapes, prototypes that live and die,
+/// int32 hits and misses.
 const SMALL: &str = "function f(o) { return o.a; }
+    function p(o) { return o.m; }
+    const sub = Object.create({m: 7});
     function g(a, b) { const c = a - b; return (c | 1) > b ? c : c - 1; }
     const keep = {a: 1, b: 2}; let s = 0;
     for (let i = 0; i < 10; i++) {
       const o = {}; o['q' + i % 4] = i; o.a = i;
       s = s + f(o) + f(keep) + f(o) + g(i, 3) + g(i, 0.5) + f({a: i});
+      s = s + p(sub) + p(Object.create({m: i})) + p(sub);
     }
     s;";
 
@@ -439,7 +443,7 @@ fn the_inline_load_is_what_runs() {
         // Each script pushes the result of each execution of the 1 load of `f` into `r`.
         // `real`: T0 and T1. `biased`: T1 code whose inline path reads the next field, so `2`
         // in the place of `1` is an inline hit, and a right value is the miss entry.
-        let rows: [(&str, &str, &str, &str); 9] = [
+        let rows: [(&str, &str, &str, &str); 23] = [
             (
                 "the first execution fills the slot, the next ones hit",
                 "const o = {a: 1, b: 2}; go(o); go(o); go(o);",
@@ -489,7 +493,103 @@ fn the_inline_load_is_what_runs() {
                 "a field of the prototype",
                 "const o = Object.create({a: 1, b: 2}); go(o); go(o); go(o);",
                 "1,1,1",
+                "1,2,2",
+            ),
+            (
+                "a field of the prototype 2 steps up",
+                "const o = Object.create(Object.create({a: 1, b: 2})); go(o); go(o); go(o);",
                 "1,1,1",
+                "1,2,2",
+            ),
+            (
+                "a field out of line of the prototype",
+                "const p = {}; for (let i = 0; i < 20; i++) p['p' + i] = i; p.a = 1; p.b = 2;
+                 const o = Object.create(p); go(o); go(o); go(o);",
+                "1,1,1",
+                "1,2,2",
+            ),
+            (
+                "a new value in the prototype: the site stays warm and reads it",
+                "const p = {a: 1, b: 2}; const o = Object.create(p); go(o); go(o);
+                 p.a = 5; p.b = 6; go(o); go(o);",
+                "1,1,5,5",
+                "1,2,6,6",
+            ),
+            (
+                "a deleted property of the prototype",
+                "const p = {a: 1, b: 2}; const o = Object.create(p); go(o); go(o);
+                 delete p.a; go(o); go(o);",
+                "1,1,undefined,undefined",
+                "1,2,undefined,undefined",
+            ),
+            (
+                "an accessor in the place of the field of the prototype",
+                "const p = {a: 1, b: 2}; const o = Object.create(p); go(o); go(o);
+                 Object.defineProperty(p, 'a', {get() { return 77; }}); go(o); go(o);",
+                "1,1,77,77",
+                "1,2,77,77",
+            ),
+            (
+                "another prototype of the receiver",
+                "const o = Object.create({a: 1, b: 2}); go(o); go(o);
+                 Object.setPrototypeOf(o, {a: 3, b: 4}); go(o); go(o);",
+                "1,1,3,3",
+                "1,2,3,3",
+            ),
+            (
+                "another prototype of the prototype: the shape of the receiver stays",
+                "const p = Object.create({a: 1, b: 2}); const o = Object.create(p); go(o); go(o);
+                 Object.setPrototypeOf(p, {a: 3, b: 4}); go(o); go(o);",
+                "1,1,3,3",
+                "1,2,3,4",
+            ),
+            (
+                "a nearer prototype gets the name: the shape of the receiver stays",
+                "const p = Object.create({a: 1, b: 2}); const o = Object.create(p); go(o); go(o);
+                 p.a = 7; p.b = 8; go(o); go(o);",
+                "1,1,7,7",
+                "1,2,7,8",
+            ),
+            (
+                "an own property over the field of the prototype",
+                "const o = Object.create({a: 1, b: 2}); go(o); go(o); o.a = 9; go(o); go(o);",
+                "1,1,9,9",
+                "1,2,9,9",
+            ),
+            (
+                "a dictionary-mode prototype: its handler kind is another one",
+                "const p = {}; for (let i = 0; i < 40; i++) p['p' + i] = i; p.a = 1; p.b = 2;
+                 for (let i = 0; i < 30; i++) delete p['p' + i];
+                 const o = Object.create(p); go(o); go(o); go(o);",
+                "1,1,1",
+                "1,1,1",
+            ),
+            (
+                "no object of the chain has the name: its handler kind is another one",
+                "const o = Object.create({b: 2}); go(o); go(o); go(o);",
+                "undefined,undefined,undefined",
+                "undefined,undefined,undefined",
+            ),
+            (
+                "an accessor of the prototype: its handler kind is another one",
+                "const p = {b: 2}; Object.defineProperty(p, 'a', {get() { return 77; }});
+                 const o = Object.create(p); go(o); go(o); go(o);",
+                "77,77,77",
+                "77,77,77",
+            ),
+            (
+                "a string and then a symbol: both have the ShapeId 0",
+                "String.prototype.a = 1; String.prototype.b = 2;
+                 go('s'); go('s'); go('t'); go(Symbol('q')); go('s');",
+                "1,1,1,undefined,1",
+                "1,1,1,undefined,1",
+            ),
+            (
+                "an own field and a prototype field with 1 site: 2 cases",
+                "const o = {a: 1, b: 2}; const q = Object.create({a: 3, b: 4});
+                 go(q); go(q); go(o); go(o); go(q);",
+                "3,3,1,1,3",
+                "3,4,1,1,3",
             ),
             (
                 "a value that changes its type under the same shape",
@@ -556,21 +656,27 @@ fn the_site_hits_after_a_gc_in_the_frame() {
     guarded(|| {
         let src = "function junk() { const a = []; for (let i = 0; i < 4; i++) a.push({i, s: 'j' + i}); return a; }
             function f(o) { const x = o.a; junk(); const y = o.a; junk(); return x + '/' + y + '/' + o.a; }
-            const r = []; const o = {a: 1, b: 2};
+            const r = []; const o = OBJECT;
             for (let k = 0; k < 3; k++) r.push(f(o));
             r.join();";
-        for (control, dispatch) in ARMS {
-            for (ic_bias, want) in [(0, "1/1/1,1/1/1,1/1/1"), (8, "1/1/1,2/2/2,2/2/2")] {
-                let p = Plan {
-                    only: Some(id_of(src, "f")),
-                    ic_bias,
-                    ..arm(control)
-                };
-                let mut iso = isolate_of(dispatch, Feedback::FULL, true);
-                let (r, offers) = run(&mut iso, src, Some(p));
-                all_compiled(&offers, "f");
-                assert_eq!(r.text, Ok(want.into()), "{control:?} bias {ic_bias}");
-                assert!(r.gcs > 24, "{control:?}: {} collections", r.gcs);
+        // An own field and a field of a prototype (its handler, its validity cell and its holder
+        // are cells that the collections see).
+        for object in ["{a: 1, b: 2}", "Object.create({a: 1, b: 2})"] {
+            let src = &src.replace("OBJECT", object);
+            for (control, dispatch) in ARMS {
+                for (ic_bias, want) in [(0, "1/1/1,1/1/1,1/1/1"), (8, "1/1/1,2/2/2,2/2/2")] {
+                    let p = Plan {
+                        only: Some(id_of(src, "f")),
+                        ic_bias,
+                        ..arm(control)
+                    };
+                    let mut iso = isolate_of(dispatch, Feedback::FULL, true);
+                    let (r, offers) = run(&mut iso, src, Some(p));
+                    all_compiled(&offers, "f");
+                    let what = format!("{object} {control:?} bias {ic_bias}");
+                    assert_eq!(r.text, Ok(want.into()), "{what}");
+                    assert!(r.gcs > 24, "{what}: {} collections", r.gcs);
+                }
             }
         }
     });

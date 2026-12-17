@@ -234,6 +234,10 @@ movk x17, #0xfffe, lsl #48
 tst x9, x17
 b.ne .Lis_cell
 .Lis_cell:
+// op jz32
+lsl x17, x11, #32
+cbz x17, .Ljz32
+.Ljz32:
 // op smi_field
 movz x17, #15
 and x17, x10, x17
