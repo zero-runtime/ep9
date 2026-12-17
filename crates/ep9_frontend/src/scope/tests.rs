@@ -1451,3 +1451,64 @@ fn dump_one() {
     let src = std::env::var("EP9_SRC").unwrap();
     println!("{}", script(&src));
 }
+
+/// [`ScopeAnalysis::class_slot`] gives the binding that a walk of the bindings of the class
+/// scope gives (the lookup of before), for each synthetic name in each class scope and for
+/// names that are not there.
+#[test]
+fn class_slot_is_the_old_find() {
+    let many: String = (0..40)
+        .map(|i| format!("get #m{i}() {{ return 1; }} static set #s{i}(v) {{}} [k + {i}] = 1; "))
+        .collect();
+    let many = format!("class A {{ {many} }}");
+    let sources = [
+        "class A {}",
+        "class A { #x = 1; m() { return this.#x; } }",
+        "class A { #m() {} get #g() { return 1; } set #g(v) {} set #s(v) {} }",
+        "class A { static #m() {} static get #g() { return 1; } static set #g(v) {} #i() {} }",
+        "class A { #m() {} set #x(v) {} n() { \
+           return class B { #m() {} set #x(v) {} static #y() {} o() { this.#m(); } }; } }",
+        "class A { set #x(v) {} n() { return class extends class { set #x(v) {} } {}; } }",
+        "class A { #m() {} static set #x(v) {} n() { return eval('this.#m'); } }",
+        "class A extends eval('Object') { #m() {} set #x(v) {} }",
+        "class A { #m() {} n() { return class extends eval('this.#m') { #m() {} }; } }",
+        "class A { [k] = 1; static [k + 1] = 2; [k + 2]() {} } class B { [k] = 1; #m() {} }",
+        many.as_str(),
+    ];
+    let (mut found, mut absent) = (0, 0);
+    for src in sources {
+        let a = script(src);
+        let mut names: Vec<&str> = a
+            .names
+            .iter()
+            .map(|n| &**n)
+            .filter(|n| n.starts_with(SYNTHETIC))
+            .collect();
+        names.extend([
+            "#.",
+            "#.brand",
+            "#.static-brand",
+            "#.set-",
+            "#.set-absent",
+            "#.z",
+        ]);
+        for (i, s) in a.scopes().iter().enumerate() {
+            if s.kind != ScopeKind::Class {
+                continue;
+            }
+            for name in &names {
+                let old = s
+                    .bindings
+                    .iter()
+                    .copied()
+                    .find(|&b| a.name(a.binding(b).name) == *name);
+                assert_eq!(a.class_slot(ScopeId::of(i), name), old, "{name} in {src}");
+                found += usize::from(old.is_some());
+                absent += usize::from(old.is_none());
+            }
+        }
+        // A scope that is not a class has none.
+        assert_eq!(a.class_slot(ScopeId(0), "#.brand"), None, "{src}");
+    }
+    assert!(found > 100 && absent > 50, "{found} {absent}");
+}

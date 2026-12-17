@@ -110,7 +110,7 @@ pub(crate) struct FnGen<'a, 's> {
     last_stmt: u32,
     /// Function 0 of sloppy eval code: each var binding of an Annex B block function
     /// (B.3.2.3) and the register that holds what `DeclareEvalAnnexBFunction` answered for it
-    /// (`gen_eval_program`; `stmt.rs` `store_annex_b_var` reads it).
+    /// (`gen_eval_program`; `stmt.rs` `store_annex_b_var` reads it), sorted by binding.
     pub(crate) eval_annex_b: Vec<(BindingId, Register)>,
     /// The using regions being generated, innermost last (`stmt.rs`, `using`).
     pub(crate) using: Vec<super::stmt::UsingRegion>,

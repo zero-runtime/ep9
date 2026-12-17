@@ -46,7 +46,7 @@ use super::func::{FnGen, Gen};
 use super::literal::{self, PropertyName};
 use crate::scope::{
     BindingId, BindingKind, ClassInfo, FunctionId, FunctionKind, PrivateKind, Reference,
-    Resolution, ScopeId,
+    Resolution, SYNTHETIC, ScopeId,
 };
 
 /// DefineKeyedOwnProperty flag bit 0: set the function name from the key.
@@ -54,8 +54,6 @@ pub(crate) const DEFINE_SET_NAME: u8 = 0x01;
 /// DefineKeyedOwnProperty flag bit 1: a private add (TypeError if the object has the key).
 pub(crate) const DEFINE_PRIVATE: u8 = 0x02;
 
-/// The name prefix of the synthetic class bindings (D2).
-const SYNTHETIC: &str = "#.";
 pub(crate) const BRAND: &str = "#.brand";
 pub(crate) const STATIC_BRAND: &str = "#.static-brand";
 pub(crate) const SETTER: &str = "#.set-";
@@ -101,14 +99,9 @@ impl<'a> FnGen<'a, '_> {
 
     // ---- Class bindings ----
 
-    /// The binding named `name` in class scope `scope`.
+    /// The binding with the synthetic name `name` in class scope `scope`.
     fn class_binding(&self, scope: ScopeId, name: &str) -> Option<BindingId> {
-        self.sa
-            .scope(scope)
-            .bindings
-            .iter()
-            .copied()
-            .find(|&b| self.sa.name(self.binding(b).name) == name)
+        self.sa.class_slot(scope, name)
     }
 
     /// The instance (or static) brand of class scope `scope`.

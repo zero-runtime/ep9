@@ -3564,3 +3564,493 @@ fn strict_stores_to_undeclared_names_resolve_first() {
         }
     }
 }
+
+// ---- The duplicate-key check of object literals (N0B-7, literal.rs `SeenKeys`) ----
+
+/// The string `k` of the constant pool of function 0.
+fn constant_text(unit: &VerifiedUnit, k: ep9_bytecode::ConstIndex) -> String {
+    let Some(ep9_bytecode::Constant::String(s)) = unit.unit().functions[0].constants.get(k.index())
+    else {
+        panic!("constant {k:?} is not a string");
+    };
+    String::from_utf16_lossy(&unit.unit().string(*s).to_utf16())
+}
+
+/// The boilerplate keys of the object literal `literal` (a script of one expression), and the
+/// operations that define its other properties, in code order.
+fn object_literal(literal: &str) -> (Vec<String>, Vec<&'static str>) {
+    let src = format!("var x = 0; ({literal});");
+    let unit = compile_case(Sloppy, &src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+    let f = &unit.unit().functions[0];
+    let boilerplates: Vec<Vec<String>> = f
+        .constants
+        .iter()
+        .filter_map(|c| match c {
+            ep9_bytecode::Constant::ObjectBoilerplate(p) => {
+                Some(p.iter().map(|&(k, _)| constant_text(&unit, k)).collect())
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(boilerplates.len() <= 1, "{src}: {boilerplates:?}");
+    let define = [
+        "DefineNamedOwnProperty",
+        "DefineKeyedOwnPropertyInLiteral",
+        "SetPrototypeInLiteral",
+        "DefineAccessorInLiteral",
+    ];
+    let ops = op_names(&unit, 0);
+    let rest = ops
+        .iter()
+        .filter_map(|o| define.iter().copied().find(|d| d == o))
+        .collect();
+    let keys = boilerplates.into_iter().next().unwrap_or_default();
+    // The literal is one `CreateObjectLiteral`, also as an array element; a literal that is a
+    // constant in an array has none (the array boilerplate holds it).
+    let creates = ops.iter().filter(|o| *o == "CreateObjectLiteral").count();
+    let constant_element = literal.starts_with('[') && !keys.is_empty() && creates == 0;
+    assert!(constant_element || creates == usize::from(!keys.is_empty()));
+    (keys, rest)
+}
+
+/// The boilerplate of an object literal holds the properties up to the first key that is there
+/// already, is `__proto__`, is computed or is an accessor; code defines the others. A repeated
+/// key is found as the 2nd key and after many keys.
+#[test]
+fn object_literal_keys() {
+    const NAMED: &str = "DefineNamedOwnProperty";
+    const KEYED: &str = "DefineKeyedOwnPropertyInLiteral";
+    const PROTO: &str = "SetPrototypeInLiteral";
+    const ACCESSOR: &str = "DefineAccessorInLiteral";
+    let named = |n: usize| -> Vec<String> { (0..n).map(|i| format!("a{i}")).collect() };
+    // (the literal, its boilerplate keys, the operations after it)
+    let mut cases: Vec<(String, Vec<String>, Vec<&str>)> = Vec::new();
+    // A repeat as key `at` (1 = the first key) of the first key or of the key before it, then
+    // one more key.
+    for at in [2, 16, 17, 18, 31, 32, 33, 34, 35, 80] {
+        let keys = named(at - 1);
+        let list: Vec<String> = keys.iter().map(|k| format!("{k}: 1")).collect();
+        let list = list.join(", ");
+        for again in [0, at - 2] {
+            cases.push((
+                format!("{{{list}, a{again}: 2, z: 3}}"),
+                keys.clone(),
+                vec![NAMED, NAMED],
+            ));
+        }
+        // No repeat: every key is in the boilerplate.
+        cases.push((format!("{{{list}}}"), keys, vec![]));
+    }
+    let fixed: &[(&str, &[&str], &[&str])] = &[
+        ("{}", &[], &[]),
+        ("{'1': 0, 1: 1}", &["1"], &[NAMED]),
+        ("{1: 0, 0x1: 1}", &["1"], &[NAMED]),
+        ("{0x1: 0, '1': 1}", &["1"], &[NAMED]),
+        ("{1.0: 0, '1': 1}", &["1"], &[NAMED]),
+        ("{'1.0': 0, 1.0: 1}", &["1.0", "1"], &[]),
+        ("{'': 0, '': 1}", &[""], &[NAMED]),
+        // A Latin-1 key and a two-byte key; the repeat is spelled with an escape.
+        (
+            "{'caf\u{e9}': 0, 'caf\u{20ac}': 1, caf\\u00e9: 2}",
+            &["caf\u{e9}", "caf\u{20ac}"],
+            &[NAMED],
+        ),
+        (
+            "{'caf\u{20ac}': 0, caf\u{e9}: 1, 'caf\\u20ac': 2}",
+            &["caf\u{20ac}", "caf\u{e9}"],
+            &[NAMED],
+        ),
+        ("{a: 0, [x]: 1, b: 2}", &["a"], &[KEYED, NAMED]),
+        ("{a: 0, ['b']: 1, a: 2}", &["a"], &[NAMED, NAMED]),
+        (
+            "{a: 0, get b() { return 1; }, set b(v) {}, b: 2}",
+            &["a"],
+            &[ACCESSOR, ACCESSOR, NAMED],
+        ),
+        (
+            "{b: 0, get b() { return 1; }, set b(v) {}}",
+            &["b"],
+            &[ACCESSOR, ACCESSOR],
+        ),
+        ("{a: 0, __proto__: null, b: 1}", &["a"], &[PROTO, NAMED]),
+        ("{a: 0, '__proto__': null, b: 1}", &["a"], &[PROTO, NAMED]),
+        ("{a: 0, ['__proto__']: null, b: 1}", &["a"], &[NAMED, NAMED]),
+        ("{a: 0, __proto__() {}, b: 1}", &["a"], &[NAMED, NAMED]),
+    ];
+    for &(src, keys, ops) in fixed {
+        cases.push((
+            src.to_owned(),
+            keys.iter().map(|&k| k.to_owned()).collect(),
+            ops.to_vec(),
+        ));
+    }
+    for (src, keys, ops) in &cases {
+        assert_eq!(object_literal(src), (keys.clone(), ops.clone()), "{src}");
+        if src == "{}" {
+            continue;
+        }
+        // In an array the same keys end the constant form of the literal (`boilerplate_value`):
+        // code then makes the element, as for the literal alone.
+        assert_eq!(
+            object_literal(&format!("[{src}]")),
+            (keys.clone(), ops.clone()),
+            "[{src}]"
+        );
+    }
+    // A shorthand `__proto__` is an own property, and a value that is not a constant leaves a
+    // place in the boilerplate (the key counts as seen).
+    assert_eq!(
+        object_literal("{a: 0, __proto__, b: 1}"),
+        (vec!["a".to_owned()], vec![NAMED, NAMED])
+    );
+    assert_eq!(
+        object_literal("{a: x, b: 1, a: 2}"),
+        (vec!["a".to_owned(), "b".to_owned()], vec![NAMED, NAMED])
+    );
+}
+
+/// Two `__proto__: v` in one literal are an early error (B.3.1), however many keys are between
+/// them. A shorthand, a method or a computed key does not count.
+#[test]
+fn two_proto_setters_are_an_early_error() {
+    let between: String = (0..100).map(|i| format!("a{i}: {i}, ")).collect();
+    for keys in ["", between.as_str()] {
+        let twice = format!("({{__proto__: null, {keys}'__proto__': null}});");
+        match compile_case(Sloppy, &twice) {
+            Err(CodegenError::Compile(e)) => assert!(e.as_syntax().is_some(), "{e}"),
+            other => panic!("no early error: {other:?}"),
+        }
+        let once = format!(
+            "var __proto__; ({{__proto__: null, {keys}__proto__, ['__proto__']: 1, __proto__() {{}}}});"
+        );
+        compile_case(Sloppy, &once).unwrap_or_else(|e| panic!("{once}: {e:?}"));
+    }
+}
+
+/// A literal with 100,000 keys compiles, and its boilerplate has them in source order. The
+/// time limit only finds a hang; it is not a speed test.
+#[test]
+fn literal_with_100k_keys() {
+    const N: usize = 100_000;
+    let start = std::time::Instant::now();
+    let list: Vec<String> = (0..N).map(|i| format!("k{i}: {i}")).collect();
+    let (keys, rest) = object_literal(&format!("{{{}}}", list.join(",\n")));
+    assert_eq!(keys.len(), N);
+    for (i, k) in keys.iter().enumerate() {
+        assert_eq!(k.strip_prefix('k'), Some(i.to_string().as_str()));
+    }
+    assert!(rest.is_empty());
+    let took = start.elapsed();
+    assert!(took.as_secs() < 120, "100,000 keys took {took:?}");
+}
+
+// ---- Module records: requests and re-exports by name (module.rs) ----
+
+fn module_records(src: &str) -> ep9_bytecode::ModuleRecords<String> {
+    let unit = compile_module(src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+    let unit = unit.unit();
+    unit.module_records
+        .clone()
+        .expect("a module unit")
+        .map_strings(|s| String::from_utf16_lossy(&unit.string(s).to_utf16()))
+}
+
+/// One ModuleRequest Record per module, in the order of the first statement that names it, and
+/// each later statement finds its index.
+#[test]
+fn module_requests_of_many_modules() {
+    const N: usize = 1_000;
+    let mut src = String::new();
+    for i in 0..N {
+        writeln!(src, "import i{i} from './m{i}.mjs';").unwrap();
+    }
+    for i in (0..N).rev() {
+        writeln!(src, "export {{x as e{i}}} from './m{i}.mjs';").unwrap();
+        writeln!(src, "export * from './m{i}.mjs';").unwrap();
+    }
+    let r = module_records(&src);
+    let requests: Vec<&str> = r
+        .requested_modules
+        .iter()
+        .map(|m| m.specifier.as_str())
+        .collect();
+    let expected: Vec<String> = (0..N).map(|i| format!("./m{i}.mjs")).collect();
+    assert_eq!(requests, expected);
+    assert!(r.requested_modules.iter().all(|m| m.attributes.is_empty()));
+    let imports: Vec<u32> = r.import_entries.iter().map(|e| e.module_request).collect();
+    assert_eq!(imports, (0..N as u32).collect::<Vec<_>>());
+    let down: Vec<u32> = (0..N as u32).rev().collect();
+    assert_eq!(r.star_export_entries, down);
+    let indirect: Vec<u32> = r
+        .indirect_export_entries
+        .iter()
+        .map(|e| e.module_request)
+        .collect();
+    assert_eq!(indirect, down);
+}
+
+/// ModuleRequestsEqual (§16.2.1.3.1) compares the specifier and the attributes; the order of
+/// the attributes in the source does not count.
+#[test]
+fn module_requests_with_attributes() {
+    let r = module_records(
+        "import a from 'm' with { type: 'json' }; \
+         import b from 'm'; \
+         import c from 'm' with { type: 'css' }; \
+         import d from 'm' with { 'type': 'json' }; \
+         export * from 'm' with { x: '1', y: '2' }; \
+         import e from 'm' with { y: '2', x: '1' }; \
+         import f from 'm' with { y: '1', x: '2' }; \
+         import g from 'm' with {}; \
+         import h from 'n' with { type: 'json' };",
+    );
+    let requests: Vec<String> = r
+        .requested_modules
+        .iter()
+        .map(|m| {
+            let list: Vec<String> = m
+                .attributes
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect();
+            format!("{} {}", m.specifier, list.join(","))
+        })
+        .collect();
+    assert_eq!(
+        requests,
+        [
+            "m type=json",
+            "m ",
+            "m type=css",
+            "m x=1,y=2",
+            "m x=2,y=1",
+            "n type=json"
+        ]
+    );
+    let imports: Vec<(&str, u32)> = r
+        .import_entries
+        .iter()
+        .map(|e| (e.local_name.as_str(), e.module_request))
+        .collect();
+    assert_eq!(
+        imports,
+        [
+            ("a", 0),
+            ("b", 1),
+            ("c", 2),
+            ("d", 0),
+            ("e", 3),
+            ("f", 4),
+            ("g", 1),
+            ("h", 5)
+        ]
+    );
+    assert_eq!(r.star_export_entries, [3]);
+}
+
+/// ParseModule step 10.a.ii: an export of an imported name is an indirect entry with the
+/// module and the name of its import; an export of a namespace object or of a local binding is
+/// a local entry.
+#[test]
+fn module_requests_of_exported_imports() {
+    use ep9_bytecode::ExportImportName as E;
+    let r = module_records(
+        "export { l, l as l2, d, ns, v, s as default }; \
+         import d, { n as l, 'a b' as s } from 'm'; \
+         import * as ns from 'n'; \
+         import other, { n as l3 } from 'o'; \
+         export { l3, other }; \
+         export { default as q } from 'm'; \
+         export * as all from 'p'; \
+         var v;",
+    );
+    let name = |n: &str| E::Name(n.to_owned());
+    let indirect: Vec<(&str, u32, E<String>)> = r
+        .indirect_export_entries
+        .iter()
+        .map(|e| {
+            (
+                e.export_name.as_str(),
+                e.module_request,
+                e.import_name.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        indirect,
+        [
+            ("l", 0, name("n")),
+            ("l2", 0, name("n")),
+            ("d", 0, name("default")),
+            ("default", 0, name("a b")),
+            ("l3", 2, name("n")),
+            ("other", 2, name("default")),
+            ("q", 0, name("default")),
+            ("all", 3, E::All),
+        ]
+    );
+    let local: Vec<(&str, &str)> = r
+        .local_export_entries
+        .iter()
+        .map(|e| (e.export_name.as_str(), e.local_name.as_str()))
+        .collect();
+    assert_eq!(local, [("ns", "ns"), ("v", "v")]);
+    // The local entry of a namespace object names the cell of its import.
+    let import = r.import_entries.iter().find(|e| e.local_name == "ns");
+    assert_eq!(
+        r.local_export_entries[0].cell,
+        import.expect("ns is imported").cell
+    );
+}
+
+// ---- The declarations of sloppy eval code (`declare_eval_bindings`) ----
+
+/// The `DeclareEval*` calls of function 0 of the eval code `src`, in code order: `fn name/P`
+/// (P parameters), `var name`, `annex name`; and its `StoreEvalAnnexBFunction` calls: `store
+/// name`, one per block function. Each store must read the flag register of the
+/// `DeclareEvalAnnexBFunction` of the same name.
+fn eval_declarations(src: &str, ctx: &ep9_bytecode::EvalContext) -> Vec<String> {
+    let unit = crate::compile_eval(src, ctx, super::CompileOptions::default())
+        .unwrap_or_else(|e| panic!("{src}: {e:?}"));
+    let text = ep9_bytecode::disassemble(unit.unit());
+    let text = text.split("\nfunction f1 ").next().expect("function 0");
+    let lines: Vec<&str> = text.lines().collect();
+    // The register of `op` (`op` or `op.Wide`) in line `i`.
+    let register = |i: usize, op: &str| {
+        let mut words = lines[i].split_whitespace();
+        let found = words.any(|w| w.split('.').next() == Some(op));
+        assert!(found, "no {op} in line {i}: {text}");
+        words.next().expect("a register")
+    };
+    let (mut name, mut params, mut flag) = ("", 0, "");
+    let mut flags = std::collections::HashMap::new();
+    let mut out = Vec::new();
+    for (i, l) in lines.iter().enumerate() {
+        if let Some((_, f)) = l.split_once("= Function f") {
+            let f: usize = f.split(' ').next().unwrap().parse().unwrap();
+            params = unit.unit().functions[f].parameter_count;
+        } else if l.contains("LdaConstant")
+            && let Some((_, s)) = l.split_once("= String ")
+        {
+            name = s.split('"').nth(1).unwrap();
+        } else if l.contains("JumpIfFalse") {
+            flag = register(i - 1, "Ldar");
+        } else if l.contains("DeclareEvalFunction,") {
+            out.push(format!("fn {name}/{params}"));
+        } else if l.contains("DeclareEvalVar,") {
+            out.push(format!("var {name}"));
+        } else if l.contains("DeclareEvalAnnexBFunction,") {
+            assert!(
+                flags.insert(name, register(i + 1, "Star")).is_none(),
+                "{name} twice: {text}"
+            );
+            out.push(format!("annex {name}"));
+        } else if l.contains("StoreEvalAnnexBFunction,") {
+            assert_eq!(flags.get(name), Some(&flag), "{name}: {text}");
+            out.push(format!("store {name}"));
+        }
+    }
+    out
+}
+
+/// EvalDeclarationInstantiation (§19.2.1.3) in V8's order (eval.rs E7-ORDER): the functions
+/// (the last one of each name, in source order of those), the `var` names, then the Annex B
+/// names. Each name once. Then each block function stores to its Annex B name where it runs.
+#[test]
+fn eval_declarations_in_order() {
+    let direct = ep9_bytecode::EvalContext {
+        direct: true,
+        in_function: true,
+        ..ep9_bytecode::EvalContext::default()
+    };
+    let cases: &[(&str, &[&str])] = &[
+        ("1;", &[]),
+        ("var a; var b, a; var c = 1;", &["var a", "var b", "var c"]),
+        (
+            "function a() {} function b() {} function a(p) {} function c() {} function b(p, q) {}",
+            &["fn a/1", "fn c/0", "fn b/2"],
+        ),
+        (
+            "var a; function a() {} var b; var a; function b(p) {} var c;",
+            &["fn a/0", "fn b/1", "var c"],
+        ),
+        (
+            "var aa1; { function bb1() {} } function cc1() {}",
+            &["fn cc1/0", "var aa1", "annex bb1", "store bb1"],
+        ),
+        (
+            "{ function f() {} } { function f(p) {} } { function g() {} }",
+            &["annex f", "annex g", "store f", "store f", "store g"],
+        ),
+        // A `var` of the eval code with the name of a block function keeps its own call.
+        (
+            "var v; { function w() {} } var f; { function f() {} } { function f() {} }",
+            &[
+                "var v", "var f", "annex w", "annex f", "store w", "store f", "store f",
+            ],
+        ),
+        (
+            "{ function f() {} } var f; function g() {} { function g() {} }",
+            &[
+                "fn g/0", "var f", "annex f", "annex g", "store f", "store g",
+            ],
+        ),
+        // The binding of `c` is older than those of `b` and `a`.
+        (
+            "{ function b() {} } var c; { function c() {} } { function a() {} } { function b() {} }",
+            &[
+                "var c", "annex b", "annex c", "annex a", "store b", "store c", "store a",
+                "store b",
+            ],
+        ),
+        // A `let` of the same name stops Annex B; so does a block function in strict code.
+        ("let f; { function f() {} } var v;", &["var v"]),
+        (
+            "switch (1) { case 1: function s() {} default: function t() {} } if (1) function u() {}",
+            &[
+                "annex s", "annex t", "annex u", "store s", "store t", "store u",
+            ],
+        ),
+    ];
+    for &(src, expected) in cases {
+        for ctx in [&direct, &ep9_bytecode::EvalContext::default()] {
+            assert_eq!(eval_declarations(src, ctx), expected, "{src}");
+        }
+    }
+}
+
+/// The same with 300 names, each declared twice.
+#[test]
+fn eval_declarations_of_many_names() {
+    const N: usize = 300;
+    let ctx = ep9_bytecode::EvalContext::default();
+    let twice = |f: &dyn Fn(usize) -> String| -> String { (0..2 * N).map(|i| f(i % N)).collect() };
+    let names = |kind: &str, tail: &str| -> Vec<String> {
+        (0..N).map(|i| format!("{kind} n{i}{tail}")).collect()
+    };
+    assert_eq!(
+        eval_declarations(&twice(&|i| format!("function n{i}() {{}}\n")), &ctx),
+        names("fn", "/0")
+    );
+    assert_eq!(
+        eval_declarations(&twice(&|i| format!("var n{i};\n")), &ctx),
+        names("var", "")
+    );
+    let stores = names("store", "");
+    assert_eq!(
+        eval_declarations(&twice(&|i| format!("{{ function n{i}() {{}} }}\n")), &ctx),
+        [names("annex", ""), stores.clone(), stores].concat()
+    );
+    // One block function per name, then a `var` of each name in the other order: the Annex B
+    // names are in the order of the block functions, the bindings in the order of the `var` names.
+    let blocks: String = (0..N)
+        .map(|i| format!("{{ function n{i}() {{}} }}\n"))
+        .collect();
+    let vars: String = (0..N).rev().map(|i| format!("var n{i};\n")).collect();
+    let mut down = names("var", "");
+    down.reverse();
+    assert_eq!(
+        eval_declarations(&format!("{blocks}{vars}"), &ctx),
+        [down, names("annex", ""), names("store", "")].concat()
+    );
+}
