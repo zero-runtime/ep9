@@ -92,51 +92,50 @@ pub(crate) fn is_proto_key(key: &UnitString) -> bool {
     matches!(key, UnitString::Latin1(b) if **b == *b"__proto__")
 }
 
-/// The keys of one object literal so far, for the duplicate check. Nearly all literals are
-/// small: up to [`SeenKeys::FEW`] keys are a list that each new key is compared with. A longer
-/// literal moves its keys to a set, so N keys cost N hashes and not N * N / 2 compares. The set
-/// is only asked, never walked: its random order cannot reach the bytecode (H01 B5).
+/// The keys of one object literal so far, for the duplicate check. The number of properties picks
+/// the form. Nearly all literals are small: up to [`SeenKeys::FEW`] properties the keys are a list
+/// that each new key is compared with. A longer literal has a set from its first key on, so N keys
+/// cost N hashes and not N * N / 2 compares. The set is only asked, never walked: its random order
+/// cannot reach the bytecode (H01 B5).
 pub(crate) struct SeenKeys {
-    /// The number of properties of the literal (the capacity of `many`).
+    /// The number of properties of the literal.
     len: usize,
     few: Vec<UnitString>,
-    /// `Some` from key `FEW + 1` on. A box, because the recursive generators of object literals
-    /// hold this struct in their stack frame.
+    /// The keys when `len > FEW`, made at the first key. A box, because the recursive generators
+    /// of object literals hold this struct in their stack frame.
     #[allow(clippy::box_collection)]
     many: Option<Box<HashSet<UnitString>>>,
 }
 
 impl SeenKeys {
-    /// The most keys that the list holds. With a limit of 16, a source of literals with 17 keys
-    /// took 4.9% more instructions to compile than with the list alone, and one of literals with
-    /// 32 keys 1.2% less (cachegrind, aarch64).
+    /// The most properties of a literal with a list. The set does not cost more above this limit:
+    /// the whole compile of a source of literals with 33 keys takes 4.2% fewer instructions than
+    /// with a list (cachegrind, aarch64).
     const FEW: usize = 32;
 
-    /// No keys, for a literal with `len` properties.
+    /// No keys, for a literal with `len` properties (at most `len` calls of `insert`).
     pub(crate) fn new(len: usize) -> Self {
         Self {
             len,
-            few: Vec::with_capacity(len.min(Self::FEW)),
+            few: Vec::with_capacity(if len <= Self::FEW { len } else { 0 }),
             many: None,
         }
     }
 
     /// Adds `key`. False if it was there already.
     pub(crate) fn insert(&mut self, key: &UnitString) -> bool {
-        if let Some(many) = &mut self.many {
-            return many.insert(key.clone());
+        if self.len > Self::FEW {
+            let len = self.len;
+            return self
+                .many
+                .get_or_insert_with(|| Box::new(HashSet::with_capacity(len)))
+                .insert(key.clone());
         }
         if self.few.contains(key) {
             return false;
         }
-        if self.few.len() < Self::FEW {
-            self.few.push(key.clone());
-        } else {
-            let mut many = Box::new(HashSet::with_capacity(self.len));
-            many.extend(self.few.drain(..));
-            many.insert(key.clone());
-            self.many = Some(many);
-        }
+        debug_assert!(self.few.len() < self.len, "more keys than properties");
+        self.few.push(key.clone());
         true
     }
 }
@@ -301,10 +300,11 @@ mod tests {
         );
     }
 
-    /// Each key of `keys` goes through [`SeenKeys::insert`] and through the check of before
-    /// (a list and `contains`): the same answers. Gives the number of distinct keys.
-    fn check(keys: &[UnitString], capacity: usize) -> usize {
-        let mut seen = SeenKeys::new(capacity);
+    /// Each key of `keys` goes through [`SeenKeys::insert`] of a literal with `len` properties and
+    /// through the check of before (a list and `contains`): the same answers. `len` alone picks
+    /// the form. Gives the number of distinct keys.
+    fn check(keys: &[UnitString], len: usize) -> usize {
+        let mut seen = SeenKeys::new(len);
         let mut list: Vec<UnitString> = Vec::new();
         for (i, key) in keys.iter().enumerate() {
             let new = !list.contains(key);
@@ -312,10 +312,12 @@ mod tests {
             if new {
                 list.push(key.clone());
             }
-            let many = seen.many.as_ref().map_or(0, |m| m.len());
-            assert_eq!(seen.few.len() + many, list.len());
-            assert!(seen.few.len() <= SeenKeys::FEW);
-            assert_eq!(seen.many.is_some(), list.len() > SeenKeys::FEW);
+            let many = seen.many.as_ref().map(|m| m.len());
+            if len > SeenKeys::FEW {
+                assert_eq!((seen.few.len(), many), (0, Some(list.len())));
+            } else {
+                assert_eq!((seen.few.len(), many), (list.len(), None));
+            }
         }
         list.len()
     }
@@ -329,24 +331,24 @@ mod tests {
         }
     }
 
-    /// The list, the set and the step from one to the other give the answers of one list.
+    /// The list and the set give the answers of one list.
     #[test]
     fn seen_keys_equal_the_list() {
-        for n in [0, 1, 2, 16, 17, 31, 32, 33, 34, 80, 300] {
+        for n in [0, 1, 2, 8, 16, 17, 31, 32, 33, 34, 80, 300] {
+            // Distinct keys; each key twice in a row; all keys, two times; a repeat after each
+            // new key, of a key from the start, the middle and the end of the keys so far.
             let distinct: Vec<UnitString> = (0..n).map(key).collect();
-            assert_eq!(check(&distinct, n), n);
-            // Each key twice in a row; then all keys, two times; then a repeat after each new
-            // key, of a key from the start, the middle and the end of the keys so far.
             let twice: Vec<UnitString> = (0..2 * n).map(|i| key(i / 2)).collect();
-            assert_eq!(check(&twice, 2 * n), n);
             let again: Vec<UnitString> = (0..2 * n).map(|i| key(i % n)).collect();
-            assert_eq!(check(&again, 2 * n), n);
             let mixed: Vec<UnitString> = (0..n)
                 .flat_map(|i| [key(i), key([0, i / 2, i][i % 3])])
                 .collect();
-            assert_eq!(check(&mixed, 2 * n), n);
-            // `len` is only a capacity.
-            assert_eq!(check(&mixed, 0), n);
+            for keys in [&distinct, &twice, &again, &mixed] {
+                // All properties have a key; then 33 more that the check does not reach (a spread
+                // or a computed key ends it), so few keys are in a set too.
+                assert_eq!(check(keys, keys.len()), n);
+                assert_eq!(check(keys, keys.len() + 33), n);
+            }
         }
     }
 
@@ -354,8 +356,9 @@ mod tests {
     /// the list and in the set; a Latin-1 text and a two-byte text with the same start differ.
     #[test]
     fn seen_keys_compare_texts() {
-        for before in [0, 16, 31, 32, 33, 80] {
-            let mut seen = SeenKeys::new(before + 4);
+        // 8 more keys: up to 24 a list, from 25 on a set.
+        for before in [0, 16, 24, 25, 33, 80] {
+            let mut seen = SeenKeys::new(before + 8);
             for i in 0..before {
                 assert!(seen.insert(&key(i)));
             }
@@ -368,20 +371,21 @@ mod tests {
             assert!(seen.insert(&UnitString::from_utf16(&[0xd800])));
             assert!(seen.insert(&UnitString::from_utf16(&[0xdc00])));
             assert!(!seen.insert(&UnitString::from_utf16(&[0xd800])));
+            assert_eq!(seen.many.is_some(), before > 24);
         }
     }
 
-    /// The form of the check for a long literal: the list that a new key is compared with never
-    /// holds more than [`SeenKeys::FEW`] keys, all others are in the set.
+    /// A long literal never has a list that a new key is compared with: all its keys are in the
+    /// set, and there is no set before the first key.
     #[test]
     fn seen_keys_of_a_long_literal_are_in_the_set() {
         const N: usize = 100_000;
         let mut seen = SeenKeys::new(N);
+        assert!(seen.many.is_none());
         for i in 0..N {
             assert!(seen.insert(&key(i)), "key {i}");
-            assert!(seen.few.len() <= SeenKeys::FEW);
         }
-        assert!(seen.few.is_empty());
+        assert_eq!(seen.few.capacity(), 0);
         assert_eq!(seen.many.as_ref().map(|m| m.len()), Some(N));
         for i in [0, 31, 32, 33, N / 2, N - 1] {
             assert!(!seen.insert(&key(i)), "key {i} again");
