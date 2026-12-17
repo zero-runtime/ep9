@@ -32,62 +32,11 @@ fn measure<R>(bytes: usize, f: impl FnOnce() -> R) -> (usize, R) {
     (used, result)
 }
 
-/// One step of [`paint_pages`] and [`skip_painted_pages`]: at most 1 page of every target.
-const STEP: usize = 4 << 10;
-/// One painted step.
-static PAINTED: [u64; STEP / 8] = [PATTERN; STEP / 8];
-
-/// Fill `[low, top)` with `PATTERN`, one page at a time from the top down. It copies a page and
-/// does not write word by word: at opt-level 0 the loops over 384 MiB of words took most of the
-/// time of `measure_forms`.
-///
-/// # Safety
-/// `low` is 8-aligned and `top` is at a page start; `[low, top)` is memory of this thread's stack
-/// that no live frame uses, and the frames of this call are above it.
-#[inline(never)]
-unsafe fn paint_pages(low: usize, top: usize) {
-    let mut end = top;
-    while end > low {
-        let start = end.saturating_sub(STEP).max(low);
-        // SAFETY: the caller's contract; a step is at most `STEP` bytes, the size of `PAINTED`.
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                PAINTED.as_ptr().cast::<u8>(),
-                start as *mut u8,
-                end - start,
-            );
-        }
-        end = start;
-    }
-}
-
-/// Move `addr` up, page by page, to the first step of `[addr, high)` that has another word than
-/// `PATTERN`, or to the last step, which may be a part.
-///
-/// # Safety
-/// `[addr, high)` is painted memory of this thread's stack, 8-aligned, below every live frame.
-#[inline(never)]
-unsafe fn skip_painted_pages(addr: &mut usize, high: usize) {
-    while high - *addr >= STEP {
-        // SAFETY: the caller's contract: `STEP` initialized bytes that nothing writes during this
-        // call.
-        let step = unsafe { std::slice::from_raw_parts(*addr as *const u64, STEP / 8) };
-        if step != PAINTED {
-            return;
-        }
-        *addr += STEP;
-    }
-}
-
 /// As [`measure`], but reports a full region instead of panicking.
 ///
 /// The stack is touched from the anchor down, 8 bytes at a time (reads in the gap, then the
 /// paint from `high` down to `low`), because Windows commits a thread stack one guard page at
-/// a time from the top and a first touch below the guard page is an access violation. From the
-/// first page start below `high` on, the paint and the scan go page by page in functions of
-/// their own. This frame is a part of each measured number, so it has no local for them: the 2
-/// loops stay here, and the scan moves `addr` in place (a returned value has its own slot at
-/// opt-level 0).
+/// a time from the top and a first touch below the guard page is an access violation.
 #[inline(never)]
 fn measure_or_full<R>(bytes: usize, f: impl FnOnce() -> R) -> (usize, R, bool) {
     let anchor = 0u8;
@@ -95,7 +44,7 @@ fn measure_or_full<R>(bytes: usize, f: impl FnOnce() -> R) -> (usize, R, bool) {
     let low = (sp - bytes) & !7;
     let high = (sp - GAP) & !7;
     let mut addr = sp & !7;
-    while addr > high & !(STEP - 1) {
+    while addr > low {
         addr -= 8;
         if addr >= high {
             // SAFETY: `[high, sp)` (the gap) lies inside this thread's stack just below the
@@ -110,14 +59,9 @@ fn measure_or_full<R>(bytes: usize, f: impl FnOnce() -> R) -> (usize, R, bool) {
             unsafe { std::ptr::write_volatile(addr as *mut u64, PATTERN) };
         }
     }
-    // SAFETY: `[low, addr)` is the rest of that region, and `addr` is at a page start. The frames
-    // of the call lie in the gap.
-    unsafe { paint_pages(low, addr) };
     let result = black_box(f());
     let mut addr = low;
     // SAFETY: as above: reads of this thread's own stack below every live frame.
-    unsafe { skip_painted_pages(&mut addr, high) };
-    // SAFETY: as above.
     while addr < high && unsafe { std::ptr::read_volatile(addr as *const u64) } == PATTERN {
         addr += 8;
     }
@@ -389,10 +333,14 @@ fn measure_forms() {
             let mut eval_worst: [Option<(usize, &'static str)>; 4] = [None; 4];
             // The worst join walk slope per AST level (T-PASS).
             let mut join_worst: Option<(usize, &'static str)> = None;
+            // The painted region of 1 measurement of `n` levels. The deepest row takes 20 KiB a
+            // level (regex-group, debug, all 4 targets). It was 384 MiB for each measurement, and
+            // at opt-level 0 the paint loop took almost all the time. A region that is too small
+            // fails the assert of `measure`; its size does not change a measured number.
+            let paint = |n: usize| n * (32 << 10);
             for form in FORMS {
-                let paint = 384 << 20;
-                let a = sample(form, n1, paint);
-                let b = sample(form, n2, paint);
+                let a = sample(form, n1, paint(n1));
+                let b = sample(form, n2, paint(n2));
                 let de = b.estimate - a.estimate;
                 let dast = b.ast_depth - a.ast_depth;
                 let dn = u32::try_from(n2 - n1).unwrap();
@@ -478,7 +426,7 @@ fn measure_forms() {
                         // A lone surrogate (shim text), so that `Shim::patch` walks.
                         let text = format!("\"\u{FDD0}d800\";\n{}", (form.build)(n));
                         crate::eval::measure_walks(&text, &mut |f: &mut dyn FnMut()| {
-                            measure(paint, f).0
+                            measure(paint(n), f).0
                         })
                     };
                     match (walks(n1), walks(n2)) {
@@ -511,7 +459,7 @@ fn measure_forms() {
                 let bytes = |n: usize| {
                     let src = build(n);
                     let allocator = Allocator::default();
-                    let (used, parsed) = measure(384 << 20, || worker_parse(&allocator, &src, false));
+                    let (used, parsed) = measure(paint(n), || worker_parse(&allocator, &src, false));
                     assert!(parsed.is_ok_and(|p| !p.diagnostics.has_errors()), "T-COVER {name}");
                     used
                 };
