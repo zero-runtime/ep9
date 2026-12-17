@@ -2,7 +2,7 @@
 //! eval sites. Every recursion cycle passes through `visit_expression`, `visit_statement`,
 //! `visit_assignment_target` or `decl_pattern`, and each of them checks the depth (layer 3).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use oxc_ast::ast::BlockStatement;
 use oxc_ast::ast::{
@@ -675,14 +675,14 @@ impl<'a> Builder<'a> {
                 rest: true,
             });
         }
-        // Sloppy duplicates: only the last parameter of a name binds it.
-        for i in 0..list.len() {
-            if let Some(b) = list[i].binding
-                && list[i + 1..].iter().any(|p| p.binding == Some(b))
-            {
-                list[i].binding = None;
-            }
-        }
+        // Sloppy duplicates: only the last parameter of a name binds it. The others stay in the
+        // list without a binding: an argument still goes to each of them, but no name reads it
+        // (`function f(a, a) { return a; }` gives its second argument).
+        //
+        // `unbind_repeats` (at the end of this file) walks a short list as it is and asks a set
+        // for a long one: `new Function` can get thousands of parameters, and a walk of all later
+        // parameters for each one is N * N / 2 steps.
+        unbind_repeats(&mut list);
         let has_expressions = std::mem::replace(&mut self.pattern_expressions, outer_flag);
         let info = &mut self.functions[f.index()];
         info.params = list;
@@ -1755,5 +1755,83 @@ impl<'a> Visit<'a> for Builder<'a> {
         let name = self.private_name(it.left.name.as_str());
         self.private_ref(it.left.span, name);
         self.visit_expression(&it.right);
+    }
+}
+
+/// Clears the binding of each parameter whose name a later parameter binds again.
+fn unbind_repeats(list: &mut [Param]) {
+    /// Up to this many parameters the walk of the later ones is cheaper than a set.
+    const FEW: usize = 16;
+    if list.len() <= FEW {
+        for i in 0..list.len() {
+            if let Some(b) = list[i].binding
+                && list[i + 1..].iter().any(|p| p.binding == Some(b))
+            {
+                list[i].binding = None;
+            }
+        }
+        return;
+    }
+    // From the last one to the first: a binding that is in the set belongs to a later one.
+    let mut later: HashSet<BindingId> = HashSet::with_capacity(list.len());
+    for p in list.iter_mut().rev() {
+        if let Some(b) = p.binding
+            && !later.insert(b)
+        {
+            p.binding = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The loop of before: for each parameter a walk of all later ones.
+    fn old(list: &mut [Param]) {
+        for i in 0..list.len() {
+            if let Some(b) = list[i].binding
+                && list[i + 1..].iter().any(|p| p.binding == Some(b))
+            {
+                list[i].binding = None;
+            }
+        }
+    }
+
+    /// [`unbind_repeats`] gives what the loop of before gives, on both sides of its limit:
+    /// lists of 0 to 40 parameters with patterns (no binding), a rest parameter and repeats.
+    #[test]
+    fn params_last_of_a_name() {
+        // A fixed sequence (xorshift), so a failure comes again.
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n as u64) as usize
+        };
+        let mut repeats = 0;
+        for len in 0..=40_usize {
+            for round in 0..50 {
+                // From "nearly all equal" to "nearly all different".
+                let names = [1, 2, 5, 16, 40, 1000][round % 6];
+                let list: Vec<Param> = (0..len)
+                    .map(|i| Param {
+                        span: ByteSpan {
+                            start: i as u32,
+                            end: i as u32 + 1,
+                        },
+                        binding: (next(8) != 0).then(|| BindingId::of(next(names))),
+                        rest: i + 1 == len && round % 2 == 0,
+                    })
+                    .collect();
+                let (mut a, mut b) = (list.clone(), list.clone());
+                unbind_repeats(&mut a);
+                old(&mut b);
+                assert_eq!(a, b, "{list:?}");
+                repeats += usize::from(a != list);
+            }
+        }
+        assert!(repeats > 500, "{repeats} lists with a repeat");
     }
 }
