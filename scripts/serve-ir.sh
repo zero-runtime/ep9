@@ -8,7 +8,8 @@
 #
 #   needs   Linux, valgrind, node, cargo, git; the npm packages of tools/bench/http
 #   build   ep9rt of this tree (release) in target/serve-ir/head. With --base also ep9rt of
-#           <commit> (git archive to target/serve-ir/base-src, third_party linked from this tree)
+#           <commit> (git archive to target/serve-ir/base-src, third_party linked from this tree,
+#           so a <commit> with another pin or patch of oxc, regress or icu4x is refused)
 #           in target/serve-ir/base: the 2 sides then run in 1 job on 1 machine
 #   count   per side, case HR1-HR5 and n = 400 and 2,400: "ep9rt serve-ep9.mjs 0" of this tree's kit
 #           under cachegrind --cache-sim=no, a node client with 8 keep-alive connections, SIGTERM.
@@ -34,7 +35,12 @@ case "$#:${1:-}" in 0:) ;; 2:--base) BASE=$2 ;; *) refuse "usage: bash scripts/s
 [ "$(uname -s)" = Linux ] || refuse "valgrind runs on the Linux VMs (this host: $(uname -s))"
 for t in valgrind node cargo git; do command -v "$t" > /dev/null || refuse "missing tool: $t"; done
 [ -d "$kit/node_modules/hono" ] || refuse "no tools/bench/http/node_modules/hono (run bash scripts/sync-http-bench.sh npm first)"
-if [ -n "$BASE" ]; then BASE=$(git -C "$root" rev-parse --verify --quiet "$BASE^{commit}") || refuse "--base is no commit here"; fi
+if [ -n "$BASE" ]; then
+  BASE=$(git -C "$root" rev-parse --verify --quiet "$BASE^{commit}") || refuse "--base is no commit here"
+  # The base is built with the checkouts of this tree ([patch] in crates/ep9_rt/Cargo.toml).
+  other=$(git -C "$root" diff --name-only "$BASE" -- third_party/{oxc,regress,icu4x}.commit third_party/patches/{oxc,regress,icu4x} ':!*.md') || refuse "git diff $BASE failed"
+  [ -z "$other" ] || refuse "--base has other third_party checkouts than this tree: ${other//$'\n'/ }"
+fi
 for v in $(compgen -e); do
   case "$v" in RUSTFLAGS | CARGO_ENCODED_RUSTFLAGS | CARGO_TARGET_* | CARGO_PROFILE_* | EP9_* | NODE_OPTIONS) unset "$v" ;; esac
 done
