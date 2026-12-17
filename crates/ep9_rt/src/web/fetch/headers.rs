@@ -35,7 +35,7 @@
 //!  find   the list is read 1 time (Cx::create_list_from_array_like: the elements go to the VM
 //!         stack, no index becomes text); then the names at 0, 2, 4, ...: the length, then the
 //!         text. No: a length that is not the real one, a name that is no string, or 2 hits.
-//!         A list over 256 elements is not read: the lib runs its own steps
+//!         With a length argument over 256 the list is not read: the lib runs its own steps
 //! ```
 //!
 //! false means that the list was not changed: all checks and the walk come before the first
@@ -43,9 +43,12 @@
 //!
 //! Each function flattens its string (a GC point), then reads a view of its units
 //! (`Cx::json_units`); the view ends before a new string is made (the gc-lint rule). A Latin-1
-//! name of at most 64 chars gets its lower case in a buffer on the Rust stack. No JS runs here:
-//! `n.setPair` defines its elements, so a setter that user code put on `Array.prototype` is not
-//! called.
+//! name of at most 64 chars gets its lower case in a buffer on the Rust stack.
+//!
+//! No JS runs here for a list with no hole: `n.setPair` defines its elements, so a setter that
+//! user code put on `Array.prototype` is not called. A list gets a hole only when such a setter
+//! was there while the lib made the list. `find` reads the hole through the prototype, so a
+//! getter there runs, as it does in the JS steps.
 
 use std::borrow::Cow;
 
