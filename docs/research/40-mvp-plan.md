@@ -25,7 +25,7 @@ Date 2026-12-16. ep9 at `origin/m3/m17` = cce026f8. Read only: nothing was built
    tracked benchmark          JetStream list 0.614: 25 of 34 rows       node 24.22.1 --jitless = 10 cells. The table of all rows
                               slower (M, D). URL loop about 0.87        is printed beside (not a line).
                               (x64, G). RegExp kernel 0.19 (M, stale)
- MVP-2 hono runs              no Request, Response, Headers; no socket  HONO-SET (>= 60 programs) gives node's output in 4 configs;  01-12
+ MVP-2 hono runs              no Request, Response, Headers; no socket  HONO-SET (>= 60 programs) gives node's output in 4 configs;  01-12  [the count is no condition: row MVP-1216-A1]
                               (M)                                       routes HR1-HR5 + 20 more over HTTP byte-equal to node
  MVP-3 basic AOT + JIT        no binary runs T1 code; no binary opens   T1 on in `ep9 run`: forced-tier test262 equal; T1 on / off  02-02
                               a unit (M)                                > 1.00 on Octane-7. Units: `compiles 0` for the app chunks;
@@ -126,7 +126,7 @@ State (M: [SH] section 3, 5): the engine is not the block (private fields, `??=`
 |---|---|---|---|---|
 | W2-1 | **The fetch classes** in `crates/ep9_rt/src/web/fetch/` + `lib/fetch.js`: `Headers`, `Request`, `Response`, the body handle, `text()`, `json()`, `arrayBuffer()` (the list of section 3.3). `blob()`, `formData()` and stream reads throw a clear "not in the MVP" error | 8-10 | ARCH | first cut 12-24 (in-process); done 01-05 |
 | W2-2 | Small globals: `performance.now`, `global`, `atob`, `btoa` | 2 | ARCH | 12-24 |
-| W2-3 | **HONO-SET:** at least 60 e2e twin programs (the `.out` form of `ep9_rt`: expected output from node 24.22.1): the 3 routers, params, query, headers, JSON, bodies, HEAD, 404, errors, middleware order, `cors`, `secure-headers`, `pretty-json`, `logger`, `timing`, `timeout`. Pin file `third_party/npm-pins.txt` | 4 | ARCH, then L1-B | first 20 programs 12-23; all 01-08 |
+| W2-3 | **HONO-SET:** at least 60 [2026-12-17: no condition, row MVP-1216-A1] e2e twin programs (the `.out` form of `ep9_rt`: expected output from node 24.22.1): the 3 routers, params, query, headers, JSON, bodies, HEAD, 404, errors, middleware order, `cors`, `secure-headers`, `pretty-json`, `logger`, `timing`, `timeout`. Pin file `third_party/npm-pins.txt` | 4 | ARCH, then L1-B | first 20 programs 12-23; all 01-08 |
 | W2-4 | hono over HTTP: the bench app (HR1-HR5 + 20 routes) answers on `ep9rt` with status, body bytes and Content-Type equal to node (`curl -si`) | with W4-4 | ARCH | 01-12 |
 
 Done line: HONO-SET passes 100% in release and debug, jit and jitless, plain and with GC stress, on linux-x64 and linux-arm64, and W2-4 holds. [2026-12-17, row MVP-1216-A1, the owner's words: "No, a subset of hono App can run in optimized path is fine for MVP". So the done line is now: the subset app of W2-4 (HR1-HR5 + the 20 routes) gives node's answers, and counters show that its routes take the optimized path. The count of 60 programs is no condition; HONO-SET stays as a regression set.] Not in MVP-2 (a ledger file `docs/plan/notes/mvp-fetch-gaps.md` names each): `crypto` (etag, basic-auth, jwt, signed cookies, request-id), streams (streaming, SSE, jsx streaming, compress), `FormData`, `Blob`, `File`, `AbortController`, `AsyncLocalStorage`, the `fetch()` client, `caches`, WebSocket, TS source files (the app is built to JS by Rolldown).
