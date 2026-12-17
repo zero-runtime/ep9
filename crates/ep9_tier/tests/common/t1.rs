@@ -15,8 +15,8 @@ use std::cell::RefCell;
 
 use ep9_baseline::ops::{SmiField, UnwindReg, UnwindRow};
 use ep9_baseline::{
-    Arch, CompileRequest, Control, DataReg, IcFacts, ProtoFacts, RtEntries, TestControls,
-    ValueBits, VmLayout, translate,
+    Arch, CompileRequest, Control, DataReg, HeapFacts, IcFacts, ProtoFacts, RtEntries,
+    TestControls, ValueBits, VmLayout, translate,
 };
 use ep9_masm::{JitEnv, finalize_jit};
 use ep9_tier::{Held, UnwindSpec};
@@ -48,6 +48,9 @@ pub struct Plan {
     /// The negative control of the inline named load: bytes added to the field offset (8: the
     /// next field), so a load that the inline path answers gives the field after the right one.
     pub ic_bias: u32,
+    /// The negative control of the head 2 loads and stores: bytes added to the offset of the
+    /// slot, the element or the constant.
+    pub slot_bias: u32,
     /// The code counts each instruction (`Cx.tier_ops`). The library code does not, and only
     /// code that does not count has a compare that jumps for the `JumpIf` after it.
     pub count: bool,
@@ -64,6 +67,7 @@ impl Default for Plan {
             tag_bits: 0,
             flip_bool: false,
             ic_bias: 0,
+            slot_bias: 0,
             count: true,
             control: Control::Nested,
         }
@@ -184,6 +188,15 @@ pub fn layout() -> VmLayout {
             }),
             cell_max: IC_CELL_MAX,
             sites_max: IC_SITES_MAX,
+        },
+        heap: HeapFacts {
+            fi_consts: l::FI_CONSTS as u32,
+            fp_context: l::FP_CONTEXT as i32,
+            kind_off: l::KIND_BYTE,
+            kind_context: l::KIND_CONTEXT,
+            context_previous: l::CONTEXT_PREVIOUS,
+            context_length: l::CONTEXT_LENGTH,
+            context_slots: l::CONTEXT_SLOTS,
         },
     }
 }
@@ -349,6 +362,7 @@ fn on_hot(cx: &mut TierCx<'_>, f: FunctionRef<'_>, _: HotReason) {
         tests: TestControls {
             leave_at: plan.leave_at,
             ic_bias: plan.ic_bias,
+            slot_bias: plan.slot_bias,
         },
     };
     let result = match translate(&req) {

@@ -379,6 +379,8 @@ pub trait Ops {
     /// are temps (not the accumulator). Gives the unwind rows (between a remember and a
     /// restore).
     fn leave_t(&mut self, pc: R, fp: R, table: u32) -> OpResult<Vec<UnwindRow>>;
+    /// Jumps to `miss` unless the cell in `r` has the kind id `kind` (the byte at `off`).
+    fn is_kind(&mut self, r: R, off: u32, kind: u8, miss: Label) -> OpResult;
 }
 
 /// The op set of `arch` over a new stream.

@@ -39,6 +39,7 @@ mod ic;
 mod inline;
 mod seam;
 mod step;
+mod value;
 
 use ep9_bytecode::{Instruction, Opcode, OperandKind};
 use ep9_masm::Label;
@@ -365,6 +366,18 @@ impl<'r, 'a> Emitter<'r, 'a> {
                 } else {
                     Class::Family(Family::Access)
                 }
+            }
+            // `LdaConstant` past the reach of a 32-bit displacement.
+            Opcode::LdaConstant if insn.operand(0) >= 1 << 27 => Class::Family(Family::Access),
+            Opcode::LdaCurrentContextSlot
+            | Opcode::LdaImmutableCurrentContextSlot
+            | Opcode::LdaCurrentContextSlotStar
+            | Opcode::LdaContextSlot
+            | Opcode::LdaImmutableContextSlot
+            | Opcode::LdaContextSlotStar
+                if !Self::context_inline(insn) =>
+            {
+                Class::Family(Family::Access)
             }
             op => class_of(op),
         })

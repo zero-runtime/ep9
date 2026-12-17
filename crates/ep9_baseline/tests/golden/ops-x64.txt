@@ -277,3 +277,6 @@ b9 ff ff ff ff ; mov ecx, 0xffffffff
 48 c1 e1 20 ; shl rcx, 0x20
 48 09 c8 ; or rax, rcx
 48 c7 c0 0a 00 00 00 ; mov rax, 0xa
+4d 0f b6 5a 01 ; movzx r11, byte ptr [r10 + 0x1]
+49 83 fb 1a ; cmp r11, 0x1a
+0f 85 00 00 00 00 ; jne 0x486 <.text+0x486>

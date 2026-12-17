@@ -13,6 +13,8 @@
 //! | `r11_facts_are_the_t0_facts` | rule R11: the facts records of every function after a T1 run are those after a T0 run, under feedback `full` and `ics_only`; no GC runs in a compared run |
 //! | `s6_scripts_under_gc_stress` | the scripts (debug: a small one) with a GC before each allocation and the heap check after it |
 //! | `r1_a_leave_at_each_offset_of_the_s6_scripts` | rule R1 in form T: a leave for T0 at each offset of each function gives the T0 result (release only: 1 run per offset) |
+//! | `head_2_scripts_give_the_t0_results`, `head_2_facts_are_the_t0_facts`, `head_2_scripts_under_gc_stress`, `r1_a_leave_at_each_offset_of_the_head_2_scripts` | the same 4 checks for the programs of head 2, 1 per family of inline paths |
+//! | `the_head_2_path_is_what_runs` | the negative controls of head 2: changed code gives a changed result where the inline path answers, and the right result where a guard sent the instruction to the table entry |
 //!
 //! The isolate of these tests has the builtins of `ep9_vm` only (`ep9_tier` has no edge to
 //! `ep9_builtins`), so [`PRELUDE`] makes the others that the programs use, over host functions.
@@ -691,28 +693,31 @@ fn the_site_hits_after_a_gc_in_the_frame() {
 
 #[test]
 fn r11_facts_are_the_t0_facts() {
-    guarded(|| {
-        for feedback in [Feedback::FULL, Feedback::ICS_ONLY] {
-            for ((control, dispatch), src) in arms_and_scripts() {
-                let what = format!("{control:?} {}", feedback.name());
-                let want = t0(&src, dispatch, feedback);
-                let mut iso = isolate_of(dispatch, feedback, false);
-                let (got, offers) = run(&mut iso, &src, Some(arm(control)));
-                all_compiled(&offers, &what);
-                same_text(&got.text, &want.text, &what);
-                assert_eq!(
-                    (want.gcs, got.gcs),
-                    (0, 0),
-                    "{what}: no GC in a compared run"
-                );
-                assert!(!want.facts.is_empty(), "{what}: T0 has facts");
-                for (g, w) in got.facts.iter().zip(&want.facts) {
-                    assert_eq!(g, w, "{what}: the first record that is not T0's");
-                }
-                assert_eq!(got.facts.len(), want.facts.len(), "{what}");
+    guarded(|| facts_are_the_t0_facts(arms_and_scripts));
+}
+
+/// Rule R11 for each run of `runs`.
+fn facts_are_the_t0_facts(runs: fn() -> Vec<((Control, Dispatch), String)>) {
+    for feedback in [Feedback::FULL, Feedback::ICS_ONLY] {
+        for ((control, dispatch), src) in runs() {
+            let what = format!("{control:?} {}", feedback.name());
+            let want = t0(&src, dispatch, feedback);
+            let mut iso = isolate_of(dispatch, feedback, false);
+            let (got, offers) = run(&mut iso, &src, Some(arm(control)));
+            all_compiled(&offers, &what);
+            same_text(&got.text, &want.text, &what);
+            assert_eq!(
+                (want.gcs, got.gcs),
+                (0, 0),
+                "{what}: no GC in a compared run"
+            );
+            assert!(!want.facts.is_empty(), "{what}: T0 has facts");
+            for (g, w) in got.facts.iter().zip(&want.facts) {
+                assert_eq!(g, w, "{what}: the first record that is not T0's");
             }
+            assert_eq!(got.facts.len(), want.facts.len(), "{what}");
         }
-    });
+    }
 }
 
 #[test]
@@ -723,16 +728,21 @@ fn s6_scripts_under_gc_stress() {
         } else {
             arms_and_scripts()
         };
-        for ((control, dispatch), src) in runs {
-            let what = format!("{control:?} under GC stress");
-            let want = t0(&src, dispatch, Feedback::FULL);
-            let mut iso = isolate_of(dispatch, Feedback::FULL, true);
-            let (got, offers) = run(&mut iso, &src, Some(arm(control)));
-            same_text(&got.text, &want.text, &what);
-            all_compiled(&offers, &what);
-            assert!(got.gcs > 0, "{what}: no GC ran");
-        }
+        under_gc_stress(runs);
     });
+}
+
+/// Each run of `runs` with a GC before each allocation and the heap check after it.
+fn under_gc_stress(runs: Vec<((Control, Dispatch), String)>) {
+    for ((control, dispatch), src) in runs {
+        let what = format!("{control:?} under GC stress");
+        let want = t0(&src, dispatch, Feedback::FULL);
+        let mut iso = isolate_of(dispatch, Feedback::FULL, true);
+        let (got, offers) = run(&mut iso, &src, Some(arm(control)));
+        same_text(&got.text, &want.text, &what);
+        all_compiled(&offers, &what);
+        assert!(got.gcs > 0, "{what}: no GC ran");
+    }
 }
 
 /// Release only (the time: 1 run per offset).
@@ -740,25 +750,222 @@ fn s6_scripts_under_gc_stress() {
 #[test]
 fn r1_a_leave_at_each_offset_of_the_s6_scripts() {
     guarded_for(120, || {
-        let (control, dispatch) = ARMS[1];
-        for src in [int32_script("[1, -2147483648, 0.5]"), ic_script()] {
+        a_leave_at_each_offset(vec![int32_script("[1, -2147483648, 0.5]"), ic_script()]);
+    });
+}
+
+/// Rule R1 in form T for each script.
+#[cfg(not(debug_assertions))]
+fn a_leave_at_each_offset(scripts: Vec<String>) {
+    let (control, dispatch) = ARMS[1];
+    for src in scripts {
+        let want = t0(&src, dispatch, Feedback::FULL);
+        let go = |p: Plan| {
+            let mut iso = isolate_of(dispatch, Feedback::FULL, false);
+            run(&mut iso, &src, Some(p))
+        };
+        let (_, offers) = go(arm(control));
+        all_compiled(&offers, "R1");
+        for s in offers.into_iter().filter(|s| s.function_id != 0) {
+            for off in 0..s.len {
+                let p = Plan {
+                    only: Some(s.function_id),
+                    leave_at: Some(off),
+                    ..arm(control)
+                };
+                let what = format!("function {} with a leave at offset {off}", s.function_id);
+                same_text(&go(p).0.text, &want.text, &what);
+            }
+        }
+    }
+}
+
+// ---- T1 S6 head 2 -----------------------------------------------------------------------------
+
+/// The e2e programs of the inline paths of head 2, 1 per family.
+fn head_2_scripts() -> Vec<String> {
+    [include_str!(
+        "../../ep9_cli/tests/e2e/scope/context-loads.js"
+    )]
+    .map(as_script)
+    .to_vec()
+}
+
+/// Each arm with each program of head 2.
+fn head_2_runs() -> Vec<((Control, Dispatch), String)> {
+    ARMS.into_iter()
+        .flat_map(|arm| head_2_scripts().into_iter().map(move |src| (arm, src)))
+        .collect()
+}
+
+#[test]
+fn head_2_scripts_give_the_t0_results() {
+    guarded(|| {
+        for ((control, dispatch), src) in head_2_runs() {
             let want = t0(&src, dispatch, Feedback::FULL);
-            let go = |p: Plan| {
+            for count in [false, true] {
+                let p = Plan {
+                    count,
+                    ..arm(control)
+                };
+                let what = format!("{control:?} count {count}");
                 let mut iso = isolate_of(dispatch, Feedback::FULL, false);
-                run(&mut iso, &src, Some(p))
-            };
-            let (_, offers) = go(arm(control));
-            all_compiled(&offers, "R1");
-            for s in offers.into_iter().filter(|s| s.function_id != 0) {
-                for off in 0..s.len {
-                    let p = Plan {
-                        only: Some(s.function_id),
-                        leave_at: Some(off),
+                let (got, offers) = run(&mut iso, &src, Some(p));
+                same_text(&got.text, &want.text, &what);
+                all_compiled(&offers, &what);
+            }
+        }
+    });
+}
+
+#[test]
+fn head_2_facts_are_the_t0_facts() {
+    guarded(|| facts_are_the_t0_facts(head_2_runs));
+}
+
+/// A small program for GC stress in a debug build: each family of head 2.
+const SMALL_2: &str = "function mk(a) { let x = a; const y = {v: a};
+      return (b) => { let z = b; const g = () => [x, y.v, z].join(); x = {t: 1, toString() { return 's' + b; }}; return g; }; }
+    let s = '';
+    for (let i = 0; i < 6; i++) { const f = mk(i), g = f(i + 1); s += g() + (i === null) + !g + (i != null); }
+    s;";
+
+#[test]
+fn head_2_scripts_under_gc_stress() {
+    guarded_for(300, || {
+        under_gc_stress(if cfg!(debug_assertions) {
+            ARMS.map(|arm| (arm, SMALL_2.to_string())).to_vec()
+        } else {
+            head_2_runs()
+        });
+    });
+}
+
+/// Release only (the time: 1 run per offset).
+#[cfg(not(debug_assertions))]
+#[test]
+fn r1_a_leave_at_each_offset_of_the_head_2_scripts() {
+    guarded_for(300, || a_leave_at_each_offset(head_2_scripts()));
+}
+
+/// The negative controls of the head 2 paths: the changed code of `f` gives a changed result
+/// where an inline path answers, and the right result where the table entry answers.
+#[test]
+fn the_head_2_path_is_what_runs() {
+    guarded(|| {
+        /// The text reads the next slot (or constant).
+        const SLOT: fn(&mut Plan) = |p| p.slot_bias = 8;
+        /// `true` and `false` of the text change places.
+        const FLIP: fn(&mut Plan) = |p| p.flip_bool = true;
+        // (the path, the script up to `f`, the calls that fill the slots, the calls, the
+        // results, the results of the changed code, the change)
+        type Row = (
+            &'static str,
+            &'static str,
+            &'static str,
+            &'static str,
+            &'static str,
+            &'static str,
+            fn(&mut Plan),
+        );
+        let rows: &[Row] = &[
+            (
+                "a constant",
+                "function f(a) { if (a) return 'one'; return 'two'; }",
+                "go(1);",
+                "go(1); go(1);",
+                "one,one",
+                "two,two",
+                SLOT,
+            ),
+            (
+                "a slot of the current context",
+                "const f = (function () { let a = 1, b = 2; const g = () => a + b;
+                   return function f() { return a; }; })();",
+                "go();",
+                "go(); go();",
+                "1,1",
+                "2,2",
+                SLOT,
+            ),
+            (
+                "a slot 1 context up",
+                "const f = (function () { let a = 1, b = 2; const g = () => a + b;
+                   return function f() { let c = 5; const h = () => c; return a; }; })();",
+                "go();",
+                "go(); go();",
+                "1,1",
+                "2,2",
+                SLOT,
+            ),
+            (
+                "a slot 3 contexts up is the family entry",
+                "const f = (function () { let a = 1, b = 2; const g = () => a + b;
+                   return (function () { let c = 1; const h = () => c;
+                     return (function () { let d = 1; const i = () => d;
+                       return function f() { let e = 5; const j = () => e; return a; }; })(); })(); })();",
+                "go();",
+                "go(); go();",
+                "1,1",
+                "1,1",
+                SLOT,
+            ),
+            (
+                "a null test",
+                "function f(a) { return a === null; }",
+                "go(1);",
+                "go(1); go(null); go('s');",
+                "false,true,false",
+                "true,false,true",
+                FLIP,
+            ),
+            (
+                "an undefined test",
+                "function f(a) { return a === undefined; }",
+                "go(1);",
+                "go(1); go(undefined); go(null);",
+                "false,true,false",
+                "true,false,true",
+                FLIP,
+            ),
+            (
+                "a not of a value: a string goes to the step entry",
+                "function f(a) { return !a; }",
+                "go(1);",
+                "go(1); go(0); go(null); go(''); go('s');",
+                "false,true,true,true,false",
+                "true,false,false,true,false",
+                FLIP,
+            ),
+        ];
+        for &(name, f, warm, calls, real, changed, edit) in rows {
+            let src = format!(
+                "{f}
+                 const r = [];
+                 function go(...a) {{ try {{ r.push(String(f(...a))); }} catch (e) {{ r.push(e.name); }} }}
+                 {warm} r.length = 0; {calls} r.join();"
+            );
+            let id = id_of(&src, "f");
+            for (control, dispatch) in ARMS {
+                let go = |edit: fn(&mut Plan)| {
+                    let mut p = Plan {
+                        only: Some(id),
                         ..arm(control)
                     };
-                    let what = format!("function {} with a leave at offset {off}", s.function_id);
-                    same_text(&go(p).0.text, &want.text, &what);
-                }
+                    edit(&mut p);
+                    let mut iso = isolate_of(dispatch, Feedback::FULL, false);
+                    let (r, offers) = run(&mut iso, &src, Some(p));
+                    all_compiled(&offers, name);
+                    r.text
+                };
+                let what = format!("{name}: {control:?}");
+                assert_eq!(
+                    t0(&src, dispatch, Feedback::FULL).text,
+                    Ok(real.into()),
+                    "{name}: T0"
+                );
+                assert_eq!(go(|_| {}), Ok(real.into()), "{what}");
+                assert_eq!(go(edit), Ok(changed.into()), "{what}, changed");
             }
         }
     });

@@ -331,3 +331,8 @@ orr x0, x17, x12
 .Lshr32_imm_zero:
 // op mov_keep
 movz x0, #10
+// op is_kind
+ldrb w17, [x9, #1]
+cmp x17, #26
+b.ne .Lis_kind
+.Lis_kind:

@@ -41,8 +41,8 @@ use core::sync::atomic::Ordering;
 
 use ep9_baseline::ops::{SmiField, UnwindReg, UnwindRow};
 use ep9_baseline::{
-    Arch, CompileRequest, Control, DataReg, IcFacts, ProtoFacts, RtEntries, TestControls,
-    Translation, ValueBits, VmLayout, translate,
+    Arch, CompileRequest, Control, DataReg, HeapFacts, IcFacts, ProtoFacts, RtEntries,
+    TestControls, Translation, ValueBits, VmLayout, translate,
 };
 use ep9_masm::{JitEnv, finalize_jit};
 use ep9_vm::layout;
@@ -322,6 +322,15 @@ pub(crate) fn layout() -> VmLayout {
             }),
             cell_max: IC_CELL_MAX,
             sites_max: IC_SITES_MAX,
+        },
+        heap: HeapFacts {
+            fi_consts: layout::FI_CONSTS as u32,
+            fp_context: layout::FP_CONTEXT as i32,
+            kind_off: layout::KIND_BYTE,
+            kind_context: layout::KIND_CONTEXT,
+            context_previous: layout::CONTEXT_PREVIOUS,
+            context_length: layout::CONTEXT_LENGTH,
+            context_slots: layout::CONTEXT_SLOTS,
         },
     }
 }

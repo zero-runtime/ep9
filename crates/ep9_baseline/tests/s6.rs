@@ -3,6 +3,7 @@
 //! | Test | It shows |
 //! |---|---|
 //! | `the_s6_scripts_hold_each_opcode` | the run tests of `ep9_tier` (`tests/t1_ic.rs`) meet each opcode with an int32 path |
+//! | `the_run_programs_hold_each_inline_opcode` | each class I opcode is in a program that the run tests compare with T0 |
 //! | `a_fused_compare_keeps_the_plain_jump` | a compare with a `JumpIf` after it ends with its own jump (rule CB-1), and the `JumpIf` keeps its site and its plain template (CB-2) |
 //! | `no_fusion_under_count` | a counted translation, and one with the test leave at the jump, has the 2 plain templates (CB-3) |
 //! | `r15_no_store_through_the_data_register` | H38 R15: no aarch64 load or store of the corpus text but a 64-bit `ldr` has the data register as its base (the op of a store with that base is an error: `ops_golden.rs`) |
@@ -14,7 +15,9 @@
 
 mod common;
 
-use common::{CORPUS, IC_CELL_MAX, IC_SITES_MAX, INT32, Jit, Unit, request, unit};
+use common::{
+    CONTEXT_LOADS, CORPUS, IC_CELL_MAX, IC_SITES_MAX, IC_STATES, INT32, Jit, Unit, request, unit,
+};
 use ep9_baseline::ops::{self, R};
 use ep9_baseline::{Arch, Class, Control, DataReg, Family, Miss, class_of, translate};
 use ep9_bytecode::{Instructions, Opcode};
@@ -35,6 +38,23 @@ fn the_s6_scripts_hold_each_opcode() {
             assert!(used.contains(&op), "{op:?} is not in int32-edges.js");
         }
     }
+}
+
+/// Each opcode with an inline path is in a program that runs against T0 in `t1_ic.rs` (the
+/// head 2 programs, or the 2 of head 1).
+#[test]
+fn the_run_programs_hold_each_inline_opcode() {
+    let mut used = std::collections::HashSet::new();
+    for src in [INT32, IC_STATES, CONTEXT_LOADS] {
+        for f in &unit(src).functions {
+            used.extend(Instructions::new(&f.bytecode).map(|i| i.expect("decodes").opcode as u8));
+        }
+    }
+    let absent: Vec<Opcode> = (0..=u8::MAX)
+        .filter_map(Opcode::from_u8)
+        .filter(|&op| matches!(class_of(op), Class::Inline(_)) && !used.contains(&(op as u8)))
+        .collect();
+    assert!(absent.is_empty(), "no run program has {absent:?}");
 }
 
 #[test]

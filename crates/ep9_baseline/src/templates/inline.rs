@@ -11,6 +11,7 @@
 //! | `BitwiseOr`, `BitwiseXor`, `BitwiseAnd`, their Smi forms, `BitwiseNot` | 1 logic operation on 2 int32 | `family_number` |
 //! | `ShiftLeftSmi`, `ShiftRightSmi`, `ShiftRightLogicalSmi` | int32 shift by the count modulo 32; a `>>> 0` of a negative value misses (the result is no int32) | `family_number` |
 //! | `TestLessThan`, `TestGreaterThan`, `TestLessThanOrEqual`, `TestGreaterThanOrEqual`, `TestEqual`, `TestEqualStrict` | int32 compare | `family_number` |
+//! | `LdaConstant`, the context loads, `LogicalNot`, `TestNull`, .. , `ToNumeric` | `templates/value.rs` | by opcode |
 //! | `GetNamedProperty`, `GetNamedPropertyStar` | a data field of the object or of a prototype (`templates/ic.rs`) | `family_access` |
 //!
 //! A compare whose next instruction is `JumpIfTrue` or `JumpIfFalse` jumps for it on the int32
@@ -95,8 +96,6 @@ impl Emitter<'_, '_> {
                 });
             }
             O::JumpIfToBooleanTrue | O::JumpIfToBooleanFalse => {
-                let entry = self.miss_entry(miss, insn)?;
-                let miss = self.miss(entry, insn)?;
                 let target = self.jump_label(insn)?;
                 let next = self.label(insn.next_offset())?;
                 let (yes, no) = if insn.opcode == O::JumpIfToBooleanTrue {
@@ -104,17 +103,23 @@ impl Emitter<'_, '_> {
                 } else {
                     (next, target)
                 };
-                self.ops.cmp_imm(R::Acc, v.true_)?;
-                self.ops.jcc(Cc::Eq, yes)?;
-                for falsy in [v.false_, v.undefined, v.null] {
-                    self.ops.cmp_imm(R::Acc, falsy)?;
-                    self.ops.jcc(Cc::Eq, no)?;
-                }
-                self.ops.is_int32(R::Acc, tag, miss)?;
-                // An int32 is false only as 0, whose bits are the tag alone.
-                self.ops.cmp_imm(R::Acc, tag)?;
-                self.ops.jcc(Cc::Eq, no)?;
-                self.ops.jmp(yes)?;
+                self.truthy(insn, miss, yes, no)?;
+            }
+            O::LdaConstant => self.constant(insn)?,
+            O::LdaCurrentContextSlot
+            | O::LdaImmutableCurrentContextSlot
+            | O::LdaCurrentContextSlotStar
+            | O::LdaContextSlot
+            | O::LdaImmutableContextSlot
+            | O::LdaContextSlotStar => self.context_load(insn, miss)?,
+            O::LogicalNot
+            | O::TestNull
+            | O::TestUndefined
+            | O::TestUndetectable
+            | O::ToBooleanLogicalNot
+            | O::ThrowReferenceErrorIfHole => self.acc_test(insn, miss)?,
+            O::ToNumeric | O::ToNumber => {
+                self.int32_acc(miss, insn)?;
             }
             O::Add => {
                 let miss = self.int32_pair(miss, insn)?;
@@ -179,17 +184,7 @@ impl Emitter<'_, '_> {
                     _ => Cc::Eq,
                 };
                 self.ops.cmp32(R::T0, R::Acc)?;
-                match self.fused_jump(insn)? {
-                    // The flags stay over both moves; the accumulator gets the boolean on both
-                    // ways, as the 2 instructions give it.
-                    Some((yes, no)) => {
-                        self.ops.mov_keep(R::Acc, v.true_)?;
-                        self.ops.jcc(cc, yes)?;
-                        self.ops.mov_keep(R::Acc, v.false_)?;
-                        self.ops.jmp(no)?;
-                    }
-                    None => self.ops.set_bool(R::Acc, cc, v.true_, v.false_)?,
-                }
+                self.bool_result(insn, cc)?;
             }
             O::GetNamedProperty | O::GetNamedPropertyStar => self.named_load(insn, miss)?,
             // Every other opcode of class I: a class table row with no template here is a
@@ -232,7 +227,10 @@ impl Emitter<'_, '_> {
     /// `None` when the compare does not jump for it: another instruction comes next, the request
     /// counts each instruction (the count of the jump must stay exact), or the test leave is at
     /// the jump.
-    fn fused_jump(&mut self, insn: &Instruction<'_>) -> Result<Option<(Label, Label)>, Refusal> {
+    pub(super) fn fused_jump(
+        &mut self,
+        insn: &Instruction<'_>,
+    ) -> Result<Option<(Label, Label)>, Refusal> {
         let at = insn.next_offset();
         if self.req.count || self.req.tests.leave_at == Some(at) {
             return Ok(None);
@@ -327,6 +325,21 @@ pub(crate) const TEMPLATED: &[Opcode] = &[
     Opcode::TestEqualStrict,
     Opcode::GetNamedProperty,
     Opcode::GetNamedPropertyStar,
+    Opcode::LdaConstant,
+    Opcode::LdaCurrentContextSlot,
+    Opcode::LdaImmutableCurrentContextSlot,
+    Opcode::LdaCurrentContextSlotStar,
+    Opcode::LdaContextSlot,
+    Opcode::LdaImmutableContextSlot,
+    Opcode::LdaContextSlotStar,
+    Opcode::LogicalNot,
+    Opcode::TestNull,
+    Opcode::TestUndefined,
+    Opcode::TestUndetectable,
+    Opcode::ToBooleanLogicalNot,
+    Opcode::ThrowReferenceErrorIfHole,
+    Opcode::ToNumeric,
+    Opcode::ToNumber,
 ];
 
 #[cfg(test)]

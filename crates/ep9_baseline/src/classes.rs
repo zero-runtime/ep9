@@ -132,7 +132,7 @@ pub const fn class_of(op: Opcode) -> Class {
         | O::Mov
         | O::LdaCurrentFunction
         | O::LdaNewTarget => I(NONE),
-        O::LdaConstant => F(A),
+        O::LdaConstant => I(NONE),
         // ---- globals, contexts, lookup slots, modules ----
         O::LdaGlobal | O::LdaGlobalInsideTypeof => F(A),
         O::StaGlobal => S,
@@ -141,10 +141,9 @@ pub const fn class_of(op: Opcode) -> Class {
         | O::LdaImmutableContextSlot
         | O::LdaCurrentContextSlot
         | O::LdaImmutableCurrentContextSlot
-        | O::StaContextSlot
-        | O::StaCurrentContextSlot
         | O::LdaCurrentContextSlotStar
-        | O::LdaContextSlotStar => F(A),
+        | O::LdaContextSlotStar => I(ACC),
+        O::StaContextSlot | O::StaCurrentContextSlot => F(A),
         O::LdaLookupSlot | O::LdaLookupSlotInsideTypeof | O::StaLookupSlot => S,
         O::LdaModuleVariable | O::StaModuleVariable => S,
         // ---- properties ----
@@ -186,7 +185,9 @@ pub const fn class_of(op: Opcode) -> Class {
         | O::ModSmi
         | O::ExpSmi
         | O::Negate => F(N),
-        O::ToBooleanLogicalNot | O::LogicalNot | O::TypeOf => S,
+        O::LogicalNot => I(NONE),
+        O::ToBooleanLogicalNot => I(Miss::Step),
+        O::TypeOf => S,
         O::DeletePropertyStrict | O::DeletePropertySloppy => S,
         // ---- compares ----
         O::TestLessThan
@@ -195,15 +196,11 @@ pub const fn class_of(op: Opcode) -> Class {
         | O::TestGreaterThan
         | O::TestLessThanOrEqual
         | O::TestGreaterThanOrEqual => I(NUM),
-        O::TestReferenceEqual
-        | O::TestInstanceOf
-        | O::TestIn
-        | O::TestUndetectable
-        | O::TestNull
-        | O::TestUndefined
-        | O::TestTypeOf => S,
+        O::TestUndetectable | O::TestNull | O::TestUndefined => I(NONE),
+        O::TestReferenceEqual | O::TestInstanceOf | O::TestIn | O::TestTypeOf => S,
         // ---- conversions ----
-        O::ToName | O::ToNumber | O::ToNumeric | O::ToObject | O::ToString | O::ToBoolean => S,
+        O::ToNumber | O::ToNumeric => I(Miss::Step),
+        O::ToName | O::ToObject | O::ToString | O::ToBoolean => S,
         // ---- calls: the opcodes of call_any take the call seam ----
         O::CallAnyReceiver
         | O::CallProperty
@@ -251,8 +248,8 @@ pub const fn class_of(op: Opcode) -> Class {
         // ---- exceptions and returns ----
         O::Throw | O::ReThrow => Z(Seam::Throw),
         O::Return => Z(Seam::Return),
+        O::ThrowReferenceErrorIfHole => I(Miss::Step),
         O::SetPendingMessage
-        | O::ThrowReferenceErrorIfHole
         | O::ThrowSuperNotCalledIfHole
         | O::ThrowSuperAlreadyCalledIfNotHole
         | O::ThrowIfNotSuperConstructor

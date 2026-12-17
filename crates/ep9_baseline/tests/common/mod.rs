@@ -5,8 +5,8 @@
 
 use ep9_baseline::ops::SmiField;
 use ep9_baseline::{
-    Arch, CompileRequest, Control, DataReg, IcFacts, ProtoFacts, RtEntries, TestControls,
-    ValueBits, VmLayout,
+    Arch, CompileRequest, Control, DataReg, HeapFacts, IcFacts, ProtoFacts, RtEntries,
+    TestControls, ValueBits, VmLayout,
 };
 use ep9_bytecode::{Function, VerifiedUnit};
 use ep9_masm::{JitEnv, UnitEnv};
@@ -86,6 +86,15 @@ pub fn layout() -> VmLayout {
             cell_max: IC_CELL_MAX,
             sites_max: IC_SITES_MAX,
         },
+        heap: HeapFacts {
+            fi_consts: l::FI_CONSTS as u32,
+            fp_context: l::FP_CONTEXT as i32,
+            kind_off: l::KIND_BYTE,
+            kind_context: l::KIND_CONTEXT,
+            context_previous: l::CONTEXT_PREVIOUS,
+            context_length: l::CONTEXT_LENGTH,
+            context_slots: l::CONTEXT_SLOTS,
+        },
     }
 }
 
@@ -139,12 +148,15 @@ pub const CORPUS: &[&str] = &[
     "function d(a = 1, {b} = {b: 2}) { return a + b + arguments.length; } d();",
     INT32,
     IC_STATES,
+    CONTEXT_LOADS,
 ];
 
 /// The int32 program of the e2e corpus and of the run tests of `ep9_tier` (T1 S6).
 pub const INT32: &str = include_str!("../../../ep9_cli/tests/e2e/arith/int32-edges.js");
 /// The named-load program of the same 2 places.
 pub const IC_STATES: &str = include_str!("../../../ep9_cli/tests/e2e/objects/ic-states.js");
+/// The program of the head 2 loads and tests with no feedback, of the same 2 places.
+pub const CONTEXT_LOADS: &str = include_str!("../../../ep9_cli/tests/e2e/scope/context-loads.js");
 
 /// The table slot of entry `id` (K4).
 fn slot(id: u32) -> Option<i64> {

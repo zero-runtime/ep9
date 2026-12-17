@@ -538,6 +538,12 @@ impl Ops for A64 {
         });
         Ok(rows)
     }
+
+    fn is_kind(&mut self, r: R, off: u32, kind: u8, miss: Label) -> OpResult {
+        self.put(e::ldrb(S0, reg(r), i64::from(off)))?;
+        self.put(e::cmp_imm(S0, u32::from(kind), false))?;
+        self.jcc(Cc::Ne, miss)
+    }
 }
 
 impl A64 {

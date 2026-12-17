@@ -374,3 +374,8 @@ or rax, rcx
 .Lshr32_imm_zero:
 # op mov_keep
 mov rax, 10
+# op is_kind
+movzx r11, byte ptr [r10 + 1]
+cmp r11, 26
+{disp32} jne .Lis_kind
+.Lis_kind:

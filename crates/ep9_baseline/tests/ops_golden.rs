@@ -171,6 +171,8 @@ fn cases() -> Vec<Case> {
             o.shr32_imm(R::Acc, R::Acc, 0, TAG, l)
         }),
         ("mov_keep", |o, _| o.mov_keep(R::Acc, 10)),
+        // T1 S6 head 2.
+        ("is_kind", |o, l| o.is_kind(R::T0, 1, 26, l)),
     ]
 }
 

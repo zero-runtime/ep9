@@ -561,6 +561,13 @@ impl Ops for X64 {
         });
         Ok(rows)
     }
+
+    fn is_kind(&mut self, r: R, off: u32, kind: u8, miss: Label) -> OpResult {
+        let m = Mem::new(reg(r), disp(i64::from(off))?);
+        self.put(e::movzx_load8(S0, m));
+        self.put(e::cmp_ri(S0, i32::from(kind)));
+        self.jcc(Cc::Ne, miss)
+    }
 }
 
 impl X64 {

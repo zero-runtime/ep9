@@ -206,6 +206,8 @@ pub struct VmLayout {
     pub values: ValueBits,
     /// The IC facts of the inline named load.
     pub ic: IcFacts,
+    /// The cell facts of the inline paths of T1 S6 head 2.
+    pub heap: HeapFacts,
 }
 
 /// The test controls of a request (none in production code).
@@ -220,6 +222,9 @@ pub struct TestControls {
     /// handler, so the inline path gives the value of another field and a result shows which
     /// path gave it. 0 in the library: then no code.
     pub ic_bias: u32,
+    /// The same control for the inline paths of T1 S6 head 2: bytes added to the offset of a
+    /// context slot, an element or a constant. 0 in the library.
+    pub slot_bias: u32,
 }
 
 /// What the translator compiles (the S4 design, section 12). Plain data; the caller fills it.
@@ -314,4 +319,24 @@ pub(crate) fn check(req: &CompileRequest<'_>) -> Result<(), Refusal> {
     match req.control {
         Control::Nested | Control::Threaded => Ok(()),
     }
+}
+
+/// The cell facts of the inline paths of T1 S6 head 2 (OBJECT_LAYOUT, VM_LAYOUT and FRAME in
+/// `ep9_vm::layout`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct HeapFacts {
+    /// `FunctionInfo::consts`, the constant pool (`*const` Value).
+    pub fi_consts: u32,
+    /// The byte offset from fp of the current context (a Value).
+    pub fp_context: i32,
+    /// The byte offset in a cell of its kind id (1 byte).
+    pub kind_off: u32,
+    /// The kind id of a context.
+    pub kind_context: u8,
+    /// Context cell: the enclosing context (a Value).
+    pub context_previous: u32,
+    /// Context cell: the slot count (an int32 Value).
+    pub context_length: u32,
+    /// Context cell: slot 0.
+    pub context_slots: u32,
 }

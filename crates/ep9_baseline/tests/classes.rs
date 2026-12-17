@@ -37,7 +37,7 @@ fn the_families_are_the_vm_families_in_both_directions() {
     }
 }
 
-/// The class I subset of S4b and S6, named: a change of the table shows here.
+/// The class I subset of S4b and S6 (head 1, then head 2), named: a change of the table shows here.
 #[test]
 fn the_inline_subset_is_named() {
     use Opcode as O;
@@ -89,6 +89,21 @@ fn the_inline_subset_is_named() {
         O::JumpIfUndefined,
         O::JumpIfNotUndefined,
         O::JumpIfUndefinedOrNull,
+        O::LdaConstant,
+        O::LdaContextSlot,
+        O::LdaImmutableContextSlot,
+        O::LdaCurrentContextSlot,
+        O::LdaImmutableCurrentContextSlot,
+        O::LdaCurrentContextSlotStar,
+        O::LdaContextSlotStar,
+        O::LogicalNot,
+        O::ToBooleanLogicalNot,
+        O::TestUndetectable,
+        O::TestNull,
+        O::TestUndefined,
+        O::ThrowReferenceErrorIfHole,
+        O::ToNumber,
+        O::ToNumeric,
     ];
     let mut got: Vec<Opcode> = all()
         .into_iter()
