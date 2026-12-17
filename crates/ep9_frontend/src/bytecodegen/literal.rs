@@ -162,9 +162,10 @@ fn small_integer_name(v: f64) -> Option<UnitString> {
 /// `ToPropertyKey` of a primitive literal gives the same string). Other numeric keys (`1.5`,
 /// `1e21`), BigInt keys (`1n`) and every other computed key are left to `ToName` at run time.
 ///
-/// oxc 0.160.0: a non-computed literal key is its own variant (`StaticStringLiteral`,
-/// `StaticNumericLiteral`, `StaticBigIntLiteral`), a computed key an `Expression` variant. The
-/// match names every variant (no `_` arm), so a new key form fails the build here.
+/// Since oxc 0.160.0 (the same at 0.163.0): a non-computed literal key is its own variant
+/// (`StaticStringLiteral`, `StaticNumericLiteral`, `StaticBigIntLiteral`), a computed key an
+/// `Expression` variant. The match names every variant (no `_` arm), so a new key form fails the
+/// build here.
 pub(crate) fn property_name(key: &PropertyKey<'_>) -> Option<PropertyName> {
     match key {
         PropertyKey::StaticIdentifier(id) => {

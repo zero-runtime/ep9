@@ -783,11 +783,24 @@ fn test262_flags(src: &str, ext_module: bool) -> (bool, bool) {
     )
 }
 
+/// A corpus file by its path under `third_party/`, with `/` (the same name on every host).
+fn corpus_name(path: &std::path::Path) -> String {
+    let full = path.display().to_string().replace('\\', "/");
+    full.split_once("third_party/")
+        .map_or(full.clone(), |(_, name)| name.to_owned())
+}
+
 /// Every valid file of test262 and the benchmark pins through the scope pass: no panic, no
 /// abort, every `IdentifierReference` visited, the same declaration as oxc's resolution (or
 /// one of the reviewed differences), and the same result twice (determinism). Run on demand
 /// (needs the third_party checkouts; fails without them):
 /// `cargo test -p ep9_frontend --release probe::scope_pass -- --ignored --nocapture`
+///
+/// It also prints the list of the references that resolve unlike oxc, one `fr6-list` line
+/// each (route FR6-MOVED-LIST): the file under `third_party/`, the span start and end, the
+/// name, the class, and the declaration starts of ep9 and of oxc (`-` for none). A bump runs
+/// it on the old pin and on the new one, and `bash scripts/fr6-moved.sh OLD NEW` prints each
+/// reference that moved, with its class.
 #[test]
 #[ignore = "corpus check; needs third_party checkouts; run on demand"]
 fn scope_pass_matches_oxc_on_corpus() {
@@ -797,6 +810,7 @@ fn scope_pass_matches_oxc_on_corpus() {
     let (mut ok, mut rejected, mut references, mut unvisited, mut not_equal) = (0, 0, 0, 0, 0);
     let mut time = Duration::ZERO;
     let mut mismatches: Vec<String> = Vec::new();
+    let mut list: Vec<String> = Vec::new();
     let mut by_why = std::collections::BTreeMap::new();
     let mut rejected_by = std::collections::BTreeMap::new();
     for (path, ext_module) in &files {
@@ -821,7 +835,8 @@ fn scope_pass_matches_oxc_on_corpus() {
             let elapsed = start.elapsed();
             let second = crate::scope::analyze(fe)?;
             let (found, missed) = crate::scope::tests::oxc_mismatches(fe, &first);
-            let detail: Vec<(crate::scope::tests::Why, String)> = found
+            let pos = |p: Option<u32>| p.map_or_else(|| "-".to_owned(), |p| p.to_string());
+            let detail: Vec<(crate::scope::tests::Why, String, String)> = found
                 .iter()
                 .map(|m| {
                     let at = m.at as usize;
@@ -837,6 +852,15 @@ fn scope_pass_matches_oxc_on_corpus() {
                             m.ep9,
                             m.oxc,
                             owned[from..to].replace('\n', "\\n")
+                        ),
+                        format!(
+                            "{}\t{}\t{}\t{:?}\t{}\t{}",
+                            m.at,
+                            m.end,
+                            m.name,
+                            m.why,
+                            pos(m.ep9),
+                            pos(m.oxc)
                         ),
                     )
                 })
@@ -856,9 +880,10 @@ fn scope_pass_matches_oxc_on_corpus() {
                 references += refs;
                 unvisited += missed;
                 not_equal += usize::from(!equal);
-                for (why, d) in detail {
+                for (why, d, row) in detail {
                     *by_why.entry(why).or_insert(0usize) += 1;
                     mismatches.push(format!("{}: {d}", path.display()));
+                    list.push(format!("{}\t{row}", corpus_name(path)));
                 }
             }
             Err(e) => {
@@ -889,6 +914,21 @@ fn scope_pass_matches_oxc_on_corpus() {
         "references resolved unlike oxc: {} {by_why:?}",
         mismatches.len()
     );
+    // The list, for the compare of 2 pins (scripts/fr6-moved.sh); printed before the asserts,
+    // so a run whose table moved still gives it.
+    list.sort();
+    let pin = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../third_party/oxc.commit"),
+    )
+    .unwrap_or_default();
+    println!(
+        "fr6-list: oxc {} rows {} (file, start, end, name, class, ep9 declaration, oxc declaration)",
+        pin.trim(),
+        list.len()
+    );
+    for row in &list {
+        println!("fr6-list\t{row}");
+    }
     // One example per file, with the count.
     let mut per_file: Vec<(String, usize, String)> = Vec::new();
     for m in &mismatches {
