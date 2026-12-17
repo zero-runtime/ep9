@@ -87,11 +87,11 @@ mutant library-window-zero $L 's/window_floor: layout::PROFILE_WINDOW_FLOOR as u
 for f in binary compare nullish receiver; do
   mutant "library-hint-$f" $L "s/${f}_hint: layout::\\w+/${f}_hint: 1 << 30/"
 done
-# An arm64 NaN has the bits of the 1 NaN Value already, so only x86-64 shows these 2.
+# An arm64 NaN has the bits of the 1 NaN Value already, so only x86-64 shows this one. The NaN
+# exit of `f_to_raw` has no mutant: its value comes out of a box, so it is the 1 NaN already.
 if [ "$(uname -m)" = x86_64 ]; then
   X=crates/ep9_baseline/src/ops/x64.rs
   mutant box-nan $X 's/self\.jcc_raw\(Cond::P, nan\)\?;//'
-  mutant raw-nan $X 's/self\.jcc_raw\(Cond::Np, done\)\?;/self.jmp(done)?;/'
 fi
 echo "TH2 MUTANTS run=$run bad=$bad"
 [ "$bad" = 0 ]

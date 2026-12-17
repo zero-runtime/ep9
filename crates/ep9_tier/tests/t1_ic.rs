@@ -894,6 +894,36 @@ fn a_later_binding_hides_the_global_property() {
     });
 }
 
+/// x86-64 gives an invalid operation (`0 / 0`) a NaN with the sign bit set. Its bits are no
+/// number when the box adds the offset, so the text must give the 1 NaN of `Value::number`.
+#[test]
+fn an_invalid_operation_gives_the_one_nan() {
+    const SRC: &str = "function sub(a, b) { return a - b; }
+        function add(a, b) { return a + b; }
+        function mul(a, b) { return a * b; }
+        function div(a, b) { return a / b; }
+        const out = [];
+        for (let i = 0; i < 4; i++) {
+          for (const f of [sub, add, mul, div]) f(i + 0.5, 0.25);
+          const big = 1 / 0;
+          for (const v of [sub(big, big), add(big, -big), mul(0, big), div(0, 0), div(big, big)]) {
+            const kept = [0.5, 1.5];
+            kept[1] = v;
+            out.push(typeof v, v !== v, Object.is(v, NaN), String(v), typeof kept[1]);
+          }
+        }
+        out.join();";
+    guarded(|| {
+        let want = Ok(vec!["number,true,true,NaN,number"; 5 * 4].join(","));
+        for (control, dispatch) in ARMS {
+            let mut iso = isolate_of(dispatch, Feedback::FULL, false);
+            let (got, offers) = run(&mut iso, SRC, Some(arm(control)));
+            same_text(&got.text, &want, &format!("{control:?}"));
+            all_compiled(&offers, "an invalid operation");
+        }
+    });
+}
+
 /// The negative controls of the head 2 paths: the changed code of `f` gives a changed result
 /// where an inline path answers, and the right result where the table entry answers.
 #[test]
