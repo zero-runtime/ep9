@@ -14,7 +14,8 @@
 //!        then the sections must agree, else LoadError ("sections do not agree"):
 //!          inner unit build id == header build id; inner flags == header source_flags;
 //!          inner source_len == source section length; inner source absent, or byte-equal to
-//!          the source section; decode; attach the source section; verify (its source hash)
+//!          the source section; decode; attach the source section; verify (its source hash);
+//!          the module cells of the module records (`bad_records`)
 //!        no text section, Load --------------------------> Load(unit)
 //!        no text section, a step-4 difference -----------> NativeNa(unit): nothing to drop;
 //!                                                          counted by reason, no warning
@@ -32,6 +33,10 @@
 //! The check of the sections against each other is the a1-adr-fill.md item 8 text: the content
 //! hash cannot catch it, since a writer can hash a container made from parts that do not
 //! belong together.
+//!
+//! A unit is trusted code (H35, D6), and these checks do not change that: they find a damaged unit
+//! and a unit of another build, text or goal. A unit that somebody wrote on purpose can hold the
+//! bytecode of any program.
 
 use core::fmt;
 
@@ -58,6 +63,8 @@ pub enum OpenError {
     Bytecode(LoadError),
     /// The verifier refused the CompiledUnit.
     Verify(VerifyError),
+    /// A module cell of the module records is out of range, or the module has no scope.
+    Records(&'static str),
     /// The source section is not UTF-8.
     SourceUtf8,
     /// The header source flags name the eval code kind (row I9: never in a unit).
@@ -71,6 +78,7 @@ impl fmt::Display for OpenError {
             Self::Disagree(what) => write!(f, "sections do not agree: {what}"),
             Self::Bytecode(e) => write!(f, "bytecode section: {e}"),
             Self::Verify(e) => write!(f, "bytecode section: verification failed: {e}"),
+            Self::Records(what) => write!(f, "bytecode section: module records: {what}"),
             Self::SourceUtf8 => f.write_str("the source section is not UTF-8"),
             Self::EvalCode => f.write_str("eval code is never in a bytecode unit"),
         }
@@ -218,18 +226,134 @@ fn inner_unit(
         Some(_) => {}
         None => unit.source = Some(source.to_owned()),
     }
-    verify(unit).map_err(|e| match e.kind {
+    let unit = verify(unit).map_err(|e| match e.kind {
         VerifyErrorKind::Source => OpenError::Disagree("source hash"),
         _ => OpenError::Verify(e),
-    })
+    })?;
+    match bad_records(&unit) {
+        Some(what) => Err(OpenError::Records(what)),
+        None => Ok(unit),
+    }
+}
+
+/// What is out of range in the module records of `unit` (H25, D6 rule 2: each index of a unit is
+/// checked before its use). The verifier checks their string ids and request indices, and that no
+/// cell is 0. The VM takes scope 0 for the environment of a module, and makes a box for each cell
+/// up to the highest one.
+fn bad_records(unit: &CompiledUnit) -> Option<&'static str> {
+    let m = unit.module_records.as_ref()?;
+    // BytecodeGen numbers the cells (`module_cells`): the exported bindings 1..=n, at most 1 for each
+    // local export entry; the imports -1..=-n, 1 for each import entry.
+    let in_range = |cell: i32, n: usize| (1..=n).contains(&(cell.unsigned_abs() as usize));
+    let import = |cell: i32| cell < 0 && in_range(cell, m.import_entries.len());
+    let export = |cell: i32| cell > 0 && in_range(cell, m.local_export_entries.len());
+    if unit.scopes.is_empty() {
+        Some("the module has no scope")
+    } else if !m.import_entries.iter().all(|e| import(e.cell)) {
+        Some("the cell of an import is out of range")
+    } else if !(m.local_export_entries.iter()).all(|e| export(e.cell) || import(e.cell)) {
+        Some("the cell of an export is out of range")
+    } else {
+        None
+    }
+}
+
+/// Why `unit` does not serve a run of the file text `text` with the flags `flags`; `None`: it was
+/// made from them (`ep9 --unit u.ep9u f.js`: else the unit is stale and the file is compiled).
+///
+/// The rule of a cache hit (the same code kind and TS bits, a strict unit when strict was asked for,
+/// the same source length and SHA-256), and 1 rule more. A cache key holds the request, so a strict
+/// unit under a sloppy key comes from a directive. A unit file has no key: `ep9c --strict` makes a
+/// strict unit of a sloppy text too, and that unit is another program. So a strict script unit
+/// serves a sloppy run only when the text itself is strict.
+pub fn stale_reason(unit: &CompiledUnit, text: &str, flags: u32) -> Option<&'static str> {
+    let made = unit_source_flags(&unit.header);
+    if !flags_fit(made, flags) {
+        return Some("the unit has another goal (script, module) or is not strict");
+    }
+    if unit.header.source_len as usize != text.len()
+        || unit.header.source_hash != sha256(text.as_bytes())
+    {
+        return Some("the text of the file is not the text of the unit");
+    }
+    let strict_by_flag = unit.header.code_kind == CodeKind::Script
+        && made & !flags & unit_flags::STRICT != 0
+        && !strict_by_text(text);
+    strict_by_flag.then_some("the unit is strict by a flag, and the run is not")
 }
 
 /// Whether `unit` was made from the file text `text` with the requested flags `flags`
-/// (`ep9 --unit u.ep9u f.js`: else the unit is stale and the file is compiled). The rule of a
-/// cache hit: the same code kind and TS bits, a strict unit when strict was asked for, and the
-/// same source length and SHA-256.
+/// ([`stale_reason`]).
 pub fn fits_text(unit: &CompiledUnit, text: &str, flags: u32) -> bool {
-    unit.header.source_len as usize == text.len()
-        && flags_fit(unit_source_flags(&unit.header), flags)
-        && unit.header.source_hash == sha256(text.as_bytes())
+    stale_reason(unit, text, flags).is_none()
+}
+
+// ---- the directive prologue ----------------------------------------------------------------------
+
+/// The line terminators of ECMAScript.
+const LINE_ENDS: [char; 4] = ['\n', '\r', '\u{2028}', '\u{2029}'];
+
+/// Whether the directive prologue of the script `text` has a Use Strict Directive (ES2026 11.2.1),
+/// so the text is strict code with no flag. A scan of the first statements, not a parse, for a text
+/// that compiles. Where it is not sure, the answer is false: the caller then compiles the text.
+fn strict_by_text(text: &str) -> bool {
+    let mut rest = match text.strip_prefix("#!") {
+        Some(line) => line.trim_start_matches(|c| !LINE_ENDS.contains(&c)),
+        None => text,
+    };
+    loop {
+        rest = skip_space(rest).0;
+        let Some(quote @ ('\'' | '"')) = rest.chars().next() else {
+            return false;
+        };
+        let literal = &rest[1..];
+        let mut escaped = false;
+        let end = literal.find(|c| {
+            let ends = c == quote && !escaped;
+            escaped = c == '\\' && !escaped;
+            ends
+        });
+        let Some(end) = end else { return false };
+        let (after, new_line) = skip_space(&literal[end + 1..]);
+        rest = match after.strip_prefix(';') {
+            Some(next) => next,
+            None if after.is_empty() || (new_line && !continues(after)) => after,
+            // The literal is a part of a longer expression: the end of the prologue.
+            None => return false,
+        };
+        // The exact source characters: an escape makes it no Use Strict Directive.
+        if &literal[..end] == "use strict" {
+            return true;
+        }
+    }
+}
+
+/// `s` after its white space and comments, and whether a line ended in them.
+fn skip_space(mut s: &str) -> (&str, bool) {
+    let mut new_line = false;
+    loop {
+        let t = s.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+        new_line |= s[..s.len() - t.len()].contains(LINE_ENDS);
+        if let Some(comment) = t.strip_prefix("//") {
+            s = comment.trim_start_matches(|c| !LINE_ENDS.contains(&c));
+        } else if let Some((comment, after)) = t.strip_prefix("/*").and_then(|c| c.split_once("*/"))
+        {
+            new_line |= comment.contains(LINE_ENDS);
+            s = after;
+        } else {
+            return (t, new_line);
+        }
+    }
+}
+
+/// Whether `rest`, the start of a line, can go on with the expression of the line before, so no `;`
+/// comes in between (ES2026 12.10). `++`, `--` and an HTML-like comment count as such a start too.
+fn continues(rest: &str) -> bool {
+    let in_word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | '\\');
+    let word = rest.split(|c| !in_word(c)).next();
+    matches!(word, Some("in" | "instanceof"))
+        || rest.starts_with("!=")
+        || rest.starts_with([
+            '.', '?', '[', '(', '`', '+', '-', '*', '/', '%', '&', '|', '^', '<', '>', '=', ',',
+        ])
 }

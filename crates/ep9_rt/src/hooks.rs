@@ -11,6 +11,8 @@ use ep9_vm::{
     CompileFailure, CompileResult, CompilerHooks, LazyCompileResult, LazyEvalHooks, LazyUnit,
 };
 
+use crate::load::{self, Compile};
+
 pub(crate) static COMPILER: CompilerHooks = CompilerHooks {
     compile_eval: hook_compile_eval,
     compile_function: hook_compile_function,
@@ -18,21 +20,25 @@ pub(crate) static COMPILER: CompilerHooks = CompilerHooks {
 };
 
 fn hook_compile_eval(source: &str, ctx: &EvalContext) -> CompileResult {
+    load::count(Compile::Text);
     ep9_frontend::compile_eval(source, ctx, CompileOptions::default()).map_err(hook_failure)
 }
 
 fn hook_compile_function(kind: FunctionCtorKind, params: &str, body: &str) -> CompileResult {
+    load::count(Compile::Text);
     ep9_frontend::compile_function_ctor(kind, params, body, CompileOptions::default())
         .map_err(hook_failure)
 }
 
 fn hook_compile_script(source: &str) -> CompileResult {
+    load::count(Compile::Text);
     let opts = SourceOpts::script(Strictness::Sloppy);
     ep9_frontend::compile(source, opts, CompileOptions::default()).map_err(hook_failure)
 }
 
 /// The lazy hooks of `RuntimeOptions::lazy_eval` (A1 EVAL-LAZY); `None`: every eval and
 /// `Function()` unit is eager. A copy of `crates/ep9_cli/src/lazy.rs`.
+/// Each hook call is 1 string compile of `--load-stats`; the first call of a lazy unit is one more.
 pub(crate) fn lazy_hooks(l: LazyEval) -> Option<&'static LazyEvalHooks> {
     static ON: LazyEvalHooks = LazyEvalHooks {
         compile_eval: hook_lazy_eval_auto,
@@ -60,18 +66,21 @@ fn lazy_result(r: Result<LazyCompiled, CodegenError>) -> LazyCompileResult {
 }
 
 fn hook_lazy_eval_auto(source: &str, ctx: &EvalContext) -> LazyCompileResult {
+    load::count(Compile::Text);
     let o = CompileOptions::default();
     let r = ep9_frontend::compile_eval_lazy(source, ctx, o, LazyMode::Auto);
     lazy_result(r)
 }
 
 fn hook_lazy_eval_force(source: &str, ctx: &EvalContext) -> LazyCompileResult {
+    load::count(Compile::Text);
     let o = CompileOptions::default();
     let r = ep9_frontend::compile_eval_lazy(source, ctx, o, LazyMode::Force);
     lazy_result(r)
 }
 
 fn hook_lazy_function_force(kind: FunctionCtorKind, params: &str, body: &str) -> LazyCompileResult {
+    load::count(Compile::Text);
     let o = CompileOptions::default();
     let r = ep9_frontend::compile_function_ctor_lazy(kind, params, body, o, LazyMode::Force);
     lazy_result(r)

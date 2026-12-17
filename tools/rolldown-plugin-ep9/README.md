@@ -2,7 +2,7 @@
 
 A Rolldown plugin that makes one ep9 bytecode unit (`.ep9u`) for each chunk of an `es` build, with
 `ep9c build --bytecode`, and an index `units.json` beside the units. R39 ticket A-4 (TC-5), the
-build half. The run half (`ep9 --unit-dir`, which loads these units) is not built yet.
+build half. The run half is `ep9 run --unit-dir <build dir>/.ep9u <entry>` (R40 W3-3, "Run" below).
 
 ```text
  rolldown build (plugins: [ep9Units()])
@@ -67,6 +67,23 @@ without case.
 The stderr lines of `ep9c` (for example its warning in a build from a dirty tree) come to Rolldown
 as warnings, each different line once.
 
+## Run
+
+```sh
+ep9 run --unit-dir dist/.ep9u dist/main.js                  # each chunk runs from its unit
+ep9 run --load-stats --unit-dir dist/.ep9u dist/main.js     # and prints the counts to stderr
+```
+
+`ep9` still reads the text of each chunk and compares it with the source hash of the unit. A unit
+that does not fit (the chunk changed, another `ep9` build, a damaged or a missing file) gives one
+warning line, and that chunk is compiled from its text: the program runs the same. A bad or missing
+`units.json` gives one warning, and every chunk is compiled. `--load-stats` ends with
+`load-stats: compiles 0` when every file came from its unit.
+
+A unit is code, as a native addon is. `ep9` checks that a unit is whole and belongs to the build and the
+text; it cannot check who wrote it or that its bytecode is that of the text. Run only units that you
+built, and keep the unit folder as safe as the chunks.
+
 ## `units.json`, version 1
 
 ```json
@@ -97,8 +114,9 @@ as warnings, each different line once.
   with only the names of chunks of this build (an external id is left out).
 - `units` is sorted by `file`; the key order is fixed; 2 spaces and one newline at the end. No
   time, no host name and no absolute path: two builds of one input in two folders give equal bytes.
-- Version 1 is the plugin's own file. The run half (`ep9 --unit-dir`) and ticket A-6 (TC-8) can add
-  fields under a new version.
+- Version 1 is read by `ep9 run --unit-dir` (`crates/ep9_cli/src/units.rs`): `file` and `unit` by the
+  same path rules, `root` of `..` parts only, and no link out of the unit folder; it does not read
+  `sha256`. Ticket A-6 (TC-8) can add fields under a new version.
 
 ## Limits
 
@@ -121,19 +139,20 @@ as warnings, each different line once.
 |---|---|---|---|
 | T1 | `test/unit.test.mjs` | 16 tests of the logic with a fake runner in place of `ep9c` | node |
 | T2 | `test/e2e.test.mjs` | the pinned app of `test/app` (4 chunks) built by Rolldown 1.5.0 with the real `ep9c`: 4 units, `ep9c inspect` says `outcome: load` for each | the Rolldown pin, an `ep9c` build |
+| T3 | `test/run.test.mjs` | the same app on `ep9 run --unit-dir`: node's output with `compiles 0`; a changed chunk gives 1 warning | as T2, and an `ep9` build |
 
 ```sh
 bash scripts/rolldown-plugin-test.sh --t1-only     # T1 (node only)
 bash scripts/sync-rolldown.sh                      # the Rolldown pin (the only network step)
-bash scripts/rolldown-plugin-test.sh               # T1, the debug ep9c build, T2
-bash scripts/rolldown-plugin-test.sh --release     # T1, the release ep9c build, T2
+bash scripts/rolldown-plugin-test.sh               # T1, T2 (debug ep9c), T3 (debug ep9)
+bash scripts/rolldown-plugin-test.sh --release     # T1, T2 and T3 with the release builds
 ```
 
-`ep9c` builds need `bash scripts/sync-oxc.sh` and `bash scripts/sync-regress.sh` first. The tests
+The builds need `bash scripts/sync-oxc.sh`, `sync-regress.sh` and `sync-icu4x.sh` first. The tests
 write only below `target/` (`target/tmp/rolldown-plugin-ep9/`). Time guards: each test (T1 30 s,
-T2 120 s), each child process and Rolldown build, and each whole file (`fileGuard` of
-`test/helpers.mjs`: T1 60 s, T2 180 s; `node --test --test-timeout` limits each test only). The
-script runs `node --test --test-force-exit`, so a handle that a test leaves does not hold the run. CI runs T1 and T2 (debug) in the
+T2 and T3 120 s), each child process and Rolldown build, and each whole file (`fileGuard` of
+`test/helpers.mjs`: T1 60 s, T2 and T3 180 s; `node --test --test-timeout` limits each test only). The
+script runs `node --test --test-force-exit`, so a handle that a test leaves does not hold the run. CI runs T1, T2 and T3 (debug) in the
 job `rolldown-plugin` of `.github/workflows/ci.yml`, on the 4 targets.
 
 ## The Rolldown pin

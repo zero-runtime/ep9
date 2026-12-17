@@ -11,9 +11,13 @@
 //!
 //! `run.rs` sets them for `ep9 <file>`; `reprl.rs` wraps each one, so that an internal error or
 //! a difference between the lazy and the eager unit ends the fuzz child.
+//!
+//! Each hook call is 1 string compile of `--load-stats`, as in `units.rs` (`COMPILER`): the first
+//! call of a lazy unit compiles its text again, with the eager hook, so it counts as one more.
 
 use ep9_bytecode::{EvalContext, FunctionCtorKind};
 use ep9_frontend::{CodegenError, CompileOptions, LazyCompiled, LazyEval, LazyMode};
+use ep9_rt::load::{self, Compile};
 use ep9_vm::{LazyCompileResult, LazyEvalHooks, LazyUnit};
 
 use crate::run::hook_failure;
@@ -48,6 +52,7 @@ fn lazy_result(r: Result<LazyCompiled, CodegenError>) -> LazyCompileResult {
 }
 
 pub(crate) fn eval_auto(source: &str, ctx: &EvalContext) -> LazyCompileResult {
+    load::count(Compile::Text);
     let o = CompileOptions::default();
     lazy_result(ep9_frontend::compile_eval_lazy(
         source,
@@ -58,6 +63,7 @@ pub(crate) fn eval_auto(source: &str, ctx: &EvalContext) -> LazyCompileResult {
 }
 
 pub(crate) fn eval_force(source: &str, ctx: &EvalContext) -> LazyCompileResult {
+    load::count(Compile::Text);
     let o = CompileOptions::default();
     lazy_result(ep9_frontend::compile_eval_lazy(
         source,
@@ -72,6 +78,7 @@ pub(crate) fn function_force(
     params: &str,
     body: &str,
 ) -> LazyCompileResult {
+    load::count(Compile::Text);
     let o = CompileOptions::default();
     let r = ep9_frontend::compile_function_ctor_lazy(kind, params, body, o, LazyMode::Force);
     lazy_result(r)

@@ -28,6 +28,7 @@ use ep9_vm::{Isolate, IsolateConfig};
 
 use crate::error::{EXIT_INTERNAL, EXIT_JS_ERROR, EXIT_OK, RtError};
 use crate::hooks::{COMPILER, lazy_hooks};
+use crate::load::{self, Asked, Compile, UnitFolder};
 use crate::loop_::{
     Clock, LoopState, MonotonicClock, ParkReactor, RunMode, Stop, TestClock, Waker,
 };
@@ -76,6 +77,8 @@ pub struct Runtime {
     shared: Rc<Shared>,
     /// The entry until turn 0 takes it.
     entry: Option<Entry>,
+    /// `RuntimeOptions::units` until turn 0 opens the folder.
+    units: Option<UnitFolder>,
     /// `RuntimeOptions::cwd`, if set, made absolute: the base of a relative entry path.
     cwd: Option<PathBuf>,
     /// The absolute directory of `[eval]` code: `cwd`, or the current directory of the process.
@@ -96,6 +99,7 @@ impl Runtime {
         if state::taken() {
             return Err(RtError::ThreadTaken);
         }
+        load::reset();
         let mut trace = Trace::new();
         let config = IsolateConfig {
             heap: opts.heap,
@@ -172,6 +176,7 @@ impl Runtime {
             vm: RefCell::default(),
             patterns: RefCell::default(),
             serve: crate::serve::State::default(),
+            units: load::Units::new(opts.load_stats),
         });
         state::install(Rc::clone(&shared))?;
         trace.mark("bootstrap");
@@ -179,6 +184,7 @@ impl Runtime {
             isolate,
             shared,
             entry: Some(opts.entry),
+            units: opts.units,
             cwd,
             base,
             main: None,
@@ -192,7 +198,10 @@ impl Runtime {
     /// (H40 rule A-4: 0, 1 for an uncaught error or an unhandled rejection, 2 for I/O, 70 for an
     /// ep9 bug).
     pub fn run_main(&mut self) -> u8 {
-        let status = match self.run_entry() {
+        let entry = self.run_entry();
+        // `--load-stats`: a server ends by a signal, so the block is here too, not only at the end.
+        self.shared.units.print_stats(&self.shared.out);
+        let status = match entry {
             Ok(()) => self.run_rest(),
             Err(RtError::Js(s)) => s,
             Err(e) => {
@@ -200,6 +209,7 @@ impl Runtime {
                 e.exit_status()
             }
         };
+        self.shared.units.print_stats(&self.shared.out);
         self.shared.out.flush();
         status
     }
@@ -268,6 +278,10 @@ impl Runtime {
         let Some(entry) = self.entry.take() else {
             return Ok(());
         };
+        if let Some(UnitFolder { dir, open }) = self.units.take() {
+            let dir = self.entry_path(&dir);
+            self.shared.units.open(open, &dir, &self.shared.out);
+        }
         let job = self.entry_job(entry)?;
         self.trace.mark("compile");
         let r = VmHost::new(&mut self.isolate, Rc::clone(&self.shared)).run_entry(job);
@@ -356,17 +370,44 @@ impl Runtime {
         let name = real
             .as_ref()
             .map_or_else(|| file.clone(), |c| c.display().to_string());
+        // The bytecode unit of an ES module file (`load.rs`); `-e` code has no path.
+        let mut asked: Option<Asked> = None;
+        if let Some(p) = &real {
+            match goal {
+                Goal::Module | Goal::Detect => asked = load::ask(p, &source),
+                Goal::Cjs(_) | Goal::Script => load::refuse(p),
+                Goal::Eval => {}
+            }
+        }
+        // How a compile of the source counts (`load.rs`).
+        let what = if path.is_some() {
+            Compile::File
+        } else {
+            Compile::Text
+        };
         // node's syntax detection: a `.js` entry with no type, or `-e` code, that does not
-        // compile as CommonJS (a script) and compiles as a module is an ES module.
+        // compile as CommonJS (a script) and compiles as a module is an ES module. A unit that fits
+        // and has an import or export entry needs no check.
         let goal = match goal {
+            Goal::Detect if asked.as_ref().is_some_and(Asked::proves_module) => Goal::Module,
             Goal::Detect => match cjs::compile(&source) {
                 Ok(unit) => {
+                    if let Some(a) = asked {
+                        a.refuse();
+                    }
                     return Ok(self.cjs_entry(&name, real, Format::Cjs, Some(unit)));
                 }
-                Err(e) if is_syntax(&e) && detect::module_ok(&source) => Goal::Module,
-                Err(e) => return Err(self.entry_compile_error(&name, &e, true)),
+                Err(e) if is_syntax(&e) && detect::module_ok(&source, what) => Goal::Module,
+                Err(e) => {
+                    // No code runs, but the unit of the file was asked for: its line, its warning.
+                    if let Some(a) = asked {
+                        a.take();
+                    }
+                    return Err(self.entry_compile_error(&name, &e, true));
+                }
             },
             Goal::Eval => {
+                load::count(what);
                 let opts = SourceOpts::script(Strictness::Sloppy);
                 match ep9_frontend::compile(&source, opts, CompileOptions::default()) {
                     Ok(unit) => {
@@ -377,7 +418,7 @@ impl Runtime {
                             cwd: self.base.clone(),
                         });
                     }
-                    Err(e) if is_syntax(&e) && detect::esm_syntax(&source) => Goal::Module,
+                    Err(e) if is_syntax(&e) && detect::esm_syntax(&source, what) => Goal::Module,
                     Err(e) => return Err(self.entry_compile_error(&file, &e, false)),
                 }
             }
@@ -392,6 +433,7 @@ impl Runtime {
         match goal {
             // Eval and Detect became another goal above.
             Goal::Script | Goal::Eval | Goal::Detect => {
+                load::count(what);
                 let opts = SourceOpts::script(Strictness::Sloppy);
                 let unit = ep9_frontend::compile(&source, opts, CompileOptions::default())
                     .map_err(|e| self.entry_compile_error(&file, &e, false))?;
@@ -409,14 +451,22 @@ impl Runtime {
                 Ok(self.cjs_entry(&name, real, format, unit))
             }
             Goal::Module => {
-                let unit =
-                    ep9_frontend::compile(&source, SourceOpts::module(), CompileOptions::default())
-                        .map_err(|e| self.entry_compile_error(&file, &e, false))?;
+                let unit = match asked.and_then(Asked::take) {
+                    Some(unit) => unit,
+                    None => {
+                        load::count(what);
+                        let opts = CompileOptions::default();
+                        ep9_frontend::compile(&source, SourceOpts::module(), opts)
+                            .map_err(|e| self.entry_compile_error(&file, &e, false))?
+                    }
+                };
+                load::count(Compile::Host);
                 let boot =
                     ep9_frontend::compile_script_with_completion(BOOT_SOURCE, Strictness::Strict)
                         .map_err(|e| {
                         RtError::Isolate(format!("the boot script does not compile: {e:?}"))
                     })?;
+                load::count(Compile::Host);
                 let wrap = ep9_frontend::compile(
                     &wrap_source(self.serve_main),
                     SourceOpts::module(),

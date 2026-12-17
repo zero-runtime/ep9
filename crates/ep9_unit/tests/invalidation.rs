@@ -271,12 +271,17 @@ fn module_flag_reads_both_list_forms() {
 /// gives the unit that the compile gives (the build id apart), with the same content hash. A
 /// key that an earlier text of the run gave (two files with one text) is checked once. Each
 /// entry is removed after its check, and the cache root at the end. Gives the unit count.
+///
+/// The bytecode unit of each one opens in full (`bunit::open`), and the strict script unit fits a
+/// sloppy run only if the text is strict by itself (`bunit::stale_reason`).
 fn check_corpus(name: &str, files: &[CorpusFile]) -> usize {
     let cache = open(name);
+    let host = test_host();
     let seen: Mutex<HashSet<[u8; 32]>> = Mutex::new(HashSet::new());
-    // Per file: [units, compile errors, keys seen before, files not read as UTF-8].
+    // Per file: [units, compile errors, keys seen before, files not read as UTF-8, texts with a Use
+    // Strict Directive, the ones of them that `stale_reason` is not sure of].
     let counts = par_map(files, |(path, test262)| {
-        let mut n = [0usize; 4];
+        let mut n = [0usize; 6];
         let Ok(text) = fs::read_to_string(path) else {
             n[3] = 1;
             return n;
@@ -294,6 +299,7 @@ fn check_corpus(name: &str, files: &[CorpusFile]) -> usize {
                 Request::js(Kind::CommonJs, false, &wrapped).unwrap(),
             ]
         };
+        let mut by_text = None; // the sloppy script unit is strict
         for req in &reqs {
             let key = cache.key(req);
             if !seen.lock().unwrap().insert(*key.id()) {
@@ -321,6 +327,19 @@ fn check_corpus(name: &str, files: &[CorpusFile]) -> usize {
             }
             fs::remove_file(cache.entry_path(&key)).expect("the checked entry is removed");
             n[0] += 1;
+            let bytes = bytecode_unit(&unit, req.text(), &host).encode();
+            let opened = bunit::open(&bytes, &host).outcome_name();
+            assert_eq!(opened, "load", "{} {:?}", path.display(), req.kind());
+            if req.kind() == Kind::Script && req.flags() & unit_flags::STRICT == 0 {
+                by_text = Some(unit.header.strict);
+            } else if req.kind() == Kind::Script
+                && let Some(by_text) = by_text
+            {
+                let fits = bunit::fits_text(&unit, &text, reqs[0].flags());
+                assert!(by_text || !fits, "{}", path.display());
+                n[4] += usize::from(by_text);
+                n[5] += usize::from(by_text && !fits);
+            }
         }
         n
     });
@@ -329,9 +348,12 @@ fn check_corpus(name: &str, files: &[CorpusFile]) -> usize {
     let s = cache.stats();
     println!(
         "{name}: {} files, {units} units, {errors} compile errors, {seen_before} keys seen \
-         before, {unread} files not UTF-8; {s}",
-        files.len()
+         before, {unread} files not UTF-8; {} texts with a directive, {} of them not seen; {s}",
+        files.len(),
+        sum(4),
+        sum(5)
     );
+    assert!(sum(5) * 100 <= sum(4), "the scan of the directives");
     assert_eq!((s.hit, s.store, s.drop()), (units as u64, units as u64, 0));
     // Each entry is gone: remove the root with its directories (`cc1/<build>/<2 hex>`).
     let root = cache.dir().ancestors().nth(2).expect("the cache root");
@@ -469,6 +491,9 @@ fn inv_i7_strict() {
         Some(DropReason::Flags)
     );
     assert!(!bunit::fits_text(&us, &text, strict.flags()));
+    // The strict unit for the sloppy run: the text has no directive, so it is another program.
+    assert!(!bunit::fits_text(&ut, &text, sloppy.flags()));
+    assert!(bunit::fits_text(&ut, &text, strict.flags()));
 }
 
 #[test]

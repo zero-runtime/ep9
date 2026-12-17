@@ -42,6 +42,8 @@ pub(crate) struct Shared {
     pub(crate) patterns: RefCell<crate::web::Patterns>,
     /// The HTTP servers of `Ep9.serve` (`serve.rs`; R40 W4-4): empty until the first one.
     pub(crate) serve: crate::serve::State,
+    /// The bytecode units and the `--load-stats` state (`load.rs`; R40 W3-3).
+    pub(crate) units: crate::load::Units,
 }
 
 /// The facts of the process that `process` and `node:os` show. Rust data only (rule G-1).

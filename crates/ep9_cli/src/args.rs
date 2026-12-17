@@ -5,6 +5,8 @@ use std::path::PathBuf;
 use ep9_frontend::LazyEval;
 use ep9_vm::{Dispatch, IsolateConfig};
 
+use crate::units;
+
 pub const VERSION_LINE: &str = concat!("ep9 ", env!("CARGO_PKG_VERSION"));
 
 /// [`usage_text`] adds the lines of `--lazy-eval`.
@@ -50,19 +52,17 @@ pub struct Options {
     pub source: Source,
     pub module: bool,
     pub strict: bool,
-    /// 0 = off.
-    pub gc_stress: u32,
+    pub gc_stress: u32, // 0 = off
     pub verify_heap: bool,
     pub dispatch: Dispatch,
-    /// `IsolateConfig::feedback_threshold`.
-    pub feedback_threshold: u32,
+    pub feedback_threshold: u32, // `IsolateConfig::feedback_threshold`
     pub print_bytecode: bool,
-    /// `--facts-out`: where the FactSnapshot of the main unit goes after the run.
-    pub facts_out: Option<PathBuf>,
+    pub facts_out: Option<PathBuf>, // `--facts-out`: the FactSnapshot of the main unit after the run
     pub gc_stats: GcStatsMode,
     pub stack_mib: usize,
     /// `--lazy-eval`: the lazy compiler hooks of the isolate (`lazy.rs`).
     pub lazy_eval: LazyEval,
+    pub unit: units::Flags, // `--unit`, `--unit-strict`, `--load-stats`
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -116,6 +116,7 @@ fn parse_script(argv: &[String]) -> Result<Command, String> {
         gc_stats: GcStatsMode::Off,
         stack_mib: 64,
         lazy_eval: LazyEval::DEFAULT,
+        unit: units::Flags::default(),
     };
     let mut tier = Tier::default();
     let mut it = argv.iter();
@@ -144,6 +145,11 @@ fn parse_script(argv: &[String]) -> Result<Command, String> {
             }
             "--module" => opts.module = true,
             "--strict" => opts.strict = true,
+            "--unit" => {
+                opts.unit.file = units::unit_file(it.next().ok_or("--unit needs a value")?)?
+            }
+            "--unit-strict" => opts.unit.strict = true,
+            "--load-stats" => opts.unit.stats = true,
             "--gc-stress" => opts.gc_stress = 1,
             "--verify-heap" => opts.verify_heap = true,
             "--print-bytecode" => opts.print_bytecode = true,
@@ -167,6 +173,9 @@ fn parse_script(argv: &[String]) -> Result<Command, String> {
                     .ok()
                     .filter(|n| (1..=4096).contains(n))
                     .ok_or_else(|| format!("bad --stack-size value {v:?} (1..=4096)"))?;
+            }
+            a if a.starts_with("--unit=") => {
+                opts.unit.file = units::unit_file(&a["--unit=".len()..])?;
             }
             a if a.starts_with("--gc-stress=") => {
                 let v = &a["--gc-stress=".len()..];
@@ -208,6 +217,7 @@ fn parse_script(argv: &[String]) -> Result<Command, String> {
         return Err("--module and --strict do not go together (module code is strict)".into());
     }
     opts.source = source.ok_or("no file and no -e")?;
+    opts.unit.check(&opts.source)?;
     if opts.gc_stress > 0 {
         opts.verify_heap = true;
     }
@@ -347,6 +357,18 @@ mod tests {
             run(&["-e", "1", "--facts-out=f.bin"]).unwrap().facts_out,
             Some(PathBuf::from("f.bin"))
         );
+        assert_eq!(run(&["x.js"]).unwrap().unit, units::Flags::default());
+        for args in [
+            &["--unit", "x.ep9u", "--unit-strict", "--load-stats", "x.js"][..],
+            &["x.js", "--load-stats", "--unit=x.ep9u", "--unit-strict"],
+        ] {
+            let want = units::Flags {
+                file: Some("x.ep9u".into()),
+                strict: true,
+                stats: true,
+            };
+            assert_eq!(run(args).unwrap().unit, want);
+        }
         assert_eq!(
             run(&["x.js"]).unwrap().feedback_threshold,
             IsolateConfig::default().feedback_threshold
@@ -389,6 +411,17 @@ mod tests {
         assert!(run(&["--lazy-eval", "yes", "a.js"]).is_err());
         assert!(run(&["--lazy-eval=", "a.js"]).is_err());
         assert!(run(&["a.js", "--lazy-eval"]).is_err());
+        for bad in [
+            &["--unit"][..],
+            &["--unit=", "a.js"],
+            &["--unit", "a.ep9u"],
+            &["--unit", "a.ep9u", "-e", "1"],
+            &["--unit-strict", "a.js"],
+            // The folder of units is a flag of `ep9 run`.
+            &["--unit-dir", "u", "a.js"],
+        ] {
+            assert!(run(bad).is_err(), "{bad:?}");
+        }
         assert_eq!(parse(&["--version".into()]).unwrap(), Command::Version);
         assert_eq!(parse(&["-h".into()]).unwrap(), Command::Help);
         assert_eq!(parse(&["--reprl".into()]).unwrap(), Command::Reprl);
