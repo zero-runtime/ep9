@@ -559,6 +559,19 @@ fn head_3b_the_shared_tail() {
         assert_eq!(calls.next().map(|c| c.entry), Some(entry), "{arch:?}");
         assert_eq!(calls.next(), None, "{arch:?}: 1 tail");
         assert_eq!(t.tail_jumps.len(), 2, "{arch:?}: {:?}", t.tail_jumps);
+        // The instruction before each jump sets the offset: `movz x2, #off`, `mov edx, off`.
+        for &(at, off) in &t.tail_jumps {
+            let at = at as usize;
+            let word = u32::from_le_bytes(t.desc.text[at - 4..at].try_into().expect("4 bytes"));
+            let set = match arch {
+                Arch::A64 => word >> 5 & 0xffff,
+                Arch::X64 => word,
+            };
+            assert!(
+                off > 0 && set == off,
+                "{arch:?}: the jump at {at}: {set}, not {off}"
+            );
+        }
         let table = SiteTable::parse(&t.sites).expect("sites");
         let rows: Vec<(u32, u32)> = table.iter().collect();
         let end = t.desc.text.len() as u32;

@@ -89,10 +89,12 @@ for f in binary compare nullish receiver; do
 done
 # ---- head 3b ----
 # The named store: the object, the handler, the 3 value classes against the field kinds, the
-# value that is no cell, the barrier.
+# value that is no cell, the barrier. No mutant for 3 tests whose other state T0 never makes, so no
+# script shows them: the value word of a live key is an int32 or a cell (the handler test of the
+# store, and of the lengths; a cell has no field kind in its low 5 bits), and an object with an
+# out-of-line field has its field store.
 S=$T/store.rs
 mutant h3b-store-object $S 's/self\.ops\.is_cell\(R::T0, v\.not_cell_mask, miss\)\?;//'
-mutant h3b-store-handler $S 's/self\.ops\.is_int32\(R::T1, v\.int32_tag, miss\)\?;//'
 mutant h3b-store-slots $S 's/self\.ops\.jz_bit\(R::T1, 0, slots\)\?;//'
 mutant h3b-store-kind $S 's/self\.ops\.kind_in\(R::T1, R::T2, miss\)\?;//'
 mutant h3b-store-int32-in-heap $S 's/&\[s\.int32, s\.number\]/&[s.int32, s.number, s.heap]/'

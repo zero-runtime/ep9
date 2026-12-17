@@ -1238,8 +1238,8 @@ fn the_head_2_path_is_what_runs() {
 
 /// The way of a step result 0 through the shared tail: a value whose `valueOf` or `toString` is
 /// a JS function (T0 runs its frame), a throw with a handler in the frame, and one with none,
-/// at a class I, F and S site, each the second such site of its function. The offset that the
-/// tail passes picks the handler.
+/// at a class I, F and S site, each the second such site of its function. The state in `Cx.out_*`
+/// picks the handler, not the offset that the tail passes (its bytes: `head_3b_the_shared_tail`).
 const RESULT_0: &str = "const good = {valueOf() { return 3; }, toString() { return 'a'; }};
     const bad = {valueOf() { throw 7; }, toString() { throw 8; }};
     function i1(x) { return 1 - x; }
@@ -1491,6 +1491,12 @@ fn head_3b_the_inline_store_is_what_runs() {
                 "go({b: 2}, 3); go({b: 2}, 4); go({b: 2}, 5);",
                 "3/2,4/2,5/2",
                 "3/2,4/2,5/2",
+            ),
+            (
+                "the handler cell of an add is no case cell: its target shape is where a key would be",
+                "const o = {z: 0}; (function (p) { p.a = 1; })(o); go({z: 0}, 3); go(o, 4);",
+                "3/undefined,4/undefined",
+                "3/undefined,4/undefined",
             ),
             (
                 "a setter in the place of the field",
