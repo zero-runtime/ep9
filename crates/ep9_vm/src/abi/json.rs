@@ -304,7 +304,8 @@ impl<'s> Cx<'s> {
 impl<'s> Cx<'s> {
     /// True if GetV(`v`, "toJSON") (SerializeJSONProperty step 2.a, §25.5.2.2) is surely
     /// undefined and runs no user code, so the caller can leave steps 2.a-b out for this value
-    /// now. `false` says nothing: the caller takes the steps. GC point.
+    /// now. `v` is then a plain object or an Array, so it has none of the internal slots of
+    /// step 4 and is not callable. `false` says nothing: the caller takes the steps. GC point.
     ///
     /// A human fast path (FASTDIFF row `json-no-tojson`), for a plain object or an Array that
     /// is not in dictionary mode: from the second object of a shape on, the isolate knows per

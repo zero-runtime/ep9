@@ -282,6 +282,16 @@ impl JsonShapes {
         let slots = self.slots.get_or_init(new_slots);
         // ShapeIds are 64-byte aligned offsets.
         let first = ((id >> 6).wrapping_mul(0x9E37_79B1) >> (32 - BITS)) as usize;
+        let slot = &slots[first];
+        if slot.id.get() == id {
+            return Some(slot);
+        }
+        self.slot_from(slots, first, id)
+    }
+
+    /// [`JsonShapes::slot`], past a first place that is not the one of `id`.
+    #[inline(never)]
+    fn slot_from<'a>(&self, slots: &'a [Slot; SLOTS], first: usize, id: u32) -> Option<&'a Slot> {
         for i in 0..PROBES {
             let slot = &slots[(first + i) & (SLOTS - 1)];
             match slot.id.get() {

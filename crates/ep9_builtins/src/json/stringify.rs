@@ -249,6 +249,9 @@ fn serialize_index<'s>(
 #[derive(Clone, Copy)]
 enum Resolved<'s> {
     Value(Local<'s>),
+    /// A plain object or an Array (`Cx::json_lacks_to_json`): no wrapper, no raw JSON object,
+    /// not callable, no proxy. So steps 4-10 do nothing with it, and step 11 takes it.
+    Plain(Local<'s, JsObject>),
     Raw(Local<'s, JsString>),
 }
 
@@ -264,20 +267,14 @@ fn resolve<'s>(
 ) -> JsResult<Resolved<'s>> {
     // 2. If value is an Object or value is a BigInt, then (steps a-b do nothing for an object
     //    that has no toJSON, and JSON-KEY-FAST knows most of them by the shape)
-    let has_to_json = if value.is_object() {
-        !cx.json_lacks_to_json(value)
-    } else {
-        cx.is_bigint(value)
-    };
-    if has_to_json {
-        // a. Let toJSON be ? GetV(value, "toJSON").
-        let name = *state.to_json.get_or_insert_with(|| cx.key("toJSON"));
-        let to_json = cx.get_v(value, name)?;
-        // b. If IsCallable(toJSON) is true, then set value to ? Call(toJSON, value, « key »).
-        if to_json.is_callable() {
-            let k = key.key(cx);
-            value = cx.call(to_json, value, &[k.into()])?;
+    if let Some(o) = value.as_object() {
+        if !cx.json_lacks_to_json(value) {
+            value = apply_to_json(cx, state, key, value)?;
+        } else if state.replacer_function.is_undefined() {
+            return Ok(Resolved::Plain(o));
         }
+    } else if cx.is_bigint(value) {
+        value = apply_to_json(cx, state, key, value)?;
     }
     // 3. If state.[[ReplacerFunction]] is not undefined, then set value to
     //    ? Call(state.[[ReplacerFunction]], holder, « key, value »).
@@ -321,12 +318,30 @@ fn resolve<'s>(
     Ok(Resolved::Value(value))
 }
 
+/// SerializeJSONProperty steps 2.a-b on the Object or BigInt `value`.
+fn apply_to_json<'s>(
+    cx: &mut Cx<'s>,
+    state: &mut State<'s, '_>,
+    key: Name<'s>,
+    value: Local<'s>,
+) -> JsResult<Local<'s>> {
+    // a. Let toJSON be ? GetV(value, "toJSON").
+    let name = *state.to_json.get_or_insert_with(|| cx.key("toJSON"));
+    let to_json = cx.get_v(value, name)?;
+    // b. If IsCallable(toJSON) is true, then set value to ? Call(toJSON, value, « key »).
+    if to_json.is_callable() {
+        let k = key.key(cx);
+        return cx.call(to_json, value, &[k.into()]);
+    }
+    Ok(value)
+}
+
 /// True if SerializeJSONProperty gives a text for `value` (from `resolve`), not
 /// undefined: what `write_value` gives true for. A BigInt counts: `write_value` throws its
 /// TypeError (step 10), which must not be skipped as an undefined member.
 fn has_text(cx: &Cx<'_>, value: Resolved<'_>) -> bool {
     let value = match value {
-        Resolved::Raw(_) => return true,
+        Resolved::Raw(_) | Resolved::Plain(_) => return true,
         Resolved::Value(v) => v,
     };
     value.is_null()
@@ -348,6 +363,10 @@ fn write_value<'s>(
     let value = match value {
         Resolved::Raw(s) => {
             push_string(cx, state, s)?;
+            return Ok(true);
+        }
+        Resolved::Plain(o) => {
+            serialize_container(cx, state, o)?;
             return Ok(true);
         }
         Resolved::Value(v) => v,
@@ -389,18 +408,27 @@ fn write_value<'s>(
     if let Some(o) = value.as_object()
         && !o.is_callable()
     {
-        // a. Let isArray be ? IsArray(value).
-        // b. If isArray is true, return ? SerializeJSONArray(state, value).
-        // c. Return ? SerializeJSONObject(state, value).
-        if cx.is_array_or_throw(o)? {
-            serialize_array(cx, state, o)?;
-        } else {
-            serialize_object(cx, state, o)?;
-        }
+        serialize_container(cx, state, o)?;
         return Ok(true);
     }
     // 12. Return undefined.
     Ok(false)
+}
+
+/// SerializeJSONProperty step 11 on the object `value`, which is not callable.
+fn serialize_container<'s>(
+    cx: &mut Cx<'s>,
+    state: &mut State<'s, '_>,
+    value: Local<'s, JsObject>,
+) -> JsResult<()> {
+    // a. Let isArray be ? IsArray(value).
+    // b. If isArray is true, return ? SerializeJSONArray(state, value).
+    // c. Return ? SerializeJSONObject(state, value).
+    if cx.is_array_or_throw(value)? {
+        serialize_array(cx, state, value)
+    } else {
+        serialize_object(cx, state, value)
+    }
 }
 
 /// The cycle check and push of SerializeJSONObject and SerializeJSONArray steps 1-2, after
