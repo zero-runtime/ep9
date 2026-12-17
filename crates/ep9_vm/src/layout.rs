@@ -697,3 +697,27 @@ pub const REALM_GLOBAL_LEXICAL: u32 = crate::object::realmf::GLOBAL_LEXICAL as u
 /// IC_LAYOUT. The handler kind of a data property of the global object (`ic::hk::GLOBAL`); its
 /// [`IC_HANDLER_REF`] is the shape of the lexical record it was made under.
 pub const IC_HANDLER_GLOBAL: i32 = crate::ic::hk::GLOBAL;
+
+// ---- the named store and the length loads of T1 S6 head 3b ----
+// Appended at the end, so no line above moves. Facts that exist already: no version moves.
+// `tests::layout5` proves them on `field_rep::handler_fits` and on live cells.
+/// IC_LAYOUT. Smi handler kind of a store site: a field in the object that holds int32 values
+/// only (`ic::smi::FIELD_INT32_IN_OBJECT`). This kind and the 2 below plus 1: the same field out
+/// of line. A value that does not fit the field is a miss.
+pub const SMI_FIELD_INT32_IN_OBJECT: i32 = smi::FIELD_INT32_IN_OBJECT;
+/// IC_LAYOUT. The same for a field that holds numbers only (`ic::smi::FIELD_NUMBER_IN_OBJECT`).
+pub const SMI_FIELD_NUMBER_IN_OBJECT: i32 = smi::FIELD_NUMBER_IN_OBJECT;
+/// IC_LAYOUT. The same for a field that holds no number (`ic::smi::FIELD_HEAP_IN_OBJECT`).
+pub const SMI_FIELD_HEAP_IN_OBJECT: i32 = smi::FIELD_HEAP_IN_OBJECT;
+/// BARRIER_VERSION. The byte of a cell header that the barrier compares with the threshold
+/// ([`HEAP_BARRIER_THRESHOLD`]).
+pub const GC_STATE_BYTE: u32 = ep9_value::Word0::GC_STATE_OFFSET as u32;
+/// IC_LAYOUT. Smi handler kind: the `length` of a string receiver (`ic::smi::STRING_LENGTH`).
+pub const SMI_STRING_LENGTH: i32 = smi::STRING_LENGTH;
+/// OBJECT_LAYOUT. A string cell: its length in code units (a u32), for every string kind.
+pub const STRING_LENGTH: u32 = crate::string::strf::LENGTH as u32;
+/// OBJECT_LAYOUT. The last string kind; the string kinds are 1 to this one.
+pub const KIND_STRING_LAST: u8 = crate::kinds::EXT_UTF16.get();
+// A field offset is a multiple of 8, so bits 4 to 6 of a smi field handler are 0: native code
+// tests the kind with the low 5 bits as a shift count.
+const _: () = assert!(obj::FIXED.is_multiple_of(8) && crate::shape::slf::DATA.is_multiple_of(8));
