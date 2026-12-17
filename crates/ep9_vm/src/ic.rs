@@ -1480,7 +1480,7 @@ pub(crate) fn skip_global_miss(rt: &Runtime, v: u64, i: u32) -> bool {
 // ---- recording -------------------------------------------------------------------------------
 
 /// A new IC_HANDLER cell: `chain` at +16 (a validity cell, undefined or int32 0). GC point.
-fn new_handler(rt: &Runtime, kind: i32, chain: u64, r: u64, location: i32) -> u64 {
+pub(crate) fn new_handler(rt: &Runtime, kind: i32, chain: u64, r: u64, location: i32) -> u64 {
     let c = rt.alloc(kind::IC_HANDLER, hc::SIZE);
     init(c, hc::KIND, int32_bits(kind));
     init(c, hc::CELL, chain);
@@ -3348,4 +3348,39 @@ pub(crate) fn prefixed_mega_store(
         HANDLER_STORE_HITS.with(|c| c.set(c.get() + 1));
     }
     done
+}
+
+/// `tier-stats`: the IC state of slot `slot` of the vector of `fi` for the object `o`
+/// (`tier::named_step_counts` has the list). Not a GC point.
+#[cfg(feature = "tier-stats")]
+pub(crate) fn named_state(fi: &FunctionInfo, o: u64, slot: u32) -> usize {
+    let Some((key, value)) = entry(fi, slot).filter(|_| is_cell_bits(o)) else {
+        return 0;
+    };
+    if key == HOLE && value == MEGA {
+        return 13;
+    }
+    let Some(h) = handler_for(key, value, shape_id(o)) else {
+        return 0;
+    };
+    if key == HOLE {
+        return 12;
+    }
+    if is_i32(h) {
+        return match int32_of(h) & smi::KIND_MASK {
+            smi::FIELD_IN_OBJECT => 1,
+            smi::FIELD_OUT_OF_LINE => 2,
+            k if smi::is_checked(k) => 4 - (k & 1) as usize,
+            smi::ARRAY_LENGTH => 5,
+            smi::STRING_LENGTH => 6,
+            _ => 11,
+        };
+    }
+    match rd_i32(cell(h), hc::KIND) {
+        hk::PROTO_LOAD if kind::is_string(o) => 8,
+        hk::PROTO_LOAD => 7,
+        hk::MISSING => 9,
+        hk::ADD => 10,
+        _ => 11,
+    }
 }

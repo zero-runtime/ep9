@@ -798,3 +798,25 @@ impl<'t> TierCx<'t> {
 pub fn step_counts() -> [u64; 256] {
     crate::interp::dsl::step_counts()
 }
+
+// ---- T1 S6 head 3b: the named steps of T1 code by IC state -----------------------------------
+
+/// The named loads, stores and defines in [`step_counts`] (in this order; the opcode after a
+/// prefix counts too) by the IC state that the step found: the totals of the process. Zeros in
+/// each build that is not a [`STATS`] build.
+///
+/// | State | The site for the shape of the object |
+/// |---|---|
+/// | 0 | no case (or no object, no vector) |
+/// | 1, 2 | a plain field: in the object, out of line |
+/// | 3, 4 | a field with a checked representation: in the object, out of line |
+/// | 5, 6 | the length of an Array, of a string |
+/// | 7, 8 | a field of a prototype: of an object, of a string |
+/// | 9 | a key that no object has |
+/// | 10 | an add of a property |
+/// | 11 | another handler (an accessor, a dictionary, the slow path) |
+/// | 12 | a case of a polymorphic site |
+/// | 13 | a megamorphic site |
+pub fn named_step_counts() -> [[u64; 14]; 3] {
+    crate::interp::dsl::named_step_counts()
+}

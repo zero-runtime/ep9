@@ -1057,3 +1057,152 @@ fn t1_step_tier_stats_counts_the_steps_by_opcode() {
         assert!(after[i] - before[i] >= n, "byte {i}: {n} steps");
     }
 }
+
+// ---- tier-stats: the named steps by IC state (T1 S6 head 3b) ---------------------------------
+
+/// `tier::named_step_counts`: each IC state of a load, a store and a define site counts at its
+/// place, an instruction after a prefix too, and no other instruction counts. Zeros without the
+/// feature.
+#[test]
+fn t1_step_tier_stats_counts_the_named_steps_by_state() {
+    if !tier::STATS {
+        assert_eq!(tier::named_step_counts(), [[0; 14]; 3]);
+        return;
+    }
+    #[cfg(feature = "tier-stats")]
+    super::t1_lean::guarded_for(30, named_states);
+}
+
+#[cfg(feature = "tier-stats")]
+fn named_states() {
+    use crate::frame::{HEADER, HOLE, int32_bits, native_of, slot};
+    use crate::ic::{hk, new_handler, pc};
+    use crate::interp::dsl;
+    use ep9_bytecode::FeedbackSlotKind;
+
+    // `ld(x)`, `st(x)`, `df(x)`, and a store to a register that needs a prefix.
+    let one = |name: &str, op: u8| {
+        let mut a = Asm::new(meta(name, 1, 0, 0, 0));
+        let x = a.b.parameter(0);
+        let k = a.b.string_constant("p");
+        let far = a.b.new_register_list(200).get(199);
+        match op {
+            0 => _ = a.get_named(x, "p"),
+            1 => _ = a.b.lda_smi(1).set_named_property(x, k, a.set_named),
+            2 => {
+                let s = a.b.feedback_slot(FeedbackSlotKind::DefineNamedOwn);
+                a.b.lda_smi(1).define_named_own_property(x, k, s);
+            }
+            _ => {
+                _ =
+                    a.b.ldar(x)
+                        .star(far)
+                        .set_named_property(far, k, a.set_named)
+            }
+        }
+        a.b.return_();
+        a
+    };
+    let names = ["ld", "st", "df", "wd"];
+    let mut sc = Asm::script(0);
+    let (f, o) = (sc.f, sc.b.new_register());
+    for (i, name) in names.iter().enumerate() {
+        let c = sc.b.function_constant(FunctionId(i as u32 + 1));
+        sc.b.create_closure(c, sc.closure, 0).star(f);
+        sc.sta_global(name);
+        sc.b.create_empty_object_literal().star(o);
+        sc.b.call_undefined_receiver1(f, o, sc.call);
+    }
+    sc.b.create_empty_object_literal();
+    sc.sta_global("o");
+    sc.lda_str("s").sta_global("s");
+    sc.b.lda_undefined().return_();
+    let mut all = vec![sc.finish()];
+    all.extend((0..).zip(names).map(|(i, n)| one(n, i).finish()));
+    let mut iso = isolate(crate::IsolateConfig {
+        feedback_threshold: 0,
+        ..config(Dispatch::DEFAULT, false)
+    });
+    iso.with_cx_checkpoint(|cx| cx.run_script(unit("", all), "named.js").map(|_| ()))
+        .unwrap();
+    let g = |n: &str| iso.global_raw(n).unwrap().to_bits();
+    let (o, s) = (g("o"), g("s"));
+    // SAFETY: `o` is a live object of `iso`, which runs nothing.
+    let id = unsafe { *((o as usize + layout::SHAPE_ID_BYTE as usize) as *const u32) };
+    let key = |x: u64| int32_bits(if x == o { id as i32 } else { 0 });
+    let smi = |k: i32| int32_bits(k | 24 << 4);
+    let cell = |k: i32| new_handler(&iso.rt, k, UNDEFINED, UNDEFINED, 0);
+    let poly = iso.rt.alloc(crate::kinds::POLY_IC, pc::SIZE);
+    for (i, w) in [int32_bits(8), smi(1), key(o), smi(1)]
+        .into_iter()
+        .enumerate()
+    {
+        crate::object::init(poly, pc::CASES + 8 * i, w);
+    }
+    let poly = poly.to_value().to_bits();
+    // (the object, the key half, the value half, the state).
+    let mut rows = vec![
+        (UNDEFINED, key(o), smi(1), 0),
+        (o, int32_bits(8), smi(1), 0),
+        (o, UNDEFINED, UNDEFINED, 0),
+        (s, key(s), smi(4), 6),
+        (o, key(o), cell(hk::PROTO_LOAD), 7),
+        (s, key(s), cell(hk::PROTO_LOAD), 8),
+        (o, key(o), cell(hk::MISSING), 9),
+        (o, key(o), cell(hk::ADD), 10),
+        (o, key(o), cell(hk::GETTER), 11),
+        (o, HOLE, poly, 12),
+        (s, HOLE, poly, 0),
+        (o, HOLE, crate::ic::MEGA, 13),
+    ];
+    let kinds = [
+        (1, 1),
+        (2, 2),
+        (3, 5),
+        (5, 11),
+        (9, 3),
+        (10, 4),
+        (11, 3),
+        (12, 4),
+        (13, 3),
+        (14, 4),
+    ];
+    rows.extend(kinds.map(|(k, state)| (o, key(o), smi(k), state)));
+    for (name, class) in names.into_iter().zip([0, 1, 2, 1]) {
+        let fi = info(&iso, name);
+        let v = crate::feedback::vector(fi).expect("the function ran");
+        // SAFETY: the bytecode of `fi`.
+        let code = unsafe { core::slice::from_raw_parts(fi.code, fi.code_len as usize) };
+        let insns: Vec<_> = ep9_bytecode::Instructions::new(code)
+            .map(Result::unwrap)
+            .collect();
+        for &(x, k, h, state) in &rows {
+            // A frame of `fi` with `x` in its parameter and in each register.
+            let mut frame = [x; 1 + HEADER + 256];
+            let fp = 2 + HEADER;
+            frame[fp.wrapping_add_signed(slot::FUNCTION_INFO)] = native_of(core::ptr::from_ref(fi));
+            let mut named = 0;
+            for insn in &insns {
+                if insn.operand_count() > 2 {
+                    crate::feedback::set_slot(&iso.rt, v, insn.operand(2) as u32, k, h);
+                }
+                let before = tier::named_step_counts();
+                // SAFETY: an instruction of `fi` with its frame.
+                let got = unsafe {
+                    let (pc, fp) = (
+                        fi.code.add(insn.offset as usize),
+                        frame.as_mut_ptr().add(fp),
+                    );
+                    dsl::count_step_at(*pc, pc, fp);
+                    dsl::named_site(pc, fp)
+                };
+                let Some(got) = got else { continue };
+                named += 1;
+                assert_eq!(got, (class, state), "{name}: {k:#x} {h:#x}");
+                // Other tests count too.
+                assert!(tier::named_step_counts()[class][state] > before[class][state]);
+            }
+            assert_eq!(named, 1, "{name}");
+        }
+    }
+}
