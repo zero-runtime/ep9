@@ -375,6 +375,77 @@ fn a_private_define_hits_the_add_transition() {
     });
 }
 
+/// U15: an add with no room in the SLOTS cell takes its case too. The cold body misses, and the
+/// runtime call grows the cell as the own operation does (`ic::grow_add`), so each object after the
+/// first one hits and makes no ADD cell: an object that is full in place, and an Array, which holds
+/// no named property in place. A value that does not fit the new field grows nothing that way.
+#[test]
+#[ignore = "fails before the fix of the add with no room (review finding A-A1)"]
+fn an_add_with_no_room_grows_the_slots_cell_and_hits() {
+    use super::ic::grow_adds as grown;
+    /// The capacity of the SLOTS cell of `o` (0 if it has none).
+    fn room(o: u64) -> i32 {
+        match object::rd(object::cell(o), object::obj::SLOTS) {
+            UNDEFINED => 0,
+            s => object::rd_i32(object::cell(s), shape::slf::CAPACITY),
+        }
+    }
+    each(|p| {
+        for array in [false, true] {
+            let make = |p: &mut P| {
+                let o = if array {
+                    object::new_array(p.rt(), 2)
+                } else {
+                    p.object(p.in_place())
+                };
+                p.keep(o)
+            };
+            let objs = [0; 4].map(|_| make(p));
+            let ks = [0; 9].map(|_| {
+                let k = p.name("#x");
+                p.keep(k)
+            });
+            let all = grown();
+            for (j, &k) in ks.iter().enumerate() {
+                let old = room(objs[0]);
+                for (i, &o) in objs.iter().enumerate() {
+                    let before = grown();
+                    let did = if i == 0 { FILL } else { HIT };
+                    p.def(o, k, int((10 * j + i) as i32), did);
+                    // The own add of the first object gives the capacity and the shape.
+                    assert_eq!(room(o), room(objs[0]));
+                    assert_eq!(shape::shape_of(o), shape::shape_of(objs[0]));
+                    if !p.stress {
+                        let grew = i > 0 && room(o) > old;
+                        assert_eq!(grown() - before, u32::from(grew), "field {j}, object {i}");
+                    }
+                }
+            }
+            // Each collection empties the table, but an entry lives up to the next add: some of
+            // the adds grow through a case under GC stress too (a collection in the growth).
+            assert!(grown() > all, "no add grew through a case");
+            for (i, &o) in objs.iter().enumerate() {
+                for (j, &k) in ks.iter().enumerate() {
+                    let v = int((10 * j + i) as i32);
+                    assert_eq!(props::own_get(o, k), Some((v, attr::WRITABLE)));
+                }
+            }
+            // A double does not fit the int32 field of the case: the own operation widens the
+            // field and grows the cell. The new case takes a double, with the growth.
+            let k = p.name("#y");
+            let [a, b, c] = [0; 3].map(|_| make(p));
+            let d = Value::number(0.5).to_bits();
+            p.def(a, k, int(1), FILL);
+            let before = grown();
+            p.def(b, k, d, FILL);
+            assert_eq!(grown(), before, "a value that does not fit");
+            p.def(c, k, d, HIT);
+            assert!(p.stress || grown() == before + 1);
+            assert_eq!(room(b), room(c));
+        }
+    });
+}
+
 /// U4: a second add and a missing name throw as before, on a site that just hit, and fill
 /// nothing.
 #[test]
@@ -557,12 +628,18 @@ fn receivers_and_adds_with_no_case() {
             p.get(o, k2, int(2), FILL);
         }
         p.throws("get", &[child, k], READ);
-        // SetFunctionName (flags 0x03).
+        // SetFunctionName (flags 0x03) takes no case and makes none, also where the same add with
+        // flags 0x02 has one, which hits just before.
+        let first = p.object(2);
+        let from = shape::shape_of(first);
+        p.def(first, k, int(0), FILL);
         for i in 0..3 {
-            let o = p.object(2);
-            let from = shape::shape_of(o);
+            let (o, q) = (p.object(2), p.object(2));
+            p.def(q, k, int(i), HIT);
+            let h = p.entry(PrivateOp::Define, from, k);
             p.did("defName", &[o, k, int(i)], Ok(int(i)), MISS);
-            assert_eq!(p.entry(PrivateOp::Define, from, k), None);
+            assert_eq!(p.entry(PrivateOp::Define, from, k), h);
+            assert_eq!(shape::shape_of(o), shape::shape_of(q));
             p.get(o, k, int(i), if i == 0 { FILL } else { HIT });
         }
     });

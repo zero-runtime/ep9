@@ -551,6 +551,16 @@ fn bit_0_names_an_anonymous_function_from_the_key() {
         ok(iso, "defName", &[o, k, f8]);
         assert_eq!(function_name(iso, f8), "#x");
         assert_eq!(ok(iso, "get", &[o, k]).to_bits(), f8.to_bits());
+        // The same where the add has a case in the cache of private names (`ic/private.rs`; the
+        // second `def` hits it): bit 0 takes no case, so the function gets its name.
+        let [p0, p1, p2] = [0; 3].map(|_| obj(iso));
+        let [g0, g1] = [0; 2].map(|_| ok(iso, "anon", &[]));
+        ok(iso, "def", &[p0, k, g0]);
+        ok(iso, "def", &[p1, k, g0]);
+        ok(iso, "defName", &[p2, k, g1]);
+        assert_eq!(function_name(iso, g0), "");
+        assert_eq!(function_name(iso, g1), "#x");
+        assert_eq!(ok(iso, "get", &[p2, k]).to_bits(), g1.to_bits());
         // A failed define on a non-object throws before naming.
         let f9 = ok(iso, "anon", &[]);
         assert_eq!(
