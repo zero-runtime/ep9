@@ -1161,7 +1161,7 @@ fn note_proto_index_key_is_the_one_writer() {
                     "Static(NO_ELEMENTS_INITIAL_PROTOTYPES)",
                     "note_initial_set_proto(",
                     "note_initial_prototypes(",
-                    "with_proto(",
+                    "shape::with_proto(",
                 ] {
                     if code.contains(call) && !code.contains("fn ") {
                         initial.push(format!("{rel}: {call}"));
@@ -1190,7 +1190,7 @@ fn note_proto_index_key_is_the_one_writer() {
         [
             "fuse.rs: Static(NO_ELEMENTS_INITIAL_PROTOTYPES)",
             "object.rs: note_initial_set_proto(",
-            "object.rs: with_proto(",
+            "object.rs: shape::with_proto(",
             "realm.rs: note_initial_prototypes(",
         ],
         "the pop sites of fuse 11 and the list of initial prototypes"
@@ -1554,8 +1554,9 @@ fn push_store_and_read(cx: &mut crate::interp::Cx, inherited: Option<u64>) {
     }
     let o = object::new_plain_object(cx.rt());
     for i in 0..10 {
+        // After a walk the new key is in the property storage, not in the elements store.
         property::set_keyed(cx, o, int(i), int(i), true).unwrap();
-        assert_eq!(object::element_get(o, i as u32), Some(int(i)));
+        assert_eq!(property::get_keyed(cx, o, int(i)).unwrap(), int(i));
     }
     let g = object::new_array(cx.rt(), 0);
     assert!(object::array_set_length(cx.rt(), g, 10));

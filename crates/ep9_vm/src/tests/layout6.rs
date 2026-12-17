@@ -499,7 +499,7 @@ fn the_fuse_layout_and_the_realm_fuses_root() {
             assert_eq!(kind_byte(cv), layout::KIND_FUSE);
         }
         let words: Vec<u32> = (0..n).map(|i| read(cv, i)).collect();
-        assert_eq!(words, [0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0]);
+        assert_eq!(words, [0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
     });
 }
 
