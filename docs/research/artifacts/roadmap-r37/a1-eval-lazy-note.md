@@ -98,8 +98,10 @@ rule" and the 4 programs with no eval text are from 2 commits before it.
 | 1 MB text, 1 function called | **1.398** | 1.103 | - |
 | 1 MB text, 2,000 functions, all called | **1.390: above** | 1.103 | 1.35 |
 | 1 MB text, 200 functions with 9 inner ones each, all called | **1.367: above** | 1.064 | 1.35 |
+| 4 MiB in texts of 16, 64 or 256 KiB, all called | **1.384 to 1.386** | **1.190 to 1.213** | - |
+| the same texts, no function called | 0.555 to 0.558 | 0.767 to 0.825 | - |
 | 10,000 texts of 2 small functions, all called | 1.001 | 1.001 | 1.10 |
-| the same, before the size rule | **1.573: above** | **1.526: above** | 1.10 |
+| the 10,000 small texts, before the size rule | **1.573: above** | **1.526: above** | 1.10 |
 | Basic, Box2D, js-tokens, FlightPlanner (no eval text) | 1.000 | - | - |
 
 ```
@@ -123,7 +125,8 @@ text of any size >= 16 KiB           eager        lazy (on)
   2.7 MB, and its instruction count is the same with and without the size rule (8,163 and 8,160 M off,
   2,928 M on).
 - Memory kept by the front end: 0 bytes (no arena cache). The VM keeps U, and after a call U and E, each
-  with its copy of the text; units are not freed.
+  with its copy of the text; units are not freed. So the peak RSS grows with the number of called texts:
+  1.10 for 1 text of 1 MB, 1.21 for 4 MiB of texts.
 
 ## The checks
 
