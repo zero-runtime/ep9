@@ -1124,3 +1124,40 @@ fn switch_on_generator_state_keeps_the_accumulator() {
     ok(&r);
     assert_eq!(r.output, ["7", "false", "7", "true"]);
 }
+
+/// GENERATOR-OPS: `GenRegs::set_each` stores what `set` stores, with the barrier's slow path (the
+/// threshold at MARKING: each host fires) and without it; `take_each` gives the slots in order
+/// and leaves undefined; a range past the cell panics and changes nothing.
+#[test]
+fn the_copies_of_a_suspend_and_a_resume_keep_the_slots() {
+    use ep9_heap::barrier::threshold;
+    on_big_stack(|| {
+        let mut iso = isolate(config(Dispatch::DEFAULT, false));
+        iso.with_cx(|cx| {
+            let held: Vec<u64> = (0..5).map(|_| cx.new_object().bits()).collect();
+            let rt = cx.inner().rt();
+            let null = crate::frame::NULL;
+            let g = object::new_generator(rt, null, UNDEFINED, null, null, genf::MODE_SYNC, 7);
+            let regs = object::gen_regs(g).unwrap();
+            for t in [threshold::OFF, threshold::MARKING] {
+                rt.heap.barrier().set_threshold(t);
+                regs.set_each(rt, 2, held.len(), |i| held[i]);
+                rt.heap.barrier().set_threshold(threshold::OFF);
+                let saved: Vec<u64> = (0..regs.len()).map(|i| regs.get(i)).collect();
+                assert_eq!(saved[0], UNDEFINED);
+                assert_eq!(saved[2..], held, "threshold {t}");
+                for (at, n) in [(3, 5), (8, 0), (1, usize::MAX)] {
+                    let past = std::panic::AssertUnwindSafe(|| regs.take_each(at, n, |_, _| {}));
+                    assert!(std::panic::catch_unwind(past).is_err(), "{at} + {n}");
+                }
+                let mut taken = Vec::new();
+                regs.take_each(2, held.len(), |i, v| taken.push((i, v)));
+                let want: Vec<(usize, u64)> = held.iter().copied().enumerate().collect();
+                assert_eq!(taken, want);
+                assert!((2..regs.len()).all(|i| regs.get(i) == UNDEFINED));
+            }
+            Ok(())
+        })
+        .unwrap();
+    });
+}

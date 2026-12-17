@@ -1878,6 +1878,48 @@ pub(crate) fn new_slot_object_from<const N: usize>(
     o.to_value().to_bits()
 }
 
+/// The copies of a suspend and a resume (GENERATOR-OPS, R35 B8): one bounds check, then a plain
+/// loop. No GC point.
+impl GenRegs {
+    /// The slots `at .. at + n`.
+    #[inline(always)]
+    fn range<'a>(self, at: usize, n: usize) -> &'a [Slot] {
+        let fits = at.checked_add(n).is_some_and(|end| end <= self.len);
+        assert!(fits, "generator slots {at} + {n} out of range");
+        // SAFETY: the view is of a live ELEMENTS cell with `len` Value slots from `DATA`.
+        unsafe { self.cell.slots(elems::DATA + 8 * at, n) }
+    }
+
+    /// Stores `v(i)` in slot `at + i` for each `i < n`, with the barrier. `v` must not be a GC
+    /// point: the host's state is read once for all the stores (the emitter rule of
+    /// `ep9_heap::barrier`).
+    #[inline(always)]
+    pub fn set_each(self, rt: &Runtime, at: usize, n: usize, v: impl Fn(usize) -> u64) {
+        let (slots, state) = (self.range(at, n), rt.heap.barrier());
+        // SAFETY: the cell is live, as in `wr`.
+        let host = unsafe { self.cell.header() };
+        if host.gc_state() <= state.threshold() {
+            for (i, s) in slots.iter().enumerate() {
+                s.set(host, val(v(i)), state);
+            }
+        } else {
+            for (i, s) in slots.iter().enumerate() {
+                // `Slot::set` with the test that failed above.
+                s.init(val(v(i)));
+            }
+        }
+    }
+
+    /// Gives each slot `at + i` (`i < n`) to `f` and stores undefined in it (E1: no barrier).
+    #[inline(always)]
+    pub fn take_each(self, at: usize, n: usize, mut f: impl FnMut(usize, u64)) {
+        for (i, s) in self.range(at, n).iter().enumerate() {
+            f(i, s.bits());
+            s.init(val(UNDEFINED));
+        }
+    }
+}
+
 /// A new ELEMENTS cell of the `N` Values `v`: [`new_list`] and its stores in one step, with one
 /// E2 mode test for all of them (`arguments::InitStores`). The records of `jobs.rs` use it.
 /// GC point: `v` lives in Rust locals (CSS).

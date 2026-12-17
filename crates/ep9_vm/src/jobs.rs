@@ -351,7 +351,7 @@ pub(crate) mod job {
     pub const REJECT_REACTION: i32 = 6;
 
     /// The kind of a reaction job.
-    pub const fn reaction(reject: bool) -> i32 {
+    pub(crate) const fn reaction(reject: bool) -> i32 {
         if reject {
             REJECT_REACTION
         } else {
