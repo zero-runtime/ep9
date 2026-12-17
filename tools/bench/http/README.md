@@ -15,6 +15,8 @@ b0.mjs       B0, one run: `await app.fetch(new Request(...))`, us per call (node
 b0-run.mjs   B0 cells (paired rounds) and the B0 summary
 b0-tiers.mjs the tier trace of the B0 loop on node (when V8 stops making new code; not a read)
 serve-node.mjs  the node side of N0: @hono/node-server 2.1.13 serve(app.fetch), default options
+serve-ep9.mjs   the ep9 side (R40 W4-4): Ep9.serve({ fetch: app.fetch, port, hostname })
+serve-check.mjs the answers of the app on every route: node, Ep9.serve and ep9rt --port
 n0.mjs       N0 rounds (oha), the headroom check, the summary (the R40 3.7 rule), check, cp0
 hello/       the hello server (tokio 1.54.2 current-thread + httparse 1.10.1; own workspace)
 *.test.mjs   the kit tests (node --test); testdata/ holds their fakes and a real oha JSON
@@ -181,3 +183,10 @@ node tools/bench/http/n0.mjs cp0 --b0 B0_SUMMARY_JSON --n0 N0_SUMMARY_JSON [--b0
 - `bash scripts/http-bench-check.sh n0 <hello path>` is the check run of the VM queue: the N0
   tests, the route checks, tiny rounds and headroom runs ("CHECK RUN, NOT A READ"). The read
   runs only as a VM job after its prereg row (HTTP-N0-PREREG-3).
+- `bash scripts/http-bench-check.sh serve <ep9rt path>` is the check run of the ep9 server (R40
+  W4-4): `n0.mjs check` with `serve-node.mjs` and `ep9rt serve-ep9.mjs` on HR1 to HR5, then
+  `serve-check.mjs --ep9rt <path>`: the node server, `ep9rt serve-ep9.mjs` and `ep9rt --port <n>
+  app.mjs` (the default-export rule) on `/health`, the 20 routes and HR1 to HR5. Every answer must
+  equal its line of `crates/ep9_rt/tests/hono/serve/bench-app.expect` (status, Content-Type, header
+  names, body bytes). `bash scripts/http-bench-check.sh serve-expect` writes that file from the node
+  server (node v24.22.1 only) and prints it. No time is read.
