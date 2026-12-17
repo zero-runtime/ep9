@@ -938,10 +938,6 @@ embed (not core): pub const COMPARE_HINT_NULLISH: u32
 embed (not core): pub const COMPARE_HINT_NUMBER: u32
 embed (not core): pub const COMPARE_HINT_RECEIVER: u32
 embed (not core): pub const CX_REALM: usize
-embed (not core): pub const GC_STATE_BYTE: u32
 embed (not core): pub const IC_HANDLER_GLOBAL: i32
-embed (not core): pub const KIND_FIRST_RECEIVER: u8
-embed (not core): pub const KIND_LAST_RECEIVER: u8
-embed (not core): pub const KIND_POLY_IC: u8
 embed (not core): pub const PROFILE_WINDOW_FLOOR: i64
 embed (not core): pub const REALM_GLOBAL_LEXICAL: u32

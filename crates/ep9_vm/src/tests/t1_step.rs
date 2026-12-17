@@ -1028,7 +1028,7 @@ fn t1_step_entries_refuse_an_offset_inside_an_instruction() {
 /// after them. Without the feature it stays 0.
 #[test]
 fn t1_step_tier_stats_counts_the_steps_by_opcode() {
-    let (before, after, log) = on_big_stack(|| {
+    let (before, after, log) = super::t1_lean::guarded_for(30, || {
         MODE.set((Calls::Step, Jumps::Stay));
         FAULT.set(Fault::None);
         let mut iso = loaded(Dispatch::DEFAULT, false, true);

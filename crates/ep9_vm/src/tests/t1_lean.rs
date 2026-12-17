@@ -14,6 +14,7 @@
 //! |---|---|
 //! | `t1_lean_steps_give_the_t0_results_and_facts` | for each hot opcode and each lean call, in form N and form T and in both feedback modes, in the record window, outside it and with a budget that runs out: the results, the exceptions and the feedback slots of T0; and, after each step, the kind of the result and the budget of the generic step |
 //! | `t1_lean_tables_name_the_hot_opcodes` | each table has a lean function for exactly its opcodes (the step table: and the 2 prefixes); every other byte is generic |
+//! | `t1_lean_a_keyed_hit_records_above_the_window_floor` | `layout::PROFILE_WINDOW_FLOOR`, the fact that the inline keyed load of T1 reads: a hit at that budget records nothing and a hit 1 unit above it does, in T0 and in the lean step |
 //! | `t1_lean_calls_on_a_full_stack_throw` | a lean call whose frame does not fit: the RangeError of the generic call |
 //! | `t1_lean_entries_refuse_an_offset_past_the_code` | entries 14, 18 and 19 with an `off` at or past the end of the code give the internal error, in every build |
 
@@ -680,19 +681,27 @@ fn text(iso: &Isolate, r: Result<Value, crate::Exception>) -> String {
     }
 }
 
-/// [`run`] on a thread with a 512 MiB stack (a debug build makes no tail call) and a time guard
-/// of 120 s.
-fn guarded(d: Dispatch, feedback: Feedback, who: Who) -> Out {
+/// Runs `f` on a thread with a 512 MiB stack (a debug build makes no tail call); fails the test
+/// if it has no result after `secs` seconds.
+pub(super) fn guarded_for<T: Send + 'static>(
+    secs: u64,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> T {
     let (tx, rx) = std::sync::mpsc::channel();
     let t = std::thread::Builder::new()
         .stack_size(512 << 20)
-        .spawn(move || _ = tx.send(run(d, feedback, who)))
+        .spawn(move || _ = tx.send(f()))
         .unwrap();
-    match rx.recv_timeout(std::time::Duration::from_secs(120)) {
+    match rx.recv_timeout(std::time::Duration::from_secs(secs)) {
         Ok(v) => v,
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!("no result after 120 s"),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!("no result after {secs} s"),
         Err(_) => std::panic::resume_unwind(t.join().unwrap_err()),
     }
+}
+
+/// [`run`] with a time guard of 120 s.
+fn guarded(d: Dispatch, feedback: Feedback, who: Who) -> Out {
+    guarded_for(120, move || run(d, feedback, who))
 }
 
 fn same(what: &str, got: &[String], want: &[String]) {
@@ -777,11 +786,56 @@ fn t1_lean_tables_name_the_hot_opcodes() {
 }
 
 #[test]
+fn t1_lean_a_keyed_hit_records_above_the_window_floor() {
+    let floor = layout::PROFILE_WINDOW_FLOOR;
+    for lean in [false, true] {
+        // The budget at the load (the function uses no unit after it), and the slot of the site.
+        let seen = guarded_for(60, move || {
+            let hit = |budget| {
+                let c = IsolateConfig {
+                    feedback_threshold: 0,
+                    ..config(Dispatch::DEFAULT, false)
+                };
+                let mut iso = crate::tests::isolate(c);
+                iso.with_cx_checkpoint(|cx| cx.run_script(program(), "lean.js").map(|_| ()))
+                    .unwrap();
+                if lean {
+                    let start = code_n as *const () as usize;
+                    // SAFETY: as in `run`.
+                    let r = unsafe {
+                        let (fi, kind) = (info(&iso, "t0"), DispatchKind::Baseline);
+                        install_code_form(&iso.rt, fi, kind, CodeForm::Nested, start..start + 1)
+                    };
+                    r.unwrap();
+                }
+                // `arr[1]` with the first function of the first hot opcode, `GetKeyedProperty`.
+                let f = iso.global_raw("t0").unwrap();
+                let args = [iso.global_raw("arr").unwrap(), Value::int32(1)];
+                iso.cx.budget = budget;
+                let v = iso.call_raw(f, Value::UNDEFINED, &args).unwrap();
+                assert_eq!(v.as_int32(), Some(2));
+                (iso.cx.budget, slots(&iso, "t0"))
+            };
+            (floor - 1..floor + 4).map(hit).collect::<Vec<_>>()
+        });
+        let at = |budget| seen.iter().find(|s| s.0 == budget).map(|s| &s.1);
+        let (none, some) = (at(floor).unwrap(), at(floor + 1).unwrap());
+        assert_ne!(none, some, "lean {lean}: the edge of the window");
+        for (budget, slots) in &seen {
+            let want = if *budget > floor { some } else { none };
+            assert_eq!(slots, want, "lean {lean}: budget {budget}");
+        }
+        let empty = word(crate::frame::int32_bits(0));
+        assert!(none.iter().all(|s| s.ends_with(&empty)), "{none:?}");
+    }
+}
+
+#[test]
 fn t1_lean_calls_on_a_full_stack_throw() {
     if form_ok(DispatchKind::Baseline, CodeForm::Threaded).is_err() {
         return;
     }
-    let r = crate::tests::on_big_stack(|| {
+    let r = guarded_for(30, || {
         // Only a threaded dispatch runs form T code.
         let mut iso = crate::tests::isolate(config(Dispatch::Sibling, false));
         iso.with_cx_checkpoint(|cx| cx.run_script(program(), "lean.js").map(|_| ()))
@@ -819,7 +873,7 @@ fn t1_lean_calls_on_a_full_stack_throw() {
 
 #[test]
 fn t1_lean_entries_refuse_an_offset_past_the_code() {
-    let r = crate::tests::on_big_stack(|| {
+    let r = guarded_for(30, || {
         let mut iso = crate::tests::isolate(config(Dispatch::DEFAULT, false));
         iso.with_cx_checkpoint(|cx| cx.run_script(program(), "lean.js").map(|_| ()))
             .unwrap();

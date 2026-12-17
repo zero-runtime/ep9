@@ -690,16 +690,6 @@ pub const COMPARE_HINT_NULLISH: u32 = ep9_facts::CompareHint::NULLISH.bits() as 
 /// FACT_SCHEMA. CompareOp slot: an object operand; with [`COMPARE_HINT_NULLISH`]: an object
 /// and null or undefined.
 pub const COMPARE_HINT_RECEIVER: u32 = ep9_facts::CompareHint::RECEIVER.bits() as u32;
-/// OBJECT_LAYOUT. The GC state byte of a cell: byte 4 of word0 (`ep9_value`
-/// `Word0::GC_STATE_OFFSET`). A store of a cell needs the barrier while this byte of the host is
-/// at or below the threshold byte of the heap ([`HEAP_BARRIER_THRESHOLD`]).
-pub const GC_STATE_BYTE: u32 = ep9_value::Word0::GC_STATE_OFFSET as u32;
-/// OBJECT_LAYOUT. The first kind id of a JS object (`kinds::is_object`).
-pub const KIND_FIRST_RECEIVER: u8 = 16;
-/// OBJECT_LAYOUT. The last kind id of a JS object (`kinds::is_object`).
-pub const KIND_LAST_RECEIVER: u8 = 63;
-/// OBJECT_LAYOUT. Kind id of a POLY_IC cell (`kinds::POLY_IC`).
-pub const KIND_POLY_IC: u8 = crate::kinds::POLY_IC.get();
 /// VM_LAYOUT. `Cx::realm`: the current realm (a Value).
 pub const CX_REALM: usize = offset_of!(Cx, realm);
 /// OBJECT_LAYOUT. REALM cell: the global lexical record (`object::realmf::GLOBAL_LEXICAL`).

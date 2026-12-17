@@ -1484,7 +1484,6 @@ ep9_vm::layout::FUSE_ENTRIES :: const FUSE_ENTRIES: u32
 ep9_vm::layout::FUSE_ENTRY_SIZE :: const FUSE_ENTRY_SIZE: u32
 ep9_vm::layout::FUSE_INTACT :: const FUSE_INTACT: u32
 ep9_vm::layout::FUSE_SIZE :: const FUSE_SIZE: u32
-ep9_vm::layout::GC_STATE_BYTE :: const GC_STATE_BYTE: u32
 ep9_vm::layout::HEAP_BARRIER_THRESHOLD :: const HEAP_BARRIER_THRESHOLD: usize
 ep9_vm::layout::HEAP_TLAB_CURSOR :: const HEAP_TLAB_CURSOR: usize
 ep9_vm::layout::HEAP_TLAB_LIMIT :: const HEAP_TLAB_LIMIT: usize
@@ -1503,13 +1502,10 @@ ep9_vm::layout::KIND_CONTEXT :: const KIND_CONTEXT: u8
 ep9_vm::layout::KIND_ELEMENTS :: const KIND_ELEMENTS: u8
 ep9_vm::layout::KIND_ELEMENTS_DICT :: const KIND_ELEMENTS_DICT: u8
 ep9_vm::layout::KIND_ELEMENTS_DOUBLE :: const KIND_ELEMENTS_DOUBLE: u8
-ep9_vm::layout::KIND_FIRST_RECEIVER :: const KIND_FIRST_RECEIVER: u8
 ep9_vm::layout::KIND_FIRST_VIEW :: const KIND_FIRST_VIEW: u8
 ep9_vm::layout::KIND_FUSE :: const KIND_FUSE: u8
-ep9_vm::layout::KIND_LAST_RECEIVER :: const KIND_LAST_RECEIVER: u8
 ep9_vm::layout::KIND_LAST_VIEW :: const KIND_LAST_VIEW: u8
 ep9_vm::layout::KIND_OBJECT :: const KIND_OBJECT: u8
-ep9_vm::layout::KIND_POLY_IC :: const KIND_POLY_IC: u8
 ep9_vm::layout::KIND_PROPS_INDEXED :: const KIND_PROPS_INDEXED: u8
 ep9_vm::layout::KIND_SHAPE :: const KIND_SHAPE: u8
 ep9_vm::layout::NATIVE_WORD_OFFSET :: const NATIVE_WORD_OFFSET: u64
