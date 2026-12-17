@@ -347,7 +347,7 @@ fn every_test_file_is_in_one_list() {
         {
             // In 2 parts, so that this file does not have the text of a call.
             let call = concat!("set_human_fast_paths", "(");
-            // `common/promises.rs` has the calls of the files that use it.
+            // The shared file `promises.rs` has the calls of the files that use it.
             let promises = concat!("common/", "promises.rs");
             let text = read(&name);
             let switch = text.contains(call) || text.contains(promises);
