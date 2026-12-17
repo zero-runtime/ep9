@@ -1177,8 +1177,11 @@ impl Registry {
 // ---- the static fuse "no-elements initial prototypes" (E1 NOELEM-SCOPED) ---------------------
 
 /// The static fuse "no-elements initial prototypes" ([`STATIC`] index 11): no realm's initial
-/// `%Array.prototype%` or `%Object.prototype%` has, or ever had, an array-index own property,
-/// and none of them had its `[[Prototype]]` changed. So while it is intact, the chain from one
+/// `%Array.prototype%` or `%Object.prototype%` has, or had since it entered prototype mode, an
+/// array-index own property, and none of them had its `[[Prototype]]` changed. An index key that
+/// an `%Array.prototype%` gets before its first use as a prototype (no array in its realm yet)
+/// and still has pops the fuse at that use (`shape::proto_info_for`), so a reader must take the
+/// prototype from the shape of a live object. So while it is intact, the chain from one
 /// of the 2 objects of the current realm (`Array.prototype`, then `Object.prototype`, then
 /// null) has no index key, also after fuse 6 popped (a Proxy or an object with an element
 /// became a prototype somewhere).

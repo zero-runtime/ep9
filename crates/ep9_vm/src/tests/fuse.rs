@@ -1387,7 +1387,19 @@ fn an_index_key_on_an_initial_prototype_pops_both_fuses_in_every_realm() {
                                 if array_first {
                                     in_realm(cx, g, of_second, |cx| make_an_array(cx.rt()))?;
                                 }
+                                // A key before the first use as a prototype pops nothing yet.
+                                let used = shape::is_prototype_object(p);
+                                assert!(
+                                    used || (!array_first && id == IntrinsicId::ArrayPrototype)
+                                );
                                 in_realm(cx, g, in_second, |cx| define_index_key(cx, p, k))?;
+                                let now = if used {
+                                    both_popped_words()
+                                } else {
+                                    fresh_words()
+                                };
+                                let rt: &Runtime = cx.inner().rt();
+                                assert_words(rt, &both, &now, &format!("{what}, at the key"));
                                 in_realm(cx, g, of_second, |cx| make_an_array(cx.rt()))?;
                                 let rt: &Runtime = cx.inner().rt();
                                 assert_words(rt, &both, &both_popped_words(), &what);
