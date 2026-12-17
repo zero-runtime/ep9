@@ -214,7 +214,7 @@ fn load_eager(cx: &mut Cx, u: &LoadedUnit, rec: &LazyRecord) -> Result<u32, Comp
     let mut e = LoadedUnit::load(rt, unit, u.file.clone(), index);
     e.eval_receiver = u.eval_receiver;
     e.eval_private = u.eval_private.clone();
-    e.script_or_module = u.script_or_module.as_ref().map(|r| r.twin());
+    e.script_or_module = u.script_or_module.as_ref().map(|r| r.twin(rt));
     e.lazy_twin = Some(u.index);
     rt.units.borrow_mut().push(e);
     if let Some(key) = key {
