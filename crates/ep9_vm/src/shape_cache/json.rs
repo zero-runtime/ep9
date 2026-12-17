@@ -66,7 +66,8 @@ pub(crate) const MAX_SHAPES: u32 = 384;
 pub(crate) const MAX_KEYS: usize = 256;
 /// The most bytes in the text of one shape.
 pub(crate) const MAX_SHAPE_BYTES: usize = 8 << 10;
-/// The most bytes in all texts between two collections.
+/// The most bytes in all texts between two collections. The [`Key`] records are not in it:
+/// `MAX_SHAPES` shapes of `MAX_KEYS` keys have 960 KiB of them, the most there can be.
 pub(crate) const MAX_BYTES: usize = 256 << 10;
 /// The most walks of a shape's prototype chain between two collections: a program that changes
 /// a prototype again and again pays no more of them.
@@ -86,6 +87,8 @@ pub(crate) struct Key {
     len: u16,
     pub(crate) accessor: bool,
 }
+
+const _: () = assert!(MAX_SHAPES as usize * MAX_KEYS * core::mem::size_of::<Key>() == 960 << 10);
 
 /// The text of a shape (module docs).
 #[derive(Debug, PartialEq, Eq)]
