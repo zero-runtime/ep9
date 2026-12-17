@@ -18,6 +18,7 @@ use std::process::ExitCode;
 use ep9_vm::ExecOptions;
 
 use crate::error::{EXIT_INTERNAL, EXIT_USAGE};
+use crate::load::{OpenUnits, UnitFolder};
 use crate::options::{Entry, EntryKind, RuntimeOptions};
 use crate::runtime::{Runtime, Trace};
 
@@ -32,6 +33,9 @@ pub struct Front {
     /// `RuntimeOptions::port` when the command line has no `--port`. A binary that gives one takes
     /// it from the env var `PORT` first: the usage text says so.
     pub default_port: Option<u16>,
+    /// What opens the folder of `--unit-dir`. `None`: the binary has no unit loader, so the flag is
+    /// unknown.
+    pub units: Option<OpenUnits>,
 }
 
 /// The usage text of `front`.
@@ -43,6 +47,15 @@ fn usage(front: &Front) -> String {
                        env var PORT sets the default"
         ),
         None => String::new(),
+    };
+    let unit_dir = match front.units {
+        Some(_) => {
+            "  --unit-dir <dir>     the bytecode units of rolldown-plugin-ep9 (the folder of units.json): an
+                       ES module file with a unit of its text runs with no compile; a unit that
+                       does not fit gives a warning, and the file is compiled
+"
+        }
+        None => "",
     };
     format!(
         "\
@@ -59,6 +72,8 @@ options:
   --gc-stress[=<n>]    collect garbage before every n-th allocation (default 1) and run the
                        heap verifier after every collection
   --stack-size <MiB>   native stack of the isolate thread (default 64)
+{unit_dir}  --load-stats         print the counts of the compiles and the units to stderr, after the first
+                       turn and at the end
   -h, --help           print this text
 
 A file runs in node's format: .mjs an ES module, .cjs CommonJS, .js by the type field of the
@@ -83,6 +98,17 @@ fn port(v: &str) -> Result<u16, String> {
         .ok()
         .filter(|_| v.bytes().all(|b| b.is_ascii_digit()))
         .ok_or_else(|| format!("bad --port value {v:?} (0..=65535)"))
+}
+
+/// The value of `--unit-dir`.
+fn unit_folder(front: &Front, v: &str) -> Result<Option<UnitFolder>, String> {
+    if v.is_empty() {
+        return Err("--unit-dir needs a folder name".into());
+    }
+    Ok(front.units.map(|open| UnitFolder {
+        dir: PathBuf::from(v),
+        open,
+    }))
 }
 
 /// The command line as runtime options; `None` for `--help`.
@@ -120,6 +146,14 @@ fn parse(front: &Front, argv: &[String]) -> Result<Option<RuntimeOptions>, Strin
                     .ok()
                     .filter(|n| (1..=4096).contains(n))
                     .ok_or_else(|| format!("bad --stack-size value {v:?} (1..=4096)"))?;
+            }
+            "--load-stats" => opts.load_stats = true,
+            "--unit-dir" if front.units.is_some() => {
+                let v = it.next().ok_or("--unit-dir needs a value")?;
+                opts.units = unit_folder(front, v)?;
+            }
+            a if a.starts_with("--unit-dir=") && front.units.is_some() => {
+                opts.units = unit_folder(front, &a["--unit-dir=".len()..])?;
             }
             "--port" => opts.port = Some(port(it.next().ok_or("--port needs a value")?)?),
             a if a.starts_with("--port=") => opts.port = Some(port(&a["--port=".len()..])?),
@@ -250,6 +284,7 @@ mod tests {
             program,
             exec: ExecOptions::default(),
             default_port,
+            units: None,
         }
     }
 
@@ -281,6 +316,40 @@ mod tests {
         let port = "port <N> (0: a free port; default 3000; the\n                       \
                     env var PORT sets the default)\n  --gc-stress";
         assert!(text.contains(port), "{text}");
+    }
+
+    #[test]
+    fn the_unit_folder_needs_a_front_with_an_opener() {
+        let parse = |front: &Front, args: &[&str]| {
+            let argv: Vec<String> = args.iter().map(ToString::to_string).collect();
+            parse(front, &argv).map(|o| o.expect("no --help"))
+        };
+        let with = Front {
+            units: Some(|_| Err("a test".into())),
+            ..front("ep9 run", Some(3000))
+        };
+        for args in [
+            &["--unit-dir", "u", "a.mjs"][..],
+            &["--unit-dir=u", "a.mjs"],
+        ] {
+            let o = parse(&with, args).expect("no usage error");
+            assert_eq!(o.units.expect("a folder").dir, PathBuf::from("u"));
+            assert!(!o.load_stats);
+            let without = parse(&front("ep9rt", None), args);
+            assert!(
+                without
+                    .unwrap_err()
+                    .starts_with("unknown flag \"--unit-dir")
+            );
+        }
+        let bad = parse(&with, &["--unit-dir"]).unwrap_err();
+        assert_eq!(bad, "--unit-dir needs a value");
+        assert!(parse(&with, &["--unit-dir=", "a.mjs"]).is_err());
+        let o = parse(&front("ep9rt", None), &["--load-stats", "a.mjs"]);
+        assert!(o.is_ok_and(|o| o.load_stats && o.units.is_none()));
+        assert!(usage(&with).contains("  --unit-dir <dir> "));
+        assert!(!usage(&front("ep9rt", None)).contains("--unit-dir"));
+        assert!(usage(&front("ep9rt", None)).contains("\n  --load-stats  "));
     }
 
     /// The options of the front reach the runtime as they are (the seat of the T1 options).

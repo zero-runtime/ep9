@@ -237,6 +237,9 @@ fn exit_statuses_of_the_command_line() {
         &["-e"],
         &["--gc-stress=0", "-e", "0"],
         &["--module", "--script", "-e", "0"],
+        // ep9rt has no unit loader (`ep9 run` has one).
+        &["--unit-dir", "u", "-e", "0"],
+        &["--unit-dir=u", "-e", "0"],
     ] {
         let out = ep9rt(args, &[]);
         assert_eq!(out.code, Some(2), "{args:?}: {}", out.stderr);
@@ -261,6 +264,29 @@ fn exit_statuses_of_the_command_line() {
         "{}",
         out.stderr
     );
+}
+
+#[test]
+fn load_stats_prints_one_block_for_a_run_with_one_turn() {
+    let out = ep9rt(&["--load-stats", "-e", "print(eval('1 + 1'))"], &[]);
+    assert_eq!((out.code, out.stdout.as_str()), (Some(0), "2\n"));
+    let lines: Vec<&str> = out.stderr.lines().collect();
+    assert_eq!(lines.len(), 4, "{}", out.stderr);
+    assert_eq!(
+        lines[..2],
+        ["load-stats: compiles 0", "load-stats: string-compiles 2"]
+    );
+    assert!(
+        lines[2].starts_with("load-stats: host-compiles "),
+        "{}",
+        out.stderr
+    );
+    assert_eq!(lines[3], "load-stats: units 0");
+    // A run that ends with an error has its block too.
+    let out = ep9rt(&["--load-stats", "-e", "throw 1"], &[]);
+    assert_eq!(out.code, Some(1));
+    let block = "load-stats: compiles 0\nload-stats: string-compiles 1\n";
+    assert!(out.stderr.contains(block), "{}", out.stderr);
 }
 
 #[test]

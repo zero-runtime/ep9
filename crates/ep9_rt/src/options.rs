@@ -6,6 +6,8 @@ use std::sync::{Arc, Mutex};
 use ep9_heap::HeapConfig;
 use ep9_vm::{Dispatch, ExecOptions, IsolateConfig};
 
+use crate::load::UnitFolder;
+
 /// The settings of one [`Runtime`](crate::Runtime). [`Default`] gives the values of the ep9
 /// CLI: the build's default [`ExecOptions`], the default heap and dispatch, a 64 MiB isolate
 /// stack, an empty classic script, stdout and stderr, and the monotonic clock.
@@ -34,6 +36,12 @@ pub struct RuntimeOptions {
     /// module file entry is an object or a function with a `fetch` function, the runtime serves
     /// it on 127.0.0.1 at this port (0: the OS picks one) after the entry ran. `None`: no rule.
     pub port: Option<u16>,
+    /// The bytecode units of the program's ES module files (`ep9 run --unit-dir`; `load.rs`).
+    /// `None`: every file is compiled.
+    pub units: Option<UnitFolder>,
+    /// `--load-stats`: the counts of the compiles and the units on stderr, after turn 0 and at the
+    /// end ([`crate::load::stats_text`]).
+    pub load_stats: bool,
 }
 
 impl Default for RuntimeOptions {
@@ -53,6 +61,8 @@ impl Default for RuntimeOptions {
             stdio: Stdio::Inherit,
             clock: ClockKind::Monotonic,
             port: None,
+            units: None,
+            load_stats: false,
         }
     }
 }
@@ -137,5 +147,7 @@ mod tests {
         assert!(matches!(o.stdio, Stdio::Inherit));
         assert_eq!(o.clock, ClockKind::Monotonic);
         assert_eq!(o.port, None);
+        assert!(o.units.is_none());
+        assert!(!o.load_stats);
     }
 }

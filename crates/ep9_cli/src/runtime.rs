@@ -38,6 +38,7 @@ pub fn main(argv: &[String]) -> ExitCode {
         program: "ep9 run",
         exec: exec_options(),
         default_port: Some(default_port(std::env::var_os("PORT").as_deref())),
+        units: None,
     };
     cli::main(&front, argv)
 }

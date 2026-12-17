@@ -13,6 +13,7 @@ fn main() -> ExitCode {
         program: "ep9rt",
         exec: ExecOptions::default(),
         default_port: None,
+        units: None,
     };
     cli::main(&front, &argv)
 }

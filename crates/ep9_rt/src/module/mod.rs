@@ -6,7 +6,8 @@
 //!  turn 0 of a module entry: boot script import(WRAP_NAME) ─► wrapper `import "<token>"` ─► entry
 //!  import "x" in module R     VM: load_graph
 //!    resolve(R, "x") ──► Loader: graph[R] ─► builtin table (R1) | Resolve (R2-R11) ─► name N
-//!    load(N) ──────────► Loader: the entry unit, or read + compile (Esm; through the unit
+//!    load(N) ──────────► Loader: the entry unit, or read, then the bytecode unit of the file if
+//!                         the run has one (`load.rs`), else a compile (Esm; through the unit
 //!                         cache, `units.rs`); for Cjs the facade
 //!                         `export default K.req(<id>)` (design 7.4, the default only); for
 //!                         Detect read, then node's syntax detection (Esm or the Cjs facade);
@@ -40,6 +41,7 @@ use ep9_bytecode::VerifiedUnit;
 use ep9_frontend::{CompileOptions, SourceOpts};
 use ep9_vm::{CompileFailure, CompileResult};
 
+use crate::load::{self, Asked, Compile};
 use builtin::Builtin;
 pub(crate) use format::Format;
 pub(crate) use graph::{ModuleGraph, ModuleId, ModuleNode};
@@ -277,7 +279,7 @@ impl Loader {
             Some((Format::Esm, Some(path))) => LoadPlan::Read(path),
             // A script named by a module's import is CommonJS by rule R4 (a `.js` file with no
             // `type`): the facade, as a CommonJS module.
-            Some((Format::Cjs | Format::Script, Some(_))) => LoadPlan::Facade(id),
+            Some((Format::Cjs | Format::Script, Some(path))) => LoadPlan::Facade(id, path),
             Some((Format::Json, _)) => LoadPlan::Fail(CompileFailure::Syntax(format!(
                 "Module \"{name}\" needs an import attribute of \"type: json\" [ERR_IMPORT_ATTRIBUTE_MISSING]"
             ))),
@@ -309,8 +311,8 @@ impl Loader {
 enum LoadPlan {
     Unit(Box<VerifiedUnit>),
     Read(PathBuf),
-    /// A CommonJS module under `import`: the facade module of [`facade_source`].
-    Facade(ModuleId),
+    /// A CommonJS module (its file) under `import`: the facade module of [`facade_source`].
+    Facade(ModuleId, PathBuf),
     /// A file of [`Format::Detect`]: read it, then an ES module or the facade.
     Detect(ModuleId, PathBuf),
     /// A built-in module under `import`: the facade of [`builtin_facade_source`].
@@ -350,7 +352,9 @@ pub(crate) fn builtin_facade_source(id: ModuleId, names: &[&str]) -> String {
     s
 }
 
-fn compile_module(source: &str) -> CompileResult {
+/// Compiles `source` as an ES module; `what`: how it counts (`load.rs`).
+fn compile_module(source: &str, what: Compile) -> CompileResult {
+    load::count(what);
     ep9_frontend::compile(source, SourceOpts::module(), CompileOptions::default())
         .map_err(crate::hooks::hook_failure)
 }
@@ -386,37 +390,63 @@ impl Hooks {
 
     /// `load(name)`: a module unit. The file is read and compiled after the borrow ends. A
     /// module that each realm loads (one module map per realm) is compiled at most twice: the
-    /// unit cache keys it by its name and text, so a changed file compiles again.
+    /// unit cache keys it by its name and text, so a changed file compiles again. A file with a
+    /// bytecode unit that fits is not compiled (`load.rs`).
     pub(crate) fn load(&self, name: &str) -> CompileResult {
         let plan = self.loader.borrow_mut().load_plan(name);
         let path = match plan {
             LoadPlan::Unit(unit) => return Ok(*unit),
             LoadPlan::Fail(f) => return Err(f),
-            LoadPlan::Facade(id) => return self.compile(name, &facade_source(id)),
+            LoadPlan::Facade(id, path) => {
+                load::refuse(&path);
+                return self.facade(name, &facade_source(id));
+            }
             LoadPlan::Builtin(id, names) => {
-                return self.compile(name, &builtin_facade_source(id, names));
+                return self.facade(name, &builtin_facade_source(id, names));
             }
             LoadPlan::Detect(id, path) => {
                 let source = read_text(name, &path)?;
-                let esm = detect::esm_syntax(&source);
+                let asked = load::ask(&path, &source);
+                // A unit that fits and has an import or export entry needs no syntax check.
+                let esm = asked.as_ref().is_some_and(Asked::proves_module)
+                    || detect::esm_syntax(&source, Compile::File);
                 let format = if esm { Format::Esm } else { Format::Cjs };
                 self.loader.borrow_mut().set_format(id, format);
                 return if esm {
-                    self.compile(name, &source)
+                    self.module(name, &source, || asked)
                 } else {
-                    self.compile(name, &facade_source(id))
+                    if let Some(a) = asked {
+                        a.refuse();
+                    }
+                    self.facade(name, &facade_source(id))
                 };
             }
             LoadPlan::Read(path) => path,
         };
         let source = read_text(name, &path)?;
-        self.compile(name, &source)
+        self.module(name, &source, || load::ask(&path, &source))
     }
 
-    /// The module unit of `source` (the module `name`), through the unit cache.
-    fn compile(&self, name: &str, source: &str) -> CompileResult {
+    /// The module unit of `source`, the text of the file of the module `name`: from the unit
+    /// cache, else the bytecode unit of the answer `ask` (`load.rs`), else a compile. A second
+    /// realm hits the cache as before; no loader borrow is held (rule G-5).
+    fn module(
+        &self,
+        name: &str,
+        source: &str,
+        ask: impl FnOnce() -> Option<Asked>,
+    ) -> CompileResult {
         let key = units::UnitKey::file(units::UnitKind::Module, name, source);
-        units::compile_cached(&self.loader, &key, || compile_module(source))
+        units::compile_cached(&self.loader, &key, || match ask().and_then(Asked::take) {
+            Some(unit) => Ok(unit),
+            None => compile_module(source, Compile::File),
+        })
+    }
+
+    /// The module unit of the facade text `source` (the module `name`), through the unit cache.
+    fn facade(&self, name: &str, source: &str) -> CompileResult {
+        let key = units::UnitKey::file(units::UnitKind::Module, name, source);
+        units::compile_cached(&self.loader, &key, || compile_module(source, Compile::Host))
     }
 
     /// `text(name, type)`: the text of a JSON or text module (`type` is `"json"` or `"text"`;

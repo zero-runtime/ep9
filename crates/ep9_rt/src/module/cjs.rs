@@ -45,6 +45,7 @@ use ep9_vm::{Args, Cx, ErrorKind, JsObject, JsResult, Local, PropertyDescriptor,
 use super::units::{self, UnitKey, UnitKind};
 use super::{Format, ModuleId, ResolveError, builtin, detect};
 use crate::keep;
+use crate::load::{self, Compile};
 use crate::state::{self, Shared};
 
 /// The text before the source of a CommonJS module (one line).
@@ -75,6 +76,7 @@ pub(crate) fn wrap(source: &str) -> String {
 
 /// Compiles a CommonJS source: a sloppy script whose completion value is the wrapper function.
 pub(crate) fn compile(source: &str) -> Result<VerifiedUnit, CodegenError> {
+    load::count(Compile::File);
     ep9_frontend::compile_script_with_completion(&wrap(source), Strictness::Sloppy)
 }
 
@@ -386,7 +388,7 @@ fn load<'s>(
                 if matches!(
                     e,
                     CodegenError::Compile(ep9_frontend::CompileError::Syntax(_))
-                ) && detect::module_ok(&source)
+                ) && detect::module_ok(&source, Compile::File)
                 {
                     rt.loader.borrow_mut().set_format(id, Format::Esm);
                     return Err(require_esm(cx, &name));
