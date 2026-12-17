@@ -1310,11 +1310,17 @@ mod tests {
     }
 
     /// The 2 limits of the library fit each other on both targets: a function with more named
-    /// loads than the site cap, each one the argument of a call, has room in an empty code space.
+    /// loads than the site cap, 4 for each call, has room in an empty code space. (A call has a
+    /// feedback slot too. With 1 for each load, the loads past 1,023 are out of reach of the
+    /// data register, so the cap would not be what ends the inline paths.)
     #[test]
     fn head_3b_the_site_cap_fits_the_code_space() {
         let cap = layout().ic.sites_max;
-        let calls: Vec<String> = (0..cap + 40).map(|i| format!("g(o.p{i});")).collect();
+        let loads: Vec<String> = (0..cap + 40).map(|i| format!("o.p{i}")).collect();
+        let calls: Vec<String> = loads
+            .chunks(4)
+            .map(|c| format!("g({});", c.join(", ")))
+            .collect();
         let src = format!("function f(o, g) {{ {} }}", calls.join(" "));
         let unit = ep9_frontend::compile_script(&src, ep9_frontend::Strictness::Sloppy)
             .expect("the script compiles");
