@@ -1,0 +1,59 @@
+diff --color -ru jl/crates/ep9_rt/src/web/lib/fetch.js jc/crates/ep9_rt/src/web/lib/fetch.js
+--- a/crates/ep9_rt/src/web/lib/fetch.js	2026-12-17 14:32:05
++++ b/crates/ep9_rt/src/web/lib/fetch.js	2026-12-17 14:55:39
+@@ -192,6 +192,9 @@
+   const kBadPair = {};
+   // The list of a Headers that the next `new Headers(kConstruct)` adopts.
+   let adoptList = null;
++  // hhr scratch: the last list that convertHeadersInit copied from a Headers.
++  let cleanList = null;
++  const ArrayPrototypeSlice = Array.prototype.slice;
+   // Hooks of the Headers static block: the state of a Headers (throws for another value).
+   let headersState;
+
+@@ -213,16 +216,12 @@
+       }
+       if (s !== null) {
+         const list = s.list;
+-        const out = [];
+-        for (let i = 0; i < list.length; i += 2) {
+-          const value = list[i + 1];
+-          // undici copies entriesList: one joined value per name, which fill then trims. The
+-          // trim changes a join only when it ends in an empty value (", " or "; " at the end).
+-          if (value === '') return combineList(list);
+-          out[i] = list[i];
+-          out[i + 1] = value;
++        // hhr scratch: the names and values of a Headers are normal, so the copy needs no check.
++        for (let i = 1; i < list.length; i += 2) {
++          if (list[i] === '') return combineList(list);
+         }
+-        return out;
++        cleanList = call(ArrayPrototypeSlice, list);
++        return cleanList;
+       }
+     }
+     if (typeof iterator === 'function') return convertSequence(v, iterator, prefix, argument);
+@@ -298,9 +297,9 @@
+     const out = [];
+     for (let i = 0; i < names.length + symbols.length; i++) {
+       const key = i < names.length ? names[i] : symbols[i - names.length];
+-      const keyName = stringify(key);
+-      const name = byteString(key, prefix, `Key ${keyName} in ${argument}`);
+-      const value = byteString(v[key], prefix, `${argument}[${keyName}]`);
++      const name = typeof key === 'string' ? key : byteString(key, prefix, `Key ${stringify(key)} in ${argument}`);
++      let value = v[key];
++      if (typeof value !== 'string') value = byteString(value, prefix, `${argument}[${stringify(key)}]`);
+       // undici writes the pairs to a plain object: a "__proto__" key sets nothing there.
+       if (name === '__proto__') continue;
+       out[out.length] = name;
+@@ -313,6 +312,10 @@
+   // order (as Headers.append) and writes its normal name and value back in place; the list is
+   // then a header list.
+   function normalizeList(list) {
++    if (list === cleanList && list !== null) {
++      cleanList = null;
++      return list;
++    }
+     for (let i = 0; i < list.length; i += 2) {
+       const name = list[i];
+       if (name === kBadPair) {

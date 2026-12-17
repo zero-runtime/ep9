@@ -1,0 +1,131 @@
+run	route	area	instr_per_request	percent
+hhr-cg1	HR1	T0 handlers	21472	40.3
+hhr-cg1	HR1	calls	3965	7.4
+hhr-cg1	HR1	property get, set, define	10529	19.8
+hhr-cg1	HR1	shapes	1012	1.9
+hhr-cg1	HR1	object creation	1939	3.6
+hhr-cg1	HR1	GC	0	0.0
+hhr-cg1	HR1	strings, atoms	3623	6.8
+hhr-cg1	HR1	promise, jobs, async	97	0.2
+hhr-cg1	HR1	JSON	0	0.0
+hhr-cg1	HR1	fetch host functions	48	0.1
+hhr-cg1	HR1	server: parse, respond, IO	8308	15.6
+hhr-cg1	HR1	malloc, free	7	0.0
+hhr-cg1	HR1	rest	2285	4.3
+hhr-cg1	HR2	T0 handlers	38039	29.9
+hhr-cg1	HR2	calls	28762	22.6
+hhr-cg1	HR2	property get, set, define	15420	12.1
+hhr-cg1	HR2	shapes	2549	2.0
+hhr-cg1	HR2	object creation	3381	2.7
+hhr-cg1	HR2	GC	24	0.0
+hhr-cg1	HR2	strings, atoms	9185	7.2
+hhr-cg1	HR2	promise, jobs, async	97	0.1
+hhr-cg1	HR2	JSON	724	0.6
+hhr-cg1	HR2	fetch host functions	775	0.6
+hhr-cg1	HR2	server: parse, respond, IO	8405	6.6
+hhr-cg1	HR2	malloc, free	3041	2.4
+hhr-cg1	HR2	rest	16623	13.1
+hhr-cg1	HR3	T0 handlers	49877	44.2
+hhr-cg1	HR3	calls	9190	8.1
+hhr-cg1	HR3	property get, set, define	16836	14.9
+hhr-cg1	HR3	shapes	1757	1.6
+hhr-cg1	HR3	object creation	4538	4.0
+hhr-cg1	HR3	GC	1	0.0
+hhr-cg1	HR3	strings, atoms	6417	5.7
+hhr-cg1	HR3	promise, jobs, async	97	0.1
+hhr-cg1	HR3	JSON	0	0.0
+hhr-cg1	HR3	fetch host functions	2259	2.0
+hhr-cg1	HR3	server: parse, respond, IO	9400	8.3
+hhr-cg1	HR3	malloc, free	2226	2.0
+hhr-cg1	HR3	rest	10261	9.1
+hhr-cg1	HR4	T0 handlers	52507	26.2
+hhr-cg1	HR4	calls	34499	17.2
+hhr-cg1	HR4	property get, set, define	23622	11.8
+hhr-cg1	HR4	shapes	5518	2.8
+hhr-cg1	HR4	object creation	9079	4.5
+hhr-cg1	HR4	GC	8173	4.1
+hhr-cg1	HR4	strings, atoms	17655	8.8
+hhr-cg1	HR4	promise, jobs, async	3553	1.8
+hhr-cg1	HR4	JSON	1570	0.8
+hhr-cg1	HR4	fetch host functions	1553	0.8
+hhr-cg1	HR4	server: parse, respond, IO	11385	5.7
+hhr-cg1	HR4	malloc, free	5065	2.5
+hhr-cg1	HR4	rest	25844	12.9
+hhr-cg1	HR5	T0 handlers	245548	38.4
+hhr-cg1	HR5	calls	52398	8.2
+hhr-cg1	HR5	property get, set, define	95156	14.9
+hhr-cg1	HR5	shapes	30743	4.8
+hhr-cg1	HR5	object creation	47783	7.5
+hhr-cg1	HR5	GC	18829	2.9
+hhr-cg1	HR5	strings, atoms	40139	6.3
+hhr-cg1	HR5	promise, jobs, async	24846	3.9
+hhr-cg1	HR5	JSON	724	0.1
+hhr-cg1	HR5	fetch host functions	26177	4.1
+hhr-cg1	HR5	server: parse, respond, IO	18741	2.9
+hhr-cg1	HR5	malloc, free	5752	0.9
+hhr-cg1	HR5	rest	32648	5.1
+hhr-cg2	HR1	T0 handlers	20870	43.8
+hhr-cg2	HR1	calls	3972	8.3
+hhr-cg2	HR1	property get, set, define	5296	11.1
+hhr-cg2	HR1	shapes	655	1.4
+hhr-cg2	HR1	object creation	2546	5.3
+hhr-cg2	HR1	GC	0	0.0
+hhr-cg2	HR1	strings, atoms	3443	7.2
+hhr-cg2	HR1	promise, jobs, async	97	0.2
+hhr-cg2	HR1	JSON	0	0.0
+hhr-cg2	HR1	fetch host functions	48	0.1
+hhr-cg2	HR1	server: parse, respond, IO	8310	17.5
+hhr-cg2	HR1	malloc, free	51	0.1
+hhr-cg2	HR1	rest	2315	4.9
+hhr-cg2	HR2	T0 handlers	30722	40.5
+hhr-cg2	HR2	calls	5460	7.2
+hhr-cg2	HR2	property get, set, define	9758	12.9
+hhr-cg2	HR2	shapes	2113	2.8
+hhr-cg2	HR2	object creation	4274	5.6
+hhr-cg2	HR2	GC	24	0.0
+hhr-cg2	HR2	strings, atoms	7004	9.2
+hhr-cg2	HR2	promise, jobs, async	97	0.1
+hhr-cg2	HR2	JSON	724	1.0
+hhr-cg2	HR2	fetch host functions	813	1.1
+hhr-cg2	HR2	server: parse, respond, IO	8410	11.1
+hhr-cg2	HR2	malloc, free	2888	3.8
+hhr-cg2	HR2	rest	3645	4.8
+hhr-cg2	HR3	T0 handlers	47102	46.7
+hhr-cg2	HR3	calls	8496	8.4
+hhr-cg2	HR3	property get, set, define	9331	9.2
+hhr-cg2	HR3	shapes	1001	1.0
+hhr-cg2	HR3	object creation	5529	5.5
+hhr-cg2	HR3	GC	1	0.0
+hhr-cg2	HR3	strings, atoms	6221	6.2
+hhr-cg2	HR3	promise, jobs, async	97	0.1
+hhr-cg2	HR3	JSON	0	0.0
+hhr-cg2	HR3	fetch host functions	1683	1.7
+hhr-cg2	HR3	server: parse, respond, IO	9404	9.3
+hhr-cg2	HR3	malloc, free	2004	2.0
+hhr-cg2	HR3	rest	10092	10.0
+hhr-cg2	HR4	T0 handlers	44997	30.9
+hhr-cg2	HR4	calls	9851	6.8
+hhr-cg2	HR4	property get, set, define	18187	12.5
+hhr-cg2	HR4	shapes	5599	3.8
+hhr-cg2	HR4	object creation	10131	6.9
+hhr-cg2	HR4	GC	8147	5.6
+hhr-cg2	HR4	strings, atoms	13915	9.5
+hhr-cg2	HR4	promise, jobs, async	3667	2.5
+hhr-cg2	HR4	JSON	1570	1.1
+hhr-cg2	HR4	fetch host functions	1503	1.0
+hhr-cg2	HR4	server: parse, respond, IO	11386	7.8
+hhr-cg2	HR4	malloc, free	4775	3.3
+hhr-cg2	HR4	rest	12034	8.3
+hhr-cg2	HR5	T0 handlers	227219	46.3
+hhr-cg2	HR5	calls	43809	8.9
+hhr-cg2	HR5	property get, set, define	54499	11.1
+hhr-cg2	HR5	shapes	9723	2.0
+hhr-cg2	HR5	object creation	41432	8.4
+hhr-cg2	HR5	GC	18492	3.8
+hhr-cg2	HR5	strings, atoms	15949	3.2
+hhr-cg2	HR5	promise, jobs, async	17286	3.5
+hhr-cg2	HR5	JSON	724	0.1
+hhr-cg2	HR5	fetch host functions	15628	3.2
+hhr-cg2	HR5	server: parse, respond, IO	18739	3.8
+hhr-cg2	HR5	malloc, free	2543	0.5
+hhr-cg2	HR5	rest	24803	5.1

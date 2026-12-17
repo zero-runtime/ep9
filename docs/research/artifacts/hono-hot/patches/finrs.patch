@@ -1,0 +1,179 @@
+diff --color -ru c3/crates/ep9_builtins/src/promise.rs c3f/crates/ep9_builtins/src/promise.rs
+--- a/crates/ep9_builtins/src/promise.rs	2026-12-17 14:06:08
++++ b/crates/ep9_builtins/src/promise.rs	2026-12-17 14:09:37
+@@ -1129,6 +1129,12 @@
+ ) -> JsResult<Local<'s>> {
+     // 1-2. Let promise be the this value; if it is not an Object, throw a TypeError.
+     let p = this_object(cx, this, "Promise.prototype.finally")?;
++    // hhr scratch.
++    if args.get(0).is_callable()
++        && let Some(d) = cx.promise_finally_fast(p, args.get(0), MODULE.id(def::SPECIES))
++    {
++        return Ok(d.value());
++    }
+     // 3. Let C be ? SpeciesConstructor(promise, %Promise%).
+     let c = species_constructor(cx, p, IntrinsicId::Promise)?;
+     let on_finally = args.get(0);
+diff --color -ru c3/crates/ep9_vm/src/abi/jobs.rs c3f/crates/ep9_vm/src/abi/jobs.rs
+--- a/crates/ep9_vm/src/abi/jobs.rs	2026-12-17 14:06:08
++++ b/crates/ep9_vm/src/abi/jobs.rs	2026-12-17 14:09:37
+@@ -302,6 +302,7 @@
+             }
+             Some(job::CALLBACK) => self.call(a, Local::undefined(), &[b]).map(|_| ()),
+             Some(job::AWAIT) => self.await_job(a.bits(), b, c.as_bool() == Some(true)),
++            Some(job::FINALLY) => self.finally_end_job(a, b, c),
+             k => unreachable!("job kind {k:?}"),
+         }
+     }
+@@ -358,6 +359,10 @@
+     ) -> JsResult<()> {
+         // a. Let promiseCapability be reaction.[[Capability]].
+         let cap_promise = self.rec_get(r, reaction::PROMISE);
++        // hhr scratch: an int32 in the place of the reject function marks a fast `finally`.
++        if let Some(k) = self.rec_get(r, reaction::REJECT).as_int32() {
++            return self.finally_job(r, cap_promise, handler, argument, reject, k);
++        }
+         // d-f. handlerResult: the argument as a normal (Fulfill) or throw (Reject) completion
+         // when the handler is empty, else Completion(HostCallJobCallback(handler, undefined,
+         // « argument »)).
+@@ -390,6 +395,104 @@
+             return self.settle_derived(d, f.bits(), normal, value);
+         }
+         self.call(f, Local::undefined(), &[value]).map(|_| ())
++    }
++
++    /// hhr scratch: the job of a fast `finally` (k = 1: call onFinally; k >= 2: its promise
++    /// settled; k bit 0 then tells that the receiver was rejected).
++    fn finally_job(
++        &mut self,
++        r: Local<'s, JsObject>,
++        d: Local<'s>,
++        handler: Local<'s>,
++        argument: Local<'s>,
++        reject: bool,
++        k: i32,
++    ) -> JsResult<()> {
++        if k != 1 {
++            let (v, rej) = if reject {
++                (argument, true)
++            } else {
++                (self.rec_get(r, reaction::RESOLVE), k & 1 != 0)
++            };
++            self.enqueue(job::FINALLY, d, v, Local::int32(i32::from(rej)));
++            return Ok(());
++        }
++        let e = match self.call(handler, Local::undefined(), &[]) {
++            // PromiseResolve makes a fulfilled promise; its value thunk and the thenable job
++            // are the 2 jobs before the derived promise settles.
++            Ok(v) if v.as_object().is_none() => {
++                self.enqueue(job::FINALLY, d, argument, Local::int32(2 | i32::from(reject)));
++                return Ok(());
++            }
++            Ok(v) => {
++                let c = self.intrinsic(IntrinsicId::Promise);
++                match self.promise_resolve(c, v) {
++                    Ok(q) => {
++                        let q = q.as_object().expect("a promise");
++                        let cap = PromiseCapability {
++                            promise: d.as_object().expect("a derived promise"),
++                            resolve: argument,
++                            reject: Local::int32(2 | i32::from(reject)),
++                        };
++                        self.add_reaction(q, Local::undefined(), Local::undefined(), Some(cap));
++                        return Ok(());
++                    }
++                    Err(t) => self.catch_exception(t)?,
++                }
++            }
++            Err(t) => self.catch_exception(t)?,
++        };
++        let home = self.cx.realm;
++        self.settle_derived(d.as_object().expect("a derived promise"), home, false, e)
++    }
++
++    /// hhr scratch: [`job::FINALLY`].
++    fn finally_end_job(&mut self, d: Local<'s>, v: Local<'s>, c: Local<'s>) -> JsResult<()> {
++        let bits = c.as_int32().unwrap_or(0);
++        if bits & 2 != 0 {
++            self.enqueue(job::FINALLY, d, v, Local::int32(bits & 1));
++            return Ok(());
++        }
++        let home = self.cx.realm;
++        self.settle_derived(d.as_object().expect("a derived promise"), home, bits & 1 == 0, v)
++    }
++
++    /// hhr scratch: `p.finally(f)` for a plain promise (species and `then` are the intrinsic
++    /// ones): 1 reaction, no closures. `None`: the spec steps.
++    pub fn promise_finally_fast(
++        &mut self,
++        p: Local<'s, JsObject>,
++        f: Local<'s>,
++        species: BuiltinId,
++    ) -> Option<Local<'s, JsObject>> {
++        if !self.promise_species_is_intrinsic(p, species) {
++            return None;
++        }
++        let rt = self.rt();
++        let (_, then_id) = builtins::promise_ids(rt)?;
++        let key = rt.atom(Atom::Then);
++        let s = shape::shape_of(p.bits());
++        if (shape::is_dictionary(s) || shape::count(s) != 0)
++            && props::own_get_with(rt, p.bits(), key, Probe::Bits).is_some()
++        {
++            return None;
++        }
++        let proto = builtins::intrinsic(rt, IntrinsicId::PromisePrototype);
++        match props::own_get_with(rt, proto, key, Probe::Bits) {
++            Some((v, a))
++                if a & attr::ACCESSOR == 0 && builtins::existing_function(rt, then_id) == Some(v) => {}
++            _ => return None,
++        }
++        let proto = self.intrinsic(IntrinsicId::PromisePrototype);
++        let d = self.new_promise(proto);
++        let home = Self::local::<JsValue>(self.cx.realm);
++        let cap = PromiseCapability {
++            promise: d,
++            resolve: home,
++            reject: Local::int32(1),
++        };
++        self.add_reaction(p, f, f, Some(cap));
++        Some(d)
+     }
+
+     /// Steps h-i of a reaction job whose capability [`Cx::perform_promise_then_derived`] made
+diff --color -ru c3/crates/ep9_vm/src/atoms.rs c3f/crates/ep9_vm/src/atoms.rs
+--- a/crates/ep9_vm/src/atoms.rs	2026-12-17 14:06:08
++++ b/crates/ep9_vm/src/atoms.rs	2026-12-17 14:09:37
+@@ -107,6 +107,8 @@
+     Throw = "throw",
+     // ---- M5-P0 (plan v10 §2.3; V10-D11: the ARGS fast path names it without a lookup) ----
+     Callee = "callee",
++    // hhr scratch
++    Then = "then",
+ }
+
+ // ---- the table -------------------------------------------------------------------------------
+diff --color -ru c3/crates/ep9_vm/src/jobs.rs c3f/crates/ep9_vm/src/jobs.rs
+--- a/crates/ep9_vm/src/jobs.rs	2026-12-17 14:06:08
++++ b/crates/ep9_vm/src/jobs.rs	2026-12-17 14:09:37
+@@ -115,6 +115,9 @@
+     /// argument, C = true for the Reject reaction. No reaction record: PerformPromiseThen
+     /// would enqueue its job at once, and nothing else reads it.
+     pub const AWAIT: i32 = 3;
++    /// hhr scratch: the end of a fast `finally`: A = the derived promise, B = the value or the
++    /// reason, C = an int32: bit 0 a rejection, bit 1 one more job first.
++    pub const FINALLY: i32 = 4;
+ }
+
+ /// The state that a pair of resolving functions shares (CreateResolvingFunctions,
+diff --color -ru c3/crates/ep9_vm/src/runtime.rs c3f/crates/ep9_vm/src/runtime.rs
+--- a/crates/ep9_vm/src/runtime.rs	2026-12-17 14:06:08
++++ b/crates/ep9_vm/src/runtime.rs	2026-12-17 14:16:57
+@@ -622,6 +622,7 @@
+     // Slot 327 (M9-P2 LEVER-9, V8 ARGS-CREATE): %Array.prototype.values% for the @@iterator of
+     // arguments objects, isolate-wide (`arguments::array_values` fills it on its first use).
+     Appended::root(Root::ArrayValues),
++    Appended::Atom(Atom::Then as u16), // hhr scratch
+ ];
+
+ /// The slots of the whole table: the A2 ranges and [`APPENDED`].

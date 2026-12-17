@@ -1,0 +1,48 @@
+--- a/crates/ep9_vm/src/keyed_ic.rs	2026-12-17 15:51:04
++++ b/crates/ep9_vm/src/keyed_ic.rs	2026-12-17 15:51:04
+@@ -143,7 +143,12 @@
+ /// hole, out of bounds, another receiver or key). Always cold: the view case is in the cold
+ /// body ([`cold_get`]; here it made the x86-64 handler save 6 registers on entry, TA-X86-KEYED).
+ #[inline(always)]
+-pub(crate) fn fast_get(_st: &mut St<'_>, _o: u64, _k: u64, _s: FSlot) -> Flow {
++pub(crate) fn fast_get(st: &mut St<'_>, o: u64, k: u64, _s: FSlot) -> Flow {
++    // hhc variant: the probe of E8 in the fast body (form S-F of the E8 plan).
++    if let Some(v) = private::probe_load(st.rt(), o, k) {
++        st.acc = v;
++        return Flow::Next;
++    }
+     Flow::Cold
+ }
+
+@@ -167,6 +172,8 @@
+             && let Some(bits) = grow_in_place(st.rt(), o, i, v)
+         {
+             record_as_cold(s, bits)
++        } else if private::probe_store(st.rt(), o, k, v) {
++            Flow::Next // hhc variant
+         } else {
+             view::set(st, o, k, v, s)
+         };
+@@ -339,13 +346,17 @@
+ /// cold.
+ #[inline(always)]
+ pub(crate) fn fast_define_own(
+-    _st: &mut St<'_>,
+-    _o: u64,
+-    _k: u64,
+-    _v: u64,
+-    _flags: u8,
++    st: &mut St<'_>,
++    o: u64,
++    k: u64,
++    v: u64,
++    flags: u8,
+     _s: FSlot,
+ ) -> Flow {
++    // hhc variant
++    if flags == private::ADD_FLAGS && private::probe_define(st.rt(), o, k, v) {
++        return Flow::Next;
++    }
+     Flow::Cold
+ }
+
