@@ -5,7 +5,8 @@
 //
 // The shell binary ep9 has no process.argv: prom-ir.sh puts the line
 // `globalThis.PROM_ARGS = ["<op>", <n>];` before this text and runs the copy with --module. A
-// run there ends with gc(), so the freed cells of `ep9 --gc-stats` are the cells that it made.
+// run there ends with 2 calls of gc(): the second one first ends the lazy sweep of the first, so
+// the freed cells of `ep9 --gc-stats` are the cells that the run made.
 const resolved = Promise.resolve(1);
 const ten = Array.from({ length: 10 }, (_, i) => Promise.resolve(i));
 const id = (x) => x;
@@ -45,7 +46,7 @@ if (args[0] === 'list') say(Object.keys(ops).join(' '));
 else {
   ops[args[0]](Number(args[1])).then(() => {
     sink = undefined;
-    if (globalThis.PROM_ARGS) gc();
+    if (globalThis.PROM_ARGS) { gc(); gc(); }
     say(`unit ${args[0]} ${args[1]} ok`);
   });
 }
