@@ -146,6 +146,73 @@ fn workers_answer_seven_open_connections() {
     }
 }
 
+/// The context switches of each thread `hello-0` to `hello-<n-1>` of process `pid` (Linux). A
+/// worker parks between 2 requests, so its count grows by about 1 for each request it answers; a
+/// worker with no request stays parked.
+#[cfg(target_os = "linux")]
+fn worker_switches(pid: u32, n: usize) -> Vec<u64> {
+    let mut found = vec![None; n];
+    for task in std::fs::read_dir(format!("/proc/{pid}/task")).expect("the tasks of the server") {
+        let dir = task.expect("a task").path();
+        let name = std::fs::read_to_string(dir.join("comm")).expect("comm");
+        let Some(i) = name
+            .trim()
+            .strip_prefix("hello-")
+            .and_then(|i| i.parse::<usize>().ok())
+        else {
+            continue;
+        };
+        let status = std::fs::read_to_string(dir.join("status")).expect("status");
+        let sum = status
+            .lines()
+            .filter_map(|l| l.split_once("ctxt_switches:"))
+            .map(|(_, v)| v.trim().parse::<u64>().expect("a count"))
+            .sum();
+        found[i] = Some(sum);
+    }
+    found
+        .into_iter()
+        .enumerate()
+        .map(|(i, c)| c.unwrap_or_else(|| panic!("no thread hello-{i}")))
+        .collect()
+}
+
+/// The capacity run of N0 is right only when every worker has its part of the connections. The
+/// answers do not show which worker wrote them, so this test reads the work of each thread.
+#[cfg(target_os = "linux")]
+#[test]
+fn connection_i_is_on_worker_i_mod_n() {
+    const N: usize = 3;
+    const REQUESTS: usize = 20;
+    let s = start_with(&["--workers=3"]);
+    let mut cs: Vec<TcpStream> = (0..7).map(|_| connect(&s)).collect();
+    // One answer on each connection: from here on no worker has a new connection to take.
+    for c in &mut cs {
+        c.write_all(GET).unwrap();
+        read_answers(c, 1);
+    }
+    let mut owners = Vec::new();
+    for (i, c) in cs.iter_mut().enumerate() {
+        let before = worker_switches(s.child.id(), N);
+        for _ in 0..REQUESTS {
+            c.write_all(GET).unwrap();
+            read_answers(c, 1);
+            // The worker parks in this time.
+            thread::sleep(Duration::from_millis(1));
+        }
+        let after = worker_switches(s.child.id(), N);
+        let grew: Vec<u64> = after.iter().zip(&before).map(|(a, b)| a - b).collect();
+        let busy: Vec<usize> = (0..N).filter(|&w| grew[w] >= REQUESTS as u64 / 2).collect();
+        assert_eq!(
+            busy.len(),
+            1,
+            "connection {i}: 1 worker must answer, switches {grew:?}"
+        );
+        owners.push(busy[0]);
+    }
+    assert_eq!(owners, [0, 1, 2, 0, 1, 2, 0]);
+}
+
 #[test]
 fn workers_close_and_post() {
     let s = start_with(&["--workers=2"]);

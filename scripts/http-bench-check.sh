@@ -23,7 +23,9 @@
 #       rounds 3 and warm 1 each: n0.mjs kfloor (cpu 2, measure 1) and n0.mjs capacity (6 workers
 #       on cpus 2-7, none below 16 cpus; measure 2, so that the CPU use has 7 samples; 15 = the
 #       size of the read: oha works on every request record after the -z time, inside the 30 s
-#       slack); summary; on a pinned host the summary must say which side was the limit
+#       slack); summary; on a pinned host the summary must say which side was the limit, and the
+#       capacity file must show the right server: 6 workers, the CPU numbers of both sides, more
+#       than 2 busy server cores (else the limit of the server has the name "client-limited")
 # Each line names node's binary and its sha256 (the pin check of the VM jobs). Each step has a
 # time limit (timeout). The run goes on after a failed step and prints each
 # result; the exit is 0 only when every step passed (every text equal, no cell REFUSED or FAILED).
@@ -148,8 +150,30 @@ check_b0() {
   fi
 }
 
+# The wiring of the capacity runs on a pinned host (hello with 6 workers on 6 cpus), from the JSON
+# of n0.mjs capacity. The limit word calls a server that is not full "client-limited", so a server
+# with 1 or 2 busy workers, or the CPU number of the wrong side, must not pass here. A use of 5%
+# over the 6 cpus is allowed: the CPU ticks also hold the time just before and after the run.
+capacity_wiring() {
+  "$NODE" -e '
+    const c = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+    const s = c.samples;
+    const bad = [];
+    if (c.workers !== 6) bad.push(`workers ${c.workers}, not 6`);
+    if (!s.length) bad.push("no runs");
+    for (const x of s) {
+      const at = `run ${x.round + 1}: CPU use server ${x.cpu_use}, client ${x.client_cpu_use}`;
+      if (!Number.isFinite(x.cpu_use) || !Number.isFinite(x.client_cpu_use)) bad.push(`${at}: a number is missing`);
+      else if (!(x.cpu_use > 2 && x.cpu_use <= 6.3)) bad.push(`${at}: the server must use more than 2 of its 6 cpus`);
+    }
+    if (s.length && s.every((x) => x.cpu_use === x.client_cpu_use)) bad.push("the CPU use of the client is the number of the server");
+    console.log(bad.length ? bad.join("; ") : `6 workers, server CPU use ${s.map((x) => x.cpu_use.toFixed(2)).join(" ")}, client ${s.map((x) => x.client_cpu_use.toFixed(2)).join(" ")}`);
+    process.exitCode = bad.length ? 1 : 0;
+  ' "$1"
+}
+
 check_n0() {
-  local hello oha="$kit/.bin/oha" row client cap cpus cap_s="${2:-2}"
+  local hello oha="$kit/.bin/oha" row client cap cpus cap_s="${2:-2}" w
   hello="$(abspath "$1")"
   [ -x "$hello" ] || { failstep "the hello server $hello is not an executable file"; return; }
   [ -x "$oha" ] || { failstep "no $oha: run bash scripts/sync-http-bench.sh all first"; return; }
@@ -193,6 +217,13 @@ check_n0() {
     pass "3 n0.mjs capacity: 3 runs of $cap_s s (hello workers on cpus $cap)"
   else
     tail -20 "$work/capacity.err"; failstep "3 n0.mjs capacity"
+  fi
+  if [ "$cap" != none ] && [ -f "$work/capacity.json" ]; then
+    if w="$(capacity_wiring "$work/capacity.json" 2>&1)"; then
+      pass "3 the capacity runs had the right server ($w)"
+    else
+      failstep "3 the capacity runs did not have the right server: $w"
+    fi
   fi
   if [ -f "$work/n0.json" ]; then
     local hr=()

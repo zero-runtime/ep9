@@ -161,8 +161,8 @@ node tools/bench/http/n0.mjs cp0 --b0 B0_SUMMARY_JSON --n0 N0_SUMMARY_JSON [--b0
 ```text
   kfloor     hello with 1 runtime on 1 core (--cpus 2)        this core is full before oha is: the
                                                               limit of the server = k_floor of cp0
-  capacity   hello --workers=6 on 6 cores (--cpus 2-7)        more server CPU than oha can use: the
-                                                              limit of the client = the client check
+  capacity   hello --workers=6 on 6 cores (--cpus 2-7)        the client check; the limit word of the
+                                                              summary says which side was full
 ```
 
 - summary, the R40 3.7 rule: per row and route the per-round ratio B / A of the req/s (oha
@@ -190,6 +190,10 @@ node tools/bench/http/n0.mjs cp0 --b0 B0_SUMMARY_JSON --n0 N0_SUMMARY_JSON [--b0
   client supports, and if it covers the kfloor number, the ceiling of a server with one thread.
   MVP-4 uses the same rule with its own capacity run: x is against the best median of both
   servers, so when ep9 is above node the client must reach 2 times ep9's number.
+- What the summary does not check yet (read it by hand): the kfloor and capacity runs must have the
+  `--client-cpus` and `--conns` of the rounds; with the word `server-limited`, capacity / 2 is only
+  a lower bound, so "not covered" means not known; a hello server on 1 core with a CPU use below
+  0.90 was not full, so its k_floor is too high and the one-thread ceiling is too low.
 - cp0 (R40 3.5; D arithmetic, information): per case n = 1e6 / node's median req/s in the row,
   k_floor = 1e6 / the kfloor median req/s, j = the B0 median of the cell; it prints j + k_floor
   against n. It refuses 2 files of 2 hosts (the `host` meta line) and an N0 summary whose client
@@ -203,5 +207,6 @@ node tools/bench/http/n0.mjs cp0 --b0 B0_SUMMARY_JSON --n0 N0_SUMMARY_JSON [--b0
   runtime; connection i goes to worker i % n, so 100 connections on 6 workers are 17 or 16 each.
 - `bash scripts/http-bench-check.sh n0 <hello path> [<capacity measure s>]` is the check run of
   the VM queue ("CHECK RUN, NOT A READ"): the N0 tests, the route checks, tiny rounds and kfloor
-  runs, capacity runs of 2 s or of the given time. The read runs only as a VM job after its
-  prereg row (HTTP-N0-PREREG-4).
+  runs, capacity runs of 2 s or of the given time. On a host with 16 cpus or more it fails unless
+  the capacity server had 6 workers and used more than 2 cores, with a CPU number for each side.
+  The read runs only as a VM job after its prereg row (HTTP-N0-PREREG-4).
