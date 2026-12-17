@@ -347,8 +347,8 @@ export function load(root) {
       rust.set(rel, read(rel));
     }
   }
-  // crates/ep9c is read when it is there (null otherwise: its checks then fail), so a caller
-  // that runs only the ep9_rt checks (tools/bench/startup/cold.mjs) works on an older tree too.
+  // crates/ep9c is read when it is there (null otherwise: its checks then fail), so MEMBER alone
+  // (tools/bench/startup/cold.mjs) works without it. A tree from before the join fails MEMBER.
   const maybe = (p) => (existsSync(join(root, p)) ? read(p) : null);
   return {
     rootToml: read('Cargo.toml'),

@@ -639,4 +639,14 @@ if member_exists ep9_http; then deps_within 33 ep9_http httparse; else bad "(33)
 # 34) ep9_http is reached only from ep9_rt (R40 section 3.6): the check 32 rule and controls.
 rt_only 34 ep9_http
 
+# 35) The ep9_rt feature `url-bench` (the global ep9UrlBench, a bench build only: R39 ticket A-1) is
+#     never in the ep9 graph, default or jitless: ep9 links ep9_rt since the join. Control: -p ep9_rt.
+if member_exists ep9_rt && grep -q "ep9_cli" <<< "$members"; then
+  feature_check 35 ep9_rt url-bench on "control: -p ep9_rt --features url-bench" -p ep9_rt --features url-bench
+  feature_check 35 ep9_rt url-bench off "the default ep9 (-p ep9_cli)" -p ep9_cli
+  feature_check 35 ep9_rt url-bench off "the jitless ep9 (-p ep9_cli --no-default-features)" -p ep9_cli --no-default-features
+else
+  bad "(35) ep9_rt or ep9_cli is no root member"
+fi
+
 exit "$fail"

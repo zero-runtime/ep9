@@ -15,7 +15,7 @@ bash scripts/sync-icu4x.sh       # third_party/icu4x at third_party/icu4x.commit
 bash scripts/sync-oxc.sh         # third_party/oxc at third_party/oxc.commit (the patched oxc_parser); every cargo command needs it
 bash scripts/sync-tsrs.sh        # third_party/tsrs at third_party/tsrs.commit, builds the `tsrs` binary
 cargo build --workspace         # target/debug/ep9 (`ep9 <file>`: the bare engine; `ep9 run <file>`: the runtime) and ep9rt
-cargo test --workspace
+cargo test --workspace          # with `--exclude ep9_rt` it leaves out the GC-stress tests of the runtime (about 40 min in debug); CI runs them in the rt job
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 

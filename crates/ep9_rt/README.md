@@ -352,8 +352,8 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
   an ES module throws `ERR_REQUIRE_ESM` until HH-4; of a built-in module until stage 3.
 - An `import` of a CommonJS module gets one default export, `module.exports` (named exports:
   stage 4; live bindings: HH-3).
-- `Cargo.lock` has the `oxc_resolver` graph; `lock-extra.txt` names each package of it that
-  the root lock does not have (`rt-guards.mjs` LOCK).
+- The root `Cargo.lock` has the `oxc_resolver` graph (the crate has no lock of its own:
+  `rt-guards.mjs` MEMBER).
 
 ## TextEncoder and TextDecoder (map M4 W7, piece P1 ENC)
 
