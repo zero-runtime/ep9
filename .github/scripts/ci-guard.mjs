@@ -11,8 +11,14 @@
 //              builtins or the rt job, and no package runs whole in both
 //   shards     the rows of test262-gc are shard 1..n with one n for each target, for both forms of
 //              the dispatch input `only`
-//   level0     the runs that must stay at opt-level 0 are there and do not use the profile
-//   skips      a test that a command skips runs in the opt-level 0 steps of the builtins job
+//   jobs       each job of JOBS below has the head (name, `if`, targets, env; not the timeout) and
+//              the test steps (the whole step: `if`, `env`, `run`) that stand there. These are the
+//              steps that CI-TIME moved, split or put on the profile, and the runs that must stay at
+//              opt-level 0. A change of one needs a second edit, in JOBS. Not checked: the steps
+//              that are not in JOBS (atomgate too), and what a script or an xtask runs
+//   level0     only FAST_JOBS use the profile, and only OPT_ENV_STEP sets an opt-level by env
+//   skips      each `--skip` of a command is in SKIPPED with its open item
+//   yaml       no "a::b" without quotes in a step that is written in { }
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -36,15 +42,85 @@ export const LEVEL0 = {
 const OTHER = ["regress"];
 /** The jobs whose debug runs may use the profile. */
 const FAST_JOBS = ["build-test", "builtins", "no-jit-units", "atomgate", "rt"];
-/** Steps of those jobs that must run at level 0: [job, the start of the step name]. */
-const LEVEL0_STEPS = [
-  ["build-test", "spike-native tests (ep9_vm)"],
-  ["builtins", "opt-level 0, ep9_vm and ep9_heap (the whole lib)"],
-  ["builtins", "opt-level 0, ep9_vm and ep9_heap (the stack and scan tests)"],
-  ["builtins", "T-A measure_forms (debug)"],
-];
+/** The only step that may set CARGO_PROFILE_DEV_OPT_LEVEL. */
+const OPT_ENV_STEP = "ep9_vm tests::calls (opt-level 2, debug assertions)";
+/** The tests that a fast job skips -> the open item. Only tests of the ep9_vm lib, because the
+ *  builtins job runs all of that lib at opt-level 0 (a step of JOBS). */
+export const SKIPPED = {
+  "tests::json_members::json_members_reads_the_object_again_after_each_callback": "CI-TIME-JSONM",
+};
 const TEST_STEP = "Run cargo test --workspace --locked";
 const ONLY = "!(inputs.only == 'windows-x64,linux-x64')";
+
+const CODE_RUN =
+  "needs: scope if: ${{ !cancelled() && needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.bench != 'true' && needs.scope.outputs.exit != 'true' }}";
+const TARGETS =
+  '${{ fromJSON(inputs.only == \'windows-x64,linux-x64\' && \'[{"name":"linux-x64","os":"ubuntu-24.04"}, {"name":"windows-x64","os":"windows-2025"}]\'' +
+  ' || \'[{"name":"macos-arm64","os":"macos-15"}, {"name":"linux-x64","os":"ubuntu-24.04"}, {"name":"linux-arm64","os":"ubuntu-24.04-arm"}, {"name":"windows-x64","os":"windows-2025"}]\') }}';
+const ON_4 = `${CODE_RUN} strategy: fail-fast: false matrix: include: ${TARGETS} runs-on: \${{ matrix.os }}`;
+const ALWAYS = "if: ${{ !cancelled() }}";
+const FAST = `cargo --config ${PROFILE}`;
+const SKIP = `--skip ${Object.keys(SKIPPED)[0]}`;
+const T_A = "probe::measure_forms -- --ignored --exact --nocapture probe::parse_stack_at_the_cap 2>&1 | tee t-a.log || rc=$?";
+
+/** Job -> its head (the text above `steps:`) and its guarded steps, as `flat` writes them. */
+export const JOBS = {
+  "build-test": {
+    head: `name: build + test (\${{ matrix.name }}) ${ON_4}`,
+    steps: [
+      `- { name: ${TEST_STEP}, run: '${FAST} test --workspace --exclude ep9_builtins --exclude xtask --features ep9_vm/fastdiff-hits --locked -- ${SKIP}' }`,
+      `- name: spike-native tests (ep9_vm) ${ALWAYS} run: cargo test -p ep9_vm --features spike-native --locked native`,
+      `- name: zero text relocations (ep9_masm) ${ALWAYS} run: cargo test -p ep9_masm --no-default-features --features aot --locked`,
+    ],
+  },
+  builtins: {
+    head: `name: builtins (\${{ matrix.name }}) ${ON_4}`,
+    steps: [
+      `- name: ep9_builtins tests (debug) run: ${FAST} test -p ep9_builtins --features ep9_vm/jit --locked`,
+      `- name: opt-level 0, the ep9_vm lib and ep9_heap ${ALWAYS} run: cargo test --locked -p ep9_vm --features jit,fastdiff-hits --lib && cargo test --locked -p ep9_heap`,
+      `- name: xtask tests ${ALWAYS} run: cargo test --locked -p xtask`,
+      `- name: T-A measure_forms (debug) ${ALWAYS} run: | rc=0 cargo test --locked -p ep9_frontend --lib ${T_A} grep '^T-[AD] ' t-a.log | tee -a "$GITHUB_STEP_SUMMARY" exit "$rc"`,
+    ],
+  },
+  "feature-matrix": {
+    head: `name: feature matrix (\${{ matrix.name }}) ${ON_4}`,
+    steps: ["- run: cargo xtask feature-matrix"],
+  },
+  test262: {
+    head: `name: test262 parse + exec (\${{ matrix.name }}) ${ON_4}`,
+    steps: [
+      `- { name: T-A measure_forms (release), if: "\${{ !cancelled() }}", run: 'rc=0; cargo test --locked -p ep9_frontend --release --lib ${T_A}; grep "^T-[AD] " t-a.log | tee -a "$GITHUB_STEP_SUMMARY"; exit "$rc"' }`,
+    ],
+  },
+  "release-tests": {
+    head: `name: release tests (\${{ matrix.name }}) ${ON_4}`,
+    steps: [
+      "- name: release tests (ep9_vm, ep9_builtins, ep9_frontend) run: cargo test --release --locked -p ep9_vm -p ep9_frontend --features ep9_vm/fastdiff-hits" +
+        " && cargo test --release --locked -p ep9_builtins --lib --test all && cargo test --release --locked -p ep9_builtins --test all_serial -- --test-threads=1" +
+        " && cargo test --release --locked -p ep9_builtins --doc",
+    ],
+  },
+  "no-jit-units": {
+    head: `name: no-jit units (linux-x64) ${CODE_RUN} runs-on: ubuntu-24.04`,
+    steps: [
+      `- name: no-jit unit tests (ep9_vm, ep9_builtins) env: EP9_EXPECT_NO_JIT: "1" run: ${FAST} test --locked -p ep9_vm -p ep9_builtins --no-default-features -- ${SKIP}`,
+    ],
+  },
+  miri: {
+    head: `name: Miri (linux-x64) ${CODE_RUN} runs-on: ubuntu-24.04 env:`,
+    steps: ["- name: Miri lane runner self-test (made-up lanes) run: bash scripts/miri.sh --self-test", "- name: Miri (5 lanes) run: bash scripts/miri.sh"],
+  },
+  rt: {
+    head: `name: rt (\${{ matrix.target.name }}, \${{ matrix.leg }}) ${CODE_RUN} strategy: fail-fast: false matrix: target: ${TARGETS} leg: [debug, jitless, release] include: - leg: debug - leg: jitless - leg: release runs-on: \${{ matrix.target.os }}`,
+    steps: [
+      `- if: \${{ matrix.leg == 'debug' }} run: ${FAST} test --manifest-path crates/ep9_rt/Cargo.toml --locked --target-dir target`,
+      `- if: \${{ matrix.leg == 'jitless' }} run: ${FAST} test --manifest-path crates/ep9_rt/Cargo.toml --locked --target-dir target --no-default-features`,
+    ],
+  },
+};
+
+/** Lines as 1 text, each white space 1 space. */
+const flat = (lines) => lines.join(" ").replace(/\s+/g, " ").trim();
 
 /** The jobs of a workflow text: name -> its lines, with no comment. */
 export function jobsOf(ci) {
@@ -61,14 +137,19 @@ export function jobsOf(ci) {
   return jobs;
 }
 
-/** The steps of a job: { name, cmds }, a command for each `&&`, `;` or line of its `run`. */
-export function stepsOf(lines) {
+/** The lines of each step of a job. */
+function bodiesOf(lines) {
   const steps = [];
   for (const line of lines) {
     if (/^      - /.test(line)) steps.push([]);
     if (steps.length) steps.at(-1).push(line);
   }
-  return steps.map((body) => {
+  return steps;
+}
+
+/** The steps of a job: { name, text, cmds }, a command for each `&&`, `;` or line of its `run`. */
+export function stepsOf(lines) {
+  return bodiesOf(lines).map((body) => {
     const text = body.join("\n");
     const name = /\bname: (.*?)(?:, (?:run|if|env): .*)?$/m.exec(text)?.[1] ?? "";
     const i = text.search(/\brun: /);
@@ -78,9 +159,9 @@ export function stepsOf(lines) {
     const cmds = run
       .replace(/\\\n\s*/g, " ")
       .split(/&&|;|\n/)
-      .map((c) => c.trim().replace(/ \}$/, ""))
+      .map((c) => c.trim().replace(/ \}$/, "").replace(/^'|'$/g, ""))
       .filter(Boolean);
-    return { name: name.replace(/^"|"$/g, ""), cmds };
+    return { name: name.replace(/^"|"$/g, ""), text: flat(body), cmds };
   });
 }
 
@@ -88,7 +169,7 @@ const isTest = (cmd) => /\bcargo\b.* test( |$)/.test(cmd);
 const isFast = (cmd) => cmd.includes(PROFILE);
 const packagesOf = (cmd) => [...cmd.matchAll(/(?: -p | --manifest-path crates\/)([\w-]+)/g)].map((m) => m[1]);
 /** A test command with no target choice and no filter: every test of its packages. */
-const isWhole = (cmd) => isTest(cmd) && !/ --(lib|test|doc|bins?|examples?)\b/.test(cmd) && !/ -- /.test(cmd);
+const isWhole = (cmd) => isTest(cmd) && !/ --(lib|test|doc|bins?|examples?|no-run)\b/.test(cmd) && !/ -- /.test(cmd);
 
 function profile({ toml, crates }) {
   const faults = [];
@@ -121,8 +202,7 @@ function packages({ jobs }) {
     if (!["builtins", "rt"].some((job) => whole(job).includes(p)))
       faults.push(`build + test leaves ${p} out, and no step of builtins or rt runs all its tests`);
   }
-  const level0 = (s) => LEVEL0_STEPS.some(([job, name]) => job === "builtins" && s.name === name);
-  for (const s of (jobs.builtins ?? []).filter((x) => !level0(x))) {
+  for (const s of (jobs.builtins ?? []).filter((x) => !x.name.startsWith("opt-level 0"))) {
     for (const p of s.cmds.filter(isWhole).flatMap(packagesOf)) {
       if (!out.includes(p)) faults.push(`${p} runs in build + test and again in builtins ("${s.name}")`);
     }
@@ -156,49 +236,69 @@ function shards({ ci }) {
   return faults;
 }
 
-function level0({ jobs }) {
+function jobs({ ci }) {
+  const all = jobsOf(ci);
   const faults = [];
-  for (const [job, steps] of Object.entries(jobs)) {
-    if (!FAST_JOBS.includes(job) && steps.some((s) => s.cmds.some(isFast))) faults.push(`the job ${job} uses ${PROFILE}`);
-  }
-  for (const [job, name] of LEVEL0_STEPS) {
-    const step = jobs[job]?.find((s) => s.name === name);
-    if (!step?.cmds.some(isTest)) faults.push(`the job ${job} has no test step "${name}"`);
-    else if (step.cmds.some(isFast)) faults.push(`the step "${name}" uses ${PROFILE}`);
-  }
-  const [linux, other] = level0Vm(jobs);
-  if (linux !== "") faults.push("the opt-level 0 step of the Linux targets does not run the whole ep9_vm lib");
-  if (!other) faults.push("the opt-level 0 step of macos-arm64 and windows-x64 has no ep9_vm filters");
-  return faults;
-}
-
-/** The filters of the ep9_vm command in the 2 opt-level 0 steps: "" for none, null: no command. */
-function level0Vm(jobs) {
-  return LEVEL0_STEPS.filter(([, name]) => name.startsWith("opt-level 0")).map(([job, name]) => {
-    const cmd = jobs[job]?.find((s) => s.name === name)?.cmds.find((c) => isTest(c) && c.includes(" -p ep9_vm ") && / --lib\b/.test(c));
-    return cmd === undefined ? null : (cmd.split(" -- ")[1] ?? "").trim();
-  });
-}
-
-function skips({ jobs }) {
-  const faults = [];
-  const [linux, other] = level0Vm(jobs);
-  const filters = (other ?? "").split(/\s+/).filter(Boolean);
-  for (const [job, steps] of Object.entries(jobs)) {
-    for (const [, test] of steps.flatMap((s) => s.cmds).flatMap((c) => [...c.matchAll(/ --skip[ =](\S+)/g)])) {
-      if (linux !== "" || !filters.some((f) => test.includes(f)))
-        faults.push(`the job ${job} skips ${test}, and the opt-level 0 steps do not run it on every target`);
+  for (const [job, want] of Object.entries(JOBS)) {
+    const lines = all[job] ?? [];
+    const top = lines.slice(0, lines.indexOf("    steps:"));
+    // The timeouts, and the nightly of Miri, change for other reasons.
+    const head = flat(top.filter((l) => !/^\s*(timeout(-minutes)?|MIRI_TOOLCHAIN): /.test(l)));
+    if (head !== want.head) faults.push(`the head of the job ${job} is not the one of JOBS:\n  is   ${head}\n  want ${want.head}`);
+    const steps = bodiesOf(lines).map(flat);
+    for (const step of want.steps) {
+      const n = steps.filter((s) => s === step).length;
+      if (n !== 1) faults.push(`the job ${job} has this step of JOBS ${n} times, not once (if the change is right, change JOBS too):\n  ${step}`);
     }
   }
   return faults;
 }
 
-const RULES = { profile, packages, shards, level0, skips };
+function level0({ ci, jobs }) {
+  const faults = [];
+  for (const [job, steps] of Object.entries(jobs)) {
+    if (!FAST_JOBS.includes(job) && steps.some((s) => s.cmds.some(isFast))) faults.push(`the job ${job} uses ${PROFILE}`);
+  }
+  const sets = ci.split("\n").filter((l) => !/^\s*#/.test(l) && l.includes("CARGO_PROFILE_DEV_OPT_LEVEL")).length;
+  const step = Object.values(jobs).flat().find((s) => s.name === OPT_ENV_STEP);
+  if (sets !== 1 || !step?.text.includes("CARGO_PROFILE_DEV_OPT_LEVEL")) faults.push(`CARGO_PROFILE_DEV_OPT_LEVEL is set ${sets} times, want once, in the step "${OPT_ENV_STEP}"`);
+  return faults;
+}
+
+function skips({ jobs }) {
+  const faults = [];
+  const used = new Set();
+  for (const [job, steps] of Object.entries(jobs)) {
+    for (const [, test] of steps.flatMap((s) => s.cmds).flatMap((c) => [...c.matchAll(/ --skip[ =](\S+)/g)])) {
+      used.add(test);
+      if (!SKIPPED[test]) faults.push(`the job ${job} skips ${test}, and SKIPPED has no open item for it`);
+    }
+  }
+  for (const [test, item] of Object.entries(SKIPPED)) {
+    if (!used.has(test)) faults.push(`no command skips ${test} now: take it out of SKIPPED (${item})`);
+  }
+  return faults;
+}
+
+/** An old YAML reader (PyYAML 3, libyaml and their ports) stops at "a::b" in { } when the value has
+ *  no quotes. If GitHub reads the file with such a one, it refuses the file and no job runs. */
+function yaml({ ci }) {
+  const faults = [];
+  for (const [i, line] of ci.split("\n").entries()) {
+    if (!/^\s*- \{ /.test(line)) continue;
+    const plain = line.replace(/ \} # .*$/, " }").replace(/'[^']*'|"[^"]*"/g, "");
+    const at = /\S+:\S+/.exec(plain);
+    if (at) faults.push(`line ${i + 1}: put the value with "${at[0]}" in quotes`);
+  }
+  return faults;
+}
+
+const RULES = { profile, packages, shards, jobs, level0, skips, yaml };
 
 /** Every fault of { ci, toml, crates }, as "<rule>: <what>". */
 export function check(input) {
-  const jobs = Object.fromEntries(Object.entries(jobsOf(input.ci)).map(([name, lines]) => [name, stepsOf(lines)]));
-  return Object.entries(RULES).flatMap(([name, rule]) => rule({ ...input, jobs }).map((f) => `${name}: ${f}`));
+  const steps = Object.fromEntries(Object.entries(jobsOf(input.ci)).map(([name, lines]) => [name, stepsOf(lines)]));
+  return Object.entries(RULES).flatMap(([name, rule]) => rule({ ...input, jobs: steps }).map((f) => `${name}: ${f}`));
 }
 
 export function load(root) {

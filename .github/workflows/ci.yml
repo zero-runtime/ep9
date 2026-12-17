@@ -1768,21 +1768,14 @@ jobs:
         run: cargo --config .github/ci-debug-fast.toml test -p ep9_builtins --features ep9_vm/jit --locked
       # What the fast profile takes away from opt-level 0, put back here (CI-TIME). At level 0 each
       # local of the engine has a stack slot, so the conservative stack scan sees other words than
-      # in an optimized build. The Linux targets run the whole ep9_vm lib; the other 2 run its
-      # stack and scan tests (the filters; a filter is a part of the test name). All 4 run ep9_heap.
-      # The features are those of the build-test test step. These run at level 0 too, in other jobs:
-      # ep9_frontend and the spike-native tests (build-test), ep9_cli (the feature matrix).
-      - name: opt-level 0, ep9_vm and ep9_heap (the whole lib)
-        if: ${{ !cancelled() && runner.os == 'Linux' }}
+      # in an optimized build, and the words depend on the ABI too. So the whole ep9_vm lib and all
+      # of ep9_heap run at level 0 on each target (the lib: about 12 min on windows-x64, 10 on
+      # macos-arm64). The features are those of the build-test test step. These run at level 0 too,
+      # in other jobs: ep9_frontend and the spike-native tests (build-test), ep9_cli and ep9_unit
+      # (the feature matrix). ci-guard.mjs fails when this step changes.
+      - name: opt-level 0, the ep9_vm lib and ep9_heap
+        if: ${{ !cancelled() }}
         run: cargo test --locked -p ep9_vm --features jit,fastdiff-hits --lib && cargo test --locked -p ep9_heap
-      - name: opt-level 0, ep9_vm and ep9_heap (the stack and scan tests)
-        if: ${{ !cancelled() && runner.os != 'Linux' }}
-        run: >-
-          cargo test --locked -p ep9_vm --features jit,fastdiff-hits --lib -- native
-          tests::exceptions tests::accessors tests::interp tests::layout6 tests::gc tests::weakref
-          tests::json_members tests::support tests::keepcall tests::calls::forwarding
-          tests::construct tests::generator tests::proxy tests::profile tests::list_fit
-          && cargo test --locked -p ep9_heap
       # From build-test (CI-TIME), for its wall time.
       - name: xtask tests
         if: ${{ !cancelled() }}

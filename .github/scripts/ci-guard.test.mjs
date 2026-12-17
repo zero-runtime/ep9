@@ -5,7 +5,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { check, load } from "./ci-guard.mjs";
+import { check, load, SKIPPED } from "./ci-guard.mjs";
 
 const REAL = load(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../.."));
 
@@ -15,11 +15,12 @@ function broken(file, from, to) {
   return { ...REAL, [file]: REAL[file].replace(from, () => to) };
 }
 
-/** `input` has exactly 1 fault, and its text holds `want`. */
+/** `input` has exactly 1 fault that starts with `want`. The rule `jobs` also sees each change of a
+ *  step of JOBS; the tests of the other rules leave those faults out. */
 function red(input, want) {
-  const faults = check(input);
+  const faults = check(input).filter((f) => want.startsWith("jobs: ") || !f.startsWith("jobs: "));
   assert.equal(faults.length, 1, faults.join("\n"));
-  assert.ok(faults[0].includes(want), faults[0]);
+  assert.ok(faults[0].startsWith(want), faults[0]);
 }
 
 test("the real tree is green", () => {
@@ -43,8 +44,9 @@ test("packages: a package is in build + test or in another job, not in none and 
   red(broken("ci", "--exclude xtask ", ""), "packages: xtask runs in build + test and again in builtins");
   red(broken("ci", "run: cargo test --locked -p xtask\n", "run: cargo test --locked -p xtask --lib\n"), "packages: build + test leaves xtask out");
   red(broken("ci", "run: cargo test --locked -p xtask\n", "run: cargo test --locked -p xtask -- gc_lint\n"), "packages: build + test leaves xtask out");
-  // The crates of the root join (ep9_rt and its 2 parts) run in the rt job.
-  assert.deepEqual(check(broken("ci", "--exclude xtask ", "--exclude xtask --exclude ep9_rt ")), []);
+  red(broken("ci", "run: cargo test --locked -p xtask\n", "run: cargo test --locked -p xtask --no-run\n"), "packages: build + test leaves xtask out");
+  // The crates of the root join (ep9_rt and its 2 parts) run in the rt job: only `jobs` sees it.
+  red(broken("ci", "--exclude xtask ", "--exclude xtask --exclude ep9_rt "), "jobs: the job build-test has this step");
 });
 
 test("shards: 1..n with one n for each target, in both forms of `only`", () => {
@@ -62,19 +64,83 @@ test("shards: 1..n with one n for each target, in both forms of `only`", () => {
   red(broken("ci", `, ${row("linux-arm64", "ubuntu-24.04-arm", 4, 4)}`, ""), "shards: only=all: linux-arm64 has the shards 1 2 3 of 4,4,4");
 });
 
-test("level0: the level 0 runs are there and do not use the profile", () => {
-  const fast = "cargo --config .github/ci-debug-fast.toml ";
-  red(broken("ci", "run: cargo xtask feature-matrix\n", `run: ${fast}xtask feature-matrix\n`), "level0: the job feature-matrix uses");
-  red(broken("ci", "run: cargo test -p ep9_vm --features spike-native --locked native", `run: ${fast}test -p ep9_vm --features spike-native --locked native`), 'level0: the step "spike-native tests (ep9_vm)" uses');
-  red(broken("ci", "- name: T-A measure_forms (debug)\n", "- name: T-A\n"), 'level0: the job builtins has no test step "T-A measure_forms (debug)"');
+/** The text of ci.yml from `from` to the end of `to`. */
+function part(from, to) {
+  const i = REAL.ci.indexOf(from);
+  const j = REAL.ci.indexOf(to, i);
+  assert.ok(i >= 0 && j > i, `${from} ... ${to}`);
+  return REAL.ci.slice(i, j + to.length);
+}
+
+// Each change takes a run away (or makes it smaller) and leaves ci.yml a correct workflow.
+test("jobs: a guarded step or job head does not change without JOBS", () => {
+  const always = "        if: ${{ !cancelled() }}\n";
+  const level0 = `      - name: opt-level 0, the ep9_vm lib and ep9_heap\n${always}`;
+  const xtask = `      - name: xtask tests\n${always}`;
+  const vm = "cargo test --locked -p ep9_vm --features jit,fastdiff-hits --lib";
+  const serial = " && cargo test --release --locked -p ep9_builtins --test all_serial -- --test-threads=1";
+  const rtDebug = "run: cargo --config .github/ci-debug-fast.toml test --manifest-path crates/ep9_rt/Cargo.toml --locked --target-dir target\n";
+  const jobHead = (name) => part(`\n  ${name}:\n`, "    steps:\n");
+  for (const [job, from, to] of [
+    ["builtins", level0, level0.replace("${{ !cancelled() }}", "false")],
+    ["builtins", level0, level0.replace("!cancelled()", "!cancelled() && runner.os != 'Windows'")],
+    ["builtins", level0, `${level0}        env: { CARGO_PROFILE_DEV_DEBUG_ASSERTIONS: "false" }\n`],
+    ["builtins", level0, `${level0}        continue-on-error: true\n`],
+    ["builtins", `${vm} && cargo test --locked -p ep9_heap`, vm],
+    ["builtins", `${vm} &&`, `${vm} -- tests::json_members &&`],
+    ["builtins", xtask, xtask.replace("!cancelled()", "!cancelled() && runner.os == 'Linux'")],
+    ["builtins", xtask, xtask.replace("${{ !cancelled() }}", "false")],
+    ["builtins", "run: cargo test --locked -p xtask\n", "run: cargo test --locked -p xtask gc_lint\n"],
+    ["builtins", "run: cargo test --locked -p xtask\n", "run: cargo test --locked -p xtask || true\n"],
+    ["builtins", "-p ep9_builtins --features ep9_vm/jit --locked", "-p ep9_builtins --locked"],
+    ["builtins", "- name: T-A measure_forms (debug)\n", "- name: T-A\n"],
+    ["builtins", "cargo test --locked -p ep9_frontend --lib probe::measure_forms", "cargo test --locked -p ep9_frontend --lib probe::nothing"],
+    ["test262", part("      - { name: T-A measure_forms (release)", "\n"), ""],
+    ["build-test", "reads_the_object_again_after_each_callback' } #", "reads_the_object_again_after_each_callback native' } #"],
+    ["build-test", "- name: spike-native tests (ep9_vm)\n", '- name: spike-native tests (ep9_vm)\n        env: { RUSTFLAGS: "-C opt-level=3" }\n'],
+    ["release-tests", serial, ""],
+    ["release-tests", " --lib --test all &&", " --lib &&"],
+    ["release-tests", part(" && cargo test --release --locked -p ep9_builtins --lib", "--doc"), ""],
+    ["release-tests", "-p ep9_frontend --features ep9_vm/fastdiff-hits &&", "-p ep9_frontend &&"],
+    ["no-jit-units", '          EP9_EXPECT_NO_JIT: "1"\n', '          EP9_EXPECT_NO_JIT: "0"\n'],
+    ["miri", "run: bash scripts/miri.sh\n", "run: echo\n"],
+    ["rt", rtDebug, "run: true\n"],
+    ["feature-matrix", "run: cargo xtask feature-matrix\n", "run: cargo xtask feature-matrix --set default\n"],
+  ]) {
+    red(broken("ci", from, to), `jobs: the job ${job} has this step of JOBS 0 times`);
+  }
+  for (const [job, from, to] of [
+    ["builtins", "\"linux-arm64\",\"os\":\"ubuntu-24.04-arm\"}, {\"name\":\"windows-x64\",\"os\":\"windows-2025\"}", "\"linux-arm64\",\"os\":\"ubuntu-24.04-arm\"}"],
+    ["builtins", "    steps:\n", "    continue-on-error: true\n    steps:\n"],
+    ["release-tests", "    if: ${{ !cancelled()", "    if: ${{ false && !cancelled()"],
+    ["no-jit-units", "    steps:\n", '    env: { RUSTFLAGS: "-O" }\n    steps:\n'],
+    ["rt", "leg: [debug, jitless, release]", "leg: [debug, release]"],
+  ]) {
+    const head = jobHead(job);
+    assert.equal(head.split(from).length, 2, `${job}: ${from}`);
+    red(broken("ci", head, head.replace(from, () => to)), `jobs: the head of the job ${job} is not the one of JOBS`);
+  }
+  // A new timeout is no fault.
+  assert.deepEqual(check(broken("ci", "    timeout-minutes: 205\n", "    timeout-minutes: 80\n")), []);
 });
 
-test("skips: a skipped test runs in the opt-level 0 steps", () => {
+test("level0: the profile and an opt-level by env are only where they may be", () => {
+  const fast = "cargo --config .github/ci-debug-fast.toml ";
+  red(broken("ci", "run: cargo xtask feature-matrix\n", `run: ${fast}xtask feature-matrix\n`), "level0: the job feature-matrix uses");
+  const env = '  CARGO_TERM_COLOR: always\n';
+  red(broken("ci", env, `${env}  CARGO_PROFILE_DEV_OPT_LEVEL: "1"\n`), "level0: CARGO_PROFILE_DEV_OPT_LEVEL is set 2 times");
+});
+
+test("skips: each skipped test has an open item, and each item a skipped test", () => {
   const cmd = "cargo test --locked -p ep9_rx1 --test parse_equality -- --ignored";
   red(broken("ci", cmd, `${cmd} --skip tests::strings::a`), "skips: the job test262 skips tests::strings::a");
-  const skip = broken("ci", cmd, `${cmd} --skip tests::json_members::a`);
-  assert.deepEqual(check(skip), []);
-  // Without its filter, macos-arm64 and windows-x64 do not run it at level 0.
-  const faults = check({ ...skip, ci: skip.ci.replace(" tests::json_members tests::support", " tests::support") });
-  assert.ok(faults.includes("skips: the job test262 skips tests::json_members::a, and the opt-level 0 steps do not run it on every target"), faults.join("\n"));
+  const [test] = Object.keys(SKIPPED);
+  const none = REAL.ci.replaceAll(new RegExp(`(?: --)? --skip ${test}`, "g"), "");
+  red({ ...REAL, ci: none }, `skips: no command skips ${test} now`);
+});
+
+test("yaml: no a::b without quotes in a step in { }", () => {
+  const value = /run: '(cargo --config [^']* --skip [^']*)' \}/.exec(REAL.ci);
+  const at = REAL.ci.slice(0, value.index).split("\n").length;
+  red(broken("ci", value[0], `run: ${value[1]} }`), `yaml: line ${at}: put the value with "tests::json_members::`);
 });
