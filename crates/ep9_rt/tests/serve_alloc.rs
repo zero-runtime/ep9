@@ -257,10 +257,19 @@ fn the_allocations_of_a_request() {
 )]
 fn sorts_the_allocations_by_site() {
     let _one = ONE_RUN.lock().unwrap_or_else(PoisonError::into_inner);
+    // The sort works: this counted allocation is not the one of tokio (it prints its backtrace).
+    TRACE.store(true, Ordering::Relaxed);
+    COUNTED.set(true);
+    drop(std::hint::black_box(Box::new([1u8; 64])));
+    COUNTED.set(false);
+    TRACE.store(false, Ordering::Relaxed);
+    assert_eq!(OTHER.swap(0, Ordering::Relaxed), 1, "the sort works");
+
+    // `n` is not compared with the sorted ones: the server thread can allocate between the switch
+    // of `TRACE` and the read of the count in `window`, so the 2 can differ by 1 at each end.
     let n = window(no_collection(), SORT_WINDOW, true);
     let tokio = TOKIO_DEFER.load(Ordering::Relaxed);
     let other = OTHER.load(Ordering::Relaxed);
     println!("{n} allocations in {SORT_WINDOW} requests: tokio defer {tokio}, other {other}");
-    assert_eq!(n, tokio + other, "each allocation is sorted");
     assert_eq!(other, 0, "a new site allocates (its backtrace is above)");
 }
