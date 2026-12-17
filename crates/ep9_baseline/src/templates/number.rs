@@ -1,5 +1,7 @@
-//! The inline number paths of T1 S6 head 2: `Add`, `Sub`, `Mul` and `Div` on 2 numbers that are
-//! not 2 int32 (in T0 the double arm of `binop_fast`), and the int32 `Mul`.
+//! The inline number paths of T1 S6 head 2: `Add`, `Sub`, `Mul`, `Div` and the 6 compares on 2
+//! numbers that are not 2 int32 (in T0 the double arms of `binop_fast`, `relational_fast` and
+//! `TestEqualStrict`), the int32 `Mul`, and `TestEqual`, `TestEqualStrict` with null or undefined
+//! on the right.
 //!
 //! ```text
 //!  T0 = the left operand
@@ -11,6 +13,13 @@
 //!  F0, F1 = the operands          an int32 converts, a double is unboxed, else miss
 //!  F0 = F0 op F1
 //!  acc = the Value of F0          as `Value::number`; go to the next instruction
+//!                                 (a compare: the boolean, and the jump of `fused_jump`)
+//!
+//!  before the hint test of the 2 equality tests, acc null or undefined:
+//!  the NULLISH bit                is set, else miss
+//!  T0 null or undefined           `==`: true; `===`: whether it is the same one
+//!  the RECEIVER bit               is set, else miss
+//!  T0 a plain object              false; another value: miss
 //!
 //!  miss = family_number: the T0 body, which records
 //! ```
@@ -19,16 +28,17 @@
 //! execution, and its record stores only a new bit (`profile::adds_bit`). So the inline path
 //! runs when the bit is set already: then T0 writes nothing too. The first pair of doubles at a
 //! site takes the miss, which sets the bit. Under the feedback `ics_only` no bit is ever set, so
-//! there each pair of doubles takes the miss. An int32 product that fits has no record.
+//! there each pair of doubles takes the miss. An int32 product that fits has no record. The
+//! same holds for the bits of a compare (`profile::nullish_pair_bits` for the null tests).
 //!
 //! GC: no cell, no call. The doubles are in FP registers only inside this template (H38 R2).
 
-use ep9_bytecode::Instruction;
+use ep9_bytecode::{Instruction, Opcode, decode_at};
 use ep9_masm::Label;
 
 use super::{Cold, Emitter};
 use crate::classes::Miss;
-use crate::ops::{F, FOp, NumberBits, R};
+use crate::ops::{Cc, F, FOp, NumberBits, R};
 use crate::request::Refusal;
 
 /// What a number block does with its 2 doubles.
@@ -36,6 +46,8 @@ use crate::request::Refusal;
 pub(super) enum NumberOp {
     /// `acc = F0 op F1`, then the next instruction.
     Arith { op: FOp, next: Label },
+    /// `acc = F0 cc F1`, then the next instruction, or where the jump after it goes.
+    Compare { cc: Cc },
 }
 
 impl Emitter<'_, '_> {
@@ -115,21 +127,16 @@ impl Emitter<'_, '_> {
     /// accumulator.
     pub(super) fn number_block(
         &mut self,
+        off: u32,
         cell: u32,
         op: NumberOp,
         miss: Label,
     ) -> Result<(), Refusal> {
         let n = self.req.layout.number;
-        let hint = match op {
-            NumberOp::Arith { .. } => n.binary_hint,
-        };
-        debug_assert!(hint.is_power_of_two());
         self.ops.ld_ic(R::T1, cell)?;
-        self.ops.jz_bit(R::T1, hint.trailing_zeros(), miss)?;
-        self.ops.num_to_f(F::F0, R::T0, n.double_offset, miss)?;
-        self.ops.num_to_f(F::F1, R::Acc, n.double_offset, miss)?;
         match op {
             NumberOp::Arith { op, next } => {
+                self.two_doubles(n.binary_hint, miss)?;
                 self.ops.f_op(op, F::F0, F::F1)?;
                 if self.req.tests.slot_bias != 0 {
                     self.ops.f_op(FOp::Add, F::F0, F::F0)?;
@@ -137,7 +144,64 @@ impl Emitter<'_, '_> {
                 let bits = self.number_bits();
                 self.ops.box_f(R::Acc, F::F0, bits, next)?;
             }
+            NumberOp::Compare { cc } => {
+                let insn = decode_at(self.req.bytecode, off).map_err(|_| Refusal::Bytecode(off))?;
+                let (yes, no) = (self.new_label(), self.new_label());
+                if cc == Cc::Eq {
+                    self.null_test(insn.opcode == Opcode::TestEqualStrict, yes, no, miss)?;
+                }
+                self.two_doubles(n.compare_hint, miss)?;
+                self.ops.f_jcc(cc, F::F0, F::F1, yes)?;
+                self.ops.jmp(no)?;
+                self.bool_ways(&insn, yes, no)?;
+            }
         }
         Ok(())
+    }
+
+    /// F0 and F1 = the doubles of T0 and the accumulator; `hint` is set in T1.
+    fn two_doubles(&mut self, hint: u32, miss: Label) -> Result<(), Refusal> {
+        let offset = self.req.layout.number.double_offset;
+        self.ops.jz_bit(R::T1, hint.trailing_zeros(), miss)?;
+        self.ops.num_to_f(F::F0, R::T0, offset, miss)?;
+        self.ops.num_to_f(F::F1, R::Acc, offset, miss)?;
+        Ok(())
+    }
+
+    /// An equality test whose right operand is null or undefined; another one goes on.
+    fn null_test(
+        &mut self,
+        strict: bool,
+        yes: Label,
+        no: Label,
+        miss: Label,
+    ) -> Result<(), Refusal> {
+        let (v, h, n) = (
+            self.req.layout.values,
+            self.req.layout.heap,
+            self.req.layout.number,
+        );
+        let (nullish, other) = (self.new_label(), self.new_label());
+        self.ops.cmp_imm(R::Acc, v.null)?;
+        self.ops.jcc(Cc::Eq, nullish)?;
+        self.ops.cmp_imm(R::Acc, v.undefined)?;
+        self.ops.jcc(Cc::Ne, other)?;
+        self.ops.bind(nullish)?;
+        self.ops
+            .jz_bit(R::T1, n.nullish_hint.trailing_zeros(), miss)?;
+        if strict {
+            self.ops.cmp(R::T0, R::Acc)?;
+            self.ops.jcc(Cc::Eq, yes)?;
+        }
+        for word in [v.null, v.undefined] {
+            self.ops.cmp_imm(R::T0, word)?;
+            self.ops.jcc(Cc::Eq, if strict { no } else { yes })?;
+        }
+        self.ops
+            .jz_bit(R::T1, n.receiver_hint.trailing_zeros(), miss)?;
+        self.ops.is_cell(R::T0, v.not_cell_mask, miss)?;
+        self.ops.is_kind(R::T0, h.kind_off, h.kind_object, miss)?;
+        self.ops.jmp(no)?;
+        Ok(self.ops.bind(other)?)
     }
 }

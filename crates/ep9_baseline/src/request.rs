@@ -353,6 +353,8 @@ pub struct HeapFacts {
     pub elements_capacity: u32,
     /// Elements cell (each kind): element 0.
     pub elements_data: u32,
+    /// The kind id of a plain object.
+    pub kind_object: u8,
     /// The kind id of an elements cell of raw f64.
     pub kind_elements_double: u8,
     /// The hole of raw f64 elements.
@@ -372,4 +374,10 @@ pub struct NumberFacts {
     pub nan: u64,
     /// The bit of the value half of a BinaryOp slot for 2 numbers that are not 2 int32.
     pub binary_hint: u32,
+    /// The bit of the value half of a CompareOp slot for such a pair.
+    pub compare_hint: u32,
+    /// CompareOp slot: null or undefined on the 2 sides.
+    pub nullish_hint: u32,
+    /// CompareOp slot: an object on a side (with `nullish_hint`: null or undefined on the other).
+    pub receiver_hint: u32,
 }

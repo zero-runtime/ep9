@@ -337,6 +337,7 @@ pub(crate) fn layout() -> VmLayout {
             kind_elements: layout::KIND_ELEMENTS,
             elements_capacity: layout::ELEMENTS_CAPACITY,
             elements_data: layout::ELEMENTS_DATA,
+            kind_object: layout::KIND_OBJECT,
             kind_elements_double: layout::KIND_ELEMENTS_DOUBLE,
             double_hole: layout::ELEMENTS_DOUBLE_HOLE,
             window_floor: layout::PROFILE_WINDOW_FLOOR as u64,
@@ -345,6 +346,9 @@ pub(crate) fn layout() -> VmLayout {
             double_offset: Value::number(0.5).to_bits() - 0.5f64.to_bits(),
             nan: Value::number(f64::NAN).to_bits(),
             binary_hint: layout::BINARY_HINT_NUMBER,
+            compare_hint: layout::COMPARE_HINT_NUMBER,
+            nullish_hint: layout::COMPARE_HINT_NULLISH,
+            receiver_hint: layout::COMPARE_HINT_RECEIVER,
         },
     }
 }

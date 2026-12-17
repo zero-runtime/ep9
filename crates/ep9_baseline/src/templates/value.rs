@@ -123,7 +123,12 @@ impl Emitter<'_, '_> {
     }
 
     /// [`Emitter::bool_result`] with 2 labels: `acc = true` at `yes`, `acc = false` at `no`.
-    fn bool_ways(&mut self, insn: &Instruction<'_>, yes: Label, no: Label) -> Result<(), Refusal> {
+    pub(super) fn bool_ways(
+        &mut self,
+        insn: &Instruction<'_>,
+        yes: Label,
+        no: Label,
+    ) -> Result<(), Refusal> {
         let v = self.req.layout.values;
         let ways = match self.fused_jump(insn)? {
             Some(ways) => ways,

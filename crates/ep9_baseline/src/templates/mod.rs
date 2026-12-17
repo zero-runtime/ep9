@@ -479,7 +479,7 @@ impl<'r, 'a> Emitter<'r, 'a> {
             } => {
                 self.ops.bind(label)?;
                 self.site(off)?;
-                self.number_block(cell, op, miss)?;
+                self.number_block(off, cell, op, miss)?;
             }
             Cold::Doubles {
                 label,

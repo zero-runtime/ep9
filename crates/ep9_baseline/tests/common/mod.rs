@@ -100,6 +100,7 @@ pub fn layout() -> VmLayout {
             kind_elements: l::KIND_ELEMENTS,
             elements_capacity: l::ELEMENTS_CAPACITY,
             elements_data: l::ELEMENTS_DATA,
+            kind_object: l::KIND_OBJECT,
             kind_elements_double: l::KIND_ELEMENTS_DOUBLE,
             double_hole: l::ELEMENTS_DOUBLE_HOLE,
             window_floor: l::PROFILE_WINDOW_FLOOR as u64,
@@ -108,6 +109,9 @@ pub fn layout() -> VmLayout {
             double_offset: Value::number(0.5).to_bits() - 0.5f64.to_bits(),
             nan: Value::number(f64::NAN).to_bits(),
             binary_hint: l::BINARY_HINT_NUMBER,
+            compare_hint: l::COMPARE_HINT_NUMBER,
+            nullish_hint: l::COMPARE_HINT_NULLISH,
+            receiver_hint: l::COMPARE_HINT_RECEIVER,
         },
     }
 }

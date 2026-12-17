@@ -972,7 +972,7 @@ fn the_head_2_path_is_what_runs() {
             ),
             (
                 "a keyed store: the first one, another value, a frozen array and a 2nd shape miss",
-                "function f(a, i, v) { a[i] = v; return a.join('/'); }",
+                "function f(a, i, v) { a[i] = v; return a; }",
                 "go([1, 2, 3], 0, 5);",
                 "go([1, 2, 3], 0, 9); go([1, 2, 3], 1, 9); go([1, 2, 3], 0, 'x'); go([1, 2, 3], 3, 9);
                  go(Object.freeze([1, 2, 3]), 0, 9); go([1, 2, 3], 0, 9);",
@@ -982,7 +982,7 @@ fn the_head_2_path_is_what_runs() {
             ),
             (
                 "a keyed store to a hole misses",
-                "function f(a, i, v) { a[i] = v; return a.join('/'); }",
+                "function f(a, i, v) { a[i] = v; return a; }",
                 "go([1, , , 4], 0, 5);",
                 "go([1, , , 4], 1, 9);",
                 "1/9//4",
@@ -991,7 +991,7 @@ fn the_head_2_path_is_what_runs() {
             ),
             (
                 "a keyed store of doubles to a hole misses",
-                "function f(a, i, v) { a[i] = v; return a.join('/'); }",
+                "function f(a, i, v) { a[i] = v; return a; }",
                 "go([0.5, , , 1.5], 0, 5);",
                 "go([0.5, , , 1.5], 1, 9);",
                 "0.5/9//1.5",
@@ -1000,7 +1000,7 @@ fn the_head_2_path_is_what_runs() {
             ),
             (
                 "a keyed store with 2 shapes at its site is the step entry",
-                "function f(a, i, v) { a[i] = v; return a.join('/'); }",
+                "function f(a, i, v) { a[i] = v; return a; }",
                 "go([1, 2, 3], 0, 5); go(['a', 'b'], 0, 5); go([0.5, 1.5], 0, 5);",
                 "go([1, 2, 3], 0, 9);",
                 "9/2/3",
@@ -1018,7 +1018,7 @@ fn the_head_2_path_is_what_runs() {
             ),
             (
                 "a keyed store of doubles: a string and a hole miss",
-                "function f(a, i, v) { a[i] = v; return a.join('/'); }",
+                "function f(a, i, v) { a[i] = v; return a; }",
                 "go([0.5, 1.5, 2.5], 0, 3.5);",
                 "go([0.5, 1.5, 2.5], 0, 9.5); go([0.5, 1.5, 2.5], 1, 3); go([0.5, 1.5, 2.5], 0, 'x');
                  go([0.5, , , 2.5], 1, 1.5);",
@@ -1054,12 +1054,41 @@ fn the_head_2_path_is_what_runs() {
                 "11,4294967296,4294967294",
                 TAG,
             ),
+            (
+                "a compare of doubles: the first pair and 2 strings miss",
+                "function f(a, b) { return a < b; }",
+                "",
+                "go(1, 2); go(0.5, 1); go(0.5, 1); go(NaN, 1); go('a', 'b');",
+                "true,true,true,false,true",
+                "false,true,false,true,true",
+                FLIP,
+            ),
+            (
+                "a loose null test: an Array, a string and a number miss",
+                "function f(a) { return a == null; }",
+                "go({}); go(null);",
+                "go({}); go(null); go(undefined); go([]); go('s'); go(0);",
+                "false,true,true,false,false,false",
+                "true,false,false,false,false,false",
+                FLIP,
+            ),
+            (
+                "a strict undefined test: the first object misses",
+                "function f(a) { return a === undefined; }",
+                "go(undefined);",
+                "go({}); go({}); go(undefined); go(null);",
+                "false,false,true,false",
+                "false,true,false,true",
+                FLIP,
+            ),
         ];
+        let mut bad = Vec::new();
         for &(name, f, warm, calls, real, changed, edit) in rows {
             let src = format!(
                 "{f}
                  const r = [];
-                 function go(...a) {{ try {{ r.push('' + f(...a)); }} catch (e) {{ r.push(e.name); }} }}
+                 function go(...a) {{ try {{ const v = f(...a);
+                   r.push(v && v.join ? v.join('/') : '' + v); }} catch (e) {{ r.push(e.name); }} }}
                  {warm} r.length = 0; {calls} r.join();"
             );
             let id = id_of(&src, "f");
@@ -1081,9 +1110,14 @@ fn the_head_2_path_is_what_runs() {
                     Ok(real.into()),
                     "{name}: T0"
                 );
-                assert_eq!(go(|_| {}), Ok(real.into()), "{what}");
-                assert_eq!(go(edit), Ok(changed.into()), "{what}, changed");
+                for (edit, want) in [((|_| {}) as fn(&mut Plan), real), (edit, changed)] {
+                    let got = go(edit);
+                    if got != Ok(want.into()) {
+                        bad.push(format!("{what}: {got:?}, not {want}"));
+                    }
+                }
             }
         }
+        assert!(bad.is_empty(), "{bad:#?}");
     });
 }

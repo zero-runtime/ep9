@@ -8,7 +8,7 @@
 //! | `JumpLoop` | 1 budget unit, then the jump; at 0 the poll block (`poll_loop`) | none |
 //! | `JumpIfToBooleanTrue`, `JumpIfToBooleanFalse` | the T0 `fast_truthy` tests: true, false / undefined / null, int32 | `step1` (it may jump) |
 //! | `Add`, `AddSmi`, `Inc`, `Sub`, `SubSmi`, `Dec` | int32 add or subtract with the overflow test | `family_number` |
-//! | `Add`, `Sub`, `Mul`, `Div` on other numbers, `Mul` on 2 int32 | `templates/number.rs` | `family_number` |
+//! | `Add`, `Sub`, `Mul`, `Div` and the compares on other numbers, `Mul` on 2 int32, `x == null` | `templates/number.rs` | `family_number` |
 //! | `BitwiseOr`, `BitwiseXor`, `BitwiseAnd`, their Smi forms, `BitwiseNot` | 1 logic operation on 2 int32 | `family_number` |
 //! | `ShiftLeftSmi`, `ShiftRightSmi`, `ShiftRightLogicalSmi` | int32 shift by the count modulo 32; a `>>> 0` of a negative value misses (the result is no int32) | `family_number` |
 //! | `TestLessThan`, `TestGreaterThan`, `TestLessThanOrEqual`, `TestGreaterThanOrEqual`, `TestEqual`, `TestEqualStrict` | int32 compare | `family_number` |
@@ -36,6 +36,7 @@
 use ep9_bytecode::{Instruction, Opcode, decode_at};
 use ep9_masm::Label;
 
+use super::number::NumberOp;
 use super::{Cold, Emitter};
 use crate::classes::Miss;
 use crate::ops::{Base, Bit, Cc, FOp, R};
@@ -170,7 +171,6 @@ impl Emitter<'_, '_> {
             | O::TestGreaterThanOrEqual
             | O::TestEqual
             | O::TestEqualStrict => {
-                self.int32_pair(miss, insn)?;
                 let cc = match insn.opcode {
                     O::TestLessThan => Cc::Lt,
                     O::TestGreaterThan => Cc::Gt,
@@ -178,6 +178,7 @@ impl Emitter<'_, '_> {
                     O::TestGreaterThanOrEqual => Cc::Ge,
                     _ => Cc::Eq,
                 };
+                self.number_pair(insn, miss, NumberOp::Compare { cc })?;
                 self.ops.cmp32(R::T0, R::Acc)?;
                 self.bool_result(insn, cc)?;
             }
