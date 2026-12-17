@@ -5,7 +5,7 @@
 //!
 //! | Test | It shows |
 //! |---|---|
-//! | `int32_scripts_give_the_t0_results` | each opcode with an int32 path (`js/int32.js`), with small values, the int32 edges, overflow both ways, `>>> 0` of a negative value, shift counts past 31, and the operands that miss (doubles, -0, NaN, strings, null, undefined, a boolean, objects with a `valueOf` that gives a value or throws): the T0 result of each call |
+//! | `int32_scripts_give_the_t0_results` | with and without the instruction count (a compare jumps for the `JumpIf` after it only without it), each opcode with an int32 path (`js/int32.js`), with small values, the int32 edges, overflow both ways, `>>> 0` of a negative value, shift counts past 31, and the operands that miss (doubles, -0, NaN, strings, null, undefined, a boolean, objects with a `valueOf` that gives a value or throws): the T0 result of each call |
 //! | `the_inline_int32_op_is_what_runs` | the negative controls: code with another int32 tag gives another result of the arithmetic, and code with `true` and `false` changed gives the other answer of each compare. So the inline paths make the results, not the miss entry |
 //! | `r11_facts_are_the_t0_facts` | rule R11: the facts records of every function after a T1 run are those after a T0 run, under feedback `full` and `ics_only`; no GC runs in a compared run |
 //! | `s6_scripts_under_gc_stress` | the scripts with a GC before each allocation and the heap check after it |
@@ -61,10 +61,12 @@ const ARMS: [(Control, Dispatch); 2] = [
     (Control::Threaded, Dispatch::Sibling),
 ];
 
-/// The plan of the arm `control` with nothing changed.
+/// The plan of the arm `control` with nothing changed: the code of the library producer (no
+/// count).
 fn arm(control: Control) -> Plan {
     Plan {
         control,
+        count: false,
         ..Plan::default()
     }
 }
@@ -161,10 +163,17 @@ fn int32_scripts_give_the_t0_results() {
             let src = int32_script(values(dispatch));
             let want = t0(&src, dispatch, Feedback::FULL);
             assert!(want.text.is_ok(), "T0: {:?}", want.text);
-            let mut iso = isolate_of(dispatch, Feedback::FULL, false);
-            let (got, offers) = run(&mut iso, &src, Some(arm(control)));
-            same_text(&got.text, &want.text, &format!("{control:?}"));
-            all_compiled(&offers, &format!("{control:?}"));
+            for count in [false, true] {
+                let p = Plan {
+                    count,
+                    ..arm(control)
+                };
+                let what = format!("{control:?} count {count}");
+                let mut iso = isolate_of(dispatch, Feedback::FULL, false);
+                let (got, offers) = run(&mut iso, &src, Some(p));
+                same_text(&got.text, &want.text, &what);
+                all_compiled(&offers, &what);
+            }
         }
     });
 }

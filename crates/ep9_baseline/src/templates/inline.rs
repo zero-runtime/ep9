@@ -12,13 +12,24 @@
 //! | `ShiftLeftSmi`, `ShiftRightSmi`, `ShiftRightLogicalSmi` | int32 shift by the count modulo 32; a `>>> 0` of a negative value misses (the result is no int32) | `family_number` |
 //! | `TestLessThan`, `TestGreaterThan`, `TestLessThanOrEqual`, `TestGreaterThanOrEqual`, `TestEqual`, `TestEqualStrict` | int32 compare | `family_number` |
 //!
+//! A compare whose next instruction is `JumpIfTrue` or `JumpIfFalse` jumps for it on the int32
+//! path (T1 S6, rules CB-1 to CB-3; `Emitter::fused_jump`):
+//!
+//! ```text
+//!  A  the compare    tag tests (miss: the entry, then B), cmp32
+//!                    acc = true;  j<cc> -> where B goes on true
+//!                    acc = false; jmp   -> where B goes on false
+//!  B  the JumpIf     its plain template, with its label and its site: for the miss of A and for
+//!                    a jump to B
+//! ```
+//!
 //! An int32 path tests the tag of each operand and writes nothing before its last miss branch,
 //! so the entry of a miss sees the state that the instruction started with (T1 S6, rule I-2).
 //!
 //! None of these inline paths records feedback: T0 records nothing on them either (the S4
 //! design section 9, first row). A miss calls the entry that runs the T0 body, which records.
 
-use ep9_bytecode::{Instruction, Opcode};
+use ep9_bytecode::{Instruction, Opcode, decode_at};
 use ep9_masm::Label;
 
 use super::{Cold, Emitter};
@@ -167,7 +178,17 @@ impl Emitter<'_, '_> {
                     _ => Cc::Eq,
                 };
                 self.ops.cmp32(R::T0, R::Acc)?;
-                self.ops.set_bool(R::Acc, cc, v.true_, v.false_)?;
+                match self.fused_jump(insn)? {
+                    // The flags stay over both moves; the accumulator gets the boolean on both
+                    // ways, as the 2 instructions give it.
+                    Some((yes, no)) => {
+                        self.ops.mov_keep(R::Acc, v.true_)?;
+                        self.ops.jcc(cc, yes)?;
+                        self.ops.mov_keep(R::Acc, v.false_)?;
+                        self.ops.jmp(no)?;
+                    }
+                    None => self.ops.set_bool(R::Acc, cc, v.true_, v.false_)?,
+                }
             }
             // Every other opcode of class I: a class table row with no template here is a
             // translator bug (the `TEMPLATED` test); the step entry runs it (S4b compiles
@@ -203,6 +224,28 @@ impl Emitter<'_, '_> {
         self.ops.is_int32(R::T0, tag, miss)?;
         self.ops.is_int32(R::Acc, tag, miss)?;
         Ok(miss)
+    }
+
+    /// Where the `JumpIfTrue` or `JumpIfFalse` after the compare `insn` goes on true and on false;
+    /// `None` when the compare does not jump for it: another instruction comes next, the request
+    /// counts each instruction (the count of the jump must stay exact), or the test leave is at
+    /// the jump.
+    fn fused_jump(&mut self, insn: &Instruction<'_>) -> Result<Option<(Label, Label)>, Refusal> {
+        let at = insn.next_offset();
+        if self.req.count || self.req.tests.leave_at == Some(at) {
+            return Ok(None);
+        }
+        let jump = decode_at(self.req.bytecode, at).map_err(|_| Refusal::Bytecode(at))?;
+        if !matches!(jump.opcode, Opcode::JumpIfTrue | Opcode::JumpIfFalse) {
+            return Ok(None);
+        }
+        let target = self.jump_label(&jump)?;
+        let next = self.label(jump.next_offset())?;
+        Ok(Some(if jump.opcode == Opcode::JumpIfTrue {
+            (target, next)
+        } else {
+            (next, target)
+        }))
     }
 
     fn jump_label(&mut self, insn: &Instruction<'_>) -> Result<Label, Refusal> {

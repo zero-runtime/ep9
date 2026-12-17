@@ -36,7 +36,7 @@ function shr1(a) { return a >>> 1; }
 function shr31(a) { return a >>> 31; }
 function shr32(a) { return a >>> 32; }
 function chain(a, b) { let x = a - b; x = x ^ a; x = x & 255; x = x >> 1; return (x | 0) - a; }
-// A compare with a jump after it, in each form: the value of the compare, then the arm.
+// A compare with a jump after it, in each form.
 function jlt(a, b) { if (a < b) return 1; return 2; }
 function jgt(a, b) { if (a > b) return 1; return 2; }
 function jle(a, b) { if (a <= b) return 1; return 2; }
@@ -44,12 +44,16 @@ function jge(a, b) { if (a >= b) return 1; return 2; }
 function jeq(a, b) { if (a == b) return 1; return 2; }
 function jseq(a, b) { if (a === b) return 1; return 2; }
 function jne(a, b) { if (a != b) return 1; return 2; }
+function nlt(a, b) { if (!(a < b)) return 1; return 2; }
+function nge(a, b) { if (!(a >= b)) return 1; return 2; }
+function tor(a, b) { if (a < b || a > b) return 1; return 2; }
+function tand(a, b) { return a <= b && a >= b ? 1 : 2; }
 function oror(a, b) { return a < b || a > b; }
 function andand(a, b) { return a <= b && a >= b; }
 function down(a, b) { let n = 0; while (a > b) { n++; if (n >= 3) break; a--; } return n; }
 function show(v) { return typeof v + ' ' + (Object.is(v, -0) ? '-0' : String(v)); }
 const PAIRS = [add, sub, or, xor, and, lt, gt, le, ge, eq, seq, chain,
-  jlt, jgt, jle, jge, jeq, jseq, jne, oror, andand, down];
+  jlt, jgt, jle, jge, jeq, jseq, jne, nlt, nge, tor, tand, oror, andand, down];
 const ONES = [adds, subs, submax, inc, dec, ors, orz, xors, ands, not, shl0, shl1, shl31, shl33,
   sar0, sar3, sar31, sar32, shr0, shr1, shr31, shr32];
 const V = VALUES;

@@ -44,6 +44,9 @@ pub struct Plan {
     /// The second negative control: `true` and `false` of the T1 code change places, so a
     /// compare that T1 code answers itself gives the other boolean (a miss gives T0's).
     pub flip_bool: bool,
+    /// The code counts each instruction (`Cx.tier_ops`). The library code does not, and only
+    /// code that does not count has a compare that jumps for the `JumpIf` after it.
+    pub count: bool,
     /// The control form of the code (default: form N). Windows makes form N for either.
     pub control: Control,
 }
@@ -56,6 +59,7 @@ impl Default for Plan {
             leave_at: None,
             tag_bits: 0,
             flip_bool: false,
+            count: true,
             control: Control::Nested,
         }
     }
@@ -306,7 +310,7 @@ fn on_hot(cx: &mut TierCx<'_>, f: FunctionRef<'_>, _: HotReason) {
         arch: HOST,
         control,
         data: DataReg::Vector,
-        count: true,
+        count: plan.count,
         layout: lay,
         tests: TestControls {
             leave_at: plan.leave_at,
