@@ -298,6 +298,12 @@ lsl x17, x0, #34
 lsr x17, x17, #32
 movz x12, #0xfffe, lsl #48
 orr x0, x17, x12
+// op shl32_imm_tag_low
+lsl x17, x0, #34
+lsr x17, x17, #32
+movz x12, #2
+movk x12, #0xfffe, lsl #48
+orr x0, x17, x12
 // op sar32_imm
 lsl x17, x0, #32
 asr x17, x17, #3

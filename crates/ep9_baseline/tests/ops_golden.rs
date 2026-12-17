@@ -159,6 +159,11 @@ fn cases() -> Vec<Case> {
             o.bit32_imm(Bit::Xor, R::Acc, R::Acc, -1, TAG)
         }),
         ("shl32_imm", |o, _| o.shl32_imm(R::Acc, R::Acc, 2, TAG)),
+        // A tag with low bits (the changed tag of the run tests): making it must not change the
+        // int32 that the op boxes.
+        ("shl32_imm_tag_low", |o, _| {
+            o.shl32_imm(R::Acc, R::Acc, 2, TAG | 2)
+        }),
         ("sar32_imm", |o, _| o.sar32_imm(R::Acc, R::Acc, 3, TAG)),
         ("sar32_imm_zero", |o, _| o.sar32_imm(R::Acc, R::Acc, 0, TAG)),
         ("shr32_imm", |o, l| o.shr32_imm(R::Acc, R::Acc, 31, TAG, l)),
