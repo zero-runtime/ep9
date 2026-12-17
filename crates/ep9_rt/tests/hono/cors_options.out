@@ -1,0 +1,27 @@
+origin http://one.example
+GET /one/x 200 access-control-allow-origin=http://one.example;content-type=text/plain; charset=UTF-8;vary=Accept, Origin "body"
+OPTIONS /one/x 204 access-control-allow-headers=x-q,x-r;access-control-allow-methods=GET,HEAD,PUT,POST,DELETE,PATCH,QUERY;access-control-allow-origin=http://one.example;vary=Origin, Access-Control-Request-Headers ""
+origin http://two.example
+GET /one/x 200 content-type=text/plain; charset=UTF-8;vary=Accept, Origin "body"
+OPTIONS /one/x 204 access-control-allow-headers=x-q,x-r;access-control-allow-methods=GET,HEAD,PUT,POST,DELETE,PATCH,QUERY;vary=Origin, Access-Control-Request-Headers ""
+origin undefined
+GET /one/x 200 content-type=text/plain; charset=UTF-8;vary=Accept, Origin "body"
+OPTIONS /one/x 204 access-control-allow-headers=x-q,x-r;access-control-allow-methods=GET,HEAD,PUT,POST,DELETE,PATCH,QUERY;vary=Origin, Access-Control-Request-Headers ""
+origin http://b.example
+GET /list/x 200 access-control-allow-credentials=true;access-control-allow-origin=http://b.example;access-control-expose-headers=X-E,X-F;content-type=text/plain; charset=UTF-8;vary=Accept, Origin "body"
+OPTIONS /list/x 204 access-control-allow-credentials=true;access-control-allow-headers=X-A,X-B;access-control-allow-methods=POST,GET;access-control-allow-origin=http://b.example;access-control-expose-headers=X-E,X-F;access-control-max-age=600;vary=Origin, Access-Control-Request-Headers ""
+origin http://c.example
+GET /list/x 200 access-control-allow-credentials=true;access-control-expose-headers=X-E,X-F;content-type=text/plain; charset=UTF-8;vary=Accept, Origin "body"
+OPTIONS /list/x 204 access-control-allow-credentials=true;access-control-allow-headers=X-A,X-B;access-control-allow-methods=POST,GET;access-control-expose-headers=X-E,X-F;access-control-max-age=600;vary=Origin, Access-Control-Request-Headers ""
+origin http://x.ok
+GET /function/x 200 access-control-allow-origin=http://x.ok;content-type=text/plain; charset=UTF-8;vary=Accept, Origin "body"
+OPTIONS /function/x 204 access-control-allow-headers=x-q,x-r;access-control-allow-methods=PUT;access-control-allow-origin=http://x.ok;access-control-max-age=0;vary=Origin, Access-Control-Request-Headers ""
+origin http://y.ok
+GET /function/x 200 access-control-allow-origin=http://y.ok;content-type=text/plain; charset=UTF-8;vary=Accept, Origin "body"
+OPTIONS /function/x 204 access-control-allow-headers=x-q,x-r;access-control-allow-origin=http://y.ok;access-control-max-age=0;vary=Origin, Access-Control-Request-Headers ""
+origin http://no.example
+GET /function/x 200 content-type=text/plain; charset=UTF-8;vary=Accept, Origin "body"
+OPTIONS /function/x 204 access-control-allow-headers=x-q,x-r;access-control-max-age=0;vary=Origin, Access-Control-Request-Headers ""
+origin http://no.example
+GET /function/x?open=1 200 access-control-allow-origin=http://no.example;content-type=text/plain; charset=UTF-8;vary=Accept, Origin "body"
+OPTIONS /function/x?open=1 204 access-control-allow-headers=x-q,x-r;access-control-allow-origin=http://no.example;access-control-max-age=0;vary=Origin, Access-Control-Request-Headers ""

@@ -1,9 +1,9 @@
 # MVP fetch gaps (R40 W2-1, W2-2, W2-3 first cut)
 
 Status: the gap ledger of the first cut of the fetch classes and the small globals in
-`crates/ep9_rt` (R40 W2-1, W2-2; the HONO-SET programs 1-20 of W2-3). One row per known
-difference from node v24.22.1 (undici 7.30.1). Paths only (no line cites). The DL row is
-FETCH-CUT-1.
+`crates/ep9_rt` (R40 W2-1, W2-2; the HONO-SET programs 1-73 of W2-3). One row per known
+difference from node v24.22.1 (undici 7.30.1). Paths only (no line cites). The DL rows are
+FETCH-CUT-1 (G1 to G20), HONO-SET-1 (G21 to G29) and SERVE-CUT-1 (G30 to G42).
 
 ## Differences
 
@@ -15,7 +15,7 @@ FETCH-CUT-1.
 | G4 | `blob()`, `formData()` | Blob, FormData | a rejected TypeError `ep9_rt: Request.prototype.blob is not in the MVP` (same form for each) | O-4, M6 |
 | G5 | `signal` (getter, RequestInit) | AbortSignal; a Request as the init gives its signal to the new Request | the getter throws; a `signal` other than undefined or null throws (`ep9_rt: Request.prototype.signal is not in the MVP`); a Request as the init gives no signal; `for...in` or another read of every key of a Request throws at `signal` | O-4, M6 |
 | G6 | `Response.error`, `Response.redirect` | a Response (immutable headers) | TypeError `ep9_rt: Response.error is not in the MVP` (and `Response.redirect`); no header guard modes | O-4, M6 |
-| G7 | the body stream | a ReadableStream (`getReader`, `tee`, `pipeTo`, async iteration); a stream or an async iterable as a body | a handle object (`[object ReadableStream]`, `locked`); its stream methods and an async-iterable body throw `ep9_rt: ReadableStream is not in the MVP`; no `ReadableStream` global | O-4, M6 |
+| G7 | the body stream | a ReadableStream (`getReader`, `tee`, `pipeTo`, async iteration); a stream or an async iterable as a body | a handle object (`[object ReadableStream]`, `locked`, `cancel`); its other stream methods and an async-iterable body throw `ep9_rt: ReadableStream is not in the MVP`; no `ReadableStream` global | O-4, M6 |
 | G8 | the time of a body read | settles after some jobs (a stream read) | settles at once | none (programs must not print job order; the twin rules) |
 | G9 | brand checks | prototype-based (`Symbol.hasInstance` of the class) | the private field: `Object.create(Headers.prototype)` is a wrong receiver at once (node: later, another error) | none |
 | G10 | the record form of HeadersInit for a Proxy | `Reflect.ownKeys` and the enumerable test | own names then own symbols, as for any object | none |
@@ -29,19 +29,28 @@ FETCH-CUT-1.
 | G18 | 6 WPT fetch files (the WPT table below) | the node counts | lower counts, or the run stops with exit 1 | the causes under the WPT table (`crates/ep9_rt/tests/wpt_fetch.rs` prints the failed tests); the 4 files that stop with exit 1: not read (the run drops stderr) |
 | G19 | `bodyUsed` of a record that shares its body with a record that is then cloned (`a = new Response(r.body)`, then `r.clone()` and a read of either branch) | the clone tees the stream; a read of a branch reads the old stream, so `a.bodyUsed` turns true | the clone moves `r` and the clone to new handles and locks the old one; a read of a branch does not mark the old handle, so `a.bodyUsed` stays false (`text()` and `clone()` of `a` still throw, as in node) | none (codex review r1, F3: no use seen; hono drops the old response when it wraps one). Fix sketch: each branch keeps a link to the old handle state, and a read marks it |
 | G20 | a detached or out-of-bounds DataView as the body of a Request or Response | the body converter reads only the view's `buffer`; the init keys after `body` are read, then (Request) the GET/HEAD check; the copy then reads the bounds and throws V8's TypeError | the body converter reads the bounds, so the TypeError of `DataView.prototype.byteOffset` comes before the later init keys are read and before the GET/HEAD check (a GET with such a body gets that error, not node's GET/HEAD one); a detached TypedArray or ArrayBuffer body gives 0 bytes, as in node | none (codex review r1, F4: no use seen). Fix sketch: read the bounds only at the copy |
-| G21 | (W4-4, `Ep9.serve`; G21 to G33 compare with `@hono/node-server` 2.1.13; G23, G24, G26 to G28 and G30 to G33 were run on both servers with node v26.15.0, not with the pin v24.22.1: the program and its output are in the evidence of DL SERVE-CUT-1) the first read of `req.headers` | one header is read when the handler asks for it | the whole list is made at the first read; a route that reads none makes none | W4-6, if the profile shows it |
-| G22 | a request body | read from the socket when the handler asks | complete before `fetch` runs (at most `maxBodyBytes`), then a `Uint8Array`; `text()` copies it again | W4-6, if the profile shows it |
-| G23 | the Content-Type of a string body | `text/plain; charset=UTF-8` from the server's fast path | the same: the server writes the exact value `text/plain;charset=UTF-8` with a space; `response.headers` in JS keeps the form with no space, and so does the answer to a HEAD request to a hono GET route (its body is null, not a string; node has the space there) | owner call (the other way is a change of the bench kit) |
-| G24 | a first read of `req.headers` after the answer was sent | works | `TypeError: ep9: the request is closed` | none |
-| G25 | `hostname` | any name; a DNS lookup | an IP address or `localhost` | M4 (DNS) |
-| G26 | the arguments of `fetch` | the request and the node bindings | the request only | none |
-| G27 | a handler that never answers | no time limit of the server; when the client leaves, the connection closes and `req.signal` aborts | no timer runs in the answer phase; when the client leaves, the connection closes, but the handler is not told (`req.signal`: G5) | none |
-| G28 | a body of bytes with no Content-Type | the server adds `Content-Type: text/plain; charset=UTF-8` | no Content-Type is added | none |
-| G29 | `stop()` | `close(callback)` of node's server | gives `undefined`; no way to wait for the end | M4 (`node:http`) |
-| G30 | 2 values of one response header that is not `set-cookie` | one line, joined with `, ` | 2 lines | none |
-| G31 | a Response with a null body | GET: `Transfer-Encoding: chunked` with no bytes; HEAD (hono gives a null body for each GET route): the `Content-Length` of the handler, else no length line | GET: `Content-Length: 0`; HEAD: the same as node | none |
-| G32 | the connection lines of an answer | `Connection: keep-alive` and `Keep-Alive: timeout=5` | no such line (HTTP/1.1 keeps the connection open without one) | none |
-| G33 | the order of the handlers of pipelined requests that come in one read | all handlers start first, then their ticks and jobs run; the answers keep the order of the requests | one handler at a time: it runs, its ticks and jobs run, its answer is ready, then the next one starts (R40 3.4; H40 Decision row 3) | none |
+| G21 | body-limit of hono on a body with no `Content-Length` header | reads the body through `getReader` and counts the bytes | the request answers 500 (`getReader`, G7) | with G7. A chunked request of a server has no `Content-Length` |
+| G22 | `cancel()` of one branch of a clone | the promise stays pending until the other branch is read or cancelled | the promise is settled at once | none (no use seen: pretty-json and etag of hono read the other branch before the cancel) |
+| G23 | the parts of hono that read a form: `c.req.parseBody` and `c.req.formData` of a form body, `validator('form')` of a form, `methodOverride` with the form option | FormData | `formData` rejects (G4), so the request answers 500, and 400 under `validator('form')`; a body that is not a form gives `{}`, as in node | with G4 |
+| G24 | the parts of hono that use `crypto`: etag, jwt, jwk, signed cookies, the default hash of basic-auth and bearer-auth, the default id of request-id, the default nonce of secure-headers | `crypto.subtle`, `getRandomValues`, `randomUUID` | no `crypto` global. Programs 58, 67 and 68 give their own nonce or `hashFunction`, or use `verifyUser` and `verifyToken` | not in MVP-2 (R40) |
+| G25 | `hono/proxy`; `c.req.raw.signal`; the clone of a request whose body was read (`cloneRawRequest`) | `fetch()`, AbortSignal | `fetch` is absent (G13), `signal` throws (G5) | with G5 and G13 |
+| G26 | `hono/context-storage` | `AsyncLocalStorage` of `node:async_hooks` | no `node:async_hooks` module | not in MVP-2 (R40) |
+| G27 | the parts of hono that write a stream: `hono/streaming` (`stream`, `streamText`, `streamSSE`), `hono/compress`, `hono/jsx/streaming` | `ReadableStream`, `TransformStream`, `CompressionStream` | no such globals: the request answers 500 (`ReferenceError`); `renderToReadableStream` throws the same error | with G7. Not in MVP-2 (R40) |
+| G28 | the old body handle of a Request that a new Request took (`h = a.body; b = new Request(a)`), after a read of `b` | unlocked: `h.locked` is false and `h.cancel()` resolves | stays locked: `h.locked` is true and `h.cancel()` rejects `ERR_INVALID_STATE` | none (no use seen: `hono/mount` gives the old Request as the init, and there both reject) |
+| G29 | the other parts of the R40 list: the globals `AbortController`, `File` and `WebSocket`; a TypeScript source file as the entry | present; node strips the types | absent; a SyntaxError (an app is built to JS first). `caches` is absent in node too, so `hono/cache` does the same in both | not in MVP-2 (R40) |
+| G30 | (W4-4, `Ep9.serve`; G30 to G42 compare with `@hono/node-server` 2.1.13; G32, G33, G35 to G37 and G39 to G42 were run on both servers with node v26.15.0, not with the pin v24.22.1: the program and its output are in the evidence of DL SERVE-CUT-1, under the old numbers G21 to G33, 9 less) the first read of `req.headers` | one header is read when the handler asks for it | the whole list is made at the first read; a route that reads none makes none | W4-6, if the profile shows it |
+| G31 | a request body | read from the socket when the handler asks | complete before `fetch` runs (at most `maxBodyBytes`), then a `Uint8Array`; `text()` copies it again | W4-6, if the profile shows it |
+| G32 | the Content-Type of a string body | `text/plain; charset=UTF-8` from the server's fast path | the same: the server writes the exact value `text/plain;charset=UTF-8` with a space; `response.headers` in JS keeps the form with no space, and so does the answer to a HEAD request to a hono GET route (its body is null, not a string; node has the space there) | owner call (the other way is a change of the bench kit) |
+| G33 | a first read of `req.headers` after the answer was sent | works | `TypeError: ep9: the request is closed` | none |
+| G34 | `hostname` | any name; a DNS lookup | an IP address or `localhost` | M4 (DNS) |
+| G35 | the arguments of `fetch` | the request and the node bindings | the request only | none |
+| G36 | a handler that never answers | no time limit of the server; when the client leaves, the connection closes and `req.signal` aborts | no timer runs in the answer phase; when the client leaves, the connection closes, but the handler is not told (`req.signal`: G5) | none |
+| G37 | a body of bytes with no Content-Type | the server adds `Content-Type: text/plain; charset=UTF-8` | no Content-Type is added | none |
+| G38 | `stop()` | `close(callback)` of node's server | gives `undefined`; no way to wait for the end | M4 (`node:http`) |
+| G39 | 2 values of one response header that is not `set-cookie` | one line, joined with `, ` | 2 lines | none |
+| G40 | a Response with a null body | GET: `Transfer-Encoding: chunked` with no bytes; HEAD (hono gives a null body for each GET route): the `Content-Length` of the handler, else no length line | GET: `Content-Length: 0`; HEAD: the same as node | none |
+| G41 | the connection lines of an answer | `Connection: keep-alive` and `Keep-Alive: timeout=5` | no such line (HTTP/1.1 keeps the connection open without one) | none |
+| G42 | the order of the handlers of pipelined requests that come in one read | all handlers start first, then their ticks and jobs run; the answers keep the order of the requests | one handler at a time: it runs, its ticks and jobs run, its answer is ready, then the next one starts (R40 3.4; H40 Decision row 3) | none |
 
 ## WPT (information, not a gate)
 

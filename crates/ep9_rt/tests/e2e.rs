@@ -64,14 +64,22 @@ const NODE_FLAGS: [&str; 2] = ["--expose-internals", "--expose-gc"];
 const MIN_PROGRAMS: usize = 20;
 /// At least this many ep9 CLI programs (its M0 gate).
 const MIN_CLI_PROGRAMS: usize = 150;
-/// At least this many HONO-SET programs (R40 W2-3: programs 1-20 in this cut).
-const MIN_HONO: usize = 20;
+/// At least this many HONO-SET programs (R40 W2-3: programs 1-73).
+const MIN_HONO: usize = 73;
 /// The `--gc-stress=<n>` of the hono programs in a debug build (a collection before every n-th
 /// allocation); a release build uses n = 1. The rule of the fetch plan (VM job ff-05): the sum
-/// of the debug program times / the test threads <= 360 s, else the smallest n of 4, 16, 64
-/// under it. A CI runner has 4 test threads (the VM lane 8): at n = 1 the sum of VM job ff-11 is
-/// 1,795 s / 4 = 449 s, and this test took 898-1151 s on the CI debug legs of PR #131.
-const HONO_DEBUG_STRESS: u32 = 4;
+/// of the debug program times / the 4 test threads of a CI runner <= 360 s, else the smallest n
+/// of 4, 16, 64 under it. A CI runner is slower than a VM lane (8 threads). Measured with 20
+/// programs at n = 1: the lane sums are 1,795 s (jit) and 1,666 s (jitless; VM job ff-11), / 4 =
+/// 449 s and 417 s; this test took 898-1151 s on the linux and windows debug legs of PR #131
+/// (macOS: 642 s and 941 s). So linux and windows CI takes 2.0-2.2 times the lane value, and 2.8
+/// times on one slow runner.
+///
+/// With 73 programs at n = 16 the lane sums are 716 s (jit) and 702 s (jitless; VM jobs hset-b
+/// and hset-c). With the CI times above that gives about 360-400 s on most legs and 485 s on
+/// the slow runner (calculated, not measured): over the 360 s of the rule. 16 stays, because 64
+/// tests 4 times fewer allocations and the limit of a CI leg is 151 min.
+const HONO_DEBUG_STRESS: u32 = 16;
 /// The time limit of one child process in seconds, when `EP9_RT_E2E_LIMIT_S` is not set.
 const DEFAULT_LIMIT_S: u64 = 1200;
 

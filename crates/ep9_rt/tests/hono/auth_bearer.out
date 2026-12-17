@@ -1,0 +1,36 @@
+GET /verify 401 content-type=text/plain;charset=UTF-8;www-authenticate=Bearer realm="r\"1" "Unauthorized"
+header Bearer good
+GET /verify 200 content-type=text/plain;charset=UTF-8 "in"
+header Bearer t2
+GET /verify 401 content-type=text/plain;charset=UTF-8;www-authenticate=Bearer error="invalid_token" "Unauthorized"
+header bearer good
+GET /verify 200 content-type=text/plain;charset=UTF-8 "in"
+header BEARER  t1
+GET /verify 401 content-type=text/plain;charset=UTF-8;www-authenticate=Bearer error="invalid_token" "Unauthorized"
+header Basic x
+GET /verify 400 content-type=text/plain;charset=UTF-8;www-authenticate=Bearer error="invalid_request" "Bad Request"
+header Bearer
+GET /verify 400 content-type=text/plain;charset=UTF-8;www-authenticate=Bearer error="invalid_request" "Bad Request"
+header Bearer a b
+GET /verify 400 content-type=text/plain;charset=UTF-8;www-authenticate=Bearer error="invalid_request" "Bad Request"
+GET /list 401 content-type=text/plain;charset=UTF-8;www-authenticate=Bearer realm="" "Unauthorized"
+header Bearer good
+GET /list 401 content-type=application/json;www-authenticate=Bearer error="x",scope="y" "{\"error\":1}"
+header Bearer t2
+GET /list 200 content-type=text/plain;charset=UTF-8 "in"
+header bearer good
+GET /list 401 content-type=application/json;www-authenticate=Bearer error="x",scope="y" "{\"error\":1}"
+header BEARER  t1
+GET /list 200 content-type=text/plain;charset=UTF-8 "in"
+header Basic x
+GET /list 400 content-type=text/plain;charset=UTF-8;www-authenticate=Bearer error="invalid_request" "Bad Request"
+header Bearer
+GET /list 400 content-type=text/plain;charset=UTF-8;www-authenticate=Bearer error="invalid_request" "Bad Request"
+header Bearer a b
+GET /list 400 content-type=text/plain;charset=UTF-8;www-authenticate=Bearer error="invalid_request" "Bad Request"
+GET /key 401 content-type=text/plain;charset=UTF-8;www-authenticate=own /key "no key"
+GET /key 200 content-type=text/plain;charset=UTF-8 "in"
+GET /key 403 content-type=text/plain;charset=UTF-8;www-authenticate=error="invalid_token";x-own=1 "own response"
+GET /key 401 content-type=text/plain;charset=UTF-8;www-authenticate=own /key "no key"
+GET /open 200 content-type=text/plain;charset=UTF-8 "in"
+Error bearer auth middleware requires options for "token" or "verifyToken"

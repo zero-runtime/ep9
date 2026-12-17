@@ -44,7 +44,7 @@ cargo run $R --bin ep9rt -- --port 0 crates/ep9_rt/tests/hono/serve/bench-app.mj
 | R38 U4 URL | URL (src/web/url.rs, lib/url.js, on the ada-url port crates/ep9_url) | no |
 | R38 U4b node:url | `node:url`, its WHATWG part (src/web/url.rs, lib/url.js) | no |
 | R38 U6c URLPattern | URLPattern (src/web/url_pattern.rs, lib/url_pattern.js, on the URLPattern port of crates/ep9_url) [2026-12-14, a note for this table: also built, with no row here: `node:vm` (map M4 W8; the section "node:vm" below) and the V8 stack API shim (map M4 W16 piece S1: `Error.captureStackTrace`, `Error.stackTraceLimit`, `Error.prepareStackTrace`; `src/node/stack.rs`, `lib/stack.js`)] | no |
-| MVP W2-1, W2-2 FETCH | `Headers`, `Request`, `Response` (lazy; src/web/fetch/, lib/fetch.js), `atob`, `btoa`, `performance`, `global`; the HONO-SET programs 1-20 (tests/hono/) | no |
+| MVP W2-1, W2-2 FETCH | `Headers`, `Request`, `Response` (lazy; src/web/fetch/, lib/fetch.js), `atob`, `btoa`, `performance`, `global`; the HONO-SET programs 1-73 (tests/hono/) | no |
 | MVP W4-4 SERVE | `Ep9.serve` (lazy; src/serve.rs, lib/serve.js) on src/net/http.rs and `ep9_http`; `ep9rt --port` (the default-export rule) | no |
 
 ## Stage 1 rules
@@ -315,12 +315,14 @@ cargo run $R --bin ep9rt -- --port 0 crates/ep9_rt/tests/hono/serve/bench-app.mj
 - Bodies: a string, or a copy of the bytes of a BufferSource (made at construction); a
   URLSearchParams body is its text. `text`, `json`, `arrayBuffer` and `bytes` give a settled
   promise (node reads through a stream: its promise settles some jobs later). `res.body` is a
-  handle object (`[object ReadableStream]`, `locked`) made at its first read; `new Response(
-  res.body, res)` shares its state, as hono does, so a read of one sets `bodyUsed` on both.
+  handle object (`[object ReadableStream]`, `locked`, `cancel`) made at its first read; `new
+  Response(res.body, res)` shares its state, as hono does, so a read of one sets `bodyUsed` on
+  both. `cancel()` marks the body as used and gives a settled promise.
 - Not in this cut (TypeError `ep9_rt: <name> is not in the MVP`): `blob`, `formData` (a
   rejected promise), `Request.prototype.signal` and a `signal` in RequestInit (a Request as the
   init gives no signal), `Response.error`, `Response.redirect`, the stream methods of the handle
-  and an async iterable body; no `fetch()`. The gap ledger: `docs/plan/notes/mvp-fetch-gaps.md`.
+  other than `cancel` and an async iterable body; no `fetch()`. The gap ledger:
+  `docs/plan/notes/mvp-fetch-gaps.md`.
 - `atob`, `btoa` (`src/web/base64.rs`: node's forgiving-base64 and its errors), `performance`
   (`src/web/performance.rs`: node's accessor; `now()` only) and `global` (`=== globalThis`) are
   made at the bootstrap with node's attributes.
@@ -329,7 +331,7 @@ cargo run $R --bin ep9rt -- --port 0 crates/ep9_rt/tests/hono/serve/bench-app.mj
   `tests/plain/fetch_many.js` (300 of each class kept across collections; plain mode, and under
   `--gc-stress` in release builds only: in a debug run it took 680 s), and the HONO-SET programs `tests/hono/*.mjs` (hono
   5.0.3 vendored in `tests/hono/node_modules/hono`, `tests/hono/VENDOR.md`; `tests/e2e.rs` runs
-  them plain, under GC stress (a debug build: a collection before every 4th allocation) and
+  them plain, under GC stress (a debug build: a collection before every 16th allocation) and
   against node). `tests/wpt_fetch.rs` is an info run of WPT's fetch tests (`#[ignore]`; `bash
   scripts/sync-wpt-fetch.sh` first).
 
@@ -728,7 +730,7 @@ cargo run $R --bin ep9rt -- --port 0 crates/ep9_rt/tests/hono/serve/bench-app.mj
   `Internal Server Error` and one report on stderr; the server goes on.
 - The request body is complete before `fetch` runs. `req.headers` is made at its first read; a
   first read after the answer is a `TypeError`.
-- The differences from node + `@hono/node-server`: `docs/plan/notes/mvp-fetch-gaps.md`, G21 and up.
+- The differences from node + `@hono/node-server`: `docs/plan/notes/mvp-fetch-gaps.md`, G30 and up.
 - Allocations: the goal is 0 Rust allocations for each request. Not met: `io_wait` calls tokio's
   `yield_now` after a pass that ended at its first poll, and that allocates 64 bytes.
   `tests/serve_alloc.rs` prints the count: 0 to 11 in 1,000 requests on 1 connection in a release
