@@ -554,15 +554,27 @@ impl<'s> Cx<'s> {
     /// A new pending promise with prototype `proto` (`new Promise` steps 3-7, §27.2.3.1:
     /// state pending, no reactions, not handled); `proto` is an object or null. GC point.
     pub fn new_promise(&mut self, proto: impl Into<Local<'s>>) -> Local<'s, JsObject> {
-        let proto = proto.into();
-        let p = self.new_object_with_slots(proto, ObjectClass::Promise, promise::COUNT);
-        let (rt, f) = (self.rt(), PromiseFields::of(p.bits()));
-        rt.jobs
-            .promise_cache()
-            .note_new_promise(rt, proto.bits(), p.bits());
-        f.set(rt, promise::STATE, Local::int32(promise::PENDING).bits());
-        f.set(rt, promise::IS_HANDLED, Local::boolean(false).bits());
-        p
+        let (rt, proto) = (self.rt(), proto.into().bits());
+        assert!(
+            proto == NULL || kinds::is_object(proto),
+            "a prototype is an object or null"
+        );
+        self.new_promise_of_shape(rt.jobs.promise_cache().shape_for(rt, proto))
+    }
+
+    /// [`Cx::new_promise`] with the shape `s` of a new promise (`PromiseCache::shape_for`). GC
+    /// point.
+    fn new_promise_of_shape(&mut self, s: u64) -> Local<'s, JsObject> {
+        // The order of the constants of `promise`.
+        let fields: [u64; promise::COUNT] = [
+            Local::int32(promise::PENDING).bits(),
+            UNDEFINED,
+            UNDEFINED,
+            UNDEFINED,
+            Local::boolean(false).bits(),
+        ];
+        let class = ObjectClass::Promise.id();
+        Self::local(object::new_slot_object_from(self.rt(), s, class, fields))
     }
 
     /// The bits of `p` if it is a promise, else a TypeError.
@@ -827,8 +839,7 @@ impl<'s> Cx<'s> {
         if self.has_intrinsic(IntrinsicId::Promise)
             && c.is_same_bits(&self.intrinsic(IntrinsicId::Promise))
         {
-            let proto = self.intrinsic(IntrinsicId::PromisePrototype);
-            let p = self.new_promise(proto);
+            let p = self.new_intrinsic_promise();
             let (resolve, reject) = self.create_resolving_functions(p);
             return Ok(PromiseCapability {
                 promise: p,
@@ -896,8 +907,7 @@ impl<'s> Cx<'s> {
         }
         if self.promise_capability_is_intrinsic(c.value()) {
             call::fast_hit!(21);
-            let proto = self.intrinsic(IntrinsicId::PromisePrototype);
-            let p = self.new_promise(proto);
+            let p = self.new_intrinsic_promise();
             let outer = self.rt().jobs.set_settling_derived(true);
             let r = self.resolve_promise(p, x);
             // Also after an `Err` (a termination in a `then` getter of `x`).
@@ -932,8 +942,7 @@ impl<'s> Cx<'s> {
         let (c, r) = (c.into(), r.into());
         if self.promise_capability_is_intrinsic(c) {
             call::fast_hit!(21);
-            let proto = self.intrinsic(IntrinsicId::PromisePrototype);
-            let p = self.new_promise(proto);
+            let p = self.new_intrinsic_promise();
             let outer = self.rt().jobs.set_settling_derived(true);
             self.reject_promise(p, r);
             self.rt().jobs.set_settling_derived(outer);
@@ -1169,8 +1178,7 @@ impl<'s> Cx<'s> {
         on_rejected: impl Into<Local<'s>>,
     ) -> Local<'s, JsObject> {
         call::fast_hit!(12);
-        let proto = self.intrinsic(IntrinsicId::PromisePrototype);
-        let d = self.new_promise(proto);
+        let d = self.new_intrinsic_promise();
         // The realm record stands in for both functions: a reaction job tells it from a
         // function (`realm::is_realm`) and runs `settle_derived`. It never reaches JS.
         let home = Self::local::<JsValue>(self.cx.realm);
@@ -1283,8 +1291,7 @@ impl<'s> Cx<'s> {
             return None;
         }
         call::fast_hit!(22);
-        let proto = self.intrinsic(IntrinsicId::PromisePrototype);
-        let d = self.new_promise(proto);
+        let d = self.new_intrinsic_promise();
         // JS never sees the record, so it never sees the realm or the int32.
         let cap = PromiseCapability {
             promise: d,
@@ -1469,8 +1476,12 @@ impl<'s> Cx<'s> {
         self.promise_resolve_thenable_job_in(d, q.into(), Self::local::<JsValue>(then))
     }
 
-    /// A new pending promise of the current realm's %Promise%. GC point.
+    /// A new pending promise of the current realm's %Promise%. Panics if the realm has no
+    /// %Promise.prototype%. GC point.
     fn new_intrinsic_promise(&mut self) -> Local<'s, JsObject> {
+        if let Some(s) = self.rt().jobs.promise_cache().first_shape() {
+            return self.new_promise_of_shape(s);
+        }
         let proto = self.intrinsic(IntrinsicId::PromisePrototype);
         self.new_promise(proto)
     }

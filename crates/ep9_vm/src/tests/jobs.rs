@@ -1161,7 +1161,10 @@ fn the_promise_cache_is_a_root_until_it_is_emptied() {
                 cell_alive(&iso, proto),
                 "stress {stress}: the cache keeps it"
             );
+            let generator = || crate::jobs::generator_shape(&iso.rt, crate::frame::NULL);
+            let first = generator();
             crate::jobs::clear_realm_caches(&iso.rt);
+            assert_eq!(first, generator(), "the shape of no realm stays");
             collect(&iso);
             assert!(
                 !cell_alive(&iso, proto),

@@ -46,7 +46,7 @@ use ep9_heap::{CellPtr, Heap, Tracer};
 
 use crate::abi::{HostFn, ObjectClass, PromiseRejectionTracker};
 use crate::builtins::{self, BuiltinId, IntrinsicId};
-use crate::frame::{TRUE, UNDEFINED, int32_bits};
+use crate::frame::{NULL, TRUE, UNDEFINED, int32_bits};
 use crate::kinds::{self as kind, cell_kind};
 use crate::runtime::{Atom, Runtime};
 use crate::unit::FunctionInfo;
@@ -487,15 +487,27 @@ impl PromiseCache {
         self.species_id.set(ids.map(|i| i.0));
     }
 
-    /// Notes the shape of the new promise `p` with the prototype `proto`, if it is the first one
-    /// of the current realm's %Promise%. Not a GC point.
+    /// The shape of a new promise of the current realm's %Promise%, if it is known.
     #[inline]
-    pub fn note_new_promise(&self, rt: &Runtime, proto: u64, p: u64) {
-        if self.first_shape.get() == UNDEFINED
-            && proto == builtins::intrinsic(rt, IntrinsicId::PromisePrototype)
+    pub fn first_shape(&self) -> Option<u64> {
+        Some(self.first_shape.get()).filter(|&s| s != UNDEFINED)
+    }
+
+    /// The shape of a new promise with the prototype `proto` (an object or null): the cached one,
+    /// or `shape::initial_shape`, which fills the cache if `proto` is %Promise.prototype% of
+    /// the current realm (SHAPE-CACHE, R35 B7). GC point.
+    #[inline]
+    pub fn shape_for(&self, rt: &Runtime, proto: u64) -> u64 {
+        if let Some(s) = self.first_shape()
+            && shape::proto(s) == proto
         {
-            self.first_shape.set(shape::shape_of(p));
+            return s;
         }
+        let s = shape::initial_shape(rt, proto, kind::SLOT_OBJECT, 0);
+        if proto == builtins::intrinsic(rt, IntrinsicId::PromisePrototype) {
+            self.first_shape.set(s);
+        }
+        s
     }
 
     /// True if the promise `p` has the shape of a new promise of the current realm's %Promise%:
@@ -606,6 +618,9 @@ struct JobRoots {
     /// The atom `then`, or undefined before its first use.
     then_key: Cell<u64>,
     promise_cache: PromiseCache,
+    /// The shape of a GENERATOR object with a null prototype ([`generator_shape`]), or undefined
+    /// before its first use.
+    generator_shape: Cell<u64>,
     /// True while fast steps run in place of a host function that the spec steps call: in a
     /// job or not, each caller of `set_settling_derived` (`Cx::settle_derived` of
     /// PROMISE-SPECIES-FAST is one). It stands for that host frame, so [`js_on_stack`] is true
@@ -657,6 +672,7 @@ impl JobRoots {
         for c in self.promise_cache.roots() {
             t.visit_bits(c.get());
         }
+        t.visit_bits(self.generator_shape.get());
         #[cfg(test)]
         if NEGATIVE_CONTROL_UNTRACED_QUEUE.with(Cell::get) {
             return;
@@ -706,6 +722,7 @@ impl JobState {
             async_waiters: Cell::new(UNDEFINED),
             then_key: Cell::new(UNDEFINED),
             promise_cache: PromiseCache::new(),
+            generator_shape: Cell::new(UNDEFINED),
             settling_derived: Cell::new(false),
             resuming_await: Cell::new(false),
             closure_slots: [const { Cell::new(ClosureSlot::EMPTY) }; CLOSURE_SLOTS],
@@ -857,6 +874,22 @@ impl JobState {
     pub fn set_resuming_await(&self, on: bool) -> bool {
         self.roots.resuming_await.replace(on)
     }
+}
+
+/// The shape of a new GENERATOR object with the prototype `proto` (`shape::initial_shape`).
+/// Each call of an async function makes one with a null prototype, so that shape is cached
+/// (SHAPE-CACHE, R35 B7). It hangs on the PROTO_INFO of null, a root of the isolate, so it is
+/// of no realm. GC point.
+pub(crate) fn generator_shape(rt: &Runtime, proto: u64) -> u64 {
+    let cached = &rt.jobs.roots.generator_shape;
+    if proto == NULL && cached.get() != UNDEFINED {
+        return cached.get();
+    }
+    let s = shape::initial_shape(rt, proto, kind::GENERATOR, 0);
+    if proto == NULL {
+        cached.set(s);
+    }
+    s
 }
 
 /// Empties the caches of the current realm: the promise cache ([`PromiseCache`]) and the

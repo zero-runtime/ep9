@@ -1564,7 +1564,7 @@ pub(crate) fn new_generator(
     let r = new_elements(rt, regs.max(1));
     init(r, elems::DATA + 8 * genf::REGS_INPUT, UNDEFINED);
     let r = r.to_value().to_bits();
-    let g = new_js_object(rt, kind::GENERATOR, proto, 0);
+    let g = new_generator_object(rt, proto);
     init(g, genf::STATE, int32_bits(genf::STATE_EXECUTING));
     init(g, genf::MODE, int32_bits(mode));
     init(g, genf::FUNCTION, function);
@@ -1853,6 +1853,29 @@ pub(crate) fn engine_slot_set(rt: &Runtime, o: u64, i: usize, v: u64) {
         crate::array_buffer::is_engine_object(rt, o),
         "engine_slot_set of an object that is not an engine buffer or DataView"
     );
+}
+
+/// The object cell of [`new_generator`], with undefined in each field. GC point.
+fn new_generator_object(rt: &Runtime, proto: u64) -> CellPtr {
+    let s = crate::jobs::generator_shape(rt, proto);
+    alloc_with_shape(rt, kind::GENERATOR, s, 0)
+}
+
+/// A new SLOT_OBJECT of ObjectClass id `class` with the internal slots `v`, as
+/// [`new_slot_object`] makes it, from its first shape `s` (`shape::initial_shape` of
+/// SLOT_OBJECT with no in-object slot). GC point: `s` and `v` live in Rust locals (CSS).
+pub(crate) fn new_slot_object_from<const N: usize>(
+    rt: &Runtime,
+    s: u64,
+    class: u16,
+    v: [u64; N],
+) -> u64 {
+    const { assert!(0 < N && N <= slot_obj::MAX_SLOTS) }
+    let slots = new_list_of(rt, v);
+    let o = alloc_with_shape(rt, kind::SLOT_OBJECT, s, 0);
+    init(o, slot_obj::CLASS, int32_bits(i32::from(class)));
+    init(o, slot_obj::SLOTS, slots);
+    o.to_value().to_bits()
 }
 
 /// A new ELEMENTS cell of the `N` Values `v`: [`new_list`] and its stores in one step, with one
