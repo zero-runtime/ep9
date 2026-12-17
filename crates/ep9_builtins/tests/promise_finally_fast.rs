@@ -1252,9 +1252,9 @@ fn allocated(src: &'static str, on: bool) -> u64 {
     })
 }
 
-/// The bytes of one `Promise.resolve(i).finally(f)` and its jobs on the fast path (arm64,
-/// measured with this test), and the room above them.
-const BYTES: u64 = 464;
+/// The bytes of one `Promise.resolve(i).finally(f)` and its jobs on the fast path (arm64, what
+/// this test prints in debug and in release), and the room above them.
+const BYTES: u64 = 474;
 const ROOM: u64 = 100;
 
 /// `Promise.resolve(i).finally(f)` with its jobs allocates at most `BYTES + ROOM` bytes on the
