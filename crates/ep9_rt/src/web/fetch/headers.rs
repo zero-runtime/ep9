@@ -23,18 +23,27 @@
 //!
 //!  n.setPair(list, length, name, value)      Headers.set on the flat list [name, value, ...]
 //!    the 2 classes ─► Bad, Wide ─► false     the lib gives the error (in undici's order)
-//!    the names at 0, 2, 4, ...
-//!      2 hits, or a name that is no string ─► false
-//!      1 hit at i ─► the value at i + 1; 0 hits ─► the pair at the end ─► true
+//!    find(list, length, name)
+//!      No        ─► false
+//!      At(i)     ─► the value at i + 1       ─► true
+//!      Absent    ─► the pair at the end      ─► true
+//!
+//!  find   the list is read 1 time (Cx::create_list_from_array_like: the elements go to the VM
+//!         stack, no index becomes text); then the names at 0, 2, 4, ...: the length, then the
+//!         text. No: a length that is not the real one, a name that is no string, or 2 hits.
+//!         A list over 256 elements is not read: the lib runs its own steps
 //! ```
 //!
 //! false means that the list was not changed: all checks and the walk come before the first
 //! write, and the lib then runs its own steps.
 //!
 //! Each function flattens its string (a GC point), then reads a view of its units
-//! (`Cx::json_units`); the view ends before a new string is made (the gc-lint rule). No JS
-//! runs here: `n.setPair` defines its elements, so a setter that user code put on
-//! `Array.prototype` is not called.
+//! (`Cx::json_units`); the view ends before a new string is made (the gc-lint rule). A Latin-1
+//! name of at most 64 chars gets its lower case in a buffer on the Rust stack. No JS runs here:
+//! `n.setPair` defines its elements, so a setter that user code put on `Array.prototype` is not
+//! called.
+
+use std::borrow::Cow;
 
 use ep9_vm::{Args, Cx, JsObject, JsResult, JsStr, JsString, Local};
 
@@ -65,7 +74,7 @@ pub(super) enum ValueClass {
 }
 
 /// Whether `c` is a token char (RFC 9110 section 5.6.2): `!#$%&'*+-.^_`|~`, digits, letters.
-fn is_token_unit(c: u32) -> bool {
+const fn is_token_byte(c: u8) -> bool {
     matches!(
         c,
         0x21 | 0x23..=0x27 | 0x2A | 0x2B | 0x2D | 0x2E | 0x30..=0x39 | 0x41..=0x5A | 0x5E..=0x7A
@@ -73,6 +82,20 @@ fn is_token_unit(c: u32) -> bool {
             | 0x7E
     )
 }
+
+/// For each byte: 0 when it is not a token char, else the byte in lower case (ASCII).
+static TOKEN_LOWER: [u8; 256] = {
+    let mut table = [0; 256];
+    let mut c = 0;
+    while c < table.len() {
+        let byte = c as u8;
+        if is_token_byte(byte) {
+            table[c] = byte.to_ascii_lowercase();
+        }
+        c += 1;
+    }
+    table
+};
 
 /// Whether `c` is HTTP whitespace (tab, LF, CR, space).
 fn is_http_space(c: u32) -> bool {
@@ -95,14 +118,11 @@ pub(super) fn name_class<T: Copy + Into<u32>>(units: &[T]) -> NameClass {
     let mut upper = false;
     for (i, &u) in units.iter().enumerate() {
         let c = code(u);
-        if c > 0xFF {
+        let Some(&lower) = TOKEN_LOWER.get(c as usize) else {
             return NameClass::Wide(i);
-        }
-        if !is_token_unit(c) {
-            bad = true;
-        } else if (0x41..=0x5A).contains(&c) {
-            upper = true;
-        }
+        };
+        bad |= lower == 0;
+        upper |= u32::from(lower) != c;
     }
     if bad {
         NameClass::Bad
@@ -150,9 +170,9 @@ fn text_of<T: Copy + Into<u32>>(units: &[T], lower: bool) -> String {
 }
 
 /// What a host function gives: the input string, a new string from this text, or a number.
-enum Out {
+enum Out<'t> {
     Same,
-    New(String),
+    New(Cow<'t, str>),
     Number(f64),
 }
 
@@ -181,7 +201,7 @@ impl<'s> Normal<'s> {
 }
 
 /// The form `out` of the input `s`.
-fn give<'s>(cx: &mut Cx<'s>, s: Local<'s, JsString>, out: Out) -> JsResult<Normal<'s>> {
+fn give<'s>(cx: &mut Cx<'s>, s: Local<'s, JsString>, out: Out<'_>) -> JsResult<Normal<'s>> {
     Ok(match out {
         Out::Same => Normal::Text(s),
         Out::New(text) => Normal::Text(cx.new_string(&text)?),
@@ -189,20 +209,21 @@ fn give<'s>(cx: &mut Cx<'s>, s: Local<'s, JsString>, out: Out) -> JsResult<Norma
     })
 }
 
-fn name_out<T: Copy + Into<u32>>(units: &[T]) -> Out {
-    match name_class(units) {
+/// The form of the name `units` of the class `class`.
+fn name_out<T: Copy + Into<u32>>(units: &[T], class: NameClass) -> Out<'static> {
+    match class {
         NameClass::Normal => Out::Same,
-        NameClass::Lower => Out::New(text_of(units, true)),
+        NameClass::Lower => Out::New(text_of(units, true).into()),
         NameClass::Bad => Out::Number(-1.0),
         NameClass::Wide(i) => Out::Number(i as f64),
     }
 }
 
-fn value_out<T: Copy + Into<u32>>(units: &[T]) -> Out {
+fn value_out<T: Copy + Into<u32>>(units: &[T]) -> Out<'static> {
     match value_class(units) {
         ValueClass::Normal => Out::Same,
         ValueClass::Trim(start, end) => {
-            Out::New(text_of(units.get(start..end).unwrap_or_default(), false))
+            Out::New(text_of(units.get(start..end).unwrap_or_default(), false).into())
         }
         ValueClass::Bad => Out::Number(-1.0),
         ValueClass::Wide(i) => Out::Number(i as f64),
@@ -212,10 +233,19 @@ fn value_out<T: Copy + Into<u32>>(units: &[T]) -> Out {
 /// The normal form of the header name `s`.
 fn normal_name<'s>(cx: &mut Cx<'s>, s: Local<'s, JsString>) -> JsResult<Normal<'s>> {
     let flat = cx.flatten(s)?;
-    // The view ends here: no allocation while it lives.
+    let mut few = [0u8; 64];
+    // The view ends here: no allocation while it lives (a name over 64 chars makes a String).
     let out = match cx.json_units(flat) {
-        JsStr::Latin1(b) => name_out(b),
-        JsStr::Utf16(u) => name_out(u),
+        JsStr::Latin1(b) => match (name_class(b), few.get_mut(..b.len())) {
+            (NameClass::Lower, Some(buf)) => {
+                buf.copy_from_slice(b);
+                buf.make_ascii_lowercase();
+                // Token chars are ASCII.
+                Out::New(std::str::from_utf8(buf).unwrap_or_default().into())
+            }
+            (class, _) => name_out(b, class),
+        },
+        JsStr::Utf16(u) => name_out(u, name_class(u)),
     };
     give(cx, s, out)
 }
@@ -290,10 +320,11 @@ pub(super) fn host_is_token<'s>(
     )))
 }
 
-/// The largest list length that `n.setPair` takes (an array index fits in 32 bits).
-const MAX_LIST: f64 = 4_294_967_294.0;
+/// The most elements of a list that [`find`] reads (128 pairs): they all go to the VM stack.
+const MAX_LIST: f64 = 256.0;
 
-/// The length `v` of a flat list of pairs: an even whole number, else `None`.
+/// The length `v` of a flat list of pairs: an even whole number of at most [`MAX_LIST`], else
+/// `None`.
 fn list_length(v: Local<'_>) -> Option<u64> {
     let n = v.as_number()?;
     ((0.0..=MAX_LIST).contains(&n) && n % 2.0 == 0.0).then_some(n as u64)
@@ -302,7 +333,7 @@ fn list_length(v: Local<'_>) -> Option<u64> {
 /// `n.setPair(list, length, name, value)`: the steps of `Headers.set` on the flat list `list` of
 /// `length` elements, for the common case. True: done. False: nothing was changed, and the lib
 /// must run its own steps (a name or value that is not valid, a name that is in the list more
-/// than once, or an argument of another type).
+/// than once, a list over [`MAX_LIST`], or an argument of another type).
 pub(super) fn host_set_pair<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
@@ -326,7 +357,7 @@ pub(super) fn host_set_pair<'s>(
     set_normal(cx, list, len, name, value).map(Local::boolean)
 }
 
-/// The walk and the write of [`host_set_pair`] for a normal name and value.
+/// The write of [`host_set_pair`] for a normal name and value.
 fn set_normal<'s>(
     cx: &mut Cx<'s>,
     list: Local<'s, JsObject>,
@@ -334,29 +365,57 @@ fn set_normal<'s>(
     name: Local<'s, JsString>,
     value: Local<'s, JsString>,
 ) -> JsResult<bool> {
-    let mut hit = None;
-    let mut i = 0;
-    while i < len {
-        // An index past the real end gives undefined, so a wrong length ends the walk.
-        let Some(other) = cx.get_index(list, i)?.as_string() else {
-            return Ok(false);
-        };
-        if cx.is_strictly_equal(other, name) {
-            if hit.is_some() {
-                return Ok(false);
-            }
-            hit = Some(i);
-        }
-        i += 2;
-    }
-    match hit {
-        Some(i) => cx.create_data_property_index_or_throw(list, i + 1, value)?,
-        None => {
+    match find(cx, list, len, name)? {
+        Find::At(i) => cx.create_data_property_index_or_throw(list, i + 1, value)?,
+        Find::Absent => {
             cx.create_data_property_index_or_throw(list, len, name)?;
             cx.create_data_property_index_or_throw(list, len + 1, value)?;
         }
+        Find::No => return Ok(false),
     }
     Ok(true)
+}
+
+/// Where a name is in a flat list.
+enum Find {
+    /// The index of the only pair of the name.
+    At(u64),
+    /// No pair has the name.
+    Absent,
+    /// No answer, and the lib must run its own steps: the name 2 times, a name that is no
+    /// string, an object that is no Array, or a length that is not the real one.
+    No,
+}
+
+/// The place of the normal name `name` in the flat list `list` of `len` elements
+/// ([`list_length`]). Changes nothing. The elements are on the VM stack only until this returns.
+fn find<'s>(
+    cx: &mut Cx<'s>,
+    list: Local<'s, JsObject>,
+    len: u64,
+    name: Local<'s, JsString>,
+) -> JsResult<Find> {
+    let Some(list) = list.as_array() else {
+        return Ok(Find::No);
+    };
+    let items = cx.create_list_from_array_like(list)?;
+    if items.len() as u64 != len {
+        return Ok(Find::No);
+    }
+    let name_len = cx.string_len(name);
+    let mut hit = Find::Absent;
+    for i in (0..items.len()).step_by(2) {
+        let Some(other) = items.get(i).as_string() else {
+            return Ok(Find::No);
+        };
+        if cx.string_len(other) == name_len && cx.is_strictly_equal(other, name) {
+            if !matches!(hit, Find::Absent) {
+                return Ok(Find::No);
+            }
+            hit = Find::At(i as u64);
+        }
+    }
+    Ok(hit)
 }
 
 /// The index of the first lone surrogate of `units`.

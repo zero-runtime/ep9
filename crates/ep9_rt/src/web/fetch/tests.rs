@@ -267,6 +267,34 @@ fn set_pair(list: &[El], length: Option<El>, name: El, value: El) -> String {
     .unwrap_or_else(|e| format!("throws {e}"))
 }
 
+/// Names of 64 and 65 chars with 2 capitals.
+const NAME_64: &str = "AaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaZ";
+const NAME_65: &str = "AaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaZ";
+
+/// A list of `pairs` pairs: a 1, then k v (a name of the same length as the others) and at the
+/// end z 2.
+fn long(pairs: usize) -> Vec<El> {
+    let mut list = vec![El::S("a"), El::S("1")];
+    for _ in 2..pairs {
+        list.extend([El::S("k"), El::S("v")]);
+    }
+    list.extend([El::S("z"), El::S("2")]);
+    list
+}
+
+/// The result, the first and the last pair and the number of elements of a [`set_pair`] text.
+fn ends(text: &str) -> String {
+    let parts = text.split(" | ").collect::<Vec<&str>>();
+    let n = parts.len();
+    format!(
+        "{} | {} .. {} | {} {n}",
+        parts[0],
+        parts[1],
+        parts[n - 2],
+        parts[n - 1]
+    )
+}
+
 #[test]
 fn set_pair_gives_the_lib_contract() {
     // A walk that does not end fails after 60 s (its thread is then left).
@@ -324,7 +352,10 @@ fn set_pair_gives_the_lib_contract() {
             (set_pair(&abc, Some(N(-2.0)), S("a"), S("9")), same),
             (set_pair(&abc, Some(N(f64::NAN)), S("a"), S("9")), same),
             (set_pair(&abc, Some(N(f64::INFINITY)), S("a"), S("9")), same),
-            // Not changed: a length above the real one (the walk ends at the first gap).
+            // Not changed: a length that is not the real one.
+            (set_pair(&abc, Some(N(0.0)), S("a"), S("9")), same),
+            (set_pair(&abc, Some(N(4.0)), S("a"), S("9")), same),
+            (set_pair(&abc, Some(N(4.0)), S("new"), S("9")), same),
             (set_pair(&abc, Some(N(8.0)), S("a"), S("9")), same),
             (
                 set_pair(&abc, Some(N(4_294_967_294.0)), S("a"), S("9")),
@@ -343,6 +374,32 @@ fn set_pair_gives_the_lib_contract() {
                 set_pair(&odd, None, S("new"), S("9")),
                 "Some(false) [a | 1 | 5 | 2 | b | 3]",
             ),
+            // A name of 64 chars gets its lower case in the buffer, one of 65 in a String.
+            (
+                set_pair(&[], None, S(NAME_64), S("1")),
+                "Some(true) [aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaz | 1]",
+            ),
+            (
+                set_pair(&[], None, S(NAME_65), S("1")),
+                "Some(true) [aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaz | 1]",
+            ),
+            // 128 pairs are read; 129 are not, and then nothing is changed.
+            (
+                ends(&set_pair(&long(128), None, S("Z"), S("9"))),
+                "Some(true) [a | 1 .. z | 9] 256",
+            ),
+            (
+                ends(&set_pair(&long(128), None, S("new"), S("9"))),
+                "Some(true) [a | 1 .. new | 9] 258",
+            ),
+            (
+                ends(&set_pair(&long(129), None, S("z"), S("9"))),
+                "Some(false) [a | 1 .. z | 2] 258",
+            ),
+            (
+                ends(&set_pair(&long(129), None, S("new"), S("9"))),
+                "Some(false) [a | 1 .. z | 2] 258",
+            ),
         ];
         let _ = done.send(rows);
     });
@@ -352,14 +409,21 @@ fn set_pair_gives_the_lib_contract() {
     for (i, (got, want)) in rows.iter().enumerate() {
         assert_eq!(got, want, "row {i}");
     }
-    // A list that is no object.
+    // A list that is no object, and one that is no Array: nothing is changed.
     let r = with_cx(|cx| {
         let s = cx.new_string("a")?;
         let func = cx.new_builtin_closure(host_set_pair, "host", 4, Local::undefined());
         let args = [Local::number(1.0), Local::number(0.0), s.into(), s.into()];
-        Ok(cx.call(func, Local::undefined(), &args)?.as_bool())
+        let number = cx.call(func, Local::undefined(), &args)?.as_bool();
+        let like = cx.new_object();
+        cx.create_data_property_or_throw(like, "0", s)?;
+        cx.create_data_property_or_throw(like, "1", Local::number(5.0))?;
+        cx.create_data_property_or_throw(like, "length", Local::number(2.0))?;
+        let args = [like.into(), Local::number(2.0), s.into(), s.into()];
+        let object = cx.call(func, Local::undefined(), &args)?.as_bool();
+        Ok((number, object, cx.get(like, "1")?.as_number()))
     });
-    assert_eq!(r, Ok(Some(false)));
+    assert_eq!(r, Ok((Some(false), Some(false), Some(5.0))));
 }
 
 /// Runs the eval code `code` on a runtime of a thread with a large stack (with `gc_stress`,
