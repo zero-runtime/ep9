@@ -100,7 +100,9 @@ node:module, node:timers, node:console.
 }
 
 fn lazy_eval(v: &str) -> Result<LazyEval, String> {
-    LazyEval::from_name(v)
+    LazyEval::ALL
+        .into_iter()
+        .find(|l| l.name() == v)
         .ok_or_else(|| format!("bad --lazy-eval value {v:?} (one of: off, on, force)"))
 }
 
