@@ -18,7 +18,7 @@ options:
   --gc-stress[=<n>]    collect garbage before every n-th allocation (default 1) and run the
                        heap verifier after every collection
   --verify-heap        run the heap verifier after every collection
-  --gc-stats           print the number of collections to stderr at exit
+  --gc-stats[=phases]  print GC counts to stderr at exit (=phases: and GC phase times)
   --dispatch <kind>    interpreter dispatch: match, sibling (default: the build default)
   --feedback-threshold <n>
                        calls of a function before it gets a feedback vector (default 8;
@@ -57,7 +57,7 @@ pub struct Options {
     pub print_bytecode: bool,
     /// `--facts-out`: where the FactSnapshot of the main unit goes after the run.
     pub facts_out: Option<PathBuf>,
-    pub gc_stats: bool,
+    pub gc_stats: GcStatsMode,
     pub stack_mib: usize,
 }
 
@@ -108,7 +108,7 @@ pub fn parse(argv: &[String]) -> Result<Command, String> {
         feedback_threshold: IsolateConfig::DEFAULT_FEEDBACK_THRESHOLD,
         print_bytecode: false,
         facts_out: None,
-        gc_stats: false,
+        gc_stats: GcStatsMode::Off,
         stack_mib: 64,
     };
     let mut it = argv.iter();
@@ -133,7 +133,8 @@ pub fn parse(argv: &[String]) -> Result<Command, String> {
             "--gc-stress" => opts.gc_stress = 1,
             "--verify-heap" => opts.verify_heap = true,
             "--print-bytecode" => opts.print_bytecode = true,
-            "--gc-stats" => opts.gc_stats = true,
+            "--gc-stats" => opts.gc_stats = GcStatsMode::Counts,
+            "--gc-stats=phases" => opts.gc_stats = GcStatsMode::Phases,
             "--dispatch" => opts.dispatch = dispatch(it.next().ok_or("--dispatch needs a value")?)?,
             "--feedback-threshold" => {
                 let v = it.next().ok_or("--feedback-threshold needs a value")?;
@@ -179,6 +180,19 @@ pub fn parse(argv: &[String]) -> Result<Command, String> {
         opts.verify_heap = true;
     }
     Ok(Command::Run(opts))
+}
+
+/// `--gc-stats`: what the run prints to stderr at exit (run.rs, `gc_stats_text`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GcStatsMode {
+    /// Nothing (no flag).
+    #[default]
+    Off,
+    /// `--gc-stats`: the counts line `ep9: gc collections=.. freed_cells=.. allocated_bytes=..`.
+    Counts,
+    /// `--gc-stats=phases`: the counts line, then the 3 `ep9: gc-phase v=1` lines of the GC
+    /// phase stats (`ep9_heap::GcPhaseStats::lines`). The switch of the stats is on for the run.
+    Phases,
 }
 
 /// The `--version` text: [`VERSION_LINE`], then the build line `features <list>; preset <name>`
@@ -260,6 +274,26 @@ mod tests {
         assert_eq!(parse(&["--version".into()]).unwrap(), Command::Version);
         assert_eq!(parse(&["-h".into()]).unwrap(), Command::Help);
         assert_eq!(parse(&["--reprl".into()]).unwrap(), Command::Reprl);
+    }
+
+    /// C1: `--gc-stats` and `--gc-stats=phases`; any other value is an unknown flag.
+    #[test]
+    fn gc_stats_modes() {
+        assert_eq!(run(&["a.js"]).unwrap().gc_stats, GcStatsMode::Off);
+        assert_eq!(GcStatsMode::default(), GcStatsMode::Off);
+        assert_eq!(
+            run(&["--gc-stats", "a.js"]).unwrap().gc_stats,
+            GcStatsMode::Counts
+        );
+        assert_eq!(
+            run(&["--gc-stats=phases", "a.js"]).unwrap().gc_stats,
+            GcStatsMode::Phases
+        );
+        assert_eq!(
+            run(&["--gc-stats=x", "a.js"]),
+            Err("unknown flag \"--gc-stats=x\"".to_string())
+        );
+        assert!(run(&["--gc-stats=", "a.js"]).is_err());
     }
 
     /// Two lines: the version, then the build (the default ep9 has the jit feature and

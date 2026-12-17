@@ -989,13 +989,13 @@ impl Heap {
         #[cfg(not(miri))]
         ep9_platform::with_spilled_registers(|regs| self.collect_at(regs.sp(), kind));
         #[cfg(miri)]
-        self.collect_scanning(Scan::Stack(0), kind);
+        self.collect_phased(Scan::Stack(0), kind);
     }
 
     #[cfg_attr(miri, allow(dead_code))]
     #[inline(never)]
     fn collect_at(&self, sp: usize, kind: GcKind) {
-        self.collect_scanning(Scan::Stack(sp), kind);
+        self.collect_phased(Scan::Stack(sp), kind);
     }
 
     /// A collection whose conservative scan reads `words` instead of the stack (tests only:
@@ -1003,17 +1003,17 @@ impl Heap {
     #[cfg(test)]
     pub(crate) fn collect_with_words(&self, words: &[usize]) {
         let lo = words.as_ptr().addr();
-        self.collect_scanning(Scan::Words(lo, lo + words.len() * 8), GcKind::Major);
+        self.collect_phased(Scan::Words(lo, lo + words.len() * 8), GcKind::Major);
     }
 
     /// [`Heap::collect_with_words`] as a minor GC (tests only).
     #[cfg(test)]
     pub(crate) fn collect_minor_with_words(&self, words: &[usize]) {
         let lo = words.as_ptr().addr();
-        self.collect_scanning(Scan::Words(lo, lo + words.len() * 8), GcKind::Minor);
+        self.collect_phased(Scan::Words(lo, lo + words.len() * 8), GcKind::Minor);
     }
 
-    fn collect_scanning(&self, scan: Scan, kind: GcKind) {
+    fn collect_scanning(&self, scan: Scan, kind: GcKind, clock: &mut crate::phase::Clock) {
         let (verify, mark_errors, pushed, large_kept, old_before) = {
             let mut inner_ref = self.inner.borrow_mut();
             let inner = &mut *inner_ref;
@@ -1099,7 +1099,7 @@ impl Heap {
             } else {
                 Tracer::new(&inner.mem, &inner.kinds, Mode::Mark, stack, weak)
             };
-
+            clock.enter(crate::phase::GcPhase::Roots);
             let stack_words = match scan {
                 #[cfg(not(miri))]
                 Scan::Stack(sp) => {
@@ -1140,12 +1140,12 @@ impl Heap {
             }
             roots.visit_strong(&mut t, false);
             if minor {
-                // The S1 logs, before they are emptied: the old hosts that may hold young
-                // cells.
+                // The S1 logs, before they are emptied: the old hosts that may hold young cells.
                 trace_s1_logs(&inner.mem, &mut t);
             }
+            clock.enter(crate::phase::GcPhase::Mark);
             t.drain_to_fixpoint();
-
+            clock.enter(crate::phase::GcPhase::Weak);
             let mut weak_cleared = t.clear_weak_slots();
             let marked_cells = t.marked_cells;
             let marked_bytes = t.marked_bytes;
@@ -1174,7 +1174,7 @@ impl Heap {
                 // dead (a full mark only: old cells never die in a minor GC).
                 inner.empty_s1_logs();
             }
-
+            clock.enter(crate::phase::GcPhase::Sweep);
             let large_kept = inner.sweep_large();
             let (mut shape_pages, mut pages): (Vec<usize>, Vec<usize>) = inner
                 .mem
@@ -1686,7 +1686,10 @@ impl Inner {
                 continue;
             }
             if let Some(idx) = self.sweep_queue.pop() {
-                if self.sweep_page(idx) == Swept::Recyclable {
+                let t = crate::phase::lazy_start();
+                let swept = self.sweep_page(idx);
+                crate::phase::lazy_end(t);
+                if swept == Swept::Recyclable {
                     self.cur_page = Some(idx);
                     self.cur_line = FIRST_LINE;
                 }
@@ -2450,7 +2453,10 @@ impl Inner {
         }
         while let Some(i) = job.claims.claim() {
             let idx = job.pages[i] as usize;
-            if self.sweep_page(idx) == Swept::Recyclable && self.file_recyclable(idx) == shape {
+            let t = crate::phase::lazy_start();
+            let swept = self.sweep_page(idx);
+            crate::phase::lazy_end(t);
+            if swept == Swept::Recyclable && self.file_recyclable(idx) == shape {
                 return true;
             }
         }
@@ -2652,6 +2658,33 @@ pub(crate) fn s1_budget(initial: usize, old_bytes: usize) -> usize {
     base.max(grow)
 }
 
+impl Heap {
+    /// Every GC runs here: [`Heap::collect_scanning`] with the clock of the GC phase stats
+    /// (phase.rs, R35 F5). With the switch off (the default) it reads one thread-local flag and
+    /// nothing else. With it on, it reads the young bytes and the old bytes before the GC, and
+    /// adds the GC to this thread's record after it. In a minor GC the old bytes grow by the
+    /// promoted bytes and by nothing else (`Inner::after_gc`), so their growth is the promoted
+    /// bytes. No borrow of the heap is held across the GC.
+    fn collect_phased(&self, scan: Scan, kind: GcKind) {
+        let mut clock = crate::phase::Clock::start();
+        let before = clock.on().then(|| {
+            let inner = self.inner.borrow();
+            (inner.allocated_since_gc, inner.old_bytes)
+        });
+        self.collect_scanning(scan, kind, &mut clock);
+        if let Some((young, old_before)) = before {
+            let inner = self.inner.borrow();
+            let minor = inner.stats.last_minor;
+            let promoted = if minor {
+                inner.old_bytes.saturating_sub(old_before)
+            } else {
+                0
+            };
+            clock.finish(minor, young, inner.stats.last_marked_bytes, promoted);
+        }
+    }
+}
+
 /// Per-thread count of pages that an S1 sweep did not walk (no dead cell), for the tests only.
 #[cfg(test)]
 pub(crate) mod sweep_counter {
@@ -2759,6 +2792,36 @@ impl Heap {
     pub(crate) fn concurrent_jobs(&self) -> u64 {
         self.inner.borrow().jobs
     }
+
+    /// The GC policy's state now (`Inner::after_gc`; tests: the GC phase stats change none
+    /// of it).
+    pub(crate) fn policy_state(&self) -> PolicyState {
+        let inner = self.inner.borrow();
+        PolicyState {
+            budget: inner.budget,
+            allocated_since_gc: inner.allocated_since_gc,
+            old_bytes: inner.old_bytes,
+            major_limit: inner.major_limit,
+            next_major: inner.next_major,
+            high_survival: inner.high_survival,
+            probe_skips: inner.probe_skips,
+            skips_left: inner.skips_left,
+        }
+    }
+}
+
+/// The GC policy's fields of a heap (tests only, [`Heap::policy_state`]).
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PolicyState {
+    pub(crate) budget: usize,
+    pub(crate) allocated_since_gc: usize,
+    pub(crate) old_bytes: usize,
+    pub(crate) major_limit: usize,
+    pub(crate) next_major: bool,
+    pub(crate) high_survival: bool,
+    pub(crate) probe_skips: u32,
+    pub(crate) skips_left: u32,
 }
 
 /// `HeapConfig::near_limit` (H23): both allocation entries call it once before they give
