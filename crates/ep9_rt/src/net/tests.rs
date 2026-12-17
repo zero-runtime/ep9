@@ -1,4 +1,4 @@
-//! W4-2 tests N1-N17 (N18, N19: W4-4): the sockets on the real reactor (the loop, the tokio runtime, loopback
+//! W4-2 tests N1-N17 (N18 to N20: W4-4): the sockets on the real reactor (the loop, the tokio runtime, loopback
 //! sockets), no VM. Each test has a time guard: 30 s after the start it wakes the loop and the
 //! test host ends the run (`Stop::Terminated`; each test asserts another stop); 30 s after that
 //! it aborts the test binary. Each client sets 10 s read and write timeouts and reports on a
@@ -1438,4 +1438,84 @@ fn a_finished_connection_still_reads() {
     assert_eq!(h.run(RunMode::Default), Stop::Done, "time guard 30 s");
     assert_eq!(report(&rx), 8 * MORE);
     assert_eq!((got.get(), closed.get()), (1 + MORE, 1));
+}
+
+/// N20 (W4-4, review R2-2): a connection does not keep the memory of a large write once its bytes
+/// left. `on_accept` writes 8 MiB at a time until bytes stay in the out buffer (N13 says why more than
+/// one write can be needed); the client reads only then. The turn of `on_sent` looks at the room of
+/// the empty buffer.
+#[test]
+#[ignore = "fails until its fix: the review of W4-4, finding R2-2"]
+fn an_empty_out_buffer_gives_its_memory_back() {
+    const CHUNK: usize = 8 << 20;
+    const ROOM: usize = 256 << 10;
+    struct Big {
+        go: mpsc::Sender<()>,
+        /// After `on_accept`: its writes and the room of the out buffer.
+        wrote: Rc<Cell<(usize, usize)>>,
+    }
+    impl ByteHandler for Big {
+        fn on_accept(&mut self, cx: &mut ConnCx<'_>) {
+            cx.close_listener();
+            let chunk = vec![5u8; CHUNK];
+            let mut n = 0;
+            while n < 8 && !cx.st.has_out() && !cx.st.failed {
+                cx.write(&chunk);
+                n += 1;
+            }
+            self.wrote.set((n, cx.st.outbuf.capacity()));
+            let _ = self.go.send(());
+        }
+        fn on_data(&mut self, _: &mut ConnCx<'_>, input: &[u8]) -> usize {
+            input.len()
+        }
+        fn on_sent(&mut self, cx: &mut ConnCx<'_>) {
+            cx.push(1);
+        }
+    }
+    let lp = new_loop();
+    let g = guard(&lp, "an_empty_out_buffer_gives_its_memory_back");
+    let (go, wait) = mpsc::channel::<()>();
+    let wrote = Rc::new(Cell::new((0, 0)));
+    let id = lp
+        .listen(
+            ListenOptions::new(lo()),
+            Box::new(Big {
+                go,
+                wrote: Rc::clone(&wrote),
+            }),
+        )
+        .expect("listen");
+    let addr = lp.local_addr(id).expect("an address");
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let run = || -> io::Result<usize> {
+            let mut s = connect(addr)?;
+            let _ = wait.recv_timeout(CLIENT);
+            let mut all = Vec::new();
+            s.read_to_end(&mut all)
+        };
+        let _ = tx.send(run());
+    });
+    let mut h = Host::new(&lp, &g);
+    let left = Rc::new(Cell::new(None));
+    let l = Rc::clone(&left);
+    h.on_io = Some(Box::new(move |lp: &Loop, conn: u32, _| {
+        l.set(lp.net_out(conn));
+        assert!(lp.net_close(conn));
+    }));
+    assert_eq!(h.run(RunMode::Default), Stop::Done, "time guard 30 s");
+    let (chunks, room) = wrote.get();
+    assert_eq!(report(&rx), chunks * CHUNK);
+    assert!(
+        room > ROOM,
+        "{chunks} writes left {room} bytes of room: the test shows nothing"
+    );
+    let (queued, room) = left.get().expect("on_sent ran");
+    assert_eq!(queued, 0);
+    assert!(
+        room <= ROOM,
+        "the empty out buffer keeps {} KiB",
+        room >> 10
+    );
 }

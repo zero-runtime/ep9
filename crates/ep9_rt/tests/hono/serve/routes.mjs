@@ -80,13 +80,27 @@ const routes = {
 
   // E11, E16.
   '/hold': () => new Promise((resolve) => held.push(resolve)),
+  '/hold-throw': async () => {
+    await new Promise((resolve) => held.push(resolve));
+    throw new Error('boom gone');
+  },
   '/held': () => new Response(String(held.length)),
   '/release': () => new Response(String(release())),
   '/big': (req, url) => {
     bigs++;
     return new Response(big.repeat(Number(url.search.slice(1)) || 1));
   },
+  '/big-late': async (req, url) => {
+    await sleep(5);
+    return routes['/big'](req, url);
+  },
   '/bigs': () => new Response(String(bigs)),
+  // No other JS and no IO for so many ms (E15).
+  '/block': (req, url) => {
+    const end = Date.now() + Number(url.search.slice(1));
+    while (Date.now() < end);
+    return new Response('blocked');
+  },
   '/stop': () => {
     server.stop();
     server.stop();

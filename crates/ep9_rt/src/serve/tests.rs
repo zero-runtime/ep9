@@ -338,6 +338,37 @@ fn s4_the_options() {
     assert_eq!((r.status, r.out.as_str()), (0, want.as_str()));
 }
 
+/// S4: the URL of a request with no `Host` (HTTP/1.0) has the host of the server: for an IPv6 address
+/// the text that the URL parser gives, in each form that `hostname` can have. The settings are made
+/// before the listen, which fails on a machine with no IPv6.
+#[test]
+#[ignore = "fails until its fix: the review of W4-4, finding R2-7"]
+fn s4_the_host_of_an_ipv6_server() {
+    for (hostname, host) in [
+        ("::1", "[::1]"),
+        ("0:0:0:0:0:0:0:1", "[::1]"),
+        ("::ffff:127.0.0.1", "[::ffff:7f00:1]"),
+    ] {
+        let r = run(
+            &format!(
+                "try {{ Ep9.serve({{ port: 0, hostname: '{hostname}', fetch() {{}} }}).stop(); }} catch {{}}"
+            ),
+            no_client,
+        );
+        assert_eq!(r.status, 0, "{}", r.out);
+        let [o] = &r.listened[..] else {
+            panic!("1 server: {:?}", r.listened);
+        };
+        let mut url = String::new();
+        let ok = super::target::url_of(o.host.as_bytes(), b"/x", &mut url).is_ok();
+        assert_eq!(
+            (o.host.as_str(), ok, url),
+            (host, true, format!("http://{host}/x")),
+            "{hostname}"
+        );
+    }
+}
+
 /// S4: the limits are on by default, the same ones for `Ep9.serve` and for the default-export rule
 /// (R40 3.2, 3.6).
 #[test]

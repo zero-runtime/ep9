@@ -746,6 +746,24 @@ fn e11_clients_that_leave_while_their_handler_waits() {
     s.stop_clean();
 }
 
+/// An error of a handler whose client left: no answer, and the one report on stderr.
+#[test]
+#[ignore = "fails until its fix: the review of W4-4, finding R2-8"]
+fn e11_an_error_after_the_client_left() {
+    let s = Server::routes();
+    let mut c = s.connect();
+    c.send("GET /hold-throw HTTP/1.1\r\nHost: h\r\n\r\n");
+    let mut d = s.connect();
+    while d.get("/held").text() != "1" {}
+    drop(c);
+    assert_eq!(d.get("/release").text(), "1");
+    drop(d);
+    let end = s.stop();
+    let line = "ep9rt: Ep9.serve: the promise of fetch rejected: Error: boom gone";
+    assert!(end.stderr.starts_with(line), "{:?}", end.stderr);
+    assert_eq!(end.stderr.matches("ep9rt: ").count(), 1, "{}", end.stderr);
+}
+
 #[test]
 fn e12_a_slow_client() {
     let s = Server::routes();
@@ -814,6 +832,26 @@ fn e12_pipelined_requests_wait_for_the_reader() {
     assert_eq!(d.get("/bigs").text(), COUNT.to_string());
     assert_eq!(c.get("/hi").text(), "Hi");
     drop((c, d));
+    s.stop_clean();
+}
+
+/// 2 pipelined requests of a client that ends its write side while the first answer, the one of a
+/// promise, is on its way: both are complete, so both get their answer.
+#[test]
+#[ignore = "fails until its fix: the review of W4-4, finding R2-6"]
+fn e12_a_request_behind_a_late_answer() {
+    let s = Server::routes();
+    let mut c = s.connect();
+    c.send(
+        "GET /big-late?2 HTTP/1.1\r\nHost: h\r\n\r\n\
+         GET /hi HTTP/1.1\r\nHost: h\r\n\r\n",
+    );
+    // The first answer is made, and it is more than the socket buffers hold.
+    while s.get("/bigs").text() != "1" {}
+    c.s.shutdown(Shutdown::Write).expect("a shutdown");
+    assert_eq!(c.answer().body.len(), 8 << 20);
+    assert_eq!(c.answer().text(), "Hi");
+    c.at_eof();
     s.stop_clean();
 }
 
@@ -987,6 +1025,31 @@ fn e19_protocol_forms() {
     c.send("ok");
     assert_eq!(c.answer().text(), "ok");
     drop(c);
+    s.stop_clean();
+}
+
+/// The last answer of a connection reaches a client that goes on sending: all its bytes, then a
+/// clean end and no reset.
+#[test]
+#[ignore = "fails until its fix: the review of W4-4, finding R2-5"]
+fn e19_the_last_answer_reaches_a_client_that_goes_on_sending() {
+    let s = Server::routes();
+    for i in 0..5 {
+        // Bytes that come with the request (the server does not read all of them before its answer),
+        // and bytes that come after the answer.
+        for (path, size, with, after) in [("/big", 4 << 20, 128 << 10, 0), ("/hi", 2, 0, 3 << 20)] {
+            let mut c = s.connect();
+            let get = format!("GET {path} HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n");
+            c.send([get.as_bytes(), vec![b'x'; with].as_slice()].concat());
+            let a = c.answer();
+            assert_eq!(a.header("connection"), Some("close"));
+            assert_eq!(a.body.len(), size, "{path}");
+            c.send(vec![b'x'; after]);
+            c.s.read_to_end(&mut c.buf)
+                .unwrap_or_else(|e| panic!("{i} {path}: no clean end: {e}"));
+            assert_eq!(latin1(&c.buf), "", "{path}");
+        }
+    }
     s.stop_clean();
 }
 
@@ -1191,6 +1254,50 @@ fn e15_the_header_and_idle_timers() {
         "{t:?}"
     );
     s.stop_clean();
+}
+
+/// The answer to a request on a connection that sends `first`, and then `rest` while the JS of
+/// another request runs for 2 s.
+fn behind_js_work(options: &str, first: &str, rest: &str) -> Answer {
+    let s = Server::with_options(PLAIN, "routes.mjs", options);
+    let mut c = s.connect();
+    c.send(first);
+    if first.ends_with("\r\n\r\n") {
+        assert_eq!(c.answer().text(), "Hi");
+    }
+    // The server read `first` before it answers this one.
+    let mut d = s.connect();
+    assert_eq!(d.get("/hi").text(), "Hi");
+    d.send("GET /block?2000 HTTP/1.1\r\nHost: h\r\n\r\n");
+    std::thread::sleep(Duration::from_millis(300));
+    c.send(rest);
+    assert_eq!(d.answer().text(), "blocked");
+    let a = c.answer();
+    drop((c, d));
+    s.stop_clean();
+    a
+}
+
+/// JS work that is longer than the idle timeout: the next request of another connection waits in its
+/// socket for that time, and then it gets its answer.
+#[test]
+#[ignore = "fails until its fix: the review of W4-4, finding R2-1"]
+fn e15_js_work_longer_than_the_idle_timeout() {
+    let get = "GET /hi HTTP/1.1\r\nHost: h\r\n\r\n";
+    let a = behind_js_work("{\"idleTimeoutMs\":1000}", get, get);
+    assert_eq!((a.status, a.text()), (200, "Hi"));
+}
+
+/// The same with the header timeout: the rest of a body came in time, so there is no 408.
+#[test]
+#[ignore = "fails until its fix: the review of W4-4, finding R2-1"]
+fn e15_js_work_longer_than_the_header_timeout() {
+    let a = behind_js_work(
+        "{\"headerTimeoutMs\":1000}",
+        "POST /text HTTP/1.1\r\nHost: h\r\nContent-Length: 10\r\n\r\nhello",
+        "world",
+    );
+    assert_eq!((a.status, a.text()), (200, "helloworld"));
 }
 
 /// `stop()`: no new connection; an idle one closes; a request in flight gets its answer, which
