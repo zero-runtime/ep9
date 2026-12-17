@@ -536,7 +536,9 @@ impl<'s> Cx<'s> {
         }
         let t = thenable.as_object().filter(|&t| self.is_promise(t))?;
         let (species, then_id) = builtins::promise_ids(rt)?;
-        if builtins::existing_function(rt, then_id) != Some(then.bits()) {
+        if !rt.jobs.promise_cache().is_builtin_then(then.bits())
+            && builtins::existing_function(rt, then_id) != Some(then.bits())
+        {
             return None;
         }
         self.promise_species_is_intrinsic(t, species).then_some(t)
@@ -552,8 +554,12 @@ impl<'s> Cx<'s> {
     /// A new pending promise with prototype `proto` (`new Promise` steps 3-7, §27.2.3.1:
     /// state pending, no reactions, not handled); `proto` is an object or null. GC point.
     pub fn new_promise(&mut self, proto: impl Into<Local<'s>>) -> Local<'s, JsObject> {
-        let p = self.new_object_with_slots(proto.into(), ObjectClass::Promise, promise::COUNT);
+        let proto = proto.into();
+        let p = self.new_object_with_slots(proto, ObjectClass::Promise, promise::COUNT);
         let (rt, f) = (self.rt(), PromiseFields::of(p.bits()));
+        rt.jobs
+            .promise_cache()
+            .note_new_promise(rt, proto.bits(), p.bits());
         f.set(rt, promise::STATE, Local::int32(promise::PENDING).bits());
         f.set(rt, promise::IS_HANDLED, Local::boolean(false).bits());
         p
@@ -950,11 +956,16 @@ impl<'s> Cx<'s> {
     /// checks of [`Cx::promise_species_is_intrinsic`], copied: a change of one guard does not
     /// move the other. It reads the property at each call (no fuse). False for any other `x`:
     /// a subclass instance, a promise of another realm, one with its own `constructor`; and
-    /// with the fast paths off. Not a GC point; runs no JS.
+    /// with the fast paths off. The places that it found serve the next call
+    /// (`jobs::PromiseCache`). Not a GC point; runs no JS.
     fn promise_constructor_is_intrinsic(&self, x: Local<'s, JsObject>) -> bool {
         let rt = self.rt();
         if !call::human_fast_paths(rt) || !self.is_promise(x) {
             return false;
+        }
+        let cache = rt.jobs.promise_cache();
+        if cache.is_plain(x.bits()) && cache.constructor_holds() {
+            return true;
         }
         let proto = builtins::intrinsic(rt, IntrinsicId::PromisePrototype);
         let ctor = builtins::intrinsic(rt, IntrinsicId::Promise);
@@ -969,10 +980,14 @@ impl<'s> Cx<'s> {
         {
             return false;
         }
-        matches!(
+        let holds = matches!(
             props::own_get_with(rt, proto, constructor, Probe::Bits),
             Some((v, a)) if a & attr::ACCESSOR == 0 && v == ctor
-        )
+        );
+        if holds {
+            rt.jobs.promise_cache().fill(rt);
+        }
+        holds
     }
 
     /// True if the human fast paths are on and `c` is the current realm's %Promise%: the test
@@ -1092,8 +1107,9 @@ impl<'s> Cx<'s> {
     /// lookup" has no pop site; H31). False with the human fast paths off
     /// (`Cx::set_human_fast_paths`), in a realm after the first (no builtin function object
     /// is `species` there, as for [`Cx::is_builtin`]), and for any other `p`: a subclass
-    /// instance, a promise of another realm, one with its own `constructor`. Not a GC point;
-    /// runs no JS.
+    /// instance, a promise of another realm, one with its own `constructor`. The places that it
+    /// found serve the next call, which loads the 2 values again (`jobs::PromiseCache`). Not a
+    /// GC point; runs no JS.
     pub fn promise_species_is_intrinsic(
         &self,
         p: impl Into<Local<'s, JsObject>>,
@@ -1103,6 +1119,10 @@ impl<'s> Cx<'s> {
         let rt = self.rt();
         if !call::human_fast_paths(rt) || !self.is_promise(p) {
             return false;
+        }
+        let cache = rt.jobs.promise_cache();
+        if cache.is_plain(p.bits()) && cache.constructor_holds() && cache.species_holds(species) {
+            return true;
         }
         let proto = builtins::intrinsic(rt, IntrinsicId::PromisePrototype);
         let ctor = builtins::intrinsic(rt, IntrinsicId::Promise);
@@ -1122,12 +1142,16 @@ impl<'s> Cx<'s> {
             _ => return false,
         }
         let key = symbol::well_known(rt, symbol::WellKnownSymbol::Species);
-        match props::own_get_with(rt, ctor, key, Probe::Bits) {
+        let holds = match props::own_get_with(rt, ctor, key, Probe::Bits) {
             Some((pair, a)) if a & attr::ACCESSOR != 0 => {
                 builtins::existing_function(rt, species) == Some(accessor::getter(pair))
             }
             _ => false,
+        };
+        if holds {
+            rt.jobs.promise_cache().fill(rt);
         }
+        holds
     }
 
     /// PerformPromiseThen(`p`, `on_fulfilled`, `on_rejected`, resultCapability)
@@ -1195,19 +1219,27 @@ impl<'s> Cx<'s> {
     /// True if %Promise.prototype% of the current realm has an own data property `then`
     /// (`key` is that atom) whose value is the function that the tables install there
     /// (`builtins::promise_ids`; it is trusted to run the steps of §27.2.5.4, as in
-    /// [`Cx::thenable_job_shortcut`]). It reads the property at each call (no fuse). False in a
-    /// realm after the first (`builtins::existing_function`). Not a GC point; runs no JS.
+    /// [`Cx::thenable_job_shortcut`]). It reads the property at each call (no fuse), in the
+    /// place that the last lookup found (`jobs::PromiseCache`). False in a realm after the first
+    /// (`builtins::existing_function`). Not a GC point; runs no JS.
     fn promise_then_is_intrinsic(&self, key: Local<'s, JsKey>) -> bool {
         let rt = self.rt();
+        if rt.jobs.promise_cache().then_holds() {
+            return true;
+        }
         let Some((_, then_id)) = builtins::promise_ids(rt) else {
             return false;
         };
         let proto = builtins::intrinsic(rt, IntrinsicId::PromisePrototype);
-        matches!(
+        let holds = matches!(
             props::own_get_with(rt, proto, key.bits(), Probe::Bits),
             Some((v, a)) if a & attr::ACCESSOR == 0
                 && builtins::existing_function(rt, then_id) == Some(v)
-        )
+        );
+        if holds {
+            rt.jobs.promise_cache().fill(rt);
+        }
+        holds
     }
 
     /// Promise.prototype.finally (§27.2.5.3) steps 3-7 for a plain promise `p` and a callable

@@ -241,13 +241,14 @@ pub fn run_with(
     })
 }
 
-/// The cases of `golden/promise-set.txt`: a line `# <group>`, then 3 lines per case: `= <name>`,
-/// the script, and `> ` with node's lines, joined by `|`.
+/// The cases of `golden/promise-set.txt`: a line `# <group>`, then 3 lines per case: `= <name>
+/// <hits>` (the 5 counts of [`COUNTED`], from the code before the promise set), the script, and
+/// `> ` with node's lines, joined by `|`.
 const CASES: &str = include_str!("../golden/promise-set.txt");
 
-/// Runs each case of `group` on, off and under GC stress, and checks the lines (node's). With
-/// the fast paths off no path may hit. It prints the hits of each case, reports every wrong
-/// case, then fails.
+/// Runs each case of `group` on, off and under GC stress, and checks the lines (node's) and the
+/// hits: a guard that takes a fast path more or less often than the case says is wrong, and with
+/// the fast paths off no path may hit. It reports every wrong case, then fails.
 pub fn check(group: &str) {
     let mut bad = Vec::new();
     let mut count = 0;
@@ -256,18 +257,18 @@ pub fn check(group: &str) {
     let mut lines = lines.take_while(|l| !l.starts_with("# "));
     while let Some(name) = lines.next() {
         let name = name.strip_prefix("= ").expect("a name line");
+        let (name, hits) = name.rsplit_once(' ').expect("the hits");
         let src = lines.next().expect("a script");
         let want = lines.next().and_then(|l| l.strip_prefix("> "));
         let want: Vec<String> = want.expect("lines").split('|').map(String::from).collect();
         count += 1;
         for (on, stress) in [(true, false), (false, false), (true, true)] {
             let (out, h) = run(src, on, stress);
-            if on && !stress {
-                println!("HITS {name} {h:?}");
-            }
-            if out.as_ref() != Ok(&want) || (!on && h != Hits::default()) {
+            let h = h.map(|n| n.to_string()).join(",");
+            let want_hits = if on { hits } else { "0,0,0,0,0" };
+            if out.as_ref() != Ok(&want) || h != want_hits {
                 bad.push(format!(
-                    "{name}: on {on} stress {stress}: {out:?} hits {h:?}; want {want:?}"
+                    "{name}: on {on} stress {stress}: {out:?} hits {h}; want {want:?} hits {want_hits}"
                 ));
             }
         }

@@ -2800,7 +2800,7 @@ fn is_first_realm(rt: &Runtime, realm: u64) -> bool {
 
 /// The root part of `realm::switch`: writes `realm`'s intrinsics, lexical record and record
 /// into the current-realm roots, the intrinsic slots and `%Symbol.prototype%`, and empties
-/// the function shape caches (`shape::clear_realm_caches`). `Cx::realm` and
+/// the function shape caches (`jobs::clear_realm_caches`). `Cx::realm` and
 /// `Cx::global_this` stay: no JS runs before the switch back. Not a GC point.
 fn load_realm_roots(rt: &Runtime, realm: u64) {
     use crate::object::realmf;
@@ -2813,7 +2813,7 @@ fn load_realm_roots(rt: &Runtime, realm: u64) {
         object::record_get(realm, realmf::GLOBAL_LEXICAL),
     );
     rt.set_root(Root::Realm, realm);
-    crate::shape::clear_realm_caches(rt);
+    crate::jobs::clear_realm_caches(rt);
 }
 
 /// Whether the function object `f` was made from a definition of an installed builtin table

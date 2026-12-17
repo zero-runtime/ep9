@@ -1132,3 +1132,43 @@ fn a_forged_reaction_slot_panics() {
         }
     }
 }
+
+/// GUARD-CACHE: what the promise cache holds (`jobs::PromiseCache`) is a root, so no new cell
+/// takes the address of a shape or an object that a hit compares with. Nothing else holds the
+/// prototype here: it lives over a full collection, and after the realm switch's step
+/// (`jobs::clear_realm_caches`) it dies.
+#[test]
+fn the_promise_cache_is_a_root_until_it_is_emptied() {
+    use crate::builtins::{IntrinsicId, load_intrinsic};
+    for stress in [false, true] {
+        on_big_stack(move || {
+            let mut iso = isolate(config(Dispatch::DEFAULT, stress));
+            let proto = below_a_pad(|| {
+                iso.with_cx(|cx| {
+                    // This isolate has no Promise table: an object stands in.
+                    let proto = cx.new_object();
+                    let rt = cx.inner().rt();
+                    load_intrinsic(rt, IntrinsicId::PromisePrototype, proto.bits());
+                    let p = cx.new_promise(proto);
+                    assert!(rt.jobs.promise_cache().is_plain(p.bits()));
+                    load_intrinsic(rt, IntrinsicId::PromisePrototype, UNDEFINED);
+                    Ok(rt.heap.new_weak(crate::runtime::val(proto.bits())))
+                })
+                .unwrap()
+            });
+            collect(&iso);
+            assert!(
+                cell_alive(&iso, proto),
+                "stress {stress}: the cache keeps it"
+            );
+            crate::jobs::clear_realm_caches(&iso.rt);
+            collect(&iso);
+            assert!(
+                !cell_alive(&iso, proto),
+                "stress {stress}: the emptied cache does not"
+            );
+            iso.collect_garbage();
+            iso.verify_heap().unwrap();
+        });
+    }
+}

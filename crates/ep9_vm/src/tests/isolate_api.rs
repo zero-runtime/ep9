@@ -639,8 +639,10 @@ fn template_script() -> VerifiedUnit {
 
 /// Makes a realm that nothing holds; returns a weak handle to its global object. It makes
 /// a function and the generator and async function shapes in that realm, so all 3 function
-/// shape caches hold a shape of it until the switch back, and a template object, which the
-/// isolate's template map finds by site (X-REALM2). Out of line, as [`keep_a_realm`].
+/// shape caches hold a shape of it until the switch back, a promise whose prototype is that
+/// realm's %Promise.prototype%, so the promise cache holds its shape (`jobs::PromiseCache`),
+/// and a template object, which the isolate's template map finds by site (X-REALM2). Out of
+/// line, as [`keep_a_realm`].
 #[inline(never)]
 fn lose_a_realm(iso: &mut crate::Isolate) -> ep9_heap::WeakHandle {
     iso.create_realm(|cx, global| {
@@ -649,6 +651,12 @@ fn lose_a_realm(iso: &mut crate::Isolate) -> ep9_heap::WeakHandle {
         let rt = cx.inner().rt();
         crate::shape::generator_function_shape(rt);
         crate::shape::async_function_shape(rt);
+        // This isolate has no Promise table: an object of the realm stands in.
+        let proto = cx.new_object();
+        let id = crate::builtins::IntrinsicId::PromisePrototype;
+        crate::builtins::load_intrinsic(rt, id, proto.bits());
+        let p = cx.new_promise(proto);
+        assert!(rt.jobs.promise_cache().is_plain(p.bits()));
         Ok(rt.heap.new_weak(crate::runtime::val(global.bits())))
     })
     .unwrap()
@@ -680,8 +688,8 @@ fn alive(iso: &crate::Isolate, h: ep9_heap::WeakHandle) -> bool {
 /// - once the first realm deletes those globals, the realm is collected too.
 ///
 /// No function is made in the first realm before a collection: the realm switch empties the
-/// function shape caches (`shape::clear_realm_caches`), so the shape of the last realm that
-/// made a function does not keep that realm live.
+/// function shape caches and the promise cache (`jobs::clear_realm_caches`), so the shape of the
+/// last realm that made a function or a promise does not keep that realm live.
 #[test]
 fn realms_are_made_used_and_dropped() {
     for &d in Dispatch::ALL {

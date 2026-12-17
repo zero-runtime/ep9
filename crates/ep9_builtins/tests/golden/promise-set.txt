@@ -1,372 +1,372 @@
 # order
-= a chain on a settled promise
+= a chain on a settled promise 8,0,0,2,0
 ticks(5); show(Promise.resolve(1).then(function (v) { return v + 1; }).then(function (v) { return v + 1; }));
 > t0|t1|t2|ok 3|t3|t4
-= a chain on a pending promise
+= a chain on a pending promise 8,0,0,1,0
 ticks(5); var d = defer(); show(d.p.then(function (v) { return v + 1; }).then(function (v) { return v + 1; })); d.res(1);
 > t0|t1|t2|ok 3|t3|t4
-= a pending promise that a job settles
+= a pending promise that a job settles 8,0,0,1,0
 ticks(5); var d = defer(); show(d.p.then(function (v) { return v + 1; })); micro(function () { log('settle'); d.res(1); });
 > t0|settle|t1|t2|ok 2|t3|t4
-= 2 reactions on 1 pending promise
+= 2 reactions on 1 pending promise 6,0,0,1,0
 ticks(4); var d = defer(); d.p.then(function (v) { log('a', v); }); d.p.then(function (v) { log('b', v); }); d.res(7);
 > t0|a 7|b 7|t1|t2|t3
-= 5 reactions of 4 kinds on 1 pending promise
+= 5 reactions of 4 kinds on 1 pending promise 10,1,1,4,3
 ticks(6); var d = defer(); d.p.then(function (v) { log('then', v); }); (async function () { log('await', await d.p); })(); d.p.finally(function () { log('finally'); }); show(Promise.resolve(d.p)); Promise.resolve().then(function () { return d.p; }).then(function (v) { log('adopted', v); }); d.res(7);
 > t0|then 7|await 7|finally|ok 7|t1|t2|t3|adopted 7|t4|t5
-= 5 reactions on 1 promise that rejects
+= 5 reactions on 1 promise that rejects 12,1,1,3,1
 ticks(6); var d = defer(); d.p.then(null, function (v) { log('then', v); }); (async function () { try { await d.p; } catch (e) { log('await', e); } })(); d.p.finally(function () { log('finally'); }).catch(function (e) { log('after', e); }); show(d.p); d.p.then(function () { log('never'); }).catch(function (e) { log('through', e); }); d.rej('R');
 > t0|then R|await R|finally|no R|t1|through R|t2|t3|after R|t4|t5
-= a reaction added while the reactions run
+= a reaction added while the reactions run 8,0,0,1,0
 ticks(5); var d = defer(); d.p.then(function () { log('first'); d.p.then(function () { log('late'); }); }); d.p.then(function () { log('second'); }); d.res();
 > t0|first|second|t1|late|t2|t3|t4
-= a reaction added between the settle and the jobs
+= a reaction added between the settle and the jobs 6,0,0,1,0
 ticks(4); var d = defer(); d.p.then(function () { log('a'); }); d.res(1); d.p.then(function () { log('b'); }); log('sync');
 > sync|t0|a|b|t1|t2|t3
-= a settle inside a handler
+= a settle inside a handler 7,0,0,1,0
 ticks(5); var d = defer(), e = defer(); d.p.then(function (v) { e.res(v + 1); log('d', v); }); e.p.then(function (v) { log('e', v); }); d.res(1);
 > t0|d 1|t1|e 2|t2|t3|t4
-= a rejected chain
+= a rejected chain 9,0,0,2,0
 ticks(6); show(Promise.reject('x').then(function () { log('never'); }).then(null, function (e) { log('caught', e); return 'fixed'; }));
 > t0|t1|caught x|t2|ok fixed|t3|t4|t5
-= a handler that throws
+= a handler that throws 9,0,0,3,0
 ticks(5); show(Promise.resolve(1).then(function () { throw 'thrown'; })); show(Promise.reject(1).then(null, function () { throw 'again'; }));
 > t0|t1|no thrown|no again|t2|t3|t4
-= handlers that are not callable
+= handlers that are not callable 13,0,0,5,0
 ticks(5); show(Promise.resolve(1).then()); show(Promise.resolve(2).then(5, 6)); show(Promise.reject(3).then(null, {})); show(Promise.reject(4).then(undefined, 'x'));
 > t0|t1|ok 1|ok 2|no 3|no 4|t2|t3|t4
-= a handler that gives a promise
+= a handler that gives a promise 8,0,1,3,0
 ticks(6); show(Promise.resolve(1).then(function () { return Promise.resolve('inner'); }));
 > t0|t1|t2|t3|ok inner|t4|t5
-= a handler that gives a pending promise
+= a handler that gives a pending promise 10,0,1,2,0
 ticks(6); var d = defer(); show(Promise.resolve(1).then(function () { return d.p; })); micro(function () { micro(function () { d.res('late'); }); });
 > t0|t1|t2|t3|ok late|t4|t5
-= a handler that gives a thenable
+= a handler that gives a thenable 8,0,0,2,0
 ticks(6); show(Promise.resolve(1).then(function () { return { then: function (r) { log('then called'); r('t'); r('u'); } }; }));
 > t0|t1|then called|t2|ok t|t3|t4|t5
-= a handler that gives a thenable that throws
+= a handler that gives a thenable that throws 8,0,0,2,0
 ticks(6); show(Promise.resolve(1).then(function () { return { then: function () { log('then called'); throw 'bad'; } }; }));
 > t0|t1|then called|t2|no bad|t3|t4|t5
-= a handler that gives an object whose then getter throws
+= a handler that gives an object whose then getter throws 7,0,0,2,0
 ticks(5); show(Promise.resolve(1).then(function () { return { get then() { log('get'); throw 'bad'; } }; }));
 > t0|get|t1|no bad|t2|t3|t4
-= a handler that gives the promise of its own then
+= a handler that gives the promise of its own then 7,0,0,2,0
 ticks(5); var d = Promise.resolve(1).then(function () { return d; }); then0.call(d, null, function (e) { log(e instanceof TypeError, e.message); });
 > t0|t1|true Chaining cycle detected for promise #<Promise>|t2|t3|t4
-= a resolve with the promise itself
+= a resolve with the promise itself 5,0,0,1,0
 ticks(4); var d = defer(); d.p.then(null, function (e) { log(e instanceof TypeError, e.message); }); d.res(d.p);
 > t0|true Chaining cycle detected for promise #<Promise>|t1|t2|t3
-= resolve and reject 2 times
+= resolve and reject 2 times 4,0,0,1,0
 ticks(3); var d = defer(); show(d.p); d.res(1); d.res(2); d.rej(3);
 > t0|ok 1|t1|t2
-= resolve with a pending promise, then reject
+= resolve with a pending promise, then reject 7,0,1,1,0
 ticks(6); var d = defer(), e = defer(); show(d.p); d.res(e.p); d.rej('no'); e.res('yes');
 > t0|t1|t2|ok yes|t3|t4|t5
-= await of a settled promise
+= await of a settled promise 5,2,0,4,0
 ticks(5); (async function () { var p = Promise.resolve(1); log(await p); log(await p); })();
 > t0|1|t1|1|t2|t3|t4
-= await of a pending promise
+= await of a pending promise 6,2,0,3,0
 ticks(5); var d = defer(); (async function () { log('v', await d.p); log('w', await d.p); })(); micro(function () { d.res(1); });
 > t0|t1|v 1|t2|w 1|t3|t4
-= await of a promise that rejects
+= await of a promise that rejects 5,2,0,3,0
 ticks(5); var d = defer(); (async function () { try { await d.p; } catch (e) { log('caught', e); } try { await d.p; } catch (e) { log('again', e); } })(); d.rej('r');
 > t0|caught r|t1|again r|t2|t3|t4
-= 2 awaits of 1 pending promise
+= 2 awaits of 1 pending promise 6,2,0,3,0
 ticks(5); var d = defer(); async function f(n) { log(n, await d.p); log(n, 'end'); } f('a'); f('b'); d.p.then(function () { log('then'); }); d.res(1);
 > t0|a 1|a end|b 1|b end|then|t1|t2|t3|t4
-= await of a value, an object and a thenable
+= await of a value, an object and a thenable 9,3,0,4,0
 ticks(9); (async function () { log(await 1); log((await { a: 2 }).a); log(await { then: function (r) { r(3); } }); })();
 > t0|1|t1|2|t2|t3|3|t4|t5|t6|t7|t8
-= a chain of async functions
+= a chain of async functions 10,3,0,4,0
 ticks(9); async function f(n) { if (n === 0) return 'end'; var v = await f(n - 1); log('level', n); return v; } show(f(3));
 > t0|level 1|t1|level 2|t2|level 3|t3|ok end|t4|t5|t6|t7|t8
-= an async function that returns a promise
+= an async function that returns a promise 9,1,1,4,0
 ticks(7); show((async function () { return Promise.resolve(1); })()); show((async function () { return await Promise.resolve(2); })());
 > t0|t1|ok 2|t2|ok 1|t3|t4|t5|t6
-= an async function that throws before and after an await
+= an async function that throws before and after an await 7,1,0,2,0
 ticks(5); show((async function () { throw 'before'; })()); show((async function () { await 0; throw 'after'; })());
 > t0|no before|t1|no after|t2|t3|t4
-= an async generator
+= an async generator 12,3,0,5,0
 ticks(9); async function* g() { var x = yield 1; log('sent', x); yield Promise.resolve(2); return 3; } var it = g(); it.next().then(function (r) { log(r.value, r.done); }); it.next('s').then(function (r) { log(r.value, r.done); }); it.next().then(function (r) { log(r.value, r.done); });
 > t0|sent s|t1|1 false|t2|2 false|t3|3 true|t4|t5|t6|t7|t8
-= for await over promises
+= for await over promises 12,4,0,11,0
 ticks(12); (async function () { for await (var v of [Promise.resolve(1), 2, Promise.resolve(3)]) log('v', v); })();
 > t0|t1|v 1|t2|t3|v 2|t4|t5|v 3|t6|t7|t8|t9|t10|t11
-= many registers live over an await
+= many registers live over an await 4,3,0,4,0
 ticks(4); (async function (a, b, c) { var x = a + b, y = [c], z = { x: x }; for (var i = 0; i < 3; i++) { var t = x * i; y.push(await t); } log(a, b, c, x, y.join('-'), z.x, i, arguments.length); })(1, 2, 3, 4);
 > t0|t1|t2|1 2 3 3 3-0-3-6 3 3 4|t3
-= an await in an argument list and in a template
+= an await in an argument list and in a template 4,3,0,4,0
 ticks(4); (async function (p) { log([p, await 1, await 2, p].join(), `${await p}-${p}`); })('q');
 > t0|t1|t2|q,1,2,q q-q|t3
-= finally between thens
+= finally between thens 11,0,0,2,3
 ticks(8); show(Promise.resolve(1).then(function (v) { return v + 1; }).finally(function () { log('f'); }).then(function (v) { return v + 1; }));
 > t0|t1|f|t2|t3|t4|t5|ok 3|t6|t7
-= finally on a pending promise with a then beside it
+= finally on a pending promise with a then beside it 9,0,0,1,3
 ticks(7); var d = defer(); show(d.p.finally(function () { log('f'); })); show(d.p); d.res(1);
 > t0|f|ok 1|t1|t2|t3|ok 1|t4|t5|t6
-= a thenable with a then that resolves later
+= a thenable with a then that resolves later 10,0,0,2,0
 ticks(7); var later; show(Promise.resolve({ then: function (r) { later = r; } })); micro(function () { micro(function () { later('now'); }); });
 > t0|t1|t2|ok now|t3|t4|t5|t6
-= a subclass
+= a subclass 6,1,0,2,0
 ticks(6); class Sub extends Promise {} var a = Sub.resolve(1), b = a.then(function (v) { return v + 1; }); log(a instanceof Sub, b instanceof Sub); show(b); (async function () { log('await', await a); })();
 > true true|t0|t1|ok 2|t2|await 1|t3|t4|t5
-= a subclass with its own species
+= a subclass with its own species 6,0,0,1,0
 ticks(5); class Sub extends Promise { static get [Symbol.species]() { log('species'); return Promise; } } var b = Sub.resolve(1).then(function (v) { return v + 1; }); log(b instanceof Sub); show(b);
 > species|false|t0|t1|ok 2|t2|t3|t4
-= a promise with many own properties
+= a promise with many own properties 7,1,0,3,0
 ticks(5); var a = Promise.resolve(1); for (var i = 0; i < 40; i++) a['k' + i] = i; show(a.then(function (v) { return v + a.k39; })); (async function () { log(await a); })();
 > t0|1|t1|ok 40|t2|t3|t4
-= a frozen promise
+= a frozen promise 7,0,0,1,0
 ticks(5); var d = defer(); Object.freeze(d.p); show(d.p.then(function (v) { return v + 1; })); d.res(1);
 > t0|t1|ok 2|t2|t3|t4
-= all, allSettled, race and any
+= all, allSettled, race and any 21,0,0,11,0
 ticks(9); var a = Promise.resolve(1), b = Promise.reject(2); Promise.all([a, 3]).then(function (v) { log('all', v.join()); }); Promise.allSettled([a, b]).then(function (v) { log('settled', v[0].status, v[1].status); }); Promise.race([a, b]).then(function (v) { log('race', v); }); Promise.any([b, a]).then(function (v) { log('any', v); });
 > t0|t1|all 1,3|settled fulfilled rejected|race 1|any 1|t2|t3|t4|t5|t6|t7|t8
-= withResolvers and try
+= withResolvers and try 8,0,0,2,0
 ticks(5); var w = Promise.withResolvers(); show(w.promise); w.resolve('w'); show(Promise.try(function () { return 't'; })); show(Promise.try(function () { throw 'u'; }));
 > t0|ok w|ok t|no u|t1|t2|t3|t4
-= jobs that make jobs
+= jobs that make jobs 14,0,0,0,0
 var n = 0; function go(k) { micro(function () { log(k, ++n); if (k < 3) { go(k + 1); go(k + 1); } }); } go(1); go(1);
 > 1 1|1 2|2 3|2 4|2 5|2 6|3 7|3 8|3 9|3 10|3 11|3 12|3 13|3 14
 # guards
-= nothing changes
+= nothing changes 31,21,0,64,63
 @Wmicro(function () { use('a', Promise.resolve(1)); });
 > t0|a await 1|a then 1|a resolve 1|a finally|t1|a end 1|t2|t3|t4|t5|t6
-= a store to Promise.prototype.then
+= a store to Promise.prototype.then 43,22,1,68,63
 @Wmicro(function () { proto.then = function (a, b) { log('patched'); return then0.call(this, a, b); }; var p = Promise.resolve(1); use('a', p); proto.then = then0; use('b', p); });
 > patched|patched|patched|patched|patched|patched|patched|patched|patched|patched|t0|a await 1|a then 1|a resolve 1|a finally|t0|b await 1|b then 1|b resolve 1|b finally|t1|a end 1|t1|b end 1|t2|t2|t3|t3|t4|t4|t5|t5|t6|t6
-= a store to Promise.prototype.then between 2 calls
+= a store to Promise.prototype.then between 2 calls 25,20,0,61,60
 @Wmicro(function () { var p = Promise.resolve(1), n = 0; var f = function (a, b) { if (n++ < 4) log('patched', n); return then0.call(this, a, b); }; for (var i = 0; i < 4; i++) { proto.then = i % 2 ? f : then0; p.then(function () { log('cb'); }); } proto.then = then0; });
 > patched 1|patched 2|cb|cb|cb|cb
-= a store to Promise.prototype.constructor
+= a store to Promise.prototype.constructor 32,22,3,69,63
 @Wmicro(function () { var p = Promise.resolve(1); class Other extends Promise {} proto.constructor = Other; log(p.then(null) instanceof Other, Promise.resolve(p) === p); use('a', p); proto.constructor = Promise; log(p.then(null) instanceof Other, Promise.resolve(p) === p); use('b', p); });
 > true false|false true|t0|a then 1|a finally|t0|b await 1|b then 1|b resolve 1|b finally|t1|a end 1|t1|b end 1|t2|a await 1|a resolve 1|t2|t3|t3|t4|t4|t5|t5|t6|t6
-= constructor becomes undefined
+= constructor becomes undefined 32,22,4,69,63
 @Wmicro(function () { var p = Promise.resolve(1); proto.constructor = undefined; log(p.then(null).constructor === undefined, Promise.resolve(p) === p); use('a', p); proto.constructor = Promise; use('b', p); });
 > true false|t0|a then 1|a finally|t0|b await 1|b then 1|b resolve 1|b finally|t1|a end 1|t1|b end 1|t2|a await 1|a resolve 1|t2|t3|t3|t4|t4|t5|t5|t6|t6
-= constructor becomes an accessor
+= constructor becomes an accessor 21,21,0,65,20
 @Wmicro(function () { var p = Promise.resolve(1), n = 0; Object.defineProperty(proto, 'constructor', { get: function () { if (n++ < 12) log('get', n); return Promise; }, configurable: true }); use('a', p); });
 > get 1|get 2|get 3|get 4|get 5|get 6|get 7|get 8|get 9|get 10|get 11|get 12|t0|a await 1|a then 1|a resolve 1|a finally|t1|a end 1|t2|t3|t4|t5|t6
-= then becomes an accessor
+= then becomes an accessor 53,21,21,85,20
 @Wmicro(function () { var p = Promise.resolve(1), n = 0; Object.defineProperty(proto, 'then', { get: function () { if (n++ < 12) log('get', n); return then0; }, configurable: true }); use('a', p); });
 > get 1|get 2|get 3|get 4|get 5|get 6|get 7|get 8|get 9|get 10|get 11|get 12|t0|a await 1|a then 1|a resolve 1|a finally|t1|a end 1|t2|t3|t4|t5|t6
-= then is deleted
+= then is deleted 31,22,0,66,63
 @Wmicro(function () { var p = Promise.resolve(1); delete proto.then; log(typeof p.then, typeof Promise.resolve(p)); (async function () { log('await', await p); })(); Object.defineProperty(proto, 'then', { value: then0, writable: true, configurable: true }); use('a', p); });
 > undefined object|await 1|t0|a await 1|a then 1|a resolve 1|a finally|t1|a end 1|t2|t3|t4|t5|t6
-= constructor is deleted
+= constructor is deleted 31,21,1,65,63
 @Wmicro(function () { var p = Promise.resolve(1); delete proto.constructor; log(p.constructor === Object, Promise.resolve(p) === p); proto.constructor = Promise; use('a', p); });
 > true false|t0|a await 1|a then 1|a resolve 1|a finally|t1|a end 1|t2|t3|t4|t5|t6
-= a new property on Promise.prototype
+= a new property on Promise.prototype 41,22,0,68,66
 @Wmicro(function () { proto.extra = 1; use('a', Promise.resolve(1)); delete proto.extra; use('b', Promise.resolve(2)); });
 > t0|a await 1|a then 1|a resolve 1|a finally|t0|b await 2|b then 2|b resolve 2|b finally|t1|a end 1|t1|b end 2|t2|t2|t3|t3|t4|t4|t5|t5|t6|t6
-= Promise.prototype is frozen
+= Promise.prototype is frozen 31,21,0,64,63
 @Wmicro(function () { Object.freeze(proto); use('a', Promise.resolve(1)); });
 > t0|a await 1|a then 1|a resolve 1|a finally|t1|a end 1|t2|t3|t4|t5|t6
-= Promise.prototype gets another prototype
+= Promise.prototype gets another prototype 31,21,0,64,63
 @Wmicro(function () { Object.setPrototypeOf(proto, { inherited: 1 }); var p = Promise.resolve(1); log(p.inherited); use('a', p); });
 > 1|t0|a await 1|a then 1|a resolve 1|a finally|t1|a end 1|t2|t3|t4|t5|t6
-= setPrototypeOf on a promise
+= setPrototypeOf on a promise 40,22,1,67,63
 @Wmicro(function () { var p = Promise.resolve(1); Object.setPrototypeOf(p, { __proto__: proto, then: function (a, b) { log('own proto then'); return then0.call(this, a, b); } }); use('a', p); use('b', Promise.resolve(2)); });
 > own proto then|own proto then|own proto then|t0|a await 1|a then 1|a resolve 1|a finally|t0|b await 2|b then 2|b resolve 2|b finally|t1|a end 1|t1|b end 2|t2|t2|t3|t3|t4|t4|t5|t5|t6|t6
-= a promise with a null prototype
+= a promise with a null prototype 21,21,0,63,60
 @Wmicro(function () { var p = Promise.resolve(1); Object.setPrototypeOf(p, null); then0.call(p, function (v) { log('then', v); }); (async function () { log('await', typeof (await p)); })(); log(Promise.resolve(p) === p); });
 > false|then 1|await object
-= an own then on a promise
+= an own then on a promise 43,22,1,69,63
 @Wmicro(function () { var p = Promise.resolve(1); p.then = function (a, b) { log('own then'); return then0.call(this, a, b); }; use('a', p); use('b', Promise.resolve(2)); });
 > own then|own then|own then|t0|a await 1|a then 1|a resolve 1|a finally|t0|b await 2|b then 2|b resolve 2|b finally|t1|a end 1|t1|b end 2|t2|t2|t3|t3|t4|t4|t5|t5|t6|t6
-= an own then on a promise in dictionary mode
+= an own then on a promise in dictionary mode 33,21,1,65,60
 @Wmicro(function () { var p = Promise.resolve(1); for (var i = 0; i < 40; i++) p['k' + i] = i; for (var i = 0; i < 40; i++) delete p['k' + i]; p.then = function (a, b) { log('own then'); return then0.call(this, a, b); }; use('a', p); });
 > own then|own then|own then|t0|a await 1|a then 1|a resolve 1|a finally|t1|a end 1|t2|t3|t4|t5|t6
-= a promise in dictionary mode with no own then
+= a promise in dictionary mode with no own then 31,21,0,64,63
 @Wmicro(function () { var p = Promise.resolve(1); p.x = 1; p.y = 2; delete p.x; use('a', p); });
 > t0|a await 1|a then 1|a resolve 1|a finally|t1|a end 1|t2|t3|t4|t5|t6
-= an own constructor on a promise
+= an own constructor on a promise 39,22,3,68,63
 @Wmicro(function () { var p = Promise.resolve(1); class Other extends Promise {} p.constructor = Other; log(p.then(null) instanceof Other, Promise.resolve(p) === p); use('a', p); delete p.constructor; use('b', p); });
 > true false|t0|a then 1|a finally|t0|b await 1|b then 1|b resolve 1|b finally|t1|a end 1|t1|b end 1|t2|a await 1|a resolve 1|t2|t3|t3|t4|t4|t5|t5|t6|t6
-= an own constructor getter on a promise
+= an own constructor getter on a promise 30,21,1,63,60
 @Wmicro(function () { var p = Promise.resolve(1), n = 0; Object.defineProperty(p, 'constructor', { get: function () { log('get', ++n); return Promise; } }); use('a', p); });
 > get 1|get 2|get 3|get 4|get 5|get 6|t0|a await 1|a then 1|a resolve 1|a finally|t1|a end 1|t2|t3|t4|t5|t6
-= class X extends Promise
+= class X extends Promise 39,22,0,67,63
 @Wmicro(function () { class X extends Promise { then(a, b) { log('X then'); return super.then(a, b); } } use('a', X.resolve(1)); use('b', Promise.resolve(2)); });
 > X then|X then|t0|X then|a then 1|X then|a finally|X then|t0|b await 2|b then 2|b resolve 2|b finally|t1|a end 1|X then|t1|b end 2|t2|a await 1|a resolve 1|t2|t3|t3|t4|t4|t5|t5|t6|t6
-= another species getter
+= another species getter 21,21,0,85,20
 @Wmicro(function () { var n = 0; Object.defineProperty(Promise, Symbol.species, { get: function () { if (n++ < 9) log('species', n); return this; }, configurable: true }); use('a', Promise.resolve(1)); });
 > species 1|species 2|species 3|species 4|species 5|species 6|species 7|species 8|species 9|t0|a await 1|a then 1|a resolve 1|a finally|t1|a end 1|t2|t3|t4|t5|t6
-= species becomes a data property
+= species becomes a data property 21,22,0,89,20
 @Wmicro(function () { class Other extends Promise {} Object.defineProperty(Promise, Symbol.species, { value: Other, writable: true, configurable: true }); var p = Promise.resolve(1); log(p.then(null) instanceof Other); Promise[Symbol.species] = Promise; log(p.then(null) instanceof Other); use('a', p); Promise[Symbol.species] = undefined; use('b', p); });
 > true|false|t0|a await 1|a then 1|a resolve 1|a finally|t0|b await 1|b then 1|b resolve 1|b finally|t1|a end 1|t1|b end 1|t2|t2|t3|t3|t4|t4|t5|t5|t6|t6
-= species is deleted
+= species is deleted 21,21,0,85,20
 @Wmicro(function () { delete Promise[Symbol.species]; var p = Promise.resolve(1); log(p.then(null) instanceof Promise); use('a', p); });
 > true|t0|a await 1|a then 1|a resolve 1|a finally|t1|a end 1|t2|t3|t4|t5|t6
-= Promise gets a new own property
+= Promise gets a new own property 41,22,0,68,66
 @Wmicro(function () { Promise.extra = 1; use('a', Promise.resolve(1)); delete Promise.extra; use('b', Promise.resolve(2)); });
 > t0|a await 1|a then 1|a resolve 1|a finally|t0|b await 2|b then 2|b resolve 2|b finally|t1|a end 1|t1|b end 2|t2|t2|t3|t3|t4|t4|t5|t5|t6|t6
-= Promise gets another prototype
+= Promise gets another prototype 31,21,0,64,63
 @Wmicro(function () { Object.setPrototypeOf(Promise, { get [Symbol.species]() { log('never'); } }); use('a', Promise.resolve(1)); });
 > t0|a await 1|a then 1|a resolve 1|a finally|t1|a end 1|t2|t3|t4|t5|t6
-= a lookup changes between an await and its job
+= a lookup changes between an await and its job 72,23,0,86,23
 @Wmicro(function () { var d = defer(); (async function () { log('await', await d.p); log('next', await Promise.resolve(2)); })(); var n = 0; proto.then = function (a, b) { if (n++ < 4) log('patched'); return then0.call(this, a, b); }; d.res(1); micro(function () { proto.then = then0; use('a', d.p); }); });
 > patched|patched|patched|patched|await 1|next 2|t0|a await 1|a then 1|a resolve 1|a finally|t1|a end 1|t2|t3|t4|t5|t6
 # realms
-= promises of 2 realms in turn
+= promises of 2 realms in turn 28,22,0,68,60
 @Vvar other = createRealm(); ticks(6); for (var i = 0; i < 3; i++) { (i % 2 ? other.Promise : Promise).resolve(i).then(function (v) { log('v', v); }); } (async function () { log('await', await other.Promise.resolve(7)); log('await', await Promise.resolve(8)); })();
 > t0|v 0|v 1|v 2|t1|t2|await 7|t3|await 8|t4|t5
-= then of another realm on a promise of this realm
+= then of another realm on a promise of this realm 26,20,0,62,60
 @Vvar other = createRealm(); ticks(5); var d = other.Promise.prototype.then.call(Promise.resolve(1), function (v) { return v + 1; }); log(d instanceof Promise); show(d);
 > true|t0|t1|ok 2|t2|t3|t4
-= then of this realm on a promise of another realm
+= then of this realm on a promise of another realm 25,20,0,62,60
 @Vvar other = createRealm(); ticks(5); var d = then0.call(other.Promise.resolve(1), function (v) { return v + 1; }); log(d instanceof Promise, d instanceof other.Promise); show(d);
 > false true|t0|t1|ok 2|t2|t3|t4
-= an async function of another realm
+= an async function of another realm 29,21,1,64,60
 @Vvar other = createRealm(); ticks(9); var f = other.Function('log', 'return async function (p) { log("in", await p); return Promise.resolve("out"); }')(log); var d = f(Promise.resolve(1)); log(d instanceof Promise, d instanceof other.Promise); show(d);
 > false true|t0|t1|t2|in 1|t3|t4|t5|ok out|t6|t7|t8
-= the prototypes change in the other realm only
+= the prototypes change in the other realm only 28,21,0,65,60
 @Vvar other = createRealm(); ticks(7); var th = other.Promise.prototype.then; other.Promise.prototype.then = function (a, b) { log('other patched'); return th.call(this, a, b); }; Promise.resolve(1).then(function () { log('mine'); }); other.Promise.resolve(2).then(function () { log('other'); }); (async function () { await other.Promise.resolve(3); log('awaited'); })();
 > other patched|t0|mine|other|other patched|t1|t2|awaited|t3|t4|t5|t6
-= a handler of another realm
+= a handler of another realm 30,20,0,63,60
 @Vvar other = createRealm(); ticks(5); show(Promise.resolve(3).then(other.Function('v', 'return [v] instanceof Array && v + 1'))); show(Promise.resolve(3).then(new Proxy(other.Function('return 1'), { apply: 5 })).then(null, function (e) { return [e instanceof TypeError, e instanceof other.TypeError].join(); }));
 > t0|t1|ok 4|t2|ok false,true|t3|t4
 # all
-= all settled
+= all settled 10,0,0,7,0
 ticks(6); var p = [1, 2, 3].map(function (i) { return Promise.resolve(i); }); then0.call(Promise.all(p), function (v) { log('all', v.length, v.map(String).join()); }, function (e) { log('no', e && e.message || e); });
 > t0|t1|all 3 1,2,3|t2|t3|t4|t5
-= all pending
+= all pending 14,0,0,4,0
 ticks(8); var d = [defer(), defer(), defer()]; then0.call(Promise.all(d.map(function (x) { return x.p; })), function (v) { log('all', v.length, v.map(String).join()); }, function (e) { log('no', e && e.message || e); }); micro(function () { d[2].res('c'); micro(function () { d[0].res('a'); d[1].res('b'); }); });
 > t0|t1|t2|t3|all 3 a,b,c|t4|t5|t6|t7
-= values, settled and pending promises
+= values, settled and pending promises 16,0,0,8,0
 ticks(8); var d = defer(); then0.call(Promise.all([1, Promise.resolve(2), d.p, 'x', null, undefined]), function (v) { log('all', v.length, v.map(String).join()); }, function (e) { log('no', e && e.message || e); }); micro(function () { d.res(3); });
 > t0|t1|t2|all 6 1,2,3,x,null,undefined|t3|t4|t5|t6|t7
-= a rejected element
+= a rejected element 10,0,0,7,0
 ticks(6); then0.call(Promise.all([Promise.resolve(1), Promise.reject('bad'), Promise.resolve(3)]), function (v) { log('all', v.length, v.map(String).join()); }, function (e) { log('no', e && e.message || e); });
 > t0|t1|no bad|t2|t3|t4|t5
-= 2 rejected elements
+= 2 rejected elements 9,0,0,5,0
 ticks(6); then0.call(Promise.all([Promise.reject('first'), Promise.reject('second')]), function (v) { log('all', v.length, v.map(String).join()); }, function (e) { log('no', e && e.message || e); });
 > t0|t1|no first|t2|t3|t4|t5
-= an element that rejects after the others
+= an element that rejects after the others 12,0,0,4,0
 ticks(7); var d = defer(); then0.call(Promise.all([Promise.resolve(1), d.p]), function (v) { log('all', v.length, v.map(String).join()); }, function (e) { log('no', e && e.message || e); }); micro(function () { micro(function () { d.rej(new Error('late')); }); });
 > t0|t1|t2|t3|no late|t4|t5|t6
-= a thenable element
+= a thenable element 12,0,0,6,0
 ticks(8); then0.call(Promise.all([Promise.resolve(1), { then: function (r) { log('then called'); r('t'); r('again'); } }, Promise.resolve(3)]), function (v) { log('all', v.length, v.map(String).join()); }, function (e) { log('no', e && e.message || e); });
 > t0|then called|t1|t2|all 3 1,t,3|t3|t4|t5|t6|t7
-= a thenable element that calls back at once
+= a thenable element that calls back at once 10,0,0,4,0
 ticks(7); var t = { then: function (r, j) { log('then', typeof r, r.length, r.name === '', typeof j); r('now'); } }; then0.call(Promise.all([t, Promise.resolve(2)]), function (v) { log('all', v.length, v.map(String).join()); }, function (e) { log('no', e && e.message || e); });
 > t0|then function 1 true function|t1|t2|all 2 now,2|t3|t4|t5|t6
-= a subclass element
+= a subclass element 11,0,0,4,0
 ticks(8); class Sub extends Promise { then(a, b) { log('Sub then', typeof a, typeof b); return super.then(a, b); } } then0.call(Promise.all([Sub.resolve(1), Promise.resolve(2)]), function (v) { log('all', v.length, v.map(String).join()); }, function (e) { log('no', e && e.message || e); });
 > t0|Sub then function function|t1|t2|t3|all 2 1,2|t4|t5|t6|t7
-= an element with its own then
+= an element with its own then 9,0,0,5,0
 ticks(7); var q = Promise.resolve(1); q.then = function (a, b) { log('own then', typeof a, a.length, typeof b); a('mine'); a('twice'); return 5; }; then0.call(Promise.all([q, Promise.resolve(2)]), function (v) { log('all', v.length, v.map(String).join()); }, function (e) { log('no', e && e.message || e); });
 > own then function 1 function|t0|t1|all 2 mine,2|t2|t3|t4|t5|t6
-= an element with its own constructor
+= an element with its own constructor 11,0,0,5,0
 ticks(8); var q = Promise.resolve(1); q.constructor = class extends Promise {}; then0.call(Promise.all([q, Promise.resolve(2)]), function (v) { log('all', v.length, v.map(String).join()); }, function (e) { log('no', e && e.message || e); });
 > t0|t1|t2|t3|all 2 1,2|t4|t5|t6|t7
-= an element with many own properties
+= an element with many own properties 9,0,0,5,0
 ticks(6); var q = Promise.resolve(1); for (var i = 0; i < 40; i++) q['k' + i] = i; then0.call(Promise.all([q, Promise.resolve(2)]), function (v) { log('all', v.length, v.map(String).join()); }, function (e) { log('no', e && e.message || e); });
 > t0|t1|all 2 1,2|t2|t3|t4|t5
-= the same promise 3 times
+= the same promise 3 times 10,0,0,5,0
 ticks(6); var q = Promise.resolve(1); then0.call(Promise.all([q, q, q]), function (v) { log('all', v.length, v.map(String).join()); }, function (e) { log('no', e && e.message || e); });
 > t0|t1|all 3 1,1,1|t2|t3|t4|t5
-= the same pending promise 3 times
+= the same pending promise 3 times 10,0,0,4,0
 ticks(6); var d = defer(); then0.call(Promise.all([d.p, d.p, d.p]), function (v) { log('all', v.length, v.map(String).join()); }, function (e) { log('no', e && e.message || e); }); d.res('x');
 > t0|t1|all 3 x,x,x|t2|t3|t4|t5
-= empty input
+= empty input 6,0,0,1,0
 ticks(4); then0.call(Promise.all([]), function (v) { log('all', v.length, v.map(String).join()); }, function (e) { log('no', e && e.message || e); }); then0.call(Promise.all(new Set()), function (v) { log('all', v.length, v.map(String).join()); }, function (e) { log('no', e && e.message || e); });
 > t0|all 0 |all 0 |t1|t2|t3
-= a generator as the input
+= a generator as the input 10,0,0,4,0
 ticks(7); function* it() { log('start'); yield Promise.resolve(1); log('mid'); yield 2; log('end'); } then0.call(Promise.all(it()), function (v) { log('all', v.length, v.map(String).join()); }, function (e) { log('no', e && e.message || e); }); log('sync');
 > start|mid|end|sync|t0|t1|all 2 1,2|t2|t3|t4|t5|t6
-= a Set and an iterator object
+= a Set and an iterator object 13,0,0,10,0
 ticks(7); then0.call(Promise.all(new Set([Promise.resolve(1), Promise.resolve(2)])), function (v) { log('all', v.length, v.map(String).join()); }, function (e) { log('no', e && e.message || e); }); then0.call(Promise.all({ [Symbol.iterator]: function () { var i = 0; return { next: function () { return { done: i === 2, value: Promise.resolve(i++) }; }, return: function () { log('return'); } }; } }), function (v) { log('all', v.length, v.map(String).join()); }, function (e) { log('no', e && e.message || e); });
 > t0|t1|all 2 1,2|all 2 0,1|t2|t3|t4|t5|t6
-= an iterator that throws
+= an iterator that throws 7,0,0,3,0
 ticks(5); then0.call(Promise.all({ [Symbol.iterator]: function () { var i = 0; return { next: function () { if (i++ === 1) throw 'it'; return { done: false, value: Promise.resolve(i) }; }, return: function () { log('return'); } }; } }), function (v) { log('all', v.length, v.map(String).join()); }, function (e) { log('no', e && e.message || e); });
 > t0|no it|t1|t2|t3|t4
-= not iterable
+= not iterable 6,0,0,1,0
 ticks(3); [5, undefined, {}].forEach(function (x) { then0.call(Promise.all(x), null, function (e) { log(e instanceof TypeError); }); });
 > t0|true|true|true|t1|t2
-= nested calls
+= nested calls 15,0,0,8,0
 ticks(9); then0.call(Promise.all([Promise.all([Promise.resolve(1), 2]), Promise.all([]), Promise.resolve(3)]), function (v) { log('all', v.length, v.map(String).join()); }, function (e) { log('no', e && e.message || e); });
 > t0|t1|t2|all 3 1,2,,3|t3|t4|t5|t6|t7|t8
-= 2 calls on the same promises
+= 2 calls on the same promises 14,0,0,7,0
 ticks(7); var p = [Promise.resolve(1), Promise.resolve(2)]; then0.call(Promise.all(p), function (v) { log('all', v.length, v.map(String).join()); }, function (e) { log('no', e && e.message || e); }); then0.call(Promise.all(p), function (v) { log('all', v.length, v.map(String).join()); }, function (e) { log('no', e && e.message || e); }); p[0].then(function () { log('then'); });
 > t0|then|t1|all 2 1,2|all 2 1,2|t2|t3|t4|t5|t6
-= await of Promise.all
+= await of Promise.all 9,2,0,6,0
 ticks(7); (async function () { log((await Promise.all([Promise.resolve(1), (async function () { await 0; return 2; })()])).join()); })();
 > t0|t1|t2|1,2|t3|t4|t5|t6
-= elements that settle in the other order
+= elements that settle in the other order 16,0,3,10,0
 ticks(9); function wait(n, v) { return n === 0 ? Promise.resolve(v) : Promise.resolve().then(function () { return wait(n - 1, v); }); } then0.call(Promise.all([wait(2, 'a'), wait(1, 'b'), wait(0, 'c')]), function (v) { log('all', v.length, v.map(String).join()); }, function (e) { log('no', e && e.message || e); });
 > t0|t1|t2|t3|t4|t5|t6|all 3 a,b,c|t7|t8
-= the order of the element jobs and other jobs
+= the order of the element jobs and other jobs 9,0,0,4,0
 ticks(3); var p = Promise.resolve(1); p.then(function () { log('before'); }); then0.call(Promise.all([p, p]), function (v) { log('all', v.length, v.map(String).join()); }, function (e) { log('no', e && e.message || e); }); p.then(function () { log('after'); }); micro(function () { log('m'); });
 > t0|before|after|m|t1|all 2 1,1|t2
-= the array gets a property in Array.prototype later
+= the array gets a property in Array.prototype later 8,0,0,5,0
 ticks(5); Object.defineProperty(Array.prototype, '0', { set: function () { log('setter'); }, configurable: true }); Promise.all([Promise.resolve(1), Promise.resolve(2)]).then(function (v) { delete Array.prototype[0]; log(v.length, v[0], v[1]); });
 > t0|t1|2 1 2|t2|t3|t4
-= 200 elements
+= 200 elements 204,0,0,334,0
 ticks(3); var p = []; for (var i = 0; i < 200; i++) p.push(i % 3 ? Promise.resolve(i) : i); Promise.all(p).then(function (v) { var s = 0; for (var i = 0; i < v.length; i++) s += v[i] === i; log(v.length, s); });
 > t0|t1|200 200|t2
-= the result resolves with a thenable array
+= the result resolves with a thenable array 10,0,0,3,0
 ticks(8); Object.defineProperty(Array.prototype, 'then', { get: function () { log('get then', this.length); return undefined; }, configurable: true }); Promise.all([Promise.resolve(1)]).then(function (v) { delete Array.prototype.then; log(v.length); });
 > t0|get then 1|t1|1|t2|t3|t4|t5|t6|t7
-= the result array has a then that throws
+= the result array has a then that throws 11,0,0,5,0
 ticks(8); Object.defineProperty(Array.prototype, 'then', { get: function () { log('get then', this.length); throw 'arr'; }, configurable: true }); var d = Promise.all([Promise.resolve(1), Promise.resolve(2)]); then0.call(d, null, function (e) { delete Array.prototype.then; log('no', e); });
 > t0|get then 2|t1|no arr|t2|t3|t4|t5|t6|t7
-= allSettled, any and race beside all
+= allSettled, any and race beside all 21,0,0,11,0
 ticks(9); var p = [Promise.resolve(1), Promise.reject(2)]; Promise.allSettled(p).then(function (v) { log('settled', v.length); }); Promise.any(p).then(function (v) { log('any', v); }); Promise.race(p).then(function (v) { log('race', v); }); then0.call(Promise.all(p), function (v) { log('all', v.length, v.map(String).join()); }, function (e) { log('no', e && e.message || e); });
 > t0|t1|settled 2|any 1|race 1|no 2|t2|t3|t4|t5|t6|t7|t8
 # all: lookups
-= another Promise.resolve
+= another Promise.resolve 10,0,0,4,0
 ticks(7); var r0 = Promise.resolve; Promise.resolve = function (v) { log('resolve', typeof v, this === Promise); return r0.call(this, v); }; then0.call(Promise.all([r0.call(Promise, 1), 2]), function (v) { log('all', v.length, v.map(String).join()); }, function (e) { log('no', e && e.message || e); }); Promise.resolve = r0;
 > resolve object true|resolve number true|t0|t1|all 2 1,2|t2|t3|t4|t5|t6
-= Promise.resolve is a getter
+= Promise.resolve is a getter 10,0,0,4,0
 ticks(7); var r0 = Promise.resolve; Object.defineProperty(Promise, 'resolve', { get: function () { log('get resolve'); return r0; }, configurable: true }); then0.call(Promise.all([r0.call(Promise, 1), 2]), function (v) { log('all', v.length, v.map(String).join()); }, function (e) { log('no', e && e.message || e); });
 > get resolve|t0|t1|all 2 1,2|t2|t3|t4|t5|t6
-= Promise.resolve is not callable
+= Promise.resolve is not callable 4,0,0,1,0
 ticks(3); var r0 = Promise.resolve; Promise.resolve = 1; then0.call(Promise.all([]), null, function (e) { log(e instanceof TypeError); }); Promise.resolve = r0;
 > t0|true|t1|t2
-= Promise.resolve changes in the iterator
+= Promise.resolve changes in the iterator 10,0,0,5,0
 ticks(7); var r0 = Promise.resolve; function* it() { yield r0.call(Promise, 1); Promise.resolve = function () { log('never'); }; yield r0.call(Promise, 2); } then0.call(Promise.all(it()), function (v) { log('all', v.length, v.map(String).join()); }, function (e) { log('no', e && e.message || e); }); Promise.resolve = r0;
 > t0|t1|all 2 1,2|t2|t3|t4|t5|t6
-= another then before the call
+= another then before the call 10,0,0,4,0
 ticks(7); var n = 0; proto.then = function (a, b) { if (n++ < 4) log('patched', typeof a, a && a.length, typeof b); return then0.call(this, a, b); }; then0.call(Promise.all([Promise.resolve(1), 2]), function (v) { log('all', v.length, v.map(String).join()); }, function (e) { log('no', e && e.message || e); }); proto.then = then0;
 > patched function 1 function|patched function 1 function|t0|t1|all 2 1,2|t2|t3|t4|t5|t6
-= then changes in the iterator
+= then changes in the iterator 12,0,0,7,0
 ticks(8); var n = 0; function* it() { yield Promise.resolve(1); proto.then = function (a, b) { if (n++ < 4) log('patched', typeof a, typeof b); return then0.call(this, a, b); }; yield Promise.resolve(2); proto.then = then0; yield Promise.resolve(3); } then0.call(Promise.all(it()), function (v) { log('all', v.length, v.map(String).join()); }, function (e) { log('no', e && e.message || e); });
 > patched function function|t0|t1|all 3 1,2,3|t2|t3|t4|t5|t6|t7
-= then becomes an accessor in the iterator
+= then becomes an accessor in the iterator 11,0,0,5,0
 ticks(8); function* it() { yield Promise.resolve(1); Object.defineProperty(proto, 'then', { get: function () { log('get then'); return then0; }, configurable: true }); yield Promise.resolve(2); } then0.call(Promise.all(it()), function (v) { log('all', v.length, v.map(String).join()); }, function (e) { log('no', e && e.message || e); }); Object.defineProperty(proto, 'then', { value: then0, writable: true, configurable: true });
 > get then|t0|t1|all 2 1,2|t2|t3|t4|t5|t6|t7
-= then gives a throw in the iterator
+= then gives a throw in the iterator 8,0,0,5,0
 ticks(6); function* it() { try { yield Promise.resolve(1); proto.then = function () { throw 'then threw'; }; yield Promise.resolve(2); log('never'); } finally { log('closed'); } } then0.call(Promise.all(it()), function (v) { log('all', v.length, v.map(String).join()); }, function (e) { log('no', e && e.message || e); }); proto.then = then0;
 > closed|t0|no then threw|t1|t2|t3|t4|t5
-= constructor changes in the iterator
+= constructor changes in the iterator 11,0,1,7,0
 ticks(8); function* it() { yield Promise.resolve(1); proto.constructor = class X extends Promise {}; yield Promise.resolve(2); proto.constructor = Promise; yield Promise.resolve(3); } then0.call(Promise.all(it()), function (v) { log('all', v.length, v.map(String).join()); }, function (e) { log('no', e && e.message || e); });
 > t0|t1|t2|t3|all 3 1,2,3|t4|t5|t6|t7
-= another species getter
+= another species getter before the call 7,0,0,4,0
 ticks(7); Object.defineProperty(Promise, Symbol.species, { get: function () { log('species'); return this; }, configurable: true }); then0.call(Promise.all([Promise.resolve(1), 2]), function (v) { log('all', v.length, v.map(String).join()); }, function (e) { log('no', e && e.message || e); });
 > species|species|species|t0|t1|all 2 1,2|t2|t3|t4|t5|t6
-= then keeps the element functions
+= then keeps the element functions 10,0,0,5,0
 ticks(7); var fs = []; proto.then = function (a, b) { fs.push(a, b); return then0.call(this, a, b); }; var d = Promise.all([Promise.resolve(1), Promise.resolve(2)]); proto.then = then0; log(fs.length, fs[0] === fs[2], fs[1] === fs[3]); fs[0]('early'); fs[0]('twice'); then0.call(d, function (v) { log('all', v.length, v.map(String).join()); }, function (e) { log('no', e && e.message || e); });
 > 4 false true|t0|t1|all 2 early,2|t2|t3|t4|t5|t6
-= a subclass call
+= a subclass call 9,0,1,3,0
 ticks(9); class Sub extends Promise {} var d = Sub.all([Promise.resolve(1), Sub.resolve(2), 3]); log(d instanceof Sub); then0.call(d, function (v) { log('all', v.length, v.map(String).join()); }, function (e) { log('no', e && e.message || e); });
 > true|t0|t1|t2|t3|all 3 1,2,3|t4|t5|t6|t7|t8
-= a this value that is no Promise
+= a this value that is no Promise 7,0,0,4,0
 ticks(5); function C(ex) { log('construct'); ex(function (v) { log('resolved', v.join()); }, function (e) { log('rejected', e); }); } C.resolve = function (v) { log('C.resolve', typeof v); return Promise.resolve(v); }; Promise.all.call(C, [Promise.resolve(1), 2]);
 > construct|C.resolve object|C.resolve number|t0|resolved 1,2|t1|t2|t3|t4
-= a this value with a resolve that throws at the end
+= a this value with a resolve that throws at the end 7,0,0,4,0
 ticks(5); function C(ex) { ex(function (v) { log('resolved', v.join()); throw 'from resolve'; }, function (e) { log('rejected', e); }); } C.resolve = function (v) { return Promise.resolve(v); }; try { Promise.all.call(C, [Promise.resolve(1), 2]); } catch (e) { log('threw', e); }
 > t0|resolved 1,2|t1|t2|t3|t4
 # all: realms
-= elements of another realm
+= elements of another realm 11,0,0,5,0
 var other = createRealm(); ticks(8); then0.call(Promise.all([other.Promise.resolve(1), Promise.resolve(2)]), function (v) { log('all', v.length, v.map(String).join()); }, function (e) { log('no', e && e.message || e); });
 > t0|t1|t2|t3|all 2 1,2|t4|t5|t6|t7
-= Promise.all of another realm
+= Promise.all of another realm 8,0,1,5,0
 var other = createRealm(); ticks(8); var d = other.Promise.all([Promise.resolve(1), other.Promise.resolve(2)]); log(d instanceof other.Promise); d.then(function (v) { log(v.length, v instanceof Array, v instanceof other.Array, v.join()); });
 > true|t0|t1|t2|t3|2 false true 1,2|t4|t5|t6|t7
-= Promise.all of another realm for %Promise% of this realm
+= Promise.all of another realm for %Promise% of this realm 11,0,0,4,0
 var other = createRealm(); ticks(8); var d = other.Promise.all.call(Promise, [Promise.resolve(1), 2]); log(d instanceof Promise); show(d);
 > true|t0|t1|ok 1,2|t2|t3|t4|t5|t6|t7
-= Promise.all of this realm for %Promise% of another realm
+= Promise.all of this realm for %Promise% of another realm 8,0,1,5,0
 var other = createRealm(); ticks(8); var d = Promise.all.call(other.Promise, [Promise.resolve(1), other.Promise.resolve(2)]); log(d instanceof other.Promise); show(d);
 > true|t0|t1|t2|t3|ok 1,2|t4|t5|t6|t7

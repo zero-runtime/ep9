@@ -9,6 +9,8 @@
 //!                                              async modules: ELEMENTS [n, MODULE ..] (module.rs)
 //!                                              async waiters: record ──> record ──> ... (TA-4)
 //!                                              then key: the atom `then`, cached
+//!                                              promise cache: shapes of the current realm's
+//!                                              %Promise% ([`PromiseCache`])
 //!                                              settling_derived: a mark, not a root ([`js_on_stack`])
 //!                                              resuming_await: a mark, no root ([`js_on_stack`])
 //!                                              closure slots: (address, length) -> FunctionInfo
@@ -43,11 +45,12 @@ use std::rc::Rc;
 use ep9_heap::{CellPtr, Heap, Tracer};
 
 use crate::abi::{HostFn, ObjectClass, PromiseRejectionTracker};
+use crate::builtins::{self, BuiltinId, IntrinsicId};
 use crate::frame::{TRUE, UNDEFINED, int32_bits};
 use crate::kinds::{self as kind, cell_kind};
-use crate::object;
-use crate::runtime::Runtime;
+use crate::runtime::{Atom, Runtime};
 use crate::unit::FunctionInfo;
+use crate::{object, shape};
 
 /// The internal slots of a Promise object (§27.2.6 table 89).
 pub(crate) mod promise {
@@ -352,6 +355,197 @@ pub(crate) mod job {
     }
 }
 
+/// GUARD-CACHE: where the lookups of the plain-promise guards were proved in the current realm
+/// (`Cx::promise_constructor_is_intrinsic`, `Cx::promise_species_is_intrinsic`,
+/// `Cx::promise_then_is_intrinsic`). Those guards read `constructor`, `then` and `@@species` at
+/// each `then`, `await` and `Promise.resolve`.
+///
+/// ```text
+///   a promise x ──shape == first_shape──> no own property, and its prototype is
+///   %Promise.prototype%  shape == proto_shape ──> field `constructor`, field `then`
+///   %Promise%            shape == ctor_shape  ──> field `@@species` (an accessor pair)
+/// ```
+///
+/// Why a hit gives what the lookup gives: a fast shape names the keys of its objects, their
+/// fields and their attributes, and none of these ever changes in it (shape.rs "Entries below
+/// the length never change"): an add, a delete, new attributes and a new prototype give the
+/// object another shape. A store of a value keeps the shape, so a hit loads the value again and
+/// compares it. No fuse and no validity cell is read. In dictionary mode a shape says nothing:
+/// the cache then has no place, and the guards look the keys up.
+///
+/// The shapes and the 2 objects are roots, so no new cell takes the address of one of them. They
+/// are the current realm's: each realm switch empties the cache ([`clear_realm_caches`]), so it
+/// keeps no other realm alive. The functions are not traced: %Promise% is one of the 2
+/// objects, and the table of the builtins holds the other 2 (`builtins::existing_function`).
+pub(crate) struct PromiseCache {
+    /// The shape of a new promise whose prototype is %Promise.prototype% (undefined: not known).
+    first_shape: Cell<u64>,
+    proto: Cell<u64>,
+    /// The shape of `proto` at the last fill (undefined: no fill).
+    proto_shape: Cell<u64>,
+    constructor: Cell<Place>,
+    then: Cell<Place>,
+    ctor: Cell<u64>,
+    ctor_shape: Cell<u64>,
+    species: Cell<Place>,
+    /// The builtin that `species` was filled for.
+    species_id: Cell<Option<BuiltinId>>,
+}
+
+/// A field of a fast shape, and the function that the guard wants in it.
+#[derive(Clone, Copy)]
+struct Place {
+    field: usize,
+    /// [`Place::NONE`] has 0 here, which no field holds.
+    want: u64,
+}
+
+impl Place {
+    const NONE: Place = Place { field: 0, want: 0 };
+}
+
+impl PromiseCache {
+    const fn new() -> PromiseCache {
+        PromiseCache {
+            first_shape: Cell::new(UNDEFINED),
+            proto: Cell::new(UNDEFINED),
+            proto_shape: Cell::new(UNDEFINED),
+            constructor: Cell::new(Place::NONE),
+            then: Cell::new(Place::NONE),
+            ctor: Cell::new(UNDEFINED),
+            ctor_shape: Cell::new(UNDEFINED),
+            species: Cell::new(Place::NONE),
+            species_id: Cell::new(None),
+        }
+    }
+
+    /// The cells that hold a cell of the heap.
+    fn roots(&self) -> [&Cell<u64>; 5] {
+        [
+            &self.first_shape,
+            &self.proto,
+            &self.proto_shape,
+            &self.ctor,
+            &self.ctor_shape,
+        ]
+    }
+
+    /// Empties the cache: no test hits.
+    fn clear(&self) {
+        for c in self.roots() {
+            c.set(UNDEFINED);
+        }
+        for p in [&self.constructor, &self.then, &self.species] {
+            p.set(Place::NONE);
+        }
+    }
+
+    /// Finds the 3 places in the current realm. The guards call it when their lookups held. It
+    /// looks nothing up if it did so for the same 2 shapes before (a key with no place then has
+    /// none now). Not a GC point.
+    #[cold]
+    #[inline(never)]
+    pub fn fill(&self, rt: &Runtime) {
+        let proto = builtins::intrinsic(rt, IntrinsicId::PromisePrototype);
+        let ctor = builtins::intrinsic(rt, IntrinsicId::Promise);
+        if !kind::is_object(proto) || !kind::is_object(ctor) {
+            return;
+        }
+        let (ps, cs) = (shape::shape_of(proto), shape::shape_of(ctor));
+        if ps == self.proto_shape.get() && cs == self.ctor_shape.get() {
+            return;
+        }
+        let place = |s: u64, key: u64, accessor: bool, want: Option<u64>| {
+            let found = match want {
+                Some(_) if key != UNDEFINED && !shape::is_dictionary(s) => {
+                    crate::shape_cache::lookup(rt, s, key, crate::key::Probe::Bits)
+                }
+                _ => None,
+            };
+            match found {
+                Some(f) if (f.details.attrs() & object::attr::ACCESSOR != 0) == accessor => Place {
+                    field: f.index,
+                    want: want.unwrap_or_default(),
+                },
+                _ => Place::NONE,
+            }
+        };
+        let ids = builtins::promise_ids(rt);
+        let function = |id: Option<BuiltinId>| builtins::existing_function(rt, id?);
+        let species = crate::symbol::well_known(rt, crate::symbol::WellKnownSymbol::Species);
+        let constructor = rt.atom(Atom::Constructor);
+        self.proto.set(proto);
+        self.proto_shape.set(ps);
+        self.constructor
+            .set(place(ps, constructor, false, Some(ctor)));
+        let then = function(ids.map(|i| i.1));
+        self.then.set(place(ps, rt.jobs.then_key(), false, then));
+        self.ctor.set(ctor);
+        self.ctor_shape.set(cs);
+        let getter = function(ids.map(|i| i.0));
+        self.species.set(place(cs, species, true, getter));
+        self.species_id.set(ids.map(|i| i.0));
+    }
+
+    /// Notes the shape of the new promise `p` with the prototype `proto`, if it is the first one
+    /// of the current realm's %Promise%. Not a GC point.
+    #[inline]
+    pub fn note_new_promise(&self, rt: &Runtime, proto: u64, p: u64) {
+        if self.first_shape.get() == UNDEFINED
+            && proto == builtins::intrinsic(rt, IntrinsicId::PromisePrototype)
+        {
+            self.first_shape.set(shape::shape_of(p));
+        }
+    }
+
+    /// True if the promise `p` has the shape of a new promise of the current realm's %Promise%:
+    /// no own property, and the prototype %Promise.prototype%. False says nothing here and in
+    /// the next tests: the caller looks the property up.
+    #[inline]
+    pub fn is_plain(&self, p: u64) -> bool {
+        shape::shape_of(p) == self.first_shape.get()
+    }
+
+    /// True if %Promise.prototype% has the data property `constructor` with the value %Promise%.
+    #[inline]
+    pub fn constructor_holds(&self) -> bool {
+        Self::load(&self.proto, &self.proto_shape, &self.constructor).is_some_and(|(v, f)| v == f)
+    }
+
+    /// True if %Promise.prototype% has the data property `then` with the function that the
+    /// tables install there.
+    #[inline]
+    pub fn then_holds(&self) -> bool {
+        Self::load(&self.proto, &self.proto_shape, &self.then).is_some_and(|(v, f)| v == f)
+    }
+
+    /// True if %Promise% has the accessor `@@species` whose getter is the builtin `id`.
+    #[inline]
+    pub fn species_holds(&self, id: BuiltinId) -> bool {
+        self.species_id.get() == Some(id)
+            && Self::load(&self.ctor, &self.ctor_shape, &self.species)
+                .is_some_and(|(pair, f)| crate::accessor::getter(pair) == f)
+    }
+
+    /// True if `v` is the function that the tables install as `Promise.prototype.then` (whatever
+    /// the property holds now).
+    #[inline]
+    pub fn is_builtin_then(&self, v: u64) -> bool {
+        self.then.get().want == v
+    }
+
+    /// (the value in the field `at` of `o`, the function that the guard wants there), or `None`
+    /// with no place, or if the shape of `o` is not `shape` any more.
+    #[inline(always)]
+    fn load(o: &Cell<u64>, shape: &Cell<u64>, at: &Cell<Place>) -> Option<(u64, u64)> {
+        let (o, s, at) = (o.get(), shape.get(), at.get());
+        if at.want == 0 || shape::shape_of(o) != s {
+            return None;
+        }
+        Some((crate::props::field_get(o, s, at.field), at.want))
+    }
+}
+
 /// The state that a pair of resolving functions shares (CreateResolvingFunctions,
 /// §27.2.1.3): the promise and `[[AlreadyResolved]]`.
 pub(crate) mod resolving {
@@ -411,6 +605,7 @@ struct JobRoots {
     async_waiters: Cell<u64>,
     /// The atom `then`, or undefined before its first use.
     then_key: Cell<u64>,
+    promise_cache: PromiseCache,
     /// True while fast steps run in place of a host function that the spec steps call: in a
     /// job or not, each caller of `set_settling_derived` (`Cx::settle_derived` of
     /// PROMISE-SPECIES-FAST is one). It stands for that host frame, so [`js_on_stack`] is true
@@ -459,6 +654,9 @@ impl JobRoots {
         t.visit_bits(self.async_modules.get());
         t.visit_bits(self.async_waiters.get());
         t.visit_bits(self.then_key.get());
+        for c in self.promise_cache.roots() {
+            t.visit_bits(c.get());
+        }
         #[cfg(test)]
         if NEGATIVE_CONTROL_UNTRACED_QUEUE.with(Cell::get) {
             return;
@@ -507,6 +705,7 @@ impl JobState {
             async_modules: Cell::new(UNDEFINED),
             async_waiters: Cell::new(UNDEFINED),
             then_key: Cell::new(UNDEFINED),
+            promise_cache: PromiseCache::new(),
             settling_derived: Cell::new(false),
             resuming_await: Cell::new(false),
             closure_slots: [const { Cell::new(ClosureSlot::EMPTY) }; CLOSURE_SLOTS],
@@ -535,8 +734,14 @@ impl JobState {
         self.roots.then_key.get()
     }
 
+    /// Sets the atom `then`. The cache has no place for a key that was not there.
     pub fn set_then_key(&self, v: u64) {
         self.roots.then_key.set(v);
+        self.roots.promise_cache.clear();
+    }
+
+    pub fn promise_cache(&self) -> &PromiseCache {
+        &self.roots.promise_cache
     }
 
     /// The isolate's waiter-list agent.
@@ -652,6 +857,14 @@ impl JobState {
     pub fn set_resuming_await(&self, on: bool) -> bool {
         self.roots.resuming_await.replace(on)
     }
+}
+
+/// Empties the caches of the current realm: the promise cache ([`PromiseCache`]) and the
+/// function shape caches (`shape::clear_realm_caches`, which has the reason). The 2 realm
+/// switches call it. Not a GC point.
+pub(crate) fn clear_realm_caches(rt: &Runtime) {
+    rt.jobs.roots.promise_cache.clear();
+    shape::clear_realm_caches(rt);
 }
 
 /// True if JS is on the VM stack, or fast steps run in place of a host function that the spec
