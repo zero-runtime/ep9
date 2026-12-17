@@ -948,4 +948,4 @@ embed (not core): pub const SMI_FIELD_HEAP_IN_OBJECT: i32
 embed (not core): pub const SMI_FIELD_INT32_IN_OBJECT: i32
 embed (not core): pub const SMI_FIELD_NUMBER_IN_OBJECT: i32
 embed (not core): pub const SMI_STRING_LENGTH: i32
-embed (not core): pub const STRING_LENGTH: u32
+embed (not core): pub const STRING_CELL_LENGTH: u32

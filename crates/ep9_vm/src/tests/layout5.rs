@@ -747,7 +747,7 @@ fn the_head_3b_exports_are_the_vm_facts() {
     assert_eq!(string::str_len(text), 4);
     // SAFETY: the 2 cells are live (globals of `iso`), and `iso` runs nothing.
     unsafe {
-        let length = word_at(text, layout::STRING_LENGTH as usize) as u32;
+        let length = word_at(text, layout::STRING_CELL_LENGTH as usize) as u32;
         assert_eq!(length, 4);
         let state = (object as usize + layout::GC_STATE_BYTE as usize) as *const u8;
         assert_eq!(state.read(), object::cell(object).header().gc_state());

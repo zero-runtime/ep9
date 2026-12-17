@@ -1606,7 +1606,7 @@ ep9_vm::layout::SMI_FIELD_OUT_OF_LINE :: const SMI_FIELD_OUT_OF_LINE: i32
 ep9_vm::layout::SMI_KIND_MASK :: const SMI_KIND_MASK: i32
 ep9_vm::layout::SMI_SHIFT :: const SMI_SHIFT: u32
 ep9_vm::layout::SMI_STRING_LENGTH :: const SMI_STRING_LENGTH: i32
-ep9_vm::layout::STRING_LENGTH :: const STRING_LENGTH: u32
+ep9_vm::layout::STRING_CELL_LENGTH :: const STRING_CELL_LENGTH: u32
 ep9_vm::layout::VALIDITY_STATE :: const VALIDITY_STATE: u32
 ep9_vm::layout::VALIDITY_VALID :: const VALIDITY_VALID: u64
 ep9_vm::layout::VALUE_UNDEFINED :: const VALUE_UNDEFINED: u64

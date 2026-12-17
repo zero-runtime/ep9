@@ -715,7 +715,7 @@ pub const GC_STATE_BYTE: u32 = ep9_value::Word0::GC_STATE_OFFSET as u32;
 /// IC_LAYOUT. Smi handler kind: the `length` of a string receiver (`ic::smi::STRING_LENGTH`).
 pub const SMI_STRING_LENGTH: i32 = smi::STRING_LENGTH;
 /// OBJECT_LAYOUT. A string cell: its length in code units (a u32), for every string kind.
-pub const STRING_LENGTH: u32 = crate::string::strf::LENGTH as u32;
+pub const STRING_CELL_LENGTH: u32 = crate::string::strf::LENGTH as u32;
 /// OBJECT_LAYOUT. The last string kind; the string kinds are 1 to this one.
 pub const KIND_STRING_LAST: u8 = crate::kinds::EXT_UTF16.get();
 // A field offset is a multiple of 8, so bits 4 to 6 of a smi field handler are 0: native code
