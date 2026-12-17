@@ -17,6 +17,7 @@
 //!  n.wideAt                                 headers.rs (the ByteString step of a string)
 //!  n.setPair, n.findPair                    headers.rs (Headers.set on the flat list; the walk
 //!                                           of get, has and delete)
+//!  n.copyList                               headers.rs (the copy of the flat list)
 //!  n.wellFormed                             headers.rs (the USVString step of a string)
 //!  n.requestUrl                             request.rs (the URL of a Request, over ep9_url)
 //!  n.encode, n.decode, n.utf8               encoding.rs (UTF-8 bytes of a string, the text of
@@ -44,7 +45,7 @@ use crate::node::{global_value, object_of, run_lib, set_lazy};
 pub(crate) const RECORD: &str = "ep9:fetch";
 
 /// The host functions of `lib/fetch.js`: name, `length`, function.
-const TABLE: [(&str, u32, HostFn); 11] = [
+const TABLE: [(&str, u32, HostFn); 12] = [
     ("headerName", 1, headers::host_header_name),
     ("headerValue", 1, headers::host_header_value),
     ("wideAt", 1, headers::host_wide_at),
@@ -52,6 +53,7 @@ const TABLE: [(&str, u32, HostFn); 11] = [
     ("wellFormed", 1, headers::host_well_formed),
     ("setPair", 4, headers::host_set_pair),
     ("findPair", 3, headers::host_find_pair),
+    ("copyList", 2, headers::host_copy_list),
     ("requestUrl", 2, request::host_request_url),
     ("encode", 1, super::encoding::host_encode),
     ("decode", 4, super::encoding::host_decode),

@@ -1,4 +1,4 @@
-//! The string checks of `lib/fetch.js` (R40 W2-1): 7 host functions over plain-Rust scans of
+//! The string checks of `lib/fetch.js` (R40 W2-1): 8 host functions, most of them plain-Rust scans of
 //! the code units of a string. They follow undici 7.30.1 (node v24.22.1): `isValidHTTPToken`
 //! (lib/core/util.js), `headerValueNormalize` (lib/web/fetch/headers.js),
 //! `isValidHeaderValue` (lib/web/fetch/util.js), and the per-unit step of
@@ -32,6 +32,10 @@
 //!    the class ─► Bad, Wide ─► -2            the lib gives the error
 //!    find ─► At(i) ─► i;  Absent ─► -1;  No ─► -2
 //!
+//!  n.copyList(list, length)                  the copy of the list of a Headers
+//!    a new array; 0 when the lib must copy it: over 64 elements, a length that is not the
+//!    real one, an element that is no string, or an empty value (undici joins it: combineList)
+//!
 //!  find   the list is read 1 time (Cx::create_list_from_array_like: the elements go to the VM
 //!         stack, no index becomes text); then the names at 0, 2, 4, ...: the length, then the
 //!         text. No: a length that is not the real one, a name that is no string, or 2 hits.
@@ -44,8 +48,8 @@
 //! Each function flattens its string (a GC point), then reads a view of its units
 //! (`Cx::json_units`); the view ends before a new string is made (the gc-lint rule). A Latin-1
 //! name of at most 64 chars gets its lower case in a buffer on the Rust stack. No JS runs here:
-//! `n.setPair` defines its elements, so a setter that user code put on `Array.prototype` is not
-//! called.
+//! `n.setPair` and `n.copyList` define their elements, so a setter that user code put on
+//! `Array.prototype` is not called.
 
 use std::borrow::Cow;
 
@@ -448,6 +452,40 @@ fn find<'s>(
         }
     }
     Ok(hit)
+}
+
+/// The most elements of a list that `n.copyList` copies (32 pairs): they go to the Rust stack.
+const MAX_COPY: usize = 64;
+
+/// `n.copyList(list, length)`: a new array with the elements of the flat list `list` of `length`
+/// elements, or 0 when the lib must run its own steps (a list over [`MAX_COPY`], an empty value,
+/// an element that is no string, or a length that is not the real one). Changes nothing.
+pub(super) fn host_copy_list<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let no = Local::number(0.0);
+    let (Some(list), Some(len)) = (args.get(0).as_array(), list_length(args.get(1))) else {
+        return Ok(no);
+    };
+    let mut few = [Local::undefined(); MAX_COPY];
+    let Some(copy) = few.get_mut(..len as usize) else {
+        return Ok(no);
+    };
+    let items = cx.create_list_from_array_like(list)?;
+    if items.len() != copy.len() {
+        return Ok(no);
+    }
+    for (i, slot) in copy.iter_mut().enumerate() {
+        let v = items.get(i);
+        match v.as_string() {
+            Some(s) if i % 2 == 0 || cx.string_len(s) != 0 => *slot = v,
+            _ => return Ok(no),
+        }
+    }
+    Ok(cx.create_array_from_list(copy)?.into())
 }
 
 /// The index of the first lone surrogate of `units`.
