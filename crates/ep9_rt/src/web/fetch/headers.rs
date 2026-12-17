@@ -1,4 +1,4 @@
-//! The string checks of `lib/fetch.js` (R40 W2-1): 4 host functions over plain-Rust scans of
+//! The string checks of `lib/fetch.js` (R40 W2-1): 6 host functions over plain-Rust scans of
 //! the code units of a string. They follow undici 7.30.1 (node v24.22.1): `isValidHTTPToken`
 //! (lib/core/util.js), `headerValueNormalize` (lib/web/fetch/headers.js),
 //! `isValidHeaderValue` (lib/web/fetch/util.js), and the per-unit step of
@@ -14,17 +14,29 @@
 //!                    Trim    ─► a new string: s without the HTTP whitespace (tab, LF, CR,
 //!                                space) at its 2 ends
 //!                    Normal  ─► s itself
+//!  n.wideAt(s)       the index of the first unit above 0xFF, or -1 (0 allocations; a Latin-1
+//!                    string has none, so it is not scanned)
 //!  n.isToken(s)      true when s is a token (a method name)
 //!  n.wellFormed(s)   s itself when it has no lone surrogate (0 allocations), else a new string
 //!                    with U+FFFD for each (webidl's USVString; here because it is the same
 //!                    kind of scan)
+//!
+//!  n.setPair(list, length, name, value)      Headers.set on the flat list [name, value, ...]
+//!    the 2 classes ─► Bad, Wide ─► false     the lib gives the error (in undici's order)
+//!    the names at 0, 2, 4, ...
+//!      2 hits, or a name that is no string ─► false
+//!      1 hit at i ─► the value at i + 1; 0 hits ─► the pair at the end ─► true
 //! ```
+//!
+//! false means that the list was not changed: all checks and the walk come before the first
+//! write, and the lib then runs its own steps.
 //!
 //! Each function flattens its string (a GC point), then reads a view of its units
 //! (`Cx::json_units`); the view ends before a new string is made (the gc-lint rule). No JS
-//! runs here.
+//! runs here: `n.setPair` defines its elements, so a setter that user code put on
+//! `Array.prototype` is not called.
 
-use ep9_vm::{Args, Cx, JsResult, JsStr, JsString, Local};
+use ep9_vm::{Args, Cx, JsObject, JsResult, JsStr, JsString, Local};
 
 /// The class of a header name.
 #[derive(Debug, PartialEq, Eq)]
@@ -70,6 +82,11 @@ fn is_http_space(c: u32) -> bool {
 /// The value of the code unit `u`.
 fn code<T: Into<u32>>(u: T) -> u32 {
     u.into()
+}
+
+/// The index of the first unit of `units` above 0xFF.
+fn wide_at(units: &[u16]) -> Option<usize> {
+    units.iter().position(|&u| u > 0xFF)
 }
 
 /// The class of the header name `units`.
@@ -147,13 +164,29 @@ fn string_arg<'s>(cx: &mut Cx<'s>, args: &Args<'s>, what: &str) -> JsResult<Loca
     }
 }
 
-/// The value of `out` for the input `s`.
-fn give<'s>(cx: &mut Cx<'s>, s: Local<'s, JsString>, out: Out) -> JsResult<Local<'s>> {
-    match out {
-        Out::Same => Ok(s.into()),
-        Out::New(text) => Ok(cx.new_string(&text)?.into()),
-        Out::Number(n) => Ok(Local::number(n)),
+/// The normal form of a header name or value, or the number that the lib gets in its place.
+enum Normal<'s> {
+    Text(Local<'s, JsString>),
+    Number(f64),
+}
+
+impl<'s> Normal<'s> {
+    /// The value of `n.headerName` and `n.headerValue`.
+    fn value(self) -> Local<'s> {
+        match self {
+            Normal::Text(s) => s.into(),
+            Normal::Number(n) => Local::number(n),
+        }
     }
+}
+
+/// The form `out` of the input `s`.
+fn give<'s>(cx: &mut Cx<'s>, s: Local<'s, JsString>, out: Out) -> JsResult<Normal<'s>> {
+    Ok(match out {
+        Out::Same => Normal::Text(s),
+        Out::New(text) => Normal::Text(cx.new_string(&text)?),
+        Out::Number(n) => Normal::Number(n),
+    })
 }
 
 fn name_out<T: Copy + Into<u32>>(units: &[T]) -> Out {
@@ -176,6 +209,28 @@ fn value_out<T: Copy + Into<u32>>(units: &[T]) -> Out {
     }
 }
 
+/// The normal form of the header name `s`.
+fn normal_name<'s>(cx: &mut Cx<'s>, s: Local<'s, JsString>) -> JsResult<Normal<'s>> {
+    let flat = cx.flatten(s)?;
+    // The view ends here: no allocation while it lives.
+    let out = match cx.json_units(flat) {
+        JsStr::Latin1(b) => name_out(b),
+        JsStr::Utf16(u) => name_out(u),
+    };
+    give(cx, s, out)
+}
+
+/// The normal form of the header value `s`.
+fn normal_value<'s>(cx: &mut Cx<'s>, s: Local<'s, JsString>) -> JsResult<Normal<'s>> {
+    let flat = cx.flatten(s)?;
+    // The view ends here: no allocation while it lives.
+    let out = match cx.json_units(flat) {
+        JsStr::Latin1(b) => value_out(b),
+        JsStr::Utf16(u) => value_out(u),
+    };
+    give(cx, s, out)
+}
+
 /// `n.headerName(s)`.
 pub(super) fn host_header_name<'s>(
     cx: &mut Cx<'s>,
@@ -184,13 +239,7 @@ pub(super) fn host_header_name<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let s = string_arg(cx, &args, "headerName")?;
-    let flat = cx.flatten(s)?;
-    // The view ends here: no allocation while it lives.
-    let out = match cx.json_units(flat) {
-        JsStr::Latin1(b) => name_out(b),
-        JsStr::Utf16(u) => name_out(u),
-    };
-    give(cx, s, out)
+    Ok(normal_name(cx, s)?.value())
 }
 
 /// `n.headerValue(s)`.
@@ -201,13 +250,24 @@ pub(super) fn host_header_value<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let s = string_arg(cx, &args, "headerValue")?;
+    Ok(normal_value(cx, s)?.value())
+}
+
+/// `n.wideAt(s)`: the index of the first unit above 0xFF (webidl's ByteString step), or -1.
+pub(super) fn host_wide_at<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let s = string_arg(cx, &args, "wideAt")?;
     let flat = cx.flatten(s)?;
     // The view ends here: no allocation while it lives.
-    let out = match cx.json_units(flat) {
-        JsStr::Latin1(b) => value_out(b),
-        JsStr::Utf16(u) => value_out(u),
+    let at = match cx.json_units(flat) {
+        JsStr::Latin1(_) => None,
+        JsStr::Utf16(u) => wide_at(u),
     };
-    give(cx, s, out)
+    Ok(Local::number(at.map_or(-1.0, |i| i as f64)))
 }
 
 /// `n.isToken(s)`: whether `s` is a token (undici's `isValidHTTPToken`, for a method name).
@@ -228,6 +288,75 @@ pub(super) fn host_is_token<'s>(
         class,
         NameClass::Normal | NameClass::Lower
     )))
+}
+
+/// The largest list length that `n.setPair` takes (an array index fits in 32 bits).
+const MAX_LIST: f64 = 4_294_967_294.0;
+
+/// The length `v` of a flat list of pairs: an even whole number, else `None`.
+fn list_length(v: Local<'_>) -> Option<u64> {
+    let n = v.as_number()?;
+    ((0.0..=MAX_LIST).contains(&n) && n % 2.0 == 0.0).then_some(n as u64)
+}
+
+/// `n.setPair(list, length, name, value)`: the steps of `Headers.set` on the flat list `list` of
+/// `length` elements, for the common case. True: done. False: nothing was changed, and the lib
+/// must run its own steps (a name or value that is not valid, a name that is in the list more
+/// than once, or an argument of another type).
+pub(super) fn host_set_pair<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let (Some(list), Some(len), Some(name), Some(value)) = (
+        args.get(0).as_object(),
+        list_length(args.get(1)),
+        args.get(2).as_string(),
+        args.get(3).as_string(),
+    ) else {
+        return Ok(Local::boolean(false));
+    };
+    let Normal::Text(name) = normal_name(cx, name)? else {
+        return Ok(Local::boolean(false));
+    };
+    let Normal::Text(value) = normal_value(cx, value)? else {
+        return Ok(Local::boolean(false));
+    };
+    set_normal(cx, list, len, name, value).map(Local::boolean)
+}
+
+/// The walk and the write of [`host_set_pair`] for a normal name and value.
+fn set_normal<'s>(
+    cx: &mut Cx<'s>,
+    list: Local<'s, JsObject>,
+    len: u64,
+    name: Local<'s, JsString>,
+    value: Local<'s, JsString>,
+) -> JsResult<bool> {
+    let mut hit = None;
+    let mut i = 0;
+    while i < len {
+        // An index past the real end gives undefined, so a wrong length ends the walk.
+        let Some(other) = cx.get_index(list, i)?.as_string() else {
+            return Ok(false);
+        };
+        if cx.is_strictly_equal(other, name) {
+            if hit.is_some() {
+                return Ok(false);
+            }
+            hit = Some(i);
+        }
+        i += 2;
+    }
+    match hit {
+        Some(i) => cx.create_data_property_index_or_throw(list, i + 1, value)?,
+        None => {
+            cx.create_data_property_index_or_throw(list, len, name)?;
+            cx.create_data_property_index_or_throw(list, len + 1, value)?;
+        }
+    }
+    Ok(true)
 }
 
 /// The index of the first lone surrogate of `units`.
