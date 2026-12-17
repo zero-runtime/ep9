@@ -32,6 +32,10 @@ const routes = {
     await sleep(5);
     return new Response('timer');
   },
+  '/sleep': async (req, url) => {
+    await sleep(Number(url.search.slice(1)));
+    return new Response('slept');
+  },
   '/ready': () => Promise.resolve(new Response('ready')),
   '/micro': async () => {
     for (let i = 0; i < 10; i++) await null;

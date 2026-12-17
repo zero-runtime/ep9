@@ -869,6 +869,211 @@ fn e19_protocol_forms() {
     s.stop_clean();
 }
 
+// ---- refusals, timers, stop (E13 to E16) -------------------------------------------------------
+
+/// Sends `bytes` on a new connection: the status of the refusal, which closes the connection and
+/// has no body.
+fn refused(s: &Server, bytes: impl AsRef<[u8]>) -> u16 {
+    let mut c = s.connect();
+    c.send(bytes);
+    refusal(&mut c)
+}
+
+/// Reads one refusal and the end of the connection.
+fn refusal(c: &mut Client) -> u16 {
+    let got = latin1(&c.rest());
+    let (head, body) = got.split_once("\r\n\r\n").expect("a head");
+    assert!(head.contains("\r\nConnection: close"), "{got}");
+    assert_eq!(body, "");
+    head.strip_prefix("HTTP/1.1 ")
+        .and_then(|s| s.get(..3))
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| panic!("a bad status line: {got}"))
+}
+
+#[test]
+fn e13_limits() {
+    let s = Server::routes();
+    // 1 byte too many and no more: bytes that the server did not read would make its close a
+    // reset, which can drop the refusal.
+    let start = "GET /hi HTTP/1.1\r\nHost: h\r\nx: ";
+    let long = "a".repeat((16 << 10) + 1 - start.len());
+    assert_eq!(
+        refused(&s, format!("{start}{long}")),
+        431,
+        "a head above 16 KiB"
+    );
+    let lines = |n: usize| (0..n).map(|i| format!("x{i}: 1\r\n")).collect::<String>();
+    let head = |n| format!("GET /hi HTTP/1.1\r\nHost: h\r\n{}\r\n", lines(n));
+    assert_eq!(refused(&s, head(100)), 431, "101 headers");
+    let mut c = s.connect();
+    c.send(head(99));
+    assert_eq!(c.answer().text(), "Hi", "100 headers");
+    // The default body cap is 1 MiB. The refusal comes with the head, or with the chunk size.
+    let over = (1 << 20) + 1;
+    assert_eq!(
+        refused(
+            &s,
+            format!("POST /text HTTP/1.1\r\nHost: h\r\nContent-Length: {over}\r\n\r\n")
+        ),
+        413
+    );
+    assert_eq!(
+        refused(
+            &s,
+            format!(
+                "POST /text HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\n\r\n{over:x}\r\n"
+            )
+        ),
+        413
+    );
+    let full = vec![b'x'; 1 << 20];
+    assert_eq!(c.post("/text", &full).body.len(), 1 << 20, "1 MiB");
+    drop(c);
+    s.stop_clean();
+}
+
+#[test]
+fn e13_the_body_cap_option() {
+    let s = Server::start(PLAIN, "routes.mjs", &["{\"maxBodyBytes\":10}"]);
+    let mut c = s.connect();
+    assert_eq!(c.post("/text", b"0123456789").text(), "0123456789");
+    drop(c);
+    let post = "POST /text HTTP/1.1\r\nHost: h\r\n";
+    assert_eq!(
+        refused(&s, format!("{post}Content-Length: 11\r\n\r\n")),
+        413
+    );
+    assert_eq!(
+        refused(
+            &s,
+            format!(
+                "{post}Transfer-Encoding: chunked\r\n\r\n6\r\n012345\r\n5\r\n67890\r\n0\r\n\r\n"
+            )
+        ),
+        413
+    );
+    s.stop_clean();
+}
+
+#[test]
+fn e14_bad_requests() {
+    let s = Server::routes();
+    let cases = [
+        ("no Host", "GET /hi HTTP/1.1\r\n\r\n", 400),
+        (
+            "both lengths",
+            "POST /text HTTP/1.1\r\nHost: h\r\nContent-Length: 3\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+            400,
+        ),
+        (
+            "2 lengths",
+            "POST /text HTTP/1.1\r\nHost: h\r\nContent-Length: 3\r\nContent-Length: 4\r\n\r\nabcd",
+            400,
+        ),
+        (
+            "a bad chunk size",
+            "POST /text HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n",
+            400,
+        ),
+        (
+            "a space before the colon",
+            "GET /hi HTTP/1.1\r\nHost: h\r\nx : 1\r\n\r\n",
+            400,
+        ),
+        (
+            "a line fold",
+            "GET /hi HTTP/1.1\r\nHost: h\r\nx: 1\r\n 2\r\n\r\n",
+            400,
+        ),
+        (
+            "another version",
+            "GET /hi HTTP/3.0\r\nHost: h\r\n\r\n",
+            505,
+        ),
+    ];
+    for (what, bytes, status) in cases {
+        assert_eq!(refused(&s, bytes), status, "{what}");
+    }
+    // Behind a good request: the answer, then the refusal.
+    let mut c = s.connect();
+    c.send("GET /hi HTTP/1.1\r\nHost: h\r\n\r\nGET /hi HTTP/1.1\r\n\r\n");
+    assert_eq!(c.answer().text(), "Hi");
+    assert_eq!(refusal(&mut c), 400);
+    s.stop_clean();
+}
+
+#[test]
+fn e15_the_header_and_idle_timers() {
+    // The header timer: a head, and a body, that does not come in time.
+    let s = Server::start(PLAIN, "routes.mjs", &["{\"headerTimeoutMs\":300}"]);
+    for part in [
+        "GET /hi HTTP/1.1\r\nHo",
+        "POST /text HTTP/1.1\r\nHost: h\r\nContent-Length: 3\r\n\r\na",
+    ] {
+        let t0 = Instant::now();
+        assert_eq!(refused(&s, part), 408);
+        let t = t0.elapsed();
+        assert!(
+            t >= Duration::from_millis(290) && t < Duration::from_secs(5),
+            "{t:?}"
+        );
+    }
+    s.stop_clean();
+    // The idle timer closes with no bytes: before the first request and after an answer. A
+    // request in flight has no timer.
+    let options = "{\"idleTimeoutMs\":300,\"headerTimeoutMs\":300}";
+    let s = Server::start(PLAIN, "routes.mjs", &[options]);
+    let t0 = Instant::now();
+    let mut c = s.connect();
+    c.at_eof();
+    let mut c = s.connect();
+    assert_eq!(c.get("/sleep?700").text(), "slept");
+    c.at_eof();
+    let t = t0.elapsed();
+    assert!(
+        t >= Duration::from_millis(1290) && t < Duration::from_secs(10),
+        "{t:?}"
+    );
+    s.stop_clean();
+}
+
+/// `stop()`: no new connection; an idle one closes; a request in flight gets its answer, which
+/// says `Connection: close`; then the process ends.
+fn clean_stop(mode: Mode) {
+    let s = Server::start(mode, "routes.mjs", &[]);
+    let mut idle = s.connect();
+    assert_eq!(idle.get("/hi").text(), "Hi");
+    let mut waits = s.connect();
+    waits.send("GET /hold HTTP/1.1\r\nHost: h\r\n\r\nGET /hi HTTP/1.1\r\nHost: h\r\n\r\n");
+    let mut c = s.connect();
+    while c.get("/held").text() != "1" {}
+    let a = c.get("/stop-then-release");
+    assert_eq!(
+        (a.text(), a.header("connection")),
+        ("stopping", Some("close"))
+    );
+    c.at_eof();
+    idle.at_eof();
+    assert!(
+        TcpStream::connect_timeout(&s.addr(), SOCKET).is_err(),
+        "the listener is closed"
+    );
+    let a = waits.answer();
+    assert_eq!(
+        (a.text(), a.header("connection")),
+        ("released", Some("close"))
+    );
+    waits.at_eof();
+    let end = s.end();
+    assert_eq!((end.code, end.stderr.as_str()), (Some(0), ""));
+}
+
+#[test]
+fn e16_a_clean_stop() {
+    clean_stop(PLAIN);
+}
+
 // ---- the bench app (E20, E21) ------------------------------------------------------------------
 
 /// `JSON.stringify` of a string of Latin-1 chars.
