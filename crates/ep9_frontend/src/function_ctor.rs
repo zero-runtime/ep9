@@ -71,8 +71,8 @@ pub fn compile_function_ctor(
 }
 
 /// [`compile_function_ctor`] with the lazy unit of `mode` for the joined text (c)
-/// ([`crate::compile_eval_lazy`]). A1 EVAL-LAZY prototype; every early error is reported here
-/// as in the eager entry.
+/// ([`crate::compile_eval_lazy`], A1 EVAL-LAZY). Every early error is reported here as in the
+/// eager entry.
 ///
 /// # Errors
 ///
@@ -110,7 +110,7 @@ fn function_ctor(
         // On the worker, compile_eval runs inline (worker::run), so the flag reaches its scope
         // pass (F7).
         let _flag = DynamicFunction::set();
-        crate::eval::compile_eval_at(
+        crate::eval::compile_lazy_at(
             &texts.joined,
             &EvalContext::default(),
             options,

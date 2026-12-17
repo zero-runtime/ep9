@@ -78,16 +78,25 @@ pub fn compile_eval(
     ctx: &EvalContext,
     options: CompileOptions,
 ) -> Result<VerifiedUnit, CodegenError> {
-    compile_eval_at(source, ctx, options, crate::l1::WORKER, None).map(|(unit, _)| unit)
+    compile_eval_at(source, ctx, options, crate::l1::WORKER)
 }
 
-/// [`compile_eval`] with the job on `stack` (a small worker in the small-stack tests). With
-/// `lazy` (A1 EVAL-LAZY prototype) the codegen step makes the lazy unit (`bytecodegen/
-/// lazy_unit.rs`); every step before it is the same, so every early error is reported here as
-/// in the eager entry. A text with U+FDD0 (its shim form) or without its embedded source is
-/// never lazy: the shim swap and the VM's second compile need the plain text. The bool: the
-/// unit's functions other than 0 are stubs.
+/// [`compile_eval`] with the job on `stack` (a small worker in the small-stack tests).
 pub(crate) fn compile_eval_at(
+    source: &str,
+    ctx: &EvalContext,
+    options: CompileOptions,
+    stack: crate::l1::Stack,
+) -> Result<VerifiedUnit, CodegenError> {
+    compile_lazy_at(source, ctx, options, stack, None).map(|(unit, _)| unit)
+}
+
+/// [`compile_eval_at`]; with `lazy` (A1 EVAL-LAZY) the codegen step makes the lazy unit
+/// (`bytecodegen/lazy_unit.rs`). Every step before it is the same, so every early error is
+/// reported here as in the eager entry. A text with U+FDD0 (its shim form) or without its
+/// embedded source is never lazy: the shim swap and the VM's second compile need the plain
+/// text. The bool: the unit's functions other than 0 are stubs.
+pub(crate) fn compile_lazy_at(
     source: &str,
     ctx: &EvalContext,
     options: CompileOptions,
@@ -132,8 +141,8 @@ pub struct LazyCompiled {
 }
 
 /// [`compile_eval`] with the lazy unit of `mode`: function 0 as the eager unit has it, every
-/// other function a stub (`bytecodegen/lazy_unit.rs`). A1 EVAL-LAZY prototype; every early
-/// error is reported here as in the eager entry. Eager (`lazy` false): one function, `Auto`
+/// other function a stub (`bytecodegen/lazy_unit.rs`, A1 EVAL-LAZY). Every early error is
+/// reported here as in the eager entry. Eager (`lazy` false): one function, `Auto`
 /// with a call in function 0 (H-CALL), a text with U+FDD0, `embed_source` off.
 ///
 /// # Errors
@@ -141,14 +150,15 @@ pub struct LazyCompiled {
 /// As [`compile_eval`], but an [`CodegenError::Unsupported`], `Limit` or `Internal` error of a
 /// function other than 0 is not seen here: the VM gets it when it compiles the whole text
 /// eagerly, at the first call of any lazy function of the text, and keeps it for every later
-/// call of any of them (plan risk R2).
+/// call of any of them (R2 of the note `a1-eval-lazy-note.md` in
+/// `docs/research/artifacts/roadmap-r37/`).
 pub fn compile_eval_lazy(
     source: &str,
     ctx: &EvalContext,
     options: CompileOptions,
     mode: bytecodegen::LazyMode,
 ) -> Result<LazyCompiled, CodegenError> {
-    compile_eval_at(source, ctx, options, crate::l1::WORKER, Some(mode))
+    compile_lazy_at(source, ctx, options, crate::l1::WORKER, Some(mode))
         .map(|(unit, lazy)| LazyCompiled { unit, lazy })
 }
 

@@ -908,16 +908,12 @@ fn passes_stop_on_a_small_stack() {
     let entries = ["compile_eval", "compile_script_with_completion", "compile"];
     if let Some(i) = l1_child(TEST) {
         let w = match i {
-            0 => codegen_word(
-                &crate::eval::compile_eval_at(
-                    &chain,
-                    &ep9_bytecode::EvalContext::default(),
-                    crate::CompileOptions::default(),
-                    SMALL,
-                    None,
-                )
-                .map(|(unit, _)| unit),
-            ),
+            0 => codegen_word(&crate::eval::compile_eval_at(
+                &chain,
+                &ep9_bytecode::EvalContext::default(),
+                crate::CompileOptions::default(),
+                SMALL,
+            )),
             1 => codegen_word(&crate::eval::with_script_completion_at(
                 &chain,
                 Strictness::Sloppy,

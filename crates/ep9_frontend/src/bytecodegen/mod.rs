@@ -369,7 +369,7 @@ pub(crate) fn generate_with(
     generate_unit(fe, sa, options, regopt, None).map(|(unit, _)| unit)
 }
 
-/// [`generate_with`]; with `lazy` (A1 EVAL-LAZY prototype, `lazy_unit.rs`) the unit of function
+/// [`generate_with`]; with `lazy` (A1 EVAL-LAZY, `lazy_unit.rs`) the unit of function
 /// 0 and stubs. The bool: the functions other than 0 are stubs. `None` is the loop of before.
 pub(crate) fn generate_unit(
     fe: &FrontEnd<'_>,
@@ -969,7 +969,7 @@ mod key_once;
 // the top, so that the ADR cites of the lines above keep their line numbers.
 mod regopt;
 
-// A1 EVAL-LAZY prototype: the lazy unit of eval code (function 0 and stubs). Declared here for
+// A1 EVAL-LAZY: the lazy unit of eval code (function 0 and stubs). Declared here for
 // the reason above.
 pub(crate) mod lazy_unit;
 pub(crate) use lazy_unit::LazyMode;

@@ -1,7 +1,12 @@
-//! A1 EVAL-LAZY prototype (lane L1, R37 section 5.6): the lazy unit U of eval code. Function 0
+//! A1 EVAL-LAZY (lane L1, R37 section 5.6): the lazy unit U of eval code. Function 0
 //! is generated as today; every other function gets a stub. The VM keeps U's stubs out of every
 //! call path (its LAZY slot kind) and, at the first call of a closure that function 0 made,
 //! compiles the same text eagerly (unit E) and runs E's function.
+//!
+//! [`LazyEval`] is the switch of the hosts, and [`LazyEval::DEFAULT`] the one place of its
+//! default. `ep9_vm` does not link this crate, and its config types are Frozen (H20), so the
+//! host reads the default and gives the isolate the hooks
+//! (`ep9_vm::Isolate::set_lazy_eval_hooks`).
 //!
 //! ```text
 //! generate_unit(.., Some(mode))   (mod.rs; one function: the eager unit)
@@ -41,6 +46,58 @@ pub enum LazyMode {
     Auto,
     /// Stubs whenever the unit has more than one function (tests, the information column).
     Force,
+}
+
+/// The lazy-eval switch of a host (`--lazy-eval`): which texts of an isolate go through the
+/// lazy entries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LazyEval {
+    /// None: every eval and `Function()` unit is eager.
+    Off,
+    /// Eval code, in [`LazyMode::Auto`]; `Function()` bodies are eager.
+    On,
+    /// Eval code and `Function()` bodies, in [`LazyMode::Force`].
+    Force,
+}
+
+impl LazyEval {
+    /// The default of every host: `ep9`, `ep9 --reprl`, `ep9rt` and the other users of
+    /// `ep9_rt`, and the test262 runner. Change it only here.
+    pub const DEFAULT: LazyEval = LazyEval::Off;
+
+    /// Every value, in the order of the names in the usage texts.
+    pub const ALL: [LazyEval; 3] = [LazyEval::Off, LazyEval::On, LazyEval::Force];
+
+    /// The name of the value in flags, env settings and reports.
+    pub fn name(self) -> &'static str {
+        match self {
+            LazyEval::Off => "off",
+            LazyEval::On => "on",
+            LazyEval::Force => "force",
+        }
+    }
+
+    /// The value of that [`name`](LazyEval::name).
+    pub fn from_name(name: &str) -> Option<LazyEval> {
+        LazyEval::ALL.into_iter().find(|l| l.name() == name)
+    }
+
+    /// The mode of eval code (`compile_eval_lazy`); `None`: the eager entry.
+    pub fn eval_mode(self) -> Option<LazyMode> {
+        match self {
+            LazyEval::Off => None,
+            LazyEval::On => Some(LazyMode::Auto),
+            LazyEval::Force => Some(LazyMode::Force),
+        }
+    }
+
+    /// The mode of `Function()` bodies (`compile_function_ctor_lazy`); `None`: the eager entry.
+    pub fn function_mode(self) -> Option<LazyMode> {
+        match self {
+            LazyEval::Off | LazyEval::On => None,
+            LazyEval::Force => Some(LazyMode::Force),
+        }
+    }
 }
 
 /// [`super::generate_unit`] with the register optimizer on (the eval entry, `eval.rs`).
@@ -151,7 +208,8 @@ pub(crate) fn runs_calls(code: &FunctionCode) -> bool {
     false
 }
 
-/// The U-against-E check of the A1 prototype (its tests; the VM checks the same at a resolve):
+/// The U-against-E check (the tests, and the fuzz host `ep9 --reprl`; the VM checks the scope
+/// table and the meta again at a resolve):
 /// `lazy` is the lazy unit of the text and `eager` its eager unit. The header, the source, the
 /// scope table and function 0 are equal (with the same strings at the ids they use, L1); each
 /// direct child of function 0 (a `Function` constant of it) has the same meta, with the same
@@ -272,13 +330,34 @@ mod tests {
     }
 
     fn lazy(src: &str, mode: LazyMode) -> Result<(VerifiedUnit, bool), CodegenError> {
-        crate::eval::compile_eval_at(
+        crate::eval::compile_lazy_at(
             src,
             &EvalContext::default(),
             CompileOptions::default(),
             crate::l1::WORKER,
             Some(mode),
         )
+    }
+
+    /// The names go round, and each value has its 2 modes. The default is one of the values;
+    /// no test names which (a revert of the default must not need a test change).
+    #[test]
+    fn lazy_eval_names_and_modes() {
+        for l in LazyEval::ALL {
+            assert_eq!(LazyEval::from_name(l.name()), Some(l));
+        }
+        for bad in ["", "On", "yes", "off "] {
+            assert_eq!(LazyEval::from_name(bad), None, "{bad:?}");
+        }
+        assert_eq!(
+            LazyEval::ALL.map(|l| (l.name(), l.eval_mode(), l.function_mode())),
+            [
+                ("off", None, None),
+                ("on", Some(LazyMode::Auto), None),
+                ("force", Some(LazyMode::Force), Some(LazyMode::Force)),
+            ]
+        );
+        assert!(LazyEval::ALL.contains(&LazyEval::DEFAULT));
     }
 
     /// A stub verifies and has the meta it was given.
@@ -331,7 +410,7 @@ mod tests {
         assert_eq!(u, eager("1 + 2").expect("compiles"));
     }
 
-    /// The corpus lazy check (plan 6, a1p-a1): every corpus file as an indirect eval text,
+    /// The corpus lazy check: every corpus file as an indirect eval text,
     /// eager against Force. (a) both Err: the same error; (b) eager Unsupported, Limit or
     /// Internal and lazy Ok: counted (R2, allowed); (c) eager Ok and lazy Err: a failure; (d)
     /// both Ok: `lazy_unit_matches`, and lazy exactly when E has more than one function.
@@ -403,7 +482,7 @@ mod tests {
         let counts = counts.into_inner().unwrap();
         let bad = bad.into_inner().unwrap();
         println!(
-            "A1P-CORPUS files {} both-err {} r2-eager-err-lazy-ok {} both-ok {} bad {}",
+            "EVAL-LAZY-CORPUS files {} both-err {} r2-eager-err-lazy-ok {} both-ok {} bad {}",
             files.len(),
             counts[0],
             counts[1],
@@ -411,7 +490,7 @@ mod tests {
             bad.len()
         );
         for b in bad.iter().take(40) {
-            println!("A1P-CORPUS BAD {b}");
+            println!("EVAL-LAZY-CORPUS BAD {b}");
         }
         assert!(bad.is_empty(), "{} files differ", bad.len());
     }

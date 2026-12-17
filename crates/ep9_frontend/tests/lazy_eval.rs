@@ -1,4 +1,4 @@
-//! A1 EVAL-LAZY prototype (R37 section 5.6), the front-end part: the lazy entries
+//! A1 EVAL-LAZY (R37 section 5.6), the front-end part: the lazy entries
 //! `compile_eval_lazy` and `compile_function_ctor_lazy` against the eager ones.
 //!
 //! ```text
