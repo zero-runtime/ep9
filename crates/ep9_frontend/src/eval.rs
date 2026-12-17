@@ -1547,7 +1547,7 @@ mod tests {
             ("#!/usr/bin/env node\nclass C { x = 1 }", false),
         ] {
             let allocator = Allocator::default();
-            let _scope = crate::l1::LimitScope::of(1 << 20);
+            let _scope = crate::l1::LimitScope::room(1 << 20);
             let parsed = crate::regex_check::parse(&allocator, src, SourceType::script());
             let parsed = parsed.expect(src);
             assert!(!parsed.fatal_error, "{src}");
