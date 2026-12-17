@@ -371,6 +371,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn is_strictly_equal(&self, impl core::convert:
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn iterator_close<T>(&mut self, &IteratorRecord<'s>, ep9_value::JsResult<T>) -> ep9_value::JsResult<T>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn iterator_step_value(&mut self, &mut IteratorRecord<'s>) -> ep9_value::JsResult<core::option::Option<Local<'s>>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_key(&mut self, Local<'s, FlatStr>, usize, usize) -> Local<'s, JsKey>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_lacks_to_json(&mut self, Local<'s>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_member(&mut self, Local<'s, JsObject>, Local<'s, JsKey>, impl core::convert::Into<Local<'s>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_members(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl core::ops::function::FnMut(&mut Self, Local<'s, JsKey>, Local<'s>) -> ep9_value::JsResult<()>) -> ep9_value::JsResult<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_parse_text(&mut self, impl core::convert::Into<Local<'s, JsString>>) -> core::option::Option<Local<'s, FlatStr>>

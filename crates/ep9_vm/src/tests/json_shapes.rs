@@ -6,7 +6,7 @@
 use super::{config, isolate};
 use crate::object::attr;
 use crate::runtime::Runtime;
-use crate::shape_cache::json::{MAX_BYTES, MAX_KEYS, MAX_SHAPE_BYTES, MAX_SHAPES};
+use crate::shape_cache::json::{MAX_BYTES, MAX_CHAIN_WALKS, MAX_KEYS, MAX_SHAPE_BYTES, MAX_SHAPES};
 use crate::{
     Args, Cx, Dispatch, Isolate, JsKey, JsObject, JsResult, JsonText, Local, PropertyDescriptor,
 };
@@ -412,5 +412,148 @@ fn each_isolate_has_its_own_table() {
         });
         assert_eq!(rta.shape_cache.json().size().0, 1);
         assert!(has_text(&members(a, o)));
+    });
+}
+
+// ---- toJSON that is not there (`Cx::json_lacks_to_json`) -------------------------------------
+
+/// The answers of `Cx::json_lacks_to_json` for `o`, `n` times.
+fn lacks<'s>(cx: &mut Cx<'s>, o: Local<'s>, n: usize) -> Vec<bool> {
+    (0..n).map(|_| cx.json_lacks_to_json(o)).collect()
+}
+
+/// Adds "toJSON" to `p` and deletes it again: the chain of each object below `p` changed.
+fn touch<'s>(cx: &mut Cx<'s>, p: Local<'s, JsObject>) {
+    set(cx, p, "toJSON", 1);
+    cx.delete(p, "toJSON").unwrap();
+}
+
+/// The first object of a shape gives no answer; the second one walks the chain. A plain object
+/// and an Array, with their realm's prototypes, null, and prototypes of each mode. Each way to
+/// put a "toJSON" on the object or on its chain is seen at the next call.
+#[test]
+fn an_object_lacks_to_json_until_its_chain_has_one() {
+    for stress in [false, true] {
+        with_cx(stress, |cx, rt| {
+            let (o, a) = (cx.new_object(), cx.new_array());
+            set(cx, o, "x", 1);
+            cx.set_index(a, 0, Local::int32(1), true).unwrap();
+            let bare = cx.new_object_with_proto(Local::null());
+            for v in [o.value(), a.value(), bare.value()] {
+                assert_eq!(lacks(cx, v, 4), [false, true, true, true], "{stress}");
+            }
+            // A chain of 3: fast, dictionary mode (a deleted key), fast.
+            let top = cx.new_object();
+            let dict = cx.new_object_with_proto(top);
+            for k in ["p", "q", "r"] {
+                set(cx, dict, k, 1);
+            }
+            cx.delete(dict, "q").unwrap();
+            assert!(crate::shape::is_dictionary(crate::shape::shape_of(
+                dict.bits()
+            )));
+            let low = cx.new_object_with_proto(dict);
+            for p in [top, dict, low] {
+                let o = cx.new_object_with_proto(low);
+                assert_eq!(lacks(cx, o.value(), 3)[1..], [true, true]);
+                // A data property, not callable: GetV has to give it.
+                set(cx, p, "toJSON", 1);
+                assert_eq!(lacks(cx, o.value(), 2), [false, false]);
+                cx.delete(p, "toJSON").unwrap();
+                cx.collect_garbage();
+                assert_eq!(lacks(cx, o.value(), 3), [false, true, true]);
+                define_seven(cx, rt, p, "toJSON");
+                assert!(!cx.json_lacks_to_json(o.value()));
+                cx.delete(p, "toJSON").unwrap();
+                cx.collect_garbage();
+            }
+            // Another prototype, and an own key, are other shapes.
+            let with = cx.new_object();
+            set(cx, with, "toJSON", 1);
+            let o = cx.new_object_with_proto(low);
+            assert_eq!(lacks(cx, o.value(), 3)[2..], [true]);
+            assert!(cx.set_prototype_of(o, with).unwrap());
+            assert_eq!(lacks(cx, o.value(), 3), [false; 3]);
+            assert!(cx.set_prototype_of(o, low).unwrap());
+            assert!(lacks(cx, o.value(), 2)[1]);
+            assert!(cx.set_prototype_of(low, with).unwrap());
+            assert!(!cx.json_lacks_to_json(o.value()));
+            let own = cx.new_object();
+            set(cx, own, "y", 1);
+            assert!(lacks(cx, own.value(), 2)[1]);
+            set(cx, own, "toJSON", 1);
+            assert_eq!(lacks(cx, own.value(), 3), [false; 3]);
+        });
+    }
+}
+
+/// The values that always take GetV: no object, the other kinds, dictionary mode, a kind on the
+/// chain that answers keys through hooks, a chain past `validity::MAX_DEPTH`, the human fast
+/// paths off.
+#[test]
+fn other_values_always_take_get_v() {
+    with_cx(false, |cx, _rt| {
+        let text = cx.new_string("s").unwrap();
+        for v in [
+            Local::undefined(),
+            Local::null(),
+            Local::int32(1),
+            Local::number(0.5),
+            text.value(),
+        ] {
+            assert_eq!(lacks(cx, v, 3), [false; 3]);
+        }
+        let f = cx.global_binding("print").unwrap().unwrap();
+        assert_eq!(lacks(cx, f, 3), [false; 3], "a function");
+        let target = cx.new_object();
+        let handler = cx.new_object();
+        let proxy = cx.proxy_create(target, handler).unwrap();
+        assert_eq!(lacks(cx, proxy.value(), 3), [false; 3], "a proxy");
+        let below = cx.new_object_with_proto(proxy);
+        assert_eq!(lacks(cx, below.value(), 3), [false; 3], "below a proxy");
+        let frozen = cx.new_object();
+        set(cx, frozen, "a", 1);
+        cx.prevent_extensions(frozen).unwrap();
+        assert_eq!(lacks(cx, frozen.value(), 3), [false; 3], "a dictionary");
+        for (depth, want) in [(60, true), (64, true), (65, false), (70, false)] {
+            let mut p = cx.new_object_with_proto(Local::null());
+            for _ in 1..depth {
+                p = cx.new_object_with_proto(p);
+            }
+            let o = cx.new_object_with_proto(p);
+            assert_eq!(lacks(cx, o.value(), 3), [false, want, want], "{depth}");
+        }
+        let o = cx.new_object();
+        set(cx, o, "z", 1);
+        assert!(lacks(cx, o.value(), 2)[1]);
+        cx.set_human_fast_paths(false);
+        assert_eq!(lacks(cx, o.value(), 3), [false; 3], "the switch");
+        cx.set_human_fast_paths(true);
+        assert!(cx.json_lacks_to_json(o.value()));
+    });
+}
+
+/// A chain that changes again and again is walked `MAX_CHAIN_WALKS` times, then the shape takes
+/// GetV until the next collection.
+#[test]
+fn a_chain_that_changes_again_and_again_is_given_up_until_a_collection() {
+    with_cx(false, |cx, _rt| {
+        let p = cx.new_object();
+        let o = cx.new_object_with_proto(p);
+        for round in 0..2 {
+            assert!(!cx.json_lacks_to_json(o.value()));
+            for i in 0..MAX_CHAIN_WALKS {
+                assert_eq!(lacks(cx, o.value(), 3), [true; 3], "{round} {i}");
+                touch(cx, p);
+            }
+            assert_eq!(lacks(cx, o.value(), 3), [false; 3], "{round}");
+            cx.collect_garbage();
+        }
+        // The collection is a new start for the text too, and the two facts share a slot.
+        set(cx, o, "k", 1);
+        assert_eq!(lacks(cx, o.value(), 2), [false, true]);
+        members(cx, o);
+        assert!(has_text(&members(cx, o)));
+        assert!(cx.json_lacks_to_json(o.value()));
     });
 }

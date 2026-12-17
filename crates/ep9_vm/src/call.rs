@@ -2035,7 +2035,7 @@ pub(crate) mod fast_hits {
     use core::cell::Cell;
 
     /// The Switch rows of the FASTDIFF inventory, in counter order.
-    pub const NAMES: [&str; 22] = [
+    pub const NAMES: [&str; 23] = [
         "host-entry",
         "forward-apply",
         "forward-call",
@@ -2064,6 +2064,7 @@ pub(crate) mod fast_hits {
         "json-number",
         // JSON-KEY-FAST (`abi/json.rs`, `shape_cache/json.rs`).
         "json-key-text",
+        "json-no-tojson",
     ];
 
     thread_local! {

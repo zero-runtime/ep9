@@ -298,3 +298,43 @@ impl<'s> Cx<'s> {
         Ok(true)
     }
 }
+
+// ---- the toJSON that is not there (H20 part 2; route JSON-KEY-FAST) -------------------------
+
+impl<'s> Cx<'s> {
+    /// True if GetV(`v`, "toJSON") (SerializeJSONProperty step 2.a, §25.5.2.2) is surely
+    /// undefined and runs no user code, so the caller can leave steps 2.a-b out for this value
+    /// now. `false` says nothing: the caller takes the steps. GC point.
+    ///
+    /// A human fast path (FASTDIFF row `json-no-tojson`), for a plain object or an Array that
+    /// is not in dictionary mode: from the second object of a shape on, the isolate knows per
+    /// shape that the object and its prototype chain have no "toJSON". It is true until a
+    /// prototype on the chain changes, or the next collection; then the chain is looked at
+    /// again. A key that user code adds to `v` gives it another shape.
+    ///
+    /// ```
+    /// # use ep9_vm::{Isolate, IsolateConfig};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// iso.with_cx(|cx| {
+    ///     let proto = cx.new_object();
+    ///     let o = cx.new_object_with_proto(proto);
+    ///     assert!(!cx.json_lacks_to_json(o.value()));
+    ///     assert!(cx.json_lacks_to_json(o.value()));
+    ///     cx.set(proto, "toJSON", o, true)?;
+    ///     assert!(!cx.json_lacks_to_json(o.value()));
+    ///     Ok(())
+    /// })
+    /// .unwrap();
+    /// ```
+    pub fn json_lacks_to_json(&mut self, v: Local<'s>) -> bool {
+        let b = v.bits();
+        let k = kinds::cell_kind(b);
+        let lacks = (k == kinds::OBJECT.get() || k == kinds::ARRAY.get())
+            && call::human_fast_paths(self.rt())
+            && shape_cache::json::lacks_to_json(self.rt(), shape::shape_of(b));
+        if lacks {
+            call::fast_hit!(22);
+        }
+        lacks
+    }
+}

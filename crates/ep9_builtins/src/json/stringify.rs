@@ -28,7 +28,8 @@
 //!
 //! A string is quoted by `Cx::json_quote_into` (OXC-PERF wave 3 W3-JSON-QUOTE): the VM reads
 //! the flat payload in place and writes the escapes into the text with a SIMD body (no call
-//! per code unit); the digits of a number go into the text with no string cell
+//! per code unit); toJSON is not read while `Cx::json_lacks_to_json` says that the object and
+//! its prototype chain have none (JSON-KEY-FAST); the digits of a number go into the text with no string cell
 //! (`Cx::json_push_number`), raw JSON text goes in with `Cx::json_push_flat`, and the result is
 //! one copy of the one-byte text (`Cx::json_text_finish`).
 
@@ -264,8 +265,14 @@ fn resolve<'s>(
     holder: Local<'s, JsObject>,
     mut value: Local<'s>,
 ) -> JsResult<Resolved<'s>> {
-    // 2. If value is an Object or value is a BigInt, then
-    if value.is_object() || cx.is_bigint(value) {
+    // 2. If value is an Object or value is a BigInt, then (steps a-b do nothing for an object
+    //    that has no toJSON, and JSON-KEY-FAST knows most of them by the shape)
+    let has_to_json = if value.is_object() {
+        !cx.json_lacks_to_json(value)
+    } else {
+        cx.is_bigint(value)
+    };
+    if has_to_json {
         // a. Let toJSON be ? GetV(value, "toJSON").
         let to_json = cx.get_v(value, state.to_json)?;
         // b. If IsCallable(toJSON) is true, then set value to ? Call(toJSON, value, « key »).

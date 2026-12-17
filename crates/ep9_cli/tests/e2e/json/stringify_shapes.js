@@ -14,7 +14,7 @@ function j(v, r, g) {
   } catch (e) { return e instanceof Error ? e.name : 'threw ' + String(e); }
 }
 
-// ==== toJSON on the object: a method, a value that is not callable, a getter [json-members json-key-text]
+// ==== toJSON on the object: a method, a value that is not callable, a getter [json-members json-key-text json-no-tojson]
 print('== own toJSON');
 (function () {
   print(j(many(function (i) { return { a: i, toJSON: function (k) { return k + '/' + this.a; } }; })));
@@ -29,7 +29,7 @@ print('== own toJSON');
   print(j(many(function (i) { var o = { a: i }; Object.defineProperty(o, 'toJSON', { value: function () { return 'hidden ' + i; }, enumerable: false }); return o; })));
 })();
 
-// ==== toJSON on a class prototype: there from the start, added and deleted between calls [json-members json-key-text]
+// ==== toJSON on a class prototype: there from the start, added and deleted between calls [json-members json-key-text json-no-tojson]
 print('== toJSON on a class prototype');
 (function () {
   class A { constructor(i) { this.i = i; } }
@@ -54,7 +54,7 @@ print('== toJSON on a class prototype');
   print(j(v), j(v));
 })();
 
-// ==== toJSON on Object.prototype and Array.prototype, with a getter that counts its reads [json-members json-key-text]
+// ==== toJSON on Object.prototype and Array.prototype, with a getter that counts its reads [json-members json-key-text json-no-tojson]
 print('== toJSON on Object.prototype and Array.prototype');
 (function () {
   var v = { o: many(function (i) { return { a: i, b: [i] }; }), n: [1, 'x', null, true] };
@@ -76,7 +76,7 @@ print('== toJSON on Object.prototype and Array.prototype');
   print(j(v));
 })();
 
-// ==== toJSON on the prototypes of primitives: not read for a primitive, read for a wrapper [json-members json-key-text]
+// ==== toJSON on the prototypes of primitives: not read for a primitive, read for a wrapper [json-members json-key-text json-no-tojson]
 print('== toJSON on the prototypes of primitives');
 (function () {
   var v = { n: many(function (i) { return { i: i, d: i / 4, s: 's' + i, b: true }; }), w: [new Number(1), new String('s'), new Boolean(false), Object(Symbol())] };
@@ -91,7 +91,7 @@ print('== toJSON on the prototypes of primitives');
   print(j({ a: 1n }));
 })();
 
-// ==== toJSON that comes or goes during the walk [json-members json-key-text]
+// ==== toJSON that comes or goes during the walk [json-members json-key-text json-no-tojson]
 print('== toJSON added during the walk');
 (function () {
   function drop() { delete Object.prototype.toJSON; delete Array.prototype.toJSON; }
@@ -111,7 +111,7 @@ print('== toJSON added during the walk');
   print(j(w), j(w));
 })();
 
-// ==== chains: dictionary prototypes, long chains, null, exotic objects on the chain [json-members json-key-text]
+// ==== chains: dictionary prototypes, long chains, null, exotic objects on the chain [json-members json-key-text json-no-tojson]
 print('== chains');
 (function () {
   function on(p) { return many(function (i) { var o = Object.create(p); o.i = i; return o; }); }
@@ -140,7 +140,7 @@ print('== chains');
   print(j(on(frozen)), j(on(Object.freeze({ toJSON: function () { return 'frozen'; } }))));
 })();
 
-// ==== a prototype that changes again and again [json-members json-key-text]
+// ==== a prototype that changes again and again [json-members json-key-text json-no-tojson]
 print('== a prototype that changes again and again');
 (function () {
   function P(i) { this.i = i; }
@@ -154,7 +154,7 @@ print('== a prototype that changes again and again');
   print(out.join(' '));
 })();
 
-// ==== arrays: named properties, a subclass, another prototype, own toJSON, holes [json-members json-key-text]
+// ==== arrays: named properties, a subclass, another prototype, own toJSON, holes [json-members json-key-text json-no-tojson]
 print('== arrays');
 (function () {
   class L extends Array { toJSON() { return 'L' + this.length; } }
@@ -168,7 +168,7 @@ print('== arrays');
   var f = [1, { get x() { f.push(9); return 1; } }, 2]; print(j(f), j(f));
 })();
 
-// ==== keys that need an escape, lone surrogates, two-byte keys, the empty key, __proto__ [json-members json-key-text]
+// ==== keys that need an escape, lone surrogates, two-byte keys, the empty key, __proto__ [json-members json-key-text json-no-tojson]
 print('== keys');
 (function () {
   var names = ['', ' ', 'q"q', 'b\\s', '\b\f\n\r\t', '\u0000\u001f\u007f', '/', '\u00e9\u00ff', '\ud800', '\udc00\ud800', 'x\udbffy', '\u2028\u2029', '\ud83d\ude00', '\u4e2d\u6587', '__proto__', 'constructor',
@@ -185,7 +185,7 @@ print('== keys');
   print(j(many(function (i) { return { a: i, b: i === 2 ? '\u2603' : 'x', c: i / 8 }; })));
 })();
 
-// ==== symbol keys, keys that are not enumerable, private names, accessors [json-members json-key-text]
+// ==== symbol keys, keys that are not enumerable, private names, accessors [json-members json-key-text json-no-tojson]
 print('== keys that are not members');
 (function () {
   var s = Symbol('s');
@@ -199,7 +199,7 @@ print('== keys that are not members');
   print(j([first, first, first]));
 })();
 
-// ==== index keys and their order [json-members json-key-text]
+// ==== index keys and their order [json-members json-key-text json-no-tojson]
 print('== index keys');
 (function () {
   print(j(many(function (i) { var o = { b: i }; o[2] = 2; o[0] = 0; o.a = 1; return o; })));
@@ -207,7 +207,7 @@ print('== index keys');
   print(j(v)); v[2][1] = 'one'; v[3]['4294967294'] = 'max'; print(j(v), j(v));
 })();
 
-// ==== one shape, then one of its objects changes [json-members json-key-text]
+// ==== one shape, then one of its objects changes [json-members json-key-text json-no-tojson]
 print('== objects that leave a shape');
 (function () {
   function set() { return many(function (i) { return { a: i, b: i + 1, c: i + 2 }; }); }
@@ -219,7 +219,7 @@ print('== objects that leave a shape');
   ].forEach(function (f) { var v = set(); var x = j(v); f(v[2]); print(j(v), j(v), x === j(set())); });
 })();
 
-// ==== a getter or a toJSON that changes the object that is walked [json-members json-key-text]
+// ==== a getter or a toJSON that changes the object that is walked [json-members json-key-text json-no-tojson]
 print('== changes during the walk');
 (function () {
   [
@@ -234,7 +234,7 @@ print('== changes during the walk');
   });
 })();
 
-// ==== a proxy as the value, as a member, as an element, and a proxy of an array [json-members json-key-text]
+// ==== a proxy as the value, as a member, as an element, and a proxy of an array [json-members json-key-text json-no-tojson]
 print('== proxies');
 (function () {
   var log = [];
@@ -252,7 +252,7 @@ print('== proxies');
   var p = Proxy.revocable({}, {}); p.revoke(); print(j([{ a: 1 }, p.proxy]));
 })();
 
-// ==== indents: a number, a string, more than 10 units, two-byte, members that have no text [json-members json-key-text json-number]
+// ==== indents: a number, a string, more than 10 units, two-byte, members that have no text [json-members json-key-text json-no-tojson json-number]
 print('== gaps');
 (function () {
   var v = many(function (i) { return i < 2 ? { u: undefined, a: i, 'q"q': { b: [i, {}] }, e: [], '\u00e9': null } : { a: i, b: i }; });
@@ -261,7 +261,7 @@ print('== gaps');
   print(j(many(function () { return { u: undefined }; }), null, 2), j({}, null, 2), j([], null, 2), j(1, null, 2));
 })();
 
-// ==== replacers: a function (its this, its key and its value), a list of keys [json-members json-key-text json-number]
+// ==== replacers: a function (its this, its key and its value), a list of keys [json-members json-key-text json-no-tojson json-number]
 print('== replacers');
 (function () {
   var v = many(function (i) { return { a: i, b: i / 2, c: { a: 's' } }; });
@@ -274,7 +274,7 @@ print('== replacers');
   print(j({ a: 1 }), j(1), j({ a: 1 }, function (k, x) { return x; }), r); delete Object.prototype[''];
 })();
 
-// ==== integers at each power of 10 and at the int32 edges [json-members json-key-text json-number]
+// ==== integers at each power of 10 and at the int32 edges [json-members json-key-text json-no-tojson json-number]
 print('== integers');
 (function () {
   var v = [0, -0, 2147483647, 2147483648, 2147483646, -2147483648, -2147483649, -2147483647, 4294967295, 4294967296, 9007199254740991, 9007199254740992, -9007199254740991];
@@ -283,7 +283,7 @@ print('== integers');
   print(j(v.map(function (x) { return { x: x, '\u4e2d': x }; })));
 })();
 
-// ==== doubles: the edges of each text form, the shortest digits, doubles that repeat [json-members json-key-text json-number]
+// ==== doubles: the edges of each text form, the shortest digits, doubles that repeat [json-members json-key-text json-no-tojson json-number]
 print('== doubles');
 (function () {
   var v = [NaN, Infinity, -Infinity, 0.1, -0.1, 0.5, 1e21, 1e20, 123456789012345680000, 1.5e300, 1e-6, 1e-7, 1.5e-7, 0.000001234, 5e-324, 2.2250738585072014e-308, 1.7976931348623157e308, -1.7976931348623157e308, 900719925474099.25, -0.18521499633789062, 1 / 3, 2 / 3, 1e100, 4.35, 0.000012345678901234567, -0.0000012345678901234567, 123456.789];
@@ -292,7 +292,7 @@ print('== doubles');
   print(j(many(function (i) { return { id: i, price: 19.99, tax: 0.25 * i }; })));
 })();
 
-// ==== wrappers, BigInt, dates and other objects among plain ones [json-members json-key-text json-number]
+// ==== wrappers, BigInt, dates and other objects among plain ones [json-members json-key-text json-no-tojson json-number]
 print('== other values');
 (function () {
   var n = new Number(3); n.valueOf = function () { return 4.5; };
@@ -303,7 +303,7 @@ print('== other values');
   print(j(many(function (i) { return { i: i, r: JSON.rawJSON('1e1000') }; })));
 })();
 
-// ==== cycles and throws after the shape is known [json-members json-key-text]
+// ==== cycles and throws after the shape is known [json-members json-key-text json-no-tojson]
 print('== cycles and throws');
 (function () {
   var v = many(function (i) { return { i: i, o: null }; });
@@ -312,7 +312,7 @@ print('== cycles and throws');
   print(j(many(function (i) { return { i: i, g: { toJSON: function () { if (i === 3) throw new RangeError('t'); return i; } } }; })));
 })();
 
-// ==== a walk that starts another walk of the same shape [json-members json-key-text]
+// ==== a walk that starts another walk of the same shape [json-members json-key-text json-no-tojson]
 print('== a walk in a walk');
 (function () {
   var depth = 0;

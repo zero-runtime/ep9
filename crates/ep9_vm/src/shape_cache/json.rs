@@ -9,6 +9,12 @@
 //!                                second sight     ─► build, Some(text)
 //!                                later            ─► Some(text)         (debug build: == a new build)
 //!                                past a bound     ─► None, until the next collection
+//!  Cx::json_lacks_to_json ──► lacks_to_json(rt, S)
+//!                              the same slot
+//!                                first sight of S ─► note it, false
+//!                                second sight     ─► walk the chain; absent: keep its validity cell
+//!                                cell still valid ─► true               (debug build: == a new walk)
+//!                                found, hooked, too deep, or the 5th walk ─► false, until the next collection
 //!  every GC (the weak source of `ShapeCache::new`) ─► flush: every slot empty
 //! ```
 //!
@@ -25,17 +31,24 @@
 //! user code keeps its own reference to the text, so a collection in the middle takes nothing
 //! from it.
 //!
+//! **No toJSON** (GetV(O, "toJSON") is undefined and runs no user code) is a fact of S and of its
+//! prototype chain: S has no own key "toJSON", no object on the chain has one, and no kind on it
+//! answers keys through hooks. The VALIDITY_CELL of S's prototype guards the chain
+//! (`validity.rs`): a change of any prototype on it (a key, an attribute, a prototype) clears
+//! the cell, as for an IC case of an absent name. Another prototype of O is another shape.
+//!
 //! It is Rust memory of one isolate: no Value is in it across a collection, no root slot, no
 //! export, no execution mode. The table is made at the first `JSON.stringify` of an object.
 
 use core::cell::{Cell, OnceCell};
 use std::rc::Rc;
 
-use crate::object::attr;
+use crate::frame::NULL;
+use crate::object::{self, attr};
 use crate::runtime::Runtime;
 use crate::string::json_quote::{Kernel, Repr};
 use crate::string::{self, JsonText};
-use crate::{kinds, shape, symbol};
+use crate::{atoms, exotic, kinds, shape, symbol, validity};
 
 /// log2 of the number of slots.
 const BITS: u32 = 9;
@@ -51,6 +64,9 @@ pub(crate) const MAX_KEYS: usize = 256;
 pub(crate) const MAX_SHAPE_BYTES: usize = 8 << 10;
 /// The most bytes in all texts between two collections.
 pub(crate) const MAX_BYTES: usize = 256 << 10;
+/// The most walks of a shape's prototype chain between two collections: a program that changes
+/// a prototype again and again pays no more of them.
+pub(crate) const MAX_CHAIN_WALKS: u8 = 4;
 
 /// A key of K (module docs).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,11 +169,31 @@ enum TextState {
     Refused,
 }
 
+/// What a slot knows of `toJSON` on the objects of its shape.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ToJson {
+    /// No object of the shape yet.
+    #[default]
+    New,
+    /// One object: the next one walks the chain.
+    Seen,
+    /// The object and its chain have none while [`Slot::chain`] is valid.
+    Absent,
+    /// The value has to take GetV until the next collection.
+    Refused,
+}
+
 /// The facts of one shape. An empty slot has id 0, which no shape has.
 #[derive(Default)]
 struct Slot {
     id: Cell<u32>,
     text_state: Cell<TextState>,
+    to_json: Cell<ToJson>,
+    /// The walks of the chain since the last collection.
+    chain_walks: Cell<u8>,
+    /// The VALIDITY_CELL of the prototype, for [`ToJson::Absent`] (never read after a
+    /// collection: the flush comes before the sweep).
+    chain: Cell<u64>,
     text: Cell<Option<Rc<ShapeText>>>,
 }
 
@@ -224,6 +260,8 @@ impl JsonShapes {
                 slot.id.set(0);
                 slot.text_state.set(TextState::New);
                 slot.text.set(None);
+                slot.to_json.set(ToJson::New);
+                slot.chain_walks.set(0);
             }
         }
     }
@@ -287,4 +325,80 @@ pub(crate) fn text_of(rt: &Runtime, s: u64) -> Option<Rc<ShapeText>> {
         TextState::Seen => table.build_text(slot, s),
         TextState::Refused => None,
     }
+}
+
+/// True if GetV(O, "toJSON") is undefined, with no user code run, for each object O with the
+/// shape `s`, of a kind OBJECT or ARRAY object that the caller holds (module docs). `false`
+/// says nothing. GC point (the walk of the chain; a hit is none).
+#[inline]
+pub(crate) fn lacks_to_json(rt: &Runtime, s: u64) -> bool {
+    // A dictionary shape is of one object, and its keys change in place.
+    if shape::is_dictionary(s) {
+        return false;
+    }
+    let Some(slot) = rt.shape_cache.side.json.slot(s as u32) else {
+        return false;
+    };
+    match slot.to_json.get() {
+        ToJson::Absent if validity::valid_cell(slot.chain.get()) => {
+            // The shadow test. The name is an atom since the walk, and a collection empties
+            // the table, so this makes none.
+            debug_assert!(walk_lacks(rt, s, atoms::intern_str(rt, TO_JSON)), "{s:#x}");
+            true
+        }
+        ToJson::Refused => false,
+        ToJson::New => {
+            slot.to_json.set(ToJson::Seen);
+            false
+        }
+        ToJson::Seen | ToJson::Absent => walk_chain(rt, s),
+    }
+}
+
+const TO_JSON: &str = "toJSON";
+
+/// Walks the chain of `s` and notes the answer in its slot. GC point.
+#[cold]
+#[inline(never)]
+fn walk_chain(rt: &Runtime, s: u64) -> bool {
+    // The GC points first, with `s` and `name` in Rust locals (CSS): a collection empties the
+    // table, so the slot is looked up after them. A collection runs no JS, so the walk sees
+    // the chain that the cell guards.
+    let name = atoms::intern_str(rt, TO_JSON);
+    let cell = validity::cell_for(rt, shape::proto(s));
+    let Some(slot) = rt.shape_cache.side.json.slot(s as u32) else {
+        return false;
+    };
+    let walks = slot.chain_walks.get() + 1;
+    slot.chain_walks.set(walks);
+    match cell {
+        Some(c) if walks <= MAX_CHAIN_WALKS && walk_lacks(rt, s, name) => {
+            slot.chain.set(c);
+            slot.to_json.set(ToJson::Absent);
+            true
+        }
+        _ => {
+            slot.to_json.set(ToJson::Refused);
+            false
+        }
+    }
+}
+
+/// True if neither the fast shape `s` nor an object on its prototype chain has the key `name`
+/// (an atom that is no exotic name of any kind), and no kind on the chain answers keys through
+/// hooks (a proxy, a module namespace, an arguments object, a TypedArray). The walk of
+/// `ic.rs` for an absent name. Not a GC point.
+fn walk_lacks(rt: &Runtime, s: u64, name: u64) -> bool {
+    if shape::lookup(rt, s, name).is_some() {
+        return false;
+    }
+    let mut p = shape::proto(s);
+    while p != NULL {
+        let s = shape::shape_of(p);
+        if exotic::is_hooked(shape::object_kind(s)) || object::own_get(p, name).is_some() {
+            return false;
+        }
+        p = shape::proto(s);
+    }
+    true
 }
