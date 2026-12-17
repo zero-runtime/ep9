@@ -497,6 +497,7 @@ fn hooked_isolate(dispatch: Dispatch, stress: bool) -> Isolate {
         ..IsolateConfig::default()
     })
     .expect("an isolate");
+    common::lazy_default(&mut iso);
     for (name, length, f) in HOST {
         iso.register_host_function(name, length, f);
     }

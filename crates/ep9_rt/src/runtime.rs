@@ -27,7 +27,7 @@ use ep9_frontend::{CodegenError, CompileError, CompileOptions, Position, SourceO
 use ep9_vm::{Isolate, IsolateConfig};
 
 use crate::error::{EXIT_INTERNAL, EXIT_JS_ERROR, EXIT_OK, RtError};
-use crate::hooks::COMPILER;
+use crate::hooks::{COMPILER, lazy_hooks};
 use crate::loop_::{
     Clock, LoopState, MonotonicClock, ParkReactor, RunMode, Stop, TestClock, Waker,
 };
@@ -107,6 +107,7 @@ impl Runtime {
         };
         let mut isolate =
             Isolate::new_with(config, opts.exec).map_err(|e| RtError::Isolate(e.to_string()))?;
+        isolate.set_lazy_eval_hooks(lazy_hooks(opts.lazy_eval));
         trace.mark("isolate");
         isolate.register_host_function("print", 1, globals::print);
         isolate.register_host_function("gc", 0, globals::gc);
@@ -736,6 +737,39 @@ mod tests {
             let _ = tx.send(run());
         });
         rx
+    }
+
+    /// A1 EVAL-LAZY, the R2 probe: an inner function that BytecodeGen does not support throws at
+    /// the eval in an eager runtime, and at the first call in a lazy one. The default of
+    /// [`RuntimeOptions`] is `LazyEval::DEFAULT`.
+    #[test]
+    fn the_default_reaches_eval() {
+        use ep9_frontend::LazyEval;
+
+        let code = "let r = 'eager'; \
+                    try { (0, eval)('function g() { class C { accessor x = 1 } }' + ' '.repeat(65536)); \
+                          r = 'no error'; try { g() } catch (e) { r = 'lazy' } } catch (e) {} \
+                    print(r);";
+        let mut cases = vec![(None, LazyEval::DEFAULT)];
+        cases.extend(LazyEval::ALL.map(|l| (Some(l), l)));
+        for (set, l) in cases {
+            let (status, out) = on_thread(move || {
+                let buf = Arc::new(Mutex::new(Vec::new()));
+                let mut o = opts(code, &buf);
+                if let Some(l) = set {
+                    o.lazy_eval = l;
+                }
+                let mut rt = Runtime::new(o).expect("a runtime");
+                let _g = guard(&mut rt);
+                (rt.run_main(), text(&buf))
+            });
+            let want = if l.eval_mode().is_some() {
+                "lazy\n"
+            } else {
+                "eager\n"
+            };
+            assert_eq!((status, out.as_str()), (0, want), "{set:?}");
+        }
     }
 
     /// R1, the e2e: JS timers run while the loop serves a socket; the run ends when both are

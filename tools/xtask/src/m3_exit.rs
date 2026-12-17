@@ -552,6 +552,26 @@ fn t262_fresh(root: &Path, j: &Json) -> Result<String, String> {
         })
 }
 
+/// A1 EVAL-LAZY (review finding F3): the gate reads a run in the default `--lazy-eval` mode of
+/// its own engine. The rule names no mode, so a change of the default does not change it. A JSON
+/// with neither field is older than the switch, when every eval unit was eager: accepted.
+fn default_lazy_eval(j: &Json) -> Result<(), String> {
+    let field = |k: &str| j.get(k).filter(|v| !matches!(v, Json::Null));
+    let word = |v: Option<&Json>| match v {
+        None => "missing".to_string(),
+        Some(v) => v.str().unwrap_or("not a string").to_string(),
+    };
+    match (field("lazy_eval"), field("lazy_eval_default")) {
+        (None, None) => Ok(()),
+        (Some(run), Some(default)) if run.str().is_some() && run.str() == default.str() => Ok(()),
+        (run, default) => Err(format!(
+            "lazy eval: the run has lazy_eval {}, its engine's default is {}; the gate reads a run in the default mode",
+            word(run),
+            word(default)
+        )),
+    }
+}
+
 /// The gate build (X3) and the checkout of a run: OPEN reasons.
 fn build_and_checkout(c: &Ctx, j: &Json, why: &mut Vec<String>) -> Status {
     let mut status = Status::Pass;
@@ -569,6 +589,10 @@ fn build_and_checkout(c: &Ctx, j: &Json, why: &mut Vec<String>) -> Status {
             s("feedback"),
             if jit_feature { "yes" } else { "no" }
         ));
+    }
+    if let Err(e) = default_lazy_eval(j) {
+        status = Status::Open;
+        why.push(e);
     }
     match &c.pin {
         None => {
@@ -1800,6 +1824,72 @@ mod tests {
         let mut x = arg("--exec", &a).to_vec();
         x.extend(arg("--exec", &b));
         assert!(run(&opts(&r, &x)).unwrap_err().contains("two runs"));
+    }
+
+    /// A1 EVAL-LAZY, F3: items 1 and 4 read a run in the default `--lazy-eval` mode of its engine
+    /// only. The words are the runner's; no case depends on which one is the default.
+    #[test]
+    fn a_run_in_another_lazy_eval_mode_is_open() {
+        let r = repo("lazy-eval");
+        let with = |base: &str, fields: &str| {
+            base.replace("\"skipped\":", &format!("{fields}\"skipped\":"))
+        };
+        let both = |run: &str, default: &str| {
+            format!("\"lazy_eval\":\"{run}\",\"lazy_eval_default\":\"{default}\",")
+        };
+        let cases = [
+            ("old", String::new(), None),
+            ("on", both("on", "on"), None),
+            ("off", both("off", "off"), None),
+            (
+                "force",
+                both("force", "on"),
+                Some("lazy_eval force, its engine's default is on"),
+            ),
+            (
+                "other",
+                both("on", "off"),
+                Some("lazy_eval on, its engine's default is off"),
+            ),
+            (
+                "no-default",
+                "\"lazy_eval\":\"on\",".into(),
+                Some("default is missing"),
+            ),
+            (
+                "no-mode",
+                "\"lazy_eval_default\":\"on\",".into(),
+                Some("lazy_eval missing"),
+            ),
+            (
+                "number",
+                "\"lazy_eval\":1,\"lazy_eval_default\":1,".into(),
+                Some("not a string"),
+            ),
+        ];
+        let exec = exec_json(&r, MAC, &[], &[], None);
+        let skip = ["test/language/comments/S7.4_A5.js"];
+        let gc = exec_json(&r, MAC, &["test/language/l0.js"], &skip, Some("gc"));
+        for (name, fields, want) in cases {
+            let p = input(&r, &format!("{name}.json"), &with(&exec, &fields));
+            let c = run(&opts(&r, &arg("--exec", &p))).unwrap().cells[0][0].clone();
+            let g = input(&r, &format!("{name}-gc.json"), &with(&gc, &fields));
+            let mut a = arg("--exec-gc", &g).to_vec();
+            a.extend(["--gc-form".into(), "M3X-GC-FORM".into()]);
+            let g = run(&opts_form(&r, &a)).unwrap().cells[3][0].clone();
+            match want {
+                None => {
+                    assert_eq!(c.status, Status::Pass, "{name}: {}", c.evidence);
+                    assert_eq!(g.status, Status::Pass, "{name}: {}", g.evidence);
+                }
+                Some(text) => {
+                    assert_eq!(c.status, Status::Open, "{name}: {}", c.evidence);
+                    assert!(c.evidence.contains(text), "{name}: {}", c.evidence);
+                    assert_eq!(g.status, Status::Open, "{name}: {}", g.evidence);
+                    assert!(g.evidence.contains(text), "{name}: {}", g.evidence);
+                }
+            }
+        }
     }
 
     #[test]

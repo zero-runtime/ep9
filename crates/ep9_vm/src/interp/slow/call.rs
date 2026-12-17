@@ -141,7 +141,7 @@ fn do_call(cx: &mut Cx, fp: *mut u64, s: &CallSite, acc: u64) -> Res<u64> {
         let Ok(argc) = u32::try_from(args.len()) else {
             return stack_overflow(cx);
         };
-        let fi = object::function_info(callee);
+        let mut fi = object::function_info(callee);
         if fi.host.is_some() {
             let r = call::call_host(
                 cx,
@@ -172,7 +172,14 @@ fn do_call(cx: &mut Cx, fp: *mut u64, s: &CallSite, acc: u64) -> Res<u64> {
             return Ok(r);
         }
         if !runs_bytecode(fi) {
-            return construct_native_cold(cx, fp, s, callee, new_target, &args); // D25; 7 words max (MC-w37-5)
+            if fi.slot.kind_byte() == crate::dispatch::LAZY {
+                // A1 EVAL-LAZY (`lazy_eval.rs`): a GC point as `count_call` below, before the
+                // receiver exists, so the receiver is made for the eager unit's function.
+                fi = crate::lazy_eval::resolve(cx, callee)?;
+            }
+            if !runs_bytecode(fi) {
+                return construct_native_cold(cx, fp, s, callee, new_target, &args); // D25; 7 words max (MC-w37-5)
+            }
         }
         // GC point, before `this` exists: the callee and the arguments are in caller
         // registers (a bound callee's target and bound arguments are reachable from it),
@@ -235,7 +242,7 @@ fn do_call(cx: &mut Cx, fp: *mut u64, s: &CallSite, acc: u64) -> Res<u64> {
     let Ok(argc) = u32::try_from(args.len()) else {
         return stack_overflow(cx);
     };
-    let fi = object::function_info(callee);
+    let mut fi = object::function_info(callee);
     if fi.host.is_some() {
         let r = call::call_host(
             cx,
@@ -290,7 +297,13 @@ fn do_call(cx: &mut Cx, fp: *mut u64, s: &CallSite, acc: u64) -> Res<u64> {
         });
     }
     if !runs_bytecode(fi) {
-        return call_native_cold(cx, fp, s, callee, this, argc, &args); // MC-w30-2
+        if fi.slot.kind_byte() == crate::dispatch::LAZY {
+            // A1 EVAL-LAZY (`lazy_eval.rs`): a GC point as `count_call` below.
+            fi = crate::lazy_eval::resolve(cx, callee)?;
+        }
+        if !runs_bytecode(fi) {
+            return call_native_cold(cx, fp, s, callee, this, argc, &args); // MC-w30-2
+        }
     }
     // GC point: the callee, the receiver and the arguments are in caller registers (for a
     // bound callee: its target, bound `this` and bound arguments are reachable from it).

@@ -14,12 +14,15 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use ep9_frontend::LazyEval;
+
 mod agent;
 mod exec;
 mod expect;
 mod frontmatter;
 mod index;
 mod json;
+mod lazy;
 mod parse;
 mod pool;
 mod provenance;
@@ -28,6 +31,7 @@ mod suite;
 /// The target triple this binary was built for (from build.rs).
 const TRIPLE: &str = env!("EP9_TARGET_TRIPLE");
 
+/// [`usage_text`] adds the lines of `--lazy-eval`.
 const USAGE: &str = "\
 usage: ep9-test262 <command> [flags]
 
@@ -85,7 +89,7 @@ fn default_threads() -> usize {
 }
 
 fn usage_error(msg: &str) -> ExitCode {
-    eprintln!("ep9-test262: {msg}\n\n{USAGE}");
+    eprintln!("ep9-test262: {msg}\n\n{}", usage_text());
     ExitCode::from(2)
 }
 
@@ -132,7 +136,7 @@ fn main() -> ExitCode {
             Err(e) => usage_error(&e),
         },
         "-h" | "--help" | "help" => {
-            print!("{USAGE}");
+            print!("{}", usage_text());
             ExitCode::SUCCESS
         }
         other => usage_error(&format!("unknown command {other:?}")),
@@ -375,6 +379,7 @@ fn parse_exec_args(args: &[String]) -> Result<(exec::Options, ep9_tier::TierFlag
         causes: 20,
         filters: Vec::new(),
         triple: TRIPLE,
+        lazy_eval: LazyEval::DEFAULT,
     };
     let mut it = args.iter();
     let mut feedback_given = None;
@@ -394,6 +399,7 @@ fn parse_exec_args(args: &[String]) -> Result<(exec::Options, ep9_tier::TierFlag
             "--feedback" => feedback_given = Some(feedback(value(arg, &mut it)?)?),
             "--causes" => opts.causes = count(arg, value(arg, &mut it)?)? as usize,
             "--force-tier" => tier.force = force_tier(value(arg, &mut it)?)?,
+            "--lazy-eval" => opts.lazy_eval = lazy_eval(value(arg, &mut it)?)?,
             "--verbose" => opts.verbose = true,
             "--progress" => opts.progress = true,
             other if other.starts_with("--") => return Err(format!("unknown flag {other:?}")),
@@ -424,6 +430,26 @@ fn parse_exec_args(args: &[String]) -> Result<(exec::Options, ep9_tier::TierFlag
     Ok((opts, tier))
 }
 
+/// The usage text: [`USAGE`] with the lines of `exec --lazy-eval` before those of `--causes`.
+/// They name the default from [`LazyEval::DEFAULT`], never by hand.
+fn usage_text() -> String {
+    let lazy = format!(
+        "          --lazy-eval <mode>  eval code compiles its inner functions at their first call:
+                            off, on (eval code of {} KiB or more whose top level makes no
+                            call) or force (all eval code and Function() bodies); default: {}
+",
+        LazyEval::MIN_TEXT / 1024,
+        LazyEval::DEFAULT.name()
+    );
+    let before = "          --causes ";
+    USAGE.replacen(before, &format!("{lazy}{before}"), 1)
+}
+
+fn lazy_eval(v: &str) -> Result<LazyEval, String> {
+    LazyEval::from_name(v)
+        .ok_or_else(|| format!("bad --lazy-eval value {v:?} (one of: off, on, force)"))
+}
+
 fn parse_worker_args(
     args: &[String],
 ) -> Result<(exec::WorkerOptions, ep9_tier::TierFlags), String> {
@@ -433,6 +459,7 @@ fn parse_worker_args(
         gc_stress: 0,
         feedback_threshold: ep9_vm::IsolateConfig::DEFAULT_FEEDBACK_THRESHOLD,
         exec: ep9_vm::ExecOptions::default(),
+        lazy_eval: LazyEval::DEFAULT,
     };
     let mut it = args.iter();
     let mut preset_given = opts.exec.preset();
@@ -455,6 +482,7 @@ fn parse_worker_args(
             "--preset" => preset_given = preset(value(arg, &mut it)?)?,
             "--feedback" => feedback_given = Some(feedback(value(arg, &mut it)?)?),
             "--force-tier" => tier.force = force_tier(value(arg, &mut it)?)?,
+            "--lazy-eval" => opts.lazy_eval = lazy_eval(value(arg, &mut it)?)?,
             other => return Err(format!("unknown argument {other:?}")),
         }
     }
@@ -647,6 +675,24 @@ mod tests {
         assert_eq!(w.exec.feedback_mode(), Feedback::FULL);
         assert!(parse_exec_args(&strings(&["--feedback", "jit"])).is_err());
         assert!(parse_worker_args(&strings(&["--feedback"])).is_err());
+    }
+
+    /// `--lazy-eval` (A1 EVAL-LAZY): off, on or force, for the parent and its workers; the
+    /// default of the engine with no flag. The usage text names that default.
+    #[test]
+    fn lazy_eval_reaches_exec_and_worker() {
+        let default = LazyEval::DEFAULT;
+        assert_eq!(parse_exec_args(&[]).unwrap().lazy_eval, default);
+        assert_eq!(parse_worker_args(&[]).unwrap().lazy_eval, default);
+        let line = format!("Function() bodies); default: {}\n", default.name());
+        assert_eq!(usage_text().matches(&line).count(), 1, "{}", usage_text());
+        for l in LazyEval::ALL {
+            let args = strings(&["--lazy-eval", l.name()]);
+            assert_eq!(parse_exec_args(&args).unwrap().lazy_eval, l);
+            assert_eq!(parse_worker_args(&args).unwrap().lazy_eval, l);
+        }
+        assert!(parse_exec_args(&strings(&["--lazy-eval", "yes"])).is_err());
+        assert!(parse_worker_args(&strings(&["--lazy-eval"])).is_err());
     }
 
     /// `--preset` (M5-P0-ORCH-10): jit or jitless, for the parent and its workers; a preset

@@ -32,7 +32,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use ep9_bytecode::{EvalContext, FunctionCtorKind};
-use ep9_frontend::{CodegenError, CompileError, CompileOptions, SourceOpts, Strictness};
+use ep9_frontend::{CodegenError, CompileError, CompileOptions, LazyEval, SourceOpts, Strictness};
 use ep9_heap::HeapConfig;
 use ep9_vm::{
     Args, CompileFailure, CompileResult, CompilerHooks, Cx, Exception, ExecOptions, Feedback,
@@ -42,7 +42,7 @@ use ep9_vm::{
 use crate::frontmatter::{self, Meta};
 use crate::parse::{Mode, STRICT_PREFIX, modes};
 use crate::suite::{self, TestFile};
-use crate::{agent, expect, json, provenance};
+use crate::{agent, expect, json, lazy, provenance};
 
 /// Native stack of the thread that runs the isolates in a worker (the CLI uses the same).
 pub(crate) const RUN_STACK_BYTES: usize = 64 << 20;
@@ -89,6 +89,8 @@ pub struct Options {
     /// Path prefixes relative to the test262 root. Empty = everything.
     pub filters: Vec<String>,
     pub triple: &'static str,
+    /// `--lazy-eval`: the lazy compiler hooks of every isolate (`lazy.rs`).
+    pub lazy_eval: LazyEval,
 }
 
 pub struct WorkerOptions {
@@ -97,6 +99,8 @@ pub struct WorkerOptions {
     pub gc_stress: u32,
     pub feedback_threshold: u32,
     pub exec: ExecOptions,
+    /// `--lazy-eval`.
+    pub lazy_eval: LazyEval,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -598,7 +602,7 @@ fn hook_compile_script(source: &str) -> CompileResult {
 }
 
 /// A front-end error as the VM's [`CompileFailure`] (the message without a position).
-fn hook_failure(e: CodegenError) -> CompileFailure {
+pub(crate) fn hook_failure(e: CodegenError) -> CompileFailure {
     match e {
         CodegenError::Compile(CompileError::Syntax(errors)) => {
             CompileFailure::Syntax(errors.first().message.clone())
@@ -640,6 +644,7 @@ impl RunCtx<'_> {
         for (name, length, f) in HOST_FUNCTIONS {
             iso.register_host_function(name, length, f);
         }
+        iso.set_lazy_eval_hooks(lazy::hooks(self.opts.lazy_eval));
         Ok(iso)
     }
 
@@ -1622,6 +1627,8 @@ pub fn run(opts: &Options, tier: ep9_tier::TierFlags) -> ExitCode {
         opts.preset.name().into(),
         "--feedback".into(),
         opts.feedback.name().into(),
+        "--lazy-eval".into(),
+        opts.lazy_eval.name().into(),
     ];
     if tier.force {
         worker_args.extend(["--force-tier".into(), "baseline".into()]);
@@ -1696,7 +1703,7 @@ pub fn run(opts: &Options, tier: ep9_tier::TierFlags) -> ExitCode {
 
     let exec = exec_options(opts.preset, opts.feedback);
     println!(
-        "ep9-test262 exec: {} tests, {} worker processes, target {}, mode {}, feedback {}, timeout {:?}{}{}{}",
+        "ep9-test262 exec: {} tests, {} worker processes, target {}, mode {}, feedback {}, timeout {:?}{}{}{}{}",
         results.len(),
         threads,
         opts.triple,
@@ -1717,6 +1724,11 @@ pub fn run(opts: &Options, tier: ep9_tier::TierFlags) -> ExitCode {
             ", forced tier baseline"
         } else {
             ""
+        },
+        if opts.lazy_eval == LazyEval::DEFAULT {
+            String::new()
+        } else {
+            format!(", lazy-eval {}", opts.lazy_eval.name())
         }
     );
     println!("  test262: {}", root.display());
@@ -1929,11 +1941,15 @@ fn summary_json(
     );
     let _ = write!(
         out,
-        ",\"workers\":{},\"timeout_ms\":{},\"gc_stress\":{},\"feedback_threshold\":{},\"skipped\":{}",
+        ",\"workers\":{},\"timeout_ms\":{},\"gc_stress\":{},\"feedback_threshold\":{},\"lazy_eval\":\"{}\",\"lazy_eval_default\":\"{}\",\"skipped\":{}",
         opts.threads,
         opts.timeout.as_millis(),
         opts.gc_stress,
         opts.feedback_threshold,
+        // The mode of this run and the engine's default: the m3-exit gate reads a run only
+        // when they are equal. Before "skipped": tests read it and "skipped_paths" side by side.
+        opts.lazy_eval.name(),
+        LazyEval::DEFAULT.name(),
         skipped.len(),
     );
     // The skipped tests by path, sorted (`cargo xtask m0-exit` item 6 compares them with the

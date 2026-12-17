@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use ep9_frontend::LazyEval;
 use ep9_heap::HeapConfig;
 use ep9_vm::{Dispatch, ExecOptions, IsolateConfig};
 
@@ -18,6 +19,10 @@ pub struct RuntimeOptions {
     pub dispatch: Dispatch,
     /// `IsolateConfig::feedback_threshold`.
     pub feedback_threshold: u32,
+    /// The lazy compiler hooks of the isolate (A1 EVAL-LAZY): when the inner functions of eval
+    /// code and of `Function()` bodies compile. No execution mode: a program sees it only in R2,
+    /// an unsupported construct that throws at the first call, not at the eval.
+    pub lazy_eval: LazyEval,
     /// The native stack of the isolate thread that [`run`](crate::run) spawns, in MiB.
     pub stack_mib: usize,
     pub entry: Entry,
@@ -43,6 +48,7 @@ impl Default for RuntimeOptions {
             heap: HeapConfig::default(),
             dispatch: Dispatch::DEFAULT,
             feedback_threshold: IsolateConfig::DEFAULT_FEEDBACK_THRESHOLD,
+            lazy_eval: LazyEval::DEFAULT,
             stack_mib: 64,
             entry: Entry::Eval {
                 code: String::new(),
@@ -123,6 +129,7 @@ mod tests {
             o.feedback_threshold,
             IsolateConfig::DEFAULT_FEEDBACK_THRESHOLD
         );
+        assert_eq!(o.lazy_eval, LazyEval::DEFAULT);
         assert_eq!(o.stack_mib, 64);
         assert_eq!(o.heap.gc_stress, 0);
         assert_eq!(

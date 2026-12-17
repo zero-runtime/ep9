@@ -253,3 +253,47 @@ pub(crate) fn import_meta_hook_of(rt: &Runtime) -> Option<ImportMetaHook> {
 pub(crate) fn meta_hook_count() -> usize {
     META_HOOKS.with_borrow(Vec::len)
 }
+
+// Here, so that no cited line above moves.
+use crate::compiler::LazyEvalHooks;
+
+/// One isolate's lazy compiler hooks (A1 EVAL-LAZY): the [`Entry`] form.
+struct LazyEntry {
+    id: u64,
+    alive: Weak<Shared>,
+    hooks: &'static LazyEvalHooks,
+}
+
+std::thread_local! {
+    /// The lazy compiler hooks of the isolates of this thread: the [`HOOKS`] table form (key
+    /// `Runtime::id`, dead entries dropped at a set). Holds no Value.
+    static LAZY_HOOKS: RefCell<Vec<LazyEntry>> = const { RefCell::new(Vec::new()) };
+}
+
+impl Isolate {
+    /// Sets the lazy compiler hooks of this isolate (A1 EVAL-LAZY). An isolate starts with none
+    /// (`None`: every unit is eager), because `ep9_vm` links no front end: a host that wants
+    /// the engine default sets the hooks of `ep9_frontend::LazyEval::DEFAULT`. With hooks,
+    /// eval code and (with `compile_function`) `Function()` texts compile through them; a unit
+    /// they mark `lazy` runs function 0, and each closure it made compiles the same input with
+    /// the eager hook of
+    /// [`IsolateConfig::compiler`](crate::IsolateConfig::compiler) at its first call (the
+    /// errors of that compile are thrown at each call of such a closure). A text whose shim
+    /// form holds U+FDD0 always takes the eager hook. Replaces the hooks set before.
+    pub fn set_lazy_eval_hooks(&mut self, hooks: Option<&'static LazyEvalHooks>) {
+        let id = self.rt.id;
+        let alive = Rc::downgrade(&self.rt.shared);
+        LAZY_HOOKS.with_borrow_mut(|t| {
+            t.retain(|e| e.id != id && e.alive.strong_count() > 0);
+            if let Some(hooks) = hooks {
+                t.push(LazyEntry { id, alive, hooks });
+            }
+        });
+    }
+}
+
+/// The lazy compiler hooks of `rt`'s isolate, if it has them (one table read: the only new
+/// work of an eval or `Function()` compile with the switch off).
+pub(crate) fn lazy_eval_hooks(rt: &Runtime) -> Option<&'static LazyEvalHooks> {
+    LAZY_HOOKS.with_borrow(|t| t.iter().find(|e| e.id == rt.id).map(|e| e.hooks))
+}

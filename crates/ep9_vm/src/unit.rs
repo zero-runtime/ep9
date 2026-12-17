@@ -117,6 +117,13 @@ pub(crate) struct LoadedUnit {
     consts: Box<[Box<[Slot]>]>,
     roots: Vec<RootId>,
     lines: OnceCell<LineTable>,
+    /// (A1 EVAL-LAZY) The record of a lazy eval unit (its functions other than 0
+    /// are stubs with the `LAZY` slot kind, `lazy_eval.rs`); set once, at the load.
+    pub lazy: OnceCell<Box<crate::lazy_eval::LazyRecord>>,
+    /// (A1 EVAL-LAZY) For the eager unit of a lazy eval unit: the lazy unit's index.
+    /// Contexts that the lazy unit's function 0 made are the eval code's own contexts for the
+    /// eager unit's functions ([`LoadedUnit::same_code`]).
+    pub lazy_twin: Option<u32>,
 }
 
 impl LoadedUnit {
@@ -145,6 +152,8 @@ impl LoadedUnit {
             script_or_module: None,
             lone: OnceCell::new(),
             lines: OnceCell::new(),
+            lazy: OnceCell::new(),
+            lazy_twin: None,
         });
         // SAFETY: the slices live in boxes that the LoadedUnit owns. LoadedUnit has no Drop and
         // nothing removes these ranges (`roots` only records the ids). The Runtime keeps every
@@ -275,6 +284,18 @@ impl LoadedUnit {
     #[cfg(test)]
     pub fn line_table_bytes(&self) -> usize {
         self.lines.get().map_or(0, LineTable::heap_bytes)
+    }
+}
+
+impl LoadedUnit {
+    /// (A1 EVAL-LAZY) Whether `self` and `other` are the same eval code: the same
+    /// unit, or a lazy unit and its eager unit (`lazy_twin`). The private-name walks
+    /// (`slow/lookup.rs` `resolve_private`, `slow/eval.rs` `private_environment`) use it: a
+    /// function of the eager unit runs in contexts that the lazy unit's function 0 made.
+    pub fn same_code(&self, other: &LoadedUnit) -> bool {
+        self.index == other.index
+            || self.lazy_twin == Some(other.index)
+            || other.lazy_twin == Some(self.index)
     }
 }
 

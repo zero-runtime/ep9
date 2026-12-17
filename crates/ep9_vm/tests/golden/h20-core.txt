@@ -950,3 +950,14 @@ embed (not core): pub const CX_REALM: usize
 embed (not core): pub const IC_HANDLER_GLOBAL: i32
 embed (not core): pub const PROFILE_WINDOW_FLOOR: i64
 embed (not core): pub const REALM_GLOBAL_LEXICAL: u32
+embed (not core): #[derive(Clone, Copy, Debug)] pub struct LazyEvalHooks { one line per pub field }
+embed (not core): #[derive(Clone, Debug, PartialEq, Eq)] pub struct LazyUnit { one line per pub field }
+embed (not core): LazyEvalHooks field 00: pub compile_eval: fn(source: &str, ctx: &EvalContext) -> LazyCompileResult
+embed (not core): LazyEvalHooks field 01: pub compile_function: Option<fn(kind: FunctionCtorKind, params: &str, body: &str) -> LazyCompileResult>
+embed (not core): LazyUnit field 00: pub unit: VerifiedUnit
+embed (not core): LazyUnit field 01: pub lazy: bool
+embed (not core): impl Isolate :: pub fn set_lazy_eval_hooks(&mut self, Option<&'static LazyEvalHooks>)
+embed (not core): pub type LazyCompileResult = Result<LazyUnit, CompileFailure>
+path: ep9_vm::LazyCompileResult = compiler::LazyCompileResult
+path: ep9_vm::LazyEvalHooks = compiler::LazyEvalHooks
+path: ep9_vm::LazyUnit = compiler::LazyUnit

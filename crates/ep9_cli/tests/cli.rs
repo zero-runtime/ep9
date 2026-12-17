@@ -27,6 +27,35 @@ fn ep9_env(args: &[&str], env: &[(&str, &str)]) -> Out {
     }
 }
 
+/// A1 EVAL-LAZY, the probe of rule R2: an inner function that BytecodeGen does not support
+/// throws at the eval when the text compiles eagerly, and at the first call when it compiles
+/// lazily. `Function()` is lazy only with `force`. No flag = `LazyEval::DEFAULT`.
+#[test]
+fn the_default_reaches_eval() {
+    use ep9_frontend::LazyEval;
+
+    let probe = "function probe(make) {\n\
+        let g; try { g = make() } catch (e) { return 'eager' }\n\
+        try { g() } catch (e) { return 'lazy' } return 'no error' }\n\
+        const body = 'class C { accessor x = 1 }' + ' '.repeat(65536);\n\
+        print(probe(() => { (0, eval)('function g() {' + body + '}'); return g }),\n\
+              probe(() => Function(body)));";
+    let mut cases = vec![(vec!["-e", probe], LazyEval::DEFAULT)];
+    for l in LazyEval::ALL {
+        cases.push((vec!["--lazy-eval", l.name(), "-e", probe], l));
+    }
+    for (args, l) in cases {
+        let word = |lazy: bool| if lazy { "lazy" } else { "eager" };
+        let want = format!(
+            "{} {}\n",
+            word(l.eval_mode().is_some()),
+            word(l.function_mode().is_some())
+        );
+        let o = ep9_guarded(&args);
+        assert_eq!((o.code, o.stdout), (Some(0), want), "{l:?}: {}", o.stderr);
+    }
+}
+
 #[test]
 fn eval_prints_and_exits_0() {
     let o = ep9(&[

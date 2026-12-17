@@ -890,6 +890,7 @@ ep9_vm::Isolate :: impl Isolate :: fn register_host_function(&mut self, &str, u3
 ep9_vm::Isolate :: impl Isolate :: fn set_can_block(&mut self, bool)
 ep9_vm::Isolate :: impl Isolate :: fn set_compile_strings_hook(&mut self, core::option::Option<for<'s> fn(&mut Cx<'s>, &[alloc::string::String], &str, bool) -> ep9_value::JsResult<()>>)
 ep9_vm::Isolate :: impl Isolate :: fn set_import_meta_hook(&mut self, core::option::Option<for<'s> fn(&mut Cx<'s>, Local<'s, JsObject>, &str) -> ep9_value::JsResult<()>>)
+ep9_vm::Isolate :: impl Isolate :: fn set_lazy_eval_hooks(&mut self, core::option::Option<&'static LazyEvalHooks>)
 ep9_vm::Isolate :: impl Isolate :: fn string_view(&mut self, ep9_value::value::Value) -> core::option::Option<JsStr<'_>>
 ep9_vm::Isolate :: impl Isolate :: fn take_unhandled_rejections(&mut self) -> alloc::vec::Vec<Exception>
 ep9_vm::Isolate :: impl Isolate :: fn terminate_handle(&self) -> TerminateHandle
@@ -990,6 +991,26 @@ ep9_vm::JsonText :: impl core::fmt::Debug for JsonText
 ep9_vm::JsonText :: impl core::marker::Send for JsonText (auto)
 ep9_vm::JsonText :: impl core::marker::Sync for JsonText (auto)
 ep9_vm::JsonText :: struct JsonText { .. }
+ep9_vm::LazyCompileResult :: type LazyCompileResult = core::result::Result<LazyUnit, CompileFailure>
+ep9_vm::LazyEvalHooks :: field compile_eval: fn(&str, &ep9_bytecode::eval_context::EvalContext) -> LazyCompileResult
+ep9_vm::LazyEvalHooks :: field compile_function: core::option::Option<fn(ep9_bytecode::eval_context::FunctionCtorKind, &str, &str) -> LazyCompileResult>
+ep9_vm::LazyEvalHooks :: impl core::clone::Clone for LazyEvalHooks
+ep9_vm::LazyEvalHooks :: impl core::clone::TrivialClone for LazyEvalHooks
+ep9_vm::LazyEvalHooks :: impl core::fmt::Debug for LazyEvalHooks
+ep9_vm::LazyEvalHooks :: impl core::marker::Copy for LazyEvalHooks
+ep9_vm::LazyEvalHooks :: impl core::marker::Send for LazyEvalHooks (auto)
+ep9_vm::LazyEvalHooks :: impl core::marker::Sync for LazyEvalHooks (auto)
+ep9_vm::LazyEvalHooks :: struct LazyEvalHooks {}
+ep9_vm::LazyUnit :: field lazy: bool
+ep9_vm::LazyUnit :: field unit: ep9_bytecode::unit::VerifiedUnit
+ep9_vm::LazyUnit :: impl core::clone::Clone for LazyUnit
+ep9_vm::LazyUnit :: impl core::cmp::Eq for LazyUnit
+ep9_vm::LazyUnit :: impl core::cmp::PartialEq for LazyUnit
+ep9_vm::LazyUnit :: impl core::fmt::Debug for LazyUnit
+ep9_vm::LazyUnit :: impl core::marker::Send for LazyUnit (auto)
+ep9_vm::LazyUnit :: impl core::marker::StructuralPartialEq for LazyUnit
+ep9_vm::LazyUnit :: impl core::marker::Sync for LazyUnit (auto)
+ep9_vm::LazyUnit :: struct LazyUnit {}
 ep9_vm::Local :: #[repr(transparent)] struct Local<'s, T = JsValue> { .. }
 ep9_vm::Local :: impl<'s, T = JsValue> !core::marker::Send for Local<'s, T> (auto)
 ep9_vm::Local :: impl<'s, T = JsValue> !core::marker::Sync for Local<'s, T> (auto)

@@ -31,7 +31,7 @@ use ep9_value::{JsResult, Throw};
 
 use super::{Args, Cx, JsFunction, JsString, Local};
 use crate::builtins::{self, IntrinsicId};
-use crate::compiler::{CompileFailure, CompileResult, CompilerHooks};
+use crate::compiler::{CompileFailure, CompileResult, CompilerHooks, LazyCompileResult};
 use crate::eval_cache::{self, Compiled, EvalSite, Form, Key, calling_function};
 use crate::frame::{HOLE, UNDEFINED};
 use crate::runtime::{ErrorKind, Root};
@@ -276,7 +276,14 @@ impl<'s> Cx<'s> {
         };
         let strings: (&[String], &str, bool) = (&[], text, site.is_some());
         let pieces = [Piece::Shim(text)];
-        self.compile_cached(strings, form, text, &pieces, |h| {
+        // A1 EVAL-LAZY: the lazy hook, if the isolate has one and the text has no U+FDD0.
+        let lazy = crate::host::lazy_eval_hooks(self.rt())
+            .filter(|_| !text.contains(SHIM_ESC))
+            .map(|h| (h.compile_eval as usize, move || (h.compile_eval)(text, ctx)));
+        let lazy = lazy
+            .as_ref()
+            .map(|(a, f)| (*a, f as &dyn Fn() -> LazyCompileResult));
+        self.compile_cached(strings, form, text, &pieces, lazy, |h| {
             (h.compile_eval)(text, ctx)
         })
     }
@@ -303,7 +310,16 @@ impl<'s> Cx<'s> {
             Piece::Shim(body),
             Piece::Glue("\n})"),
         ];
-        self.compile_cached((strings, body, false), form, body, &pieces, |h| {
+        // A1 EVAL-LAZY: the lazy hook, if the isolate has one with `compile_function` and
+        // neither text has U+FDD0.
+        let lazy = crate::host::lazy_eval_hooks(self.rt())
+            .and_then(|h| h.compile_function)
+            .filter(|_| !params.contains(SHIM_ESC) && !body.contains(SHIM_ESC))
+            .map(|c| (c as usize, move || c(kind, params, body)));
+        let lazy = lazy
+            .as_ref()
+            .map(|(a, f)| (*a, f as &dyn Fn() -> LazyCompileResult));
+        self.compile_cached((strings, body, false), form, body, &pieces, lazy, |h| {
             (h.compile_function)(kind, params, body)
         })
     }
@@ -328,35 +344,59 @@ impl<'s> Cx<'s> {
     /// [`lone_units`] of `pieces` (SHIM-TOSTRING). A hit shares the list of the kept unit:
     /// the key holds `form` and `text`, so the pieces and the unit are the same (Codex r1 C2:
     /// before, each hit kept a new list for the isolate's life). GC point (the host hook).
+    ///
+    /// (A1 EVAL-LAZY) `lazy`: the address and the call of the isolate's lazy hook
+    /// for this input (`None`: off, or a text with U+FDD0). With it, the hook part of the key
+    /// is the lazy hook's address and the lazy hook compiles; a unit it marks `lazy`, or a
+    /// hit on a kept lazy unit, gives `Compiled::lazy` (the record, `lazy_eval.rs`).
     fn compile_cached<'a>(
         &mut self,
         strings: (&[String], &str, bool),
         form: Form<'a>,
         text: &'a str,
         pieces: &[Piece<'_>],
+        lazy: Option<(usize, &dyn Fn() -> LazyCompileResult)>,
         compile: impl FnOnce(&CompilerHooks) -> CompileResult,
     ) -> JsResult<Compiled<'a>> {
+        use crate::lazy_eval::{LazyInput, LazyRecord};
         let rt = self.rt();
         let mut keep = None;
         let mut hit = None;
+        // The realm and script parts of the key of a lazy unit.
+        let mut lazy_at: Option<(u64, u32)> = None;
         let unit = self.compile_with(Some(strings), |hooks| {
-            if !crate::call::human_fast_paths(rt) {
-                return compile(hooks);
-            }
-            let (hook, script) = match form {
-                Form::Direct { function, .. } => (hooks.compile_eval as usize, function.0),
-                Form::Indirect => (hooks.compile_eval as usize, eval_cache::nearest_script(rt)),
-                Form::Function { .. } => (
-                    hooks.compile_function as usize,
-                    eval_cache::nearest_script(rt),
-                ),
+            let script = || match form {
+                Form::Direct { function, .. } => function.0,
+                Form::Indirect | Form::Function { .. } => eval_cache::nearest_script(rt),
             };
-            let key = Key::new(form, text, rt.root(Root::Realm), script, hook);
-            if let Some((unit, lone)) = eval_cache::get(rt, &key) {
+            // The lazy hook's unit, and the record's place when it is lazy.
+            let run = |at: &mut Option<(u64, u32)>, place: (u64, u32)| match lazy {
+                Some((_, f)) => f().map(|r| {
+                    if r.lazy {
+                        *at = Some(place);
+                    }
+                    r.unit
+                }),
+                None => compile(hooks),
+            };
+            if !crate::call::human_fast_paths(rt) {
+                return run(&mut lazy_at, (rt.root(Root::Realm), script()));
+            }
+            let hook = match (lazy, form) {
+                (Some((a, _)), _) => a,
+                (None, Form::Direct { .. } | Form::Indirect) => hooks.compile_eval as usize,
+                (None, Form::Function { .. }) => hooks.compile_function as usize,
+            };
+            let (realm, script) = (rt.root(Root::Realm), script());
+            let key = Key::new(form, text, realm, script, hook);
+            if let Some((unit, lone, was_lazy)) = eval_cache::get(rt, &key) {
                 hit = Some(lone);
+                if was_lazy {
+                    lazy_at = Some((realm, script));
+                }
                 return Ok(unit);
             }
-            let unit = compile(hooks)?;
+            let unit = run(&mut lazy_at, (realm, script))?;
             keep = Some(key);
             Ok(unit)
         })?;
@@ -364,7 +404,32 @@ impl<'s> Cx<'s> {
             Some(lone) => lone,
             None => lone_units(unit.source.as_deref(), pieces),
         };
-        Ok(Compiled { unit, keep, lone })
+        let lazy = lazy_at.map(|(realm, script)| {
+            let input = match form {
+                Form::Direct {
+                    ctx,
+                    function,
+                    position,
+                } => LazyInput::Direct {
+                    ctx: ctx.clone(),
+                    function,
+                    position,
+                },
+                Form::Indirect => LazyInput::Indirect,
+                Form::Function { kind, params } => LazyInput::Function {
+                    kind,
+                    params: params.into(),
+                    body: text.into(),
+                },
+            };
+            LazyRecord::new(input, realm, script)
+        });
+        Ok(Compiled {
+            unit,
+            keep,
+            lone,
+            lazy,
+        })
     }
 
     /// [`Cx::load_entry`] of a [`Compiled`]; after a miss, the eval cache keeps a copy of the
@@ -385,6 +450,14 @@ impl<'s> Cx<'s> {
             // Set once: the unit is new (`load_entry`), and nothing else sets the cell.
             if let Some(lone) = compiled.lone {
                 let _ = u.lone.set(lone);
+            }
+            // A1 EVAL-LAZY: a lazy unit's stubs get the LAZY kind before function 0 runs, so
+            // before any closure of them exists (`lazy_eval.rs` Z1).
+            if let Some(rec) = compiled.lazy {
+                for info in &u.infos[1..] {
+                    info.slot.mark_lazy();
+                }
+                let _ = u.lazy.set(Box::new(rec));
             }
             if let Some(key) = compiled.keep {
                 eval_cache::keep(self.rt(), &key, u.index);
@@ -438,6 +511,7 @@ impl<'s> Cx<'s> {
             unit,
             keep: None,
             lone: Some(lone),
+            lazy: None,
         };
         let f = self.load_kept(
             compiled,

@@ -15,6 +15,7 @@ use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use ep9_frontend::LazyEval;
 use ep9_vm::ExecOptions;
 
 use crate::error::{EXIT_INTERNAL, EXIT_USAGE};
@@ -34,9 +35,11 @@ pub struct Front {
     pub default_port: Option<u16>,
 }
 
-/// The usage text of `front`.
+/// The usage text of `front`. The lines of `--lazy-eval` name the default from
+/// [`LazyEval::DEFAULT`], never by hand.
 fn usage(front: &Front) -> String {
     let program = front.program;
+    let (lazy_kib, lazy_default) = (LazyEval::MIN_TEXT / 1024, LazyEval::DEFAULT.name());
     let default = match front.default_port {
         Some(port) => format!(
             "; default {port}; the
@@ -59,6 +62,9 @@ options:
   --gc-stress[=<n>]    collect garbage before every n-th allocation (default 1) and run the
                        heap verifier after every collection
   --stack-size <MiB>   native stack of the isolate thread (default 64)
+  --lazy-eval <mode>   eval code compiles its inner functions at their first call: off, on
+                       (eval code of {lazy_kib} KiB or more whose top level makes no call) or force
+                       (all eval code and Function() bodies); default: {lazy_default}
   -h, --help           print this text
 
 A file runs in node's format: .mjs an ES module, .cjs CommonJS, .js by the type field of the
@@ -75,6 +81,11 @@ print(...args), gc(); require in CommonJS modules. Built-in modules: node:proces
 node:module, node:timers, node:console.
 "
     )
+}
+
+fn lazy_eval(v: &str) -> Result<LazyEval, String> {
+    LazyEval::from_name(v)
+        .ok_or_else(|| format!("bad --lazy-eval value {v:?} (one of: off, on, force)"))
 }
 
 /// The value of `--port`: decimal digits, 0 to 65535.
@@ -113,6 +124,9 @@ fn parse(front: &Front, argv: &[String]) -> Result<Option<RuntimeOptions>, Strin
             "--module" => module = true,
             "--script" => script = true,
             "--gc-stress" => opts.heap.gc_stress = 1,
+            "--lazy-eval" => {
+                opts.lazy_eval = lazy_eval(it.next().ok_or("--lazy-eval needs a value")?)?;
+            }
             "--stack-size" => {
                 let v = it.next().ok_or("--stack-size needs a value")?;
                 opts.stack_mib = v
@@ -120,6 +134,9 @@ fn parse(front: &Front, argv: &[String]) -> Result<Option<RuntimeOptions>, Strin
                     .ok()
                     .filter(|n| (1..=4096).contains(n))
                     .ok_or_else(|| format!("bad --stack-size value {v:?} (1..=4096)"))?;
+            }
+            a if a.starts_with("--lazy-eval=") => {
+                opts.lazy_eval = lazy_eval(&a["--lazy-eval=".len()..])?;
             }
             "--port" => opts.port = Some(port(it.next().ok_or("--port needs a value")?)?),
             a if a.starts_with("--port=") => opts.port = Some(port(&a["--port=".len()..])?),
@@ -281,6 +298,26 @@ mod tests {
         let port = "port <N> (0: a free port; default 3000; the\n                       \
                     env var PORT sets the default)\n  --gc-stress";
         assert!(text.contains(port), "{text}");
+    }
+
+    /// `--lazy-eval` of both binaries (A1 EVAL-LAZY): no flag = the default of the engine, and a
+    /// flag after the file is the program's.
+    #[test]
+    fn the_lazy_eval_switch() {
+        let mode = |args: &[&str]| {
+            let argv: Vec<String> = args.iter().map(ToString::to_string).collect();
+            let opts = parse(&front("ep9 run", Some(3000)), &argv)?;
+            Ok::<_, String>(opts.expect("no --help").lazy_eval)
+        };
+        assert_eq!(mode(&["a.mjs"]), Ok(LazyEval::DEFAULT));
+        assert_eq!(mode(&["a.mjs", "--lazy-eval=force"]), Ok(LazyEval::DEFAULT));
+        for l in LazyEval::ALL {
+            assert_eq!(mode(&["--lazy-eval", l.name(), "a.mjs"]), Ok(l));
+            let flag = format!("--lazy-eval={}", l.name());
+            assert_eq!(mode(&[&flag, "a.mjs"]), Ok(l));
+        }
+        assert!(mode(&["--lazy-eval"]).is_err());
+        assert!(mode(&["--lazy-eval=yes", "a.mjs"]).is_err());
     }
 
     /// The options of the front reach the runtime as they are (the seat of the T1 options).

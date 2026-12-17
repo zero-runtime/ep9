@@ -2,11 +2,13 @@
 
 use std::path::PathBuf;
 
+use ep9_frontend::LazyEval;
 use ep9_vm::{Dispatch, IsolateConfig};
 
 pub const VERSION_LINE: &str = concat!("ep9 ", env!("CARGO_PKG_VERSION"));
 
-pub const USAGE: &str = "\
+/// [`usage_text`] adds the lines of `--lazy-eval`.
+const USAGE: &str = "\
 usage: ep9 [options] <file.js> | -e <code>
        ep9 run [options] <file> [args...]   (`ep9 run --help`; a script named run: `ep9 ./run`)
        ep9 --version
@@ -59,6 +61,8 @@ pub struct Options {
     pub facts_out: Option<PathBuf>,
     pub gc_stats: GcStatsMode,
     pub stack_mib: usize,
+    /// `--lazy-eval`: the lazy compiler hooks of the isolate (`lazy.rs`).
+    pub lazy_eval: LazyEval,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -111,6 +115,7 @@ fn parse_script(argv: &[String]) -> Result<Command, String> {
         facts_out: None,
         gc_stats: GcStatsMode::Off,
         stack_mib: 64,
+        lazy_eval: LazyEval::DEFAULT,
     };
     let mut tier = Tier::default();
     let mut it = argv.iter();
@@ -145,6 +150,9 @@ fn parse_script(argv: &[String]) -> Result<Command, String> {
             "--gc-stats" => opts.gc_stats = GcStatsMode::Counts,
             "--gc-stats=phases" => opts.gc_stats = GcStatsMode::Phases,
             "--dispatch" => opts.dispatch = dispatch(it.next().ok_or("--dispatch needs a value")?)?,
+            "--lazy-eval" => {
+                opts.lazy_eval = lazy_eval(it.next().ok_or("--lazy-eval needs a value")?)?;
+            }
             "--feedback-threshold" => {
                 let v = it.next().ok_or("--feedback-threshold needs a value")?;
                 opts.feedback_threshold = feedback_threshold(v)?;
@@ -170,6 +178,9 @@ fn parse_script(argv: &[String]) -> Result<Command, String> {
             }
             a if a.starts_with("--dispatch=") => {
                 opts.dispatch = dispatch(&a["--dispatch=".len()..])?;
+            }
+            a if a.starts_with("--lazy-eval=") => {
+                opts.lazy_eval = lazy_eval(&a["--lazy-eval=".len()..])?;
             }
             a if a.starts_with("--facts-out=") => {
                 opts.facts_out = Some(facts_out(&a["--facts-out=".len()..])?);
@@ -226,6 +237,25 @@ pub fn parse(argv: &[String]) -> Result<Command, String> {
         Some((first, rest)) if first == "run" => Ok(Command::Runtime(rest.to_vec())),
         _ => parse_script(argv),
     }
+}
+
+fn lazy_eval(v: &str) -> Result<LazyEval, String> {
+    LazyEval::from_name(v)
+        .ok_or_else(|| format!("bad --lazy-eval value {v:?} (one of: off, on, force)"))
+}
+
+/// The usage text: [`USAGE`] with the lines of `--lazy-eval` before those of `--reprl`. They
+/// name the default from [`LazyEval::DEFAULT`], never by hand.
+pub fn usage_text() -> String {
+    let lazy = format!(
+        "  --lazy-eval <mode>   eval code compiles its inner functions at their first call: off, on
+                       (eval code of {} KiB or more whose top level makes no call) or force
+                       (all eval code and Function() bodies); default: {}
+",
+        LazyEval::MIN_TEXT / 1024,
+        LazyEval::DEFAULT.name()
+    );
+    USAGE.replacen("  --reprl ", &format!("{lazy}  --reprl "), 1)
 }
 
 /// The `--version` text: [`VERSION_LINE`], then the build line `features <list>; preset <name>`
@@ -333,6 +363,13 @@ mod tests {
                 .feedback_threshold,
             u32::MAX
         );
+        assert_eq!(run(&["x.js"]).unwrap().lazy_eval, LazyEval::DEFAULT);
+        for l in LazyEval::ALL {
+            let joined = format!("--lazy-eval={}", l.name());
+            assert_eq!(run(&[&joined, "-e", "1"]).unwrap().lazy_eval, l);
+            let o = run(&["--lazy-eval", l.name(), "x.js"]).unwrap();
+            assert_eq!(o.lazy_eval, l);
+        }
     }
 
     #[test]
@@ -349,6 +386,9 @@ mod tests {
         assert!(run(&["a.js", "--facts-out"]).is_err());
         assert!(run(&["--facts-out=", "a.js"]).is_err());
         assert!(run(&["--module", "--strict", "a.js"]).is_err());
+        assert!(run(&["--lazy-eval", "yes", "a.js"]).is_err());
+        assert!(run(&["--lazy-eval=", "a.js"]).is_err());
+        assert!(run(&["a.js", "--lazy-eval"]).is_err());
         assert_eq!(parse(&["--version".into()]).unwrap(), Command::Version);
         assert_eq!(parse(&["-h".into()]).unwrap(), Command::Help);
         assert_eq!(parse(&["--reprl".into()]).unwrap(), Command::Reprl);
@@ -397,6 +437,15 @@ mod tests {
         ] {
             assert_eq!(run(args).unwrap().source, want);
         }
+    }
+
+    /// The usage text has the `--lazy-eval` lines once, with the default of the engine.
+    #[test]
+    fn the_usage_text_names_the_lazy_eval_default() {
+        let t = usage_text();
+        assert_eq!(t.matches("  --lazy-eval <mode>").count(), 1, "{t}");
+        let default = format!("bodies); default: {}\n  --reprl ", LazyEval::DEFAULT.name());
+        assert!(t.contains(&default), "{t}");
     }
 
     /// Two lines: the version, then the build (the default ep9 has the jit feature and

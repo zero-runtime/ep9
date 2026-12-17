@@ -433,7 +433,7 @@ This section is status. It changes no exit line. A gate change needs the owner's
 |---|---|
 | L0 | records, rows, routes |
 | L2 | gate reads, exit readers, pins |
-| lane L1 | the V8 13.8 levers (§9.3) [2026-12-14: and the eval and `Function()` path of L1 lazy compile (rows R37-LANES, R37-EVAL-LAZY-ORDER)] |
+| lane L1 | the V8 13.8 levers (§9.3) [2026-12-14: and the eval and `Function()` path of L1 lazy compile (rows R37-LANES, R37-EVAL-LAZY-ORDER)] [2026-12-17: the eval part is built (A1 EVAL-LAZY), `docs/research/artifacts/roadmap-r37/a1-eval-lazy-note.md`] |
 | L3 | M5: the baseline tier T1 |
 | L4 | M4 exit 2, 5, 6, 7 (the CORE-owned items) |
 | L5 | M4 exit 1, 3, 4 (the runtime) |

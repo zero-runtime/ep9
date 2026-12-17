@@ -107,6 +107,7 @@ fn run_in(src: &str, dispatch: Dispatch, stress: bool) -> Result<Vec<String>, St
         ..IsolateConfig::default()
     })
     .expect("an isolate");
+    common::lazy_default(&mut iso);
     iso.register_host_function("print", 1, print);
     iso.register_host_function("evalScript", 1, eval_script);
     OUT.with(|o| o.borrow_mut().clear());

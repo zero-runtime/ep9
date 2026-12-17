@@ -41,6 +41,8 @@
 //! collection before every allocation, then the heap verifier). It uses only the scoped
 //! embedder forms (`Isolate::with_cx`, `Cx::run_script`, `Cx::evaluate_script`; H20-Q4).
 
+mod common;
+
 use std::cell::RefCell;
 
 use ep9_bytecode::{EvalContext, FunctionCtorKind};
@@ -281,6 +283,7 @@ fn isolate(dispatch: Dispatch, stress: bool) -> Isolate {
         ..IsolateConfig::default()
     })
     .expect("an isolate");
+    common::lazy_default(&mut iso);
     for (name, length, f) in HOST {
         iso.register_host_function(name, length, f);
     }

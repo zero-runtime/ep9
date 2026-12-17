@@ -163,6 +163,7 @@ fn run_on_this_thread(opts: &Options, file: &str, source: &str) -> u8 {
     };
     isolate.register_host_function("print", 1, print);
     isolate.register_host_function("gc", 0, gc);
+    isolate.set_lazy_eval_hooks(crate::lazy::hooks(opts.lazy_eval)); // `--lazy-eval`
     // `with_cx_checkpoint` drains the microtask queue (promise jobs) before it returns; a
     // module run does the same (`run_module`). The file loader is the module host of the run
     // and its jobs, so `import()` works in a script too.
@@ -398,7 +399,7 @@ fn hook_compile_script(source: &str) -> CompileResult {
 }
 
 /// A front-end error as the VM's [`CompileFailure`] (the message without a position).
-fn hook_failure(e: CodegenError) -> CompileFailure {
+pub(crate) fn hook_failure(e: CodegenError) -> CompileFailure {
     match e {
         CodegenError::Compile(CompileError::Syntax(errors)) => {
             CompileFailure::Syntax(errors.first().message.clone())

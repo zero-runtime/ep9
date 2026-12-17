@@ -1,7 +1,8 @@
 //! The eval cache (route EVAL-LAZY-CACHE, its cache half; V8 `CompilationCache::LookupEval`
 //! and `PutEval`): eval code and `Function()` bodies whose compile input comes again skip the
 //! compile and load a copy of the unit that the first compile gave. `abi/script.rs`
-//! (`Cx::compile_cached`, `Cx::load_kept`) is the one caller.
+//! (`Cx::compile_cached`, `Cx::load_kept`) is one of the two callers; the other is
+//! `lazy_eval::load_eager` (A1 EVAL-LAZY: the eager unit of a lazy one).
 //!
 //! ```text
 //! eval(text) / Function(p.., body) -> Cx::compile_with (still the one compile point):
@@ -121,6 +122,9 @@ pub(crate) struct Compiled<'a> {
     ///
     /// [`LoadedUnit::lone`]: crate::unit::LoadedUnit::lone
     pub lone: Option<Rc<[crate::unit::LoneUnit]>>,
+    /// (A1 EVAL-LAZY) The record of a lazy unit (`LoadedUnit::lazy`): `Some` when
+    /// the lazy hook gave a lazy unit, or a hit copied one.
+    pub lazy: Option<crate::lazy_eval::LazyRecord>,
 }
 
 /// The (unit index, function id) of the running closure `function` of a direct eval, or
@@ -538,19 +542,24 @@ fn get_or_make(rt: &Runtime) -> Rc<RefCell<EvalCache>> {
     cache
 }
 
-/// A copy of the unit kept for `key`, with the kept unit's lone-surrogate list
-/// (`LoadedUnit::lone`, SHIM-TOSTRING; shared, not copied), or `None`. Not a GC point.
-pub(crate) fn get(
-    rt: &Runtime,
-    key: &Key<'_>,
-) -> Option<(VerifiedUnit, Option<Rc<[crate::unit::LoneUnit]>>)> {
+/// What [`get`] gives on a hit: a copy of the kept unit, its lone-surrogate list
+/// (`LoadedUnit::lone`, SHIM-TOSTRING; shared, not copied), and whether it is a lazy unit
+/// (A1 EVAL-LAZY: the key of a lazy hook).
+pub(crate) type Hit = (VerifiedUnit, Option<Rc<[crate::unit::LoneUnit]>>, bool);
+
+/// The [`Hit`] kept for `key`, or `None`. Not a GC point.
+pub(crate) fn get(rt: &Runtime, key: &Key<'_>) -> Option<Hit> {
     let cache = existing(rt)?;
     let unit = cache.borrow_mut().find(key)?;
     let units = rt.units.borrow();
     // Always there: `Runtime::units` only grows (see the module doc).
     let u = units.get(unit as usize)?;
     debug_assert_eq!(u.index, unit);
-    Some((u.unit.clone(), u.lone.get().cloned()))
+    Some((
+        u.unit.clone(),
+        u.lone.get().cloned(),
+        u.lazy.get().is_some(),
+    ))
 }
 
 /// Keeps `key` -> the unit at `unit` in `Runtime::units` (after its load): the cache copies

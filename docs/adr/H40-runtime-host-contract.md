@@ -34,7 +34,7 @@ A cite with no mark is M (read in the file).
 
 ## Context
 
-- The runtime needs an event loop on top of the VM. The VM has a job queue and a microtask checkpoint; it has no tasks, no timers and no loop (`crates/ep9_cli/src/run.rs:166-175` runs one script and one checkpoint).
+- The runtime needs an event loop on top of the VM. The VM has a job queue and a microtask checkpoint; it has no tasks, no timers and no loop (`crates/ep9_cli/src/run.rs:167-176` runs one script and one checkpoint).
 - H10, H20, H22 and H23 fix the types and the scopes: `Local` is stack-only (H20 R2), `Global<T>` is the precise root of the runtime (H10), an isolate stays on its thread (H22), an interrupt callback runs no JS (H23). No row says who drains the job queue, how the runtime keeps a JS value across turns, or which host hooks the runtime may ask the VM for.
 - Every missing hook is a change in `crates/ep9_vm`, which is on the switch path list (DL M16-PRE-SWITCH). The lanes need one fixed list to plan the merge windows of redesign D-7.
 - Depends on: H10, H20, H22, H23; C12; D4 (node depth), D14 (isolate per thread). Depended on by: `ep9_node`, workers, the inspector, Node-API (M6), A1 (the code-cache key comes from the loader).
@@ -93,7 +93,7 @@ A cite with no mark is M (read in the file).
 | [code] | The checkpoint runs promise jobs, ClearKeptObjects and FinalizationRegistry cleanup; a throwing job leaves the rest queued | `crates/ep9_vm/src/abi/jobs.rs:200`, `:210-211` |
 | [code] | `ep9_vm` exports no `Global` type; `ep9_heap` has the handle table | `crates/ep9_vm/src/lib.rs:147-173`; `crates/ep9_heap/src/heap.rs:1294` |
 | [code] | `import.meta` has no host hook | `crates/ep9_vm/src/module.rs:322-333` |
-| [code] | The 2-hook module host sets `text: None`; then a JSON import throws the not-implemented `Error` and a text import a `TypeError`. The 3-hook form exists, and the CLI uses it | `crates/ep9_vm/src/isolate.rs:508`, `:1012-1013`, `:1040-1054`; `crates/ep9_cli/src/run.rs:272-275` |
+| [code] | The 2-hook module host sets `text: None`; then a JSON import throws the not-implemented `Error` and a text import a `TypeError`. The 3-hook form exists, and the CLI uses it | `crates/ep9_vm/src/isolate.rs:508`, `:1012-1013`, `:1040-1054`; `crates/ep9_cli/src/run.rs:273-276` |
 | [V8] | The embedder picks the checkpoint policy; `Global`, synthetic modules and `CompileFunction` are embedder API | `E:v8/include/v8-microtask.h:28`; `E:v8/include/v8-persistent-handle.h:353`; `E:v8/include/v8-script.h:371`, `:983` |
 | [QJS] | The shell loop: run all jobs, check rejections, poll | `E:quickjs/quickjs-libc.c:4395-4416` |
 | [JSC] | The shell gives resolve, fetch and import-meta hooks | `E:webkit/Source/JavaScriptCore/jsc.cpp:1040-1042` |

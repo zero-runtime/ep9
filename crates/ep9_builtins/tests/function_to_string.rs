@@ -78,6 +78,7 @@ fn run(src: &str, options: CompileOptions, stress: bool) -> Result<Vec<String>, 
         ..IsolateConfig::default()
     })
     .expect("an isolate");
+    common::lazy_default(&mut iso);
     iso.register_host_function("print", 1, print);
     OUT.with(|o| o.borrow_mut().clear());
     let r = iso.with_cx_checkpoint(|cx| cx.run_script(unit, "test.js").map(|_| ()));

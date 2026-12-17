@@ -211,6 +211,10 @@ pub mod internals {
 // above, so their line numbers stay.
 mod eval_cache;
 
+// Lazy eval units (A1 EVAL-LAZY): `lazy_eval.rs`, and the host's hooks. Here for the same reason.
+mod lazy_eval;
+pub use compiler::{LazyCompileResult, LazyEvalHooks, LazyUnit};
+
 // The tier hooks (T1 stage S4a, H38 R14): `tier.rs`, in every build. Declared here, after the
 // cited lines above, so their line numbers stay.
 #[doc(hidden)]

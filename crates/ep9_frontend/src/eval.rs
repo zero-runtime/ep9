@@ -53,7 +53,7 @@ use oxc_parser::Parser;
 use oxc_semantic::{ScopeFlags, SemanticBuilder};
 use oxc_span::{GetSpan, SPAN, SourceType, Span};
 
-use crate::bytecodegen::{self, CodegenError, CompileOptions, EVAL_RESULT};
+use crate::bytecodegen::{self, CodegenError, CompileOptions, EVAL_RESULT, LazyEval, LazyMode};
 use crate::scope::{self, EvalKind, PrivateKind};
 use crate::surrogate::Shim;
 use crate::{
@@ -88,6 +88,25 @@ pub(crate) fn compile_eval_at(
     options: CompileOptions,
     stack: crate::l1::Stack,
 ) -> Result<VerifiedUnit, CodegenError> {
+    compile_lazy_at(source, ctx, options, stack, None).map(|(unit, _)| unit)
+}
+
+/// [`compile_eval_at`]; with `lazy` (A1 EVAL-LAZY) the codegen step makes the lazy unit
+/// (`bytecodegen/lazy_unit.rs`). Every step before it is the same, so every early error is
+/// reported here as in the eager entry. A text with U+FDD0 (its shim form) or without its
+/// embedded source is never lazy: the shim swap and the VM's second compile need the plain
+/// text. The bool: the unit's functions other than 0 are stubs.
+pub(crate) fn compile_lazy_at(
+    source: &str,
+    ctx: &EvalContext,
+    options: CompileOptions,
+    stack: crate::l1::Stack,
+    lazy: Option<LazyMode>,
+) -> Result<(VerifiedUnit, bool), CodegenError> {
+    let lazy = lazy.filter(|&mode| {
+        let long = source.len() >= LazyEval::MIN_TEXT || mode == LazyMode::Force;
+        long && options.embed_source && !source.contains('\u{FDD0}')
+    });
     // E8: the shim text of a JS string (lone surrogates, U+FDD0) -> the parse text.
     let (source, mut shim) = crate::surrogate::decode(source);
     let estimate = crate::prescan::estimate(source.as_bytes(), false);
@@ -97,10 +116,10 @@ pub(crate) fn compile_eval_at(
     let owned = source.into_owned();
     let allow = Allow::from_context(ctx);
     let job = move || {
-        let unit = on_worker(&owned, &allow, &mut shim, |fe, analysis| {
-            bytecodegen::generate(fe, analysis, options)
+        let (unit, stubs) = on_worker(&owned, &allow, &mut shim, |fe, analysis| {
+            bytecodegen::lazy_unit::generate_lazy(fe, analysis, options, lazy)
         })?;
-        shim.finish(unit)
+        Ok((shim.finish(unit)?, stubs))
     };
     match crate::l1::run(stack, job) {
         Ok(result) => result,
@@ -112,6 +131,39 @@ pub(crate) fn compile_eval_at(
         })
         .into()),
     }
+}
+
+/// A unit from a lazy entry ([`compile_eval_lazy`], [`crate::compile_function_ctor_lazy`]):
+/// `lazy` says whether its functions other than 0 are stubs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LazyCompiled {
+    /// The unit: the lazy unit U when `lazy`, else the eager unit.
+    pub unit: VerifiedUnit,
+    /// The functions other than 0 are stubs (`LdaUndefined; Throw`, the exact meta).
+    pub lazy: bool,
+}
+
+/// [`compile_eval`] with the lazy unit of `mode`: function 0 as the eager unit has it, every
+/// other function a stub (`bytecodegen/lazy_unit.rs`, A1 EVAL-LAZY). Every early error is
+/// reported here as in the eager entry. Eager (`lazy` false): one function, `Auto` with a call in
+/// function 0 (H-CALL) or with a text under [`LazyEval::MIN_TEXT`], a text with U+FDD0,
+/// `embed_source` off.
+///
+/// # Errors
+///
+/// As [`compile_eval`], but an [`CodegenError::Unsupported`], `Limit` or `Internal` error of a
+/// function other than 0 is not seen here: the VM gets it when it compiles the whole text
+/// eagerly, at the first call of any lazy function of the text, and keeps it for every later
+/// call of any of them (R2 of the note `a1-eval-lazy-note.md` in
+/// `docs/research/artifacts/roadmap-r37/`).
+pub fn compile_eval_lazy(
+    source: &str,
+    ctx: &EvalContext,
+    options: CompileOptions,
+    mode: LazyMode,
+) -> Result<LazyCompiled, CodegenError> {
+    compile_lazy_at(source, ctx, options, crate::l1::WORKER, Some(mode))
+        .map(|(unit, lazy)| LazyCompiled { unit, lazy })
 }
 
 /// What the caller permits (PerformEval steps 4-11), with the indirect-eval rule E4.

@@ -8,8 +8,8 @@
 # Environment: EP9 (default /opt/ep9/bin/ep9; the jitless build is /opt/ep9/bin/ep9-jitless,
 # $EP9_JITLESS in the image), FUZZILLI (default /opt/fuzzilli/bin/FuzzilliCli), JOBS (Fuzzilli
 # --jobs, default nproc), FUZZ_TAG (Fuzzilli --tag, default ep9-<hostname>). The ep9 profile
-# forwards EP9_REPRL_HEAP_MB, EP9_REPRL_STACK_MB, EP9_REPRL_GC_STRESS and EP9_REPRL_PRESET
-# (jit | jitless) from this environment to the REPRL child.
+# forwards EP9_REPRL_HEAP_MB, EP9_REPRL_STACK_MB, EP9_REPRL_GC_STRESS, EP9_REPRL_LAZY_EVAL
+# (off | on | force) and EP9_REPRL_PRESET (jit | jitless) from this environment to the REPRL child.
 # The effective preset (the one the child runs): EP9_REPRL_PRESET when set, else the build's
 # own (line 2 of `$EP9 --version`). A setting the child would refuse (jit on a jitless build,
 # or any value but jit and jitless) is exit 2 before Fuzzilli starts. The record writes it as

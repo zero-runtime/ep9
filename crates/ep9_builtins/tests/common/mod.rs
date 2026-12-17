@@ -11,15 +11,26 @@
 //! tells a stale stack word ("kept by the conservative scan") from a real reference.
 #![allow(dead_code)] // each test file uses a part
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::hint::black_box;
+use std::sync::Once;
+use std::time::Duration;
 
-use ep9_frontend::{CompileOptions, SourceOpts, Strictness};
+use ep9_bytecode::EvalContext;
+use ep9_frontend::{
+    CodegenError, CompileError, CompileOptions, LazyCompiled, LazyEval, LazyMode, SourceOpts,
+    Strictness,
+};
 use ep9_heap::HeapConfig;
-use ep9_vm::{Args, Cx, Isolate, IsolateConfig, JsResult, Local};
+use ep9_vm::{
+    Args, CompileFailure, Cx, Isolate, IsolateConfig, JsResult, LazyCompileResult, LazyEvalHooks,
+    LazyUnit, Local,
+};
 
 thread_local! {
     static OUT: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// The mode of [`in_lazy_mode`] on this thread.
+    static LAZY_MODE: Cell<Option<LazyEval>> = const { Cell::new(None) };
 }
 
 /// `print(...args)`: ToString of each argument, joined by a space.
@@ -52,6 +63,95 @@ pub fn isolate(stress: bool) -> Isolate {
     .expect("an isolate");
     iso.register_host_function("print", 1, print);
     iso
+}
+
+/// Whether this is the test target `lazy_force` (`tests/lazy_force.rs`), which runs the test
+/// files that call [`lazy_default`] once more, with `LazyEval::Force`.
+const FORCE_TARGET: bool = matches!(env!("CARGO_CRATE_NAME").as_bytes(), b"lazy_force");
+
+/// Sets the lazy compiler hooks (A1 EVAL-LAZY) of [`in_lazy_mode`]'s mode; with none, of
+/// `LazyEval::DEFAULT`, as each ep9 host does (in the target `lazy_force`: of
+/// `LazyEval::Force`). Call it right after `Isolate::new`.
+///
+/// The texts of these tests are short, and `LazyEval::On` takes only texts of
+/// `LazyEval::MIN_TEXT` bytes or more, so the hook of `on` adds spaces at their end (as
+/// `tests/eval_lazy.rs`, which also tests the limit).
+pub fn lazy_default(iso: &mut Isolate) {
+    static ON: LazyEvalHooks = LazyEvalHooks {
+        compile_eval: |source, ctx| {
+            let text = format!("{source}{}", " ".repeat(LazyEval::MIN_TEXT));
+            lazy_eval(&text, ctx, LazyMode::Auto)
+        },
+        compile_function: None,
+    };
+    static FORCE: LazyEvalHooks = LazyEvalHooks {
+        compile_eval: |source, ctx| lazy_eval(source, ctx, LazyMode::Force),
+        compile_function: Some(|kind, params, body| {
+            let o = CompileOptions::default();
+            let mode = LazyMode::Force;
+            lazy_unit(ep9_frontend::compile_function_ctor_lazy(
+                kind, params, body, o, mode,
+            ))
+        }),
+    };
+    if FORCE_TARGET {
+        guard_the_process();
+    }
+    let default = if FORCE_TARGET {
+        LazyEval::Force
+    } else {
+        LazyEval::DEFAULT
+    };
+    iso.set_lazy_eval_hooks(match LAZY_MODE.get().unwrap_or(default) {
+        LazyEval::Off => None,
+        LazyEval::On => Some(&ON),
+        LazyEval::Force => Some(&FORCE),
+    });
+}
+
+/// Runs `f` with the lazy mode `mode` for each isolate that [`lazy_default`] sets up on this
+/// thread.
+pub fn in_lazy_mode<T>(mode: LazyEval, f: impl FnOnce() -> T) -> T {
+    let old = LAZY_MODE.replace(Some(mode));
+    let r = f();
+    LAZY_MODE.set(old);
+    r
+}
+
+/// The time guard of the target `lazy_force`: a fault of the lazy path must not hang its tests,
+/// and the test files have no guard of their own. Not a time bound (the target takes 6 s).
+fn guard_the_process() {
+    static GUARD: Once = Once::new();
+    GUARD.call_once(|| {
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_secs(30 * 60));
+            eprintln!("lazy_force: the 30 min guard ended the test process");
+            std::process::abort();
+        });
+    });
+}
+
+fn lazy_eval(source: &str, ctx: &EvalContext, mode: LazyMode) -> LazyCompileResult {
+    let o = CompileOptions::default();
+    lazy_unit(ep9_frontend::compile_eval_lazy(source, ctx, o, mode))
+}
+
+fn lazy_unit(r: Result<LazyCompiled, CodegenError>) -> LazyCompileResult {
+    match r {
+        Ok(c) => Ok(LazyUnit {
+            unit: c.unit,
+            lazy: c.lazy,
+        }),
+        Err(CodegenError::Compile(CompileError::Syntax(errors))) => {
+            Err(CompileFailure::Syntax(errors.first().message.clone()))
+        }
+        Err(CodegenError::Compile(CompileError::Range(r))) => Err(CompileFailure::Range(r.message)),
+        Err(CodegenError::Unsupported(u)) => {
+            Err(CompileFailure::Unsupported(u.feature.to_string()))
+        }
+        Err(CodegenError::Limit(m)) => Err(CompileFailure::Range(m)),
+        Err(CodegenError::Internal(m)) => Err(CompileFailure::Internal(m)),
+    }
 }
 
 /// Runs the sloppy script `src` on a fresh isolate: the printed lines, or the uncaught

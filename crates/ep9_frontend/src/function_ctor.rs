@@ -67,6 +67,35 @@ pub fn compile_function_ctor(
     body: &str,
     options: CompileOptions,
 ) -> Result<VerifiedUnit, CodegenError> {
+    function_ctor(kind, params, body, options, None).map(|(unit, _)| unit)
+}
+
+/// [`compile_function_ctor`] with the lazy unit of `mode` for the joined text (c)
+/// ([`crate::compile_eval_lazy`], A1 EVAL-LAZY). Every early error is reported here as in the
+/// eager entry.
+///
+/// # Errors
+///
+/// As [`compile_function_ctor`], with the exception of [`crate::compile_eval_lazy`].
+pub fn compile_function_ctor_lazy(
+    kind: FunctionCtorKind,
+    params: &str,
+    body: &str,
+    options: CompileOptions,
+    mode: crate::LazyMode,
+) -> Result<crate::LazyCompiled, CodegenError> {
+    function_ctor(kind, params, body, options, Some(mode))
+        .map(|(unit, lazy)| crate::LazyCompiled { unit, lazy })
+}
+
+/// The job of both entries: (a), (b), then (c) with `lazy` (the bool: stubs).
+fn function_ctor(
+    kind: FunctionCtorKind,
+    params: &str,
+    body: &str,
+    options: CompileOptions,
+    lazy: Option<crate::LazyMode>,
+) -> Result<(VerifiedUnit, bool), CodegenError> {
     let texts = Texts::new(kind, params, body);
     // Layer 0 on the caller's thread, in the spec order (parameters, body, whole).
     for text in [&texts.params, &texts.body, &texts.joined] {
@@ -81,7 +110,13 @@ pub fn compile_function_ctor(
         // On the worker, compile_eval runs inline (worker::run), so the flag reaches its scope
         // pass (F7).
         let _flag = DynamicFunction::set();
-        crate::compile_eval(&texts.joined, &EvalContext::default(), options)
+        crate::eval::compile_lazy_at(
+            &texts.joined,
+            &EvalContext::default(),
+            options,
+            crate::l1::WORKER,
+            lazy,
+        )
     };
     match crate::worker::run(crate::stack::WORKER_STACK_BYTES, job) {
         Ok(result) => result,

@@ -103,6 +103,9 @@ mod json_quote;
 mod star_dst; // STAR-DST probe (ABI 7, T3): the fused Star opcodes run as their pairs
 // TO-BOOL' (SET-16 car 2): the ToBoolean truth table; after the list, so no cited line moves.
 mod to_bool;
+// A1 EVAL-LAZY: lazy eval units (`lazy_eval.rs`); after the list, so no cited line
+// above moves.
+mod eval_lazy;
 
 #[path = "../../../ep9_bytecode/tests/common/mod.rs"]
 pub(crate) mod common;
