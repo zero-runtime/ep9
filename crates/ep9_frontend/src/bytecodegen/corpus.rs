@@ -16,8 +16,7 @@
 //! verifier rejection) or any determinism mismatch fails the test. In the release run, each
 //! unit is also compiled with the register optimizer off (`regopt.rs`): the two units must have
 //! the same binding loads and stores (H24 R4, V12-D46) and the same instructions other than
-//! transfers. The release run then compiles each file as eval code, eagerly and lazily, and
-//! compares the two units (H04-Q2; `lazy_unit.rs`).
+//! transfers. Then each file compiles as eval code, lazy against eager (H04-Q2, `lazy_unit.rs`).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

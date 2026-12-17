@@ -119,8 +119,7 @@ pub fn in_lazy_mode<T>(mode: LazyEval, f: impl FnOnce() -> T) -> T {
 }
 
 /// The time guard of the target `lazy_force`: a fault of the lazy path must not hang its tests,
-/// and the test files have no guard of their own. Not a time bound (the target takes
-/// seconds in release and a few minutes in debug).
+/// and the test files have no guard of their own. Not a time bound (the target takes 6 s).
 fn guard_the_process() {
     static GUARD: Once = Once::new();
     GUARD.call_once(|| {
