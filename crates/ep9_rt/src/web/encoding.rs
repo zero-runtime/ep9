@@ -12,7 +12,7 @@
 //!                          2 Uint32; a new buffer is all 0, so a 0 word needs no call
 //! ```
 //!
-//! The public `ep9_vm` API has no bulk byte read or write (route W6-HOOKS, HH-10), so a call
+//! The public `ep9_vm` API has no bulk byte read or write (route W6-HOOKS), so a call
 //! moves at most 8 bytes: the byte cost of `encode` and `decode` is one host call per 8 bytes.
 //! `decode` keeps no JS value and no state in Rust: the state of a stream is a number that the
 //! decoder object holds (`codec::State::pack`). `n.decode` gives the next state back in its

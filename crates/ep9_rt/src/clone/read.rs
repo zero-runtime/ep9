@@ -752,7 +752,7 @@ fn typed_array_proto(row: usize) -> IntrinsicId {
 }
 
 /// Writes `bytes` into the ArrayBuffer `b` from index 0, 4 at a time (no bulk write in the
-/// public API: HH-10).
+/// public API: route W6-HOOKS).
 fn write_bytes<'s>(cx: &mut Cx<'s>, b: Local<'s, JsObject>, bytes: &[u8]) -> JsResult<()> {
     const UINT8: u8 = 1;
     const UINT32: u8 = 6;
