@@ -696,6 +696,20 @@ fn many_fetch_objects_keep_their_state() {
     plain_program_matches("fetch_many.js");
 }
 
+/// `tests/plain/fetch_many.js` under `--gc-stress` in release builds only (about 17 s there):
+/// its 900 objects alive at once, a Request made from a Headers object and a Response made
+/// from a Request's headers are in no other GC-stress run. Debug builds skip it (680 s).
+#[test]
+fn many_fetch_objects_keep_their_state_under_gc_stress() {
+    if cfg!(debug_assertions) {
+        println!("skip: debug build; release runs tests/plain/fetch_many.js under --gc-stress");
+        return;
+    }
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/plain/fetch_many.js");
+    let errs = check_run(&file, "gc-stress", &["--gc-stress"]);
+    assert!(errs.is_empty(), "{}", errs.join("\n"));
+}
+
 /// Runs `tests/plain/<name>` in plain mode: exit 0 and its `.out` (node's stdout with the
 /// preload); node runs the file too when it is installed.
 fn plain_program_matches(name: &str) {
