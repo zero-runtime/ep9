@@ -110,14 +110,21 @@ impl PermitCell {
 
     /// The permit of the cell; a read of an open cell fixes it as `NONE`.
     fn get(&self) -> Permit {
-        let mut state = self.0.load(Ordering::Acquire);
-        if state == OPEN {
-            // A set or a read of another thread can come first: then its state is the one.
-            state = self
-                .0
+        self.fix(self.0.load(Ordering::Acquire))
+    }
+
+    /// The permit of the cell after a load that saw `state`. An open state fixes the cell as
+    /// `NONE` (a CAS to `READ`). A set or a read of another thread can come between the load
+    /// and the CAS (the CAS is lost): then the state it left is the one, so every thread reads
+    /// one value.
+    fn fix(&self, state: u8) -> Permit {
+        let state = if state == OPEN {
+            self.0
                 .compare_exchange(OPEN, READ, Ordering::AcqRel, Ordering::Acquire)
-                .map_or_else(|seen| seen, |_| READ);
-        }
+                .map_or_else(|seen| seen, |_| READ)
+        } else {
+            state
+        };
         Permit(state & BITS)
     }
 }
@@ -185,6 +192,24 @@ mod tests {
         let d = PermitCell::new();
         assert_eq!(d.set(Permit(T1_BIT)), Ok(()));
         assert_eq!(d.get(), Permit(T1_BIT));
+    }
+
+    /// P1r: a read that loses its CAS gives the value the cell keeps. The read loaded `OPEN`,
+    /// then a set (or a read) of another thread came before its CAS. The test makes that
+    /// order on one thread, so it is the same in every run: the other step first, then
+    /// `fix(OPEN)` (the CAS of the read).
+    #[test]
+    fn a_read_that_loses_its_cas_gives_the_kept_value() {
+        let set = PermitCell::new();
+        assert_eq!(set.set(Permit(T1_BIT)), Ok(()));
+        assert_eq!(set.fix(OPEN), Permit(T1_BIT));
+        assert_eq!(set.get(), Permit(T1_BIT));
+
+        let read = PermitCell::new();
+        assert_eq!(read.get(), Permit::NONE);
+        assert_eq!(read.fix(OPEN), Permit::NONE);
+        assert_eq!(read.set(Permit(T1_BIT)), Err(LATE));
+        assert_eq!(read.get(), Permit::NONE);
     }
 
     /// P2 (doc 13 M-R2): the build bounds the permit. With no T1 in the build, `BUILD` is
