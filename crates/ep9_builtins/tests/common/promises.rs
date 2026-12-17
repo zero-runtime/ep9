@@ -494,13 +494,18 @@ pub fn allocated(src: String, on: bool) -> u64 {
     })
 }
 
+/// What a number of [`bytes_per`] can be over the bytes of the cells: the heap counts a whole
+/// hole (a page of 256 KiB at most) when it takes it, and takes a new one after each collection.
+/// Less than the smallest cell of a step, so one more cell shows.
+pub const SLACK: u64 = 8;
+
 /// The bytes of one step of the script `src`, whose `N` is the count of steps, with the fast
-/// paths on and off: the difference between 20,000 and 10,000 steps, so the script's own cells
-/// cancel out. It prints both.
+/// paths on and off: the difference between 100,000 and 50,000 steps, so the script's own cells
+/// cancel out. It prints both. A test allows [`SLACK`] more than the bytes of the cells.
 pub fn bytes_per(name: &str, src: &str) -> (u64, u64) {
     let per = |on| {
         let all = |n: &str| allocated(src.replace('N', n), on);
-        (all("20000") - all("10000")) / 10_000
+        (all("100000") - all("50000")) / 50_000
     };
     let (on, off) = (per(true), per(false));
     println!("BYTES {name}: {on} on, {off} with the fast paths off");

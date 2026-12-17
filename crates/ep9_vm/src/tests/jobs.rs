@@ -10,7 +10,11 @@ use ep9_bytecode::VerifiedUnit;
 use super::{Asm, config, isolate, on_big_stack, take_output, unit};
 use crate::abi::{PromiseRejectionOperation, PromiseState};
 use crate::frame::UNDEFINED;
-use crate::{Args, Cx, Dispatch, Isolate, IsolateConfig, JsObject, JsResult, Local};
+use crate::{
+    Args, Atom, BuiltinDef, BuiltinModule, BuiltinTable, Cx, Dispatch, IntrinsicDef, IntrinsicId,
+    IntrinsicValue, Isolate, IsolateConfig, JsObject, JsResult, Local, ObjectProps, PropAttrs,
+    PropDef, PropKey, WellKnownSymbol,
+};
 
 /// Runs `f` with a fresh isolate (with `print`, `queue` and `nested`) under every dispatch,
 /// with and without GC stress; the heap must verify after each.
@@ -1133,17 +1137,164 @@ fn a_forged_reaction_slot_panics() {
     }
 }
 
+/// PROMISE-DIRECT: an embedder can make an object of class Promise with fewer slots than a
+/// promise has. Each step on it goes through the checked slot functions, so the first slot that
+/// is not there panics in every build, and no load or store goes past the slots cell.
+#[test]
+fn a_promise_with_too_few_slots_panics() {
+    type Step = for<'s> fn(&mut Cx<'s>, Local<'s, JsObject>);
+    let then: Step = |cx, p| {
+        cx.perform_promise_then(p, Local::undefined(), Local::null(), None);
+    };
+    let fulfill: Step = |cx, p| cx.fulfill_promise(p, Local::int32(1));
+    for (slots, what, step) in [
+        (3, "then", then),
+        (4, "then", then),
+        (3, "fulfill", fulfill),
+    ] {
+        let text = on_big_stack(move || {
+            let mut iso = isolate(config(Dispatch::DEFAULT, false));
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = iso.with_cx(|cx| {
+                    let class = crate::ObjectClass::Promise;
+                    let p = cx.new_object_with_slots(Local::null(), class, slots);
+                    let pending = Local::int32(crate::jobs::promise::PENDING);
+                    cx.set_slot(p, class, crate::jobs::promise::STATE, pending)?;
+                    step(cx, p);
+                    Ok(())
+                });
+            }))
+            .err()
+            .and_then(|p| p.downcast_ref::<String>().cloned())
+        });
+        let want = format!("internal slot {slots} out of range (the object has {slots})");
+        assert_eq!(text, Some(want), "{what} with {slots} slots");
+    }
+}
+
+/// The host function of each definition of [`PROMISE_TABLE`]. No test calls one.
+fn not_called<'s>(
+    _cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    _args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    unreachable!("a guard runs no JS")
+}
+
+/// What the guards of the promise fast paths read: %Promise% with its `@@species` getter, and
+/// %Promise.prototype% with `constructor` and `then`.
+static PROMISE_TABLE: BuiltinTable = BuiltinTable::new(
+    "promise",
+    &[BuiltinModule {
+        name: "promise",
+        block: 109,
+        defs: &[
+            BuiltinDef::constructor("Promise", 1, not_called),
+            BuiltinDef::getter("[Symbol.species]", not_called),
+            BuiltinDef::method("then", 2, not_called),
+        ],
+        intrinsics: &[
+            IntrinsicDef {
+                id: IntrinsicId::PromisePrototype,
+                value: IntrinsicValue::Object {
+                    proto: Some(IntrinsicId::ObjectPrototype),
+                },
+            },
+            IntrinsicDef {
+                id: IntrinsicId::Promise,
+                value: IntrinsicValue::Builtin(0),
+            },
+        ],
+        props: &[
+            ObjectProps {
+                target: IntrinsicId::Promise,
+                props: &[
+                    PropDef::intrinsic(
+                        PropKey::Atom(Atom::Prototype),
+                        IntrinsicId::PromisePrototype,
+                        PropAttrs::NONE,
+                    ),
+                    PropDef::accessor(PropKey::Symbol(WellKnownSymbol::SPECIES), Some(1), None),
+                ],
+            },
+            ObjectProps {
+                target: IntrinsicId::PromisePrototype,
+                props: &[
+                    PropDef::intrinsic(
+                        PropKey::Atom(Atom::Constructor),
+                        IntrinsicId::Promise,
+                        PropAttrs::METHOD,
+                    ),
+                    PropDef::method(PropKey::Str("then"), 2),
+                ],
+            },
+        ],
+    }],
+);
+
+/// GUARD-CACHE: each guard whose lookups held fills the cache, so the next call of it hits. The
+/// promise is older than the cache's content each time (a realm switch empties it), so no new
+/// promise gives its shape to the cache: a loop that only awaits makes none.
+#[test]
+fn each_promise_guard_fills_the_cache() {
+    for stress in [false, true] {
+        on_big_stack(move || {
+            let mut iso = isolate(IsolateConfig {
+                builtins: Some(&PROMISE_TABLE),
+                ..config(Dispatch::DEFAULT, stress)
+            });
+            iso.with_cx(|cx| {
+                let rt = cx.inner().rt();
+                let cache = rt.jobs.promise_cache();
+                let (species, _) = crate::builtins::promise_ids(rt).expect("both keys");
+                let ctor = cx.intrinsic(IntrinsicId::Promise);
+                let proto = cx.intrinsic(IntrinsicId::PromisePrototype);
+                let print = cx.global_binding("print")?.expect("print");
+                let p = cx.new_promise(proto);
+                let empty = || {
+                    crate::jobs::clear_realm_caches(rt);
+                    assert!(!cache.is_plain(p.bits()), "stress {stress}");
+                    assert!(!cache.constructor_holds() && !cache.then_holds());
+                    assert!(!cache.species_holds(species), "stress {stress}");
+                };
+                // The guard of `then` (first: the atom `then` is not made yet, and its first use
+                // empties the cache again after the species guard filled it).
+                empty();
+                assert!(cx.promise_finally_fast(p, print).is_some());
+                assert!(cache.then_holds(), "stress {stress}: then");
+                // PromiseResolve (an `await`).
+                empty();
+                assert!(cx.promise_resolve(ctor, p)?.is_same_bits(&p));
+                assert!(cache.is_plain(p.bits()), "stress {stress}: PromiseResolve");
+                assert!(cache.constructor_holds(), "stress {stress}: constructor");
+                // SpeciesConstructor (a `then`).
+                empty();
+                assert!(cx.promise_species_is_intrinsic(p, species));
+                assert!(cache.is_plain(p.bits()), "stress {stress}: species guard");
+                assert!(cache.constructor_holds() && cache.species_holds(species));
+                Ok(())
+            })
+            .unwrap();
+            iso.collect_garbage();
+            iso.verify_heap().unwrap();
+        });
+    }
+}
+
 /// GUARD-CACHE: what the promise cache holds (`jobs::PromiseCache`) is a root, so no new cell
 /// takes the address of a shape or an object that a hit compares with. Nothing else holds the
 /// prototype here: it lives over a full collection, and after the realm switch's step
-/// (`jobs::clear_realm_caches`) it dies.
+/// (`jobs::clear_realm_caches`) it dies. A promise that is the prototype of an object has a
+/// shape of its own, which holds the promise: the cache does not take that shape, so the promise
+/// dies at the first collection.
 #[test]
 fn the_promise_cache_is_a_root_until_it_is_emptied() {
-    use crate::builtins::{IntrinsicId, load_intrinsic};
+    use crate::builtins::load_intrinsic;
     for stress in [false, true] {
         on_big_stack(move || {
             let mut iso = isolate(config(Dispatch::DEFAULT, stress));
-            let proto = below_a_pad(|| {
+            let (proto, used) = below_a_pad(|| {
                 iso.with_cx(|cx| {
                     // This isolate has no Promise table: an object stands in.
                     let proto = cx.new_object();
@@ -1162,8 +1313,14 @@ fn the_promise_cache_is_a_root_until_it_is_emptied() {
                     assert_eq!(plain(named), (false, false));
                     assert_eq!(plain(p), (true, false));
                     cx.new_promise(proto);
+                    let used = cx.new_promise(proto);
+                    crate::object::new_object(rt, used.bits());
+                    let shape = crate::shape::shape_of(used.bits());
+                    assert_eq!(crate::shape::count(shape), 0);
+                    cache.note_plain(shape);
                     load_intrinsic(rt, IntrinsicId::PromisePrototype, UNDEFINED);
-                    Ok(rt.heap.new_weak(crate::runtime::val(proto.bits())))
+                    let weak = |v: u64| rt.heap.new_weak(crate::runtime::val(v));
+                    Ok((weak(proto.bits()), weak(used.bits())))
                 })
                 .unwrap()
             });
@@ -1172,10 +1329,11 @@ fn the_promise_cache_is_a_root_until_it_is_emptied() {
                 cell_alive(&iso, proto),
                 "stress {stress}: the cache keeps it"
             );
-            let generator = || crate::jobs::generator_shape(&iso.rt, crate::frame::NULL);
-            let first = generator();
+            assert!(
+                !cell_alive(&iso, used),
+                "stress {stress}: the cache keeps a promise that is a prototype"
+            );
             crate::jobs::clear_realm_caches(&iso.rt);
-            assert_eq!(first, generator(), "the shape of no realm stays");
             collect(&iso);
             assert!(
                 !cell_alive(&iso, proto),
@@ -1188,34 +1346,44 @@ fn the_promise_cache_is_a_root_until_it_is_emptied() {
 }
 
 /// A job that ran holds neither the next job nor (a reaction) its argument: its cell can be old,
-/// and a minor GC keeps what a dead old cell that it remembers holds.
+/// and a minor GC keeps what a dead old cell that it remembers holds. A wrong link of the queue
+/// can be an endless loop, so the runs have a time guard.
 #[test]
 fn a_job_that_ran_lets_go_of_the_queue() {
-    use crate::jobs::{job, reaction};
-    each(|iso, label| {
-        iso.with_cx(|cx| {
-            let print = cx.global_binding("print")?.expect("print");
-            let proto = cx.new_object();
-            let p = cx.new_promise(proto);
-            cx.perform_promise_then(p, print, Local::undefined(), None);
-            cx.fulfill_promise(p, Local::int32(1));
-            queue_prints(cx, &["2", "3"])?;
-            let first = cx.inner().rt().jobs.queue_head();
-            let second = crate::object::list_get(first, job::NEXT);
-            let held = |j: u64, i: usize| crate::object::list_get(j, i);
-            assert_ne!(held(second, job::NEXT), UNDEFINED);
-            assert_ne!(held(first, reaction::ARGUMENT), UNDEFINED);
-            cx.perform_microtask_checkpoint()?;
-            assert_eq!(take_output(), ["1", "2", "3"], "{label}");
-            for (j, i) in [
-                (first, job::NEXT),
-                (first, reaction::ARGUMENT),
-                (second, job::NEXT),
-            ] {
-                assert_eq!(held(j, i), UNDEFINED, "{label}: entry {i}");
-            }
-            Ok(())
-        })
-        .unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        each(the_jobs_that_ran_are_empty);
+        let _ = tx.send(());
     });
+    rx.recv_timeout(std::time::Duration::from_secs(300))
+        .expect("an answer in 300 s (if a run panicked, its message is above)");
+}
+
+/// The body of [`a_job_that_ran_lets_go_of_the_queue`].
+fn the_jobs_that_ran_are_empty(iso: &mut Isolate, label: &str) {
+    use crate::jobs::{job, reaction};
+    iso.with_cx(|cx| {
+        let print = cx.global_binding("print")?.expect("print");
+        let proto = cx.new_object();
+        let p = cx.new_promise(proto);
+        cx.perform_promise_then(p, print, Local::undefined(), None);
+        cx.fulfill_promise(p, Local::int32(1));
+        queue_prints(cx, &["2", "3"])?;
+        let first = cx.inner().rt().jobs.queue_head();
+        let second = crate::object::list_get(first, job::NEXT);
+        let held = |j: u64, i: usize| crate::object::list_get(j, i);
+        assert_ne!(held(second, job::NEXT), UNDEFINED);
+        assert_ne!(held(first, reaction::ARGUMENT), UNDEFINED);
+        cx.perform_microtask_checkpoint()?;
+        assert_eq!(take_output(), ["1", "2", "3"], "{label}");
+        for (j, i) in [
+            (first, job::NEXT),
+            (first, reaction::ARGUMENT),
+            (second, job::NEXT),
+        ] {
+            assert_eq!(held(j, i), UNDEFINED, "{label}: entry {i}");
+        }
+        Ok(())
+    })
+    .unwrap();
 }

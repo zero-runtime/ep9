@@ -8,7 +8,7 @@
 #[path = "common/promises.rs"]
 mod promises;
 
-use promises::{bytes_per, check, check_hook, check_terminations, check_tracker, run};
+use promises::{SLACK, bytes_per, check, check_hook, check_terminations, check_tracker, run};
 
 /// `then`, `await` and the resolving functions on settled and pending promises: one reaction, 2
 /// and more reactions of one promise, values, thenables and errors of the handlers.
@@ -180,17 +180,17 @@ fn long_chains_run_and_the_heap_verifies() {
     }
 }
 
-/// The bytes of one step of each kind, at most 5% above the number beside its name (the heap
-/// counts whole buffers, so a count is some bytes off): a promise is 96 bytes (2 cells), a
-/// reaction 72 (1 cell, and then its own job) and any other job 56 (1 cell); an async call also
-/// makes its generator and its register list.
+/// The bytes of the cells of one step of each kind. A promise is 96 bytes (2 cells), a reaction
+/// 72 (1 cell, and then its own job) and any other job 56 (1 cell). A new promise also has its 2
+/// functions and their record (216). An async call also makes its generator (88) and the list of
+/// its registers (56): so an `await` of a settled promise is 56, and of a pending one 72.
 #[test]
 fn the_bytes_of_each_step() {
     let pending = "var res, p = new Promise(function (r) { res = r; });";
     for (name, most, src) in [
         (
             "a new promise",
-            328,
+            312,
             "var f = function () {}; for (var i = 0; i < N; i++) new Promise(f);",
         ),
         (
@@ -207,18 +207,21 @@ fn the_bytes_of_each_step() {
         ),
         (
             "an async call that awaits a settled promise",
-            280,
+            296,
             "var p = Promise.resolve(1); async function f() { await p; } for (var i = 0; i < N; i++) f();",
         ),
         (
             "an async call that awaits a pending promise",
-            320,
+            312,
             &format!(
                 "{pending} async function f() {{ await p; }} for (var i = 0; i < N; i++) f(); res(1);"
             ),
         ),
     ] {
         let (on, off) = bytes_per(name, src);
-        assert!(on <= most + most / 20 && on <= off, "{name}");
+        assert!(
+            on <= most + SLACK && on <= off,
+            "{name}: {on}, {most} wanted"
+        );
     }
 }

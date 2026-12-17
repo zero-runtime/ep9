@@ -1126,23 +1126,33 @@ fn switch_on_generator_state_keeps_the_accumulator() {
 }
 
 /// GENERATOR-OPS: `GenRegs::set_each` stores what `set` stores, with the barrier's slow path (the
-/// threshold at MARKING: each host fires) and without it; `take_each` gives the slots in order
-/// and leaves undefined; a range past the cell panics and changes nothing.
+/// threshold at MARKING: each host fires) and without it, and the slow path logs the old host
+/// (BLACK to GREY); `take_each` gives the slots in order and leaves undefined; a range past the
+/// cell panics and changes nothing.
 #[test]
 fn the_copies_of_a_suspend_and_a_resume_keep_the_slots() {
-    use ep9_heap::barrier::threshold;
+    use ep9_heap::barrier::{gc_state, threshold};
     on_big_stack(|| {
         let mut iso = isolate(config(Dispatch::DEFAULT, false));
         iso.with_cx(|cx| {
-            let held: Vec<u64> = (0..5).map(|_| cx.new_object().bits()).collect();
             let rt = cx.inner().rt();
             let null = crate::frame::NULL;
             let g = object::new_generator(rt, null, UNDEFINED, null, null, genf::MODE_SYNC, 7);
+            // The collection makes the host old (BLACK); no GC point comes after `held`.
+            cx.collect_garbage();
+            let held: Vec<u64> = (0..5).map(|_| cx.new_object().bits()).collect();
             let regs = object::gen_regs(g).unwrap();
-            for t in [threshold::OFF, threshold::MARKING] {
+            // SAFETY: `g` is live (a Rust local holds it), so its REGS cell is.
+            let host = || unsafe { cell(object::gen_get(g, genf::REGS)).header() }.gc_state();
+            for (t, state) in [
+                (threshold::OFF, gc_state::BLACK),
+                (threshold::MARKING, gc_state::GREY),
+            ] {
+                assert_eq!(host(), gc_state::BLACK, "threshold {t}");
                 rt.heap.barrier().set_threshold(t);
                 regs.set_each(rt, 2, held.len(), |i| held[i]);
                 rt.heap.barrier().set_threshold(threshold::OFF);
+                assert_eq!(host(), state, "threshold {t}");
                 let saved: Vec<u64> = (0..regs.len()).map(|i| regs.get(i)).collect();
                 assert_eq!(saved[0], UNDEFINED);
                 assert_eq!(saved[2..], held, "threshold {t}");
