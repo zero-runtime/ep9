@@ -919,3 +919,4 @@ embed (not core): pub const STATS: bool
 embed (not core): pub const fn family_of(ep9_bytecode::Opcode) -> Option<Family>
 abi: impl<'s> Cx<'s> :: pub fn promise_reject(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>) -> JsResult<Local<'s>>
 abi: impl<'s> Cx<'s> :: pub fn promise_finally_fast(&mut self, Local<'s, JsObject>, impl Into<Local<'s>>) -> Option<Local<'s, JsObject>>
+abi: impl<'s> Cx<'s> :: pub fn promise_then_element(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>, i32, impl Into<Local<'s>>) -> bool

@@ -418,6 +418,16 @@ const INVENTORY: &[FastPath] = &[
                new promise; off: thenFinally and catchFinally, PromiseResolve, the value \
                closure and 2 calls of then",
     },
+    // ---- PROMISE-ALL-FAST (the switch) ----
+    FastPath {
+        id: "promise-all-element",
+        site: "crates/ep9_vm/src/abi/jobs.rs promise_then_element, settle_reaction_job (from \
+               ep9_builtins promise.rs perform_list)",
+        off: Off::Switch,
+        what: "an element of Promise.all that is a plain promise: one reaction with the index \
+               and the element function of the call; off: PromiseResolve, an element function \
+               with its 2 records, and then",
+    },
 ];
 
 /// Prints `typeof this`, the count and the joined arguments (the forwarded callee).
@@ -2628,6 +2638,39 @@ const CASES: &[Case] = &[
                   then0.call(w, function () { back(); print(out.join()); });\n\
                 });\n\
               });",
+        spec: None,
+    },
+    // ---- promise-all-element ----
+    Case {
+        path: "promise-all-element",
+        name: "fulfilled, pending and rejected elements, values, thenables and nested calls; the \
+               last element's job gives the list",
+        src: "var out = []; var t = Promise.resolve(); for (let i = 0; i < 16; i++) t = t.then(function () { out.push('t' + i); });\n\
+              function show(n, p) { p.then(function (v) { out.push(n + '=' + v); }, function (e) { out.push(n + '!' + e); }); }\n\
+              var later, no; var pend = new Promise(function (r) { later = r; }), bad = new Promise(function (r, j) { no = j; });\n\
+              show('a', Promise.all([Promise.resolve(1), pend, 2, { then: function (r) { out.push('then'); r(3); } }]));\n\
+              show('b', Promise.all([bad, Promise.resolve(4), Promise.reject('R')])); show('c', Promise.all([bad, pend]));\n\
+              show('d', Promise.all([Promise.all([pend, pend]), Promise.all([])]));\n\
+              var l = [Promise.resolve(5)], p5 = l[0]; l.push(p5, p5.then(function (v) { return v + 1; })); show('e', Promise.all(l));\n\
+              t.then(function () { later('L'); no('N'); });\n\
+              pend.then().then().then().then().then().then().then().then(function () { print(out.join()); });",
+        spec: None,
+    },
+    Case {
+        path: "promise-all-element",
+        name: "the spec steps: a subclass element, an own then, a patched then, resolve and \
+               constructor before the call and between two elements, another constructor",
+        src: "var out = []; var then0 = Promise.prototype.then, resolve0 = Promise.resolve, P = Promise.prototype; var t = Promise.resolve(); for (let i = 0; i < 12; i++) t = then0.call(t, function () { out.push('t' + i); });\n\
+              function show(n, p) { then0.call(p, function (v) { out.push(n + '=' + v); }, function (e) { out.push(n + '!' + (e.name || e)); }); }\n\
+              function patch() { P.then = function (x, y) { out.push('P' + x.length + x.name + y.length); x(8); x(9); return then0.call(this, x, y); }; }\n\
+              function back() { P.then = then0; Promise.resolve = resolve0; Object.defineProperty(P, 'constructor', { value: Promise, writable: true, configurable: true }); }\n\
+              var one = Promise.resolve(1), two = Promise.resolve(2); class Sub extends Promise {}\n\
+              show('a', Promise.all([one, Sub.resolve('s'), two])); show('b', Sub.all([one, two]));\n\
+              var own = Promise.resolve(3); own.then = function (x, y) { out.push('own'); x('o'); return then0.call(this, x, y); }; show('c', Promise.all([own, one]));\n\
+              show('d', Promise.all((function* () { yield one; patch(); yield two; back(); yield one; })()));\n\
+              Promise.resolve = function (v) { out.push('res'); return resolve0.call(this, v); }; show('e', Promise.all([one, two])); back();\n\
+              Object.defineProperty(P, 'constructor', { get: function () { out.push('ctor'); return Promise; }, configurable: true }); show('f', Promise.all([one, two])); back();\n\
+              then0.call(t, function () { print(out.join()); });",
         spec: None,
     },
 ];

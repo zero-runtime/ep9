@@ -14,6 +14,9 @@
 //!   Invoke of `then`
 //! finally of a plain promise: promise_finally_fast (PROMISE-FINALLY-FAST: one reaction, no
 //!   closure; its jobs are in ep9_vm); else the 2 closures and the Invoke of `then`
+//! Promise.all of %Promise% with the built-in `resolve`: promise_then_element for each plain
+//!   promise (PROMISE-ALL-FAST: one reaction, one element function per call); else the spec
+//!   steps of the element
 //! ```
 //!
 //! Lists that outlive one call (the values of `Promise.all`, the errors of `Promise.any`)
@@ -34,7 +37,7 @@
 
 use ep9_vm::abi::{JsObject, ObjectClass, PromiseCapability};
 use ep9_vm::{
-    Args, Atom, BuiltinDef, BuiltinModule, ConstValue, Cx, IntrinsicDef, IntrinsicId,
+    Args, Atom, BuiltinDef, BuiltinId, BuiltinModule, ConstValue, Cx, IntrinsicDef, IntrinsicId,
     IntrinsicValue, JsResult, Local, ObjectProps, PropAttrs, PropDef, PropKey, PropertyDescriptor,
     Throw, WellKnownSymbol,
 };
@@ -431,6 +434,8 @@ mod element {
     pub const SETTLE: usize = 3;
     /// `[[RemainingElements]]`: a record with one number slot.
     pub const REMAINING: usize = 4;
+    // The one record of a call of `Promise.all` for its plain elements (PROMISE-ALL-FAST) has
+    // undefined in the first two: the index is an argument and a reaction runs once.
     pub const COUNT: usize = 5;
 }
 
@@ -439,6 +444,37 @@ fn count_down<'s>(cx: &mut Cx<'s>, remaining: Local<'s, JsObject>) -> JsResult<f
     let n = rec_get(cx, remaining, 0)?.as_number().unwrap_or(0.0) - 1.0;
     rec_set(cx, remaining, 0, Local::number(n))?;
     Ok(n)
+}
+
+/// Set remainingElementsCount.[[Value]] to remainingElementsCount.[[Value]] + 1.
+fn count_up<'s>(cx: &mut Cx<'s>, remaining: Local<'s, JsObject>) -> JsResult<()> {
+    let n = rec_get(cx, remaining, 0)?.as_number().unwrap_or(0.0);
+    rec_set(cx, remaining, 0, Local::number(n + 1.0))
+}
+
+/// The one element function of a call of `Promise.all` for its plain promises
+/// (PROMISE-ALL-FAST): `None` unless `c` is %Promise% and `promise_resolve` the built-in
+/// `Promise.resolve`, both of the current realm. Then Call(`promise_resolve`, `c`, p) of a plain
+/// promise p gives p, and no user code sees the function.
+fn plain_element_function<'s>(
+    cx: &mut Cx<'s>,
+    c: Local<'s>,
+    cap: PromiseCapability<'s>,
+    promise_resolve: Local<'s>,
+    list: Local<'s, JsObject>,
+    remaining: Local<'s, JsObject>,
+) -> JsResult<Option<Local<'s>>> {
+    if !c.is_same_bits(&cx.intrinsic(IntrinsicId::Promise))
+        || !cx.is_builtin(promise_resolve, BuiltinId::new(BLOCK, def::RESOLVE))
+    {
+        return Ok(None);
+    }
+    let data = record(cx, element::COUNT);
+    rec_set(cx, data, element::LIST, list)?;
+    rec_set(cx, data, element::SETTLE, cap.resolve)?;
+    rec_set(cx, data, element::REMAINING, remaining)?;
+    let f = cx.new_builtin_closure(all_plain_element, "", 2, data);
+    Ok(Some(f.into()))
 }
 
 /// A newly created AggregateError object whose `errors` is `list` (PerformPromiseAny step
@@ -471,6 +507,10 @@ fn perform_list<'s>(
     rec_set(cx, remaining, 0, Local::number(1.0))?;
     // 3. Let index be 0.
     let mut index = 0.0f64;
+    let on_plain = match kind {
+        Combinator::All => plain_element_function(cx, c, cap, promise_resolve, list, remaining)?,
+        _ => None,
+    };
     // 4. Repeat,
     loop {
         // a. Let next be ? IteratorStepValue(iteratorRecord).
@@ -489,6 +529,15 @@ fn perform_list<'s>(
         };
         // c. Append undefined to values (errors).
         list_set(cx, list, index, Local::undefined())?;
+        // d-n for a plain promise: one reaction with the index (no JS runs in d to m).
+        if let Some(f) = on_plain
+            && index <= f64::from(i32::MAX)
+            && cx.promise_then_element(next, f, index as i32, cap.reject)
+        {
+            count_up(cx, remaining)?;
+            index += 1.0;
+            continue;
+        }
         // d. Let nextPromise be ? Call(promiseResolve, constructor, « next »).
         let next_promise = cx.call(promise_resolve, c, &[next])?;
         // e-k. The element function(s) and their captures.
@@ -525,8 +574,7 @@ fn perform_list<'s>(
             ),
         };
         // l. Set remainingElementsCount.[[Value]] to remainingElementsCount.[[Value]] + 1.
-        let n = rec_get(cx, remaining, 0)?.as_number().unwrap_or(0.0);
-        rec_set(cx, remaining, 0, Local::number(n + 1.0))?;
+        count_up(cx, remaining)?;
         // m. Perform ? Invoke(nextPromise, "then", « onFulfilled, onRejected »).
         invoke(cx, next_promise, "then", &[on_fulfilled, on_rejected])?;
         // n. Set index to index + 1.
@@ -554,13 +602,27 @@ fn perform_race<'s>(
     }
 }
 
+/// The list, the settle function and the remaining record of an element function.
+type ElementTarget<'s> = (Local<'s, JsObject>, Local<'s>, Local<'s, JsObject>);
+
+/// The [`ElementTarget`] of the captures `data`.
+fn element_target<'s>(cx: &mut Cx<'s>, data: Local<'s, JsObject>) -> JsResult<ElementTarget<'s>> {
+    let list = rec_get(cx, data, element::LIST)?
+        .as_object()
+        .expect("the list array");
+    let settle = rec_get(cx, data, element::SETTLE)?;
+    let remaining = rec_get(cx, data, element::REMAINING)?
+        .as_object()
+        .expect("the remaining record");
+    Ok((list, settle, remaining))
+}
+
 /// The shared steps of the element functions: `None` if `[[AlreadyCalled]]` was set (step
-/// 3), else sets it (step 4) and gives (index, list, settle function, remaining record).
-#[allow(clippy::type_complexity)]
+/// 3), else sets it (step 4) and gives the index and the target.
 fn element_call<'s>(
     cx: &mut Cx<'s>,
     args: &Args<'s>,
-) -> JsResult<Option<(f64, Local<'s, JsObject>, Local<'s>, Local<'s, JsObject>)>> {
+) -> JsResult<Option<(f64, ElementTarget<'s>)>> {
     let data = captured(cx, args);
     let already = rec_get(cx, data, element::ALREADY_CALLED)?
         .as_object()
@@ -572,27 +634,31 @@ fn element_call<'s>(
     let index = rec_get(cx, data, element::INDEX)?
         .as_number()
         .unwrap_or(0.0);
-    let list = rec_get(cx, data, element::LIST)?
-        .as_object()
-        .expect("the list array");
-    let settle = rec_get(cx, data, element::SETTLE)?;
-    let remaining = rec_get(cx, data, element::REMAINING)?
-        .as_object()
-        .expect("the remaining record");
-    Ok(Some((index, list, settle, remaining)))
+    Ok(Some((index, element_target(cx, data)?)))
 }
 
-/// Stores `v` at the element's index; when it was the last element, settles with the list
-/// (a resolve) or with an AggregateError of it (`any`, a reject).
+/// [`element_store`] with the target of the element function, once.
 fn element_done<'s>(
     cx: &mut Cx<'s>,
     args: &Args<'s>,
     v: Local<'s>,
     any: bool,
 ) -> JsResult<Local<'s>> {
-    let Some((index, list, settle, remaining)) = element_call(cx, args)? else {
-        return Ok(Local::undefined());
-    };
+    match element_call(cx, args)? {
+        Some((index, target)) => element_store(cx, index, target, v, any),
+        None => Ok(Local::undefined()),
+    }
+}
+
+/// Stores `v` at the element's index; when it was the last element, settles with the list
+/// (a resolve) or with an AggregateError of it (`any`, a reject).
+fn element_store<'s>(
+    cx: &mut Cx<'s>,
+    index: f64,
+    (list, settle, remaining): ElementTarget<'s>,
+    v: Local<'s>,
+    any: bool,
+) -> JsResult<Local<'s>> {
     list_set(cx, list, index, v)?;
     if count_down(cx, remaining)? == 0.0 {
         let result = if any {
@@ -613,6 +679,21 @@ fn all_resolve_element<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     element_done(cx, &args, args.get(0), false)
+}
+
+/// The steps of a Promise.all Resolve Element Function for each plain element of one call
+/// (PROMISE-ALL-FAST): (the value, the element's index). Only its reactions call it, once for
+/// each index.
+fn all_plain_element<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let data = captured(cx, &args);
+    let index = args.get(1).as_number().expect("the index of the element");
+    let target = element_target(cx, data)?;
+    element_store(cx, index, target, args.get(0), false)
 }
 
 /// A `{ status, value | reason }` object of `Promise.allSettled`.
@@ -889,7 +970,7 @@ fn keyed_result_object<'s>(
 /// object.
 fn keyed_element_done<'s>(cx: &mut Cx<'s>, args: &Args<'s>, x: Local<'s>) -> JsResult<Local<'s>> {
     // 1-2. If alreadyCalled.[[Value]] is true, return undefined; set it to true.
-    let Some((index, values, resolve, remaining)) = element_call(cx, args)? else {
+    let Some((index, (values, resolve, remaining))) = element_call(cx, args)? else {
         return Ok(Local::undefined());
     };
     // Set values[index] to x.

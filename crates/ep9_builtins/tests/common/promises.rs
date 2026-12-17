@@ -161,12 +161,13 @@ pub fn finish(mut i: Isolate) {
 }
 
 /// The fast paths that [`hits`] counts, in its order.
-pub const COUNTED: [&str; 5] = [
+pub const COUNTED: [&str; 6] = [
     "promise-then",
     "await-resume",
     "promise-thenable-job",
     "promise-resolve",
     "promise-finally",
+    "promise-all-element",
 ];
 
 /// The hits of each path of [`COUNTED`] since the last call (the ep9_vm feature
@@ -242,8 +243,9 @@ pub fn run_with(
 }
 
 /// The cases of `golden/promise-set.txt`: a line `# <group>`, then 3 lines per case: `= <name>
-/// <hits>` (the 5 counts of [`COUNTED`], from the code before the promise set), the script, and
-/// `> ` with node's lines, joined by `|`.
+/// <hits>` (the 6 counts of [`COUNTED`]), the script, and `> ` with node's lines, joined by `|`.
+/// The counts are those of the code before the promise set, where an element of `Promise.all`
+/// counted in `promise-resolve` and `promise-then`; a plain one counts in the last one now.
 const CASES: &str = include_str!("../golden/promise-set.txt");
 
 /// Runs each case of `group` on, off and under GC stress, and checks the lines (node's) and the
@@ -265,7 +267,7 @@ pub fn check(group: &str) {
         for (on, stress) in [(true, false), (false, false), (true, true)] {
             let (out, h) = run(src, on, stress);
             let h = h.map(|n| n.to_string()).join(",");
-            let want_hits = if on { hits } else { "0,0,0,0,0" };
+            let want_hits = if on { hits } else { "0,0,0,0,0,0" };
             if out.as_ref() != Ok(&want) || h != want_hits {
                 bad.push(format!(
                     "{name}: on {on} stress {stress}: {out:?} hits {h}; want {want:?} hits {want_hits}"

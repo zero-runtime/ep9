@@ -112,12 +112,21 @@ fn many_elements_keep_their_index() {
     }
 }
 
-/// The bytes of one settled element.
+/// The bytes of one settled element: at most 100 more than a step of the input's iterator and a
+/// store into a list (its one reaction is 72 bytes).
 #[test]
 fn the_bytes_of_an_element() {
+    let input = "var p = Promise.resolve(1), a = []; for (var i = 0; i < N; i++) a.push(p);";
     let (on, off) = bytes_per(
         "an element of Promise.all",
-        "var p = Promise.resolve(1), a = []; for (var i = 0; i < N; i++) a.push(p); Promise.all(a);",
+        &format!("{input} Promise.all(a);"),
     );
-    assert!(on <= off);
+    let (step, _) = bytes_per(
+        "a step of an array iterator and a store",
+        &format!(
+            "{input} var it = a.values(); Array.from({{ [Symbol.iterator]: function () {{ return it; }} }});"
+        ),
+    );
+    assert!(on <= off, "on {on}, off {off}");
+    assert!(on <= step + 100, "on {on}, a step {step}");
 }

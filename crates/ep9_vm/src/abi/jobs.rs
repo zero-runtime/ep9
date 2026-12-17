@@ -358,13 +358,18 @@ impl<'s> Cx<'s> {
     ) -> JsResult<()> {
         // a. Let promiseCapability be reaction.[[Capability]].
         let cap_promise = Self::local::<JsValue>(r.get(reaction::PROMISE));
+        let element = r.get(reaction::REJECT) == crate::frame::int32_bits(reaction::ELEMENT);
+        // The element function of a fast `Promise.all` gets its index too (the reject function
+        // of the result reads its first argument only).
+        let args = [argument, Self::local(r.get(reaction::RESOLVE))];
+        let args = if element { &args[..] } else { &args[..1] };
         // d-f. handlerResult: the argument as a normal (Fulfill) or throw (Reject) completion
         // when the handler is empty, else Completion(HostCallJobCallback(handler, undefined,
         // « argument »)).
         let (normal, value) = if handler.is_undefined() {
             (!reject, argument)
         } else {
-            match self.call(handler, Local::undefined(), &[argument]) {
+            match self.call(handler, Local::undefined(), args) {
                 Ok(v) => (true, v),
                 Err(t) => (false, self.catch_exception(t)?),
             }
@@ -372,7 +377,18 @@ impl<'s> Cx<'s> {
         // g. If promiseCapability is undefined, then (assert: handlerResult is not abrupt)
         // return empty.
         if cap_promise.is_undefined() {
-            debug_assert!(normal, "a reaction without a capability got a throw");
+            debug_assert!(
+                normal || element,
+                "a reaction without a capability got a throw"
+            );
+            if element && !normal {
+                // The promise of the built-in `then` that PROMISE-ALL-FAST does not make would
+                // be rejected here with no handler: the tracker hook hears it.
+                let outer = self.rt().jobs.set_settling_derived(true);
+                let p = self.new_intrinsic_promise();
+                self.reject_promise(p, value);
+                self.rt().jobs.set_settling_derived(outer);
+            }
             return Ok(());
         }
         // h-i. Call(promiseCapability.[[Reject]] or .[[Resolve]], undefined, « value »).
@@ -460,16 +476,11 @@ impl<'s> Cx<'s> {
             call::fast_hit!(20);
             // The realm of `then` (the job's realm): the realm of the resolving functions
             // that the spec steps make, so a self-resolution's TypeError is that realm's.
-            let home = Self::local::<JsValue>(self.cx.realm);
-            let cap = PromiseCapability {
-                promise,
-                resolve: home,
-                reject: home,
-            };
+            let cap = [promise.bits(), self.cx.realm, self.cx.realm];
             // The mark stands for the host frame of `then`: a tracker hook "handle" (a
             // rejected `t` with no handler) gets the checkpoint's Error, as in the call.
             let outer = self.rt().jobs.set_settling_derived(true);
-            self.add_reaction(t, Local::undefined(), Local::undefined(), Some(cap));
+            self.add_reaction(t, Local::undefined(), Local::undefined(), cap);
             self.rt().jobs.set_settling_derived(outer);
             return Ok(());
         }
@@ -1027,30 +1038,28 @@ impl<'s> Cx<'s> {
                 Local::undefined()
             }
         };
-        self.add_reaction(p, empty(f), empty(r), capability)
+        // 13-14. The capability's promise, or undefined.
+        let (cap, promise) = match capability {
+            Some(c) => (
+                [c.promise.bits(), c.resolve.bits(), c.reject.bits()],
+                c.promise.into(),
+            ),
+            None => ([UNDEFINED; 3], Local::undefined()),
+        };
+        self.add_reaction(p, empty(f), empty(r), cap);
+        promise
     }
 
     /// The steps of [`Cx::perform_promise_then`] after its handlers are callable or empty:
     /// `f` and `r` go into the reaction's handler slots as they are (for an `await`, both are
-    /// the object that the job resumes: [`Cx::perform_await`]). GC point; runs no JS (the
-    /// embedder's tracker hook aside).
-    fn add_reaction(
-        &mut self,
-        p: Local<'s, JsObject>,
-        f: Local<'s>,
-        r: Local<'s>,
-        capability: Option<PromiseCapability<'s>>,
-    ) -> Local<'s> {
+    /// the object that the job resumes: [`Cx::perform_await`]). `cap` is the capability, its
+    /// promise, resolve and reject, or what a fast path keeps there (`jobs::reaction`). GC
+    /// point; runs no JS (the embedder's tracker hook aside).
+    fn add_reaction(&mut self, p: Local<'s, JsObject>, f: Local<'s>, r: Local<'s>, cap: [u64; 3]) {
         debug_assert!(self.is_promise(p));
-        let rt = self.rt();
-        // 1-8. The reaction records.
-        let cap = match &capability {
-            Some(c) => [c.promise.bits(), c.resolve.bits(), c.reject.bits()],
-            None => [UNDEFINED; 3],
-        };
-        let fields = PromiseFields::of(p.bits());
+        let (rt, fields) = (self.rt(), PromiseFields::of(p.bits()));
         match fields.state() {
-            // 9. Pending: append the reactions.
+            // 1-9. Pending: append the reactions.
             promise::PENDING => {
                 let rec = Reaction::new(rt, cap, f.bits(), r.bits()).bits();
                 match Reaction::from_field(fields.get(promise::REACTIONS_TAIL)) {
@@ -1077,8 +1086,6 @@ impl<'s> Cx<'s> {
         }
         // 12. Set promise.[[PromiseIsHandled]] to true.
         fields.set(rt, promise::IS_HANDLED, TRUE);
-        // 13-14. The capability's promise, or undefined.
-        capability.map_or(Local::undefined(), |c| c.promise.into())
     }
 
     // ---- PROMISE-SPECIES-FAST ------------------------------------------------------------
@@ -1250,21 +1257,42 @@ impl<'s> Cx<'s> {
         holds
     }
 
+    /// True if Invoke(`p`, "then", ..) calls the built-in `then` and its SpeciesConstructor gives
+    /// %Promise%, with no JS run before the call and in it, for the promise `p`. Each of these
+    /// holds:
+    ///
+    /// - [`Cx::promise_species_is_intrinsic`] holds for `p` (it also tests the switch of the
+    ///   human fast paths);
+    /// - `p` has no own `then`, and %Promise.prototype% has the built-in one.
+    ///
+    /// False in a realm after the first, as for [`Cx::promise_species_is_intrinsic`]. GC point
+    /// (the first use of the atom `then`); runs no JS.
+    fn promise_then_is_plain(&mut self, p: Local<'s, JsObject>) -> bool {
+        let Some((species, _)) = builtins::promise_ids(self.rt()) else {
+            return false;
+        };
+        if !self.promise_species_is_intrinsic(p, species) {
+            return false;
+        }
+        let key = self.then_key();
+        let s = shape::shape_of(p.bits());
+        if (shape::is_dictionary(s) || shape::count(s) != 0)
+            && props::own_get_with(self.rt(), p.bits(), key.bits(), Probe::Bits).is_some()
+        {
+            return false;
+        }
+        self.promise_then_is_intrinsic(key)
+    }
+
     /// Promise.prototype.finally (§27.2.5.3) steps 3-7 for a plain promise `p` and a callable
     /// `on_finally`, with no closure (PROMISE-FINALLY-FAST): the new promise, or `None` if the
     /// caller must run the spec steps (then nothing observable happened). It takes the fast
-    /// form only if each of these holds:
+    /// form only if `on_finally` is callable and [`Cx::promise_then_is_plain`] holds for `p`:
+    /// step 3 and the `then` call read `constructor` and `@@species` with no JS run, and the
+    /// Invoke of step 7 calls the built-in `then`.
     ///
-    /// - `on_finally` is callable;
-    /// - [`Cx::promise_species_is_intrinsic`] holds for `p` (it also tests the switch of the
-    ///   human fast paths): step 3 and the `then` call read `constructor` and `@@species` with
-    ///   no JS run;
-    /// - `p` has no own `then`, and %Promise.prototype% has the built-in one: the Invoke of
-    ///   step 7 calls it.
-    ///
-    /// `None` in a realm after the first, as for [`Cx::promise_species_is_intrinsic`]. The jobs
-    /// of the reaction test `then` and the species again, where the spec steps read them: user
-    /// code may change them after this call. GC point; runs no JS (the embedder's tracker hook
+    /// The jobs of the reaction test `then` and the species again, where the spec steps read
+    /// them: user code may change them after this call. GC point; runs no JS (the embedder's tracker hook
     /// aside: "handle" of a rejected `p`, with the mark `settling_derived` on for the host
     /// frame of `then`).
     pub fn promise_finally_fast(
@@ -1276,32 +1304,62 @@ impl<'s> Cx<'s> {
         if !f.is_callable() {
             return None;
         }
-        let (species, _) = builtins::promise_ids(self.rt())?;
-        if !self.promise_species_is_intrinsic(p, species) {
-            return None;
-        }
-        let key = self.then_key();
-        let s = shape::shape_of(p.bits());
-        if (shape::is_dictionary(s) || shape::count(s) != 0)
-            && props::own_get_with(self.rt(), p.bits(), key.bits(), Probe::Bits).is_some()
-        {
-            return None;
-        }
-        if !self.promise_then_is_intrinsic(key) {
+        if !self.promise_then_is_plain(p) {
             return None;
         }
         call::fast_hit!(22);
         let d = self.new_intrinsic_promise();
         // JS never sees the record, so it never sees the realm or the int32.
-        let cap = PromiseCapability {
-            promise: d,
-            resolve: Self::local::<JsValue>(self.cx.realm),
-            reject: Local::int32(reaction::FINALLY),
-        };
+        let finally = crate::frame::int32_bits(reaction::FINALLY);
+        let cap = [d.bits(), self.cx.realm, finally];
         let outer = self.rt().jobs.set_settling_derived(true);
-        self.add_reaction(p, f, f, Some(cap));
+        self.add_reaction(p, f, f, cap);
         self.rt().jobs.set_settling_derived(outer);
         Some(d)
+    }
+
+    /// PROMISE-ALL-FAST (R35 B3; V8 `promise-all.tq`): steps 4.d and 4.m of PerformPromiseAll
+    /// (§27.2.4.1.2) for the element `next` when they run no JS: Call(`Promise.resolve`,
+    /// %Promise%, `next`), which gives `next`, and Invoke(`next`, "then", « onFulfilled,
+    /// `on_rejected` »). True if it added the reaction; false if the caller must run the spec
+    /// steps (then nothing observable happened). The caller has tested that the constructor is
+    /// %Promise% of the current realm and that its `resolve` is the builtin.
+    ///
+    /// It adds the reaction only if `next` is a promise of the current realm's %Promise% whose
+    /// `constructor`, `then` and species path are the built-in ones, as
+    /// [`Cx::promise_finally_fast`] asks of its promise, with the human fast paths on.
+    ///
+    /// The job of the Fulfill half calls `on_element` with the value and `index`, so one
+    /// function serves every element; the job of the Reject half calls `on_rejected` with the
+    /// reason. The promise that the built-in `then` gives is not made: no JS can see it. If the
+    /// called function throws, the job makes that promise rejected, so the tracker hook hears
+    /// the same "reject". A reaction runs once, so `on_element` needs no `[[AlreadyCalled]]`.
+    /// GC point; runs no JS (the embedder's tracker hook aside: "handle" of a rejected `next`,
+    /// with the mark `settling_derived` on for the host frame of `then`).
+    pub fn promise_then_element(
+        &mut self,
+        next: impl Into<Local<'s>>,
+        on_element: impl Into<Local<'s>>,
+        index: i32,
+        on_rejected: impl Into<Local<'s>>,
+    ) -> bool {
+        let Some(p) = next.into().as_object().filter(|&p| self.is_promise(p)) else {
+            return false;
+        };
+        if !self.promise_then_is_plain(p) {
+            return false;
+        }
+        call::fast_hit!(23);
+        // JS never sees the reaction, so it never sees the int32s.
+        let cap = [
+            UNDEFINED,
+            crate::frame::int32_bits(index),
+            crate::frame::int32_bits(reaction::ELEMENT),
+        ];
+        let outer = self.rt().jobs.set_settling_derived(true);
+        self.add_reaction(p, on_element.into(), on_rejected.into(), cap);
+        self.rt().jobs.set_settling_derived(outer);
+        true
     }
 
     /// Runs `steps`, the steps of a built-in function of the realm `home` that the spec steps
@@ -1539,7 +1597,7 @@ impl<'s> Cx<'s> {
         let state = fields.state();
         if state == promise::PENDING {
             // 1-9 and 12.
-            self.add_reaction(promise, g, g, None);
+            self.add_reaction(promise, g, g, [UNDEFINED; 3]);
             return;
         }
         // 10-11. The job of the reaction of `state`, with its argument.

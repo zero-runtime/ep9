@@ -161,7 +161,10 @@ impl PromiseFields {
 /// object is not callable, so no other reaction holds one there. The reaction of a fast
 /// `finally` (`Cx::promise_finally_fast`, PROMISE-FINALLY-FAST) has the promise of the call in
 /// PROMISE, the realm record in RESOLVE, the int32 [`reaction::FINALLY`] in REJECT, and
-/// onFinally in both handler slots: its job runs `Cx::finally_reaction_job`.
+/// onFinally in both handler slots: its job runs `Cx::finally_reaction_job`. The reaction of an
+/// element of a fast `Promise.all` (`Cx::promise_then_element`, PROMISE-ALL-FAST) has no
+/// promise: the index of the element (an int32) in RESOLVE and the int32 [`reaction::ELEMENT`]
+/// in REJECT.
 ///
 /// The fields are the entries of an ELEMENTS list (one cell, as a job; REACTION-ONE-CELL, R35
 /// B4). [`Reaction`] makes and reads it.
@@ -177,11 +180,13 @@ pub(crate) mod reaction {
     pub const PROMISE: usize = 1;
     /// `[[Capability]].[[Resolve]]`.
     pub const RESOLVE: usize = 2;
-    /// `[[Capability]].[[Reject]]`, or the int32 [`FINALLY`].
+    /// `[[Capability]].[[Reject]]`, or the int32 [`FINALLY`] or [`ELEMENT`].
     pub const REJECT: usize = 3;
     /// The value of [`REJECT`] in the reaction of a fast `finally` (a reject function is an
     /// object, and the realm record of PROMISE-SPECIES-FAST is no int32).
     pub const FINALLY: i32 = 1;
+    /// The value of [`REJECT`] in the reaction of an element of a fast `Promise.all`.
+    pub const ELEMENT: i32 = 2;
     /// The next reaction of the promise (undefined: last). In a job: the next job of the
     /// queue, the same entry as [`super::job::NEXT`].
     pub const NEXT: usize = 4;
