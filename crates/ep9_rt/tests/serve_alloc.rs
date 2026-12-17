@@ -1,15 +1,18 @@
 //! The Rust allocations of a request of `Ep9.serve` in the steady state (R40 W4-4, fast path F2).
 //!
-//! The goal is 0 (done line (e)). It is NOT met: one site is left, in tokio,
-//! `runtime/scheduler/defer.rs:25`. `loop_/reactor.rs` `io_wait` calls `yield_now` when the last
-//! pass ended at its first poll (`turn_first`); tokio makes a new defer list for each `block_on`,
-//! so each such wait allocates 64 bytes. How often that happens depends on the timing. Seen in
-//! 1,000 requests on 1 connection: 0 to 11 times in a release build on Linux arm64; 189 to 500
-//! times in a debug build there; 0 to 17 times in a debug build on a Mac.
+//! Done line (e): 0 Rust allocations per request in ep9_rt, ep9_http, ep9_vm and ep9_heap in the
+//! steady state, asserted on Linux; the one tokio site (64 bytes, 3 to 4 in 1,000 requests in
+//! release) is accepted and its count is printed (DL SERVE-CUT-1).
+//!
+//! The tokio site is `runtime/scheduler/defer.rs:25`. `loop_/reactor.rs` `io_wait` calls
+//! `yield_now` when the last pass ended at its first poll (`turn_first`); tokio makes a new defer
+//! list for each `block_on`, so each such wait allocates 64 bytes. How often that happens depends
+//! on the timing. All reads, in 1,000 requests on 1 connection: 0 to 11 times in a release build
+//! on Linux arm64 (3 to 4 in the last 4); 189 to 500 times in a debug build there; 0 to 17 times
+//! in a debug build on a Mac.
 //!
 //! What is asserted: every other site gives 0 (`sorts_the_allocations_by_site`), and all together
-//! stay below 1 for each request (`the_allocations_of_a_request`). Neither accepts the tokio site:
-//! that is an open call (DL SERVE-CUT-1).
+//! stay below 1 for each request (`the_allocations_of_a_request`). Both print the count.
 //!
 //! ```text
 //!  a counting global allocator (this test binary only) counts the calls of one flagged thread

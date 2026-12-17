@@ -731,11 +731,12 @@ cargo run $R --bin ep9rt -- --port 0 crates/ep9_rt/tests/hono/serve/bench-app.mj
 - The request body is complete before `fetch` runs. `req.headers` is made at its first read; a
   first read after the answer is a `TypeError`.
 - The differences from node + `@hono/node-server`: `docs/plan/notes/mvp-fetch-gaps.md`, G30 and up.
-- Allocations: the goal is 0 Rust allocations for each request. Not met: `io_wait` calls tokio's
-  `yield_now` after a pass that ended at its first poll, and that allocates 64 bytes.
-  `tests/serve_alloc.rs` prints the count: 0 to 11 in 1,000 requests on 1 connection in a release
-  build, up to 500 in a debug build (Linux arm64). It asserts less than 1 for each request, and
-  on Linux that no other site allocates.
+- Allocations (done line (e)): 0 Rust allocations per request in ep9_rt, ep9_http, ep9_vm and
+  ep9_heap in the steady state, asserted on Linux; the one tokio site (64 bytes, 3 to 4 in 1,000
+  requests in release) is accepted and its count is printed. The test is `tests/serve_alloc.rs`.
+  The site: `io_wait` calls tokio's `yield_now` after a pass that ended at its first poll. All
+  reads on 1 connection (Linux arm64): 0 to 11 in 1,000 requests in a release build, up to 500 in
+  a debug build. The test also asserts less than 1 for each request at all sites together.
 - Tests: `net/http/tests.rs` H1-H5, `serve/tests.rs` S1-S7, `web/fetch/tests.rs` F1,
   `tests/serve.rs` E1-E22 (a real `ep9rt` and loopback sockets; E20 compares the bench app with
   the answers of node v24.22.1, E22 is GC stress), `scripts/http-bench-check.sh serve <ep9rt>`.
