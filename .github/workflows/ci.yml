@@ -319,7 +319,7 @@ jobs:
         with:
           node-version: '24.22.1'
       - run: cargo build --workspace --all-targets --locked
-      - { name: Run cargo test --workspace --locked, run: cargo test --workspace --exclude ep9_builtins --exclude ep9_rt --exclude ep9_url --exclude ep9_http --features ep9_vm/fastdiff-hits --locked } # the name m0-exit and m1-exit read; ep9_builtins: the builtins job (CI-BUILDTEST-SHARD); ep9_rt, ep9_url, ep9_http: the rt job; ep9_vm/fastdiff-hits: the feature set of the build step above
+      - { name: Run cargo test --workspace --locked, env: { EP9_RT_BIN: target/debug/ep9rt }, run: cargo test --workspace --exclude ep9_builtins --exclude ep9_rt --exclude ep9_url --exclude ep9_http --features ep9_vm/fastdiff-hits --locked } # the name m0-exit and m1-exit read; ep9_builtins: the builtins job (CI-BUILDTEST-SHARD); ep9_rt, ep9_url, ep9_http: the rt job; EP9_RT_BIN: the ep9rt of the build step above, for crates/ep9_cli/tests/run.rs; ep9_vm/fastdiff-hits: the feature set of the build step above
       # Spike B's native entry (plan M0 month 2, D21): the ep9_vm `spike-native` tests run
       # native code on every target, Windows x64 included (crates/ep9_vm/src/tests/native.rs).
       # The feature is never in the ep9 graph (dep-guards check 11), so it gets its own build.
