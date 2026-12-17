@@ -324,6 +324,37 @@ fn s3_a_slot_that_breaks_while_the_server_runs() {
     assert_eq!((r.status, out), (0, want.to_vec()));
 }
 
+/// S3: a number key of `Object.prototype`, the prototype of `K`, has no effect on `K[0]` and `K[1]`:
+/// a setter does not get the functions, and a value that is read-only does not refuse them.
+#[test]
+fn s3_a_number_key_on_the_prototype_of_k() {
+    for odd in [
+        "get() {}, set() { print('a setter ran'); }",
+        "value: 1, writable: false",
+    ] {
+        let code = format!(
+            "for (const key of [0, 1])
+               Object.defineProperty(Object.prototype, key, {{ {odd}, configurable: true }});
+             const s = Ep9.serve({{ port: 0, async fetch() {{
+               s.stop();
+               await null;
+               return new Response(null);
+             }} }});
+             print('listening ' + s.port);"
+        );
+        let r = run(&code, |buf| {
+            let got = get(port(&buf, 0), "/");
+            assert!(got.starts_with("HTTP/1.1 200 OK\r\n"), "{got}");
+        });
+        assert_eq!(
+            (r.status, r.out.lines().count()),
+            (0, 1),
+            "{odd}: {}",
+            r.out
+        );
+    }
+}
+
 /// S4: the options and their errors.
 #[test]
 fn s4_the_options() {

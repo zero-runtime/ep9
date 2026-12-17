@@ -387,15 +387,15 @@ pub(crate) fn set_serve_main<'s>(
     Ok(())
 }
 
-/// `K[f] = v` (`Ep9` is made, or made again after user code broke its record).
+/// `K[f] = v` (`Ep9` is made, or made again after user code broke its record). An own property: a
+/// number key that user code put on the prototype of `K` has no effect.
 pub(crate) fn set_serve_fn<'s>(
     cx: &mut Cx<'s>,
     k: Local<'s, JsObject>,
     f: ServeFn,
     v: Local<'s>,
 ) -> JsResult<()> {
-    cx.set_index(k, f as u64, v, true)?;
-    Ok(())
+    cx.create_data_property_index_or_throw(k, f as u64, v)
 }
 
 /// `K[f]`, a function.
