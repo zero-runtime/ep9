@@ -58,8 +58,8 @@ FETCH-CUT-1 (G1 to G20), HONO-SET-1 (G21 to G29) and SERVE-CUT-1 (G30 to G46).
 
 ## WPT (information, not a gate)
 
-`bash scripts/sync-wpt-fetch.sh`, then `cargo test --manifest-path crates/ep9_rt/Cargo.toml
---locked --target-dir target --release --test wpt_fetch -- --ignored --nocapture`
+`bash scripts/sync-wpt-fetch.sh`, then `cargo test --locked -p ep9_rt
+--release --test wpt_fetch -- --ignored --nocapture`
 (`crates/ep9_rt/tests/wpt_fetch.rs`: 23 files of `fetch/api/headers`, `request`, `response`).
 
 Counts (seen on the arm64 VM, release, at head 28094809, after the fix of review A-F1; WPT at

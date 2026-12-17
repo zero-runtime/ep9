@@ -56,7 +56,7 @@
 //! `url_simd` runs the same compare (`fuzz_twin`, a `cargo fuzz build` only).
 //!
 //! The tables live here and not in the hub of `ep9_platform` (R38 section 5.2: `ep9_url` has
-//! no dependency); at the join they move there (route URL-SIMD-HUB).
+//! no dependency); the route URL-SIMD-HUB moves them there.
 #![allow(
     unexpected_cfgs,
     reason = "cfg(fuzzing) of the twin hook comes only from cargo fuzz build (the lib.rs hooks)"
