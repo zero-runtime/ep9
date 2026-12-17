@@ -291,9 +291,10 @@ fn set_pair(list: &[El], length: Option<El>, name: El, value: El) -> String {
     .unwrap_or_else(|e| format!("throws {e}"))
 }
 
-/// Names of 64 and 65 chars with 2 capitals.
+/// Names of 64 and 65 chars with 2 capitals, and the second one in lower case.
 const NAME_64: &str = "AaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaZ";
 const NAME_65: &str = "AaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaZ";
+const LOWER_65: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaz";
 
 /// A list of `pairs` pairs: a 1, then k v (a name of the same length as the others) and at the
 /// end z 2.
@@ -471,8 +472,14 @@ fn find_pair_gives_the_lib_contract() {
             let abc = [S("a"), S("1"), S("b"), S("2"), S("c"), S("a b")];
             let twice = [S("a"), S("1"), S("b"), S("2"), S("a"), S("3")];
             let odd = [S("a"), S("1"), N(5.0), S("2"), S("b"), S("3")];
-            let lower = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaz";
-            let names = [S("x"), S("1"), S(&lower[1..]), S("2"), S(lower), S("3")];
+            let names = [
+                S("x"),
+                S("1"),
+                S(&LOWER_65[1..]),
+                S("2"),
+                S(LOWER_65),
+                S("3"),
+            ];
             let rows: Vec<(&[El], Option<El>, El, f64)> = vec![
                 // The place of the only pair, or -1.
                 (&abc, None, S("a"), 0.0),

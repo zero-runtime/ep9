@@ -94,13 +94,14 @@ const fn is_token_byte(c: u8) -> bool {
 /// For each byte: 0 when it is not a token char, else the byte in lower case (ASCII).
 static TOKEN_LOWER: [u8; 256] = {
     let mut table = [0; 256];
-    let mut c = 0;
-    while c < table.len() {
-        let byte = c as u8;
-        if is_token_byte(byte) {
-            table[c] = byte.to_ascii_lowercase();
+    let mut rest: &mut [u8] = &mut table;
+    let mut c = 0u8;
+    while let Some((slot, tail)) = rest.split_first_mut() {
+        if is_token_byte(c) {
+            *slot = c.to_ascii_lowercase();
         }
-        c += 1;
+        rest = tail;
+        c = c.wrapping_add(1);
     }
     table
 };
