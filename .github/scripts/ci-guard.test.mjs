@@ -105,6 +105,8 @@ test("jobs: a guarded step or job head does not change without JOBS", () => {
     ["no-jit-units", '          EP9_EXPECT_NO_JIT: "1"\n', '          EP9_EXPECT_NO_JIT: "0"\n'],
     ["miri", "run: bash scripts/miri.sh\n", "run: echo\n"],
     ["rt", rtDebug, "run: true\n"],
+    ["rt", "test --locked -p ep9_cli --test run -- --include-ignored", "test --locked -p ep9_cli --test run"],
+    ["rt", "-p ep9_cli --no-default-features --test run -- --include-ignored", "-p ep9_cli --no-default-features --test run --no-run"],
     ["feature-matrix", "run: cargo xtask feature-matrix\n", "run: cargo xtask feature-matrix --set default\n"],
   ]) {
     red(broken("ci", from, to), `jobs: the job ${job} has this step of JOBS 0 times`);

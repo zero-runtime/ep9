@@ -111,7 +111,9 @@ export const JOBS = {
     head: `name: rt (\${{ matrix.target.name }}, \${{ matrix.leg }}) ${CODE_RUN} strategy: fail-fast: false matrix: target: ${TARGETS} leg: [debug, jitless, release] include: - leg: debug - leg: jitless - leg: release runs-on: \${{ matrix.target.os }}`,
     steps: [
       `- if: \${{ matrix.leg == 'debug' }} run: ${FAST} test --locked -p ep9_rt`,
+      `- if: \${{ matrix.leg == 'debug' }} env: { EP9_RT_BIN: target/debug/ep9rt } run: ${FAST} test --locked -p ep9_cli --test run -- --include-ignored`,
       `- if: \${{ matrix.leg == 'jitless' }} run: ${FAST} test --locked -p ep9_rt --no-default-features`,
+      `- if: \${{ matrix.leg == 'jitless' }} env: { EP9_RT_BIN: target/debug/ep9rt } run: ${FAST} test --locked -p ep9_cli --no-default-features --test run -- --include-ignored`,
     ],
   },
 };
