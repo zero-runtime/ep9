@@ -49,6 +49,9 @@ const READ_CAP: usize = 4;
 /// The size of the read buffer of a [`Net`]. A watched connection ([`Net::watch`]) stops its reads
 /// at this many bytes in its in-buffer.
 const SCRATCH: usize = 64 * 1024;
+/// The room that an empty out buffer keeps at most: a large answer does not stay in the memory of
+/// its connection (test N20).
+const KEEP: usize = 256 * 1024;
 
 /// How to listen.
 #[derive(Clone, Copy, Debug)]
@@ -283,6 +286,7 @@ impl ConnState {
         }
         if !self.has_out() {
             self.outbuf.clear();
+            self.outbuf.shrink_to(KEEP);
             self.out_at = 0;
         } else if self.out_at > 0 && self.out_at >= self.outbuf.len() / 2 {
             // The sent bytes go once they are at least half of the buffer, also while it never

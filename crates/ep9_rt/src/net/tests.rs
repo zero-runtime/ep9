@@ -1445,10 +1445,8 @@ fn a_finished_connection_still_reads() {
 /// one write can be needed); the client reads only then. The turn of `on_sent` looks at the room of
 /// the empty buffer.
 #[test]
-#[ignore = "fails until its fix: the review of W4-4, finding R2-2"]
 fn an_empty_out_buffer_gives_its_memory_back() {
     const CHUNK: usize = 8 << 20;
-    const ROOM: usize = 256 << 10;
     struct Big {
         go: mpsc::Sender<()>,
         /// After `on_accept`: its writes and the room of the out buffer.
@@ -1508,13 +1506,13 @@ fn an_empty_out_buffer_gives_its_memory_back() {
     let (chunks, room) = wrote.get();
     assert_eq!(report(&rx), chunks * CHUNK);
     assert!(
-        room > ROOM,
+        room > KEEP,
         "{chunks} writes left {room} bytes of room: the test shows nothing"
     );
     let (queued, room) = left.get().expect("on_sent ran");
     assert_eq!(queued, 0);
     assert!(
-        room <= ROOM,
+        room <= KEEP,
         "the empty out buffer keeps {} KiB",
         room >> 10
     );
