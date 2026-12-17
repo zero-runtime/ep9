@@ -126,12 +126,13 @@ impl X64 {
         Ok(())
     }
 
-    /// `dst = (S0 >> 32) | tag` (the boxing of an int32 sum in the high half of [`S0`]).
+    /// `dst = (S0 >> 32) | tag` (the boxing of an int32 sum in the high half of [`S0`]). The
+    /// payload leaves [`S0`] first: [`X64::imm`] uses `S0` for a tag with low bits.
     fn box_int32(&mut self, dst: R, tag: u64) -> OpResult {
         self.put_r(e::shr_ri(S0, 32))?;
-        self.imm(S1, tag)?;
-        self.put(e::or(S0, S1));
         self.put(e::mov_rr(reg(dst), S0));
+        self.imm(S1, tag)?;
+        self.put(e::or(reg(dst), S1));
         Ok(())
     }
 }
