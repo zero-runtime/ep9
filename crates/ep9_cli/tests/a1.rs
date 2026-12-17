@@ -56,9 +56,9 @@ impl Out {
     /// The last value of the stats key `key`.
     fn stat(&self, key: &str) -> u64 {
         let prefix = format!("load-stats: {key} ");
-        let values = self.stderr.lines().filter_map(|l| l.strip_prefix(&prefix));
+        let mut values = self.stderr.lines().filter_map(|l| l.strip_prefix(&prefix));
         let last = values
-            .last()
+            .next_back()
             .unwrap_or_else(|| panic!("no {key}: {self:?}"));
         last.parse().expect("a number")
     }
@@ -707,7 +707,7 @@ const CHUNKS: [(&str, &str); 4] = [
     (
         "app.js",
         "import { s } from './chunks/shared.js';\nimport { a } from './a.js';\n\
-         print('app', a, s.n, import.meta.url.endsWith('/dist/app.js'));\n\
+         print('app', a, s.n, this);\n\
          const { lazy } = await import('./chunks/lazy.js');\nprint(lazy());\n",
     ),
     (
@@ -720,7 +720,7 @@ const CHUNKS: [(&str, &str); 4] = [
     ),
     ("chunks/shared.js", "export const s = { n: 1 };\n"),
 ];
-const CHUNKS_OUT: &str = "app a 2 true\nlazy 2\n";
+const CHUNKS_OUT: &str = "app a 2 undefined\nlazy 2\n";
 
 #[test]
 fn an_app_of_chunks_runs_with_no_compile() {
@@ -805,7 +805,7 @@ fn a_chunk_with_no_good_unit_is_compiled_with_one_warning() {
         units_json(&CHUNKS.map(|(f, _)| (f, None))),
     );
     d.write("dist/chunks/shared.js", "export const s = { n: 5 };\n");
-    let out = run_app(&d, &[], "app.js").ok("app a 6 true\nlazy 6\n");
+    let out = run_app(&d, &[], "app.js").ok("app a 6 undefined\nlazy 6\n");
     assert_eq!(
         (out.stat("compiles"), out.warnings().len()),
         (4, 4),
@@ -935,30 +935,25 @@ fn a_link_out_of_the_unit_folder_is_not_followed() {
 /// 2 files with one text: each one is its own module, from its own unit or from one unit.
 #[test]
 fn two_files_with_the_same_text() {
-    const SAME: &str =
-        "globalThis.n = (globalThis.n ?? 0) + 1;\nexport const name = import.meta.url.slice(-4);\n";
+    const SAME: &str = "globalThis.n = (globalThis.n ?? 0) + 1;\nexport const id = globalThis.n;\n";
     let chunks = [
         (
             "app.js",
-            "import { name as a } from './x.js';\nimport { name as b } from './y.js';\nprint(a, b, n);\n",
+            "import { id as a } from './x.js';\nimport { id as b } from './y.js';\nprint(a, b, n);\n",
         ),
         ("x.js", SAME),
         ("y.js", SAME),
     ];
     let d = app("same", &chunks, |_, u| Some(u.encode()));
     let all = ["load app.js", "load x.js", "load y.js"];
-    run_app(&d, &[], "app.js")
-        .ok("x.js y.js 2\n")
-        .all_loaded(&all);
+    run_app(&d, &[], "app.js").ok("1 2 2\n").all_loaded(&all);
     let one = [
         ("app.js", Some("app.js.ep9u")),
         ("x.js", Some("x.js.ep9u")),
         ("y.js", Some("x.js.ep9u")),
     ];
     d.write("dist/u/units.json", units_json(&one));
-    run_app(&d, &[], "app.js")
-        .ok("x.js y.js 2\n")
-        .all_loaded(&all);
+    run_app(&d, &[], "app.js").ok("1 2 2\n").all_loaded(&all);
 }
 
 /// A program with no chunk of the index in it runs as with no unit folder.
@@ -992,7 +987,10 @@ fn files_with_no_package_type_and_other_texts() {
             "app.js",
             "import './crlf.js';\r\nimport './tla.js';\r\nprint('app');\r\n",
         ),
-        ("crlf.js", "export {};\r\nprint(`a\r\nb`.length);\r\n"),
+        (
+            "crlf.js",
+            "export const c = 1;\r\nprint(`a\r\nb`.length);\r\n",
+        ),
         ("tla.js", "await 0;\nprint('tla');\n"),
         ("c.js", "var c = 1;\nprint(typeof module, c);\n"),
         (

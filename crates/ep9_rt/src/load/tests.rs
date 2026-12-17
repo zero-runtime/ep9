@@ -109,8 +109,10 @@ fn warnings(out: &str) -> Vec<&str> {
 /// The last value of `key`.
 fn last(out: &str, key: &str) -> u64 {
     let prefix = format!("load-stats: {key} ");
-    let values = out.lines().filter_map(|l| l.strip_prefix(&prefix));
-    let last = values.last().unwrap_or_else(|| panic!("no {key}: {out}"));
+    let mut values = out.lines().filter_map(|l| l.strip_prefix(&prefix));
+    let last = values
+        .next_back()
+        .unwrap_or_else(|| panic!("no {key}: {out}"));
     last.parse().expect("a number")
 }
 
