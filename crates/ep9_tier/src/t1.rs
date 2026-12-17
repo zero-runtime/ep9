@@ -267,7 +267,8 @@ const _: () = assert!(
 const IC_CELL_MAX: u32 = (8 * 4095 - layout::FEEDBACK_SLOTS) / 8;
 /// The inline sites per function that count for the cap (the named and global loads, the keyed
 /// accesses and the double paths, 1 count for all of them), a tuning number: it bounds the text
-/// that 1 function takes of the code chunk.
+/// that 1 function takes of the code chunk. It goes up only with `CHUNK_LEN`: 1,024 sites need
+/// more than 512 KiB on x86-64 (the test `head_3b_the_site_cap_fits_the_code_space`).
 const IC_SITES_MAX: u32 = 256;
 
 /// The VM layout of this build (the facts the translator bakes in). The one native-code feed
@@ -393,6 +394,10 @@ pub(crate) fn layout() -> VmLayout {
         },
     }
 }
+
+// The barrier test of the named store reads the threshold at the address in the `Cx.heap` word,
+// with no offset (`ep9_baseline` `Ops::barrier`).
+const _: () = assert!(layout::HEAP_BARRIER_THRESHOLD == 0);
 
 // `HeapFacts` has 1 offset for both kinds of elements cell.
 const _: () = assert!(
@@ -930,7 +935,12 @@ mod tests {
                 "f();",
                 "f()",
                 NONE,
-                &[|l| l.heap.kind_context += 1],
+                // The second one: the bound test reads the ShapeId of the context (0) in the
+                // place of its length, so no index is below it.
+                &[
+                    |l| l.heap.kind_context += 1,
+                    |l| l.heap.context_length = layout::SHAPE_ID_BYTE,
+                ],
             ),
             (
                 "a keyed load outside the record window",
@@ -1297,6 +1307,43 @@ mod tests {
             "no refusal with cause {cause} (space full): {before} -> {after}"
         );
         assert!(after.compiled > before.compiled, "{before} -> {after}");
+    }
+
+    /// The 2 limits of the library fit each other on both targets: a function with more named
+    /// loads than the site cap, each one the argument of a call, has room in an empty code space.
+    #[test]
+    fn head_3b_the_site_cap_fits_the_code_space() {
+        let cap = layout().ic.sites_max;
+        let calls: Vec<String> = (0..cap + 40).map(|i| format!("g(o.p{i});")).collect();
+        let src = format!("function f(o, g) {{ {} }}", calls.join(" "));
+        let unit = ep9_frontend::compile_script(&src, ep9_frontend::Strictness::Sloppy)
+            .expect("the script compiles");
+        let f = &unit.functions[1];
+        for arch in [Arch::A64, Arch::X64] {
+            let t = translate(&CompileRequest {
+                bytecode: &f.bytecode,
+                handlers: &f.handlers,
+                register_count: f.register_count,
+                parameter_count: f.parameter_count,
+                flags: 0,
+                has_vector: true,
+                debug: false,
+                arch,
+                control: Control::Nested,
+                data: DataReg::Vector,
+                count: false,
+                layout: layout(),
+                tests: TestControls::default(),
+            })
+            .expect("translates");
+            let loads = t.share.sites[ep9_baseline::TextClass::Load as usize];
+            assert_eq!(loads, cap, "{arch:?}: the loads with an inline path");
+            let (text, room) = (t.desc.text.len(), crate::vm::CHUNK_LEN);
+            assert!(
+                text <= room,
+                "{arch:?}: {text} bytes of text, {room} of space"
+            );
+        }
     }
 
     /// The env of the P4 child process.

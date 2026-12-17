@@ -20,7 +20,8 @@
 //! The isolate of these tests has the builtins of `ep9_vm` only (`ep9_tier` has no edge to
 //! `ep9_builtins`), so [`PRELUDE`] makes the others that the programs use, over host functions.
 //!
-//! Every test body runs on a worker thread with a 60 s guard (R1: 120 s).
+//! Every test body runs on a worker thread with a time guard: 60 s, or the seconds that
+//! `guarded_for` names (120 or 300: R1, GC stress, the programs of head 3b).
 #![cfg(all(
     feature = "jit",
     any(
@@ -392,7 +393,9 @@ fn the_inline_int32_op_is_what_runs() {
             }
         };
         // The int32 tag with bit 1 set: each result that the code boxes itself has bit 1 set
-        // (the operands are 2 or more, so they pass the changed tag test).
+        // (the operands are 2 or more, so they pass the changed tag test). On aarch64 such a
+        // tag takes the long form of the operand tests (`is_int32_pair`): the library never
+        // does. The compares below keep the true tag, so they show the short form.
         let tag = Plan {
             tag_bits: 2,
             ..Plan::default()
@@ -401,7 +404,8 @@ fn the_inline_int32_op_is_what_runs() {
             ("a - b", "9, 4", "5", "7"),
             ("a - 4", "9", "5", "7"),
             ("--a", "6", "5", "7"),
-            // On x86-64 the result keeps the tag of one operand: the code boxes nothing.
+            // On x86-64 the result keeps the tag of one operand: the code boxes nothing, so
+            // this row is no control there.
             (
                 "a ^ b",
                 "9, 12",

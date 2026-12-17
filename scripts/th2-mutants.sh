@@ -97,6 +97,8 @@ S=$T/store.rs
 mutant h3b-store-object $S 's/self\.ops\.is_cell\(R::T0, v\.not_cell_mask, miss\)\?;//'
 mutant h3b-store-slots $S 's/self\.ops\.jz_bit\(R::T1, 0, slots\)\?;//'
 mutant h3b-store-kind $S 's/self\.ops\.kind_in\(R::T1, R::T2, miss\)\?;//'
+mutant h3b-store-int32-class $S 's/self\.ops\.is_int32\(R::Acc, v\.int32_tag, value\)\?;//'
+mutant h3b-store-number-class $S 's/self\.ops\s*\.is_no_number\(R::Acc, l\.number\.double_offset, kind\)\?;//'
 mutant h3b-store-int32-in-heap $S 's/&\[s\.int32, s\.number\]/&[s.int32, s.number, s.heap]/'
 mutant h3b-store-double-in-int32 $S 's/self\.kinds\(&\[s\.number\]\)/self.kinds(&[s.number, s.int32])/'
 mutant h3b-store-double-in-heap $S 's/self\.kinds\(&\[s\.number\]\)/self.kinds(&[s.number, s.heap])/'
@@ -115,6 +117,8 @@ mutant h3b-poly-count $P 's/(R::T2, )poly, miss/$1crate::ops::PolyFacts { count:
 mutant h3b-string-receiver $T/ic.rs 's/self\.ops\.is_string\(R::T0, h\.kind_off, n\.kind_last, miss\)\?;(\s*self\.ops\.jmp\(go\))/$1/'
 mutant h3b-string-length $T/ic.rs 's/self\.ops\.is_string\(R::T0, h\.kind_off, n\.kind_last, miss\)\?;(\s*self\.ops\s*\.ld_len)/$1/'
 mutant h3b-length-array $T/ic.rs 's/(n\.array\)\?;)\s*self\.ops\.jcc\(Cc::Ne, miss\)\?;/$1/'
+# The bound of a context slot. No bytecode has an index past it; a wrong length fact shows it.
+mutant h3b-context-bound $T/value.rs 's/self\.ops\.cmp32_imm\(R::T1, i as u32 \+ 1\)\?;\s*self\.ops\.jcc\(Cc::Lo, miss\)\?;//'
 # The shared tail: its offset and its throw.
 mutant h3b-tail-offset $T/tail.rs 's/self\.ops\.set_off\(off\)\?;/self.ops.set_off(0)?;/'
 mutant h3b-tail-throw $T/tail.rs 's/self\.ops\.jnz\(R::Acc, state\)\?;/self.ops.jmp(state)?;/'
@@ -134,6 +138,8 @@ mutant h3b-library-poly $L 's/count: layout::POLY_COUNT/count: 1/'
 for f in array string; do
   mutant "h3b-library-length-$f" $L "s/($f: layout::SMI_\\w+_LENGTH as u32)/\$1 + 4/"
 done
+# The site cap that needs more than the code space on x86-64.
+mutant h3b-library-site-cap $L 's/IC_SITES_MAX: u32 = 256/IC_SITES_MAX: u32 = 1024/'
 mutant h3b-library-string-kind $L 's/kind_last: layout::KIND_STRING_LAST/kind_last: 0/'
 
 # An arm64 NaN has the bits of the 1 NaN Value already, so only x86-64 shows these 2.
