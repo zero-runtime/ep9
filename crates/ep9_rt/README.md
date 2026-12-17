@@ -313,12 +313,14 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
 - Bodies: a string, or a copy of the bytes of a BufferSource (made at construction); a
   URLSearchParams body is its text. `text`, `json`, `arrayBuffer` and `bytes` give a settled
   promise (node reads through a stream: its promise settles some jobs later). `res.body` is a
-  handle object (`[object ReadableStream]`, `locked`) made at its first read; `new Response(
-  res.body, res)` shares its state, as hono does, so a read of one sets `bodyUsed` on both.
+  handle object (`[object ReadableStream]`, `locked`, `cancel`) made at its first read; `new
+  Response(res.body, res)` shares its state, as hono does, so a read of one sets `bodyUsed` on
+  both. `cancel()` marks the body as used and gives a settled promise.
 - Not in this cut (TypeError `ep9_rt: <name> is not in the MVP`): `blob`, `formData` (a
   rejected promise), `Request.prototype.signal` and a `signal` in RequestInit (a Request as the
   init gives no signal), `Response.error`, `Response.redirect`, the stream methods of the handle
-  and an async iterable body; no `fetch()`. The gap ledger: `docs/plan/notes/mvp-fetch-gaps.md`.
+  other than `cancel` and an async iterable body; no `fetch()`. The gap ledger:
+  `docs/plan/notes/mvp-fetch-gaps.md`.
 - `atob`, `btoa` (`src/web/base64.rs`: node's forgiving-base64 and its errors), `performance`
   (`src/web/performance.rs`: node's accessor; `now()` only) and `global` (`=== globalThis`) are
   made at the bootstrap with node's attributes.

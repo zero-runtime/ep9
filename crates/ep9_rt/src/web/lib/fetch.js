@@ -900,8 +900,14 @@
     return err;
   }
 
-  // The value of `req.body` and `res.body`: no stream methods in this cut; `locked`, and the
-  // body of a new Response or Request.
+  function streamLocked() {
+    const err = new TypeErrorCtor('Invalid state: ReadableStream is locked');
+    err.code = 'ERR_INVALID_STATE';
+    return err;
+  }
+
+  // The value of `req.body` and `res.body`: `locked`, `cancel`, and the body of a new Response
+  // or Request; no other stream method in this cut.
   class ReadableStream {
     #s;
 
@@ -924,8 +930,18 @@
           }
           return s.locked;
         },
+        // The source is a string or a copy of the bytes, so there is nothing to stop: the body
+        // is disturbed (its records are used) and the promise is settled at once.
         cancel(reason = undefined) {
-          throw notInMvp('ReadableStream');
+          let s;
+          try {
+            s = this.#s;
+          } catch {
+            return rejected(streamThis());
+          }
+          if (s.locked) return rejected(streamLocked());
+          s.disturbed = true;
+          return resolved(undefined);
         },
         getReader(options = undefined) {
           throw notInMvp('ReadableStream');

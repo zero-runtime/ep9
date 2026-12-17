@@ -1,0 +1,36 @@
+before false false
+cancel promise gives undefined
+after true false true
+cancel again promise gives undefined
+cancel with a reason promise gives undefined
+text promise rejects TypeError undefined "Body is unusable: Body has already been read"
+json promise rejects TypeError undefined "Body is unusable: Body has already been read"
+bytes promise rejects TypeError undefined "Body is unusable: Body has already been read"
+arrayBuffer promise rejects TypeError undefined "Body is unusable: Body has already been read"
+clone throws TypeError undefined "Response.clone: Body has already been consumed."
+new Response throws TypeError undefined "Response body object should not be disturbed or locked"
+end true false
+at once true false
+value undefined
+empty promise gives undefined
+empty true undefined
+shared true false false
+shared cancel promise gives undefined
+shared true true
+shared text promise rejects TypeError undefined "Body is unusable: Body has already been read"
+request promise gives undefined
+request true false
+request text promise rejects TypeError undefined "Body is unusable: Body has already been read"
+request clone throws TypeError undefined "unusable"
+read true true
+after text promise rejects TypeError ERR_INVALID_STATE "Invalid state: ReadableStream is locked"
+handle made after text promise rejects TypeError ERR_INVALID_STATE "Invalid state: ReadableStream is locked"
+cloned true false
+old handle promise rejects TypeError ERR_INVALID_STATE "Invalid state: ReadableStream is locked"
+cloned false false abc abc
+wrong receiver promise rejects TypeError ERR_INVALID_THIS "Value of \"this\" must be of type ReadableStream"
+wrong receiver promise rejects TypeError ERR_INVALID_THIS "Value of \"this\" must be of type ReadableStream"
+wrong receiver promise rejects TypeError ERR_INVALID_THIS "Value of \"this\" must be of type ReadableStream"
+wrong receiver promise rejects TypeError ERR_INVALID_THIS "Value of \"this\" must be of type ReadableStream"
+wrong receiver promise rejects TypeError ERR_INVALID_THIS "Value of \"this\" must be of type ReadableStream"
+0 cancel true true true false
