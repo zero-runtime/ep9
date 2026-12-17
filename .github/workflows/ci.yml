@@ -1035,16 +1035,16 @@ jobs:
       - name: oxc sync
         run: bash scripts/sync-oxc.sh
       - run: cargo "+$MIRI_TOOLCHAIN" miri setup
-      - run: cargo "+$MIRI_TOOLCHAIN" miri test --locked -p ep9_value -p ep9_heap -p ep9_math
-      # R38 section 9.5: plain = SSE2 arms without SSSE3; +ssse3 = SSSE3 arms; aarch64 = NEON arms.
-      - run: cargo "+$MIRI_TOOLCHAIN" miri test --manifest-path crates/ep9_url/Cargo.toml --locked --target-dir target --lib -- 'simd::' && RUSTFLAGS="-C target-feature=+ssse3" cargo "+$MIRI_TOOLCHAIN" miri test --manifest-path crates/ep9_url/Cargo.toml --locked --target-dir target/miri-url-ssse3 --lib -- 'simd::' && cargo "+$MIRI_TOOLCHAIN" miri test --manifest-path crates/ep9_url/Cargo.toml --locked --target-dir target --target aarch64-unknown-linux-gnu --lib -- 'simd::'
-      # The shared-memory accessors and the waiter list of ep9_platform (TypedArray TA-4,
-      # V13-D8): their cfg(miri) path is the Rust atomics; the asm path and the mixed-width test
-      # run in the other jobs. The filter keeps the OS tests of the crate out (mmap, signals).
-      - run: cargo "+$MIRI_TOOLCHAIN" miri test --locked -p ep9_platform --lib -- shared_mem waiters
-      # The S2a loom test (plan v12 rule 8; M7-P1 GCPAR1): 2 markers on the shared work
-      # structure. Miri does not cover the parallel mark (helpers() is 0 under Miri).
-      - run: RUSTFLAGS="--cfg loom" CARGO_TARGET_DIR=target/loom cargo "+$MIRI_TOOLCHAIN" test --locked --release -p ep9_heap --lib parallel::loom_tests
+      # The runs go side by side, 5 lanes on the 4 CPUs (CI-TIME): one after another they took 43
+      # min. The commands, and what each one covers, are in scripts/miri.sh: ep9_heap; ep9_value
+      # and ep9_math; the simd tests of ep9_url with the SSE2 arms, then the NEON arms (aarch64);
+      # the same with the SSSE3 arms; the shared_mem and waiters tests of ep9_platform, then the
+      # loom test of the parallel mark (S2a). The script prints the log of each lane in a group
+      # when the lane ends, and it fails when a lane fails.
+      - name: Miri lane runner self-test (made-up lanes)
+        run: bash scripts/miri.sh --self-test
+      - name: Miri (5 lanes)
+        run: bash scripts/miri.sh
 
   dep-guards:
     name: dependency guards
