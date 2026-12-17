@@ -10,6 +10,10 @@ Fixed JS programs for the T0 interpreter. Each one checks its own result and thr
 | `t0-call.js` | H15 dispatch kernels | JS-to-JS calls with 0-3 arguments, recursion, a closure |
 | `t0-prop.js` | H15 dispatch kernels | named properties, class methods, array elements |
 | `t0-gen.js` | generator kernel (P1-GEN-VM); a BENCH-SET row and a jitless-set row of `.github/scripts/bench-set.mjs`; not in `DEFAULT_WORKLOADS` of perf CI v0 | generator resume and suspend: for-of over a generator, `next(v)` with sent values, `yield*` |
+| `t0-json-walk.js` | JSON.stringify twin (JSON-KEY-FAST, JSON-NUM-DIRECT); in no default list | one tree of 3,000 objects of 100 key orders, 40 calls; the mix of the JetStream json-stringify-inspector payload (counted, not copied) |
+| `t0-json-answer.js` | JSON.stringify twin; in no default list | one web answer of about 1 KB made fresh in each of 20,000 rounds: 22 keys, nested objects, 3 items with prices |
+| `t0-json-list.js` | JSON.stringify twin; in no default list | 100 objects of one shape with 100 prices of 2 decimals, 2,000 calls |
+| `t0-json-small.js` | JSON.stringify twin; in no default list | the one-key answers of the HTTP bench rows HR2 and HR5, 200,000 rounds: the cost of one call |
 | `strings-m1.js` | H19 string speed record (plan v9 V9-D17; a value, not a gate; not in `DEFAULT_WORKLOADS`) | 8 named micros: concat-rope, index-chars, rope-keys, number-keys, number-strings, compare, substrings, slices; `var ONLY = "<name>";` before the file runs one; the record is in `docs/adr/H19-strings.md` |
 | `t0-dispatch.mjs` | runner | paired rounds of two configs, PERF-NOISE statistics (10-quality §3) |
 
