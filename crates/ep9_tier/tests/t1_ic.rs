@@ -8,7 +8,7 @@
 //! | `int32_scripts_give_the_t0_results` | with and without the instruction count (a compare jumps for the `JumpIf` after it only without it), each opcode with an int32 path (the e2e program `arith/int32-edges.js`), with small values, the int32 edges, overflow both ways, `>>> 0` of a negative value, shift counts past 31, and the operands that miss (doubles, -0, NaN, strings, null, undefined, a boolean, objects with a `valueOf` that gives a value or throws): the T0 result of each call |
 //! | `ic_scripts_give_the_t0_results` | the e2e program `objects/ic-states.js`: own fields in the object and out of line, 2 to 6 shapes at 1 site, a property added, deleted, made an accessor and back, a dictionary-mode object, a prototype whose value is set, deleted, made an accessor, hidden, or that changes, receivers that are no object, a proxy, the Star form into the object register, shapes that die: the T0 result of each load |
 //! | `the_inline_int32_op_is_what_runs` | the negative controls: code with another int32 tag gives another result of the arithmetic, and code with `true` and `false` changed gives the other answer of each compare. So the inline paths make the results, not the miss entry |
-//! | `the_inline_load_is_what_runs` | the negative control `ic_bias`: the inline path gives the value of the next field, the miss entry gives the right one. So the result of each call shows which path gave it, for each guard: the first execution, a wrong shape, a deleted property, an accessor in the place of the field, a dictionary-mode object, a receiver that is no object; and for a prototype field: a new value, a deleted property, an accessor, another prototype at each step of the chain, a nearer property, the other handler kinds, a string and a symbol |
+//! | `the_inline_load_is_what_runs` | the negative control `ic_bias`: the inline path gives the value of the next field, the miss entry gives the right one. So the result of each call shows which path gave it: the first execution, a wrong shape, 2 and 5 shapes at 1 site, a deleted property, an accessor in the place of the field, a dictionary-mode object, a receiver that is no object; and for a prototype field: a new value, a deleted property, an accessor, another prototype at each step of the chain, a nearer property, the other handler kinds, a string and a symbol |
 //! | `the_site_hits_after_a_gc_in_the_frame` | a collection between 2 loads of 1 frame, with the same control: both loads hit (the data register and the slot are good after the GC) |
 //! | `r11_facts_are_the_t0_facts` | rule R11: the facts records of every function after a T1 run are those after a T0 run, under feedback `full` and `ics_only`; no GC runs in a compared run |
 //! | `s6_scripts_under_gc_stress` | the scripts (debug: a small one) with a GC before each allocation and the heap check after it |
@@ -443,7 +443,7 @@ fn the_inline_load_is_what_runs() {
         // Each script pushes the result of each execution of the 1 load of `f` into `r`.
         // `real`: T0 and T1. `biased`: T1 code whose inline path reads the next field, so `2`
         // in the place of `1` is an inline hit, and a right value is the miss entry.
-        let rows: [(&str, &str, &str, &str); 23] = [
+        let rows: [(&str, &str, &str, &str); 24] = [
             (
                 "the first execution fills the slot, the next ones hit",
                 "const o = {a: 1, b: 2}; go(o); go(o); go(o);",
@@ -590,6 +590,13 @@ fn the_inline_load_is_what_runs() {
                  go(q); go(q); go(o); go(o); go(q);",
                 "3,3,1,1,3",
                 "3,4,1,1,3",
+            ),
+            (
+                "1 shape, then 2, then 5: the site hits inline only while it has 1",
+                "const o = {a: 1, b: 2}; go(o); go(o); go({c: 0, a: 3, b: 4}); go(o);
+                 go({d: 0, a: 5, b: 6}); go({e: 0, a: 7, b: 8}); go({g: 0, a: 9, b: 10}); go(o); go(o);",
+                "1,1,3,1,5,7,9,1,1",
+                "1,2,3,1,5,7,9,1,1",
             ),
             (
                 "a value that changes its type under the same shape",

@@ -147,7 +147,7 @@ fn offer(cx: &mut TierCx<'_>, f: FunctionRef<'_>, control: Control) {
     if f.tier().state() != TierState::Idle || !f.has_vector() {
         return;
     }
-    match compile(cx, f, layout(), control, false) {
+    match compile(cx, f, layout(), control, false, TestControls::default()) {
         Ok(()) => {
             COMPILED.fetch_add(1, Ordering::Relaxed);
         }
@@ -162,14 +162,15 @@ fn offer(cx: &mut TierCx<'_>, f: FunctionRef<'_>, control: Control) {
 
 /// Translates `f` with the VM facts `layout` to code of the form `control` and publishes it:
 /// `Ok` when calls of `f` enter the code, else the refusal cause. The one place that builds the
-/// `CompileRequest`. With no T1 in the process permit it refuses first: no translate, no tier
-/// state.
+/// `CompileRequest`; `tests` is the default but in the tests of this module. With no T1 in the
+/// process permit it refuses first: no translate, no tier state.
 pub(crate) fn compile(
     cx: &mut TierCx<'_>,
     f: FunctionRef<'_>,
     layout: VmLayout,
     control: Control,
     count: bool,
+    tests: TestControls,
 ) -> Result<(), u8> {
     if !crate::permit::permit().allows_t1() {
         return Err(CAUSE_PERMIT);
@@ -187,7 +188,7 @@ pub(crate) fn compile(
         data: DataReg::Vector,
         count,
         layout,
-        tests: TestControls::default(),
+        tests,
     };
     let t = translate(&req).map_err(|e| e.cause())?;
     let mut held = Held::take(cx).map_err(|_| CAUSE_STATE)?;
@@ -467,6 +468,7 @@ mod tests {
     use crate::exec::{TierFlags, exec_options, report};
     use ep9_vm::tier::TierStart;
     use ep9_vm::{ExecOptions, Isolate, IsolateConfig, Preset};
+    use std::cell::Cell;
     use std::sync::Mutex;
 
     static LOCK: Mutex<()> = Mutex::new(());
@@ -594,7 +596,7 @@ mod tests {
         }
         let mut lay = layout();
         lay.values.int32_tag |= 2;
-        if let Err(cause) = compile(cx, f, lay, control, false) {
+        if let Err(cause) = compile(cx, f, lay, control, false, TestControls::default()) {
             cx.refuse(f, cause);
         }
     }
@@ -718,6 +720,89 @@ mod tests {
                 .tier_hooks(tagged_hooks(Control::Threaded), TierStart::FirstEntry);
             let got = guarded(move || run_under(Dispatch::Match, exec, FIVES));
             assert_eq!(got, Ok(Some(555)), "form T code under the match loop");
+        }
+    }
+
+    thread_local! {
+        /// The change of the IC facts for the code that [`biased`] makes on this thread.
+        static IC_EDIT: Cell<fn(&mut IcFacts)> = const { Cell::new(|_| {}) };
+    }
+
+    /// The test hook of the inline named load: the private `compile` with the library
+    /// [`layout`] (and the [`IC_EDIT`] of the thread) and `ic_bias` 8. A load that the inline
+    /// path answers gives the next field; the miss entry gives the right one.
+    fn biased(cx: &mut TierCx<'_>, f: FunctionRef<'_>, control: Control) {
+        if f.tier().state() != TierState::Idle || !f.has_vector() {
+            return;
+        }
+        let mut lay = layout();
+        IC_EDIT.get()(&mut lay.ic);
+        let tests = TestControls {
+            ic_bias: 8,
+            ..TestControls::default()
+        };
+        if let Err(cause) = compile(cx, f, lay, control, false, tests) {
+            cx.refuse(f, cause);
+        }
+    }
+
+    /// The code of the library answers a named load itself: with the facts, the limits and the
+    /// env of this module, an own field and a field of a prototype come from the inline path
+    /// from the second execution on (the first one fills the slot). The controls: with no site
+    /// allowed, no IC word in reach, or no prototype facts, the miss entry answers. Each of
+    /// these gives the T0 result with no bias, so no other test of the library sees it.
+    #[test]
+    fn the_library_load_is_inline() {
+        static N: TierHooks = TierHooks {
+            on_hot: |cx, f, _| biased(cx, f, Control::Nested),
+            on_osr: |_, _, _| 0,
+            on_invalidate: |_, _| {},
+        };
+        static T: TierHooks = TierHooks {
+            on_hot: |cx, f, _| biased(cx, f, Control::Threaded),
+            on_osr: |_, _, _| 0,
+            on_invalidate: |_, _| {},
+        };
+        type Edit = fn(&mut IcFacts);
+        const NONE: Edit = |_| {};
+        const NO_SITES: Edit = |ic| ic.sites_max = 0;
+        const NO_CELLS: Edit = |ic| ic.cell_max = 0;
+        const NO_PROTO: Edit = |ic| ic.proto = None;
+        let _l = lock();
+        for dispatch in [Dispatch::Match, Dispatch::Sibling] {
+            let hooks = match control_for(dispatch) {
+                Control::Nested => &N,
+                Control::Threaded => &T,
+            };
+            for (object, name, edit, want) in [
+                ("{a: 1, b: 2}", "own, the library facts", NONE, 122),
+                ("{a: 1, b: 2}", "own, no site", NO_SITES, 111),
+                ("{a: 1, b: 2}", "own, no cell in reach", NO_CELLS, 111),
+                ("{a: 1, b: 2}", "own, no prototype facts", NO_PROTO, 122),
+                (
+                    "{__proto__: {a: 1, b: 2}}",
+                    "prototype, the library facts",
+                    NONE,
+                    122,
+                ),
+                (
+                    "{__proto__: {a: 1, b: 2}}",
+                    "prototype, no prototype facts",
+                    NO_PROTO,
+                    111,
+                ),
+            ] {
+                let src = format!(
+                    "function f(o) {{ return o.a; }} const o = {object};
+                     let r = 0; for (let k = 0; k < 3; k++) r = r * 10 + f(o); r;"
+                );
+                let exec = ExecOptions::jit().tier_hooks(hooks, TierStart::FirstEntry);
+                let got = guarded(move || {
+                    IC_EDIT.set(edit);
+                    run_under(dispatch, exec, &src)
+                });
+                assert_eq!(got, Ok(Some(want)), "{name}: {dispatch:?}");
+            }
         }
     }
 
