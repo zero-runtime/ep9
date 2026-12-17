@@ -325,8 +325,8 @@ fn is_stub(f: &ep9_bytecode::Function) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::path::PathBuf;
+pub(super) mod tests {
+    use std::path::Path;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -452,17 +452,20 @@ mod tests {
         assert_eq!(u, eager("1 + 2").expect("compiles"));
     }
 
-    /// The corpus lazy check: every corpus file as an indirect eval text,
-    /// eager against Force. (a) both Err: the same error; (b) eager Unsupported, Limit or
-    /// Internal and lazy Ok: counted (R2, allowed); (c) eager Ok and lazy Err: a failure; (d)
-    /// both Ok: `lazy_unit_matches`, and lazy exactly when E has more than one function.
+    /// The corpus lazy check alone (26 s in release, against 3 min for the whole corpus run).
     #[test]
     #[ignore = "corpus lazy check; needs third_party checkouts; run on demand"]
     fn corpus_lazy_units_match_the_eager_units() {
-        let files: Vec<PathBuf> = super::super::corpus::corpus_files()
-            .into_iter()
-            .map(|(p, _, _)| p)
-            .collect();
+        let files = super::super::corpus::corpus_files();
+        check_corpus(files.iter().map(|(p, _, _)| p.as_path()).collect());
+    }
+
+    /// The corpus lazy check (H04-Q2; the release run of `bytecodegen::corpus` calls it, so CI
+    /// runs it): every corpus file as an indirect eval text, eager against Force. (a) both Err:
+    /// the same error; (b) eager Unsupported, Limit or Internal and lazy Ok: counted (R2,
+    /// allowed); (c) eager Ok and lazy Err: a failure; (d) both Ok: `lazy_unit_matches`, and
+    /// lazy exactly when E has more than one function.
+    pub(in super::super) fn check_corpus(files: Vec<&Path>) {
         let next = AtomicUsize::new(0);
         let bad = Mutex::new(Vec::<String>::new());
         let counts = Mutex::new([0usize; 4]);
