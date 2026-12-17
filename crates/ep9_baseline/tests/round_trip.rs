@@ -154,6 +154,13 @@ fn the_static_share_report() {
             let s = t.share;
             let n = ep9_bytecode::Instructions::new(&f.bytecode).count() as u32;
             assert_eq!(s.inline + s.family + s.step + s.seam, n, "{src}");
+            assert_eq!(s.sites.iter().sum::<u32>(), n, "{src}: the text classes");
+            let bytes: u32 = s.text.iter().flatten().sum();
+            assert_eq!(
+                bytes as usize,
+                t.desc.text.len(),
+                "{src}: the bytes by class"
+            );
             instructions += n;
             total.inline += s.inline;
             total.family += s.family;

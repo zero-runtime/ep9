@@ -12,9 +12,10 @@
 //!                                                                                   share    the static class counts
 //! ```
 
+use ep9_bytecode::Opcode;
 use ep9_masm::CodeDesc;
 
-use crate::classes::Class;
+use crate::classes::{Class, Family, Miss, Seam};
 use crate::ops::UnwindRow;
 use crate::request::{CompileRequest, Refusal, check};
 use crate::templates::Emitter;
@@ -44,6 +45,11 @@ pub struct Share {
     pub step: u32,
     /// Seam instructions (return, throw, call).
     pub seam: u32,
+    /// The instructions of each [`TextClass`].
+    pub sites: [u32; TextClass::COUNT],
+    /// The text bytes of each [`TextClass`]: in the instruction order, in the miss blocks, in
+    /// the other cold blocks. The 3 columns of all classes add up to the text.
+    pub text: [[u32; 3]; TextClass::COUNT],
 }
 
 impl Share {
@@ -92,4 +98,60 @@ pub fn translate(req: &CompileRequest<'_>) -> Result<Translation, Refusal> {
         unwind,
         share,
     })
+}
+
+/// The kinds of instruction that the text size report tells apart ([`Share::text`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TextClass {
+    /// The inline named loads.
+    Load,
+    /// The inline named stores.
+    Store,
+    /// The inline number operators and compares.
+    Number,
+    /// The inline context loads and stores.
+    Context,
+    /// The inline truth tests.
+    Truth,
+    /// Each instruction that is 1 table step (class F and class S).
+    Step,
+    /// The calls and constructs.
+    Call,
+    /// The inline keyed loads and stores.
+    Keyed,
+    /// The rest: moves, jumps, returns, throws, global loads, and the 2 seams of the function.
+    Other,
+}
+
+impl TextClass {
+    /// The number of classes.
+    pub const COUNT: usize = 9;
+
+    /// The class of an instruction `op` that gets the template class `class` at its place.
+    pub(crate) fn of(op: Opcode, class: Class) -> TextClass {
+        use Opcode as O;
+        match class {
+            Class::Family(_) | Class::Step => TextClass::Step,
+            Class::Seam(Seam::Call { .. } | Seam::Construct) => TextClass::Call,
+            Class::Seam(_) | Class::Prefix => TextClass::Other,
+            Class::Inline(Miss::Family(Family::Number)) => TextClass::Number,
+            Class::Inline(_) => match op {
+                O::GetNamedProperty | O::GetNamedPropertyStar => TextClass::Load,
+                O::SetNamedProperty | O::DefineNamedOwnProperty => TextClass::Store,
+                O::GetKeyedProperty | O::SetKeyedProperty => TextClass::Keyed,
+                O::JumpIfToBooleanTrue | O::JumpIfToBooleanFalse | O::ToBooleanLogicalNot => {
+                    TextClass::Truth
+                }
+                O::LdaCurrentContextSlot
+                | O::LdaImmutableCurrentContextSlot
+                | O::LdaCurrentContextSlotStar
+                | O::LdaContextSlot
+                | O::LdaImmutableContextSlot
+                | O::LdaContextSlotStar
+                | O::StaContextSlot
+                | O::StaCurrentContextSlot => TextClass::Context,
+                _ => TextClass::Other,
+            },
+        }
+    }
 }

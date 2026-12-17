@@ -221,6 +221,65 @@ fn steps_text(counts: &[u64; 256]) -> Option<String> {
     (!rows.is_empty()).then(|| format!("t1 steps {}", rows.join(",")))
 }
 
+/// The text classes of `ep9_baseline::TextClass`, in order.
+const TEXT_CLASSES: [&str; 9] = [
+    "load", "store", "number", "context", "truth", "step", "call", "keyed", "other",
+];
+/// Of each text class of the functions that T1 translated, also of those that it could not
+/// place: the instructions, then the text bytes in their order, in the miss blocks and in the
+/// other cold blocks. In this process.
+pub(crate) static TEXT_BY_CLASS: [[AtomicU64; 4]; TEXT_CLASSES.len()] =
+    [const { [const { AtomicU64::new(0) }; 4] }; TEXT_CLASSES.len()];
+/// The text bytes that found no room in a code space, in this process.
+pub(crate) static REFUSED_TEXT: AtomicU64 = AtomicU64::new(0);
+/// The text bytes of the largest function that T1 translated, in this process.
+pub(crate) static LARGEST_TEXT: AtomicU64 = AtomicU64::new(0);
+
+/// The lines of the T1 report about sizes and named steps (a diagnostic, as [`Report`]):
+///
+/// ```text
+/// t1 bytes load=SITES:HIT/MISS/COLD store=.. number=.. context=.. truth=.. step=.. ..
+/// t1 refused_text=BYTES largest=BYTES
+/// t1 named load=N,.. store=N,.. define=N,..     the 14 states of ep9_vm::tier::named_step_counts
+/// ```
+///
+/// The third one only with a count: a build with the `ep9_vm` feature `tier-stats`.
+pub fn detail_lines() -> Vec<String> {
+    let get = |n: &AtomicU64| n.load(Ordering::Relaxed);
+    let rows: Vec<String> = TEXT_CLASSES
+        .iter()
+        .zip(&TEXT_BY_CLASS)
+        .map(|(name, row)| {
+            let [n, hit, miss, cold] = [0, 1, 2, 3].map(|i| get(&row[i]));
+            format!("{name}={n}:{hit}/{miss}/{cold}")
+        })
+        .collect();
+    let mut lines = vec![
+        format!("t1 bytes {}", rows.join(" ")),
+        format!(
+            "t1 refused_text={} largest={}",
+            get(&REFUSED_TEXT),
+            get(&LARGEST_TEXT)
+        ),
+    ];
+    lines.extend(named_text(&ep9_vm::tier::named_step_counts()));
+    lines
+}
+
+/// The line `t1 named ..` of [`detail_lines`]; `None` with no count.
+fn named_text(counts: &[[u64; 14]; 3]) -> Option<String> {
+    let row = |c: &[u64; 14]| c.map(|n| n.to_string()).join(",");
+    let [load, store, define] = counts;
+    counts.iter().flatten().any(|&n| n > 0).then(|| {
+        format!(
+            "t1 named load={} store={} define={}",
+            row(load),
+            row(store),
+            row(define)
+        )
+    })
+}
+
 /// The T1 counts of the process so far: the totals of every isolate (zeros in a build with no
 /// T1).
 pub fn report() -> Report {
@@ -360,6 +419,26 @@ mod tests {
         if !ep9_vm::tier::STATS {
             assert_eq!(steps_line(), None);
         }
+    }
+
+    #[test]
+    fn head_3b_detail_lines() {
+        let mut n = [[0; 14]; 3];
+        assert_eq!(named_text(&n), None);
+        n[0][13] = 5;
+        n[2][1] = 7;
+        assert_eq!(
+            named_text(&n).as_deref(),
+            Some(
+                "t1 named load=0,0,0,0,0,0,0,0,0,0,0,0,0,5 store=0,0,0,0,0,0,0,0,0,0,0,0,0,0 \
+                 define=0,7,0,0,0,0,0,0,0,0,0,0,0,0"
+            )
+        );
+        let lines = detail_lines();
+        assert!(lines[0].starts_with("t1 bytes load="), "{lines:?}");
+        assert_eq!(lines[0].split(' ').count(), 2 + TEXT_CLASSES.len());
+        assert!(lines[1].starts_with("t1 refused_text="), "{lines:?}");
+        assert!(ep9_vm::tier::STATS || lines.len() == 2, "{lines:?}");
     }
 
     #[test]

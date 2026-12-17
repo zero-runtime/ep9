@@ -50,7 +50,7 @@ use ep9_unit::sites::SiteTableBuilder;
 use crate::classes::{Class, Family, class_of};
 use crate::ops::{Arg, Base, Cc, OpError, OpResult, Ops, R, UnwindRow};
 use crate::request::{CompileRequest, Control, DataReg, Refusal};
-use crate::translate::{CallSite, Share};
+use crate::translate::{CallSite, Share, TextClass};
 use number::NumberOp;
 
 /// A cold block, emitted after the return seam.
@@ -127,6 +127,8 @@ pub(crate) struct Emitter<'r, 'a> {
     labels: Vec<Option<Label>>,
     epilogue: Label,
     cold: Vec<Cold>,
+    /// The text class of the instruction of each cold block.
+    cold_text: Vec<TextClass>,
     sites: SiteTableBuilder,
     pub(crate) calls: Vec<CallSite>,
     pub(crate) unwind: Vec<UnwindRow>,
@@ -153,6 +155,7 @@ impl<'r, 'a> Emitter<'r, 'a> {
             labels: vec![None; req.bytecode.len() + 1],
             epilogue,
             cold: Vec::new(),
+            cold_text: Vec::new(),
             sites: SiteTableBuilder::new(),
             calls: Vec::new(),
             unwind: Vec::new(),
@@ -284,10 +287,13 @@ impl<'r, 'a> Emitter<'r, 'a> {
     /// The whole function.
     pub(crate) fn emit(&mut self) -> Result<(), Refusal> {
         self.enter_seam()?;
+        let mut from = self.text_since(0, TextClass::Other, 0);
         let code = self.req.bytecode;
         for item in ep9_bytecode::Instructions::new(code) {
             let insn = item.map_err(|(at, _)| Refusal::Bytecode(at))?;
-            self.instruction(&insn)?;
+            let class = TextClass::of(insn.opcode, self.instruction(&insn)?);
+            self.share.sites[class as usize] += 1;
+            from = self.text_since(from, class, 0);
         }
         let epilogue = self.epilogue;
         self.ops.bind(epilogue)?;
@@ -297,11 +303,24 @@ impl<'r, 'a> Emitter<'r, 'a> {
             self.ops.leave_record()?
         };
         self.unwind.extend(rows);
+        from = self.text_since(from, TextClass::Other, 0);
         let cold = std::mem::take(&mut self.cold);
-        for c in cold {
+        let text = std::mem::take(&mut self.cold_text);
+        for (c, class) in cold.into_iter().zip(text) {
+            let column = if matches!(c, Cold::Miss { .. }) { 1 } else { 2 };
             self.cold_block(c)?;
+            from = self.text_since(from, class, column);
         }
         Ok(())
+    }
+
+    /// Counts the text from `from` to here for `class` ([`Share::text`]), and gives `class` to
+    /// each new cold block. Returns the offset here.
+    fn text_since(&mut self, from: u32, class: TextClass, column: usize) -> u32 {
+        let at = self.ops.asm().offset();
+        self.share.text[class as usize][column] += at - from;
+        self.cold_text.resize(self.cold.len(), class);
+        at
     }
 
     /// The enter seam: the pad, the record, the native stack check, the data register, and
@@ -342,8 +361,9 @@ impl<'r, 'a> Emitter<'r, 'a> {
         Ok(())
     }
 
-    /// One instruction: its label, its site, the test leave, the count, its template.
-    fn instruction(&mut self, insn: &Instruction<'_>) -> Result<(), Refusal> {
+    /// One instruction: its label, its site, the test leave, the count, its template. Gives its
+    /// class at this place.
+    fn instruction(&mut self, insn: &Instruction<'_>) -> Result<Class, Refusal> {
         let off = insn.offset;
         let label = self.label(off)?;
         self.ops.bind(label)?;
@@ -358,16 +378,17 @@ impl<'r, 'a> Emitter<'r, 'a> {
         }
         self.share.add(class);
         match class {
-            Class::Inline(miss) => self.inline(insn, miss),
+            Class::Inline(miss) => self.inline(insn, miss)?,
             Class::Family(f) => {
                 let entry = self.family_entry(f);
-                self.step_call(entry, insn)
+                self.step_call(entry, insn)?;
             }
-            Class::Step => self.step_call(self.req.layout.rt.step1, insn),
-            Class::Seam(s) => self.seam(insn, s),
+            Class::Step => self.step_call(self.req.layout.rt.step1, insn)?,
+            Class::Seam(s) => self.seam(insn, s)?,
             // `Instructions` decodes a prefix with its instruction.
-            Class::Prefix => Err(Refusal::Bytecode(off)),
+            Class::Prefix => return Err(Refusal::Bytecode(off)),
         }
+        Ok(class)
     }
 
     /// The class of `insn` at its place: the table row of its opcode, but a site whose operand

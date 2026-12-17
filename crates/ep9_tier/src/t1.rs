@@ -49,7 +49,7 @@ use ep9_vm::layout;
 use ep9_vm::tier::{CodeForm, FunctionRef, HotReason, TierCx, TierHooks, TierState};
 use ep9_vm::{Dispatch, Value};
 
-use crate::exec::{CAUSES, COMPILED, REFUSED, TEXT};
+use crate::exec::{CAUSES, COMPILED, LARGEST_TEXT, REFUSED, REFUSED_TEXT, TEXT, TEXT_BY_CLASS};
 use crate::space::{Closed, UnwindSpec};
 use crate::vm::{Held, publish_form};
 
@@ -197,6 +197,17 @@ pub(crate) fn compile(
     r
 }
 
+/// Adds the text of `t` to the counts by class (`crate::exec::detail_lines`).
+fn count_text(t: &Translation) {
+    let s = &t.share;
+    for (row, (n, text)) in TEXT_BY_CLASS.iter().zip(s.sites.iter().zip(&s.text)) {
+        for (to, &add) in row.iter().zip([n].into_iter().chain(text)) {
+            to.fetch_add(u64::from(add), Ordering::Relaxed);
+        }
+    }
+    LARGEST_TEXT.fetch_max(t.desc.text.len() as u64, Ordering::Relaxed);
+}
+
 /// Places the code of `t`, made in the form `control`, in the space of `held` and publishes it
 /// for `f` (the D6 order).
 fn place(
@@ -206,11 +217,13 @@ fn place(
     t: &Translation,
     control: Control,
 ) -> Result<(), u8> {
+    count_text(t);
     let spec = unwind_spec(&t.unwind).ok_or(CAUSE_WRITE)?;
-    let reserved = held
-        .space()
-        .reserve(t.desc.text.len(), spec)
-        .map_err(|_| CAUSE_SPACE)?;
+    let len = t.desc.text.len();
+    let reserved = held.space().reserve(len, spec).map_err(|_| {
+        REFUSED_TEXT.fetch_add(len as u64, Ordering::Relaxed);
+        CAUSE_SPACE
+    })?;
     let env = Env {
         at: reserved.addr() as u64,
     };
@@ -239,6 +252,9 @@ fn place(
     TEXT.fetch_add(code.text.len() as u64, Ordering::Relaxed);
     Ok(())
 }
+
+// `exec::TEXT_BY_CLASS` has 1 row per text class.
+const _: () = assert!(TEXT_BY_CLASS.len() == ep9_baseline::TextClass::COUNT);
 
 // IC word `c` of a FEEDBACK cell is at `FEEDBACK_SLOTS + 8c`: word `2 * slot` is the key of a
 // slot and `2 * slot + 1` its value (`Env::ic_offset`; the templates of `ep9_baseline`).

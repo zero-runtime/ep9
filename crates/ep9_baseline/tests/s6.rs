@@ -20,7 +20,7 @@ use common::{
     KEYED_ELEMENTS, NUMBER_EDGES, Unit, request, unit,
 };
 use ep9_baseline::ops::{self, R};
-use ep9_baseline::{Arch, Class, Control, DataReg, Translation, class_of, translate};
+use ep9_baseline::{Arch, Class, Control, DataReg, TextClass, Translation, class_of, translate};
 use ep9_bytecode::{Instructions, Opcode};
 use ep9_masm::{finalize_jit, finalize_unit};
 use ep9_unit::sites::SiteTable;
@@ -488,5 +488,27 @@ fn the_site_cap() {
             );
             assert_eq!(inline(u32::MAX) - none, n, "{ops:?} {arch:?}");
         }
+    }
+}
+
+/// The text bytes by class ([`ep9_baseline::Share::text`]): 1 named load has its site, its miss
+/// block and its other cold blocks in its own row.
+#[test]
+fn head_3b_the_text_by_class() {
+    use TextClass as C;
+    let src = "function f(o, a, i) { if (o.a) return a[i] - 1; return f(o.b); }";
+    let u = unit(src);
+    for arch in [Arch::A64, Arch::X64] {
+        let t = translate(&request(&u.functions[1], arch, DataReg::Vector)).expect("translates");
+        let (sites, text) = (t.share.sites, t.share.text);
+        let row = |c: C| (sites[c as usize], text[c as usize].map(|n| n > 0));
+        let all = [true; 3];
+        assert_eq!(row(C::Load), (2, all), "{arch:?}");
+        assert_eq!(row(C::Keyed), (1, all));
+        assert_eq!(row(C::Truth), (1, [true, true, false]));
+        assert_eq!(row(C::Number), (1, [true, true, false]));
+        assert_eq!(row(C::Call), (1, [true, false, true]));
+        assert_eq!(row(C::Store), (0, [false; 3]));
+        assert_eq!(row(C::Context), (0, [false; 3]));
     }
 }

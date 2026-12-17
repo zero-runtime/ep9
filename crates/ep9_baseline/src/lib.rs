@@ -41,4 +41,4 @@ pub use request::{
     Arch, CompileRequest, Control, DataReg, HeapFacts, IcFacts, NumberFacts, ProtoFacts, Refusal,
     RtEntries, TestControls, ValueBits, VmLayout,
 };
-pub use translate::{CallSite, Share, Translation, translate};
+pub use translate::{CallSite, Share, TextClass, Translation, translate};

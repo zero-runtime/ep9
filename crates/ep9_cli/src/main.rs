@@ -65,6 +65,9 @@ fn main() -> ExitCode {
         if let Some(steps) = ep9_tier::steps_line() {
             eprintln!("ep9: {steps}");
         }
+        for line in ep9_tier::detail_lines() {
+            eprintln!("ep9: {line}");
+        }
         eprintln!("ep9: {}", ep9_tier::report());
     }
     ExitCode::from(status)
