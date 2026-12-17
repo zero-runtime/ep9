@@ -270,7 +270,12 @@ fn r11_facts_are_the_t0_facts() {
 #[test]
 fn s6_scripts_under_gc_stress() {
     guarded(|| {
-        let src = int32_script(FEW_VALUES);
+        // 1 collection and 1 heap check per allocation: a debug build gets 2 values only.
+        let src = int32_script(if cfg!(debug_assertions) {
+            "[-1, 0.5]"
+        } else {
+            FEW_VALUES
+        });
         for (control, dispatch) in ARMS {
             let what = format!("{control:?} under GC stress");
             let want = t0(&src, dispatch, Feedback::FULL);
