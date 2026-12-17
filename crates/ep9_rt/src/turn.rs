@@ -10,7 +10,7 @@
 //!                                               both are empty; each throw ─► guard
 //!         then: unhandled rejections ─► one more drain (its error dropped), report the first
 //!  Task::Io (an HTTP request: serve.rs) = the fetch handler, then the drain; a promise of the
-//!           handler ─► after the drain its answer, then one more drain
+//!           handler ─► after the drain its answer, then one more drain (both: Ticks::Pushed)
 //!  guard(throw) = K.hooks.fatal(error, "uncaughtException") (node/process.rs):
 //!                  an 'uncaughtException' listener took it ─► the turn goes on
 //!                  else ─► the 'exit' event (code 1), then the throw goes on
@@ -111,11 +111,19 @@ fn guard<'s>(
 /// The drain: the nextTick list (each batch, until it stays empty), then a microtask
 /// checkpoint (promise jobs, ClearKeptObjects, FinalizationRegistry cleanup: one VM call),
 /// again until both are empty. A throw goes to [`guard`]; if a listener takes it, the ticks
-/// and jobs behind it still run. The only checkpoint call of `ep9_rt`.
-fn drain<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, threw: &Cell<bool>) -> JsResult<()> {
+/// and jobs behind it still run. The only checkpoint call of `ep9_rt`. With [`Ticks::Pushed`] it
+/// does not read the list while `maybe` (`Shared::ticks_maybe`) is false.
+fn drain<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    ticks: Ticks,
+    maybe: &Cell<bool>,
+    threw: &Cell<bool>,
+) -> JsResult<()> {
+    let read = || ticks == Ticks::All || maybe.get();
     loop {
-        loop {
-            match keep::run_ticks(cx, k) {
+        while read() {
+            match keep::run_ticks(cx, k, maybe) {
                 Ok(true) => {}
                 Ok(false) => break,
                 Err(t) => guard(cx, k, t, threw)?,
@@ -125,7 +133,7 @@ fn drain<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, threw: &Cell<bool>) -> JsR
             guard(cx, k, t, threw)?;
             continue;
         }
-        if !keep::ticks_pending(cx, k)? {
+        if !read() || !keep::ticks_pending(cx, k)? {
             return Ok(());
         }
     }
@@ -161,19 +169,20 @@ impl<'a> VmHost<'a> {
         threw: &Cell<bool>,
         f: impl for<'s> FnOnce(&mut Cx<'s>, Local<'s, JsObject>) -> JsResult<()>,
     ) -> Result<(), Exception> {
-        self.host_with(guarded, true, threw, f)
+        self.host_with(guarded, Some(Ticks::All), threw, f)
     }
 
-    /// [`VmHost::host`]; with `then_drain` false no drain runs after `f` (the `exit` event:
-    /// node runs no tick and no job after it).
+    /// [`VmHost::host`] with the kind of the drain; `None`: no drain runs after `f` (the `exit`
+    /// event: node runs no tick and no job after it).
     fn host_with(
         &mut self,
         guarded: bool,
-        then_drain: bool,
+        then_drain: Option<Ticks>,
         threw: &Cell<bool>,
         f: impl for<'s> FnOnce(&mut Cx<'s>, Local<'s, JsObject>) -> JsResult<()>,
     ) -> Result<(), Exception> {
         let hooks = Hooks::new(Rc::clone(&self.shared.loader));
+        let maybe = &self.shared.ticks_maybe;
         self.iso.with_cx(|cx| {
             let k = keep::of_global(cx)?;
             let mut resolve = |r: &str, s: &str| hooks.resolve(r, s);
@@ -185,21 +194,12 @@ impl<'a> VmHost<'a> {
                     Err(t) if guarded => guard(cx, k, t, threw)?,
                     Err(t) => return Err(t),
                 }
-                if then_drain {
-                    drain(cx, k, threw)
-                } else {
-                    Ok(())
+                match then_drain {
+                    Some(ticks) => drain(cx, k, ticks, maybe, threw),
+                    None => Ok(()),
                 }
             })
         })
-    }
-
-    /// Runs `f` and the drain with no guard on `f` (a throw of `f` ends the call).
-    fn in_host(
-        &mut self,
-        f: impl for<'s> FnOnce(&mut Cx<'s>, Local<'s, JsObject>) -> JsResult<()>,
-    ) -> Result<(), Exception> {
-        self.host(false, &Cell::new(false), f)
     }
 
     fn report(&self, e: &Exception) {
@@ -286,9 +286,9 @@ impl<'a> VmHost<'a> {
     /// to [`guard`]) and a termination leave it.
     fn request_turn(&mut self, shared: &Shared, id: u32, seq: u32) -> Turn {
         let threw = Cell::new(false);
-        let r = self.host_with(false, true, &threw, |cx, k| {
+        let r = self.host_with(false, Some(Ticks::Pushed), &threw, |cx, k| {
             if let Some(p) = serve::dispatch(cx, k, shared, id, seq)? {
-                drain(cx, k, &threw)?;
+                drain(cx, k, Ticks::Pushed, &shared.ticks_maybe, &threw)?;
                 serve::settle_after_drain(cx, k, shared, id, seq, p)?;
             }
             Ok(())
@@ -305,10 +305,18 @@ impl<'a> VmHost<'a> {
         f: impl for<'s> FnOnce(&mut Cx<'s>, Local<'s, JsObject>) -> JsResult<()>,
     ) -> Turn {
         let threw = Cell::new(false);
-        match self.host_with(true, false, &threw, f) {
+        match self.host_with(true, None, &threw, f) {
             Ok(()) => Turn::Continue,
             Err(e) => self.failed(&e, threw.get(), true),
         }
+    }
+
+    /// Runs `f` and the drain with no guard on `f` (a throw of `f` ends the call).
+    fn in_host(
+        &mut self,
+        f: impl for<'s> FnOnce(&mut Cx<'s>, Local<'s, JsObject>) -> JsResult<()>,
+    ) -> Result<(), Exception> {
+        self.host(false, &Cell::new(false), f)
     }
 
     /// The promises rejected with no handler after a full drain: the `exit` event (code 1),
@@ -328,7 +336,7 @@ impl<'a> VmHost<'a> {
         };
         let _ = self.in_host(|_, _| Ok(()));
         let shared = Rc::clone(&self.shared);
-        let r = self.host_with(false, false, &Cell::new(false), |cx, k| {
+        let r = self.host_with(false, None, &Cell::new(false), |cx, k| {
             if process::made(cx, k)? && !shared.exit.exit_emitted.get() {
                 shared.exit.exit_code.set(Some(1));
                 process::exit_event(cx, k, 1)?;
@@ -394,6 +402,16 @@ impl<'a> VmHost<'a> {
             }),
         }
     }
+}
+
+/// The nextTick entries that a [`drain`] runs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ticks {
+    /// Each entry of `K.ticks`, also one that JS code wrote there.
+    All,
+    /// The entries of `process.nextTick` (a request turn): the list is read only after a push
+    /// (`Shared::ticks_maybe`).
+    Pushed,
 }
 
 impl TurnHost for VmHost<'_> {

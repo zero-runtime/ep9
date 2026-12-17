@@ -96,12 +96,50 @@ const RESERVED: [&[u8]; 5] = [
     b"keep-alive",
 ];
 
-fn is_tchar(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
+/// The bytes of a token (RFC 9110 5.6.2).
+const TCHAR: [bool; 256] = {
+    let mut table = [false; 256];
+    let mut rest: &mut [bool] = &mut table;
+    let mut b = 0u8;
+    while let [slot, tail @ ..] = rest {
+        *slot = b.is_ascii_alphanumeric()
+            || matches!(
+                b,
+                b'!' | b'#'..=b'\'' | b'*' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~'
+            );
+        rest = tail;
+        b = b.wrapping_add(1);
+    }
+    table
+};
+
+fn is_token(name: &[u8]) -> bool {
+    !name.is_empty()
+        && name
+            .iter()
+            .all(|&b| TCHAR.get(usize::from(b)) == Some(&true))
 }
 
 fn is_value_byte(b: u8) -> bool {
     b == b'\t' || (0x20..=0x7e).contains(&b) || b >= 0x80
+}
+
+/// [`is_value_byte`] for each byte of `block`: 1 test when it has no byte below 0x20 and no 0x7F.
+fn is_value_block(block: &[u8; 8]) -> bool {
+    const ONES: u64 = u64::from_ne_bytes([0x01; 8]);
+    const HIGH: u64 = u64::from_ne_bytes([0x80; 8]);
+    let x = u64::from_ne_bytes(*block);
+    let del = x ^ (ONES * 0x7f);
+    let doubt = (x.wrapping_sub(ONES * 0x20) & !x) | (del.wrapping_sub(ONES) & !del);
+    doubt & HIGH == 0 || block.iter().all(|&b| is_value_byte(b))
+}
+
+fn is_value(text: &[u8]) -> bool {
+    match text.last_chunk() {
+        // The last block has bytes of the one before it, unless the length is a multiple of 8.
+        Some(last) => text.as_chunks().0.iter().all(is_value_block) && is_value_block(last),
+        None => text.iter().all(|&b| is_value_byte(b)),
+    }
 }
 
 fn check(r: &Response<'_>) -> Result<(), WriteError> {
@@ -113,17 +151,17 @@ fn check(r: &Response<'_>) -> Result<(), WriteError> {
         return Err(WriteError::Length);
     }
     for (index, &(name, value)) in r.headers.iter().enumerate() {
-        if name.is_empty() || !name.iter().all(|&b| is_tchar(b)) {
+        if !is_token(name) {
             return Err(WriteError::HeaderName { index });
         }
         if RESERVED.iter().any(|res| name.eq_ignore_ascii_case(res)) {
             return Err(WriteError::Reserved { index });
         }
-        if !value.iter().all(|&b| is_value_byte(b)) {
+        if !is_value(value) {
             return Err(WriteError::HeaderValue { index });
         }
     }
-    if !r.date.iter().all(|&b| is_value_byte(b)) {
+    if !is_value(r.date) {
         return Err(WriteError::Date);
     }
     // RFC 9112 6.3: with no length line, the body of a status that has one ends at the close.
@@ -218,8 +256,77 @@ pub fn timeout_bytes() -> &'static [u8] {
 
 #[cfg(test)]
 mod tests {
-    use super::{Reject, push_u64, reject_bytes, timeout_bytes};
+    use std::time::{Duration, Instant};
+
+    use super::{
+        ConnLine, Reject, Response, WriteError, is_token, is_value, is_value_byte, push_u64,
+        reject_bytes, timeout_bytes, write_head,
+    };
     use crate::status::reason;
+
+    /// Each byte at each place of a text of 0 to 24 bytes, and a second odd byte behind it: the
+    /// checks give what a check of each byte gives.
+    #[test]
+    fn the_checks_of_a_text() {
+        let tchar = |b: &u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(b);
+        assert!(!is_token(b"") && is_value(b""));
+        let start = Instant::now();
+        let guard = Duration::from_secs(60);
+        for len in 1..=24 {
+            assert!(start.elapsed() < guard, "time guard at length {len}");
+            for at in 0..len {
+                for b in 0..=255 {
+                    for second in [b'a', b'\t', b'\n', 0x7f, 0x80] {
+                        let mut text = vec![b'a'; len];
+                        if let Some(last) = text.last_mut() {
+                            *last = second;
+                        }
+                        if let Some(slot) = text.get_mut(at) {
+                            *slot = b;
+                        }
+                        let shown = text.escape_ascii();
+                        assert_eq!(is_token(&text), text.iter().all(tchar), "{shown}");
+                        assert_eq!(
+                            is_value(&text),
+                            text.iter().all(|&b| is_value_byte(b)),
+                            "{shown}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The error names the first bad line, its name before its value.
+    #[test]
+    fn the_first_bad_line_is_the_error() {
+        let long = [b'a'; 20];
+        let bad = [&long[..], b"\x7f"].concat();
+        let error = |headers: &[(&[u8], &[u8])]| {
+            let mut out = b"before".to_vec();
+            let r = Response {
+                status: 200,
+                headers,
+                length: Some(0),
+                date: b"Sun, 06 Nov 1994 08:49:37 GMT",
+                connection: ConnLine::Default,
+            };
+            let e = write_head(&mut out, &r).err();
+            assert!(e.is_none() || out == b"before");
+            e
+        };
+        let name = |index| Some(WriteError::HeaderName { index });
+        let value = |index| Some(WriteError::HeaderValue { index });
+        assert_eq!(error(&[(&long, &long), (&long, b"")]), None);
+        assert_eq!(error(&[(&long, &long), (&bad, &bad)]), name(1));
+        assert_eq!(error(&[(&long, &bad), (&bad, &long)]), value(0));
+        assert_eq!(
+            error(&[(b"a", b"b"), (b"c", b"d"), (b"e", b"\n")]),
+            value(2)
+        );
+        let reserved = Some(WriteError::Reserved { index: 0 });
+        assert_eq!(error(&[(b"Date", &bad)]), reserved);
+    }
 
     #[test]
     fn numbers() {

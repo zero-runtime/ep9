@@ -1482,6 +1482,14 @@ const STRESS: Mode = Mode {
     gc_stress: Some(if cfg!(debug_assertions) { 4 } else { 1 }),
 };
 
+/// [`STRESS`] for long requests. The first request of the bench app builds hono's router: with
+/// n = 4 in a debug build it takes 21 to 25 s on an idle Mac, and on a busy VM it passed the 30 s
+/// limit of a read. So a debug build has the next n of the rule of `tests/e2e.rs` (4, 16, 64); a
+/// release build has n = 1.
+const STRESS_LONG: Mode = Mode {
+    gc_stress: Some(if cfg!(debug_assertions) { 16 } else { 1 }),
+};
+
 #[test]
 fn e22_gc_stress_keep_alive_and_pipelining() {
     keep_alive(STRESS);
@@ -1492,6 +1500,33 @@ fn e22_gc_stress_keep_alive_and_pipelining() {
 fn e22_gc_stress_bodies() {
     body_by_length(STRESS);
     chunked_body(STRESS);
+}
+
+/// `req.headers` has the text of each line, for a head with more lines than the 32 that go to its
+/// array at once (`serve.rs` `PAIRS`).
+#[test]
+fn e22_gc_stress_header_lines() {
+    let s = Server::start(STRESS_LONG, "routes.mjs");
+    let mut c = s.connect();
+    for lines in [8, 40] {
+        let mut head = String::from("GET /info HTTP/1.1\r\nHost: h\r\n");
+        let mut want = String::from("[\"host\",\"h\"]");
+        for i in 0..lines {
+            head += &format!("X-Line-{i:02}: Text {i} of {lines}\r\n");
+            want += &format!(",[\"x-line-{i:02}\",\"Text {i} of {lines}\"]");
+        }
+        c.send(head + "\r\n");
+        assert_eq!(
+            c.answer().text(),
+            format!(
+                "{{\"method\":\"GET\",\"url\":\"http://h/info\",\"headers\":[{want}],\
+                 \"before\":false,\"after\":false,\"body\":\"\"}}"
+            ),
+            "{lines} lines"
+        );
+    }
+    drop(c);
+    s.stop_clean();
 }
 
 #[test]
@@ -1509,14 +1544,9 @@ fn e22_gc_stress_a_clean_stop() {
     clean_stop(STRESS);
 }
 
-/// The first request of the bench app builds hono's router: with n = 4 in a debug build it takes
-/// 21 to 25 s on an idle Mac, and on a busy VM it passed the 30 s limit of a read. So a debug
-/// build has the next n of the rule of `tests/e2e.rs` (4, 16, 64); a release build has n = 1.
 #[test]
 fn e22_gc_stress_the_bench_app() {
-    bench_app(Mode {
-        gc_stress: Some(if cfg!(debug_assertions) { 16 } else { 1 }),
-    });
+    bench_app(STRESS_LONG);
 }
 
 // ---- the bench app (E20, E21) ------------------------------------------------------------------

@@ -2,12 +2,15 @@
 //! section. Every httparse call of the crate is in this file (R40 OM-6: httparse now, own code
 //! later; the hyper fall-back or own code replaces this file only). No httparse type leaves it.
 
+use std::mem::MaybeUninit;
+
 use crate::conn::{Reject, Span, Version};
 use crate::limits::Limits;
 
-/// The scan state of one head or trailer section: each byte is read once, so a head fed byte by
-/// byte costs O(n) (K4).
+/// The scan state of one head or trailer section: a byte is read at most 9 times (by the blocks of
+/// [`skip_plain`] that hold it, then alone), so a head fed byte by byte costs O(n) (K4).
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(test, derive(PartialEq))]
 pub(crate) struct LineScan {
     /// The next byte to read, from the start of the section.
     pos: usize,
@@ -31,6 +34,32 @@ pub(crate) enum Scan {
     End(usize),
     /// Refused.
     Reject(Reject),
+}
+
+/// The place of the first CR or LF in `block`.
+fn cr_or_lf(block: [u8; 8]) -> Option<usize> {
+    const ONES: u64 = u64::from_ne_bytes([0x01; 8]);
+    const HIGH: u64 = u64::from_ne_bytes([0x80; 8]);
+    const CR: u64 = u64::from_ne_bytes([b'\r'; 8]);
+    const LF: u64 = u64::from_ne_bytes([b'\n'; 8]);
+    // The high bit of each byte of `x` that is 0. A byte above a 0 can have it too (the borrow),
+    // so only the lowest one is sure: that is the first byte in memory.
+    let zeros = |x: u64| x.wrapping_sub(ONES) & !x & HIGH;
+    let x = u64::from_le_bytes(block);
+    let hits = zeros(x ^ CR) | zeros(x ^ LF);
+    (hits != 0).then(|| hits.trailing_zeros() as usize / 8)
+}
+
+/// Goes on from `pos` in blocks of 8 bytes while a block has no CR and no LF: the place of the
+/// first one, or a place with fewer than 8 bytes behind it.
+fn skip_plain(buf: &[u8], mut pos: usize) -> usize {
+    while let Some(block) = buf.get(pos..).and_then(<[u8]>::first_chunk) {
+        match cr_or_lf(*block) {
+            Some(at) => return pos + at,
+            None => pos += block.len(),
+        }
+    }
+    pos
 }
 
 impl LineScan {
@@ -57,8 +86,18 @@ impl LineScan {
     /// stopped. The first decisive byte wins: a bare LF or a CR with no LF after it gives 400
     /// (F1); the end of the section inside `limit` bytes gives `End`; byte `limit + 1` with no
     /// end gives `too_long` (F3).
+    ///
+    /// The bytes inside a line have no rule here, so they go by in blocks ([`skip_plain`]); the
+    /// blocks stay inside `limit`.
     pub(crate) fn scan(&mut self, buf: &[u8], limit: usize, too_long: Reject) -> Scan {
-        while let Some(&b) = buf.get(self.pos) {
+        let inside = buf.get(..limit).unwrap_or(buf);
+        loop {
+            if !self.cr {
+                self.pos = skip_plain(inside, self.pos);
+            }
+            let Some(&b) = buf.get(self.pos) else {
+                return Scan::More;
+            };
             if self.pos >= limit {
                 return Scan::Reject(too_long);
             }
@@ -81,7 +120,6 @@ impl LineScan {
                 return Scan::Reject(Reject::BadRequest);
             }
         }
-        Scan::More
     }
 }
 
@@ -124,11 +162,12 @@ pub(crate) fn parse_head(
     out: &mut Vec<(Span, Span)>,
 ) -> Result<HeadParts, Reject> {
     out.clear();
-    let mut slots = [httparse::EMPTY_HEADER; Limits::MAX_HEADERS];
+    // Not filled: httparse writes the slots that it gives back.
+    let mut slots = [const { MaybeUninit::uninit() }; Limits::MAX_HEADERS];
     let n = limits.max_headers.clamp(1, Limits::MAX_HEADERS);
     let slots = slots.get_mut(..n).ok_or(Reject::BadRequest)?;
-    let mut req = httparse::Request::new(slots);
-    match req.parse(head) {
+    let mut req = httparse::Request::new(&mut []);
+    match req.parse_with_uninit_headers(head, slots) {
         Ok(httparse::Status::Complete(len)) if len == head.len() => {}
         Ok(_) => return Err(Reject::BadRequest),
         Err(httparse::Error::TooManyHeaders) => return Err(Reject::HeaderTooLarge),
@@ -207,6 +246,8 @@ pub(crate) fn parse_trailers(section: &[u8], limits: &Limits) -> Result<(), Reje
 #[cfg(test)]
 #[allow(clippy::indexing_slicing, clippy::unwrap_used, clippy::panic)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use super::*;
 
     fn scan_all(input: &[u8], limit: usize) -> Scan {
@@ -222,6 +263,106 @@ mod tests {
             }
         }
         Scan::More
+    }
+
+    /// The scan byte by byte, with no blocks: what [`LineScan::scan`] must give.
+    fn scan_each_byte(s: &mut LineScan, buf: &[u8], limit: usize) -> Scan {
+        while let Some(&b) = buf.get(s.pos) {
+            if s.pos >= limit {
+                return Scan::Reject(Reject::HeaderTooLarge);
+            }
+            s.pos += 1;
+            if s.cr {
+                if b != b'\n' {
+                    return Scan::Reject(Reject::BadRequest);
+                }
+                s.cr = false;
+                let empty = s.pos - s.line_start == 2;
+                s.line_start = s.pos;
+                if !empty {
+                    s.seen_line = true;
+                } else if s.seen_line || !s.skip_leading {
+                    return Scan::End(s.pos);
+                }
+            } else if b == b'\r' {
+                s.cr = true;
+            } else if b == b'\n' {
+                return Scan::Reject(Reject::BadRequest);
+            }
+        }
+        Scan::More
+    }
+
+    /// Both scans of `input` in 2 feeds (`cut`): the same results and the same state.
+    fn same_scan(start: LineScan, input: &[u8], cut: usize, limit: usize) {
+        let (mut a, mut b) = (start, start);
+        for part in [&input[..cut], input] {
+            let got = a.scan(part, limit, Reject::HeaderTooLarge);
+            let want = scan_each_byte(&mut b, part, limit);
+            let text = input.escape_ascii();
+            assert_eq!(got, want, "{text} cut {cut} limit {limit}");
+            if got != Scan::More {
+                return;
+            }
+            assert_eq!(a, b, "{text} cut {cut} limit {limit}");
+        }
+    }
+
+    #[test]
+    fn the_blocks_give_what_the_bytes_give() {
+        let start = Instant::now();
+        let guard = Duration::from_secs(60);
+        // A CR, an LF, both, or a byte that differs from them in 1 bit, at each place of a block.
+        for len in 0..=24 {
+            assert!(start.elapsed() < guard, "time guard at length {len}");
+            for at in 0..=16 {
+                for mark in [
+                    &b"\r"[..],
+                    b"\n",
+                    b"\r\n",
+                    b"\r\n\r\n",
+                    b"\x8d",
+                    b"\x8a",
+                    b"\x0c\x0b",
+                ] {
+                    let mut input = vec![b'a'; len];
+                    input.splice(at.min(len)..at.min(len), mark.iter().copied());
+                    for cut in 0..=input.len() {
+                        for limit in [0, at, at + 1, at + 2, input.len(), 100] {
+                            same_scan(LineScan::head(), &input, cut, limit);
+                            same_scan(LineScan::trailer(), &input, cut, limit);
+                        }
+                    }
+                }
+            }
+        }
+        // Heads of random lines: most end as a head ends, some have a bare CR or LF.
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut random = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        for n in 0..400 {
+            assert!(start.elapsed() < guard, "time guard at head {n}");
+            let mut input = Vec::new();
+            for _ in 0..random(5) {
+                for _ in 0..random(20) {
+                    input.push(random(256) as u8);
+                }
+                if random(8) != 0 {
+                    input.retain(|b| !b"\r\n".contains(b) || random(40) == 0);
+                }
+                input.extend_from_slice(b"\r\n");
+            }
+            input.extend_from_slice(b"\r\nthe body");
+            for cut in 0..=input.len() {
+                same_scan(LineScan::head(), &input, cut, 1 << 14);
+                same_scan(LineScan::head(), &input, input.len(), cut);
+                same_scan(LineScan::trailer(), &input, cut, 1 << 14);
+            }
+        }
     }
 
     #[test]

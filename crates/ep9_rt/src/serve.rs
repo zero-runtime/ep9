@@ -5,7 +5,7 @@
 //!  POLL: HttpHandler ─► Task::Io(id, seq)          one complete request (net/http.rs)
 //!  turn.rs  for each request of the task (at most BATCH_MAX pipelined ones)
 //!    begin(id, seq)             it runs once; a late task does nothing
-//!    dispatch ─► K.mods["ep9:serve"].dispatch(token, server, method, url, body, text)
+//!    dispatch ─► K[0](token, server, method, url, body, text)     `dispatch` of lib/serve.js
 //!                 ─► fetch(req)
 //!         a Response: n.respond ─► the answer is in `batch`                         (F3)
 //!         an object:  a promise ─► the drain ─► settle_after_drain
@@ -52,7 +52,8 @@ use ep9_vm::{
     PromiseState, Throw,
 };
 
-use crate::keep;
+use self::target::Href;
+use crate::keep::{self, ServeFn};
 use crate::loop_::Task;
 use crate::net::ListenOptions;
 use crate::net::http::{FIELD, Http, HttpHandler, Next, ServerOptions};
@@ -80,7 +81,8 @@ const UINT8: u8 = 1;
 /// One header line for `ep9_http::write_head`: the name, the value.
 type Pair<'a> = (&'a [u8], &'a [u8]);
 
-/// The header lines that go to `write_head` from the stack; an answer with more allocates.
+/// The header lines that go to `write_head` from the stack (an answer with more allocates), and the
+/// ones of a request that go to its array at once.
 const PAIRS: usize = 32;
 
 /// The value that `new Response("…")` gives, and the one that `@hono/node-server` sends for it
@@ -122,7 +124,7 @@ pub(crate) struct State {
     /// One answer outside a batch.
     single: RefCell<Vec<u8>>,
     /// The URL of a request.
-    url: RefCell<String>,
+    url: RefCell<Href>,
     /// The second of the last answer and its `Date` text.
     date: Cell<Option<(u64, [u8; 29])>>,
     /// The sweep timer: its id and its period in ms.
@@ -264,7 +266,7 @@ fn run_handler<'s>(
     id: u32,
     seq: u32,
 ) -> JsResult<Option<Local<'s, JsObject>>> {
-    let f = entry(cx, k, "dispatch")?;
+    let f = keep::serve_fn(cx, k, ServeFn::Dispatch)?;
     let Some(args) = request_args(cx, rt, id, seq)? else {
         // A refused target: 400 with no body, and the connection stays (F6).
         send(rt, id, seq, &answer(400, &[], b""));
@@ -305,7 +307,7 @@ fn request_args<'s>(
         if target::url_of(v.host, v.target, &mut url).is_err() {
             None
         } else {
-            let href = cx.new_string(&url)?;
+            let href = cx.new_string(url.as_str())?;
             // As @hono/node-server: GET and HEAD have no body.
             let body = if v.body.is_empty() || matches!(v.method, Method::Get | Method::Head) {
                 Local::null()
@@ -391,7 +393,7 @@ fn settle<'s>(
     seq: u32,
     v: Local<'s>,
 ) -> JsResult<()> {
-    let r = entry(cx, k, "settle")
+    let r = keep::serve_fn(cx, k, ServeFn::Settle)
         .and_then(|f| cx.call(f, Local::undefined(), &[token_of(id, seq), v]));
     match r {
         Ok(_) => Ok(()),
@@ -456,7 +458,8 @@ fn nothing<'s>(
     Ok(Local::undefined())
 }
 
-/// `K.mods["ep9:serve"][name]`, a function (user code can write the record: H40 rule 9).
+/// `K.mods["ep9:serve"][name]`, a function (user code can write the record: H40 rule 9). For the
+/// cold functions: a request turn reads `dispatch` and `settle` with [`keep::serve_fn`].
 fn entry<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> JsResult<Local<'s>> {
     let record = crate::node::get(cx, k, RECORD)?;
     function_of(cx, record, RECORD, name)
@@ -645,8 +648,9 @@ enum Body<'s> {
     Bytes,
 }
 
-/// `n.respond(token, status, body, list)`: `body` is null, a string or a Uint8Array; `list` is
-/// `[name, value, …]` with the names in lower case.
+/// `n.respond(token, status, body, list, length)`: `body` is null, a string or a Uint8Array;
+/// `list` is `[name, value, …]` with the names in lower case, and `length` is its length (JS code
+/// reads it for less than a `get` by name here).
 fn host_respond<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
@@ -666,7 +670,7 @@ fn host_respond<'s>(
     sc.lines.clear();
     sc.text.clear();
     sc.body.clear();
-    read_lines(cx, args.get(3), &mut sc)?;
+    read_lines(cx, args.get(3), args.get(4), &mut sc)?;
     let body = read_body(cx, args.get(2), &mut sc.body)?;
     // Plain Rust from here to the end of the borrow of `cx`.
     let sent = respond(cx, &rt, id, seq, status, &mut sc, &body);
@@ -765,13 +769,16 @@ fn number(value: &[u8]) -> Option<u64> {
         .ok()
 }
 
-/// Reads the header list `[name, value, …]` into `sc`.
-fn read_lines<'s>(cx: &mut Cx<'s>, list: Local<'s>, sc: &mut Scratch) -> JsResult<()> {
-    let bad = "ep9_rt: not a header list";
-    let Some(a) = list.as_array() else {
-        return Err(cx.throw_type_error(bad));
+/// Reads the first `len` items of the header list `[name, value, …]` into `sc`.
+fn read_lines<'s>(
+    cx: &mut Cx<'s>,
+    list: Local<'s>,
+    len: Local<'s>,
+    sc: &mut Scratch,
+) -> JsResult<()> {
+    let (Some(a), Some(len)) = (list.as_array(), list_length(len)) else {
+        return Err(cx.throw_type_error("ep9_rt: not a header list"));
     };
-    let len = cx.get(a, "length")?.as_number().unwrap_or(0.0) as u64;
     let mut i = 0;
     while i + 1 < len {
         let name = cx.get_index(a, i)?;
@@ -782,6 +789,13 @@ fn read_lines<'s>(cx: &mut Cx<'s>, list: Local<'s>, sc: &mut Scratch) -> JsResul
         i += 2;
     }
     Ok(())
+}
+
+/// An array length (a whole number below 2^32), or `None`. A length past the end of the list is
+/// seen at its first item that is no string.
+fn list_length(v: Local<'_>) -> Option<u64> {
+    let n = v.as_number()?;
+    (n.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&n)).then_some(n as u64)
 }
 
 /// Appends the units of the string `v` to `out` as bytes; gives their range.
@@ -833,23 +847,21 @@ fn read_body<'s>(cx: &mut Cx<'s>, v: Local<'s>, buf: &mut Vec<u8>) -> JsResult<B
 
 /// A new string from Latin-1 `bytes`; `lower`: ASCII letters in lower case.
 fn latin1_string<'s>(cx: &mut Cx<'s>, bytes: &[u8], lower: bool) -> JsResult<Local<'s>> {
-    let mut few = [0u8; 64];
-    if let Some(buf) = few.get_mut(..bytes.len())
-        && bytes.is_ascii()
-    {
-        buf.copy_from_slice(bytes);
-        if lower {
-            buf.make_ascii_lowercase();
-        }
-        return Ok(cx
-            .new_string(std::str::from_utf8(buf).unwrap_or_default())?
-            .into());
-    }
     if !lower
         && bytes.is_ascii()
         && let Ok(s) = std::str::from_utf8(bytes)
     {
         return Ok(cx.new_string(s)?.into());
+    }
+    let mut few = [0u8; 64];
+    if let Some(buf) = few.get_mut(..bytes.len())
+        && bytes.is_ascii()
+    {
+        buf.copy_from_slice(bytes);
+        buf.make_ascii_lowercase();
+        return Ok(cx
+            .new_string(std::str::from_utf8(buf).unwrap_or_default())?
+            .into());
     }
     let s = bytes
         .iter()
@@ -872,7 +884,9 @@ pub(crate) fn host_request_headers<'s>(
 ) -> JsResult<Local<'s>> {
     let (id, seq) = token_arg(cx, args.get(0))?;
     let rt = shared(cx)?;
-    let list = cx.new_array();
+    // The array is made once, with its length, from the items of the first lines.
+    let mut few = [Local::undefined(); 2 * PAIRS];
+    let mut list = None;
     // No JS runs in this borrow: it makes strings and array elements.
     let http = rt.serve.http().borrow();
     let mut i = 0;
@@ -882,15 +896,30 @@ pub(crate) fn host_request_headers<'s>(
             Err(_) => return Err(cx.throw_type_error("ep9: the request is closed")),
         };
         let Some((name, value)) = line else {
-            return Ok(list.into());
+            break;
         };
         let name = latin1_string(cx, name, true)?;
         let value = latin1_string(cx, value, false)?;
-        let at = 2 * i as u64;
-        cx.create_data_property_index_or_throw(list, at, name)?;
-        cx.create_data_property_index_or_throw(list, at + 1, value)?;
+        let at = 2 * i;
+        if let Some(slots) = few.get_mut(at..at + 2) {
+            slots.copy_from_slice(&[name, value]);
+        } else {
+            let all = match list {
+                Some(all) => all,
+                None => cx.create_array_from_list(&few)?,
+            };
+            cx.create_data_property_index_or_throw(all, at as u64, name)?;
+            cx.create_data_property_index_or_throw(all, at as u64 + 1, value)?;
+            list = Some(all);
+        }
         i += 1;
     }
+    Ok(match list {
+        Some(all) => all.into(),
+        None => cx
+            .create_array_from_list(few.get(..2 * i).unwrap_or_default())?
+            .into(),
+    })
 }
 
 // ---- Ep9.serve --------------------------------------------------------------------------------
@@ -950,12 +979,12 @@ fn serve_main<'s>(
 const TABLE: [(&str, u32, HostFn); 4] = [
     ("listen", 5, host_listen),
     ("stop", 1, host_stop),
-    ("respond", 4, host_respond),
+    ("respond", 5, host_respond),
     ("fail", 2, host_fail),
 ];
 
 /// Runs `lib/serve.js` with its host functions and gives its record (`node/mod.rs` keeps it in
-/// `K.mods["ep9:serve"]`).
+/// `K.mods["ep9:serve"]`); its 2 functions of a request turn go to `K` too.
 pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
     let n = object_of(cx, &TABLE, k.into())?;
     let fetch = crate::node::get(cx, k, FETCH_RECORD)?;
@@ -967,6 +996,10 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Loca
     let record = cx.call(f, Local::undefined(), &[n.into()])?;
     if record.as_object().is_none() {
         return Err(cx.throw_type_error("ep9_rt: lib/serve.js gave no record"));
+    }
+    for (f, name) in [(ServeFn::Dispatch, "dispatch"), (ServeFn::Settle, "settle")] {
+        let v = function_of(cx, record, RECORD, name)?;
+        keep::set_serve_fn(cx, k, f, v)?;
     }
     Ok(record)
 }

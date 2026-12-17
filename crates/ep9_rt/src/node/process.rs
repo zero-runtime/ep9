@@ -272,7 +272,8 @@ fn next_tick<'s>(
     for (at, i) in (1..).zip(1..args.len()) {
         cx.create_data_property_index_or_throw(e, at, args.get(i))?;
     }
-    keep::push_tick(cx, k, e)?;
+    let rt = shared(cx)?;
+    keep::push_tick(cx, k, e, &rt.ticks_maybe)?;
     Ok(Local::undefined())
 }
 

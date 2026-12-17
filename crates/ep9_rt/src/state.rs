@@ -31,6 +31,10 @@ pub(crate) struct Shared {
     pub(crate) exit: ExitState,
     /// The isolate's terminate handle: `process.exit` stops the running JS with it.
     pub(crate) terminate: TerminateHandle,
+    /// False: `process.nextTick` pushed nothing since a turn found the nextTick list (`K.ticks`)
+    /// empty, so a request turn does not read the list. An entry that JS code writes to `K.ticks`
+    /// itself does not set it: the next turn of another kind finds that one.
+    pub(crate) ticks_maybe: Cell<bool>,
     /// The compiled units of `vm.Script` objects (`node/vm.rs`; Rust data by id, rule G-8).
     pub(crate) vm: RefCell<crate::node::vm::Units>,
     /// The URLPatterns (`web/url_pattern.rs`; Rust data by id, rule G-8: the slab of research

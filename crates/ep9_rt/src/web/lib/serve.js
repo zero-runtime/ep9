@@ -6,8 +6,9 @@
 //                     a new server that listens: { id, port } (the real port); a listen error
 //                     is an Error with node's code
 //   n.stop(id)        stops the server `id`
-//   n.respond(token, status, body, list)   the answer of the request `token`; nothing when that
-//                     request waits for no answer
+//   n.respond(token, status, body, list, length)   the answer of the request `token`, with the
+//                     header list [name, value, ...] and its length; nothing when that request
+//                     waits for no answer
 //   n.fail(token, text)   one line on stderr and the 500 answer; only the line when that request
 //                     waits for no answer
 //   n.serveRequest, n.takeResponse   entries of the record of lib/fetch.js: a Request on
@@ -15,7 +16,11 @@
 // It runs after user code, so it reads no global and no prototype that user code can change
 // after this point.
 //
-//  servers[id] = { fetch, owner }     fetch is read once, at serve(); owner is its `this`
+//  servers[id] = { run, fetch, owner }     fetch is read once, at serve(); owner is its `this`;
+//                                          run is fetch bound to owner: 1 call with no host
+//                                          function. It is null when bind throws (a trap of a
+//                                          Proxy, a getter of `name` or `length`)
+//  lastId, lastServer                      the server of the last request
 //
 //  dispatch(token, id, method, url, body, text)     one request (the request turn)
 //    fetch(req) ─► a Response    ─► n.respond ─► undefined
@@ -34,6 +39,7 @@
 
   const NumberIsInteger = Number.isInteger;
   const ReflectApply = Reflect.apply;
+  const FunctionBind = Function.prototype.bind;
   const StringCtor = String;
   const TypeErrorCtor = TypeError;
 
@@ -48,7 +54,11 @@
   const HEADER_MS = 60000;
   const IDLE_MS = 5000;
 
+  const { serveRequest, takeResponse, respond } = n;
+
   const servers = { __proto__: null };
+  let lastId = -1;
+  let lastServer = null;
 
   function isObject(v) {
     return (typeof v === 'object' && v !== null) || typeof v === 'function';
@@ -75,13 +85,14 @@
   function send(token, v) {
     let s;
     try {
-      s = n.takeResponse(v);
+      s = takeResponse(v);
     } catch (e) {
       failed(token, 'the Response cannot be sent', e);
       return true;
     }
     if (s === null) return false;
-    n.respond(token, s.status, s.src, s.hlist);
+    const list = s.hlist;
+    respond(token, s.status, s.src, list, list.length);
     return true;
   }
 
@@ -89,13 +100,22 @@
     n.fail(token, `fetch gave no Response: ${isObject(v) ? `a value of type ${typeof v}` : textOf(v)}`);
   }
 
-  function dispatch(token, id, method, url, body, text) {
+  function serverOf(id) {
     const server = servers[id];
     if (server === undefined) throw new TypeErrorCtor('ep9_rt: Ep9.serve has no such server');
-    const req = n.serveRequest(method < 8 ? METHODS[method] : text, url, body, token);
+    lastId = id;
+    lastServer = server;
+    return server;
+  }
+
+  function dispatch(token, id, method, url, body, text) {
+    const server = id === lastId ? lastServer : serverOf(id);
+    const name = method === 0 ? 'GET' : method < 8 ? METHODS[method] : text;
+    const req = serveRequest(name, url, body, token);
+    const run = server.run;
     let res;
     try {
-      res = ReflectApply(server.fetch, server.owner, [req]);
+      res = run !== null ? run(req) : ReflectApply(server.fetch, server.owner, [req]);
     } catch (e) {
       failed(token, 'fetch threw', e);
       return undefined;
@@ -122,8 +142,21 @@
   // A server that listens, with checked options: { id, port }.
   function start(fetch, owner, port, hostname, maxBody, headerMs, idleMs) {
     const s = n.listen(port, hostname, maxBody, headerMs, idleMs);
-    servers[s.id] = { __proto__: null, fetch, owner };
+    let run = null;
+    try {
+      run = ReflectApply(FunctionBind, fetch, [owner]);
+    } catch {
+      // dispatch calls `fetch` itself.
+    }
+    servers[s.id] = { __proto__: null, run, fetch, owner };
+    noLast();
     return s;
+  }
+
+  // The id of a server is given again, and a server that is gone must not be held.
+  function noLast() {
+    lastId = -1;
+    lastServer = null;
   }
 
   // The default-export rule (K.serveMain of src/serve.rs): `owner` is the default export, `fetch`
@@ -134,6 +167,7 @@
 
   function forget(id) {
     delete servers[id];
+    noLast();
   }
 
   const Ep9 = {
