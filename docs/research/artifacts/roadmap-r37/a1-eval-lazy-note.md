@@ -73,7 +73,8 @@ The size rule and H-CALL are speed rules. They change no result but the place of
 | `error.rs`, `instance_ic.rs`, `natives.rs` | read `is_bytecode` (a flag a stub has too) of running frames or of closures |
 
 `LoadedUnit::lazy_twin` joins E to U, and the private-name walks compare units with `same_code`: E's
-functions run in contexts that U's function 0 made. `EvalReferrer::twin` copies U's referrer for E.
+functions run in contexts that U's function 0 made. `EvalReferrer::twin` copies U's referrer for E; a
+referrer realm is then in one weak slot per unit, and the GC clears a slot only when the realm is dead.
 
 ## Documented behavior (risk R2)
 
@@ -131,14 +132,19 @@ text of any size >= 16 KiB           eager        lazy (on)
 ## The checks
 
 - Front end: the eager bytes do not move (corpus digest); U against E on hand texts and on the whole
-  corpus (header, source, scopes, function 0, each direct child's meta, stubs); early errors equal in
-  both entries; H-CALL; the size limit at one byte less, at the limit and in bytes.
+  corpus (header, source, scopes, function 0, each direct child's meta, stubs; the release run of the
+  CI corpus step calls it); early errors equal in both entries; H-CALL; the size limit at one byte
+  less, at the limit and in bytes.
 - VM (hand-built units, fake hooks, every dispatch, GC stress): calls from bytecode and from Rust,
   construct, one eager compile per U, a kept failure, a meta mismatch, arguments that only a Rust `Vec`
   holds at the first resolve.
 - JS (`crates/ep9_builtins/tests/eval_lazy.rs`): off = on = force (node v24 lines), plain and under GC
-  stress; where lazy is taken and when E compiles; the R2 cases; `resolve_under_gc_stress`.
-- Each host has a probe test that the default and each value reach `eval`.
+  stress; where lazy is taken and when E compiles; the R2 cases; `resolve_under_gc_stress`; the private
+  names of the caller's class. `tests/module.rs`: `import()` in lazy functions, in the 3 modes.
+- `tests/lazy_force.rs` (release builds) runs the 9 JS test files that have compiler hooks once more
+  with the `force` hooks, whatever the default is.
+- Each host, and an agent isolate of the test262 runner, has a probe test that the default and each
+  value reach `eval`. The tests read `LazyEval::DEFAULT`, so none of them fails if the default changes.
 - The REPRL host compares U with E at every lazy compile and crashes on a difference, so a fuzz run with
   `EP9_REPRL_LAZY_EVAL=force` sees it.
 - test262: few of its eval texts have 16 KiB, so a run with `on` takes the eager path almost everywhere.
