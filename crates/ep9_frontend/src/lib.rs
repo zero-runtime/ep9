@@ -535,8 +535,13 @@ pub(crate) fn parse<'a>(
 /// the AST depth at `PASS_PER_LEVEL` with the margin does not fit the stack above the limit
 /// (only on a thread smaller than the budget).
 pub(crate) fn check_depth(program: &Program<'_>, source: &str) -> Result<(), RangeError> {
+    check_depth_of(program, source).map(drop)
+}
+
+/// [`check_depth`], which gives the AST depth that it measured.
+pub(crate) fn check_depth_of(program: &Program<'_>, source: &str) -> Result<u32, RangeError> {
     match depth::check_ast_depth(program, AST_CAP) {
-        Ok(depth) if l1::passes_fit(depth) => Ok(()),
+        Ok(depth) if l1::passes_fit(depth) => Ok(depth),
         Ok(_) => Err(RangeError::stack_limit(source, None)),
         Err(deep) if deep.stack_limit => {
             Err(RangeError::stack_limit(source, Some(deep.span.start)))
