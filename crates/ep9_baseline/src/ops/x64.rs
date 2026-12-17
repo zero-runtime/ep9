@@ -12,7 +12,9 @@ use ep9_masm::enc::x64::{
 };
 use ep9_masm::{Arch, Assembler, Form, Label, Target};
 
-use super::{Arg, Base, Cc, OpError, OpResult, Ops, R, UnwindReg, UnwindRow};
+use super::{
+    Arg, Base, Bit, Cc, OpError, OpResult, Ops, R, SmiField, UnwindReg, UnwindRow, count32, small,
+};
 
 /// The isolate register.
 const CX: Reg = R15;
@@ -165,6 +167,9 @@ impl Ops for X64 {
     }
 
     fn st(&mut self, src: R, base: Base, d: i64) -> OpResult {
+        if base == Base::Data {
+            return Err(OpError::StoreToData);
+        }
         self.put(e::mov_store(Mem::new(Self::base(base), disp(d)?), reg(src)));
         Ok(())
     }
@@ -172,6 +177,41 @@ impl Ops for X64 {
     fn ld_data(&mut self, base: Base, d: i64) -> OpResult {
         self.put(e::mov_load(DATA, Mem::new(Self::base(base), disp(d)?)));
         Ok(())
+    }
+
+    fn ld_at(&mut self, dst: R, base: R, off: R) -> OpResult {
+        self.put(e::mov_rr(S0, reg(base)));
+        self.put(e::add(S0, reg(off)));
+        self.put(e::mov_load(reg(dst), Mem::new(S0, 0)));
+        Ok(())
+    }
+
+    fn ld_ic(&mut self, dst: R, cell: u32) -> OpResult {
+        let i = e::load_disp32(reg(dst), Mem::new(DATA, 0));
+        let field = i.field().ok_or(OpError::Range)?;
+        self.asm
+            .x64(i.as_bytes(), field, Form::X64Disp32, Target::IcCell(cell))?;
+        Ok(())
+    }
+
+    fn is_cell(&mut self, r: R, not_cell: u64, miss: Label) -> OpResult {
+        self.imm(S1, not_cell)?;
+        self.put(e::test(reg(r), S1));
+        self.jcc(Cc::Ne, miss)
+    }
+
+    fn smi_field(&mut self, off: R, h: R, f: SmiField, in_object: Label, other: Label) -> OpResult {
+        debug_assert!(off != h);
+        let shift = 32 + count32(f.shift)?;
+        self.put(e::mov_rr(S0, reg(h)));
+        self.put(e::and_ri(S0, small(u64::from(f.kind_mask))?));
+        self.put(e::mov_rr(reg(off), reg(h)));
+        self.put_r(e::shl_ri(reg(off), 32))?;
+        self.put_r(e::shr_ri(reg(off), shift as u8))?;
+        self.put(e::cmp_ri(S0, small(u64::from(f.in_object))?));
+        self.jcc(Cc::Eq, in_object)?;
+        self.put(e::cmp_ri(S0, small(u64::from(f.out_of_line))?));
+        self.jcc(Cc::Ne, other)
     }
 
     fn mov(&mut self, dst: R, src: R) -> OpResult {
@@ -231,6 +271,103 @@ impl Ops for X64 {
         self.box_int32(dst, tag)
     }
 
+    fn sub32_ovf(&mut self, dst: R, a: R, b: R, tag: u64, miss: Label) -> OpResult {
+        self.put(e::mov_rr(S0, reg(a)));
+        self.put_r(e::shl_ri(S0, 32))?;
+        self.put(e::mov_rr(S1, reg(b)));
+        self.put_r(e::shl_ri(S1, 32))?;
+        self.put(e::sub(S0, S1));
+        self.jcc_raw(Cond::O, miss)?;
+        self.box_int32(dst, tag)
+    }
+
+    fn bit32(&mut self, op: Bit, dst: R, a: R, b: R, tag: u64) -> OpResult {
+        let insn = match op {
+            Bit::And => e::and,
+            Bit::Or => e::or,
+            Bit::Xor => e::xor,
+        };
+        // The 3 operations commute: `dst` may be either operand.
+        let (d, a, b) = (reg(dst), reg(a), reg(b));
+        if d == b {
+            self.put(insn(d, a));
+        } else {
+            if d != a {
+                self.put(e::mov_rr(d, a));
+            }
+            self.put(insn(d, b));
+        }
+        // `and` and `or` keep the tag of the operands.
+        if op == Bit::Xor {
+            self.imm(S1, tag)?;
+            self.put(e::or(d, S1));
+        }
+        Ok(())
+    }
+
+    fn bit32_imm(&mut self, op: Bit, dst: R, a: R, imm: i32, tag: u64) -> OpResult {
+        let d = reg(dst);
+        if dst != a {
+            self.put(e::mov_rr(d, reg(a)));
+        }
+        match op {
+            Bit::Or | Bit::Xor if imm == 0 => {}
+            // The immediate is sign-extended: a negative one keeps the tag, the others clear
+            // the high half.
+            Bit::And => {
+                self.put(e::and_ri(d, imm));
+                if imm >= 0 {
+                    self.imm(S1, tag)?;
+                    self.put(e::or(d, S1));
+                }
+            }
+            Bit::Or | Bit::Xor if imm > 0 => self.put(if op == Bit::Or {
+                e::or_ri(d, imm)
+            } else {
+                e::xor_ri(d, imm)
+            }),
+            Bit::Or | Bit::Xor => {
+                self.put(e::mov_r32_imm(S1, imm as u32));
+                self.put(if op == Bit::Or {
+                    e::or(d, S1)
+                } else {
+                    e::xor(d, S1)
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn shl32_imm(&mut self, dst: R, a: R, n: u32, tag: u64) -> OpResult {
+        let n = 32 + count32(n)?;
+        self.put(e::mov_rr(S0, reg(a)));
+        self.put_r(e::shl_ri(S0, n as u8))?;
+        self.box_int32(dst, tag)
+    }
+
+    fn sar32_imm(&mut self, dst: R, a: R, n: u32, tag: u64) -> OpResult {
+        let n = count32(n)?;
+        self.put(e::mov_rr(S0, reg(a)));
+        self.put_r(e::shl_ri(S0, 32))?;
+        if n != 0 {
+            self.put_r(e::sar_ri(S0, n as u8))?;
+        }
+        self.box_int32(dst, tag)
+    }
+
+    fn shr32_imm(&mut self, dst: R, a: R, n: u32, tag: u64, miss: Label) -> OpResult {
+        let n = count32(n)?;
+        self.put(e::mov_rr(S0, reg(a)));
+        self.put_r(e::shl_ri(S0, 32))?;
+        if n == 0 {
+            self.put(e::cmp_ri(S0, 0));
+            self.jcc(Cc::Lt, miss)?;
+        } else {
+            self.put_r(e::shr_ri(S0, n as u8))?;
+        }
+        self.box_int32(dst, tag)
+    }
+
     fn cmp32(&mut self, a: R, b: R) -> OpResult {
         self.put(e::mov_rr(S0, reg(a)));
         self.put_r(e::shl_ri(S0, 32))?;
@@ -266,6 +403,12 @@ impl Ops for X64 {
         self.jcc(cc, done)?;
         self.put(e::mov_ri(reg(dst), f));
         self.bind(done)
+    }
+
+    fn mov_keep(&mut self, dst: R, imm: u64) -> OpResult {
+        // `mov r, imm32` keeps the flags.
+        self.put(e::mov_ri(reg(dst), small(imm)?));
+        Ok(())
     }
 
     fn jmp(&mut self, l: Label) -> OpResult {

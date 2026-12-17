@@ -2,7 +2,7 @@
 // One group per op case of tests/ops_golden.rs, in its order: a "// op <name>" line, the
 // instruction lines of the case, and the labels that the case binds after its last
 // instruction. scripts/t1-ops-golden.sh makes ops-a64.txt from this file. The table slot of
-// entry i is 2192 + 8i (the test env).
+// entry i is 2192 + 8i and IC word c is at 24 + 8c from the data register (the test env).
 // op ld_slot_pos
 ldr x9, [x26, #24]
 // op ld_slot_neg
@@ -221,3 +221,103 @@ mov x1, x26
 movz x2, #40
 ldr x16, [x28, #2368]
 blr x16
+// op ld_at
+add x17, x9, x11
+ldr x0, [x17]
+// op ld_ic
+ldr x10, [x27, #48]
+// op ld_ic_last
+ldr x11, [x27, #32760]
+// op is_cell
+movz x17, #2
+movk x17, #0xfffe, lsl #48
+tst x9, x17
+b.ne .Lis_cell
+.Lis_cell:
+// op smi_field
+movz x17, #15
+and x17, x10, x17
+lsl x11, x10, #32
+lsr x11, x11, #36
+cmp x17, #1
+b.eq .Lsmi_field_in
+cmp x17, #2
+b.ne .Lsmi_field
+mov x9, x0
+.Lsmi_field_in:
+mov x0, x9
+.Lsmi_field:
+// op sub32_ovf
+lsl x17, x9, #32
+subs x17, x17, x0, lsl #32
+b.vs .Lsub32_ovf
+lsr x17, x17, #32
+movz x12, #0xfffe, lsl #48
+orr x0, x17, x12
+.Lsub32_ovf:
+// op bit32_and
+and x0, x9, x0
+// op bit32_or
+orr x0, x9, x0
+// op bit32_xor
+eor x17, x9, x0
+movz x12, #0xfffe, lsl #48
+orr x0, x17, x12
+// op bit32_or_other
+orr x10, x9, x0
+// op bit32_imm_and
+movn x17, #0xfff8
+movk x17, #0, lsl #16
+and x0, x0, x17
+// op bit32_imm_and_neg
+movn x17, #7
+and x0, x0, x17
+// op bit32_imm_or
+movz x17, #5
+orr x0, x0, x17
+// op bit32_imm_or_neg
+movz x17, #0xfffe
+movk x17, #0xffff, lsl #16
+orr x0, x0, x17
+// op bit32_imm_or_zero
+// op bit32_imm_or_zero_move
+mov x9, x0
+// op bit32_imm_xor
+movz x17, #3
+eor x0, x0, x17
+// op bit32_imm_not
+movz x17, #0xffff
+movk x17, #0xffff, lsl #16
+eor x0, x0, x17
+// op shl32_imm
+lsl x17, x0, #34
+lsr x17, x17, #32
+movz x12, #0xfffe, lsl #48
+orr x0, x17, x12
+// op sar32_imm
+lsl x17, x0, #32
+asr x17, x17, #3
+lsr x17, x17, #32
+movz x12, #0xfffe, lsl #48
+orr x0, x17, x12
+// op sar32_imm_zero
+lsl x17, x0, #32
+lsr x17, x17, #32
+movz x12, #0xfffe, lsl #48
+orr x0, x17, x12
+// op shr32_imm
+lsl x17, x0, #32
+lsr x17, x17, #31
+lsr x17, x17, #32
+movz x12, #0xfffe, lsl #48
+orr x0, x17, x12
+// op shr32_imm_zero
+lsl x17, x0, #32
+cmp x17, #0
+b.lt .Lshr32_imm_zero
+lsr x17, x17, #32
+movz x12, #0xfffe, lsl #48
+orr x0, x17, x12
+.Lshr32_imm_zero:
+// op mov_keep
+movz x0, #10

@@ -4,10 +4,12 @@
 //!
 //! ```text
 //!  slot     ld_slot  st_slot                 frame slot through x26 / r13
-//!  mem      ld  st  ld_data                  base + displacement (base Cx, fp, data or a temp)
+//!  mem      ld  st  ld_data  ld_at           base + displacement (base Cx, fp, data or a temp); base + register
+//!  ic       ld_ic(c)  is_cell  smi_field     word c of the FEEDBACK cell (reloc IcCell(c) through x27 / r14)
 //!  value    mov  mov_fp  mov_imm  untag_native  add_imm
-//!  int32    is_int32  add32_ovf  add32_imm_ovf  cmp32
-//!  compare  cmp  cmp_imm  set_bool
+//!  int32    is_int32  add32_ovf  add32_imm_ovf  sub32_ovf  cmp32
+//!           bit32  bit32_imm  shl32_imm  sar32_imm  shr32_imm
+//!  compare  cmp  cmp_imm  set_bool  mov_keep
 //!  flow     jmp  jcc  bind  pad
 //!  table    call_rt(i)                       load [x28 + CX_RT_INLINE + 8i] (reloc Runtime(i)), then call
 //!  budget   budget_dec  add_counter  native_stack_check
@@ -30,11 +32,13 @@
 //! | handler arguments `(cx, pc, fp, acc)` (form T) | x0, x1, x2, x3 | rdi, rsi, rdx, rcx |
 //! | the jump target of `leave_t` | x16 | r11 |
 //!
-//! Not in this set yet (the S4 design section 8 names it; it comes with the template that
-//! needs it, with its golden): `sub32_ovf`. The byte load, the table jump and the register
-//! jump of the design (`ld8`, `jump_table`, `br_reg`) are parts of `leave_t` (the CALL car): the
-//! table load must come before the record restore, which gives the isolate register back to
-//! the caller.
+//! The byte load, the table jump and the register jump of the S4 design section 8 (`ld8`,
+//! `jump_table`, `br_reg`) are parts of `leave_t` (the CALL car): the table load must come before
+//! the record restore, which gives the isolate register back to the caller.
+//!
+//! No op stores through the data register (H38 R15: T1 code stores nothing into the FEEDBACK
+//! cell): [`Ops::st`] with [`Base::Data`] is [`OpError::StoreToData`] and emits nothing, and
+//! every other store op has a fixed base (`Cx`, fp, the native stack).
 
 use ep9_masm::{Arch, Assembler, EmitError, Label};
 
@@ -116,11 +120,38 @@ impl Cc {
     }
 }
 
+/// An operation on the bits of 2 int32 Values ([`Ops::bit32`], [`Ops::bit32_imm`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Bit {
+    /// `a & b`.
+    And,
+    /// `a | b`.
+    Or,
+    /// `a ^ b`.
+    Xor,
+}
+
+/// The encoding of a smi field handler ([`Ops::smi_field`]): the kind in the low bits, the
+/// byte offset above them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SmiField {
+    /// The mask of the kind bits.
+    pub kind_mask: u32,
+    /// The bit where the byte offset starts.
+    pub shift: u32,
+    /// The kind of a field in the object cell.
+    pub in_object: u32,
+    /// The kind of a field in the out-of-line store of the object.
+    pub out_of_line: u32,
+}
+
 /// Why an op gives no code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OpError {
     /// An operand out of an encoder's range.
     Range,
+    /// A store through the data register (H38 R15).
+    StoreToData,
     /// A stream error.
     Emit(EmitError),
 }
@@ -232,11 +263,24 @@ pub trait Ops {
     fn st_slot(&mut self, src: R, slot: i64) -> OpResult;
     /// `dst = [base + disp]` (64 bits).
     fn ld(&mut self, dst: R, base: Base, disp: i64) -> OpResult;
-    /// `[base + disp] = src` (64 bits).
+    /// `[base + disp] = src` (64 bits). [`OpError::StoreToData`] for [`Base::Data`].
     fn st(&mut self, src: R, base: Base, disp: i64) -> OpResult;
 
     /// `data = [base + disp]`: the load of the data register (H38 D3).
     fn ld_data(&mut self, base: Base, disp: i64) -> OpResult;
+
+    /// `dst = [base + off]` (64 bits), both registers.
+    fn ld_at(&mut self, dst: R, base: R, off: R) -> OpResult;
+
+    /// `dst = ` word `cell` of the IC cells: a load through the data register with an
+    /// `IcCell(cell)` relocation (the finalizer writes the offset).
+    fn ld_ic(&mut self, dst: R, cell: u32) -> OpResult;
+    /// Branches to `miss` unless `r` is a cell Value (`r & not_cell == 0`).
+    fn is_cell(&mut self, r: R, not_cell: u64, miss: Label) -> OpResult;
+    /// Reads the smi field handler `h` (an int32 Value): `off` = its byte offset; jumps to
+    /// `in_object` for a field in the object, goes on for an out-of-line field, and jumps to
+    /// `other` for every other kind. `h` stays; `off` is another register.
+    fn smi_field(&mut self, off: R, h: R, f: SmiField, in_object: Label, other: Label) -> OpResult;
 
     /// `dst = src`.
     fn mov(&mut self, dst: R, src: R) -> OpResult;
@@ -258,6 +302,22 @@ pub trait Ops {
     /// `dst = int32(a + imm)` for an int32 Value; branches to `miss` on overflow with `dst`
     /// and `a` unchanged.
     fn add32_imm_ovf(&mut self, dst: R, a: R, imm: i32, tag: u64, miss: Label) -> OpResult;
+    /// `dst = int32(a - b)` for 2 int32 Values; branches to `miss` on overflow with `dst`,
+    /// `a` and `b` unchanged.
+    fn sub32_ovf(&mut self, dst: R, a: R, b: R, tag: u64, miss: Label) -> OpResult;
+    /// `dst = int32(a op b)` for 2 int32 Values.
+    fn bit32(&mut self, op: Bit, dst: R, a: R, b: R, tag: u64) -> OpResult;
+    /// `dst = int32(a op imm)` for an int32 Value. `x | 0` and `x ^ 0` are a move (no code for
+    /// `dst = a`).
+    fn bit32_imm(&mut self, op: Bit, dst: R, a: R, imm: i32, tag: u64) -> OpResult;
+    /// `dst = int32(a << n)` for an int32 Value and `n` in 0..=31.
+    fn shl32_imm(&mut self, dst: R, a: R, n: u32, tag: u64) -> OpResult;
+    /// `dst = int32(a >> n)` (signed) for an int32 Value and `n` in 0..=31.
+    fn sar32_imm(&mut self, dst: R, a: R, n: u32, tag: u64) -> OpResult;
+    /// `dst = int32(a >>> n)` (unsigned) for an int32 Value and `n` in 0..=31. The result is
+    /// above `i32::MAX` only for `n = 0` and a negative `a`: then it branches to `miss` with
+    /// `dst` and `a` unchanged.
+    fn shr32_imm(&mut self, dst: R, a: R, n: u32, tag: u64, miss: Label) -> OpResult;
     /// The flags of the signed compare of the int32 payloads of `a` and `b`.
     fn cmp32(&mut self, a: R, b: R) -> OpResult;
     /// The flags of the 64-bit compare of `a` and `b`.
@@ -266,6 +326,8 @@ pub trait Ops {
     fn cmp_imm(&mut self, a: R, imm: u64) -> OpResult;
     /// `dst = cc ? t : f` after a compare (the flags stay).
     fn set_bool(&mut self, dst: R, cc: Cc, t: u64, f: u64) -> OpResult;
+    /// `dst = imm`, and the flags stay (an immediate of 31 bits at most).
+    fn mov_keep(&mut self, dst: R, imm: u64) -> OpResult;
 
     /// Jumps to `l`.
     fn jmp(&mut self, l: Label) -> OpResult;
@@ -323,6 +385,16 @@ pub fn new(arch: Arch) -> Box<dyn Ops> {
         Arch::A64 => Box::new(a64::A64::new()),
         Arch::X64 => Box::new(x64::X64::new()),
     }
+}
+
+/// The immediate of [`Ops::mov_keep`].
+pub(crate) fn small(imm: u64) -> Result<i32, OpError> {
+    i32::try_from(imm).map_err(|_| OpError::Range)
+}
+
+/// The shift count of an int32 shift op.
+pub(crate) fn count32(n: u32) -> Result<u32, OpError> {
+    if n < 32 { Ok(n) } else { Err(OpError::Range) }
 }
 
 /// The halfwords of `imm`, low first.

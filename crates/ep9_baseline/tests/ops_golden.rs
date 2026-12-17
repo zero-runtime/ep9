@@ -1,10 +1,11 @@
 //! The op set against its `llvm-mc` golden (H38 R8; the T1 S4 design section 8: 1 golden per
 //! op and arch). Case `name` emits one op with fixed operands, binds the case label after it,
-//! and is finalized by `finalize_jit` at address 0 (the table slot of entry i is 2192 + 8i).
+//! and is finalized by `finalize_jit` at address 0 (the table slot of entry i is 2192 + 8i; IC
+//! word c is at 24 + 8c from the data register).
 //! Its bytes must be the encodings of the `op name` group of `golden/ops-<arch>.s`, from
 //! `golden/ops-<arch>.txt` (made by `scripts/t1-ops-golden.sh`, never by ep9 code).
 
-use ep9_baseline::ops::{self, Arg, Base, Cc, OpResult, Ops, R};
+use ep9_baseline::ops::{self, Arg, Base, Bit, Cc, OpError, OpResult, Ops, R, SmiField};
 use ep9_masm::{Arch, JitEnv, Label, finalize_jit};
 
 const A64_S: &str = include_str!("golden/ops-a64.s");
@@ -14,6 +15,15 @@ const X64_TXT: &str = include_str!("golden/ops-x64.txt");
 
 /// The int32 tag of the cases.
 const TAG: u64 = 0xfffe_0000_0000_0000;
+/// The mask of the bits that a cell Value has not (`NUMBER_TAG | OTHER_TAG`).
+const NOT_CELL: u64 = 0xfffe_0000_0000_0002;
+/// The smi field handler form of the cases (IC_LAYOUT).
+const FIELD: SmiField = SmiField {
+    kind_mask: 15,
+    shift: 4,
+    in_object: 1,
+    out_of_line: 2,
+};
 /// The table slot base of the cases (the inline table offset of VM_LAYOUT 2).
 const SLOT_BASE: i64 = 2192;
 
@@ -94,10 +104,71 @@ fn cases() -> Vec<Case> {
         ("call_rt_call_push", |o, _| {
             o.call_rt(22, 40, Arg::R(R::T0)).map(drop)
         }),
+        // T1 S6: the named load through the data register.
+        ("ld_at", |o, _| o.ld_at(R::Acc, R::T0, R::T2)),
+        ("ld_ic", |o, _| o.ld_ic(R::T1, 3)),
+        ("ld_ic_last", |o, _| o.ld_ic(R::T2, 4092)),
+        ("is_cell", |o, l| o.is_cell(R::T0, NOT_CELL, l)),
+        // The out-of-line arm is 1 move here, so the 2 labels are 2 places.
+        ("smi_field", |o, l| {
+            let in_object = o.asm().new_label();
+            o.smi_field(R::T2, R::T1, FIELD, in_object, l)?;
+            o.mov(R::T0, R::Acc)?;
+            o.bind(in_object)?;
+            o.mov(R::Acc, R::T0)
+        }),
+        // T1 S6: the int32 operators.
+        ("sub32_ovf", |o, l| {
+            o.sub32_ovf(R::Acc, R::T0, R::Acc, TAG, l)
+        }),
+        ("bit32_and", |o, _| {
+            o.bit32(Bit::And, R::Acc, R::T0, R::Acc, TAG)
+        }),
+        ("bit32_or", |o, _| {
+            o.bit32(Bit::Or, R::Acc, R::T0, R::Acc, TAG)
+        }),
+        ("bit32_xor", |o, _| {
+            o.bit32(Bit::Xor, R::Acc, R::T0, R::Acc, TAG)
+        }),
+        ("bit32_or_other", |o, _| {
+            o.bit32(Bit::Or, R::T1, R::T0, R::Acc, TAG)
+        }),
+        ("bit32_imm_and", |o, _| {
+            o.bit32_imm(Bit::And, R::Acc, R::Acc, 7, TAG)
+        }),
+        ("bit32_imm_and_neg", |o, _| {
+            o.bit32_imm(Bit::And, R::Acc, R::Acc, -8, TAG)
+        }),
+        ("bit32_imm_or", |o, _| {
+            o.bit32_imm(Bit::Or, R::Acc, R::Acc, 5, TAG)
+        }),
+        ("bit32_imm_or_neg", |o, _| {
+            o.bit32_imm(Bit::Or, R::Acc, R::Acc, -2, TAG)
+        }),
+        ("bit32_imm_or_zero", |o, _| {
+            o.bit32_imm(Bit::Or, R::Acc, R::Acc, 0, TAG)
+        }),
+        ("bit32_imm_or_zero_move", |o, _| {
+            o.bit32_imm(Bit::Or, R::T0, R::Acc, 0, TAG)
+        }),
+        ("bit32_imm_xor", |o, _| {
+            o.bit32_imm(Bit::Xor, R::Acc, R::Acc, 3, TAG)
+        }),
+        ("bit32_imm_not", |o, _| {
+            o.bit32_imm(Bit::Xor, R::Acc, R::Acc, -1, TAG)
+        }),
+        ("shl32_imm", |o, _| o.shl32_imm(R::Acc, R::Acc, 2, TAG)),
+        ("sar32_imm", |o, _| o.sar32_imm(R::Acc, R::Acc, 3, TAG)),
+        ("sar32_imm_zero", |o, _| o.sar32_imm(R::Acc, R::Acc, 0, TAG)),
+        ("shr32_imm", |o, l| o.shr32_imm(R::Acc, R::Acc, 31, TAG, l)),
+        ("shr32_imm_zero", |o, l| {
+            o.shr32_imm(R::Acc, R::Acc, 0, TAG, l)
+        }),
+        ("mov_keep", |o, _| o.mov_keep(R::Acc, 10)),
     ]
 }
 
-/// Resolves Local labels and the table slots only.
+/// Resolves Local labels, the table slots and the IC words of the data register only.
 struct Env;
 
 impl JitEnv for Env {
@@ -118,6 +189,9 @@ impl JitEnv for Env {
     }
     fn ic_cell(&self, _: u32) -> Option<u64> {
         None
+    }
+    fn ic_offset(&self, index: u32) -> Option<i64> {
+        Some(24 + 8 * i64::from(index))
     }
     fn root_slot(&self, _: u32) -> Option<i64> {
         None
@@ -213,4 +287,26 @@ fn a64_ops_match_the_llvm_golden() {
 #[test]
 fn x64_ops_match_the_llvm_golden() {
     check(Arch::X64, X64_S, X64_TXT);
+}
+
+/// H38 R15: the one op with a free base that stores refuses the data register and emits
+/// nothing; the shift ops refuse a count past 31, and `mov_keep` an immediate past 31 bits.
+#[test]
+fn the_ops_refuse_what_they_cannot_do() {
+    for arch in [Arch::A64, Arch::X64] {
+        let mut o = ops::new(arch);
+        let l = o.asm().new_label();
+        for r in [R::Acc, R::T0, R::T1, R::T2] {
+            assert_eq!(o.st(r, Base::Data, 24), Err(OpError::StoreToData));
+        }
+        assert_eq!(
+            o.shl32_imm(R::Acc, R::Acc, 32, TAG),
+            Err(OpError::Range),
+            "{arch:?}"
+        );
+        assert_eq!(o.mov_keep(R::Acc, TAG), Err(OpError::Range), "{arch:?}");
+        assert_eq!(o.asm().offset(), 0, "{arch:?}: a refused op emits nothing");
+        o.sar32_imm(R::Acc, R::Acc, 31, TAG).expect("count 31");
+        o.shr32_imm(R::Acc, R::Acc, 31, TAG, l).expect("count 31");
+    }
 }
