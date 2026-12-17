@@ -1,90 +1,142 @@
-# A1 EVAL-LAZY prototype: the H04 design note
+# A1 EVAL-LAZY: lazy compile of eval code
 
-Lane L1 of R37 section 5.6. The prototype sits behind a runtime switch, `--lazy-eval off|on|force`
-(the `ep9` CLI and the test262 runner), **off by default**. It does not merge on its own: the A1 PR
-(a class E read) carries the H04 rows below. This note changes no ADR file.
+Lane L1 of R37 section 5.6. The inner functions of an eval text compile at the first call of one of
+them, not at the eval. The rows: H04-Q1, H04-Q2, the H14 kind byte 5, the H20 part-2 note (all of
+2026-12-17).
 
-## What the prototype does
+## The switch
 
-```
-eval(text) / Function(...)                    switch: off (default) | on | force
-   |
-   |  off  : today's path; no lazy hooks are set
-   |  on   : eval texts in mode Auto; Function() stays eager
-   |  force: eval texts and Function() bodies in mode Force (tests only)
-   v
-front end (one worker job, every early error first, as today)
-   codegen of function 0 only
-   Auto and function 0 holds a call op (H-CALL) -> the eager unit E, lazy = false
-   else -> unit U: function 0 (= E's), E's scope table, one stub per other function
-           (stub = the function's meta, body "LdaUndefined; Throw")
-   |
-   v
-VM: load U; every stub's slot kind = LAZY (0xFE, VM-private)
-   first call of a closure of U (every call path tests the slot kind, LAZY goes cold)
-   resolve (a GC point): E through the eval cache with today's eager key (or the eager
-   hook), loaded once per U; scope tables equal; the closure's meta equal in U and E;
-   re-point the closure at E's function; run it. A failure is kept and thrown at every call.
-```
+`ep9_frontend::LazyEval` (`crates/ep9_frontend/src/bytecodegen/lazy_unit.rs`). Its constant `DEFAULT`
+is the one place of the default; every host reads it.
 
-Always eager, in every mode: realm scripts, modules, `$262.evalScript`, `Cx::evaluate_script`, a
-text that holds U+FDD0, a unit with one function, `embed_source = false`.
-
-## The H04 rows
-
-| H04 item | in the prototype | at the A1 merge (G8 cap row first) |
+| Value | Eval code | `Function()` bodies |
 |---|---|---|
-| Q1 the lazy dispatch state | slot kind byte 0xFE (`LAZY`), VM-private, not a `DispatchKind` value, never in an AOT unit (H35 values untouched); the cold call path compiles. Difference from the Q1 text "one slot write": the stub info keeps LAZY; each closure is re-pointed once (one INFO word write per closure) | fill (0 / +1) |
-| Q2 same bytes lazy vs eager | holds by construction: every function that runs comes from E, which is the eager compile of the same inputs; U's f0 and scope table equal E's (tests A1/A2) | fill or none |
-| Q4 context flags for re-parse | not used: the whole text is compiled again with the stored `EvalContext` | none |
-| Rules row "every function of a unit has bytecode" | unchanged: stubs carry a verifiable body; the verifier is not touched | none |
-| Rules row "every call path checks the slot kind first" | holds: LAZY != Interp sends every path cold (the call sites below) | none |
-| Front-end memory kept (the extra cell of eval-lazy-order.md) | 0 bytes: no arena cache; the extra memory is U (smaller than E) and, after a call, U + E | the per-function compile with an arena cache (plan 01 section 8, L1) is the full A1 |
+| `off` | eager | eager |
+| `on` | lazy (mode Auto), if the text has 16 KiB or more and its top level makes no call | eager |
+| `force` | lazy (mode Force), every text with an inner function | lazy (mode Force) |
+
+| Host | How it is set |
+|---|---|
+| `ep9`, `ep9rt`, the test262 runner | `--lazy-eval off\|on\|force` |
+| the REPRL host (Fuzzilli) | `EP9_REPRL_LAZY_EVAL` |
+| `ep9_rt` as a library | `RuntimeOptions::lazy_eval` |
+| an embedder of `ep9_vm` alone | `Isolate::set_lazy_eval_hooks`; with no hooks every unit is eager |
+
+The JSON of a test262 run has `lazy_eval` and `lazy_eval_default`, and `cargo xtask m3-exit` refuses a
+run where they differ.
+
+## What is built
+
+```
+eval(text) / Function(...)
+   |
+   v
+front end (one worker job, every early error first, as in the eager path)
+   on:    a text under LazyEval::MIN_TEXT (16 KiB)             -> the eager unit E
+   codegen of function 0
+   on:    function 0 holds a call op (H-CALL)                  -> the eager unit E
+   else   unit U: function 0 and the scope table as in E, one stub per other function
+          (stub = the function's meta, body "LdaUndefined; Throw")
+   |
+   v
+VM: load U; every stub's slot kind = LAZY (byte 5, VM-private)
+   first call of a closure of U (every call path tests the slot kind; LAZY goes cold)
+   resolve (a GC point): E through the eval cache with the eager key (or the eager hook),
+   loaded once per U; the scope tables equal; the closure's meta equal in U and E;
+   point the closure at E's function; run it. A failure is kept and thrown at every call.
+```
+
+Always eager: realm scripts, modules, `$262.evalScript`, `Cx::evaluate_script`, a text that holds
+U+FDD0, a unit with one function, `embed_source = false`.
+
+The size rule and H-CALL are speed rules. They change no result but the place of an R2 error (below).
+
+## The contract rows
+
+| Item | What is built |
+|---|---|
+| H04-Q1, the lazy dispatch state | Kind byte 5 (`LAZY`, H14): VM-private, no `DispatchKind` variant, never in a unit file. The cold call path compiles. Other than the proposed default says, the stub keeps its slot; each closure is pointed at E once (one INFO word) |
+| H04-Q2, the same bytes | By construction: every function that runs comes from E, the eager compile of the same input |
+| H04-Q4, the context flags for a re-parse | Not used: the whole text compiles again with its stored `EvalContext`. The question stays open for a compile of one function |
+| The H04 Rules rows "has bytecode" and "checks the slot kind first" | Unchanged: a stub's body verifies; `LAZY` is not `Interp`, so every path goes cold |
 
 ## The call sites (slot kind and `is_bytecode` reads)
 
-| site | what it does with LAZY |
+| Site | What it does with LAZY |
 |---|---|
 | `interp/slow/call.rs` call and construct | resolve inside the `!runs_bytecode` branch (a GC point like `count_call`; before the receiver of a construct) |
-| `call.rs` `call_bytecode` | LAZY -> `call_lazy_from_rust`: f, this, new.target and the arguments copied to the scanned scratch area, resolve, call with the copies |
-| `call.rs` `construct_function_object` | not changed: its LAZY callee reaches `call_bytecode` (above), whose copy holds the receiver too |
+| `call.rs` `call_bytecode` | `call_lazy_from_rust`: f, this, new.target and the arguments go to the scanned scratch area; resolve; call with the copies |
+| `call.rs` `construct_function_object` | not changed: its callee reaches `call_bytecode`, whose copy holds the receiver too |
 | `call.rs` `run_resumed` | `debug_assert` not LAZY (a generator object exists only after its function ran) |
 | `ops.rs` call fast forms, `callee_runs_here`, `construct_ic.rs`, `forward_target`, `hot_stub` | LAZY is not Interp: the cold path |
 | `native.rs`, `tier.rs` | read only the kinds of functions that ran |
 | `error.rs`, `instance_ic.rs`, `natives.rs` | read `is_bytecode` (a flag a stub has too) of running frames or of closures |
 
-## Differences from the plan
-
-- `LoadedUnit` also gets `lazy_twin` (E's unit points at U's), and the private-name walks
-  (`resolve_private`, `private_environment`) compare units with `same_code`: E's functions run in
-  contexts that U's function 0 made, so "the same unit" must include the twin.
-- `construct_function_object` is not changed (see the table): one site less.
-- `EvalReferrer::twin` (module.rs) copies U's referrer for E (the `Other` realm slot is a new
-  root slot).
+`LoadedUnit::lazy_twin` joins E to U, and the private-name walks compare units with `same_code`: E's
+functions run in contexts that U's function 0 made. `EvalReferrer::twin` copies U's referrer for E.
 
 ## Documented behavior (risk R2)
 
-An error that only code generation finds (`Unsupported`, `Limit`, `Internal`) inside a nested
-function moves from the eval to the first call of any lazy function of that eval text (or
-`Function()` body), not only of the function that holds it: E is compiled as a whole, and its
-failure is kept for the unit. Every later call of any of these functions throws the same error.
-Example: a class auto-accessor (`accessor x = 1`, an unsupported construct) in `g` of the text
-`function a() { return 1 } function g() { class C { accessor x = 1 } }` makes the first call of
-`a` throw (test `an_unsupported_nested_construct_fails_every_function_of_its_text`). Every
-SyntaxError and every parse-time or pass-time RangeError stays at the eval. The front-end corpus
-check counts these texts (`r2-eager-err-lazy-ok`).
+An error that only code generation finds (`Unsupported`, `Limit`, `Internal`) inside an inner function
+moves from the eval to the first call of any lazy function of that text, not only of the function that
+holds it: E is compiled as a whole, and its failure is kept for the unit. Example: a class
+auto-accessor (`accessor x = 1`, an unsupported construct) in `g` of the text
+`function a() { return 1 } function g() { class C { accessor x = 1 } }` makes the first call of `a`
+throw (test `an_unsupported_nested_construct_fails_every_function_of_its_text`). Every SyntaxError and
+every parse-time or pass-time RangeError stays at the eval.
+
+## What it gives and what it costs
+
+Counts are instructions (cachegrind, the whole process, medians of 3 runs, Linux arm64), from
+`.github/scripts/eval-lazy-ir.mjs` at the commit that adds the size rule. The row "before the size
+rule" and the 4 programs with no eval text are from 2 commits before it.
+
+| Case | on / off, instructions | on / off, peak RSS | Line |
+|---|---|---|---|
+| first-inspector-code-load (2 MB bundle, 5 iterations) | 0.359 | - | - |
+| 1 MB text, no function called | 0.561 | 0.985 | - |
+| 1 MB text, 1 function called | **1.398** | 1.103 | - |
+| 1 MB text, 2,000 functions, all called | **1.390: above** | 1.103 | 1.35 |
+| 1 MB text, 200 functions with 9 inner ones each, all called | **1.367: above** | 1.064 | 1.35 |
+| 10,000 texts of 2 small functions, all called | 1.001 | 1.001 | 1.10 |
+| the same, before the size rule | **1.573: above** | **1.526: above** | 1.10 |
+| Basic, Box2D, js-tokens, FlightPlanner (no eval text) | 1.000 | - | - |
+
+```
+text of any size >= 16 KiB           eager        lazy (on)
+  nothing called after the eval      E            U                 U is 0.45 to 0.5 of E
+  1 function called, or all          E            U + E             the first call compiles all of E
+```
+
+- U costs 0.45 to 0.5 of E, because it still needs the lexer, the parser, the semantic pass and the scope
+  pass of the whole text; only the code generation of the inner functions is saved.
+- The ratio of a text that is called does not depend on its size (1.385 at 16, 64 and 256 KiB), so no
+  size limit can bring it under 1.35. Reading the program file is 147 M of the 1,179 M instructions of the
+  1 MB case and is the same on both sides; without it the ratio is 1.45.
+- **One call is enough to lose the gain**: E is compiled as a whole. This is the price of no
+  per-function compile. Choices: a compile of one function (H04-Q4, L1 full form), or a rule at run time
+  that goes back to eager in an isolate whose lazy texts are mostly called. Neither is built.
+- The size rule gives up the gain of texts under 16 KiB that are never called (0.57 to 0.59 at 1 and
+  4 KiB, before the rule). 16 KiB is a choice, not a measurement.
+- The sealed read of the prototype (2026-12-17, before the size rule; `provisional (no gate host)`) gave
+  first-inspector-code-load on/off 2.495 on x64 and 2.700 on arm64 in score. Its texts have 2.1 and
+  2.7 MB, and its instruction count is the same with and without the size rule (8,163 and 8,160 M off,
+  2,928 M on).
+- Memory kept by the front end: 0 bytes (no arena cache). The VM keeps U, and after a call U and E, each
+  with its copy of the text; units are not freed.
 
 ## The checks
 
-- Front end: the eager bytes do not move (corpus digest); U against E on hand texts and on the
-  whole corpus (header, source, scopes, function 0, each direct child's meta, stubs); early errors
-  equal in both entries; H-CALL.
+- Front end: the eager bytes do not move (corpus digest); U against E on hand texts and on the whole
+  corpus (header, source, scopes, function 0, each direct child's meta, stubs); early errors equal in
+  both entries; H-CALL; the size limit at one byte less, at the limit and in bytes.
 - VM (hand-built units, fake hooks, every dispatch, GC stress): calls from bytecode and from Rust,
-  construct, one eager compile per U, a kept failure, a meta mismatch.
-- JS (`ep9_builtins/tests/eval_lazy.rs`): off = on = force on 22 cases (node v24 lines), plain and
-  under GC stress; where lazy is taken and when E compiles; the R2 cases; `resolve_under_gc_stress`
-  (one eval text per call path, so each first call loads E under GC stress).
-- VM: a call from Rust whose arguments only a Rust `Vec` holds, at the first resolve of its unit
-  under GC stress (the scratch copy of `call_lazy_from_rust`).
-- test262: the full suite with off, on and force against the committed expectations; the eval and
-  Function dirs also in debug, in the jitless preset and under GC stress, with force.
+  construct, one eager compile per U, a kept failure, a meta mismatch, arguments that only a Rust `Vec`
+  holds at the first resolve.
+- JS (`crates/ep9_builtins/tests/eval_lazy.rs`): off = on = force (node v24 lines), plain and under GC
+  stress; where lazy is taken and when E compiles; the R2 cases; `resolve_under_gc_stress`.
+- Each host has a probe test that the default and each value reach `eval`.
+- The REPRL host compares U with E at every lazy compile and crashes on a difference, so a fuzz run with
+  `EP9_REPRL_LAZY_EVAL=force` sees it.
+- test262: few of its eval texts have 16 KiB, so a run with `on` takes the eager path almost everywhere.
+  **The run with `force` covers the lazy path.**
