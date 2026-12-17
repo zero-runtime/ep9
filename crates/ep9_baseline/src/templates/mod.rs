@@ -39,11 +39,11 @@ mod inline;
 mod seam;
 mod step;
 
-use ep9_bytecode::{Instruction, OperandKind};
+use ep9_bytecode::{Instruction, Opcode, OperandKind};
 use ep9_masm::Label;
 use ep9_unit::sites::SiteTableBuilder;
 
-use crate::classes::{Class, class_of};
+use crate::classes::{Class, Family, class_of};
 use crate::ops::{Arg, Base, Cc, OpError, OpResult, Ops, R, UnwindRow};
 use crate::request::{CompileRequest, Control, DataReg, Refusal};
 use crate::translate::{CallSite, Share};
@@ -314,7 +314,7 @@ impl<'r, 'a> Emitter<'r, 'a> {
         if self.req.tests.leave_at == Some(off) {
             self.leave_here(off)?;
         }
-        let class = class_of(insn.opcode);
+        let class = self.class_here(insn);
         if self.req.count {
             let at = self.req.layout.cx_tier_ops + 8 * class.ops_index() as u32;
             self.ops.add_counter(at)?;
@@ -333,6 +333,18 @@ impl<'r, 'a> Emitter<'r, 'a> {
         }
     }
 
+    /// The class of `insn` at its place: the table row of its opcode, but a site whose operand
+    /// the inline path has no form for keeps the call form of its family.
+    fn class_here(&self, insn: &Instruction<'_>) -> Class {
+        match insn.opcode {
+            // The inline path adds the negated value, which is no int32 for this one.
+            Opcode::SubSmi if insn.operand(0) == i64::from(i32::MIN) => {
+                Class::Family(Family::Number)
+            }
+            op => class_of(op),
+        }
+    }
+
     /// Rule R1 (a test control): leave for T0 at the start of the instruction at `off`, with
     /// the state of that boundary.
     fn leave_here(&mut self, off: u32) -> Result<(), Refusal> {
@@ -346,10 +358,10 @@ impl<'r, 'a> Emitter<'r, 'a> {
         Ok(())
     }
 
-    fn family_entry(&self, f: crate::classes::Family) -> u32 {
+    fn family_entry(&self, f: Family) -> u32 {
         match f {
-            crate::classes::Family::Number => self.req.layout.rt.family_number,
-            crate::classes::Family::Access => self.req.layout.rt.family_access,
+            Family::Number => self.req.layout.rt.family_number,
+            Family::Access => self.req.layout.rt.family_access,
         }
     }
 

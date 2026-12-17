@@ -107,7 +107,11 @@ pub const CORPUS: &[&str] = &[
     "function del(o) { delete o.x; return o; } del({x: 1});",
     "function re() { return /a+/g.test('aa'); } re();",
     "function d(a = 1, {b} = {b: 2}) { return a + b + arguments.length; } d();",
+    INT32,
 ];
+
+/// The int32 script of the run tests of `ep9_tier` (T1 S6).
+pub const INT32: &str = include_str!("../../../ep9_tier/tests/js/int32.js");
 
 /// The table slot of entry `id` (K4).
 fn slot(id: u32) -> Option<i64> {

@@ -12,17 +12,17 @@
 //!                          (the construct seam: entry 20 `construct`)
 //! ```
 //!
-//! S4b compiles every opcode from day 1: class S is correct for every opcode (the worst case
+//! T1 compiles every opcode from day 1: class S is correct for every opcode (the worst case
 //! is a leave to T0). No refusal names an opcode.
 //!
-//! | Row of the design (S4b) | Here |
+//! | Row of the design (S4b, S6) | Here |
 //! |---|---|
 //! | constants and moves | I |
 //! | jumps, `JumpLoop` (budget + poll) | I; `JumpIfToBooleanTrue`/`False` are I with a step miss (the tag tests of TO-BOOL-2) |
 //! | `SwitchOnSmi` | S in this slice: an inline form needs the jump table in the request |
 //! | `Return`, `Throw`, `ReThrow` | seams (`ReThrow`: the step form of the throw seam) |
-//! | the Spike B set `Add`, `AddSmi`, `Inc`, `TestLessThan` on int32 | I, the miss is the number family entry |
-//! | other int32 arithmetic and compares | F (number family) |
+//! | the Spike B set `Add`, `AddSmi`, `Inc`, `TestLessThan` on int32; since S6 also `Sub`, `SubSmi`, `Dec`, the logic operators, the shifts by a constant, and the other compares | I, the miss is the number family entry |
+//! | other arithmetic (`Mul`, `Div`, `Mod`, `Exp`, the shifts by a register, `Negate`) | F (number family) |
 //! | calls and constructs | the call seam (`call_any`), for the `Call*` opcodes `call_any` takes; `Construct`: the construct seam (`construct`); the others S |
 //! | named load and store, global load, context slots, `LdaConstant` | F (access family) |
 //! | all other opcodes | S |
@@ -156,42 +156,45 @@ pub const fn class_of(op: Opcode) -> Class {
         | O::DefineKeyedOwnProperty
         | O::StaInArrayLiteral
         | O::DefineKeyedOwnPropertyInLiteral => S,
-        // ---- arithmetic: the Spike B set inline, the rest of the number family F ----
-        O::Add | O::AddSmi | O::Inc => I(NUM),
-        O::Sub
-        | O::Mul
-        | O::Div
-        | O::Mod
-        | O::Exp
+        // ---- arithmetic: the int32 add, subtract, logic and constant shift paths inline
+        // (the Spike B set and T1 S6), the rest of the number family F ----
+        O::Add
+        | O::AddSmi
+        | O::Inc
+        | O::Sub
+        | O::SubSmi
+        | O::Dec
         | O::BitwiseOr
         | O::BitwiseXor
         | O::BitwiseAnd
+        | O::BitwiseOrSmi
+        | O::BitwiseXorSmi
+        | O::BitwiseAndSmi
+        | O::BitwiseNot
+        | O::ShiftLeftSmi
+        | O::ShiftRightSmi
+        | O::ShiftRightLogicalSmi => I(NUM),
+        O::Mul
+        | O::Div
+        | O::Mod
+        | O::Exp
         | O::ShiftLeft
         | O::ShiftRight
         | O::ShiftRightLogical
-        | O::SubSmi
         | O::MulSmi
         | O::DivSmi
         | O::ModSmi
         | O::ExpSmi
-        | O::BitwiseOrSmi
-        | O::BitwiseXorSmi
-        | O::BitwiseAndSmi
-        | O::ShiftLeftSmi
-        | O::ShiftRightSmi
-        | O::ShiftRightLogicalSmi
-        | O::Dec
-        | O::Negate
-        | O::BitwiseNot => F(N),
+        | O::Negate => F(N),
         O::ToBooleanLogicalNot | O::LogicalNot | O::TypeOf => S,
         O::DeletePropertyStrict | O::DeletePropertySloppy => S,
         // ---- compares ----
-        O::TestLessThan => I(NUM),
-        O::TestEqual
+        O::TestLessThan
+        | O::TestEqual
         | O::TestEqualStrict
         | O::TestGreaterThan
         | O::TestLessThanOrEqual
-        | O::TestGreaterThanOrEqual => F(N),
+        | O::TestGreaterThanOrEqual => I(NUM),
         O::TestReferenceEqual
         | O::TestInstanceOf
         | O::TestIn

@@ -7,17 +7,23 @@
 //! | `Jump`, `JumpIfTrue` .. `JumpIfUndefinedOrNull` | bit compares of the accumulator | none |
 //! | `JumpLoop` | 1 budget unit, then the jump; at 0 the poll block (`poll_loop`) | none |
 //! | `JumpIfToBooleanTrue`, `JumpIfToBooleanFalse` | the T0 `fast_truthy` tests: true, false / undefined / null, int32 | `step1` (it may jump) |
-//! | `Add`, `AddSmi`, `Inc` | int32 add with the overflow test | `family_number` |
-//! | `TestLessThan` | int32 compare | `family_number` |
+//! | `Add`, `AddSmi`, `Inc`, `Sub`, `SubSmi`, `Dec` | int32 add or subtract with the overflow test | `family_number` |
+//! | `BitwiseOr`, `BitwiseXor`, `BitwiseAnd`, their Smi forms, `BitwiseNot` | 1 logic operation on 2 int32 | `family_number` |
+//! | `ShiftLeftSmi`, `ShiftRightSmi`, `ShiftRightLogicalSmi` | int32 shift by the count modulo 32; a `>>> 0` of a negative value misses (the result is no int32) | `family_number` |
+//! | `TestLessThan`, `TestGreaterThan`, `TestLessThanOrEqual`, `TestGreaterThanOrEqual`, `TestEqual`, `TestEqualStrict` | int32 compare | `family_number` |
+//!
+//! An int32 path tests the tag of each operand and writes nothing before its last miss branch,
+//! so the entry of a miss sees the state that the instruction started with (T1 S6, rule I-2).
 //!
 //! None of these inline paths records feedback: T0 records nothing on them either (the S4
 //! design section 9, first row). A miss calls the entry that runs the T0 body, which records.
 
 use ep9_bytecode::{Instruction, Opcode};
+use ep9_masm::Label;
 
 use super::{Cold, Emitter};
 use crate::classes::Miss;
-use crate::ops::{Base, Cc, R};
+use crate::ops::{Base, Bit, Cc, R};
 use crate::request::Refusal;
 
 impl Emitter<'_, '_> {
@@ -99,34 +105,69 @@ impl Emitter<'_, '_> {
                 self.ops.jmp(yes)?;
             }
             O::Add => {
-                let entry = self.miss_entry(miss, insn)?;
-                let miss = self.miss(entry, insn)?;
-                let s = self.slot(insn.operand(0));
-                self.ops.ld_slot(R::T0, s)?;
-                self.ops.is_int32(R::T0, tag, miss)?;
-                self.ops.is_int32(R::Acc, tag, miss)?;
+                let miss = self.int32_pair(miss, insn)?;
                 self.ops.add32_ovf(R::Acc, R::T0, R::Acc, tag, miss)?;
             }
-            O::AddSmi | O::Inc => {
-                let entry = self.miss_entry(miss, insn)?;
-                let miss = self.miss(entry, insn)?;
-                let imm = if insn.opcode == O::Inc {
-                    1
-                } else {
-                    insn.operand(0) as i32
+            O::Sub => {
+                let miss = self.int32_pair(miss, insn)?;
+                self.ops.sub32_ovf(R::Acc, R::T0, R::Acc, tag, miss)?;
+            }
+            O::AddSmi | O::Inc | O::SubSmi | O::Dec => {
+                let miss = self.int32_acc(miss, insn)?;
+                let imm = match insn.opcode {
+                    O::Inc => Some(1),
+                    O::Dec => Some(-1),
+                    O::SubSmi => (insn.operand(0) as i32).checked_neg(),
+                    _ => Some(insn.operand(0) as i32),
                 };
-                self.ops.is_int32(R::Acc, tag, miss)?;
+                // `SubSmi` of `i32::MIN` is class F (`Emitter::class_here`).
+                let imm = imm.ok_or(Refusal::Bytecode(off))?;
                 self.ops.add32_imm_ovf(R::Acc, R::Acc, imm, tag, miss)?;
             }
-            O::TestLessThan => {
-                let entry = self.miss_entry(miss, insn)?;
-                let miss = self.miss(entry, insn)?;
-                let s = self.slot(insn.operand(0));
-                self.ops.ld_slot(R::T0, s)?;
-                self.ops.is_int32(R::T0, tag, miss)?;
-                self.ops.is_int32(R::Acc, tag, miss)?;
+            O::BitwiseOr | O::BitwiseXor | O::BitwiseAnd => {
+                self.int32_pair(miss, insn)?;
+                let op = match insn.opcode {
+                    O::BitwiseOr => Bit::Or,
+                    O::BitwiseXor => Bit::Xor,
+                    _ => Bit::And,
+                };
+                self.ops.bit32(op, R::Acc, R::T0, R::Acc, tag)?;
+            }
+            O::BitwiseOrSmi | O::BitwiseXorSmi | O::BitwiseAndSmi | O::BitwiseNot => {
+                self.int32_acc(miss, insn)?;
+                let (op, imm) = match insn.opcode {
+                    O::BitwiseOrSmi => (Bit::Or, insn.operand(0) as i32),
+                    O::BitwiseXorSmi => (Bit::Xor, insn.operand(0) as i32),
+                    O::BitwiseAndSmi => (Bit::And, insn.operand(0) as i32),
+                    _ => (Bit::Xor, -1),
+                };
+                self.ops.bit32_imm(op, R::Acc, R::Acc, imm, tag)?;
+            }
+            O::ShiftLeftSmi | O::ShiftRightSmi | O::ShiftRightLogicalSmi => {
+                let miss = self.int32_acc(miss, insn)?;
+                let n = insn.operand(0) as u32 & 31;
+                match insn.opcode {
+                    O::ShiftLeftSmi => self.ops.shl32_imm(R::Acc, R::Acc, n, tag)?,
+                    O::ShiftRightSmi => self.ops.sar32_imm(R::Acc, R::Acc, n, tag)?,
+                    _ => self.ops.shr32_imm(R::Acc, R::Acc, n, tag, miss)?,
+                }
+            }
+            O::TestLessThan
+            | O::TestGreaterThan
+            | O::TestLessThanOrEqual
+            | O::TestGreaterThanOrEqual
+            | O::TestEqual
+            | O::TestEqualStrict => {
+                self.int32_pair(miss, insn)?;
+                let cc = match insn.opcode {
+                    O::TestLessThan => Cc::Lt,
+                    O::TestGreaterThan => Cc::Gt,
+                    O::TestLessThanOrEqual => Cc::Le,
+                    O::TestGreaterThanOrEqual => Cc::Ge,
+                    _ => Cc::Eq,
+                };
                 self.ops.cmp32(R::T0, R::Acc)?;
-                self.ops.set_bool(R::Acc, Cc::Lt, v.true_, v.false_)?;
+                self.ops.set_bool(R::Acc, cc, v.true_, v.false_)?;
             }
             // Every other opcode of class I: a class table row with no template here is a
             // translator bug (the `TEMPLATED` test); the step entry runs it (S4b compiles
@@ -142,7 +183,29 @@ impl Emitter<'_, '_> {
         Ok(())
     }
 
-    fn jump_label(&mut self, insn: &Instruction<'_>) -> Result<ep9_masm::Label, Refusal> {
+    /// The miss block of `insn`, and the test that the accumulator is an int32.
+    fn int32_acc(&mut self, miss: Miss, insn: &Instruction<'_>) -> Result<Label, Refusal> {
+        let entry = self.miss_entry(miss, insn)?;
+        let miss = self.miss(entry, insn)?;
+        let tag = self.req.layout.values.int32_tag;
+        self.ops.is_int32(R::Acc, tag, miss)?;
+        Ok(miss)
+    }
+
+    /// The miss block of `insn`, and the test that its register operand (in T0: the left side)
+    /// and the accumulator (the right side) are int32.
+    fn int32_pair(&mut self, miss: Miss, insn: &Instruction<'_>) -> Result<Label, Refusal> {
+        let entry = self.miss_entry(miss, insn)?;
+        let miss = self.miss(entry, insn)?;
+        let tag = self.req.layout.values.int32_tag;
+        let s = self.slot(insn.operand(0));
+        self.ops.ld_slot(R::T0, s)?;
+        self.ops.is_int32(R::T0, tag, miss)?;
+        self.ops.is_int32(R::Acc, tag, miss)?;
+        Ok(miss)
+    }
+
+    fn jump_label(&mut self, insn: &Instruction<'_>) -> Result<Label, Refusal> {
         let target = insn.jump_target().ok_or(Refusal::Bytecode(insn.offset))?;
         self.label(target)
     }
@@ -198,7 +261,25 @@ pub(crate) const TEMPLATED: &[Opcode] = &[
     Opcode::Add,
     Opcode::AddSmi,
     Opcode::Inc,
+    Opcode::Sub,
+    Opcode::SubSmi,
+    Opcode::Dec,
+    Opcode::BitwiseOr,
+    Opcode::BitwiseXor,
+    Opcode::BitwiseAnd,
+    Opcode::BitwiseOrSmi,
+    Opcode::BitwiseXorSmi,
+    Opcode::BitwiseAndSmi,
+    Opcode::BitwiseNot,
+    Opcode::ShiftLeftSmi,
+    Opcode::ShiftRightSmi,
+    Opcode::ShiftRightLogicalSmi,
     Opcode::TestLessThan,
+    Opcode::TestGreaterThan,
+    Opcode::TestLessThanOrEqual,
+    Opcode::TestGreaterThanOrEqual,
+    Opcode::TestEqual,
+    Opcode::TestEqualStrict,
 ];
 
 #[cfg(test)]

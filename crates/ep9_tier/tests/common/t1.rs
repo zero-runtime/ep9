@@ -21,7 +21,7 @@ use ep9_masm::{JitEnv, finalize_jit};
 use ep9_tier::{Held, UnwindSpec};
 use ep9_vm::layout as l;
 use ep9_vm::tier::{CodeForm, FunctionRef, HotReason, TierCx, TierHooks, TierStart, TierState};
-use ep9_vm::{Dispatch, ExecOptions, Isolate, IsolateConfig, Value};
+use ep9_vm::{Dispatch, ExecOptions, Feedback, Isolate, IsolateConfig, Value};
 
 /// The host target.
 #[cfg(target_arch = "aarch64")]
@@ -41,6 +41,9 @@ pub struct Plan {
     pub leave_at: Option<u32>,
     /// The negative control: an int32 tag with these low bits set (0: the real layout).
     pub tag_bits: u32,
+    /// The second negative control: `true` and `false` of the T1 code change places, so a
+    /// compare that T1 code answers itself gives the other boolean (a miss gives T0's).
+    pub flip_bool: bool,
     /// The control form of the code (default: form N). Windows makes form N for either.
     pub control: Control,
 }
@@ -52,6 +55,7 @@ impl Default for Plan {
             skip: None,
             leave_at: None,
             tag_bits: 0,
+            flip_bool: false,
             control: Control::Nested,
         }
     }
@@ -287,6 +291,9 @@ fn on_hot(cx: &mut TierCx<'_>, f: FunctionRef<'_>, _: HotReason) {
     }
     let mut lay = layout();
     lay.values.int32_tag |= u64::from(plan.tag_bits);
+    if plan.flip_bool {
+        std::mem::swap(&mut lay.values.true_, &mut lay.values.false_);
+    }
     let control = control_here(plan.control);
     let req = CompileRequest {
         bytecode: f.bytecode(),
@@ -372,6 +379,24 @@ pub fn isolate_with(dispatch: Dispatch) -> Isolate {
         dispatch,
         ..IsolateConfig::default()
     };
+    Isolate::new_with(config, exec).expect("an isolate")
+}
+
+/// [`isolate`] with the dispatch expansion, the type feedback mode, and GC stress (a collection
+/// before each allocation, then the heap check).
+#[allow(dead_code)] // t1_ic.rs
+pub fn isolate_of(dispatch: Dispatch, feedback: Feedback, gc_stress: bool) -> Isolate {
+    let exec = ExecOptions::jit()
+        .feedback(feedback)
+        .tier_hooks(&HOOKS, TierStart::FirstEntry);
+    let mut config = IsolateConfig {
+        dispatch,
+        ..IsolateConfig::default()
+    };
+    if gc_stress {
+        config.heap.gc_stress = 1;
+        config.heap.verify_after_gc = true;
+    }
     Isolate::new_with(config, exec).expect("an isolate")
 }
 

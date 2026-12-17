@@ -37,7 +37,7 @@ fn the_families_are_the_vm_families_in_both_directions() {
     }
 }
 
-/// The class I subset of S4b, named: a change of the table shows here.
+/// The class I subset of S4b and S6, named: a change of the table shows here.
 #[test]
 fn the_inline_subset_is_named() {
     use Opcode as O;
@@ -57,7 +57,25 @@ fn the_inline_subset_is_named() {
         O::Add,
         O::AddSmi,
         O::Inc,
+        O::Sub,
+        O::SubSmi,
+        O::Dec,
+        O::BitwiseOr,
+        O::BitwiseXor,
+        O::BitwiseAnd,
+        O::BitwiseOrSmi,
+        O::BitwiseXorSmi,
+        O::BitwiseAndSmi,
+        O::BitwiseNot,
+        O::ShiftLeftSmi,
+        O::ShiftRightSmi,
+        O::ShiftRightLogicalSmi,
         O::TestLessThan,
+        O::TestGreaterThan,
+        O::TestLessThanOrEqual,
+        O::TestGreaterThanOrEqual,
+        O::TestEqual,
+        O::TestEqualStrict,
         O::JumpLoop,
         O::Jump,
         O::JumpIfTrue,
