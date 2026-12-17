@@ -838,7 +838,6 @@ fn e12_pipelined_requests_wait_for_the_reader() {
 /// 2 pipelined requests of a client that ends its write side while the first answer, the one of a
 /// promise, is on its way: both are complete, so both get their answer.
 #[test]
-#[ignore = "fails until its fix: the review of W4-4, finding R2-6"]
 fn e12_a_request_behind_a_late_answer() {
     let s = Server::routes();
     let mut c = s.connect();

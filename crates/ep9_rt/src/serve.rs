@@ -220,12 +220,17 @@ fn write_and_go_on(rt: &Shared, id: u32, bytes: &[u8], next: Option<Next>) {
         rt.serve.http().borrow_mut().sending(id);
     }
     match next {
-        // `HttpHandler::on_sent` gives the request its task.
-        Some(Next::Ready(_)) if sending => {}
-        Some(Next::Ready(seq)) => rt.lp.waker().post(Task::Io {
-            handle: id,
-            token: seq,
-        }),
+        Some(Next::Ready(seq)) => {
+            // The request is complete: it runs also when its client ended its write side.
+            rt.lp.net_unwatch(id);
+            // While bytes are on their way, `HttpHandler::on_sent` gives the request its task.
+            if !sending {
+                rt.lp.waker().post(Task::Io {
+                    handle: id,
+                    token: seq,
+                });
+            }
+        }
         Some(Next::Resume) => {
             rt.lp.net_resume(id);
         }

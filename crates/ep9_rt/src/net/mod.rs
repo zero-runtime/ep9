@@ -565,13 +565,21 @@ impl Net {
         matches!(self.slots.get(index(id)), Some(Slot::Conn(c)) if c.st.has_out())
     }
 
-    /// Watches the paused connection `id` for the end of its peer until a resume: the next passes
-    /// read into its in-buffer (at most [`SCRATCH`] bytes and one read), and an EOF or an error
-    /// closes it. Costs one more read call; a pause alone sees nothing of a peer that leaves.
+    /// Watches the paused connection `id` for the end of its peer until a resume or
+    /// [`Net::unwatch`]: the next passes read into its in-buffer (at most [`SCRATCH`] bytes and one
+    /// read), and an EOF or an error closes it. Costs one more read call; a pause alone sees nothing
+    /// of a peer that leaves.
     pub(crate) fn watch(&mut self, id: u32) {
         if let Some(Slot::Conn(c)) = self.slots.get_mut(index(id)) {
             c.st.watched = true;
             c.src.requeue();
+        }
+    }
+
+    /// Ends a [`Net::watch`]; the connection stays paused.
+    pub(crate) fn unwatch(&mut self, id: u32) {
+        if let Some(Slot::Conn(c)) = self.slots.get_mut(index(id)) {
+            c.st.watched = false;
         }
     }
 

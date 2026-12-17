@@ -518,6 +518,11 @@ impl Loop {
         self.net.borrow_mut().watch(id);
     }
 
+    /// Ends a [`Loop::net_watch`]; the connection stays paused.
+    pub(crate) fn net_unwatch(&self, id: u32) {
+        self.net.borrow_mut().unwatch(id);
+    }
+
     /// Ends the write side of the connection `id` after its out buffer; reads go on.
     pub(crate) fn net_finish(&self, id: u32) {
         self.net.borrow_mut().finish(id);
