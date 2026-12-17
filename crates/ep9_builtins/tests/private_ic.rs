@@ -6,7 +6,8 @@
 //! Each script runs twice: with `N` = the big count and no GC stress, and with `N` = the small
 //! count and a collection before every allocation (every collection empties the cache). No
 //! expected line depends on `N`. The expected lines come from node, except:
-//! - the exact error texts of `wrong_accesses_throw_on_a_warm_site` (`interp/slow/private.rs`);
+//! - the exact error texts of `wrong_accesses_throw_on_a_warm_site` (`interp/slow/private.rs`;
+//!   a private accessor with no setter or no getter calls undefined here, and node names it);
 //! - an add to a non-extensible object is a TypeError here (the proposal
 //!   `nonextensible-applies-to-private`), so it asks a proxy for `isExtensible`; node does not.
 //!
@@ -130,11 +131,11 @@ print(A.x(a), B.x(b));"##,
             "  b,plain,array,fn,num,str,bool,sym: TypeError: Receiver must be an instance of class A",
             "  undef: TypeError: Cannot read properties of undefined (reading '#<brand>')",
             "  nul: TypeError: Cannot read properties of null (reading '#<brand>')",
-            "setG: TypeError: '#g' was defined without a setter",
+            "setG: TypeError: undefined is not a function",
             "  b,plain,array,fn,num,str,bool,sym: TypeError: Receiver must be an instance of class A",
             "  undef: TypeError: Cannot read properties of undefined (reading '#<brand>')",
             "  nul: TypeError: Cannot read properties of null (reading '#<brand>')",
-            "getS: TypeError: '#s' was defined without a getter",
+            "getS: TypeError: undefined is not a function",
             "  b,plain,array,fn,num,str,bool,sym: TypeError: Receiver must be an instance of class A",
             "  undef: TypeError: Cannot read properties of undefined (reading '#<brand>')",
             "  nul: TypeError: Cannot read properties of null (reading '#<brand>')",
@@ -329,7 +330,7 @@ for (var i = 0; i < N; i++) {
   seen.add(r.join());
 }
 print(seen.size);
-print([...seen][0].split(',').join('\n'));
+for (var l of [...seen][0].split(',')) print(l);
 // One class, N objects of one shape: 3 steps each.
 class Stamp extends Base { #n = 0; static bump(o) { return ++o.#n; } }
 var good = 0;

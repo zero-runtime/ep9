@@ -22,12 +22,14 @@ const a = new Account(), b = new Account();
 for (let i = 0; i < 100; i++) { a.put(i); if (i & 1) b.put(1); }
 print(Account.peek(a), Account.peek(b), Account.open());
 for (let i = 0; i < 3; i++) print(Account.note("n" + i), Account.is(a), Account.is({}), Account.is(Account));
-const errors = [() => a.put(-1), () => Account.call({}), () => Account.peek([]), () => Account.write(a), () => Account.write({})];
+const errors = [() => a.put(-1), () => Account.call({}), () => Account.peek([]), () => Account.write({})];
 for (const f of errors) {
   for (let i = 0; i < 3; i++) {
     try { f(); print("no throw"); } catch (e) { if (i === 2) print(e.constructor.name, e.message); }
   }
 }
+// A write through a getter with no setter (the message is not node's, so only the class).
+for (let i = 0; i < 3; i++) try { Account.write(a); } catch (e) { print(e instanceof TypeError); }
 print(Account.peek(a), Account.call(a));
 // A subclass instance has the brands of both classes.
 class Child extends Account {

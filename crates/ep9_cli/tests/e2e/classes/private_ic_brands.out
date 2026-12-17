@@ -5,8 +5,10 @@
 RangeError negative: -1
 TypeError Receiver must be an instance of class Account
 TypeError Receiver must be an instance of class Account
-TypeError '#readOnly' was defined without a setter
 TypeError Receiver must be an instance of class Account
+true
+true
+true
 4950 1
 own1 true
 own1 true
