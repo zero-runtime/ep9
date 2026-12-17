@@ -53,7 +53,7 @@ use oxc_parser::Parser;
 use oxc_semantic::{ScopeFlags, SemanticBuilder};
 use oxc_span::{GetSpan, SPAN, SourceType, Span};
 
-use crate::bytecodegen::{self, CodegenError, CompileOptions, EVAL_RESULT};
+use crate::bytecodegen::{self, CodegenError, CompileOptions, EVAL_RESULT, LazyEval, LazyMode};
 use crate::scope::{self, EvalKind, PrivateKind};
 use crate::surrogate::Shim;
 use crate::{
@@ -101,9 +101,12 @@ pub(crate) fn compile_lazy_at(
     ctx: &EvalContext,
     options: CompileOptions,
     stack: crate::l1::Stack,
-    lazy: Option<bytecodegen::LazyMode>,
+    lazy: Option<LazyMode>,
 ) -> Result<(VerifiedUnit, bool), CodegenError> {
-    let lazy = lazy.filter(|_| options.embed_source && !source.contains('\u{FDD0}'));
+    let lazy = lazy.filter(|&mode| {
+        let long = source.len() >= LazyEval::MIN_TEXT || mode == LazyMode::Force;
+        long && options.embed_source && !source.contains('\u{FDD0}')
+    });
     // E8: the shim text of a JS string (lone surrogates, U+FDD0) -> the parse text.
     let (source, mut shim) = crate::surrogate::decode(source);
     let estimate = crate::prescan::estimate(source.as_bytes(), false);
@@ -142,8 +145,9 @@ pub struct LazyCompiled {
 
 /// [`compile_eval`] with the lazy unit of `mode`: function 0 as the eager unit has it, every
 /// other function a stub (`bytecodegen/lazy_unit.rs`, A1 EVAL-LAZY). Every early error is
-/// reported here as in the eager entry. Eager (`lazy` false): one function, `Auto`
-/// with a call in function 0 (H-CALL), a text with U+FDD0, `embed_source` off.
+/// reported here as in the eager entry. Eager (`lazy` false): one function, `Auto` with a call in
+/// function 0 (H-CALL) or with a text under [`LazyEval::MIN_TEXT`], a text with U+FDD0,
+/// `embed_source` off.
 ///
 /// # Errors
 ///
@@ -156,7 +160,7 @@ pub fn compile_eval_lazy(
     source: &str,
     ctx: &EvalContext,
     options: CompileOptions,
-    mode: bytecodegen::LazyMode,
+    mode: LazyMode,
 ) -> Result<LazyCompiled, CodegenError> {
     compile_lazy_at(source, ctx, options, crate::l1::WORKER, Some(mode))
         .map(|(unit, lazy)| LazyCompiled { unit, lazy })

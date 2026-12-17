@@ -9,14 +9,15 @@
 //!   equal, each direct child of function 0 with the same meta, every other function a stub; on
 //!   hand texts of the shapes of the VM tests (closures, classes, generators, async, `with`,
 //!   direct eval, default and destructured parameters), indirect and direct.
-//! - Auto: H-CALL keeps a text whose function 0 calls eager.
+//! - Auto: H-CALL keeps a text whose function 0 calls eager (the texts are padded to
+//!   `LazyEval::MIN_TEXT`: Auto takes no shorter text).
 //! - `Function()` with Force: the same checks; Auto is lazy too (function 0 makes no call).
 //! - Early errors: for each bad text, the eager and the lazy entry give the same error.
 
 use ep9_bytecode::{EvalContext, FunctionCtorKind, VerifiedUnit};
 use ep9_frontend::{
-    AST_CAP, CodegenError, CompileOptions, LazyMode, PRESCAN_CAP, compile_eval, compile_eval_lazy,
-    compile_function_ctor, compile_function_ctor_lazy, lazy_unit_matches,
+    AST_CAP, CodegenError, CompileOptions, LazyEval, LazyMode, PRESCAN_CAP, compile_eval,
+    compile_eval_lazy, compile_function_ctor, compile_function_ctor_lazy, lazy_unit_matches,
 };
 
 /// Texts with more than one function (each has a function other than 0).
@@ -125,6 +126,7 @@ fn auto_keeps_a_calling_top_level_eager() {
         ("class S { static #x = 1; static { S.y = 2; } }", false),
         ("var f = () => 1;", true),
     ] {
+        let src = &format!("{src}{}", " ".repeat(LazyEval::MIN_TEXT));
         let (u, got) = lazy(src, &ctx, LazyMode::Auto).unwrap_or_else(|e| panic!("{src}: {e}"));
         assert_eq!(got, stubs, "{src}");
         let e = eager(src, &ctx).unwrap();
@@ -175,9 +177,13 @@ fn function_ctor_force_matches_the_eager_unit() {
         let u = compile_function_ctor_lazy(kind, params, body, o, LazyMode::Force).unwrap();
         assert!(u.lazy, "{body}");
         lazy_unit_matches(&u.unit, &e).unwrap_or_else(|d| panic!("{body}: {d}"));
-        // Auto: function 0 only returns the closure (no call), so it is lazy too.
-        let a = compile_function_ctor_lazy(kind, params, body, o, LazyMode::Auto).unwrap();
-        assert!(a.lazy, "{body}");
+        // Auto: function 0 only returns the closure (no call), so it is lazy too, from the size
+        // limit on.
+        let long = format!("{body}{}", " ".repeat(LazyEval::MIN_TEXT));
+        for (text, lazy) in [(body, false), (&long, true)] {
+            let a = compile_function_ctor_lazy(kind, params, text, o, LazyMode::Auto).unwrap();
+            assert_eq!(a.lazy, lazy, "{body}");
+        }
     }
 }
 

@@ -12,6 +12,10 @@
 //! force  LAZY_FORCE                      Force                Force
 //! ```
 //!
+//! Auto takes only texts of `LazyEval::MIN_TEXT` bytes or more. The texts here are short, so the
+//! hook of LAZY_ON adds spaces at their end (the unit's source is the padded text, and the
+//! eager compile of the first call reads that source); `the_size_limit_of_on` uses the plain hook.
+//!
 //! Each case runs in the 3 modes, plain and under GC stress 1 (with the heap verifier after
 //! every collection); all 6 runs must print the lines that node v24 prints for it. The hooks
 //! count the eager compiles (`compile_eval` and `compile_function` of [`HOOKS`]) and record the
@@ -138,10 +142,22 @@ fn lazy_result(r: Result<LazyCompiled, CodegenError>) -> LazyCompileResult {
     })
 }
 
+/// `compile_eval` of the CLI's hooks.
 fn lazy_eval_auto(source: &str, ctx: &EvalContext) -> LazyCompileResult {
     let o = CompileOptions::default();
     lazy_result(ep9_frontend::compile_eval_lazy(
         source,
+        ctx,
+        o,
+        LazyMode::Auto,
+    ))
+}
+
+/// [`lazy_eval_auto`] of the text with `MIN_TEXT` spaces at its end.
+fn lazy_eval_auto_padded(source: &str, ctx: &EvalContext) -> LazyCompileResult {
+    let o = CompileOptions::default();
+    lazy_result(ep9_frontend::compile_eval_lazy(
+        &format!("{source}{}", " ".repeat(Mode::MIN_TEXT)),
         ctx,
         o,
         LazyMode::Auto,
@@ -164,8 +180,14 @@ fn lazy_function_force(kind: FunctionCtorKind, params: &str, body: &str) -> Lazy
     lazy_result(r)
 }
 
-/// `--lazy-eval on` of the CLI.
+/// `--lazy-eval on` of the CLI, with the padded texts.
 static LAZY_ON: LazyEvalHooks = LazyEvalHooks {
+    compile_eval: lazy_eval_auto_padded,
+    compile_function: None,
+};
+
+/// `--lazy-eval on` of the CLI.
+static LAZY_ON_PLAIN: LazyEvalHooks = LazyEvalHooks {
     compile_eval: lazy_eval_auto,
     compile_function: None,
 };
@@ -191,6 +213,16 @@ struct Outcome {
 /// `mode`, under GC stress 1 if `stress` (with the heap verifier after each collection). Then
 /// collects and verifies the heap. Fails the test if the [`GUARD`] ended the run.
 fn run(src: &str, mode: Mode, stress: bool) -> Outcome {
+    let hooks = match mode {
+        Mode::Off => None,
+        Mode::On => Some(&LAZY_ON),
+        Mode::Force => Some(&LAZY_FORCE),
+    };
+    run_with(src, hooks, stress)
+}
+
+/// [`run`] with the lazy hooks `hooks`.
+fn run_with(src: &str, hooks: Option<&'static LazyEvalHooks>, stress: bool) -> Outcome {
     let unit = ep9_frontend::compile(
         src,
         SourceOpts::script(Strictness::Sloppy),
@@ -208,11 +240,7 @@ fn run(src: &str, mode: Mode, stress: bool) -> Outcome {
         ..IsolateConfig::default()
     })
     .expect("an isolate");
-    match mode {
-        Mode::Off => {}
-        Mode::On => iso.set_lazy_eval_hooks(Some(&LAZY_ON)),
-        Mode::Force => iso.set_lazy_eval_hooks(Some(&LAZY_FORCE)),
-    }
+    iso.set_lazy_eval_hooks(hooks);
     iso.register_host_function("print", 1, print);
     iso.register_host_function("gc", 0, gc);
     iso.register_host_function("createRealm", 0, create_realm);
@@ -232,10 +260,7 @@ fn run(src: &str, mode: Mode, stress: bool) -> Outcome {
     drop(done);
     watchdog.join().expect("the watchdog ends");
     let r = r.map_err(|e| {
-        assert!(
-            !e.terminated,
-            "the {GUARD:?} guard ended the run ({mode:?}): {src}"
-        );
+        assert!(!e.terminated, "the {GUARD:?} guard ended the run: {src}");
         e.message
     });
     let out = OUT.with(|o| core::mem::take(&mut *o.borrow_mut()));
@@ -577,6 +602,31 @@ print(r, t(), eagerCount() - before);
     for (mode, o) in [(Mode::On, on), (Mode::Force, force)] {
         assert_eq!(o.result, Ok(vec!["1 1 1".to_string()]), "{mode:?}");
         assert_eq!((o.lazy, o.eager), (vec![true], 1), "{mode:?}");
+    }
+}
+
+/// The size limit of on (`LazyEval::MIN_TEXT`), with the CLI's hooks and texts that the script
+/// pads: one byte less is eager (`lazy` false, no eager twin), the limit is lazy; the calls give
+/// the same values.
+#[test]
+fn the_size_limit_of_on() {
+    let src = format!(
+        r#"
+var text = "function t(a) {{ return a + 1 }}";
+for (var n of [{0} - 1, {0}]) {{
+  (0, eval)(text.padEnd(n));
+  print(t(n), t(1));
+}}
+"#,
+        Mode::MIN_TEXT
+    );
+    for stress in [false, true] {
+        let src = src.clone();
+        let o = common::on_big_stack(move || run_with(&src, Some(&LAZY_ON_PLAIN), stress));
+        let line = |n: usize| format!("{n} 2");
+        let want = vec![line(Mode::MIN_TEXT), line(Mode::MIN_TEXT + 1)];
+        assert_eq!(o.result, Ok(want), "stress {stress}");
+        assert_eq!((o.lazy, o.eager), (vec![false, true], 1), "stress {stress}");
     }
 }
 

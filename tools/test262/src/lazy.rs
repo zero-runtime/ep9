@@ -5,6 +5,7 @@
 //! LazyEval (default LazyEval::DEFAULT)    eval code          Function()
 //!   off     no lazy hooks                 eager              eager
 //!   on      ON                            lazy, mode Auto    eager
+//!                                         (from LazyEval::MIN_TEXT on)
 //!   force   FORCE                         lazy, mode Force   lazy, mode Force
 //! ```
 

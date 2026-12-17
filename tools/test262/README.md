@@ -163,8 +163,10 @@ preset and mode uses the same expectation file. The workers get both flags from 
 
 `--lazy-eval off|on|force` picks the lazy compiler hooks of every isolate (A1 EVAL-LAZY; the same
 words as `ep9 --lazy-eval`; default `ep9_frontend::LazyEval::DEFAULT`). Every mode uses the same
-expectation file. The JSON has `lazy_eval` (the mode of the run) and `lazy_eval_default` (the
-engine's default): `cargo xtask m3-exit` reads a run only when the two are equal.
+expectation file. `on` takes only texts of 16 KiB or more (`LazyEval::MIN_TEXT`), which few tests
+have, so `force` is the run that covers the lazy path. The JSON has `lazy_eval` (the mode of the
+run) and `lazy_eval_default` (the engine's default): `cargo xtask m3-exit` reads a run only when
+the two are equal.
 
 | CI column (`ci.yml` test262 job) | Build | Flags |
 |---|---|---|

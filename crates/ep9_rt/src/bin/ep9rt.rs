@@ -77,9 +77,10 @@ impl Trace {
 fn usage_text() -> String {
     let lazy = format!(
         "  --lazy-eval <mode>   eval code compiles its inner functions at their first call: off, on
-                       (eval code whose top level makes no call) or force (all eval code and
-                       Function() bodies); default: {}
+                       (eval code of {} KiB or more whose top level makes no call) or force
+                       (all eval code and Function() bodies); default: {}
 ",
+        LazyEval::MIN_TEXT / 1024,
         LazyEval::DEFAULT.name()
     );
     USAGE.replacen("  -h, --help ", &format!("{lazy}  -h, --help "), 1)

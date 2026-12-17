@@ -5,6 +5,7 @@
 //! LazyEval (--lazy-eval; default LazyEval::DEFAULT)      eval code              Function()
 //!   off     no lazy hooks                                eager                  eager
 //!   on      ON                                           lazy, mode Auto        eager
+//!                                                        (from LazyEval::MIN_TEXT on)
 //!   force   FORCE                                        lazy, mode Force       lazy, mode Force
 //! ```
 //!
@@ -90,7 +91,10 @@ mod tests {
             let f = h.and_then(|h| h.compile_function);
             assert_eq!(f.is_some(), l.function_mode().is_some(), "{l:?}");
             let Some(h) = h else { continue };
-            let lazy = |s: &str| (h.compile_eval)(s, &ctx).expect(s).lazy;
+            let lazy = |s: &str| {
+                let long = format!("{s}{}", " ".repeat(LazyEval::MIN_TEXT));
+                (h.compile_eval)(&long, &ctx).expect(s).lazy
+            };
             assert!(lazy("function f() { return 1 }"), "{l:?}");
             assert!(!lazy("1 + 2"), "{l:?}");
             assert_eq!(

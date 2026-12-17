@@ -972,7 +972,7 @@ mod regopt;
 // A1 EVAL-LAZY: the lazy unit of eval code (function 0 and stubs). Declared here for
 // the reason above.
 pub(crate) mod lazy_unit;
-pub(crate) use lazy_unit::LazyMode;
+pub(crate) use lazy_unit::{LazyEval, LazyMode};
 
 /// A fresh function builder with the named locals reserved, through the register optimizer
 /// unless `mode` is [`regopt::Mode::Plain`] (`regopt.rs`).

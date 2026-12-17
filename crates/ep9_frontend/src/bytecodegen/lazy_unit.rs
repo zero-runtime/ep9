@@ -25,6 +25,7 @@
 //! | L2 | A stub is `LdaUndefined; Throw` with the function's meta: no registers, constants, feedback slots or positions | It verifies (a terminator last), and if any path ran it, it throws (fail-loud) |
 //! | L3 | A direct child of function 0 gets the meta of its job; the others get the scope-pass meta with no name and no parameters | Only function 0 runs in U, so only its children get closures (name, `length`, `toString` read the meta) |
 //! | L4 | H-CALL: a `Call*`, `Construct*` or `GetIterator` op in function 0, or a `CallRuntime` of `ResolvePossiblyDirectEval` or `RunClassFieldsInitializer` | A speed rule only: a text whose top level calls its own functions would compile twice. A static block and a static field initializer run through `CallProperty0` (class_fields.rs) |
+//! | L5 | MIN_TEXT: in Auto a text under [`LazyEval::MIN_TEXT`] is eager (`compile_lazy_at`, before the parse) | A speed rule only, as L4 |
 
 use std::collections::VecDeque;
 
@@ -42,7 +43,8 @@ use crate::scope::ScopeAnalysis;
 /// When the lazy entries (`compile_eval_lazy`, `compile_function_ctor_lazy`) give stubs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LazyMode {
-    /// Stubs, unless function 0 holds a JS call (H-CALL): then the eager unit.
+    /// Stubs, unless the text is under [`LazyEval::MIN_TEXT`] or function 0 holds a JS call
+    /// (H-CALL): then the eager unit.
     Auto,
     /// Stubs whenever the unit has more than one function (tests, the information column).
     Force,
@@ -64,6 +66,13 @@ impl LazyEval {
     /// The default of every host: `ep9`, `ep9 --reprl`, `ep9rt` and the other users of
     /// `ep9_rt`, and the test262 runner. Change it only here.
     pub const DEFAULT: LazyEval = LazyEval::Off;
+
+    /// [`LazyMode::Auto`] takes a text of this many bytes or more; a shorter one is eager. If
+    /// every function of a text is called, the text compiles twice: 1.57 times the instructions
+    /// of a run with 10,000 texts of 2 small functions
+    /// (`.github/scripts/eval-lazy-ir.mjs bad`, `small`). The value is a choice, not a
+    /// measurement: far above such texts, and far below a bundle (2 MB).
+    pub const MIN_TEXT: usize = 16 * 1024;
 
     /// Every value, in the order of the names in the usage texts.
     pub const ALL: [LazyEval; 3] = [LazyEval::Off, LazyEval::On, LazyEval::Force];
@@ -394,12 +403,45 @@ mod tests {
             ("class C { static x = 1; }", false),
             ("var o = { m() { return 2; } };", true),
         ] {
-            let (_, a) = lazy(src, LazyMode::Auto).expect(src);
+            let long = padded(src, LazyEval::MIN_TEXT);
+            let (_, a) = lazy(&long, LazyMode::Auto).expect(src);
             assert_eq!(a, auto, "{src}");
             let (u, f) = lazy(src, LazyMode::Force).expect(src);
             assert!(f, "{src}");
             lazy_unit_matches(&u, &eager(src).expect(src)).expect(src);
         }
+    }
+
+    /// MIN_TEXT (L5): in Auto a text of one byte less is the eager unit and a text of that length
+    /// is lazy; Force has no limit. The limit counts bytes, not characters.
+    #[test]
+    fn auto_takes_texts_from_the_size_limit_on() {
+        let src = "function t() { return 1; }";
+        for (bytes, auto) in [
+            (src.len(), false),
+            (LazyEval::MIN_TEXT - 1, false),
+            (LazyEval::MIN_TEXT, true),
+            (LazyEval::MIN_TEXT + 1, true),
+        ] {
+            let text = padded(src, bytes);
+            let (u, a) = lazy(&text, LazyMode::Auto).expect(src);
+            assert_eq!(a, auto, "{bytes} bytes");
+            let e = eager(&text).expect(src);
+            if a {
+                lazy_unit_matches(&u, &e).expect("U matches E");
+            } else {
+                assert_eq!(u, e, "{bytes} bytes");
+            }
+            assert!(lazy(&text, LazyMode::Force).expect(src).1, "{bytes} bytes");
+        }
+        let wide = format!("{src} /*{}*/", "\u{e9}".repeat(LazyEval::MIN_TEXT / 2));
+        assert!(wide.chars().count() < LazyEval::MIN_TEXT);
+        assert!(lazy(&wide, LazyMode::Auto).expect(src).1);
+    }
+
+    /// `src` with spaces at the end, `bytes` long.
+    fn padded(src: &str, bytes: usize) -> String {
+        format!("{src}{}", " ".repeat(bytes - src.len()))
     }
 
     /// One function: never lazy; the unit is the eager one.
