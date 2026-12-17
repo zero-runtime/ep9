@@ -1026,7 +1026,7 @@ mod tests {
             .map_err(|e| e.message)
             .expect("the script runs");
         assert_eq!(iso.gc_stats().collections, 0, "no GC in a compared run");
-        let facts = ep9_vm::abi::export_facts(&mut iso, &hash).expect("the unit is loaded");
+        let facts = ep9_vm::abi::export_facts(&iso, &hash).expect("the unit is loaded");
         facts
             .records()
             .map(|(k, v)| format!("{k:?} {v:?}"))

@@ -796,7 +796,10 @@ fn t1_lean_a_keyed_hit_records_above_the_window_floor() {
                     feedback_threshold: 0,
                     ..config(Dispatch::DEFAULT, false)
                 };
-                let mut iso = crate::tests::isolate(c);
+                // A build with no `jit` feature has `ics_only` as its default: no record.
+                let exec = ExecOptions::default().feedback(Feedback::FULL);
+                let mut iso = Isolate::new_with(c, exec).unwrap();
+                iso.register_host_function("print", 1, crate::tests::print);
                 iso.with_cx_checkpoint(|cx| cx.run_script(program(), "lean.js").map(|_| ()))
                     .unwrap();
                 if lean {
