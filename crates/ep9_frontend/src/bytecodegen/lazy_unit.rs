@@ -65,7 +65,7 @@ pub enum LazyEval {
 impl LazyEval {
     /// The default of every host: `ep9`, `ep9 --reprl`, `ep9rt` and the other users of
     /// `ep9_rt`, and the test262 runner. Change it only here.
-    pub const DEFAULT: LazyEval = LazyEval::Off;
+    pub const DEFAULT: LazyEval = LazyEval::On;
 
     /// [`LazyMode::Auto`] takes a text of this many bytes or more; a shorter one is eager. If
     /// every function of a text is called, the text compiles twice: 1.57 times the instructions
