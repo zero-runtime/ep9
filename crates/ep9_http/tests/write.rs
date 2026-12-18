@@ -6,8 +6,9 @@
 use std::time::{Duration, Instant};
 
 use ep9_http::{
-    ConnLine, MAX_FIXDATE_SECS, Reject, Response, WriteError, imf_fixdate, reject_bytes,
-    timeout_bytes, write_continue, write_head,
+    ConnLine, FixDate, HeaderBlock, MAX_FIXDATE_SECS, PreparedResponse, Reject, Response,
+    WriteError, imf_fixdate, reject_bytes, timeout_bytes, write_continue, write_head,
+    write_head_block,
 };
 
 const DATE: &[u8; 29] = b"Sun, 06 Nov 1994 08:49:37 GMT";
@@ -324,4 +325,196 @@ fn fixdate_every_day_1970_to_2400() {
         }
     }
     assert_eq!(day, 157_420);
+}
+
+#[test]
+fn header_block_and_write_head_block_match_write_head() {
+    let date = FixDate::from_unix_secs(784_111_777);
+    assert_eq!(date.as_bytes(), DATE);
+    assert_eq!(FixDate::try_from_bytes(*DATE), Ok(date));
+    assert_eq!(
+        FixDate::try_from_bytes(*b"Sun, 06 Nov 1994 08:49:37 GM\n"),
+        Err(WriteError::Date)
+    );
+    assert_eq!(
+        FixDate::try_from_bytes(*b"Sun, 06 Nov 1994 08:49:37 G\r\n"),
+        Err(WriteError::Date)
+    );
+
+    type HeaderPair<'a> = (&'a [u8], &'a [u8]);
+    type Case<'a> = (u16, Option<u64>, ConnLine, &'a [HeaderPair<'a>]);
+    let cases: &[Case<'_>] = &[
+        (
+            200,
+            Some(2),
+            ConnLine::Default,
+            &[(b"content-type", b"text/plain; charset=UTF-8")],
+        ),
+        (
+            200,
+            Some(5),
+            ConnLine::KeepAlive { timeout_s: Some(5) },
+            &[(b"Content-Type", b"text/plain"), (b"X-A", b"b c")],
+        ),
+        (204, None, ConnLine::Default, &[]),
+        (304, None, ConnLine::Default, &[(b"etag", b"\"abc\"")]),
+        (400, Some(0), ConnLine::Close, &[]),
+        (404, Some(9), ConnLine::Close, &[]),
+        (500, Some(21), ConnLine::Default, &[]),
+        (299, Some(0), ConnLine::Default, &[]),
+        (999, None, ConnLine::Close, &[(b"X", b"\x80\tz")]),
+    ];
+    for &(status, length, connection, headers) in cases {
+        let mut expected = b"pre".to_vec();
+        write_head(
+            &mut expected,
+            &Response {
+                status,
+                headers,
+                length,
+                date: DATE,
+                connection,
+            },
+        )
+        .unwrap_or_else(|e| panic!("write_head failed: {e:?}"));
+
+        let mut scratch = b"keep".to_vec();
+        let mut block = HeaderBlock::new(&mut scratch);
+        assert!(block.is_empty());
+        for &(name, value) in headers {
+            if name == b"content-type" && value == b"text/plain; charset=UTF-8" {
+                block.push_content_type_text_plain_utf8();
+            } else {
+                block
+                    .push(name, value)
+                    .unwrap_or_else(|e| panic!("block.push failed: {e:?}"));
+            }
+        }
+        assert_eq!(block.len(), headers.len());
+        let mut got = b"pre".to_vec();
+        write_head_block(
+            &mut got,
+            &PreparedResponse {
+                status,
+                length,
+                date: &date,
+                connection,
+            },
+            &block,
+        )
+        .unwrap_or_else(|e| panic!("write_head_block failed: {e:?}"));
+        assert_eq!(got, expected, "status {status}");
+        assert!(scratch.starts_with(b"keep"));
+    }
+}
+
+#[test]
+fn header_block_rejects_bad_headers_and_write_head_block_rejects_bad_frames() {
+    let mut buf = Vec::new();
+    let mut block = HeaderBlock::new(&mut buf);
+    assert_eq!(block.push(b"x-ok", b"1"), Ok(()));
+    let before = block.as_bytes().to_vec();
+
+    // Invalid token names (including CRLF / colon / space / empty / non-ASCII).
+    for bad_name in [
+        &b""[..],
+        b"X Y",
+        b"X:",
+        b"X\r\nInjected",
+        b"X\nY",
+        b"\xc3\xa9",
+    ] {
+        assert_eq!(
+            block.push(bad_name, b"v"),
+            Err(WriteError::HeaderName { index: 1 }),
+            "{bad_name:?}"
+        );
+        assert_eq!(block.len(), 1);
+        assert_eq!(block.as_bytes(), before.as_slice());
+    }
+
+    // Reserved headers in mixed/upper/lower case.
+    for res in [
+        &b"content-length"[..],
+        b"Content-Length",
+        b"TRANSFER-ENCODING",
+        b"Date",
+        b"DATE",
+        b"connection",
+        b"Connection",
+        b"Keep-Alive",
+        b"KEEP-ALIVE",
+    ] {
+        assert_eq!(
+            block.push(res, b"v"),
+            Err(WriteError::Reserved { index: 1 }),
+            "{res:?}"
+        );
+        assert_eq!(block.len(), 1);
+        assert_eq!(block.as_bytes(), before.as_slice());
+    }
+
+    // Invalid header values (CRLF injection, NUL, CTLs, DEL).
+    for bad_val in [
+        &b"a\r\nInjected: 1"[..],
+        b"a\nb",
+        b"a\rb",
+        b"\0",
+        b"a\x01b",
+        b"a\x1fb",
+        b"a\x7fb",
+    ] {
+        assert_eq!(
+            block.push(b"x-val", bad_val),
+            Err(WriteError::HeaderValue { index: 1 }),
+            "{bad_val:?}"
+        );
+        assert_eq!(block.len(), 1);
+        assert_eq!(block.as_bytes(), before.as_slice());
+    }
+
+    // Bad framing leaves `out` untouched.
+    let date = FixDate::from_unix_secs(784_111_777);
+    for (prep, want) in [
+        (
+            PreparedResponse {
+                status: 99,
+                length: Some(0),
+                date: &date,
+                connection: ConnLine::Default,
+            },
+            WriteError::Status,
+        ),
+        (
+            PreparedResponse {
+                status: 1000,
+                length: Some(0),
+                date: &date,
+                connection: ConnLine::Default,
+            },
+            WriteError::Status,
+        ),
+        (
+            PreparedResponse {
+                status: 204,
+                length: Some(0),
+                date: &date,
+                connection: ConnLine::Default,
+            },
+            WriteError::Length,
+        ),
+        (
+            PreparedResponse {
+                status: 200,
+                length: None,
+                date: &date,
+                connection: ConnLine::Default,
+            },
+            WriteError::NoLength,
+        ),
+    ] {
+        let mut out = b"kept".to_vec();
+        assert_eq!(write_head_block(&mut out, &prep, &block), Err(want));
+        assert_eq!(out, b"kept");
+    }
 }

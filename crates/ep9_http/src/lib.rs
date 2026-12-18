@@ -96,8 +96,9 @@ mod status;
 mod write;
 
 pub use conn::{BodyKind, Conn, Event, Head, Method, Phase, Reject, Span, Version};
-pub use date::{MAX_FIXDATE_SECS, imf_fixdate};
+pub use date::{FixDate, MAX_FIXDATE_SECS, imf_fixdate};
 pub use limits::Limits;
 pub use write::{
-    ConnLine, Response, WriteError, reject_bytes, timeout_bytes, write_continue, write_head,
+    ConnLine, HeaderBlock, PreparedResponse, Response, WriteError, reject_bytes, timeout_bytes,
+    write_continue, write_head, write_head_block,
 };

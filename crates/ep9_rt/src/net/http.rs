@@ -467,6 +467,12 @@ impl Http {
         slot.open.as_ref()
     }
 
+    /// True if the request (`id`, `seq`) is complete and has not started yet.
+    pub(crate) fn is_ready(&self, id: u32, seq: u32) -> bool {
+        self.request(id, seq)
+            .is_some_and(|o| o.stage == Stage::Ready)
+    }
+
     /// Starts the request (`id`, `seq`): true once, when it is complete and did not run yet.
     pub(crate) fn begin(&mut self, id: u32, seq: u32) -> bool {
         let ready = self
@@ -598,6 +604,30 @@ impl Http {
             Next::Ready(_) => Next::Ready(slot.seq),
             n => n,
         })
+    }
+
+    /// Advances any connection idle/refusal timer stamped at `from` up to `to`.
+    ///
+    /// Called after a synchronous request batch that took noticeably longer than `from` so
+    /// connections answered in that batch still receive their full idle/drop timeout after
+    /// answering.
+    pub(crate) fn advance_since(&mut self, from: Instant, to: Instant) {
+        if to <= from {
+            return;
+        }
+        for slot in &mut self.conns {
+            let Some(open) = &mut slot.open else {
+                continue;
+            };
+            if open.since == from {
+                open.since = to;
+            }
+            if let Stage::Refused { at, .. } = &mut open.stage
+                && *at == from
+            {
+                *at = to;
+            }
+        }
     }
 
     /// The timers at the time `now`, `age` after the last look at the sockets (`Loop::io_age`): a

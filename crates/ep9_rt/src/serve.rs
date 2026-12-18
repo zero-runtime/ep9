@@ -46,7 +46,10 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use ep9_http::{ConnLine, Limits, Method, Response, WriteError, imf_fixdate, write_head};
+use ep9_http::{
+    ConnLine, FixDate, HeaderBlock, Limits, Method, PreparedResponse, Response, WriteError,
+    write_head, write_head_block,
+};
 use ep9_vm::{
     Args, Cx, ErrorKind, FlatStr, HostFn, IntrinsicId, JsObject, JsResult, JsStr, Local,
     PromiseState, Throw,
@@ -81,27 +84,22 @@ const UINT8: u8 = 1;
 /// One header line for `ep9_http::write_head`: the name, the value.
 type Pair<'a> = (&'a [u8], &'a [u8]);
 
-/// The header lines that go to `write_head` from the stack (an answer with more allocates), and the
-/// ones of a request that go to its array at once.
+/// The header lines of a request that go to its array at once.
 const PAIRS: usize = 32;
+
+/// The most elements of a response `hlist` read in one dense `create_list_from_array_like` call
+/// (128 header pairs); larger or odd lists fall back to per-index `get_index`.
+const FAST_LIST_MAX: u64 = 256;
 
 /// The value that `new Response("…")` gives, and the one that `@hono/node-server` sends for it
 /// (RP-5, CT-NODE).
 const TEXT_PLAIN: &[u8] = b"text/plain;charset=UTF-8";
 const TEXT_PLAIN_NODE: &[u8] = b"text/plain; charset=UTF-8";
 
-/// A header line as ranges of [`Scratch::text`].
-#[derive(Clone, Copy, Default)]
-struct Line {
-    name: (usize, usize),
-    value: (usize, usize),
-}
-
 /// The buffers of one answer.
 #[derive(Default)]
 struct Scratch {
-    lines: Vec<Line>,
-    /// The bytes of the names and the values.
+    /// Pre-validated, wire-formatted caller header lines (`HeaderBlock`).
     text: Vec<u8>,
     /// The bytes of a body that is not an ASCII string.
     body: Vec<u8>,
@@ -111,6 +109,8 @@ struct Scratch {
 #[derive(Default)]
 struct Batch {
     conn: Option<u32>,
+    /// The cached monotonic timestamp of the current request batch (`Loop::now_instant`).
+    now: Option<Instant>,
     out: Vec<u8>,
 }
 
@@ -125,8 +125,10 @@ pub(crate) struct State {
     single: RefCell<Vec<u8>>,
     /// The URL of a request.
     url: RefCell<Href>,
-    /// The second of the last answer and its `Date` text.
-    date: Cell<Option<(u64, [u8; 29])>>,
+    /// The second of the last answer and its validated `Date` text.
+    date: Cell<Option<(u64, FixDate)>>,
+    /// Monotonic second window `(from, until, unix_secs)` avoiding per-request `SystemTime::now()`.
+    date_window: Cell<Option<(Instant, Instant, u64)>>,
     /// The sweep timer: its id and its period in ms.
     sweep: Cell<Option<(u32, u64)>>,
     /// The flushes with at least 1 byte (test S5).
@@ -151,22 +153,46 @@ impl State {
     }
 
     /// The `Date` text of the second `now` (F5: made once for a second).
-    fn date(&self, now: u64) -> [u8; 29] {
+    fn date(&self, now: u64) -> FixDate {
         match self.date.get() {
             Some((at, text)) if at == now => text,
             _ => {
-                let text = imf_fixdate(now);
+                let text = FixDate::from_unix_secs(now);
                 self.date.set(Some((now, text)));
                 text
             }
         }
     }
+
+    /// The `Date` text at monotonic instant `now`, calling `wall` at most once per wall-clock
+    /// second (and whenever `now` falls outside the anchored second window).
+    fn date_at(&self, now: Instant, wall: impl FnOnce() -> Duration) -> FixDate {
+        let secs = match self.date_window.get() {
+            Some((from, until, secs)) if now >= from && now < until => secs,
+            _ => {
+                let d = wall();
+                let secs = d.as_secs();
+                let rem = Duration::from_nanos(
+                    1_000_000_000u64.saturating_sub(u64::from(d.subsec_nanos())),
+                );
+                self.date_window
+                    .set(now.checked_add(rem).map(|until| (now, until, secs)));
+                secs
+            }
+        };
+        self.date(secs)
+    }
+
+    /// The `Date` text at monotonic instant `now` using [`SystemTime::now`].
+    fn date_for(&self, now: Instant) -> FixDate {
+        self.date_at(now, unix_duration)
+    }
 }
 
-fn unix_now() -> u64 {
+fn unix_duration() -> Duration {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
+        .unwrap_or(Duration::ZERO)
 }
 
 /// Empties `buf`; drops its memory if it grew past [`KEEP`] (no test reads that memory).
@@ -177,21 +203,33 @@ fn trim(buf: &mut Vec<u8>) {
 
 // ---- the request turn (turn.rs) ---------------------------------------------------------------
 
+/// True if the request (`id`, `seq`) is complete and waiting to run.
+pub(crate) fn is_ready(rt: &Shared, id: u32, seq: u32) -> bool {
+    rt.serve.http().borrow().is_ready(id, seq)
+}
+
 /// Starts the request (`id`, `seq`) of a task: false if it is late, so nothing runs.
-pub(crate) fn begin(rt: &Shared, id: u32, seq: u32) -> bool {
+pub(crate) fn begin(rt: &Shared, id: u32, seq: u32, now: Instant) -> bool {
     let ready = rt.serve.http().borrow_mut().begin(id, seq);
     if ready {
-        rt.serve.batch.borrow_mut().conn = Some(id);
+        let mut batch = rt.serve.batch.borrow_mut();
+        batch.conn = Some(id);
+        batch.now = Some(now);
     }
     ready
 }
 
 /// What the connection `id` does after the request that ran: `None` while that request has no
 /// answer.
-pub(crate) fn after_turn(rt: &Shared, id: u32) -> Option<Next> {
+pub(crate) fn after_turn(rt: &Shared, id: u32, now: Instant) -> Option<Next> {
     let mut batch = rt.serve.batch.borrow_mut();
     let mut http = rt.serve.http().borrow_mut();
-    http.after_answer(id, Instant::now(), &mut batch.out)
+    http.after_answer(id, now, &mut batch.out)
+}
+
+/// Advances idle/refusal timers stamped at `from` up to `to` after a slow synchronous batch.
+pub(crate) fn advance_since(rt: &Shared, from: Instant, to: Instant) {
+    rt.serve.http().borrow_mut().advance_since(from, to);
 }
 
 /// Whether the answers of the task that runs are enough for one write.
@@ -203,6 +241,7 @@ pub(crate) fn batch_full(rt: &Shared) -> bool {
 pub(crate) fn flush(rt: &Shared, id: u32, next: Option<Next>) {
     let mut batch = rt.serve.batch.borrow_mut();
     batch.conn = None;
+    batch.now = None;
     #[cfg(test)]
     if !batch.out.is_empty() {
         rt.serve.flushes.set(rt.serve.flushes.get() + 1);
@@ -537,61 +576,98 @@ fn answer<'a>(status: u16, headers: &'a [Pair<'a>], body: &'a [u8]) -> Answer<'a
 /// Writes the answer of the request (`id`, `seq`): into the batch if the task of its connection
 /// runs now, else to the socket, and the connection goes on. Nothing for a late answer. On an
 /// error nothing is written and the request still waits.
-fn try_send(rt: &Shared, id: u32, seq: u32, a: &Answer<'_>) -> Result<(), WriteError> {
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shared write path for prepared and raw answer heads"
+)]
+fn send_with(
+    rt: &Shared,
+    id: u32,
+    seq: u32,
+    status: u16,
+    close: bool,
+    body: Option<&[u8]>,
+    declared_length: Option<u64>,
+    write_fn: impl FnOnce(&mut Vec<u8>, u16, Option<u64>, &FixDate, ConnLine) -> Result<(), WriteError>,
+) -> Result<(), WriteError> {
     let st = &rt.serve;
     let Some(asked) = st.http().borrow().asked(id, seq) else {
         return Ok(());
     };
-    let close = a.close || !asked.keep_alive;
-    let body = a.body.unwrap_or_default();
-    let no_length = a.status < 200 || a.status == 204 || (a.status == 304 && body.is_empty());
+    let close = close || !asked.keep_alive;
+    let body_bytes = body.unwrap_or_default();
+    let no_length = status < 200 || status == 204 || (status == 304 && body_bytes.is_empty());
     // The answer to HEAD must not name a length that the answer to GET does not have (RFC 9110
     // 8.6), and the server cannot know that one from a null body.
-    let bare_head = asked.head_only && a.body.is_none() && !no_length;
+    let bare_head = asked.head_only && body.is_none() && !no_length;
     let length = if bare_head {
-        a.length.unwrap_or(0)
+        declared_length.unwrap_or(0)
     } else {
-        body.len() as u64
+        body_bytes.len() as u64
     };
-    let head = Response {
-        status: a.status,
-        headers: a.headers,
-        length: (!no_length).then_some(length),
-        date: &st.date(unix_now()),
-        connection: if close {
-            ConnLine::Close
-        } else {
-            ConnLine::Default
-        },
+    let conn_line = if close {
+        ConnLine::Close
+    } else {
+        ConnLine::Default
     };
+    let length_opt = (!no_length).then_some(length);
+    let mut batch = st.batch.borrow_mut();
+    let in_batch = batch.conn == Some(id);
+    let now = if in_batch {
+        batch.now.unwrap_or_else(Instant::now)
+    } else {
+        Instant::now()
+    };
+    let date = st.date_for(now);
     let write = |out: &mut Vec<u8>| -> Result<(), WriteError> {
-        write_head(out, &head)?;
-        if bare_head && a.length.is_none() && out.ends_with(ZERO_LENGTH) {
+        write_fn(out, status, length_opt, &date, conn_line)?;
+        if bare_head && declared_length.is_none() && out.ends_with(ZERO_LENGTH) {
             // `write_head` has no form for "no length" on a connection that stays open.
             out.truncate(out.len() - ZERO_LENGTH.len());
             out.extend_from_slice(b"\r\n");
         }
         if !asked.head_only {
-            out.extend_from_slice(body);
+            out.extend_from_slice(body_bytes);
         }
         st.http().borrow_mut().answered(id, close);
         Ok(())
     };
-    let mut batch = st.batch.borrow_mut();
-    if batch.conn == Some(id) {
+    if in_batch {
         return write(&mut batch.out);
     }
     drop(batch);
-    let mut out = st.single.take();
-    write(&mut out)?;
-    let next = st
-        .http()
-        .borrow_mut()
-        .after_answer(id, Instant::now(), &mut out);
-    write_and_go_on(rt, id, &out, next);
+    let mut out: Vec<u8> = st.single.take();
+    let res = write(&mut out);
+    if res.is_ok() {
+        let next = st.http().borrow_mut().after_answer(id, now, &mut out);
+        write_and_go_on(rt, id, &out, next);
+    }
     trim(&mut out);
     st.single.replace(out);
-    Ok(())
+    res
+}
+
+/// [`send_with`] for a cold internal answer (`400` / `500`) using [`write_head`].
+fn try_send(rt: &Shared, id: u32, seq: u32, a: &Answer<'_>) -> Result<(), WriteError> {
+    send_with(
+        rt,
+        id,
+        seq,
+        a.status,
+        a.close,
+        a.body,
+        a.length,
+        |out, status, length, date, connection| {
+            let head = Response {
+                status,
+                headers: a.headers,
+                length,
+                date: date.as_bytes(),
+                connection,
+            };
+            write_head(out, &head)
+        },
+    )
 }
 
 /// [`try_send`] for an answer of this file: `write_head` takes it.
@@ -671,13 +747,27 @@ fn host_respond<'s>(
         _ => return Err(cx.throw_type_error("ep9_rt: not an HTTP status")),
     };
     let mut sc = rt.serve.scratch.take();
-    sc.lines.clear();
     sc.text.clear();
     sc.body.clear();
-    read_lines(cx, args.get(3), args.get(4), &mut sc)?;
-    let body = read_body(cx, args.get(2), &mut sc.body)?;
-    // Plain Rust from here to the end of the borrow of `cx`.
-    let sent = respond(cx, &rt, id, seq, status, &mut sc, &body);
+    let body_arg = args.get(2);
+    let is_string_body = body_arg.as_string().is_some();
+    let sent = {
+        let mut headers = HeaderBlock::new(&mut sc.text);
+        let parsed = read_lines(cx, args.get(3), args.get(4), is_string_body, &mut headers)?;
+        let body = read_body(cx, body_arg, &mut sc.body)?;
+        // Plain Rust from here to the end of the borrow of `cx`.
+        respond(
+            cx,
+            &rt,
+            id,
+            seq,
+            status,
+            &headers,
+            parsed,
+            &mut sc.body,
+            &body,
+        )
+    };
     trim(&mut sc.text);
     trim(&mut sc.body);
     rt.serve.scratch.replace(sc);
@@ -693,74 +783,48 @@ fn host_respond<'s>(
     Ok(Local::undefined())
 }
 
-/// Writes the answer of `n.respond` from the lines and the body (RP-1 to RP-5 of the plan).
+/// Writes the answer of `n.respond` from the pre-validated header block and body (RP-1 to RP-5).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "borrows pre-validated header block, parsed metadata, and body without re-borrowing State"
+)]
 fn respond(
     cx: &Cx<'_>,
     rt: &Shared,
     id: u32,
     seq: u32,
     status: u16,
-    sc: &mut Scratch,
+    headers: &HeaderBlock<'_>,
+    parsed: ParsedHeaders,
+    buf: &mut Vec<u8>,
     body: &Body<'_>,
 ) -> Result<(), WriteError> {
-    let Scratch {
-        lines,
-        text,
-        body: buf,
-    } = sc;
-    let (bytes, string) = match body {
-        Body::Null => (None, false),
-        Body::Text(flat) => (Some(utf8_of(cx.json_units(*flat), buf).0), true),
-        Body::Bytes => (Some(buf.as_slice()), false),
-    };
-    let part = |(from, to): (usize, usize)| text.get(from..to).unwrap_or_default();
-    let mut close = false;
-    let mut length = None;
-    let mut few: [Pair<'_>; PAIRS] = [(b"", b""); PAIRS];
-    let mut many: Vec<Pair<'_>> = Vec::new();
-    let mut n = 0;
-    for line in lines.iter() {
-        let (name, mut value) = (part(line.name), part(line.value));
-        match name {
-            // The server owns these lines.
-            b"content-length" => {
-                length = number(value);
-                continue;
-            }
-            b"transfer-encoding" | b"date" | b"keep-alive" => continue,
-            b"connection" => {
-                close |= value
-                    .split(|&b| b == b',')
-                    .any(|t| t.trim_ascii().eq_ignore_ascii_case(b"close"));
-                continue;
-            }
-            b"content-type" if string && value == TEXT_PLAIN => value = TEXT_PLAIN_NODE,
-            _ => {}
-        }
-        match few.get_mut(n) {
-            Some(slot) if many.is_empty() => *slot = (name, value),
-            _ => {
-                if many.is_empty() {
-                    many.extend_from_slice(&few);
-                }
-                many.push((name, value));
-            }
-        }
-        n += 1;
+    if let Some(e) = parsed.error {
+        return Err(e);
     }
-    let headers = if many.is_empty() {
-        few.get(..n).unwrap_or_default()
-    } else {
-        many.as_slice()
+    let bytes = match body {
+        Body::Null => None,
+        Body::Text(flat) => Some(utf8_of(cx.json_units(*flat), buf).0),
+        Body::Bytes => Some(buf.as_slice()),
     };
-    let a = Answer {
+    send_with(
+        rt,
+        id,
+        seq,
         status,
-        headers,
-        close,
-        body: bytes,
-        length,
-    };
-    try_send(rt, id, seq, &a)
+        parsed.close,
+        bytes,
+        parsed.length,
+        |out, status, length, date, connection| {
+            let head = PreparedResponse {
+                status,
+                length,
+                date,
+                connection,
+            };
+            write_head_block(out, &head, headers)
+        },
+    )
 }
 
 /// A `Content-Length` value: digits only.
@@ -773,26 +837,65 @@ fn number(value: &[u8]) -> Option<u64> {
         .ok()
 }
 
-/// Reads the first `len` items of the header list `[name, value, …]` into `sc`.
+/// Result of single-pass header reading, filtering, and HTTP validation in [`read_lines`].
+#[derive(Default)]
+struct ParsedHeaders {
+    close: bool,
+    length: Option<u64>,
+    error: Option<WriteError>,
+}
+
+/// Reads and validates the first `len` items of the header list `[name, value, …]` directly into
+/// `headers` in one pass.
 fn read_lines<'s>(
     cx: &mut Cx<'s>,
     list: Local<'s>,
     len: Local<'s>,
-    sc: &mut Scratch,
-) -> JsResult<()> {
+    is_string_body: bool,
+    headers: &mut HeaderBlock<'_>,
+) -> JsResult<ParsedHeaders> {
     let (Some(a), Some(len)) = (list.as_array(), list_length(len)) else {
         return Err(cx.throw_type_error("ep9_rt: not a header list"));
     };
+    let mut out = ParsedHeaders::default();
+    if len < 2 {
+        return Ok(out);
+    }
+    if len <= FAST_LIST_MAX && len.is_multiple_of(2) {
+        let n = {
+            let items = cx.create_list_from_array_like(a)?;
+            let n = items.len().min(len as usize);
+            let mut i = 0;
+            while i + 1 < n {
+                push_header_pair(
+                    cx,
+                    items.get(i),
+                    items.get(i + 1),
+                    is_string_body,
+                    headers,
+                    &mut out,
+                )?;
+                i += 2;
+            }
+            n
+        };
+        let mut j = n as u64;
+        while j + 1 < len {
+            let name = cx.get_index(a, j)?;
+            let value = cx.get_index(a, j + 1)?;
+            push_header_pair(cx, name, value, is_string_body, headers, &mut out)?;
+            j += 2;
+        }
+        return Ok(out);
+    }
     let mut i = 0;
     while i + 1 < len {
         let name = cx.get_index(a, i)?;
-        let name = push_latin1(cx, name, &mut sc.text)?;
         let value = cx.get_index(a, i + 1)?;
-        let value = push_latin1(cx, value, &mut sc.text)?;
-        sc.lines.push(Line { name, value });
+        push_header_pair(cx, name, value, is_string_body, headers, &mut out)?;
         i += 2;
     }
-    Ok(())
+    Ok(out)
 }
 
 /// An array length (a whole number below 2^32), or `None`. A length past the end of the list is
@@ -802,30 +905,104 @@ fn list_length(v: Local<'_>) -> Option<u64> {
     (n.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&n)).then_some(n as u64)
 }
 
-/// Appends the units of the string `v` to `out` as bytes; gives their range.
-fn push_latin1<'s>(cx: &mut Cx<'s>, v: Local<'s>, out: &mut Vec<u8>) -> JsResult<(usize, usize)> {
-    let from = out.len();
+/// Flattens `v` and checks that it is a string with all code units <= 0xFF.
+fn flatten_latin1<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<Local<'s, FlatStr>> {
     let Some(s) = v.as_string() else {
         return Err(cx.throw_type_error("ep9_rt: a header line needs strings"));
     };
     let flat = cx.flatten(s)?;
-    let fits = match cx.json_units(flat) {
-        JsStr::Latin1(b) => {
-            out.extend_from_slice(b);
-            true
-        }
-        JsStr::Utf16(u) => u.iter().all(|&c| match u8::try_from(c) {
-            Ok(b) => {
-                out.push(b);
-                true
-            }
-            Err(_) => false,
-        }),
-    };
-    if !fits {
+    if let JsStr::Utf16(u) = cx.json_units(flat)
+        && u.iter().any(|&c| c > 0xFF)
+    {
         return Err(cx.throw_type_error("ep9_rt: a header line has a unit above 0xFF"));
     }
-    Ok((from, out.len()))
+    Ok(flat)
+}
+
+/// Copies a Latin-1 UTF-16 slice (every unit already verified <= 0xFF) into `stack` or `heap`.
+fn utf16_to_latin1<'a>(units: &[u16], stack: &'a mut [u8; 256], heap: &'a mut Vec<u8>) -> &'a [u8] {
+    if let Some(dst) = stack.get_mut(..units.len()) {
+        for (d, &u) in dst.iter_mut().zip(units) {
+            *d = u as u8;
+        }
+        dst
+    } else {
+        heap.clear();
+        heap.reserve(units.len());
+        for &u in units {
+            heap.push(u as u8);
+        }
+        heap.as_slice()
+    }
+}
+
+/// Applies the server-owned header rules and pushes a validated header line into `headers`.
+fn apply_header_pair(
+    name: &[u8],
+    value: &[u8],
+    is_string_body: bool,
+    headers: &mut HeaderBlock<'_>,
+    out: &mut ParsedHeaders,
+) {
+    match name {
+        // The server owns these lines.
+        b"content-length" => {
+            out.length = number(value);
+            return;
+        }
+        b"transfer-encoding" | b"date" | b"keep-alive" => return,
+        b"connection" => {
+            out.close |= value
+                .split(|&b| b == b',')
+                .any(|t| t.trim_ascii().eq_ignore_ascii_case(b"close"));
+            return;
+        }
+        b"content-type" if is_string_body && value == TEXT_PLAIN => {
+            headers.push_content_type_text_plain_utf8();
+            return;
+        }
+        _ => {}
+    }
+    if let Err(e) = headers.push(name, value) {
+        out.error = Some(e);
+    }
+}
+
+/// Flattens one `(name, value)` header pair and validates/writes it directly into `headers`.
+fn push_header_pair<'s>(
+    cx: &mut Cx<'s>,
+    name_val: Local<'s>,
+    value_val: Local<'s>,
+    is_string_body: bool,
+    headers: &mut HeaderBlock<'_>,
+    out: &mut ParsedHeaders,
+) -> JsResult<()> {
+    let nflat = flatten_latin1(cx, name_val)?;
+    let vflat = flatten_latin1(cx, value_val)?;
+    if out.error.is_some() {
+        return Ok(());
+    }
+    match (cx.json_units(nflat), cx.json_units(vflat)) {
+        (JsStr::Latin1(name), JsStr::Latin1(value)) => {
+            apply_header_pair(name, value, is_string_body, headers, out);
+        }
+        (nunits, vunits) => {
+            let mut nstack = [0u8; 256];
+            let mut nheap: Vec<u8> = Vec::new();
+            let name = match nunits {
+                JsStr::Latin1(b) => b,
+                JsStr::Utf16(u) => utf16_to_latin1(u, &mut nstack, &mut nheap),
+            };
+            let mut vstack = [0u8; 256];
+            let mut vheap: Vec<u8> = Vec::new();
+            let value = match vunits {
+                JsStr::Latin1(b) => b,
+                JsStr::Utf16(u) => utf16_to_latin1(u, &mut vstack, &mut vheap),
+            };
+            apply_header_pair(name, value, is_string_body, headers, out);
+        }
+    }
+    Ok(())
 }
 
 /// The body argument of `n.respond`; the bytes of a Uint8Array go to `buf`.

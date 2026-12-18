@@ -11,6 +11,12 @@ pub(crate) trait Clock {
     /// Milliseconds since the clock started.
     fn now_ms(&self) -> u64;
 
+    /// Reads both the loop's millisecond timestamp and a monotonic [`Instant`] (in a single
+    /// clock read for [`MonotonicClock`]).
+    fn now(&self) -> (u64, Instant) {
+        (self.now_ms(), Instant::now())
+    }
+
     /// A virtual clock moves `ms` forward and gives true; then the loop does not wait in
     /// POLL. A real clock gives false and the loop waits.
     fn advance(&self, ms: u64) -> bool {
@@ -35,6 +41,13 @@ impl MonotonicClock {
 impl Clock for MonotonicClock {
     fn now_ms(&self) -> u64 {
         u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    fn now(&self) -> (u64, Instant) {
+        let inst = Instant::now();
+        let ms = u64::try_from(inst.saturating_duration_since(self.start).as_millis())
+            .unwrap_or(u64::MAX);
+        (ms, inst)
     }
 }
 

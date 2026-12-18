@@ -45,6 +45,41 @@ fn put(out: &mut [u8; 29], at: usize, text: &[u8]) {
     }
 }
 
+use crate::write::{WriteError, is_value};
+
+/// A validated 29-byte HTTP `Date` header value (IMF-fixdate, RFC 9110 5.6.7).
+///
+/// Constructed either from a Unix timestamp via [`FixDate::from_unix_secs`] (which emits only
+/// printable ASCII bytes) or from raw bytes validated by [`FixDate::try_from_bytes`]. Because its
+/// bytes are validated at construction time, [`crate::write_head_block`] copies it without
+/// re-scanning.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FixDate([u8; 29]);
+
+impl FixDate {
+    /// Formats `unix_secs` (seconds since 1970-01-01 00:00:00 UTC) as a validated [`FixDate`].
+    #[must_use]
+    pub fn from_unix_secs(unix_secs: u64) -> FixDate {
+        FixDate(imf_fixdate(unix_secs))
+    }
+
+    /// Validates a 29-byte `Date` value against the HTTP header value byte rule.
+    ///
+    /// Returns [`WriteError::Date`] if any byte is not a valid header value byte.
+    pub fn try_from_bytes(bytes: [u8; 29]) -> Result<FixDate, WriteError> {
+        if !is_value(&bytes) {
+            return Err(WriteError::Date);
+        }
+        Ok(FixDate(bytes))
+    }
+
+    /// The 29 ASCII/Latin-1 bytes of this `Date` value.
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; 29] {
+        &self.0
+    }
+}
+
 /// The IMF-fixdate of `unix_secs` (seconds since 1970-01-01 00:00:00 UTC), 29 bytes:
 /// `Www, DD Mmm YYYY HH:MM:SS GMT`. A time after [`MAX_FIXDATE_SECS`] gives that time.
 #[must_use]

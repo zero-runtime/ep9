@@ -378,9 +378,16 @@ impl Source {
         Source { wake, waker }
     }
 
-    /// Puts the id on the ready list: the next pass serves it.
+    /// Puts the id on the ready list: the next pass serves it. Does not wake `l.parent`: `Net`
+    /// calls this only on the JS thread (outside `block_on`, where the next `block_on` always
+    /// polls before parking, or inside `poll_io` on a pass that already returns `did = true`).
+    /// Skipping `parent.wake()` avoids calling tokio's `driver.unpark()` (`mio::Waker::wake`
+    /// syscall) on every `net_resume`, `net_write`, `net_watch`, and `net_close`.
     fn requeue(&self) {
-        self.waker.wake_by_ref();
+        let mut l = self.wake.list.lock();
+        if !self.wake.queued.swap(true, Ordering::AcqRel) {
+            l.ids.push(self.wake.id);
+        }
     }
 }
 
@@ -850,11 +857,13 @@ impl Net {
         }
         // The writes of the handler that the socket did not take: register the write waker.
         // If that empties the out buffer, the next pass reads again.
-        if self.flush(id, out)
-            && let Some(Slot::Conn(c)) = self.slots.get(index(id))
-            && c.reads()
-        {
-            c.src.requeue();
+        if self.flush(id, out) {
+            did = true;
+            if let Some(Slot::Conn(c)) = self.slots.get(index(id))
+                && c.reads()
+            {
+                c.src.requeue();
+            }
         }
         let Some(Slot::Conn(c)) = self.slots.get_mut(index(id)) else {
             return did;
