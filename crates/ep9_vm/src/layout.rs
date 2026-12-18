@@ -772,3 +772,16 @@ pub const SLOT_FORM_THREADED: u8 = crate::dispatch::FORM_THREADED;
 /// one (`kinds::is_object`, 16..=63). Internal cells start at 64 (`kinds::PROPS`).
 pub const KIND_OBJECT_LAST: u8 = crate::kinds::PROPS.get() - 1;
 const _: () = assert!(KIND_OBJECT == 16 && KIND_OBJECT_LAST == 63);
+
+// ---- T1 async functions and inline switches ----
+// Appended at the end, so no line above moves. Facts that exist already: no version moves.
+// `tests::layout5` proves them on live cells.
+/// OBJECT_LAYOUT. Kind id of a GENERATOR cell (`kinds::GENERATOR`, 23; also async function
+/// objects and async generators).
+pub const KIND_GENERATOR: u8 = crate::kinds::GENERATOR.get();
+/// OBJECT_LAYOUT. GENERATOR cell: the suspend point id, or [`GEN_STATE_EXECUTING`] / closed
+/// (`object::genf::STATE`, an int32 Value).
+pub const GEN_STATE: u32 = crate::object::genf::STATE as u32;
+/// OBJECT_LAYOUT. GENERATOR cell [`GEN_STATE`] while the body runs
+/// (`object::genf::STATE_EXECUTING`, -2).
+pub const GEN_STATE_EXECUTING: i32 = crate::object::genf::STATE_EXECUTING;

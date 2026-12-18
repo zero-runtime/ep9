@@ -30,8 +30,8 @@
 //! example `Cx::call` or a builtin callback) and a T0 call that `call_fast` sends cold
 //! (`slow::call`); since M8-P1 A2-CONSTRUCT also `[[Construct]]` of an ordinary function on both
 //! paths (M8-PLAN-D25). `call_any` takes no spread call (BytecodeGen's spread array needs the
-//! iterator path of `slow::call`). Generator functions never get native code
-//! ([`InstallError::Generator`]): a resume pushes a new frame and runs T0 (`call::run_resumed`).
+//! iterator path of `slow::call`). Sync and async generator functions never get native code
+//! ([`InstallError::Generator`]); async functions do (resuming via `call::run_resumed`).
 //!
 //! Realms (H22-Q3): native code runs in its function's realm, as T0 code does. The T0 entries
 //! (`native_entry`, `call_native`, `enter_b_cold`, `call_fast`) take a callee of the caller's
@@ -665,9 +665,9 @@ pub enum InstallError {
     NotBytecode,
     /// A class constructor that `installs_class_code` refuses (`[[Call]]` always throws).
     ClassConstructor,
-    /// A generator function (M2-P1-R1; for `install_code` also an async or async generator
-    /// function): its frames are entered at the `SwitchOnGeneratorState` prologue on every
-    /// resume (`call::run_resumed`, T0 only), and native code has no suspend or resume path.
+    /// A sync or async generator function (M2-P1-R1): its frames stay T0-only. Async functions
+    /// (and ES module top-level bodies) are accepted and resume through `call::run_resumed` into
+    /// their installed code.
     Generator,
     /// The kind is not [`DispatchKind::Baseline`] or [`DispatchKind::AotBaseline`].
     Kind(DispatchKind),
@@ -1631,8 +1631,8 @@ pub(crate) fn call_native(
 /// [`native_construct_callee`]), so `call_any` and the Rust entry enter the code. Refused
 /// before the slot or the registry changes: a kind other than Baseline or AotBaseline (Opt is
 /// the spike's placement (b) marker), a function that is not bytecode (a host function), a
-/// class constructor that [`installs_class_code`] refuses (M8-P4, MC-w29-8 step 2), a generator,
-/// async function or async generator function, a function that already has native code, and an
+/// class constructor that [`installs_class_code`] refuses (M8-P4, MC-w29-8 step 2), a sync or
+/// async generator function, a function that already has native code, and an
 /// empty range or one that overlaps a registered range. Returns the new entry.
 ///
 /// The check trusts `code` and `kind`: it reads no byte of the code. The unwind information of
@@ -1978,7 +1978,7 @@ pub(crate) unsafe fn register_code(
     if fi.is_class_constructor() && !installs_class_code(kind) {
         return Err(InstallError::ClassConstructor);
     }
-    if fi.is_generator() || fi.is_async_function() || fi.is_async_generator() {
+    if fi.is_generator() || fi.is_async_generator() {
         return Err(InstallError::Generator);
     }
     if fi.slot.kind_byte() != DispatchKind::Interp as u8 {
@@ -3289,7 +3289,7 @@ unsafe fn call_frame(cx: &mut Cx, fp: *mut u64, off: u32, w: u64) -> Result<u64,
         // What a form T slot says: the installs refuse a class constructor and a generator, and
         // T1 compiles only a function with a vector (H38 R10), so there is no call to count.
         debug_assert!(is_threaded(fi) && fi.is_bytecode());
-        debug_assert!(!fi.is_class_constructor() && !fi.is_generator());
+        debug_assert!(!fi.is_class_constructor() && !fi.is_generator() && !fi.is_async_generator());
         debug_assert!(!fi.feedback.get().is_null());
         // SAFETY: caller contract.
         unsafe { push_call_frame::<true>(cx, fp, off, w, callee, fi) }
@@ -3429,4 +3429,41 @@ pub(crate) fn call_frame_counts() -> [u64; 9] {
     return core::array::from_fn(|i| CALL_FRAMES[i].load(core::sync::atomic::Ordering::Relaxed));
     #[cfg(not(feature = "tier-stats"))]
     [0; 9]
+}
+
+// ---- T1 async functions: resumed-frame native dispatch --------------------------------------
+//
+// At the end of the file, so no cited line above moves.
+
+/// Runs the native code of `fi` (Baseline or AotBaseline slot) for the resumed frame `fp` that
+/// `call::run_resumed` pushed and published (`fp` returns to the `Exit` stub). Form N calls the
+/// slot entry; form T enters through the ENTER stub (`run_entry!`, which falls back to bytecode
+/// under `Dispatch::Match`).
+///
+/// # Safety
+/// `fp` is the published top frame of `fi`, pushed by `call::push_resume_frame` with `EXIT_STUB`
+/// as its return pc, and `fi.slot` holds `Baseline` or `AotBaseline` code obeying the install
+/// contract.
+pub(crate) unsafe fn run_resumed_native(cx: &mut Cx, fi: &FunctionInfo, fp: *mut u64) -> u64 {
+    if fi.feedback.get().is_null() {
+        // As `interp::run` and `enter_native_with`: an AotBaseline module entry resumed before
+        // it has a vector still gets its entry count / vector.
+        slow::count_entry(cx, fp, fi.code);
+    }
+    // SAFETY: caller contract (`fi` has a Baseline or AotBaseline slot).
+    let entry: NativeEntry = unsafe {
+        core::mem::transmute::<*const (), NativeEntry>(core::ptr::with_exposed_provenance(
+            fi.slot.entry(),
+        ))
+    };
+    // SAFETY: `fp` is the published top frame of `fi` and returns to `EXIT_STUB`.
+    let r = run_entry!(cx, fi, entry, fp);
+    if r == 0 {
+        debug_assert!(
+            cx.rt().pending() != 0,
+            "native code of {:?} returned 0 without a pending exception",
+            fi.name
+        );
+    }
+    r
 }

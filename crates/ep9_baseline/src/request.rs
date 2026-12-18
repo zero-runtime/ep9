@@ -14,7 +14,7 @@
 //! | `layout` | the VM facts (`ep9_vm::layout`, VM_LAYOUT 2, FRAME 2, the Value encoding, the IC facts) |
 //! | `tests` | test controls (rule R1, the IC bias) |
 
-pub use ep9_bytecode::Handler;
+pub use ep9_bytecode::{Constant, Handler};
 pub use ep9_masm::Arch;
 
 use crate::ops::{PolyFacts, SmiField};
@@ -258,6 +258,8 @@ pub struct VmLayout {
     pub store: StoreFacts,
     /// The site word of `RtEntries::call_frame`.
     pub call_frame: CallFrameFacts,
+    /// The cell facts of `SwitchOnGeneratorState`.
+    pub generator: GeneratorFacts,
 }
 
 /// The test controls of a request (none in production code).
@@ -287,6 +289,9 @@ pub struct CompileRequest<'a> {
     pub bytecode: &'a [u8],
     /// Its handler table (try, catch and finally ranges).
     pub handlers: &'a [Handler],
+    /// Its constant pool (for compile-time jump tables of `SwitchOnSmi` and
+    /// `SwitchOnGeneratorState`).
+    pub constants: &'a [Constant],
     /// Its local registers.
     pub register_count: u32,
     /// Its declared parameters.
@@ -317,8 +322,7 @@ pub struct CompileRequest<'a> {
 pub enum Refusal {
     /// The function has no feedback vector (H38 R10).
     NoVector,
-    /// A generator, an async function or an async generator (a resume pushes a new frame
-    /// and runs T0; `ep9_vm` `InstallError::Generator`).
+    /// A sync or async generator function (stays T0-only; `ep9_vm` `InstallError::Generator`).
     Generator,
     /// A class constructor, until route T1-CLASS-CTOR.
     ClassConstructor,
@@ -359,7 +363,7 @@ pub(crate) fn check(req: &CompileRequest<'_>) -> Result<(), Refusal> {
     if !req.has_vector {
         return Err(Refusal::NoVector);
     }
-    if req.flags & (flags::GENERATOR | flags::ASYNC | flags::ASYNC_GENERATOR) != 0 {
+    if req.flags & (flags::GENERATOR | flags::ASYNC_GENERATOR) != 0 {
         return Err(Refusal::Generator);
     }
     if req.flags & flags::CLASS_CONSTRUCTOR != 0 {
@@ -460,4 +464,15 @@ pub struct CallFrameFacts {
     pub receiver_bias: i16,
     /// The result of `RtEntries::call_frame` for a callee that runs in T0.
     pub t0: u64,
+}
+
+/// The cell facts of an inline `SwitchOnGeneratorState` (OBJECT_LAYOUT in `ep9_vm::layout`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct GeneratorFacts {
+    /// The kind id of a GENERATOR cell (`layout::KIND_GENERATOR`).
+    pub kind: u8,
+    /// GENERATOR cell: the state field (`layout::GEN_STATE`, an int32 Value).
+    pub state_off: u32,
+    /// The int32 Value bits for `STATE_EXECUTING` (`Value::int32(layout::GEN_STATE_EXECUTING)`).
+    pub executing: u64,
 }

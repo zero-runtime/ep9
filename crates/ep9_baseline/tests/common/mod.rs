@@ -5,8 +5,8 @@
 
 use ep9_baseline::ops::{PolyFacts, SmiField};
 use ep9_baseline::{
-    Arch, CallFrameFacts, CompileRequest, Control, DataReg, HeapFacts, IcFacts, LengthFacts,
-    NumberFacts, ProtoFacts, RtEntries, StoreFacts, TestControls, ValueBits, VmLayout,
+    Arch, CallFrameFacts, CompileRequest, Control, DataReg, GeneratorFacts, HeapFacts, IcFacts,
+    LengthFacts, NumberFacts, ProtoFacts, RtEntries, StoreFacts, TestControls, ValueBits, VmLayout,
 };
 use ep9_bytecode::{Function, VerifiedUnit};
 use ep9_masm::{JitEnv, UnitEnv};
@@ -151,6 +151,11 @@ pub fn layout() -> VmLayout {
             receiver_bias: l::CALL_FRAME_RECEIVER_BIAS,
             t0: l::CALL_FRAME_T0,
         },
+        generator: GeneratorFacts {
+            kind: l::KIND_GENERATOR,
+            state_off: l::GEN_STATE,
+            executing: Value::int32(l::GEN_STATE_EXECUTING).to_bits(),
+        },
     }
 }
 
@@ -159,6 +164,7 @@ pub fn request<'a>(f: &'a Function, arch: Arch, data: DataReg) -> CompileRequest
     CompileRequest {
         bytecode: &f.bytecode,
         handlers: &f.handlers,
+        constants: &f.constants,
         register_count: f.register_count,
         parameter_count: f.parameter_count,
         flags: 0,
@@ -210,6 +216,7 @@ pub const CORPUS: &[&str] = &[
     NUMBER_EDGES,
     GLOBAL_LOADS,
     DIRECT_CALLS,
+    ASYNC_SWITCH,
 ];
 
 /// The int32 program of the e2e corpus and of the run tests of `ep9_tier` (T1 S6).
@@ -230,6 +237,9 @@ pub const GLOBAL_LOADS: &str = include_str!("../../../ep9_cli/tests/e2e/scope/gl
 
 /// The program of the head 3 calls and constructs, of the same 2 places.
 pub const DIRECT_CALLS: &str = include_str!("../../../ep9_cli/tests/e2e/functions/direct-calls.js");
+
+/// Async functions and `SwitchOnSmi` / `SwitchOnGeneratorState` program.
+pub const ASYNC_SWITCH: &str = include_str!("../../../ep9_cli/tests/e2e/async/async-switch.js");
 
 /// The table slot of entry `id` (K4).
 fn slot(id: u32) -> Option<i64> {

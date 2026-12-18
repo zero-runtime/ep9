@@ -30,7 +30,6 @@ fn the_function_causes() {
     let base = request(&f, Arch::A64, DataReg::Vector);
     for (bits, want) in [
         (flags::GENERATOR, Refusal::Generator),
-        (flags::ASYNC, Refusal::Generator),
         (flags::ASYNC_GENERATOR, Refusal::Generator),
         (flags::CLASS_CONSTRUCTOR, Refusal::ClassConstructor),
     ] {
@@ -40,6 +39,12 @@ fn the_function_causes() {
         };
         assert_eq!(translate(&r).err(), Some(want), "flags {bits}");
     }
+    // Async functions are no longer refused.
+    let r = ep9_baseline::CompileRequest {
+        flags: flags::ASYNC,
+        ..base
+    };
+    assert!(translate(&r).is_ok(), "async function translates");
     let r = ep9_baseline::CompileRequest {
         debug: true,
         ..base

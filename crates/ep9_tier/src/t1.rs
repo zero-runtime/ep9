@@ -41,9 +41,9 @@ use core::sync::atomic::Ordering;
 
 use ep9_baseline::ops::{PolyFacts, SmiField, UnwindReg, UnwindRow};
 use ep9_baseline::{
-    Arch, CallFrameFacts, CompileRequest, Control, DataReg, HeapFacts, IcFacts, LengthFacts,
-    NumberFacts, ProtoFacts, RtEntries, StoreFacts, TestControls, Translation, ValueBits, VmLayout,
-    translate,
+    Arch, CallFrameFacts, CompileRequest, Control, DataReg, GeneratorFacts, HeapFacts, IcFacts,
+    LengthFacts, NumberFacts, ProtoFacts, RtEntries, StoreFacts, TestControls, Translation,
+    ValueBits, VmLayout, translate,
 };
 use ep9_masm::{JitEnv, finalize_jit};
 use ep9_vm::layout;
@@ -179,6 +179,7 @@ pub(crate) fn compile(
     let req = CompileRequest {
         bytecode: f.bytecode(),
         handlers: f.handlers(),
+        constants: f.constants(),
         register_count: f.register_count(),
         parameter_count: f.parameter_count(),
         flags: f.flags(),
@@ -407,6 +408,11 @@ pub(crate) fn layout() -> VmLayout {
             registers: layout::CALL_FRAME_REGISTERS,
             receiver_bias: layout::CALL_FRAME_RECEIVER_BIAS,
             t0: layout::CALL_FRAME_T0,
+        },
+        generator: GeneratorFacts {
+            kind: layout::KIND_GENERATOR,
+            state_off: layout::GEN_STATE,
+            executing: Value::int32(layout::GEN_STATE_EXECUTING).to_bits(),
         },
     }
 }
@@ -1307,6 +1313,7 @@ mod tests {
             let req = CompileRequest {
                 bytecode: &f.bytecode,
                 handlers: &f.handlers,
+                constants: &f.constants,
                 register_count: f.register_count,
                 parameter_count: f.parameter_count,
                 flags: 0,
@@ -2087,6 +2094,7 @@ mod tests {
             let t = translate(&CompileRequest {
                 bytecode: &f.bytecode,
                 handlers: &f.handlers,
+                constants: &f.constants,
                 register_count: f.register_count,
                 parameter_count: f.parameter_count,
                 flags: 0,

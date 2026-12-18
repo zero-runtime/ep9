@@ -115,6 +115,8 @@ fn the_inline_subset_is_named() {
         O::LdaGlobalInsideTypeof,
         O::SetNamedProperty,
         O::DefineNamedOwnProperty,
+        O::SwitchOnSmi,
+        O::SwitchOnGeneratorState,
     ];
     let mut got: Vec<Opcode> = all()
         .into_iter()
