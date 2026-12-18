@@ -1,5 +1,5 @@
-//! RX1 step 5, the L4 corpus checks: V8's mjsunit RegExp files on ep9, once with RX0 (the
-//! default build) and once with RX1 (`--features ep9_vm/rx1`). The files come from the
+//! RX1 step 5, the L4 corpus checks: V8's mjsunit RegExp files on ep9, once with RX0
+//! (`--features ep9_vm/rx0`) and once with RX1 (`--features ep9_vm/rx1`). The files come from the
 //! git-ignored checkout `third_party/v8-mjsunit` (`scripts/sync-v8-mjsunit.sh`; pin
 //! `third_party/v8-mjsunit.commit`, the V8 commit of the RX1 port): each `.js` file under
 //! `test/mjsunit` with "regexp" in its path that has no `// Flags:` line and no V8 native call
@@ -28,7 +28,7 @@
 //! fails against its column, and a row edited to hide it fails the RX0 run or the parse (a row
 //! that times out with RX0 has no such rule). It prints one
 //! `RX-MJSUNIT` line per file and a count line. Run: `bash scripts/sync-v8-mjsunit.sh`, then
-//! `cargo test --locked -p ep9_builtins [--features ep9_vm/rx1] --test rx_mjsunit --
+//! `cargo test --locked -p ep9_builtins --features ep9_vm/rx0|ep9_vm/rx1 --test rx_mjsunit --
 //! --include-ignored --nocapture` (CI's job `rx1` runs both, in debug).
 
 #[path = "../../ep9_rx1/tests/corpus/mod.rs"]
