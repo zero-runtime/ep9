@@ -131,6 +131,49 @@ fn run_entry_with(
     ran
 }
 
+fn test_sleep_ms<'s>(
+    _cx: &mut ep9_vm::Cx<'s>,
+    _this: Local<'s>,
+    args: ep9_vm::Args<'s>,
+    _new_target: Local<'s>,
+) -> ep9_vm::JsResult<Local<'s>> {
+    let ms = args.get(0).as_number().unwrap_or(0.0).max(0.0) as u64;
+    std::thread::sleep(Duration::from_millis(ms));
+    Ok(Local::undefined())
+}
+
+fn test_sleep_next_sec<'s>(
+    _cx: &mut ep9_vm::Cx<'s>,
+    _this: Local<'s>,
+    _args: ep9_vm::Args<'s>,
+    _new_target: Local<'s>,
+) -> ep9_vm::JsResult<Local<'s>> {
+    let start_sec = super::unix_duration().as_secs();
+    loop {
+        let d = super::unix_duration();
+        if d.as_secs() > start_sec && d.subsec_millis() >= 25 {
+            break;
+        }
+        let wait = if d.as_secs() <= start_sec {
+            Duration::from_nanos(1_000_000_000u64.saturating_sub(u64::from(d.subsec_nanos())))
+                + Duration::from_millis(25)
+        } else {
+            Duration::from_millis(5)
+        };
+        std::thread::sleep(wait);
+    }
+    Ok(Local::undefined())
+}
+
+/// Registers CPU-yielding test-only sleep globals for JS handlers (avoiding busy-spin CPU
+/// starvation on low-vCPU CI runners while keeping delays inside the JS handler turn).
+fn register_sleep_helpers(rt: &mut Runtime) {
+    rt.isolate()
+        .register_host_function("__testSleepMs", 1, test_sleep_ms);
+    rt.isolate()
+        .register_host_function("__testSleepNextSec", 0, test_sleep_next_sec);
+}
+
 fn no_client(_: Output) {}
 
 /// The port behind the `n`-th "listening " of the output (30 s limit).
@@ -1195,13 +1238,12 @@ fn s13_unhandled_rejection_stops_batch_before_next_request() {
     // 2. Two ready connections in the same POLL batch (queued behind a blocking gate request):
     //    whichever runs first creates an unhandled rejection and returns 200; the other must
     //    never run or attach a `.catch`.
-    let r = run(
+    let r = run_with_setup(
         "let saved;
          const s = Ep9.serve({ port: 0, fetch(req) {
            const path = new URL(req.url).pathname;
            if (path === '/gate') {
-             const end = Date.now() + 80;
-             while (Date.now() < end) {}
+             __testSleepMs(100);
              return new Response('gate');
            }
            if (!saved) {
@@ -1213,6 +1255,7 @@ fn s13_unhandled_rejection_stops_batch_before_next_request() {
            return new Response('second-ok');
          } });
          print('listening ' + s.port);",
+        register_sleep_helpers,
         |buf| {
             let p = port(&buf, 0);
             let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, p));
@@ -1343,17 +1386,15 @@ fn s14_single_pass_header_validation_and_dense_hlist() {
     assert!(!r.out.contains("Uncaught"), "{}", r.out);
 }
 
-/// S15: a synchronous handler that blocks longer than `idleTimeoutMs` advances its connection's
-/// idle timer to the post-batch instant so the keep-alive connection stays alive for its full
-/// idle timeout after answering.
+/// S15: a synchronous handler that blocks longer than `idleTimeoutMs` stamps its connection's
+/// idle timer after answering so the keep-alive connection stays alive for its full idle timeout.
 #[test]
 fn s15_blocking_sync_handler_preserves_idle_timeout() {
-    let r = run(
-        "const s = Ep9.serve({ port: 0, idleTimeoutMs: 250, fetch(req) {
+    let r = run_with_setup(
+        "const s = Ep9.serve({ port: 0, idleTimeoutMs: 500, fetch(req) {
            const path = new URL(req.url).pathname;
            if (path === '/block') {
-             const end = Date.now() + 350;
-             while (Date.now() < end) {}
+             __testSleepMs(600);
              return new Response('blocked');
            }
            if (path === '/after') {
@@ -1363,6 +1404,7 @@ fn s15_blocking_sync_handler_preserves_idle_timeout() {
            return new Response('ok');
          } });
          print('listening ' + s.port);",
+        register_sleep_helpers,
         |buf| {
             let p = port(&buf, 0);
             let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, p));
@@ -1382,59 +1424,9 @@ fn s15_blocking_sync_handler_preserves_idle_timeout() {
                     break;
                 }
             }
-            // Wait 100 ms (< 250 ms idleTimeoutMs, but > 0 ms if `since` were not bumped).
-            std::thread::sleep(Duration::from_millis(100));
-            s.write_all(b"GET /after HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")
-                .expect("write 2");
-            let mut rest = String::new();
-            s.read_to_string(&mut rest).expect("read 2");
-            assert!(rest.ends_with("\r\n\r\nafter"), "closed early: {rest:?}");
-        },
-    );
-    assert_eq!(r.status, 0, "{}", r.out);
-}
-
-/// S15b: a synchronous handler running longer than `idleTimeoutMs` stamps `open.since` after
-/// the handler completes so the connection is not closed early by the first sweep.
-#[test]
-fn s15_short_idle_timeout_sync_handler_keep_alive() {
-    let r = run(
-        "const s = Ep9.serve({ port: 0, idleTimeoutMs: 150, fetch(req) {
-           const path = new URL(req.url).pathname;
-           if (path === '/block') {
-             const end = Date.now() + 180;
-             while (Date.now() < end) {}
-             return new Response('blocked');
-           }
-           if (path === '/after') {
-             s.stop();
-             return new Response('after');
-           }
-           return new Response('ok');
-         } });
-         print('listening ' + s.port);",
-        |buf| {
-            let p = port(&buf, 0);
-            let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, p));
-            let mut s = TcpStream::connect_timeout(&addr, SOCKET).expect("connect");
-            s.set_read_timeout(Some(SOCKET)).expect("read timeout");
-            s.set_write_timeout(Some(SOCKET)).expect("write timeout");
-            s.set_nodelay(true).expect("nodelay");
-            s.write_all(b"GET /block HTTP/1.1\r\nHost: h\r\n\r\n")
-                .expect("write 1");
-            let mut buf1 = [0u8; 512];
-            let mut n = 0;
-            loop {
-                let k = s.read(&mut buf1[n..]).expect("read 1");
-                assert!(k > 0, "closed after /block");
-                n += k;
-                if buf1[..n].ends_with(b"\r\n\r\nblocked") {
-                    break;
-                }
-            }
-            // Wait 50 ms so the 37 ms sweep timer fires once while leaving ~100 ms margin below
-            // idleTimeoutMs (150 ms) on busy CI VMs.
-            std::thread::sleep(Duration::from_millis(50));
+            // Wait 150 ms so the 125 ms sweep timer fires once while leaving ~350 ms margin below
+            // idleTimeoutMs (500 ms).
+            std::thread::sleep(Duration::from_millis(150));
             s.write_all(b"GET /after HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")
                 .expect("write 2");
             let mut rest = String::new();
@@ -1449,13 +1441,12 @@ fn s15_short_idle_timeout_sync_handler_keep_alive() {
 /// emit distinct, up-to-date `Date` headers (never reusing a stale pre-handler POLL timestamp).
 #[test]
 fn s16_date_header_rolls_over_within_single_batch() {
-    let r = run(
+    let r = run_with_setup(
         "let firstDone = false;
          const s = Ep9.serve({ port: 0, fetch(req) {
            const path = new URL(req.url).pathname;
            if (path === '/gate') {
-             const end = Date.now() + 80;
-             while (Date.now() < end) {}
+             __testSleepMs(100);
              return new Response('gate');
            }
            if (path === '/stop') {
@@ -1466,13 +1457,11 @@ fn s16_date_header_rolls_over_within_single_batch() {
              firstDone = true;
              return new Response('first');
            }
-           // Anchor to the second observed AFTER the first response has already been stamped,
-           // then spin 25 ms past the next wall-clock second boundary to absorb VM clock jitter.
-           const target = (Math.floor(Date.now() / 1000) + 1) * 1000 + 25;
-           while (Date.now() < target) {}
+           __testSleepNextSec();
            return new Response('second');
          } });
          print('listening ' + s.port);",
+        register_sleep_helpers,
         |buf| {
             let p = port(&buf, 0);
             let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, p));
@@ -1531,8 +1520,7 @@ fn s13_termination_stops_batch_and_pipelined_next_request() {
          const s = Ep9.serve({ port: 0, fetch(req) {
            const path = new URL(req.url).pathname;
            if (path === '/gate') {
-             const end = Date.now() + 80;
-             while (Date.now() < end) {}
+             __testSleepMs(100);
              return new Response('gate');
            }
            seen += 1;
@@ -1542,6 +1530,7 @@ fn s13_termination_stops_batch_and_pipelined_next_request() {
          } });
          print('listening ' + s.port);",
         |rt| {
+            register_sleep_helpers(rt);
             let term = rt.isolate().terminate_handle();
             let shared = rt.shared();
             *shared.serve.on_flush.borrow_mut() = Some(Box::new(move |count| {
@@ -1616,12 +1605,12 @@ fn s13_termination_stops_batch_and_pipelined_next_request() {
     assert!(!r.out.contains("PIPE_TWO_RAN"), "{}", r.out);
 }
 
-/// S15c: an out-of-batch async reply stamps its post-response idle timer AFTER serialization
+/// S15b: an out-of-batch async reply stamps its post-response idle timer AFTER serialization
 /// completes, so a delay during response writing does not shorten the keep-alive window.
 #[test]
 fn s15_async_reply_idle_timer_starts_after_serialization() {
     let r = run_with_setup(
-        "const s = Ep9.serve({ port: 0, idleTimeoutMs: 150, fetch(req) {
+        "const s = Ep9.serve({ port: 0, idleTimeoutMs: 500, fetch(req) {
            const path = new URL(req.url).pathname;
            if (path === '/async') {
              return new Promise((resolve) => {
@@ -1638,7 +1627,7 @@ fn s15_async_reply_idle_timer_starts_after_serialization() {
         |rt| {
             let shared = rt.shared();
             *shared.serve.on_async_write.borrow_mut() = Some(Box::new(|| {
-                std::thread::sleep(Duration::from_millis(180));
+                std::thread::sleep(Duration::from_millis(600));
             }));
         },
         |buf| {
@@ -1660,9 +1649,9 @@ fn s15_async_reply_idle_timer_starts_after_serialization() {
                     break;
                 }
             }
-            // Wait 50 ms so the 37 ms sweep timer fires once while leaving ~100 ms margin below
-            // idleTimeoutMs (150 ms) on busy CI VMs.
-            std::thread::sleep(Duration::from_millis(50));
+            // Wait 150 ms so the 125 ms sweep timer fires once while leaving ~350 ms margin below
+            // idleTimeoutMs (500 ms).
+            std::thread::sleep(Duration::from_millis(150));
             s.write_all(b"GET /after HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")
                 .expect("write 2");
             let mut rest = String::new();
