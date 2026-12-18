@@ -608,6 +608,30 @@ fn argument_value(bytecode: &[u8], at: usize, length: usize) -> i64 {
     }
 }
 
+/// Longest peephole sequence matching `bytecode` starting at `start_pc` (node index in
+/// [`SEQUENCES`]), or `None` if no sequence matches.
+fn find_sequence(bytecode: &[u8], start_pc: usize) -> Option<usize> {
+    let seqs = &*SEQUENCES;
+    let mut node = 0;
+    let mut valid_seq_end = None;
+    let mut current_pc = start_pc;
+    while current_pc < bytecode.len() {
+        let bc = Bytecode::from_byte(bytecode[current_pc]).expect("a valid bytecode");
+        let Some(next) = seqs.find(node, bc) else {
+            break;
+        };
+        node = next;
+        if !seqs.check_arguments(node, bytecode, start_pc) {
+            break;
+        }
+        if seqs.nodes[node].replacement.is_some() {
+            valid_seq_end = Some(node);
+        }
+        current_pc += bc.size();
+    }
+    valid_seq_end
+}
+
 /// V8 `BytecodePeephole`.
 struct Peephole<'a> {
     src: &'a BytecodeWriter,
@@ -623,7 +647,7 @@ struct Peephole<'a> {
 impl<'a> Peephole<'a> {
     fn new(src: &'a BytecodeWriter) -> Peephole<'a> {
         let mut jump_usage_counts = BTreeMap::new();
-        for &target in src.jump_edges.values() {
+        for &(_, target) in &src.jump_edges {
             *jump_usage_counts.entry(target).or_insert(0) += 1;
         }
         // Sentinels at both ends.
@@ -632,7 +656,7 @@ impl<'a> Peephole<'a> {
         jump_destination_fixups.insert(src.pc() as i64, 0);
         Peephole {
             src,
-            dst: BytecodeWriter::default(),
+            dst: BytecodeWriter::with_capacity(src.buffer.len(), src.jump_edges.len()),
             jump_usage_counts,
             jump_destination_fixups,
             next_src_pc_to_emit: 0,
@@ -641,30 +665,11 @@ impl<'a> Peephole<'a> {
 
     /// V8 `TryOptimizeSequence`: the length replaced at `start_pc` (0 for none).
     fn try_optimize_sequence(&mut self, start_pc: usize) -> usize {
-        let seqs = &*SEQUENCES;
-        let bytecode = &self.src.buffer;
-        let mut node = 0;
-        let mut valid_seq_end = None;
-        let mut current_pc = start_pc;
-        // The longest sequence of the trie that matches.
-        while current_pc < bytecode.len() {
-            let bc = Bytecode::from_byte(bytecode[current_pc]).expect("a valid bytecode");
-            let Some(next) = seqs.find(node, bc) else {
-                break;
-            };
-            node = next;
-            if !seqs.check_arguments(node, bytecode, start_pc) {
-                break;
-            }
-            if seqs.nodes[node].replacement.is_some() {
-                valid_seq_end = Some(node);
-            }
-            current_pc += bc.size();
-        }
-        match valid_seq_end {
+        match find_sequence(&self.src.buffer, start_pc) {
             Some(end) => {
-                self.emit_optimization(start_pc, &seqs.nodes[end]);
-                seqs.nodes[end].sequence_length()
+                let last_node = &SEQUENCES.nodes[end];
+                self.emit_optimization(start_pc, last_node);
+                last_node.sequence_length()
             }
             None => 0,
         }
@@ -686,10 +691,10 @@ impl<'a> Peephole<'a> {
         self.next_src_pc_to_emit = seq_end;
 
         // The jumps from inside the sequence go away; the fused bytecode adds its own.
-        for (_, target) in src.jump_edges.range(start_pc..seq_end) {
+        for &(_, target) in src.edges_in(start_pc..seq_end) {
             let count = self
                 .jump_usage_counts
-                .get_mut(target)
+                .get_mut(&target)
                 .expect("a counted target");
             *count -= 1;
         }
@@ -757,7 +762,7 @@ impl<'a> Peephole<'a> {
                 // A jump in the kept part to a place in the sequence before it keeps that
                 // place too.
                 let first = preserve_from;
-                for (_, &target) in src.jump_edges.range(first..seq_end) {
+                for &(_, target) in src.edges_in(first..seq_end) {
                     if target > start_pc && target < preserve_from {
                         preserve_from = target;
                     }
@@ -778,7 +783,7 @@ impl<'a> Peephole<'a> {
         for offset in after_sequence_offsets {
             self.dst.put(offset, OperandType::JumpTarget, after as i64);
             // Recorded with the old place, so FixJumps moves it with the others.
-            self.dst.jump_edges.entry(offset).or_insert(seq_end);
+            self.dst.record_jump_edge(offset, seq_end);
         }
     }
 
@@ -809,9 +814,8 @@ impl<'a> Peephole<'a> {
 
     /// V8 `FixJumps`.
     fn fix_jumps(&mut self) {
-        let edges: Vec<(usize, usize)> =
-            self.dst.jump_edges.iter().map(|(&s, &t)| (s, t)).collect();
-        for (source, destination) in edges {
+        for i in 0..self.dst.jump_edges.len() {
+            let (source, destination) = self.dst.jump_edges[i];
             let delta = *self
                 .jump_destination_fixups
                 .range(..=destination as i64)
@@ -824,7 +828,8 @@ impl<'a> Peephole<'a> {
                 Bytecode::from_byte(self.dst.buffer[fixed]).is_some_and(|b| b != Bytecode::Break)
             );
             if fixed != destination {
-                self.dst.patch_jump(fixed, source);
+                self.dst.put(source, OperandType::JumpTarget, fixed as i64);
+                self.dst.jump_edges[i].1 = fixed;
             }
         }
     }
@@ -832,23 +837,37 @@ impl<'a> Peephole<'a> {
 
 /// V8 `BytecodePeephole::OptimizeBytecode`: the new bytecode, or `None` when no sequence
 /// matched (the input stays as it is).
-pub(crate) fn optimize(src: &BytecodeWriter) -> Option<BytecodeWriter> {
-    let mut p = Peephole::new(src);
+pub(crate) fn optimize(src: &mut BytecodeWriter) -> Option<BytecodeWriter> {
+    // Every standard peephole sequence contains an `AdvanceCpAndGoto` back-edge.
+    if !src.has_advance_cp_and_goto {
+        return None;
+    }
     let length = src.pc();
     let mut old_pc = 0;
-    let mut did_optimize = false;
+    let first = loop {
+        if old_pc >= length {
+            return None;
+        }
+        if let Some(end_node) = find_sequence(&src.buffer, old_pc) {
+            break (old_pc, end_node);
+        }
+        let bc = Bytecode::from_byte(src.buffer[old_pc]).expect("a valid bytecode");
+        old_pc += bc.size();
+    };
+
+    src.sort_jump_edges();
+    let mut p = Peephole::new(src);
+    let first_node = &SEQUENCES.nodes[first.1];
+    p.emit_optimization(first.0, first_node);
+    old_pc = first.0 + first_node.sequence_length();
     while old_pc < length {
         let replaced = p.try_optimize_sequence(old_pc);
         if replaced > 0 {
             old_pc += replaced;
-            did_optimize = true;
         } else {
             let bc = Bytecode::from_byte(src.buffer[old_pc]).expect("a valid bytecode");
             old_pc += bc.size();
         }
-    }
-    if !did_optimize {
-        return None;
     }
     if old_pc > p.next_src_pc_to_emit {
         let from = p.next_src_pc_to_emit;

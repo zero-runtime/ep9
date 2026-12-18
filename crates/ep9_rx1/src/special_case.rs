@@ -89,22 +89,35 @@ fn for_each_equivalent(c: u32, mut f: impl FnMut(u32)) {
     }
 }
 
-/// ICU `closeOver(USET_SIMPLE_CASE_INSENSITIVE)` on a canonical list; canonical after.
-fn simple_closure(ranges: &mut Vec<CharacterRange>) {
+/// Appends canonicalized newly-discovered equivalents of `ranges` under `mode` (when
+/// `non_unicode_bmp`, only BMP code units `0..=0xFFFF` excluding `IGNORE_SET` participate).
+fn collect_equivalents(ranges: &[CharacterRange], mode: Mode) -> Vec<CharacterRange> {
     let mut added = Vec::new();
-    for r in ranges.iter() {
+    for &r in ranges {
+        if mode == Mode::NonUnicode && r.from() > 0xffff {
+            break;
+        }
+        let to = if mode == Mode::NonUnicode {
+            r.to().min(0xffff)
+        } else {
+            r.to()
+        };
         let start = CASE_ORBIT.partition_point(|&(c, _)| c < r.from());
-        for &(c, _) in CASE_ORBIT[start..]
-            .iter()
-            .take_while(|&&(c, _)| c <= r.to())
-        {
-            for_each_equivalent(c, |e| added.push(CharacterRange::singleton(e)));
+        for &(c, _) in CASE_ORBIT[start..].iter().take_while(|&&(c, _)| c <= to) {
+            if mode == Mode::NonUnicode && in_table(IGNORE_SET, c) {
+                continue;
+            }
+            for_each_equivalent(c, |e| {
+                if mode == Mode::NonUnicode && (e > 0xffff || in_table(IGNORE_SET, e)) {
+                    return;
+                }
+                if !r.contains(e) && !charset::contains(ranges, e) {
+                    added.push(CharacterRange::singleton(e));
+                }
+            });
         }
     }
-    if !added.is_empty() {
-        ranges.extend(added);
-        charset::canonicalize(ranges);
-    }
+    added
 }
 
 /// V8 `CaseFolding::CloseOver`: closes a canonical list under case equivalence and keeps its
@@ -114,21 +127,33 @@ fn simple_closure(ranges: &mut Vec<CharacterRange>) {
 /// here).
 pub fn close_over(ranges: &mut Vec<CharacterRange>, mode: Mode) {
     debug_assert!(charset::is_canonical(ranges));
-    if mode == Mode::Unicode {
-        simple_closure(ranges);
-        return;
+    if mode == Mode::NonUnicode {
+        debug_assert!(ranges.last().is_none_or(|r| r.to() <= 0xffff));
     }
-    debug_assert!(ranges.last().is_none_or(|r| r.to() <= 0xffff));
-    let ignore: Vec<CharacterRange> = IGNORE_SET
-        .iter()
-        .map(|&(f, t)| CharacterRange::range(f, t))
-        .collect();
-    let mut closed = charset::subtract(ranges, &ignore);
-    simple_closure(&mut closed);
-    let closed = charset::subtract(&closed, &ignore);
-    let closed = charset::subtract(&closed, &[CharacterRange::range(0x10000, 0x10_ffff)]);
-    ranges.extend(closed);
-    charset::canonicalize(ranges);
+    let added = collect_equivalents(ranges, mode);
+    if !added.is_empty() {
+        ranges.extend(added);
+        charset::canonicalize(ranges);
+    }
+}
+
+/// Collects the non-Unicode (`i` without `u`) case equivalents of BMP code units in `ranges`
+/// that are not already in `ranges` (unsorted singletons).
+pub(crate) fn collect_non_unicode_equivalents(ranges: &[CharacterRange]) -> Vec<CharacterRange> {
+    debug_assert!(charset::is_canonical(ranges));
+    collect_equivalents(ranges, Mode::NonUnicode)
+}
+
+/// Appends the canonicalized non-Unicode (`i` without `u`) case equivalents of BMP code units
+/// in `ranges` that are not already in `ranges` (leaving the original prefix of `ranges`
+/// intact, as [`charset::add_case_equivalents`] expects).
+pub(crate) fn append_non_unicode_equivalents(ranges: &mut Vec<CharacterRange>) {
+    debug_assert!(charset::is_canonical(ranges));
+    let mut added = collect_equivalents(ranges, Mode::NonUnicode);
+    if !added.is_empty() {
+        charset::canonicalize(&mut added);
+        ranges.extend(added);
+    }
 }
 
 /// V8 `TextBuilder::NeedsDesugaringForIgnoreCase`: with `u` or `v` and `i`, a supplementary
@@ -154,7 +179,9 @@ pub(crate) fn needs_desugaring_for_ignore_case(c: u32, flags: Flags) -> bool {
 #[must_use]
 pub fn case_independent_letters(c: u16, unicode: bool, one_byte_subject: bool) -> Vec<u16> {
     const MAX_ASCII: u16 = 0x7f;
-    if !unicode && c <= MAX_ASCII {
+    // In Latin-1 subjects, Unicode-only ASCII fold targets (U+017F for 's'/'S', U+212A for
+    // 'k'/'K') are above U+00FF and filtered out, so ASCII folds identically in both modes.
+    if (!unicode || one_byte_subject) && c <= MAX_ASCII {
         let upper = c & !0x20;
         if (u16::from(b'A')..=u16::from(b'Z')).contains(&upper) {
             return vec![upper, upper | 0x20];

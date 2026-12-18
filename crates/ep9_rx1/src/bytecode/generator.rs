@@ -20,10 +20,8 @@
 //! finish: bind the backtrack label, Backtrack, then the peephole pass
 //! ```
 //!
-//! Each jump operand is in the writer's jump-edge map (operand position -> target), which
-//! the peephole pass reads.
-
-use std::collections::BTreeMap;
+//! Each jump operand is in the writer's jump-edge list `(operand position, target)`, which
+//! the peephole pass sorts and reads on demand.
 
 use super::{Bytecode, Code, OperandType, StackCheck, StandardCharacterSet, TABLE_SIZE};
 use crate::charset::CharacterRange;
@@ -33,11 +31,34 @@ use crate::macro_assembler::{Label, MacroAssembler, Target};
 #[derive(Clone, Debug, Default)]
 pub(crate) struct BytecodeWriter {
     pub(crate) buffer: Vec<u8>,
-    /// Jump operand position -> jump target.
-    pub(crate) jump_edges: BTreeMap<usize, usize>,
+    /// Jump operand `(source_offset, target_offset)` pairs (sorted by source offset before
+    /// the peephole pass queries ranges).
+    pub(crate) jump_edges: Vec<(usize, usize)>,
+    /// True if any `AdvanceCpAndGoto` bytecode was emitted (every standard peephole sequence
+    /// contains one, so `false` lets the peephole pass skip scanning in O(1)).
+    pub(crate) has_advance_cp_and_goto: bool,
+    /// Greatest recorded jump operand offset, for O(1) `reset_pc` validation in debug builds.
+    #[cfg(debug_assertions)]
+    max_jump_source: Option<usize>,
+    /// True after recording an edge until [`Self::sort_jump_edges`] verifies sortedness.
+    #[cfg(debug_assertions)]
+    jump_edges_unsorted: bool,
 }
 
 impl BytecodeWriter {
+    /// Creates an empty writer with pre-allocated byte and jump-edge capacities.
+    pub(crate) fn with_capacity(bytes: usize, edges: usize) -> BytecodeWriter {
+        BytecodeWriter {
+            buffer: Vec::with_capacity(bytes),
+            jump_edges: Vec::with_capacity(edges),
+            has_advance_cp_and_goto: false,
+            #[cfg(debug_assertions)]
+            max_jump_source: None,
+            #[cfg(debug_assertions)]
+            jump_edges_unsorted: false,
+        }
+    }
+
     /// The place of the next bytecode (V8 `pc_`).
     pub(crate) fn pc(&self) -> usize {
         self.buffer.len()
@@ -49,6 +70,9 @@ impl BytecodeWriter {
         let pc = self.pc();
         self.buffer.resize(pc + bc.size(), 0);
         self.buffer[pc] = bc as u8;
+        if bc == Bytecode::AdvanceCpAndGoto {
+            self.has_advance_cp_and_goto = true;
+        }
         pc
     }
 
@@ -79,18 +103,43 @@ impl BytecodeWriter {
         self.buffer[at..at + bits.len()].copy_from_slice(bits);
     }
 
-    /// Writes a jump operand with a known target at `at` and records the edge (V8
-    /// `EmitOperand<kJumpTarget>(int)`; `emplace` keeps an edge that is there).
-    pub(crate) fn put_jump(&mut self, at: usize, target: usize) {
-        self.put(at, OperandType::JumpTarget, target as i64);
-        self.jump_edges.entry(at).or_insert(target);
+    /// Records a `(source_offset, target_offset)` jump edge.
+    pub(crate) fn record_jump_edge(&mut self, source: usize, target: usize) {
+        self.jump_edges.push((source, target));
+        #[cfg(debug_assertions)]
+        {
+            self.max_jump_source = Some(self.max_jump_source.map_or(source, |m| m.max(source)));
+            self.jump_edges_unsorted = true;
+        }
     }
 
-    /// V8 `PatchJump`: a new target for the jump operand at `at`.
-    pub(crate) fn patch_jump(&mut self, target: usize, at: usize) {
-        debug_assert!(self.jump_edges.contains_key(&at));
+    /// Writes a jump operand with a known target at `at` and records the edge (V8
+    /// `EmitOperand<kJumpTarget>(int)`).
+    pub(crate) fn put_jump(&mut self, at: usize, target: usize) {
         self.put(at, OperandType::JumpTarget, target as i64);
-        self.jump_edges.insert(at, target);
+        self.record_jump_edge(at, target);
+    }
+
+    /// Sorts `jump_edges` by source byte offset for range queries in the peephole pass.
+    pub(crate) fn sort_jump_edges(&mut self) {
+        self.jump_edges.sort_unstable_by_key(|&(source, _)| source);
+        #[cfg(debug_assertions)]
+        {
+            debug_assert!(
+                self.jump_edges.windows(2).all(|w| w[0].0 < w[1].0),
+                "duplicate jump edge offset"
+            );
+            self.jump_edges_unsorted = false;
+        }
+    }
+
+    /// The sorted jump edges whose source byte offset falls in `range`.
+    pub(crate) fn edges_in(&self, range: std::ops::Range<usize>) -> &[(usize, usize)] {
+        #[cfg(debug_assertions)]
+        debug_assert!(!self.jump_edges_unsorted);
+        let lo = self.jump_edges.partition_point(|&(s, _)| s < range.start);
+        let hi = self.jump_edges[lo..].partition_point(|&(s, _)| s < range.end) + lo;
+        &self.jump_edges[lo..hi]
     }
 
     /// V8 `EmitRawBytecodeStream(src_writer, ..)`: copies whole bytecodes and the jump edges
@@ -100,26 +149,29 @@ impl BytecodeWriter {
         debug_assert!(length.is_multiple_of(super::BYTECODE_ALIGNMENT));
         self.buffer
             .extend_from_slice(&src.buffer[src_offset..src_offset + length]);
-        for (&source, &target) in src.jump_edges.range(src_offset..src_offset + length) {
-            self.jump_edges
-                .entry(start + (source - src_offset))
-                .or_insert(target);
+        for &(source, target) in src.edges_in(src_offset..src_offset + length) {
+            self.record_jump_edge(start + (source - src_offset), target);
         }
     }
 
     /// V8 `ResetPc`: drops the bytecodes from `new_pc` on.
     pub(crate) fn reset_pc(&mut self, new_pc: usize) {
         debug_assert!(new_pc <= self.pc());
-        debug_assert!(self.jump_edges.range(new_pc..).next().is_none());
+        #[cfg(debug_assertions)]
+        debug_assert!(self.max_jump_source.is_none_or(|max| max < new_pc));
         self.buffer.truncate(new_pc);
     }
 }
 
-#[derive(Clone, Debug)]
+/// Sentinel terminating an intrusive label fixup chain stored in `BytecodeWriter::buffer`.
+const NO_LINK: u32 = u32::MAX;
+
+#[derive(Clone, Copy, Debug)]
 enum LabelState {
     Unused,
-    /// The jump operands that wait for the place.
-    Linked(Vec<usize>),
+    /// Byte offset of the head of an intrusive singly-linked fixup chain stored in the 4-byte
+    /// `JumpTarget` operand slots of `writer.buffer` (terminated by [`NO_LINK`]).
+    Linked(u32),
     Bound(usize),
 }
 
@@ -147,9 +199,16 @@ impl BytecodeGenerator {
     /// A generator for Latin-1 (`one_byte`) or UTF-16 subjects.
     #[must_use]
     pub fn new(one_byte: bool) -> BytecodeGenerator {
+        Self::with_node_hint(one_byte, 8)
+    }
+
+    /// A generator pre-sized for a graph of roughly `nodes` compiler nodes.
+    pub(crate) fn with_node_hint(one_byte: bool, nodes: usize) -> BytecodeGenerator {
+        let bytes_cap = nodes.saturating_mul(16).clamp(128, 16_384);
+        let aux_cap = nodes.saturating_mul(2).clamp(32, 4_096);
         let mut g = BytecodeGenerator {
-            writer: BytecodeWriter::default(),
-            labels: Vec::new(),
+            writer: BytecodeWriter::with_capacity(bytes_cap, aux_cap),
+            labels: Vec::with_capacity(aux_cap),
             backtrack: Label(0),
             one_byte,
             advance_current: None,
@@ -177,11 +236,16 @@ impl BytecodeGenerator {
                 .all(|l| !matches!(l, LabelState::Linked(_))),
             "a label is used but never bound"
         );
-        let bytes = if peephole {
-            super::peephole::optimize(&self.writer).map_or(self.writer.buffer, |w| w.buffer)
+        let mut bytes = if peephole {
+            super::peephole::optimize(&mut self.writer).map_or(self.writer.buffer, |w| w.buffer)
         } else {
             self.writer.buffer
         };
+        // Release excess capacity when the graph-size pre-allocation (or peephole shrinking)
+        // leaves a materially oversized buffer that will be retained in Regex caches.
+        if bytes.capacity() > bytes.len().saturating_mul(2).max(256) {
+            bytes.shrink_to_fit();
+        }
         Code {
             bytes,
             register_count,
@@ -236,13 +300,20 @@ impl BytecodeGenerator {
                 let pos = *pos;
                 self.writer.put_jump(at, pos);
             }
-            LabelState::Linked(list) => {
-                list.push(at);
-                self.writer.put(at, OperandType::JumpTarget, 0);
+            LabelState::Linked(head) => {
+                let prev = *head;
+                let at_u32 = u32::try_from(at).expect("bytecode smaller than 4 GiB");
+                debug_assert_ne!(at_u32, NO_LINK);
+                *head = at_u32;
+                self.writer
+                    .put(at, OperandType::JumpTarget, i64::from(prev));
             }
             state @ LabelState::Unused => {
-                *state = LabelState::Linked(vec![at]);
-                self.writer.put(at, OperandType::JumpTarget, 0);
+                let at_u32 = u32::try_from(at).expect("bytecode smaller than 4 GiB");
+                debug_assert_ne!(at_u32, NO_LINK);
+                *state = LabelState::Linked(at_u32);
+                self.writer
+                    .put(at, OperandType::JumpTarget, i64::from(NO_LINK));
             }
         }
     }
@@ -284,10 +355,17 @@ impl MacroAssembler for BytecodeGenerator {
         match old {
             LabelState::Bound(_) => panic!("a label is bound twice"),
             LabelState::Unused => {}
-            LabelState::Linked(list) => {
-                for fixup in list {
-                    self.writer.put(fixup, OperandType::JumpTarget, pc as i64);
-                    self.writer.jump_edges.entry(fixup).or_insert(pc);
+            LabelState::Linked(mut fixup) => {
+                while fixup != NO_LINK {
+                    let at = fixup as usize;
+                    let prev = u32::from_le_bytes([
+                        self.writer.buffer[at],
+                        self.writer.buffer[at + 1],
+                        self.writer.buffer[at + 2],
+                        self.writer.buffer[at + 3],
+                    ]);
+                    self.writer.put_jump(at, pc);
+                    fixup = prev;
                 }
             }
         }

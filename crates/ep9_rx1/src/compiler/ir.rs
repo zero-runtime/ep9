@@ -402,13 +402,32 @@ fn lower_class(cr: &crate::ast::ClassRanges, flags: Flags) -> ClassRe {
     for &item in &cr.items {
         sets::add_class_item(item, flags, &mut ranges);
     }
-    ClassRe::new(
+    let single_standard = match (cr.negated, cr.items.as_slice()) {
+        (false, [crate::ast::ClassItem::Standard(set)]) => Some(*set),
+        _ => None,
+    };
+    let no_case_folding_needed = !flags.ignore_case() || single_standard.is_some();
+    let mut class = ClassRe::new(
         ranges,
         cr.negated,
-        !flags.ignore_case(),
+        no_case_folding_needed,
         false,
         !flags.either_unicode(),
-    )
+    );
+    if let Some(set) = single_standard {
+        // Never tag `Everything` here: `tonode.rs::class_to_node` reserves
+        // `Some(StandardSet::Everything)` exclusively for the forward `.*?` search prefix's
+        // `UnanchoredAdvance` node. Under `u`/`v` + `i`, `\w`/`\W` include/exclude U+017F and
+        // U+212A, which do not match `CheckSpecialClassRanges(Word | NotWord)`.
+        let keep_standard = set != StandardSet::Everything
+            && !(flags.either_unicode()
+                && flags.ignore_case()
+                && matches!(set, StandardSet::Word | StandardSet::NotWord));
+        if keep_standard {
+            class.standard = Some(set);
+        }
+    }
+    class
 }
 
 /// V8 `ClassSetOperand` and `ClassSetExpression` min and max (the constructors).
