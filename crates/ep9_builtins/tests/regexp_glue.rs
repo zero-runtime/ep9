@@ -32,6 +32,28 @@ thread_local! {
     static TERM: RefCell<Option<TerminateHandle>> = const { RefCell::new(None) };
 }
 
+/// `hostRegExp(pattern, flags, bits)`: a host-created `ObjectClass::RegExp` with initialized
+/// VM slots (`SOURCE`, `FLAGS`, `RECORD`, `MATCHER=undefined`, `REALM=undefined`) and
+/// `%RegExp.prototype%`, without a non-configurable `lastIndex`, so tests can install a
+/// `lastIndex` setter that fires AFTER `Cx::regexp_exec` succeeds and BEFORE
+/// `apply_record_template` runs.
+fn host_regexp<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let pat = cx.to_string(args.get(0))?;
+    let flg = cx.to_string(args.get(1))?;
+    let bits = cx.to_int32(args.get(2))?;
+    let proto = cx.intrinsic(IntrinsicId::RegExpPrototype).value();
+    let o = cx.new_object_with_slots(proto, ObjectClass::RegExp, 5);
+    cx.set_slot(o, ObjectClass::RegExp, 0, pat)?;
+    cx.set_slot(o, ObjectClass::RegExp, 1, flg)?;
+    cx.set_slot(o, ObjectClass::RegExp, 2, Local::int32(bits))?;
+    Ok(o.into())
+}
+
 /// `stop()`: requests termination of the current isolate; the next interrupt poll stops it.
 fn stop<'s>(
     _cx: &mut Cx<'s>,
@@ -729,9 +751,13 @@ Object.defineProperty(rc2, "exec", {
   }
 });
 out.push("ba".replace(rc2, "[$<q1>|$<q2>]"));
+var unusedLong = "u" + "y".repeat(4000);
+var reOwn = new RegExp("(?<first>a)" + "()".repeat(198) + "(?<" + unusedLong + ">z)?", "g");
+reOwn.unrelatedProp = 1;
+out.push("a".repeat(200).replace(reOwn, "$<first>").length);
 print(JSON.stringify(out));"#;
     let want: Vec<String> =
-        [r#"["[a|b|x|z|w][a|b|y|z|w]","[a|b|x|z|w]",5000,"[y]",10000,"[a|][|a]","[|]b[|a]"]"#]
+        [r#"["[a|b|x|z|w][a|b|y|z|w]","[a|b|x|z|w]",5000,"[y]",10000,"[a|][|a]","[|]b[|a]",200]"#]
             .map(String::from)
             .to_vec();
     for (on, stress, what) in [(true, false, "plain"), (false, false, "fast paths off")] {
@@ -762,36 +788,47 @@ print(latin1, utf16);"#;
         assert_eq!(out, Ok(want.clone()), "{what}");
     }
 
-    // Part 2: in-flight termination triggered during match 2 (after match 1 caches template
-    // flattening/bounds), proving template emission/scanning itself polls and terminates.
+    // Part 2: deterministic in-flight termination armed AFTER Cx::regexp_exec succeeds (via a
+    // host RegExp's `lastIndex` setter firing when `builtin_match` stores `m.end()`), proving
+    // termination occurs exclusively inside template processing (never at matcher entry and
+    // never on a subsequent loop iteration: `armed === true`, `calls === stop_at`, `stage === 'before'`).
     let cases = [
         (
             "streaming named refs",
-            r#"var re = new RegExp("(?<a>a)" + "()".repeat(20), "g");
+            r#"var re = hostRegExp("(?<a>a)" + "()".repeat(20), "g", 2);
 var tpl = "$<missing>".repeat(20000);"#,
             "aa",
             2,
         ),
         (
             "cached large literal copy",
-            r#"var re = new RegExp("(a)", "g");
+            r#"var re = hostRegExp("(a)", "g", 2);
 var tpl = "b".repeat(8 * 1024 * 1024) + "$1";"#,
             "aa",
             2,
         ),
         (
             "streaming large unclosed $< search for >",
-            r#"var re = new RegExp("(?<a>a)", "g");
+            r#"var re = hostRegExp("(?<a>a)", "g", 2);
 var tpl = "$<missing>".repeat(4200) + "$<" + "b".repeat(8 * 1024 * 1024);"#,
             "aa",
             2,
         ),
         (
             "non-global large literal scan and copy",
-            r#"var re = new RegExp("(a)");
+            r#"var re = hostRegExp("(a)", "y", 128);
+Object.defineProperty(re, "flags", { value: "" });
 var tpl = "b".repeat(8 * 1024 * 1024) + "$1";"#,
             "a",
             1,
+        ),
+        (
+            "chunked long capture-name hash and compare",
+            r#"var longName = "g" + "k".repeat(70000);
+var re = hostRegExp("(?<" + longName + ">a)" + "()".repeat(20), "g", 2);
+var tpl = ("$<" + longName + ">").repeat(200);"#,
+            "aa",
+            2,
         ),
     ];
     for (label, setup_vars, subject, stop_at) in cases {
@@ -807,6 +844,7 @@ var tpl = "b".repeat(8 * 1024 * 1024) + "$1";"#,
                 .expect("an isolate");
                 TERM.with(|t| *t.borrow_mut() = Some(iso.terminate_handle()));
                 iso.register_host_function("stop", 0, stop);
+                iso.register_host_function("hostRegExp", 3, host_regexp);
                 let compile = |src: &str| {
                     ep9_frontend::compile(
                         src,
@@ -818,10 +856,18 @@ var tpl = "b".repeat(8 * 1024 * 1024) + "$1";"#,
                 let setup_src = format!(
                     "{setup_vars}\n\
                      var calls = 0;\n\
+                     var armed = false;\n\
+                     var li = 0;\n\
+                     Object.defineProperty(re, 'lastIndex', {{\n\
+                       get: function () {{ return li; }},\n\
+                       set: function (v) {{\n\
+                         li = v;\n\
+                         if (v === {stop_at}) {{ armed = true; stop(); }}\n\
+                       }}\n\
+                     }});\n\
                      Object.defineProperty(re, 'exec', {{\n\
                        get: function () {{\n\
                          calls++;\n\
-                         if (calls === {stop_at}) stop();\n\
                          return RegExp.prototype.exec;\n\
                        }}\n\
                      }});\n\
@@ -832,11 +878,12 @@ var tpl = "b".repeat(8 * 1024 * 1024) + "$1";"#,
                 let call_src = format!("var r = '{subject}'.replace(re, tpl); stage = 'reached';");
                 let r = iso.with_cx(|cx| cx.run_script(compile(&call_src), "call.js").map(|_| ()));
                 let terminated = r.is_err_and(|e| e.terminated);
-                let (before, calls) = iso
+                let (before, armed, calls) = iso
                     .with_cx(|cx| {
                         let s = cx.global_binding("stage")?.map(|v| cx.display(v));
+                        let a = cx.global_binding("armed")?.map(|v| cx.display(v));
                         let c = cx.global_binding("calls")?.map(|v| cx.display(v));
-                        Ok((s, c))
+                        Ok((s, a, c))
                     })
                     .expect("reads globals");
                 iso.with_cx(|cx| {
@@ -851,7 +898,7 @@ var tpl = "b".repeat(8 * 1024 * 1024) + "$1";"#,
                     })
                     .expect("reads stage after");
                 TERM.with(|t| *t.borrow_mut() = None);
-                let _ = tx.send((terminated, before, calls, after));
+                let _ = tx.send((terminated, before, armed, calls, after));
             })
             .expect("thread");
         let got = rx.recv_timeout(std::time::Duration::from_secs(60));
@@ -860,6 +907,7 @@ var tpl = "b".repeat(8 * 1024 * 1024) + "$1";"#,
             Ok((
                 true,
                 Some("before".to_string()),
+                Some("true".to_string()),
                 Some(stop_at.to_string()),
                 Some("again".to_string()),
             )),

@@ -184,7 +184,9 @@ const MAX_STRING_UNITS: usize = (1 << 29) - 24;
 /// Step 15 for a template (no replace function) and a match of the builtin exec runs no JS
 /// and reads nothing that JS can change, so each such match streams directly into a
 /// Latin-1-first `JsonText` buffer with a pre-parsed `$` template (RX-REPLACE-TEMPLATE;
-/// M5-P2 F5); custom `exec` results or near-limit outputs use the spec's list.
+/// M5-P2 F5: no per-match memory outside the heap). The first result that is not such a
+/// record (an object of another `exec`), or any replacement that could pass the string
+/// length limit, takes the spec's list so side effects and RangeErrors keep step-15 timing.
 pub(super) fn replace<'s>(
     cx: &mut Cx<'s>,
     this: Local<'s>,
@@ -233,7 +235,6 @@ pub(super) fn replace<'s>(
     // 10. Let results be a new empty List.
     let objects = cx.scratch_list();
     let mut results: Vec<Found> = Vec::new();
-    let mut prev_stable = true;
     // 11. Let done be false.
     // 12. Repeat, while done is false,
     loop {
@@ -243,8 +244,8 @@ pub(super) fn replace<'s>(
         //  b. If result is null, set done to true.
         //  c. Else,
         //     i. Append result to results.
-        let (result, stable) = match exec::regexp_exec_tracked(cx, rx, s)? {
-            (Exec::Null, _) => break,
+        let result = match exec::regexp_exec(cx, rx, s)? {
+            Exec::Null => break,
             r => r,
         };
         matched_any = true;
@@ -274,10 +275,10 @@ pub(super) fn replace<'s>(
                     let fs = ensure_flat(cx, s, &mut flat_s)?;
                     apply_record_template(
                         cx,
+                        rx,
                         fs,
                         length_s,
                         &m,
-                        prev_stable && stable,
                         &mut template,
                         &mut accumulated,
                         &mut next_source_position,
@@ -292,7 +293,6 @@ pub(super) fn replace<'s>(
             Exec::Object(o) => results.push(Found::Object(objects.push(o))),
             Exec::Null => unreachable!(),
         }
-        prev_stable = stable;
         match empty {
             None => break,
             Some(true) => step_past_empty(cx, rx, s, full_unicode)?,
@@ -1093,56 +1093,103 @@ struct NamedEntry {
     resolved_span: Option<(usize, usize)>,
 }
 
-/// Keyed SipHash of a UTF-16 code-unit slice (identical value to [`hash_js_str`] on the same
-/// code units, allowing zero-allocation Latin-1 and UTF-16 lookups in [`NamedGroupIndex`]).
-fn hash_u16_units(hasher: &std::collections::hash_map::RandomState, units: &[u16]) -> u64 {
+/// Keyed SipHash of a UTF-16 code-unit slice in bounded chunks (identical value to
+/// [`hash_js_str_interruptible`] on the same code units), polling interrupts between chunks.
+fn hash_u16_units_interruptible<'s>(
+    cx: &mut Cx<'s>,
+    hasher: &std::collections::hash_map::RandomState,
+    units: &[u16],
+) -> JsResult<u64> {
     use core::hash::{BuildHasher, Hash, Hasher};
     let mut h = hasher.build_hasher();
     units.len().hash(&mut h);
-    for &u in units {
-        u.hash(&mut h);
+    for chunk in units.chunks(MAX_LITERAL_CHUNK) {
+        for &u in chunk {
+            u.hash(&mut h);
+        }
+        poll_work(cx, chunk.len())?;
     }
-    h.finish()
+    Ok(h.finish())
 }
 
-/// Keyed SipHash of `s[from..to]` as UTF-16 code units, with zero allocation for both Latin-1
-/// and UTF-16 slices.
-fn hash_js_str(
+/// Keyed SipHash of `flat_t[from..to]` as UTF-16 code units in bounded chunks, with zero
+/// allocation for both Latin-1 and UTF-16 slices and interrupt polling between chunks.
+fn hash_js_str_interruptible<'s>(
+    cx: &mut Cx<'s>,
     hasher: &std::collections::hash_map::RandomState,
-    s: JsStr<'_>,
+    flat_t: Local<'s, FlatStr>,
     from: usize,
     to: usize,
-) -> u64 {
+) -> JsResult<u64> {
     use core::hash::{BuildHasher, Hash, Hasher};
     let mut h = hasher.build_hasher();
     (to - from).hash(&mut h);
-    match s {
-        JsStr::Latin1(b) => {
-            for &x in &b[from..to] {
-                u16::from(x).hash(&mut h);
+    let mut pos = from;
+    while pos < to {
+        let end = (pos + MAX_LITERAL_CHUNK).min(to);
+        match cx.json_units(flat_t) {
+            JsStr::Latin1(b) => {
+                for &x in &b[pos..end] {
+                    u16::from(x).hash(&mut h);
+                }
+            }
+            JsStr::Utf16(w) => {
+                for &x in &w[pos..end] {
+                    x.hash(&mut h);
+                }
             }
         }
-        JsStr::Utf16(w) => {
-            for &x in &w[from..to] {
-                x.hash(&mut h);
-            }
-        }
+        poll_work(cx, end - pos)?;
+        pos = end;
     }
-    h.finish()
+    Ok(h.finish())
+}
+
+/// Chunked, interruptible UTF-16 code-unit equality check between `flat_t[from..to]` and `u`.
+fn js_str_eq_u16_interruptible<'s>(
+    cx: &mut Cx<'s>,
+    flat_t: Local<'s, FlatStr>,
+    from: usize,
+    to: usize,
+    u: &[u16],
+) -> JsResult<bool> {
+    if to - from != u.len() {
+        return Ok(false);
+    }
+    let mut pos = from;
+    while pos < to {
+        let end = (pos + MAX_LITERAL_CHUNK).min(to);
+        let off = pos - from;
+        let eq = js_str_eq_u16(cx.json_units(flat_t), pos, end, &u[off..off + (end - pos)]);
+        poll_work(cx, end - pos)?;
+        if !eq {
+            return Ok(false);
+        }
+        pos = end;
+    }
+    Ok(true)
 }
 
 /// O(1) lookup table mapping each `[[GroupName]]` (UTF-16 code units) to its capture indices.
-/// Stores `max_name_len` to reject longer `$<name>` tokens in O(1) without scanning or
-/// allocating, and hashes Latin-1/UTF-16 slices in place via [`hash_js_str`].
-struct NamedGroupIndex {
+/// Keyed by `(source, flag_bits, group_count)` where `source` is rooted in the `HandleScope`
+/// so the index is reused across all matches of the same pattern even when `rx` has extra own
+/// properties, while invalidating immediately if `compile()` changes the pattern.
+struct NamedGroupIndex<'s> {
+    source: Local<'s, JsString>,
+    flag_bits: u8,
     group_count: usize,
     max_name_len: usize,
     hasher: std::collections::hash_map::RandomState,
     buckets: std::collections::HashMap<u64, Vec<NamedEntry>>,
 }
 
-impl NamedGroupIndex {
-    fn build<'s>(cx: &mut Cx<'s>, m: &MatchRecord) -> JsResult<Self> {
+impl<'s> NamedGroupIndex<'s> {
+    fn build(
+        cx: &mut Cx<'s>,
+        source: Local<'s, JsString>,
+        flag_bits: u8,
+        m: &MatchRecord,
+    ) -> JsResult<Self> {
         let group_count = m.group_count();
         let hasher = std::collections::hash_map::RandomState::new();
         let mut buckets: std::collections::HashMap<u64, Vec<NamedEntry>> =
@@ -1152,8 +1199,7 @@ impl NamedGroupIndex {
             cx.poll_interrupt()?;
             if let Some(name) = m.group_name(i) {
                 max_name_len = max_name_len.max(name.len());
-                poll_work(cx, name.len())?;
-                let h = hash_u16_units(&hasher, name);
+                let h = hash_u16_units_interruptible(cx, &hasher, name)?;
                 let bucket = buckets.entry(h).or_default();
                 if let Some(entry) = bucket.iter_mut().find(|e| &*e.name == name) {
                     entry.indices.push(i);
@@ -1168,6 +1214,8 @@ impl NamedGroupIndex {
             }
         }
         Ok(Self {
+            source,
+            flag_bits,
             group_count,
             max_name_len,
             hasher,
@@ -1175,7 +1223,7 @@ impl NamedGroupIndex {
         })
     }
 
-    fn find<'s>(
+    fn find(
         &mut self,
         cx: &mut Cx<'s>,
         flat_t: Local<'s, FlatStr>,
@@ -1184,23 +1232,25 @@ impl NamedGroupIndex {
         m: &MatchRecord,
         match_id: u64,
     ) -> JsResult<Option<(usize, usize)>> {
-        let len = to - from;
-        if len > self.max_name_len {
+        if to - from > self.max_name_len {
             return Ok(None);
         }
-        poll_work(cx, len)?;
-        let entry = {
-            let t = cx.json_units(flat_t);
-            let h = hash_js_str(&self.hasher, t, from, to);
-            self.buckets.get_mut(&h).and_then(|bucket| {
-                bucket
-                    .iter_mut()
-                    .find(|e| js_str_eq_u16(t, from, to, &e.name))
-            })
-        };
-        let Some(entry) = entry else {
+        let h = hash_js_str_interruptible(cx, &self.hasher, flat_t, from, to)?;
+        let Some(bucket_len) = self.buckets.get(&h).map(Vec::len) else {
             return Ok(None);
         };
+        let mut matched_slot = None;
+        for bi in 0..bucket_len {
+            let name = &self.buckets[&h][bi].name;
+            if js_str_eq_u16_interruptible(cx, flat_t, from, to, name)? {
+                matched_slot = Some(bi);
+                break;
+            }
+        }
+        let Some(bi) = matched_slot else {
+            return Ok(None);
+        };
+        let entry = &mut self.buckets.get_mut(&h).expect("bucket exists")[bi];
         if entry.indices.len() == 1 {
             return Ok(m.get(entry.indices[0]));
         }
@@ -1233,7 +1283,7 @@ struct ReplaceTemplate<'s> {
     has_dollar: Option<bool>,
     bound: usize,
     cache: TemplateCache,
-    named_index: Option<NamedGroupIndex>,
+    named_index: Option<NamedGroupIndex<'s>>,
     match_id: u64,
     units: Option<Vec<u16>>,
 }
@@ -1520,6 +1570,7 @@ fn parse_template_capped<'s>(
 #[allow(clippy::too_many_arguments)]
 fn emit_part<'s>(
     cx: &mut Cx<'s>,
+    rx: Local<'s, JsObject>,
     flat_s: Local<'s, FlatStr>,
     flat_t: Local<'s, FlatStr>,
     length_s: usize,
@@ -1527,7 +1578,7 @@ fn emit_part<'s>(
     position: usize,
     end: usize,
     part: Part,
-    named_index: &mut Option<NamedGroupIndex>,
+    named_index: &mut Option<NamedGroupIndex<'s>>,
     match_id: u64,
     accumulated: &mut JsonText,
 ) -> JsResult<()> {
@@ -1547,7 +1598,7 @@ fn emit_part<'s>(
         }
         Part::Named(name_from, name_to) => {
             if let Some((from, to)) =
-                find_named_capture(cx, flat_t, name_from, name_to, m, named_index, match_id)?
+                find_named_capture(cx, rx, flat_t, name_from, name_to, m, named_index, match_id)?
             {
                 push_flat_slice(cx, accumulated, flat_s, from, to)?;
             }
@@ -1563,17 +1614,14 @@ fn emit_part<'s>(
 #[allow(clippy::too_many_arguments)]
 fn apply_record_template<'s>(
     cx: &mut Cx<'s>,
+    rx: Local<'s, JsObject>,
     flat_s: Local<'s, FlatStr>,
     length_s: usize,
     m: &MatchRecord,
-    pattern_stable: bool,
     template: &mut ReplaceTemplate<'s>,
     accumulated: &mut JsonText,
     next_source_position: &mut usize,
 ) -> JsResult<()> {
-    if !pattern_stable {
-        template.named_index = None;
-    }
     let (position, end) = (m.start(), m.end());
     if position < *next_source_position {
         return Ok(());
@@ -1595,6 +1643,7 @@ fn apply_record_template<'s>(
             cx.poll_interrupt()?;
             emit_part(
                 cx,
+                rx,
                 flat_s,
                 flat_t,
                 length_s,
@@ -1617,6 +1666,7 @@ fn apply_record_template<'s>(
             let (part, next) = next_template_part(cx, flat_t, i, capture_len, &mut has_gt)?;
             emit_part(
                 cx,
+                rx,
                 flat_s,
                 flat_t,
                 length_s,
@@ -1642,19 +1692,25 @@ fn apply_record_template<'s>(
 #[allow(clippy::too_many_arguments)]
 fn find_named_capture<'s>(
     cx: &mut Cx<'s>,
+    rx: Local<'s, JsObject>,
     flat_t: Local<'s, FlatStr>,
     name_from: usize,
     name_to: usize,
     m: &MatchRecord,
-    named_index: &mut Option<NamedGroupIndex>,
+    named_index: &mut Option<NamedGroupIndex<'s>>,
     match_id: u64,
 ) -> JsResult<Option<(usize, usize)>> {
-    if m.group_count() > NAMED_GROUP_INDEX_THRESHOLD {
-        let rebuild = named_index
-            .as_ref()
-            .is_none_or(|idx| idx.group_count != m.group_count());
-        if rebuild {
-            *named_index = Some(NamedGroupIndex::build(cx, m)?);
+    if m.group_count() > NAMED_GROUP_INDEX_THRESHOLD
+        && let Some(cur_source) = cx.slot(rx, ObjectClass::RegExp, slot::SOURCE)?.as_string()
+    {
+        let cur_bits = exec::flag_bits(cx, rx)?;
+        let reuse = named_index.as_ref().is_some_and(|idx| {
+            idx.group_count == m.group_count()
+                && idx.flag_bits == cur_bits
+                && cx.same_value(idx.source.value(), cur_source.value())
+        });
+        if !reuse {
+            *named_index = Some(NamedGroupIndex::build(cx, cur_source, cur_bits, m)?);
         }
         return named_index
             .as_mut()

@@ -112,23 +112,23 @@ pub(crate) fn advance_string_index<'s>(
     Ok(index + if pair { 2 } else { 1 })
 }
 
-/// RegExpBuiltinExec (§22.2.7.2) up to the match without the result array (`r` is a RegExp).
-fn builtin_match_core<'s>(
+/// RegExpBuiltinExec ( R, S ) (§22.2.7.2) up to the match: the `lastIndex` steps and the
+/// matcher (`Cx::regexp_exec`), without the result array. `r` is a RegExp object.
+pub(crate) fn builtin_match<'s>(
     cx: &mut Cx<'s>,
     r: Local<'s, JsObject>,
     s: Local<'s, JsString>,
-    num_li: Option<&mut bool>,
 ) -> JsResult<Option<MatchRecord>> {
     // 1. Let length be the length of S.
     let length = cx.string_len(s) as u64;
     // 2. Let lastIndex be ℝ(? ToLength(! Get(R, "lastIndex"))).
-    let (li, own_num) = get_last_index_tracked(cx, r)?;
-    if let Some(out) = num_li {
-        *out = own_num;
-    }
+    let li = get_last_index(cx, r)?;
     let mut last_index = cx.to_length(li)?;
-    // 3-6. Flag bits of R.[[OriginalFlags]] (global, sticky, hasIndices).
+    // 3. Let flags be R.[[OriginalFlags]].
     let bits = flag_bits(cx, r)?;
+    // 4. If flags contains "g", let global be true; else let global be false.
+    // 5. If flags contains "y", let sticky be true; else let sticky be false.
+    // 6. If flags contains "d", let hasIndices be true; else let hasIndices be false.
     let global = bits & flag::GLOBAL != 0;
     let sticky = bits & flag::STICKY != 0;
     // 7. If global is false and sticky is false, set lastIndex to 0.
@@ -509,46 +509,4 @@ pub(crate) fn result_array<'s>(
         }
     }
     match_array(cx, s, m, bits)
-}
-
-/// RegExpBuiltinExec ( R, S ) (§22.2.7.2) up to the match without the result array.
-pub(crate) fn builtin_match<'s>(
-    cx: &mut Cx<'s>,
-    r: Local<'s, JsObject>,
-    s: Local<'s, JsString>,
-) -> JsResult<Option<MatchRecord>> {
-    builtin_match_core(cx, r, s, None)
-}
-
-/// Like [`get_last_index`], also reporting whether `lastIndex` was read from `r`'s own data
-/// field and held a Number (no user JS could run during the Get or `ToLength`).
-fn get_last_index_tracked<'s>(
-    cx: &mut Cx<'s>,
-    r: Local<'s, JsObject>,
-) -> JsResult<(Local<'s>, bool)> {
-    match cx.regexp_last_index(r) {
-        Some(v) => Ok((v, v.is_number())),
-        None => Ok((cx.get(r, "lastIndex")?, false)),
-    }
-}
-
-/// Like [`regexp_exec`], also reporting whether the call ran via the builtin fast path with a
-/// numeric own data `lastIndex` (so no user JS could run to recompile `r`).
-pub(crate) fn regexp_exec_tracked<'s>(
-    cx: &mut Cx<'s>,
-    r: Local<'s, JsObject>,
-    s: Local<'s, JsString>,
-) -> JsResult<(Exec<'s>, bool)> {
-    if cx.regexp_exec_is_builtin(r, super::MODULE.id(def::EXEC)) {
-        let mut own_num = false;
-        let m = builtin_match_core(cx, r, s, Some(&mut own_num))?;
-        return Ok((
-            match m {
-                Some(m) => Exec::Record(m),
-                None => Exec::Null,
-            },
-            own_num,
-        ));
-    }
-    Ok((regexp_exec_steps(cx, r, s)?, false))
 }
