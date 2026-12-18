@@ -51,6 +51,35 @@ pub struct Counts {
     pub refused: u64,
 }
 
+/// True if `err` indicates that the preferred chunk allocation did not fit (either `OutOfMemory`
+/// from `CodeRange::alloc` / the OS, or Windows `ERROR_COMMITMENT_LIMIT` (1455) from
+/// `VirtualAlloc(MEM_COMMIT)`, which Rust std classifies outside `OutOfMemory`), so retrying
+/// with a smaller page-aligned chunk can succeed.
+fn is_chunk_oom(err: &io::Error) -> bool {
+    if err.kind() == io::ErrorKind::OutOfMemory {
+        return true;
+    }
+    #[cfg(windows)]
+    if err.raw_os_error() == Some(1455) {
+        return true;
+    }
+    false
+}
+
+/// Tries `try_alloc(preferred)`, retrying once with `minimum` if `preferred` fails with a
+/// chunk-size OOM error (`is_chunk_oom`) and `minimum < preferred`.
+fn alloc_with_fallback<T>(
+    preferred: usize,
+    minimum: usize,
+    mut try_alloc: impl FnMut(usize) -> io::Result<T>,
+) -> io::Result<T> {
+    match try_alloc(preferred) {
+        Ok(v) => Ok(v),
+        Err(e) if is_chunk_oom(&e) && minimum < preferred => try_alloc(minimum),
+        Err(e) => Err(e),
+    }
+}
+
 /// The tier state of one isolate, in its tier slot (`TierCx::state`): the code spaces owning
 /// the isolate's chunks of the process code range (starting with one [`CHUNK_LEN`] chunk and
 /// growing on demand up to [`ISOLATE_CODE_CAP`]), and the counts. It drops with the isolate,
@@ -69,8 +98,6 @@ pub struct IsolateTier {
     /// Dropped by `Drop for IsolateTier` only when the thread does not panic.
     /// Always contains at least one [`CodeSpace`].
     spaces: ManuallyDrop<Vec<CodeSpace>>,
-    /// Total bytes committed across all chunks in `spaces`.
-    committed: usize,
     /// Maximum bytes this isolate may commit across all chunks in `spaces`.
     cap: usize,
     counts: Counts,
@@ -98,10 +125,8 @@ impl IsolateTier {
         let initial = default_chunk.min(cap_pages);
         let range = CodeRange::process().map_err(io::Error::other)?;
         let space = CodeSpace::new(range.alloc(initial)?)?;
-        let committed = space.capacity();
         Ok(IsolateTier {
             spaces: ManuallyDrop::new(vec![space]),
-            committed,
             cap,
             counts: Counts::default(),
         })
@@ -170,7 +195,7 @@ impl IsolateTier {
             )
         })?;
         let ps = ep9_platform::page_size();
-        let remaining = self.cap.saturating_sub(self.committed);
+        let remaining = self.cap.saturating_sub(self.committed());
         let budget_pages = remaining - (remaining % ps);
         if needed > budget_pages {
             return Err(io::Error::new(
@@ -183,19 +208,11 @@ impl IsolateTier {
             .unwrap_or(budget_pages);
         let chunk_len = needed.max(default_chunk).min(budget_pages);
         let range = CodeRange::process().map_err(io::Error::other)?;
-        let alloc_space =
-            |len: usize| -> io::Result<CodeSpace> { CodeSpace::new(range.alloc(len)?) };
-        let space = match alloc_space(chunk_len) {
-            Ok(space) => space,
-            Err(e) if e.kind() == io::ErrorKind::OutOfMemory && needed < chunk_len => {
-                alloc_space(needed)?
-            }
-            Err(e) => return Err(e),
-        };
+        let space =
+            alloc_with_fallback(chunk_len, needed, |len| CodeSpace::new(range.alloc(len)?))?;
         let actual_len = space.capacity();
         debug_assert!(actual_len == chunk_len || actual_len == needed);
         self.spaces.push(space);
-        self.committed += actual_len;
         let idx = self.spaces.len() - 1;
         let (offset, obj_len) = self.spaces[idx].reserve_parts(text_len, &unwind)?;
         Ok(PendingReserve {
@@ -208,6 +225,19 @@ impl IsolateTier {
             obj_len,
             unwind: Some(unwind),
         })
+    }
+
+    /// Rolls back an unwritten pending reservation: pops and drops a newly grown chunk, or
+    /// rewinds the existing chunk's bump cursor to `prev_next`.
+    fn rollback_pending(&mut self, idx: usize, prev_next: usize, grew: bool) {
+        if grew {
+            debug_assert!(self.spaces.len() > 1);
+            debug_assert_eq!(idx, self.spaces.len() - 1);
+            let space = self.spaces.pop().expect("newly grown chunk");
+            drop(space);
+        } else {
+            self.spaces[idx].rewind(prev_next);
+        }
     }
 
     /// The active (most recently allocated) code space.
@@ -229,9 +259,12 @@ impl IsolateTier {
         &self.spaces
     }
 
-    /// Total bytes committed across all code spaces of this isolate.
+    /// Total bytes committed across all code spaces of this isolate (computed live from
+    /// [`IsolateTier::spaces`] so cap enforcement can never drift out of sync).
     pub fn committed(&self) -> usize {
-        self.committed
+        self.spaces
+            .iter()
+            .fold(0usize, |acc, s| acc.saturating_add(s.capacity()))
     }
 
     /// Maximum bytes this isolate may commit across all its code spaces.
@@ -313,16 +346,54 @@ impl<'s> PendingReserve<'s> {
     }
 
     /// Writes `text` (and on Windows the UNWIND_INFO after it) in one write window, then closes
-    /// it. If `text.len() != self.text_len`, returns `InvalidInput` and rolls back the
-    /// reservation before touching code memory.
+    /// it. Keeps rollback armed until the write window opens: if `text.len() != self.text_len`
+    /// or opening the write window fails before touching code memory, rewinds the cursor or
+    /// releases the newly grown chunk.
     pub fn write(self, text: &[u8]) -> io::Result<Closed<'s>> {
-        if text.len() != self.text_len {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "the text length differs from the reserved length",
-            ));
+        self.write_with(text, CodeSpace::write_bytes)
+    }
+
+    /// Implementation of [`PendingReserve::write`] parameterized by the low-level write step
+    /// so unit tests can inject pre-copy (`open_write`) vs post-copy (`close`) failures.
+    fn write_with(
+        mut self,
+        text: &[u8],
+        write_fn: impl FnOnce(
+            &mut CodeSpace,
+            usize,
+            usize,
+            usize,
+            &UnwindSpec,
+            &[u8],
+        ) -> Result<(), (bool, io::Error)>,
+    ) -> io::Result<Closed<'s>> {
+        let tier = self
+            .tier
+            .take()
+            .expect("pending reservation already consumed");
+        let unwind = self
+            .unwind
+            .take()
+            .expect("pending reservation already consumed");
+        let (idx, prev_next, grew) = (self.idx, self.prev_next, self.grew);
+        match write_fn(
+            &mut tier.spaces[idx],
+            self.offset,
+            self.text_len,
+            self.obj_len,
+            &unwind,
+            text,
+        ) {
+            Ok(()) => {
+                Ok(tier.spaces[idx].make_closed(self.offset, self.text_len, self.obj_len, unwind))
+            }
+            Err((bytes_written, e)) => {
+                if !bytes_written {
+                    tier.rollback_pending(idx, prev_next, grew);
+                }
+                Err(e)
+            }
         }
-        self.into_reserved().write(text)
     }
 
     /// Cancels the unwritten reservation, rewinding the chunk cursor and releasing any chunk
@@ -335,15 +406,7 @@ impl<'s> PendingReserve<'s> {
 impl Drop for PendingReserve<'_> {
     fn drop(&mut self) {
         if let Some(tier) = self.tier.take() {
-            if self.grew {
-                debug_assert!(tier.spaces.len() > 1);
-                debug_assert_eq!(self.idx, tier.spaces.len() - 1);
-                let space = tier.spaces.pop().expect("newly grown chunk");
-                tier.committed -= space.capacity();
-                drop(space);
-            } else {
-                tier.spaces[self.idx].rewind(self.prev_next);
-            }
+            tier.rollback_pending(self.idx, self.prev_next, self.grew);
         }
     }
 }
@@ -793,5 +856,140 @@ mod tests {
         assert_eq!(tier.spaces().len(), 1);
         assert_eq!(tier.committed(), CHUNK_LEN);
         assert_eq!(tier.spaces()[0].used(), used_after_r0);
+    }
+
+    #[test]
+    fn open_write_failure_rolls_back_but_post_copy_failure_retains() {
+        let unwind = dummy_unwind();
+        let mut tier = IsolateTier::new_with_cap(4 * CHUNK_LEN).expect("tier");
+        let r0 = tier.reserve(64, unwind.clone()).expect("base reserve");
+        drop(r0);
+        let used_after_r0 = tier.spaces()[0].used();
+
+        // 1. Pre-copy (`open_write`) failure in existing chunk rewinds the cursor.
+        let p_existing = tier
+            .reserve_pending(128, unwind.clone())
+            .expect("pending existing");
+        let err = p_existing
+            .write_with(&[0u8; 128], |_, _, _, _, _, _| {
+                Err((
+                    false,
+                    io::Error::new(io::ErrorKind::PermissionDenied, "mprotect"),
+                ))
+            })
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(tier.spaces().len(), 1);
+        assert_eq!(tier.committed(), CHUNK_LEN);
+        assert_eq!(tier.spaces()[0].used(), used_after_r0);
+
+        // 2. Pre-copy (`open_write`) failure on a newly grown chunk pops and drops the chunk.
+        let oversized = 2 * CHUNK_LEN - 64;
+        let p_grown = tier
+            .reserve_pending(oversized, unwind.clone())
+            .expect("pending grown");
+        let err = p_grown
+            .write_with(&[], |_, _, _, _, _, _| {
+                Err((
+                    false,
+                    io::Error::new(io::ErrorKind::PermissionDenied, "mprotect"),
+                ))
+            })
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(tier.spaces().len(), 1);
+        assert_eq!(tier.committed(), CHUNK_LEN);
+        assert_eq!(tier.spaces()[0].used(), used_after_r0);
+
+        // 3. Post-copy (`close`) failure retains the chunk and cursor (no free after write,
+        //    H38-Q4).
+        let p_close = tier
+            .reserve_pending(oversized, unwind.clone())
+            .expect("pending close fail");
+        let err = p_close
+            .write_with(&[], |_, _, _, _, _, _| {
+                Err((true, io::Error::other("close failed")))
+            })
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Other);
+        assert_eq!(tier.spaces().len(), 2);
+        assert_eq!(tier.committed(), 3 * CHUNK_LEN);
+    }
+
+    #[test]
+    fn replacing_active_space_cannot_bypass_cap() {
+        let unwind = dummy_unwind();
+        let mut tier = IsolateTier::new_with_cap(2 * CHUNK_LEN).expect("tier");
+        assert_eq!(tier.committed(), CHUNK_LEN);
+
+        // Replace chunk 0 via `space()` with a larger 2 * CHUNK_LEN space that fills the cap.
+        let range = CodeRange::process().expect("process code range");
+        let big = CodeSpace::new(range.alloc(2 * CHUNK_LEN).expect("2-chunk alloc"))
+            .expect("2-chunk space");
+        *tier.space() = big;
+
+        // `committed()` reflects the live sum of all chunks, and growth is blocked at the cap.
+        assert_eq!(tier.committed(), 2 * CHUNK_LEN);
+        let fill = 2 * CHUNK_LEN - 64;
+        let _ = tier
+            .reserve(fill, unwind.clone())
+            .expect("fills replaced chunk");
+        assert_eq!(
+            tier.reserve(128, unwind.clone()).unwrap_err().kind(),
+            io::ErrorKind::OutOfMemory
+        );
+        assert_eq!(tier.spaces().len(), 1);
+        assert_eq!(tier.committed(), 2 * CHUNK_LEN);
+    }
+
+    #[test]
+    fn alloc_with_fallback_retries_oom_and_windows_commit_limit() {
+        let mut seen = Vec::new();
+        let got = alloc_with_fallback(CHUNK_LEN, 16 << 10, |len| {
+            seen.push(len);
+            if len == CHUNK_LEN {
+                Err(io::Error::new(io::ErrorKind::OutOfMemory, "tight"))
+            } else {
+                Ok(len)
+            }
+        });
+        assert_eq!(got.expect("fallback succeeds"), 16 << 10);
+        assert_eq!(seen, [CHUNK_LEN, 16 << 10]);
+
+        // Non-OOM errors do not trigger a retry.
+        let mut seen = Vec::new();
+        let err = alloc_with_fallback::<usize>(CHUNK_LEN, 16 << 10, |len| {
+            seen.push(len);
+            Err(io::Error::new(io::ErrorKind::PermissionDenied, "denied"))
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(seen, [CHUNK_LEN]);
+
+        // Equal preferred and minimum does not retry twice.
+        let mut calls = 0;
+        let err = alloc_with_fallback::<usize>(16 << 10, 16 << 10, |_| {
+            calls += 1;
+            Err(io::Error::new(io::ErrorKind::OutOfMemory, "full"))
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::OutOfMemory);
+        assert_eq!(calls, 1);
+
+        // Windows ERROR_COMMITMENT_LIMIT (1455) is classified as retryable for a smaller chunk.
+        #[cfg(windows)]
+        {
+            let mut seen = Vec::new();
+            let got = alloc_with_fallback(CHUNK_LEN, 16 << 10, |len| {
+                seen.push(len);
+                if len == CHUNK_LEN {
+                    Err(io::Error::from_raw_os_error(1455))
+                } else {
+                    Ok(len)
+                }
+            });
+            assert_eq!(got.expect("windows 1455 fallback"), 16 << 10);
+            assert_eq!(seen, [CHUNK_LEN, 16 << 10]);
+        }
     }
 }

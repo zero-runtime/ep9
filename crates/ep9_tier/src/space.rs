@@ -451,6 +451,63 @@ impl CodeSpace {
             unwind,
         }
     }
+
+    /// Opens the write window for an already-reserved `(offset, text_len, obj_len)` span,
+    /// copies `text` (and Windows UNWIND_INFO), and closes the window.
+    ///
+    /// Returns `Err((bytes_written, err))` where `bytes_written` is `false` if length validation
+    /// or `open_write` failed before touching any code bytes (so rollback is still safe), and
+    /// `true` if `close` failed after bytes were written.
+    pub(crate) fn write_bytes(
+        &mut self,
+        offset: usize,
+        text_len: usize,
+        obj_len: usize,
+        unwind: &UnwindSpec,
+        text: &[u8],
+    ) -> Result<(), (bool, io::Error)> {
+        if text.len() != text_len {
+            return Err((
+                false,
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "the text length differs from the reserved length",
+                ),
+            ));
+        }
+        let mut w = self
+            .mem
+            .open_write(offset, obj_len)
+            .map_err(|e| (false, e))?;
+        let b = w.bytes();
+        b[..text.len()].copy_from_slice(text);
+        #[cfg(not(windows))]
+        let _ = unwind;
+        #[cfg(windows)]
+        {
+            let at = text_len.next_multiple_of(4);
+            b[at..].copy_from_slice(&unwind.info);
+        }
+        w.close().map_err(|e| (true, e))
+    }
+
+    /// Wraps an already-written and closed `(offset, text_len, obj_len)` span in [`Closed`].
+    pub(crate) fn make_closed(
+        &mut self,
+        offset: usize,
+        text_len: usize,
+        obj_len: usize,
+        unwind: UnwindSpec,
+    ) -> Closed<'_> {
+        debug_assert!(offset + obj_len <= self.next);
+        Closed {
+            space: self,
+            offset,
+            text_len,
+            obj_len,
+            unwind,
+        }
+    }
 }
 
 /// One `.eh_frame` section (the host CIE and one FDE for the text).
