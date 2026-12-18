@@ -84,7 +84,7 @@
 //! compares the code point sets of step 2 with what regress matches, on the same sources.
 //! The parse-equality test also compiles each source it parses (step 3) in both subject forms
 //! and checks the graph ([`Program::validate`]).
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod ast;
 pub mod bytecode;
@@ -97,6 +97,11 @@ pub mod macro_assembler;
 mod parser;
 mod regex;
 mod sets;
+#[allow(
+    unsafe_code,
+    reason = "rule U-1: the SIMD SkipUntil* bodies (the call of a target-feature body after the run-time test of its feature)"
+)]
+mod simd;
 mod special_case;
 mod unicode;
 #[rustfmt::skip]
@@ -121,6 +126,7 @@ pub use interpreter::{Limits, Outcome};
 pub use parser::{MAX_CAPTURES, MAX_NESTING, Pattern, Unit};
 pub use regex::{Regex, Scratch, Subject};
 pub use sets::{ClassSet, StringSet, class_ranges, class_set, property_members};
+pub use simd::simd_report;
 pub use special_case::{
     Mode as CaseMode, case_independent_letters, equivalence_key, has_supplementary_equivalents,
     simple_fold,

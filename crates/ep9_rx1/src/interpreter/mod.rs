@@ -90,9 +90,74 @@ impl Default for Limits {
 }
 
 mod private {
-    pub trait Sealed {}
-    impl Sealed for u8 {}
-    impl Sealed for u16 {}
+    use crate::bytecode::BIT_TABLE_BYTES;
+    use crate::simd::scan;
+
+    pub trait Sealed: Sized {
+        fn find_char(hay: &[Self], ch: u32) -> Option<usize>;
+        fn find_char_and(hay: &[Self], ch: u32, mask: u32) -> Option<usize>;
+        fn find_char_or_char(hay: &[Self], ch1: u32, ch2: u32) -> Option<usize>;
+        fn find_bit_in_table(hay: &[Self], table: &[u8; BIT_TABLE_BYTES]) -> Option<usize>;
+        fn find_gt_or_not_bit_in_table(
+            hay: &[Self],
+            limit: u32,
+            table: &[u8; BIT_TABLE_BYTES],
+        ) -> Option<usize>;
+    }
+
+    impl Sealed for u8 {
+        #[inline(always)]
+        fn find_char(hay: &[u8], ch: u32) -> Option<usize> {
+            scan::find_char_u8(hay, ch)
+        }
+        #[inline(always)]
+        fn find_char_and(hay: &[u8], ch: u32, mask: u32) -> Option<usize> {
+            scan::find_char_and_u8(hay, ch, mask)
+        }
+        #[inline(always)]
+        fn find_char_or_char(hay: &[u8], ch1: u32, ch2: u32) -> Option<usize> {
+            scan::find_char_or_char_u8(hay, ch1, ch2)
+        }
+        #[inline(always)]
+        fn find_bit_in_table(hay: &[u8], table: &[u8; BIT_TABLE_BYTES]) -> Option<usize> {
+            scan::find_bit_in_table_u8(hay, table)
+        }
+        #[inline(always)]
+        fn find_gt_or_not_bit_in_table(
+            hay: &[u8],
+            limit: u32,
+            table: &[u8; BIT_TABLE_BYTES],
+        ) -> Option<usize> {
+            scan::find_gt_or_not_bit_in_table_u8(hay, limit, table)
+        }
+    }
+
+    impl Sealed for u16 {
+        #[inline(always)]
+        fn find_char(hay: &[u16], ch: u32) -> Option<usize> {
+            scan::find_char_u16(hay, ch)
+        }
+        #[inline(always)]
+        fn find_char_and(hay: &[u16], ch: u32, mask: u32) -> Option<usize> {
+            scan::find_char_and_u16(hay, ch, mask)
+        }
+        #[inline(always)]
+        fn find_char_or_char(hay: &[u16], ch1: u32, ch2: u32) -> Option<usize> {
+            scan::find_char_or_char_u16(hay, ch1, ch2)
+        }
+        #[inline(always)]
+        fn find_bit_in_table(hay: &[u16], table: &[u8; BIT_TABLE_BYTES]) -> Option<usize> {
+            scan::find_bit_in_table_u16(hay, table)
+        }
+        #[inline(always)]
+        fn find_gt_or_not_bit_in_table(
+            hay: &[u16],
+            limit: u32,
+            table: &[u8; BIT_TABLE_BYTES],
+        ) -> Option<usize> {
+            scan::find_gt_or_not_bit_in_table_u16(hay, limit, table)
+        }
+    }
 }
 
 /// A subject unit: `u8` (Latin-1, one-byte code) or `u16` (UTF-16, two-byte code).
@@ -151,8 +216,10 @@ fn rd_u32(b: &[u8], at: usize) -> u32 {
 }
 
 #[inline(always)]
-fn rd_table(b: &[u8], at: usize) -> &[u8] {
-    &b[at..at + BIT_TABLE_BYTES]
+fn rd_table(b: &[u8], at: usize) -> &[u8; BIT_TABLE_BYTES] {
+    b[at..]
+        .first_chunk::<BIT_TABLE_BYTES>()
+        .expect("verified bytecode bit table")
 }
 
 /// True when the reader `$rd` reads operands of type `$ty` (the size and the sign).
@@ -203,6 +270,190 @@ fn load4<C: Char>(s: &[C], index: i32) -> u32 {
         | (at(s, index.wrapping_add(1)) << 8)
         | (at(s, index.wrapping_add(2)) << 16)
         | (at(s, index.wrapping_add(3)) << 24)
+}
+
+/// Outcome of a bounds-hoisted chunked `SkipUntil*` scan.
+enum ScanOutcome {
+    /// Matched after `advance` position units, loading `unit` into `current_char`.
+    Match(i32, u32),
+    /// Exhausted all steps (>= 1) without match, advancing `advance` position units and loading
+    /// the last read `unit` into `current_char`.
+    NoMatch(i32, u32),
+    /// `poll()` returned true after a full `SCAN_POLL_UNITS` chunk without match.
+    Interrupted,
+}
+
+/// Checks whether a forward 1-unit `SkipUntil*` scan from `current` stays strictly within
+/// `subject[0..length]` without wrapping `i32` (`steps >= 1`, `0 <= current <= end_cur <= length`,
+/// and `0 <= read_start < read_start + steps <= length`). Returns `Some((read_start, steps))`
+/// when safe for contiguous SIMD scanning, or `None` to fall back to the scalar loop.
+#[inline(always)]
+fn fast_scan_range(
+    current: i32,
+    cp_offset: i32,
+    advance_by: i32,
+    bounds: i32,
+    length: i32,
+) -> Option<(usize, usize)> {
+    if advance_by != 1 {
+        return None;
+    }
+    let len = i64::from(length);
+    let cur = i64::from(current);
+    let b = cur + i64::from(bounds);
+    if b < 0 || b >= len {
+        return None;
+    }
+    let steps = len - b;
+    let end_cur = cur + steps;
+    if cur < 0 || end_cur > len {
+        return None;
+    }
+    let read_start = cur + i64::from(cp_offset);
+    let read_end = read_start + steps;
+    if read_start < 0 || read_end > len {
+        return None;
+    }
+    Some((read_start as usize, steps as usize))
+}
+
+/// Checks whether a forward strided (`advance_by >= 2`) `SkipUntilBitInTable` scan from `current`
+/// stays strictly within `subject[0..length]` without wrapping `i32`. Returns
+/// `Some((first_read, last_read, steps))` when safe for the bounds-hoisted strided loop.
+#[inline(always)]
+fn fast_scan_strided_range(
+    current: i32,
+    cp_offset: i32,
+    advance_by: i32,
+    bounds: i32,
+    length: i32,
+) -> Option<(usize, usize, usize)> {
+    if advance_by < 2 {
+        return None;
+    }
+    let len = i64::from(length);
+    let cur = i64::from(current);
+    let adv = i64::from(advance_by);
+    let b = cur + i64::from(bounds);
+    if b < 0 || b >= len {
+        return None;
+    }
+    let steps = (len - b - 1) / adv + 1;
+    let end_cur = cur + steps * adv;
+    if cur < 0 || end_cur > len {
+        return None;
+    }
+    let first_read = cur + i64::from(cp_offset);
+    let last_read = first_read + (steps - 1) * adv;
+    if first_read < 0 || last_read >= len {
+        return None;
+    }
+    Some((first_read as usize, last_read as usize, steps as usize))
+}
+
+/// Runs a 1-unit SIMD scanner in `SCAN_POLL_UNITS` chunks so the poll count, `current`, and
+/// `current_char` match the scalar loop exactly.
+#[inline(always)]
+fn scan_chunked<C: Char>(
+    subject: &[C],
+    read_start: usize,
+    steps: usize,
+    poll: &mut dyn FnMut() -> bool,
+    mut find: impl FnMut(&[C]) -> Option<usize>,
+) -> ScanOutcome {
+    let mut offset = 0usize;
+    while offset < steps {
+        let chunk_len = (steps - offset).min(SCAN_POLL_UNITS as usize);
+        let chunk = &subject[read_start + offset..read_start + offset + chunk_len];
+        if let Some(hit) = find(chunk) {
+            return ScanOutcome::Match((offset + hit) as i32, chunk[hit].value());
+        }
+        offset += chunk_len;
+        if chunk_len == SCAN_POLL_UNITS as usize && poll() {
+            return ScanOutcome::Interrupted;
+        }
+    }
+    ScanOutcome::NoMatch(steps as i32, subject[read_start + steps - 1].value())
+}
+
+/// Runs a 1-unit SIMD scanner while preserving and updating a persistent `scanned` counter across
+/// outer loop iterations (`SkipUntilOneOfMasked3`'s `bc0`).
+#[inline(always)]
+fn scan_chunked_with_scanned<C: Char>(
+    subject: &[C],
+    read_start: usize,
+    steps: usize,
+    scanned: &mut u32,
+    poll: &mut dyn FnMut() -> bool,
+    mut find: impl FnMut(&[C]) -> Option<usize>,
+) -> ScanOutcome {
+    let mut offset = 0usize;
+    while offset < steps {
+        let rem_to_poll = (SCAN_POLL_UNITS - *scanned) as usize;
+        let chunk_len = (steps - offset).min(rem_to_poll);
+        let chunk = &subject[read_start + offset..read_start + offset + chunk_len];
+        if let Some(hit) = find(chunk) {
+            *scanned += hit as u32;
+            return ScanOutcome::Match((offset + hit) as i32, chunk[hit].value());
+        }
+        offset += chunk_len;
+        if chunk_len == rem_to_poll {
+            *scanned = 0;
+            if poll() {
+                return ScanOutcome::Interrupted;
+            }
+        } else {
+            *scanned += chunk_len as u32;
+        }
+    }
+    ScanOutcome::NoMatch(steps as i32, subject[read_start + steps - 1].value())
+}
+
+/// Bounds-hoisted, chunked strided (`advance_by >= 2`) bit-table scan with register-resident
+/// 128-bit bitset and exact `scanned` / `SCAN_POLL_UNITS` accounting.
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+fn scan_strided_bit_table<C: Char>(
+    subject: &[C],
+    first_read: usize,
+    last_read: usize,
+    steps: usize,
+    advance_by: i32,
+    table: &[u8; BIT_TABLE_BYTES],
+    scanned: &mut u32,
+    poll: &mut dyn FnMut() -> bool,
+) -> ScanOutcome {
+    let adv = advance_by as usize;
+    let (t_lo, t_hi) = crate::simd::u8x16_words(table);
+    let non_empty = t_lo != 0 || t_hi != 0;
+    let mut done = 0usize;
+    while done < steps {
+        let rem_to_poll = (SCAN_POLL_UNITS - *scanned) as usize;
+        let chunk_steps = (steps - done).min(rem_to_poll);
+        if non_empty {
+            let chunk_start = first_read + done * adv;
+            let chunk_end = chunk_start + (chunk_steps - 1) * adv + 1;
+            let chunk = &subject[chunk_start..chunk_end];
+            for (j, &unit) in chunk.iter().step_by(adv).enumerate() {
+                let c = unit.value();
+                let word = if (c & 64) == 0 { t_lo } else { t_hi };
+                if ((word >> (c & 63)) & 1) != 0 {
+                    *scanned += j as u32;
+                    return ScanOutcome::Match(((done + j) as i32) * advance_by, c);
+                }
+            }
+        }
+        done += chunk_steps;
+        if chunk_steps == rem_to_poll {
+            *scanned = 0;
+            if poll() {
+                return ScanOutcome::Interrupted;
+            }
+        } else {
+            *scanned += chunk_steps as u32;
+        }
+    }
+    ScanOutcome::NoMatch((steps as i32) * advance_by, subject[last_read].value())
 }
 
 /// V8 `IndexIsInBounds`: `0 <= index < length`.
@@ -781,6 +1032,25 @@ pub fn run<C: Char>(
                 let advance_by = op!(SkipUntilChar, 1, rd_i16);
                 let character = op!(SkipUntilChar, 2, rd_u16);
                 let bounds = op!(SkipUntilChar, 3, rd_i32);
+                if let Some((read_start, steps)) =
+                    fast_scan_range(current, cp_offset, advance_by, bounds, length)
+                {
+                    match scan_chunked(subject, read_start, steps, poll, |chunk| {
+                        C::find_char(chunk, character)
+                    }) {
+                        ScanOutcome::Match(adv, ch) => {
+                            set_current!(current + adv);
+                            current_char = ch;
+                            jump!(op!(SkipUntilChar, 4, rd_u32));
+                        }
+                        ScanOutcome::NoMatch(adv, ch) => {
+                            set_current!(current + adv);
+                            current_char = ch;
+                            jump!(op!(SkipUntilChar, 5, rd_u32));
+                        }
+                        ScanOutcome::Interrupted => return Outcome::Interrupted,
+                    }
+                }
                 let mut scanned = 0u32;
                 while in_bounds(current, bounds, length) {
                     current_char = at(subject, current.wrapping_add(cp_offset));
@@ -798,6 +1068,25 @@ pub fn run<C: Char>(
                 let character = op!(SkipUntilCharAnd, 2, rd_u16);
                 let mask = op!(SkipUntilCharAnd, 3, rd_u32);
                 let bounds = op!(SkipUntilCharAnd, 4, rd_i32);
+                if let Some((read_start, steps)) =
+                    fast_scan_range(current, cp_offset, advance_by, bounds, length)
+                {
+                    match scan_chunked(subject, read_start, steps, poll, |chunk| {
+                        C::find_char_and(chunk, character, mask)
+                    }) {
+                        ScanOutcome::Match(adv, ch) => {
+                            set_current!(current + adv);
+                            current_char = ch;
+                            jump!(op!(SkipUntilCharAnd, 5, rd_u32));
+                        }
+                        ScanOutcome::NoMatch(adv, ch) => {
+                            set_current!(current + adv);
+                            current_char = ch;
+                            jump!(op!(SkipUntilCharAnd, 6, rd_u32));
+                        }
+                        ScanOutcome::Interrupted => return Outcome::Interrupted,
+                    }
+                }
                 let mut scanned = 0u32;
                 while in_bounds(current, bounds, length) {
                     current_char = at(subject, current.wrapping_add(cp_offset));
@@ -814,6 +1103,52 @@ pub fn run<C: Char>(
                 let advance_by = op!(SkipUntilBitInTable, 1, rd_i16);
                 let table = op!(SkipUntilBitInTable, 2, rd_table);
                 let bounds = op!(SkipUntilBitInTable, 3, rd_i32);
+                if let Some((read_start, steps)) =
+                    fast_scan_range(current, cp_offset, advance_by, bounds, length)
+                {
+                    match scan_chunked(subject, read_start, steps, poll, |chunk| {
+                        C::find_bit_in_table(chunk, table)
+                    }) {
+                        ScanOutcome::Match(adv, ch) => {
+                            set_current!(current + adv);
+                            current_char = ch;
+                            jump!(op!(SkipUntilBitInTable, 4, rd_u32));
+                        }
+                        ScanOutcome::NoMatch(adv, ch) => {
+                            set_current!(current + adv);
+                            current_char = ch;
+                            jump!(op!(SkipUntilBitInTable, 5, rd_u32));
+                        }
+                        ScanOutcome::Interrupted => return Outcome::Interrupted,
+                    }
+                }
+                if let Some((first_read, last_read, steps)) =
+                    fast_scan_strided_range(current, cp_offset, advance_by, bounds, length)
+                {
+                    let mut scanned = 0u32;
+                    match scan_strided_bit_table(
+                        subject,
+                        first_read,
+                        last_read,
+                        steps,
+                        advance_by,
+                        table,
+                        &mut scanned,
+                        poll,
+                    ) {
+                        ScanOutcome::Match(adv, ch) => {
+                            set_current!(current + adv);
+                            current_char = ch;
+                            jump!(op!(SkipUntilBitInTable, 4, rd_u32));
+                        }
+                        ScanOutcome::NoMatch(adv, ch) => {
+                            set_current!(current + adv);
+                            current_char = ch;
+                            jump!(op!(SkipUntilBitInTable, 5, rd_u32));
+                        }
+                        ScanOutcome::Interrupted => return Outcome::Interrupted,
+                    }
+                }
                 let mut scanned = 0u32;
                 while in_bounds(current, bounds, length) {
                     current_char = at(subject, current.wrapping_add(cp_offset));
@@ -831,6 +1166,25 @@ pub fn run<C: Char>(
                 let character = op!(SkipUntilGtOrNotBitInTable, 2, rd_u16);
                 let table = op!(SkipUntilGtOrNotBitInTable, 3, rd_table);
                 let bounds = op!(SkipUntilGtOrNotBitInTable, 4, rd_i32);
+                if let Some((read_start, steps)) =
+                    fast_scan_range(current, cp_offset, advance_by, bounds, length)
+                {
+                    match scan_chunked(subject, read_start, steps, poll, |chunk| {
+                        C::find_gt_or_not_bit_in_table(chunk, character, table)
+                    }) {
+                        ScanOutcome::Match(adv, ch) => {
+                            set_current!(current + adv);
+                            current_char = ch;
+                            jump!(op!(SkipUntilGtOrNotBitInTable, 5, rd_u32));
+                        }
+                        ScanOutcome::NoMatch(adv, ch) => {
+                            set_current!(current + adv);
+                            current_char = ch;
+                            jump!(op!(SkipUntilGtOrNotBitInTable, 6, rd_u32));
+                        }
+                        ScanOutcome::Interrupted => return Outcome::Interrupted,
+                    }
+                }
                 let mut scanned = 0u32;
                 while in_bounds(current, bounds, length) {
                     current_char = at(subject, current.wrapping_add(cp_offset));
@@ -848,6 +1202,25 @@ pub fn run<C: Char>(
                 let char1 = op!(SkipUntilCharOrChar, 2, rd_u16);
                 let char2 = op!(SkipUntilCharOrChar, 3, rd_u16);
                 let bounds = op!(SkipUntilCharOrChar, 4, rd_i32);
+                if let Some((read_start, steps)) =
+                    fast_scan_range(current, cp_offset, advance_by, bounds, length)
+                {
+                    match scan_chunked(subject, read_start, steps, poll, |chunk| {
+                        C::find_char_or_char(chunk, char1, char2)
+                    }) {
+                        ScanOutcome::Match(adv, ch) => {
+                            set_current!(current + adv);
+                            current_char = ch;
+                            jump!(op!(SkipUntilCharOrChar, 5, rd_u32));
+                        }
+                        ScanOutcome::NoMatch(adv, ch) => {
+                            set_current!(current + adv);
+                            current_char = ch;
+                            jump!(op!(SkipUntilCharOrChar, 6, rd_u32));
+                        }
+                        ScanOutcome::Interrupted => return Outcome::Interrupted,
+                    }
+                }
                 let mut scanned = 0u32;
                 while in_bounds(current, bounds, length) {
                     current_char = at(subject, current.wrapping_add(cp_offset));
@@ -906,13 +1279,59 @@ pub fn run<C: Char>(
                 loop {
                     // bc0: SkipUntilBitInTable (V8 checks the bounds with its cp_offset);
                     // on_match and on_no_match both go to bc1.
-                    while in_bounds(current, bc0_cp_offset, length) {
-                        current_char = at(subject, current.wrapping_add(bc0_cp_offset));
-                        if check_bit_in_table(current_char, bc0_table) {
-                            break;
+                    if let Some((read_start, steps)) = fast_scan_range(
+                        current,
+                        bc0_cp_offset,
+                        bc0_advance_by,
+                        bc0_cp_offset,
+                        length,
+                    ) {
+                        match scan_chunked_with_scanned(
+                            subject,
+                            read_start,
+                            steps,
+                            &mut scanned,
+                            poll,
+                            |chunk| C::find_bit_in_table(chunk, bc0_table),
+                        ) {
+                            ScanOutcome::Match(adv, ch) | ScanOutcome::NoMatch(adv, ch) => {
+                                set_current!(current + adv);
+                                current_char = ch;
+                            }
+                            ScanOutcome::Interrupted => return Outcome::Interrupted,
                         }
-                        set_current!(current.wrapping_add(bc0_advance_by));
-                        scan_tick!(scanned);
+                    } else if let Some((first_read, last_read, steps)) = fast_scan_strided_range(
+                        current,
+                        bc0_cp_offset,
+                        bc0_advance_by,
+                        bc0_cp_offset,
+                        length,
+                    ) {
+                        match scan_strided_bit_table(
+                            subject,
+                            first_read,
+                            last_read,
+                            steps,
+                            bc0_advance_by,
+                            bc0_table,
+                            &mut scanned,
+                            poll,
+                        ) {
+                            ScanOutcome::Match(adv, ch) | ScanOutcome::NoMatch(adv, ch) => {
+                                set_current!(current + adv);
+                                current_char = ch;
+                            }
+                            ScanOutcome::Interrupted => return Outcome::Interrupted,
+                        }
+                    } else {
+                        while in_bounds(current, bc0_cp_offset, length) {
+                            current_char = at(subject, current.wrapping_add(bc0_cp_offset));
+                            if check_bit_in_table(current_char, bc0_table) {
+                                break;
+                            }
+                            set_current!(current.wrapping_add(bc0_advance_by));
+                            scan_tick!(scanned);
+                        }
                     }
                     // bc1: Load4CurrentChars.
                     if !in_bounds(current, bc1_bounds, length) {

@@ -1050,3 +1050,418 @@ pub(crate) fn guarded<T: Send + 'static>(
         }
     }
 }
+
+/// Builds a fused `SkipUntil*` bytecode that checks `current_char` at both `on_match` and
+/// `on_no_match` (verifying `FLAG_LOADS_CC`), returning `Match` iff `current_char` equals
+/// `expect_match_cc` on match (with capture 0 = `[current, current]`) or `expect_nomatch_cc` on
+/// no-match (with capture 0 = `[current, current + 1]`? No, capture 0 = `[0, current]` vs `[1, current]`).
+fn make_skip_test_code(
+    one_byte: bool,
+    cp_offset: i32,
+    advance_by: i32,
+    bounds_check_offset: Option<i32>,
+    expect_match_cc: Option<u32>,
+    expect_nomatch_cc: Option<u32>,
+    kind: &str,
+) -> Code {
+    let mut g = BytecodeGenerator::new(one_byte);
+    let top = g.new_label();
+    let on_match = g.new_label();
+    let on_no_match = g.new_label();
+    let fail = g.new_label();
+
+    let mut table = [0u8; 128];
+    for b in *b"xyz" {
+        table[usize::from(b)] = 1;
+    }
+    let mut keep_table = [0u8; 128];
+    for b in *b"abc" {
+        keep_table[usize::from(b)] = 1;
+    }
+
+    g.push_backtrack(fail);
+    g.bind(top);
+    g.load_current_character(cp_offset, Some(on_no_match), true, 1, bounds_check_offset);
+    match kind {
+        "char" => {
+            g.check_character(u32::from(b'x'), Some(on_match));
+            g.advance_current_position(advance_by);
+            g.go_to(Some(top));
+        }
+        "char_and" => {
+            // Matches 'x' (0x78) or 'X' (0x58) via mask 0xDF -> 0x58
+            g.check_character_after_and(0x58, 0xDF, Some(on_match));
+            g.advance_current_position(advance_by);
+            g.go_to(Some(top));
+        }
+        "char_or" => {
+            g.check_character(u32::from(b'x'), Some(on_match));
+            g.check_character(u32::from(b'y'), Some(on_match));
+            g.advance_current_position(advance_by);
+            g.go_to(Some(top));
+        }
+        "bit_table" => {
+            g.check_bit_in_table(&table, Some(on_match));
+            g.advance_current_position(advance_by);
+            g.go_to(Some(top));
+        }
+        "gt_or_not_bit" => {
+            // Skip while <= 0x7F and in keep_table {'a','b','c'}.
+            let cont = g.new_label();
+            let hit = g.new_label();
+            g.check_character_gt(0x7F, Some(hit));
+            g.check_bit_in_table(&keep_table, Some(cont));
+            g.go_to(Some(hit));
+            g.bind(cont);
+            g.advance_current_position(advance_by);
+            g.go_to(Some(top));
+            g.bind(hit);
+            g.go_to(Some(on_match));
+        }
+        other => panic!("unknown kind {other}"),
+    }
+
+    g.bind(on_match);
+    if let Some(cc) = expect_match_cc {
+        g.check_not_character(cc, Some(fail));
+    }
+    g.set_register(0, 1);
+    g.write_current_position_to_register(1, 0);
+    g.succeed();
+
+    g.bind(on_no_match);
+    if let Some(cc) = expect_nomatch_cc {
+        g.check_not_character(cc, Some(fail));
+    }
+    g.set_register(0, 0);
+    g.write_current_position_to_register(1, 0);
+    g.succeed();
+
+    g.bind(fail);
+    g.fail();
+
+    let code = g.finish(2, 0, true);
+    verify(&code).expect("valid");
+    code
+}
+
+#[test]
+fn skip_until_cross_64kib_poll_counts_and_loads_cc() {
+    let chunk = interpreter::SCAN_POLL_UNITS as usize;
+    assert_eq!(chunk, 65_536);
+
+    let cases: [(&str, Bytecode, u16, u16); 5] = [
+        (
+            "char",
+            Bytecode::SkipUntilChar,
+            u16::from(b'a'),
+            u16::from(b'x'),
+        ),
+        (
+            "char_and",
+            Bytecode::SkipUntilCharAnd,
+            u16::from(b'a'),
+            u16::from(b'x'),
+        ),
+        (
+            "char_or",
+            Bytecode::SkipUntilCharOrChar,
+            u16::from(b'a'),
+            u16::from(b'y'),
+        ),
+        (
+            "bit_table",
+            Bytecode::SkipUntilBitInTable,
+            u16::from(b'a'),
+            u16::from(b'z'),
+        ),
+        (
+            "gt_or_not_bit",
+            Bytecode::SkipUntilGtOrNotBitInTable,
+            u16::from(b'a'),
+            u16::from(b'z'),
+        ),
+    ];
+
+    for one_byte in [true, false] {
+        for (kind, expected_bc, miss_ch, hit_ch) in cases {
+            let code = make_skip_test_code(
+                one_byte,
+                0,
+                1,
+                None,
+                Some(u32::from(hit_ch)),
+                Some(u32::from(b'b')),
+                kind,
+            );
+            assert!(
+                code.bytecodes().iter().any(|&(_, b)| b == expected_bc),
+                "expected {} for {kind} (one_byte={one_byte}):\n{}",
+                expected_bc.name(),
+                code.disassemble()
+            );
+
+            // 1. Exact no-match poll counts at 65_535, 65_536, 65_537, 131_072 (+ FLAG_LOADS_CC last unit = 'b').
+            for (len, want_polls) in [
+                (chunk - 1, 1usize),
+                (chunk, 2),
+                (chunk + 1, 2),
+                (2 * chunk, 3),
+            ] {
+                let mut subject = vec![miss_ch; len];
+                subject[len - 1] = u16::from(b'b'); // still a miss, proves last unit loaded into current_char!
+                let mut calls = 0usize;
+                let (outcome, regs) = interpret(&code, &subject, 0, Limits::default(), &mut || {
+                    calls += 1;
+                    false
+                });
+                assert_eq!(
+                    (outcome, calls, regs[0], regs[1]),
+                    (Outcome::Match, want_polls, 0, len as i32),
+                    "{kind} one_byte={one_byte} no-match len={len}"
+                );
+            }
+
+            // 2. Interrupt fires at exact poll #2 on len == 65_536 and poll #3 on len == 131_072.
+            for (len, stop_at) in [(chunk, 2usize), (2 * chunk, 3)] {
+                let subject = vec![miss_ch; len];
+                let mut calls = 0usize;
+                let (outcome, _) = interpret(&code, &subject, 0, Limits::default(), &mut || {
+                    calls += 1;
+                    calls == stop_at
+                });
+                assert_eq!(
+                    (outcome, calls),
+                    (Outcome::Interrupted, stop_at),
+                    "{kind} one_byte={one_byte} interrupt len={len}"
+                );
+            }
+
+            // 3. Match at offset 65_535 (65,536th unit): 0 scan polls (total 1), raw `hit_ch` in current_char.
+            let mut s1 = vec![miss_ch; chunk];
+            s1[chunk - 1] = hit_ch;
+            let mut calls = 0usize;
+            let (outcome, regs) = interpret(&code, &s1, 0, Limits::default(), &mut || {
+                calls += 1;
+                false
+            });
+            assert_eq!(
+                (outcome, calls, regs[0], regs[1]),
+                (Outcome::Match, 1, 1, (chunk - 1) as i32),
+                "{kind} one_byte={one_byte} match at 65535"
+            );
+
+            // 4. Match at offset 65_536 (65,537th unit): 1 scan poll (total 2), and interrupt at poll #2
+            //    stops BEFORE seeing the match.
+            let mut s2 = vec![miss_ch; chunk + 1];
+            s2[chunk] = hit_ch;
+            let mut calls = 0usize;
+            let (outcome, regs) = interpret(&code, &s2, 0, Limits::default(), &mut || {
+                calls += 1;
+                false
+            });
+            assert_eq!(
+                (outcome, calls, regs[0], regs[1]),
+                (Outcome::Match, 2, 1, chunk as i32),
+                "{kind} one_byte={one_byte} match at 65536"
+            );
+            let mut calls = 0usize;
+            let (outcome, _) = interpret(&code, &s2, 0, Limits::default(), &mut || {
+                calls += 1;
+                calls == 2
+            });
+            assert_eq!(
+                (outcome, calls),
+                (Outcome::Interrupted, 2),
+                "{kind} one_byte={one_byte} interrupt before match at 65536"
+            );
+
+            // 5. Zero-step no-match preserves pre-existing current_char ('\n' at start == 0).
+            let code0 =
+                make_skip_test_code(one_byte, 0, 1, None, None, Some(u32::from(b'\n')), kind);
+            let (outcome, regs) = interpret(&code0, &[], 0, Limits::default(), &mut never);
+            assert_eq!(
+                (outcome, regs[0], regs[1]),
+                (Outcome::Match, 0, 0),
+                "{kind} one_byte={one_byte} zero-step preserves current_char"
+            );
+        }
+
+        // 6. Strided SkipUntilBitInTable (advance_by = 3): exact poll counts & FLAG_LOADS_CC.
+        let strided = make_skip_test_code(
+            one_byte,
+            2,
+            3,
+            Some(2),
+            Some(u32::from(b'z')),
+            Some(u32::from(b'b')),
+            "bit_table",
+        );
+        assert!(
+            strided
+                .bytecodes()
+                .iter()
+                .any(|&(_, b)| b == Bytecode::SkipUntilBitInTable)
+        );
+        for (steps, want_polls) in [(chunk - 1, 1usize), (chunk, 2), (chunk + 1, 2)] {
+            let len = steps * 3;
+            let mut subject = vec![u16::from(b'a'); len];
+            subject[len - 1] = u16::from(b'b'); // last read index = 2 + (steps - 1) * 3 = len - 1
+            let mut calls = 0usize;
+            let (outcome, regs) = interpret(&strided, &subject, 0, Limits::default(), &mut || {
+                calls += 1;
+                false
+            });
+            assert_eq!(
+                (outcome, calls, regs[0], regs[1]),
+                (Outcome::Match, want_polls, 0, len as i32),
+                "strided one_byte={one_byte} no-match steps={steps}"
+            );
+        }
+        // Strided match at step 65_535 (0 scan polls) vs step 65_536 (1 scan poll).
+        let mut s = vec![u16::from(b'a'); (chunk + 1) * 3];
+        s[(chunk - 1) * 3 + 2] = u16::from(b'z');
+        let mut calls = 0usize;
+        let (outcome, regs) = interpret(&strided, &s, 0, Limits::default(), &mut || {
+            calls += 1;
+            false
+        });
+        assert_eq!(
+            (outcome, calls, regs[0], regs[1]),
+            (Outcome::Match, 1, 1, ((chunk - 1) * 3) as i32),
+            "strided match at step 65535"
+        );
+        s[(chunk - 1) * 3 + 2] = u16::from(b'a');
+        s[chunk * 3 + 2] = u16::from(b'z');
+        let mut calls = 0usize;
+        let (outcome, regs) = interpret(&strided, &s, 0, Limits::default(), &mut || {
+            calls += 1;
+            false
+        });
+        assert_eq!(
+            (outcome, calls, regs[0], regs[1]),
+            (Outcome::Match, 2, 1, (chunk * 3) as i32),
+            "strided match at step 65536"
+        );
+
+        // 7. Fallback for advance_by <= 0 (advance_by = 0 infinite loop interrupts at poll #2;
+        //    advance_by = -1 scans backward).
+        let loop0 = make_skip_test_code(one_byte, 0, 0, None, None, None, "char");
+        let mut calls = 0usize;
+        let (outcome, _) = interpret(&loop0, &units("aaaa"), 0, Limits::default(), &mut || {
+            calls += 1;
+            calls == 2
+        });
+        assert_eq!((outcome, calls), (Outcome::Interrupted, 2));
+
+        let back = make_skip_test_code(one_byte, 0, -1, None, Some(u32::from(b'x')), None, "char");
+        let (outcome, regs) = interpret(&back, &units("axaaa"), 4, Limits::default(), &mut never);
+        assert_eq!((outcome, regs[0], regs[1]), (Outcome::Match, 1, 1));
+    }
+
+    // 8. SkipUntilOneOfMasked3 (both bc0_adv = 1 SIMD and bc0_adv = 3 strided):
+    //    verify exact persistent `scanned` poll count across bc0 + bc3 loop!
+    for bc0_adv in [1i32, 3] {
+        let mut g = BytecodeGenerator::new(true);
+        let bc0 = g.new_label();
+        let bc1 = g.new_label();
+        let bc3 = g.new_label();
+        let bc4 = g.new_label();
+        let m1 = g.new_label();
+        let m2 = g.new_label();
+        let fail = g.new_label();
+        let mut tbl = [0u8; 128];
+        tbl[usize::from(b'a')] = 1;
+        tbl[usize::from(b'b')] = 1;
+        tbl[usize::from(b'c')] = 1;
+
+        let c_aaaa = u32::from_le_bytes(*b"aaaa");
+        let c_bbbb = u32::from_le_bytes(*b"bbbb");
+        let c_cccc = u32::from_le_bytes(*b"cccc");
+
+        g.push_backtrack(fail);
+        g.bind(bc0);
+        g.skip_until_bit_in_table(0, &tbl, bc0_adv, 0, Some(bc1), Some(bc1));
+        g.bind(bc1);
+        g.load_current_character(0, Some(fail), true, 4, None);
+        g.check_character_after_and(0x6060_6060, 0xFCFC_FCFC, Some(bc4)); // matches aaaa/bbbb/cccc -> AndCheck4Chars
+        g.bind(bc3);
+        g.advance_current_position(1);
+        g.go_to(Some(bc0));
+        g.bind(bc4);
+        g.load_current_character(0, Some(bc3), true, 4, None);
+        g.check_character_after_and(c_aaaa, 0xFFFF_FFFF, Some(m1));
+        g.check_character_after_and(c_bbbb, 0xFFFF_FFFF, Some(m2));
+        g.check_not_character_after_and(c_cccc, 0xFFFF_FFFF, Some(bc3));
+        // fallthrough = m3 ('cccc')
+        g.set_register(0, 3);
+        g.write_current_position_to_register(1, 0);
+        g.succeed();
+        g.bind(m1);
+        g.set_register(0, 1);
+        g.write_current_position_to_register(1, 0);
+        g.succeed();
+        g.bind(m2);
+        g.set_register(0, 2);
+        g.write_current_position_to_register(1, 0);
+        g.succeed();
+        g.bind(fail);
+        g.fail();
+
+        let code_m3 = g.finish(2, 0, true);
+        verify(&code_m3).expect("valid SkipUntilOneOfMasked3");
+        assert!(
+            code_m3
+                .bytecodes()
+                .iter()
+                .any(|&(_, b)| b == Bytecode::SkipUntilOneOfMasked3),
+            "expected SkipUntilOneOfMasked3 (bc0_adv={bc0_adv}):\n{}",
+            code_m3.disassemble()
+        );
+
+        // Build a subject where bc0 + bc3 together do EXACTLY `65_535` ticks (1 poll total) vs
+        // `65_536` ticks (2 polls total) before matching "bbbb"!
+        // With bc0_adv == 1: each non-'a'/'b'/'c' byte is 1 bc0 tick; each false-positive 'a'
+        // is 1 bc3 tick (advancing by 1). So total ticks before index `hit_pos` == `hit_pos`!
+        // With bc0_adv == 3: put a single false-positive 'a' at index 3*k1 (takes k1 bc0 ticks
+        // + 1 bc3 tick advancing to 3*k1 + 1), then another `k2` bc0 ticks advancing by 3 to
+        // `3*k1 + 1 + 3*k2` where "bbbb" starts -> total ticks = k1 + 1 + k2!
+        if bc0_adv == 1 {
+            for (hit_pos, want_polls) in [(chunk - 1, 1usize), (chunk, 2)] {
+                let mut s = vec![u16::from(b'z'); hit_pos + 10];
+                s[17] = u16::from(b'a'); // false positive -> enters bc3, persists `scanned`
+                s[hit_pos - 5] = u16::from(b'a');
+                s[hit_pos..hit_pos + 4].fill(u16::from(b'b'));
+                let mut calls = 0usize;
+                let (outcome, regs) = interpret(&code_m3, &s, 0, Limits::default(), &mut || {
+                    calls += 1;
+                    false
+                });
+                assert_eq!(
+                    (outcome, calls, regs[0], regs[1]),
+                    (Outcome::Match, want_polls, 2, hit_pos as i32),
+                    "SkipUntilOneOfMasked3 bc0_adv=1 hit_pos={hit_pos}"
+                );
+            }
+        } else {
+            let k1 = 100usize;
+            for (total_ticks, want_polls) in [(chunk - 1, 1usize), (chunk, 2)] {
+                let k2 = total_ticks - k1 - 1;
+                let hit_pos = 3 * k1 + 1 + 3 * k2;
+                let mut s = vec![u16::from(b'z'); hit_pos + 10];
+                s[3 * k1] = u16::from(b'a'); // false positive at step k1 -> bc3 advances by 1
+                s[hit_pos..hit_pos + 4].fill(u16::from(b'b'));
+                let mut calls = 0usize;
+                let (outcome, regs) = interpret(&code_m3, &s, 0, Limits::default(), &mut || {
+                    calls += 1;
+                    false
+                });
+                assert_eq!(
+                    (outcome, calls, regs[0], regs[1]),
+                    (Outcome::Match, want_polls, 2, hit_pos as i32),
+                    "SkipUntilOneOfMasked3 bc0_adv=3 total_ticks={total_ticks}"
+                );
+            }
+        }
+    }
+}
