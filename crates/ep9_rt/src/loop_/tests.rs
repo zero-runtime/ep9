@@ -882,3 +882,146 @@ fn on_idle_runs_before_blocking_poll_only() {
         assert_eq!(idled, 1, "blocking wait must trigger on_idle once");
     }
 }
+
+/// Contiguous `Task::Io` entries from a single POLL pass are handed to `TurnHost::run_io_batch`
+/// as one slice; non-Io tasks split batches cleanly; `Stop::Exit` and `terminated()` stop
+/// dispatch before later batches run.
+#[test]
+fn io_tasks_from_one_poll_are_grouped_into_contiguous_batches() {
+    struct BatchRec {
+        events: Vec<String>,
+        exit_on_batch: Option<usize>,
+        terminate_after_completion: bool,
+        saw_completion: bool,
+        batches: usize,
+    }
+    impl TurnHost for BatchRec {
+        fn run_task(&mut self, task: Task) -> Turn {
+            match task {
+                Task::Completion { op, .. } => {
+                    self.saw_completion = true;
+                    self.events.push(format!("completion:{op}"));
+                }
+                other => self.events.push(format!("task:{other:?}")),
+            }
+            Turn::Continue
+        }
+
+        fn run_io_batch(&mut self, tasks: &[Task]) -> Option<Stop> {
+            self.batches += 1;
+            let items: Vec<String> = tasks
+                .iter()
+                .map(|t| match *t {
+                    Task::Io { handle, token } => format!("{handle}:{token}"),
+                    _ => "?".to_string(),
+                })
+                .collect();
+            self.events.push(format!("batch:[{}]", items.join(",")));
+            if self.exit_on_batch == Some(self.batches) {
+                return Some(Stop::Exit(9));
+            }
+            None
+        }
+
+        fn terminated(&mut self) -> bool {
+            self.terminate_after_completion && self.saw_completion
+        }
+    }
+
+    // 1. Two contiguous Io batches split by a Completion.
+    let lp = Loop::new(Box::new(TestClock::new()), Box::new(ParkReactor::new()));
+    lp.begin_op();
+    let w = lp.waker();
+    w.post(Task::Io {
+        handle: 1,
+        token: 10,
+    });
+    w.post(Task::Io {
+        handle: 2,
+        token: 20,
+    });
+    w.post(Task::Io {
+        handle: 3,
+        token: 30,
+    });
+    w.post(Task::Completion {
+        op: 7,
+        result: Ok(0),
+    });
+    w.post(Task::Io {
+        handle: 4,
+        token: 40,
+    });
+    w.post(Task::Io {
+        handle: 5,
+        token: 50,
+    });
+    let mut h = BatchRec {
+        events: Vec::new(),
+        exit_on_batch: None,
+        terminate_after_completion: false,
+        saw_completion: false,
+        batches: 0,
+    };
+    assert_eq!(lp.run(&mut h, RunMode::Default), Stop::Done);
+    assert_eq!(
+        h.events,
+        [
+            "batch:[1:10,2:20,3:30]",
+            "completion:7",
+            "batch:[4:40,5:50]"
+        ]
+    );
+
+    // 2. Exit from the first Io batch stops before the completion and second batch.
+    let lp = Loop::new(Box::new(TestClock::new()), Box::new(ParkReactor::new()));
+    lp.begin_op();
+    let w = lp.waker();
+    w.post(Task::Io {
+        handle: 1,
+        token: 1,
+    });
+    w.post(Task::Completion {
+        op: 8,
+        result: Ok(0),
+    });
+    w.post(Task::Io {
+        handle: 2,
+        token: 2,
+    });
+    let mut h = BatchRec {
+        events: Vec::new(),
+        exit_on_batch: Some(1),
+        terminate_after_completion: false,
+        saw_completion: false,
+        batches: 0,
+    };
+    assert_eq!(lp.run(&mut h, RunMode::Default), Stop::Exit(9));
+    assert_eq!(h.events, ["batch:[1:1]"]);
+
+    // 3. Termination set during the completion prevents the trailing Io batch from running.
+    let lp = Loop::new(Box::new(TestClock::new()), Box::new(ParkReactor::new()));
+    lp.begin_op();
+    let w = lp.waker();
+    w.post(Task::Io {
+        handle: 1,
+        token: 1,
+    });
+    w.post(Task::Completion {
+        op: 9,
+        result: Ok(0),
+    });
+    w.post(Task::Io {
+        handle: 2,
+        token: 2,
+    });
+    let mut h = BatchRec {
+        events: Vec::new(),
+        exit_on_batch: None,
+        terminate_after_completion: true,
+        saw_completion: false,
+        batches: 0,
+    };
+    assert_eq!(lp.run(&mut h, RunMode::Default), Stop::Terminated);
+    assert_eq!(h.events, ["batch:[1:1]", "completion:9"]);
+}

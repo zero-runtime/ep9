@@ -89,7 +89,7 @@ fn flow(
             let keep = http.asked(id, seq).expect("waits").keep_alive;
             out.extend_from_slice(format!("{};", seen.borrow().len()).as_bytes());
             http.answered(id, !keep);
-            let next = http.after_answer(id, Instant::now(), &mut out);
+            let next = http.after_answer(id, Instant::now, &mut out);
             drop(http);
             match next.expect("it has its answer") {
                 Next::Ready(s) => {
@@ -326,7 +326,7 @@ impl Bare {
         self.http.answered(id, false);
         let t = self.at(ms);
         self.http
-            .after_answer(id, t, &mut self.wrote)
+            .after_answer(id, || t, &mut self.wrote)
             .expect("an answer")
     }
 
@@ -385,7 +385,7 @@ fn a_stale_request_name_gives_nothing() {
     assert_eq!(b.http.header(1, 0, 0), Err(Gone));
     b.http.answered(1, false);
     let t = b.at(0);
-    assert_eq!(b.http.after_answer(1, t, &mut Vec::new()), None);
+    assert_eq!(b.http.after_answer(1, || t, &mut Vec::new()), None);
     // The id comes again: the old name does not fit the new request.
     assert!(b.accept(1, 0));
     assert_eq!(b.feed(1, GET, 0), Fed::Ready(1));
@@ -424,7 +424,7 @@ fn a_stopping_server_drains() {
     b.http.answered(2, true);
     let t = b.at(0);
     assert_eq!(
-        b.http.after_answer(2, t, &mut b.wrote),
+        b.http.after_answer(2, || t, &mut b.wrote),
         Some(Next::Refused),
         "the second pipelined request does not run"
     );
@@ -433,7 +433,10 @@ fn a_stopping_server_drains() {
     assert!(b.http.begin(3, 0));
     assert!(!b.http.asked(3, 0).expect("waits").keep_alive);
     b.http.answered(3, true);
-    assert_eq!(b.http.after_answer(3, t, &mut b.wrote), Some(Next::Refused));
+    assert_eq!(
+        b.http.after_answer(3, || t, &mut b.wrote),
+        Some(Next::Refused)
+    );
     assert!(b.http.least_timeout().is_some(), "connections are open");
     for id in 1..=3 {
         b.http.closed(id);
@@ -600,5 +603,130 @@ fn http_1_0_uses_the_host_of_the_server() {
             head_only: true,
             keep_alive: false
         })
+    );
+}
+
+/// Deterministic, zero-sleep verification that `Http::after_answer` stamps `open.since` from its
+/// completion-time `now` closure (both for sub-50 ms and longer idle timeouts) and skips calling
+/// `now` when the request is unanswered or a pipelined request is immediately ready.
+#[test]
+fn after_answer_stamps_idle_timer_at_completion_time() {
+    let t0 = Instant::now();
+    let mut http = Http::default();
+    let sid_short = http.add_server(ServerOptions {
+        host: "127.0.0.1".into(),
+        limits: Limits::default(),
+        header_timeout: Duration::from_secs(60),
+        idle_timeout: Duration::from_millis(35),
+    });
+    let sid_med = http.add_server(ServerOptions {
+        host: "127.0.0.1".into(),
+        limits: Limits::default(),
+        header_timeout: Duration::from_secs(60),
+        idle_timeout: Duration::from_millis(150),
+    });
+    let mut out = Vec::new();
+
+    // 1. Sub-50 ms idleTimeout (35 ms) with a 42 ms handler: entry-time deadline (35 ms) has
+    //    passed, but completion-time deadline (42 + 35 = 77 ms) keeps the connection open at 50 ms
+    //    and closes at 77 ms.
+    assert!(http.accept(1, sid_short, t0));
+    assert_eq!(
+        http.feed(1, GET, || t0, &mut |b| out.extend_from_slice(b)),
+        Fed::Ready(0)
+    );
+    assert!(http.begin(1, 0));
+    // Unanswered request: `after_answer` returns None without invoking `now`.
+    assert_eq!(
+        http.after_answer(
+            1,
+            || panic!("must not read clock while unanswered"),
+            &mut out
+        ),
+        None
+    );
+    http.answered(1, false);
+    let t_after_short = t0 + Duration::from_millis(42);
+    assert_eq!(
+        http.after_answer(1, || t_after_short, &mut out),
+        Some(Next::Resume)
+    );
+    let mut ended = Vec::new();
+    http.sweep(
+        t0 + Duration::from_millis(50),
+        Duration::ZERO,
+        &mut |id, b| {
+            ended.push((id, b));
+        },
+    );
+    assert_eq!(ended, [], "must stay open past entry-time deadline");
+    http.sweep(
+        t0 + Duration::from_millis(76),
+        Duration::ZERO,
+        &mut |id, b| {
+            ended.push((id, b));
+        },
+    );
+    assert_eq!(
+        ended,
+        [],
+        "must stay open until full 35 ms after completion"
+    );
+    http.sweep(
+        t0 + Duration::from_millis(77),
+        Duration::ZERO,
+        &mut |id, b| {
+            ended.push((id, b));
+        },
+    );
+    assert_eq!(ended, [(1, b"".as_slice())]);
+
+    // 2. 150 ms idleTimeout with a 200 ms handler: stays open at 250 ms, closes at 360 ms.
+    assert!(http.accept(2, sid_med, t0));
+    assert_eq!(
+        http.feed(2, GET, || t0, &mut |b| out.extend_from_slice(b)),
+        Fed::Ready(0)
+    );
+    assert!(http.begin(2, 0));
+    http.answered(2, false);
+    let t_after_med = t0 + Duration::from_millis(200);
+    assert_eq!(
+        http.after_answer(2, || t_after_med, &mut out),
+        Some(Next::Resume)
+    );
+    ended.clear();
+    http.sweep(
+        t0 + Duration::from_millis(250),
+        Duration::ZERO,
+        &mut |id, b| {
+            ended.push((id, b));
+        },
+    );
+    assert_eq!(ended, []);
+    http.sweep(
+        t0 + Duration::from_millis(360),
+        Duration::ZERO,
+        &mut |id, b| {
+            ended.push((id, b));
+        },
+    );
+    assert_eq!(ended, [(2, b"".as_slice())]);
+
+    // 3. Pipelined request already buffered: `after_answer` returns Next::Ready without invoking `now`.
+    assert!(http.accept(3, sid_short, t0));
+    let two = [GET, GET].concat();
+    assert_eq!(
+        http.feed(3, &two, || t0, &mut |b| out.extend_from_slice(b)),
+        Fed::Ready(0)
+    );
+    assert!(http.begin(3, 0));
+    http.answered(3, false);
+    assert_eq!(
+        http.after_answer(
+            3,
+            || panic!("must not read clock for pipelined Ready"),
+            &mut out
+        ),
+        Some(Next::Ready(1))
     );
 }

@@ -18,7 +18,7 @@ use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
-use ep9_http::{Limits, imf_fixdate};
+use ep9_http::{FixDate, Limits, imf_fixdate};
 use ep9_vm::Local;
 
 use crate::net::http::{FIELD, ServerOptions};
@@ -63,6 +63,28 @@ fn run(code: &str, client: impl FnOnce(Output) + Send + 'static) -> Ran {
 
 /// [`run`] for any entry; `port`: the default-export rule.
 fn run_entry(entry: Entry, port: Option<u16>, client: impl FnOnce(Output) + Send + 'static) -> Ran {
+    run_entry_with(entry, port, |_| {}, client)
+}
+
+/// [`run`] with a setup hook invoked on the freshly created [`Runtime`] before `run_main`.
+fn run_with_setup(
+    code: &str,
+    setup: impl FnOnce(&mut Runtime) + Send + 'static,
+    client: impl FnOnce(Output) + Send + 'static,
+) -> Ran {
+    let entry = Entry::Eval {
+        code: code.to_string(),
+        kind: EntryKind::Auto,
+    };
+    run_entry_with(entry, None, setup, client)
+}
+
+fn run_entry_with(
+    entry: Entry,
+    port: Option<u16>,
+    setup: impl FnOnce(&mut Runtime) + Send + 'static,
+    client: impl FnOnce(Output) + Send + 'static,
+) -> Ran {
     let buf = Output::default();
     let opts = RuntimeOptions {
         entry,
@@ -76,6 +98,7 @@ fn run_entry(entry: Entry, port: Option<u16>, client: impl FnOnce(Output) + Send
         .stack_size(64 << 20)
         .spawn(move || {
             let mut rt = Runtime::new(opts).expect("a runtime");
+            setup(&mut rt);
             let term = rt.isolate().terminate_handle();
             let waker = rt.waker();
             let (end, life) = mpsc::channel::<()>();
@@ -106,6 +129,49 @@ fn run_entry(entry: Entry, port: Option<u16>, client: impl FnOnce(Output) + Send
         .join()
         .unwrap_or_else(|_| panic!("the client failed; the output:\n{}", ran.out));
     ran
+}
+
+fn test_sleep_ms<'s>(
+    _cx: &mut ep9_vm::Cx<'s>,
+    _this: Local<'s>,
+    args: ep9_vm::Args<'s>,
+    _new_target: Local<'s>,
+) -> ep9_vm::JsResult<Local<'s>> {
+    let ms = args.get(0).as_number().unwrap_or(0.0).max(0.0) as u64;
+    std::thread::sleep(Duration::from_millis(ms));
+    Ok(Local::undefined())
+}
+
+fn test_sleep_next_sec<'s>(
+    _cx: &mut ep9_vm::Cx<'s>,
+    _this: Local<'s>,
+    _args: ep9_vm::Args<'s>,
+    _new_target: Local<'s>,
+) -> ep9_vm::JsResult<Local<'s>> {
+    let start_sec = super::unix_duration().as_secs();
+    loop {
+        let d = super::unix_duration();
+        if d.as_secs() > start_sec && d.subsec_millis() >= 25 {
+            break;
+        }
+        let wait = if d.as_secs() <= start_sec {
+            Duration::from_nanos(1_000_000_000u64.saturating_sub(u64::from(d.subsec_nanos())))
+                + Duration::from_millis(25)
+        } else {
+            Duration::from_millis(5)
+        };
+        std::thread::sleep(wait);
+    }
+    Ok(Local::undefined())
+}
+
+/// Registers CPU-yielding test-only sleep globals for JS handlers (avoiding busy-spin CPU
+/// starvation on low-vCPU CI runners while keeping delays inside the JS handler turn).
+fn register_sleep_helpers(rt: &mut Runtime) {
+    rt.isolate()
+        .register_host_function("__testSleepMs", 1, test_sleep_ms);
+    rt.isolate()
+        .register_host_function("__testSleepNextSec", 0, test_sleep_next_sec);
 }
 
 fn no_client(_: Output) {}
@@ -635,13 +701,17 @@ fn s6_a_stopped_server_gets_no_request() {
 fn s7_the_date_text() {
     let st = super::State::default();
     let t = 1_797_500_000;
-    assert_eq!(&st.date(t), b"Thu, 17 Dec 2026 09:33:20 GMT");
-    assert_eq!(st.date(t), imf_fixdate(t));
-    let kept = [b'-'; 29];
+    assert_eq!(st.date(t).as_bytes(), b"Thu, 17 Dec 2026 09:33:20 GMT");
+    assert_eq!(st.date(t).as_bytes(), &imf_fixdate(t));
+    let kept = FixDate::try_from_bytes([b'-'; 29]).expect("valid ASCII");
     st.date.set(Some((t, kept)));
     assert_eq!(st.date(t), kept, "the same second: not made again");
-    assert_eq!(st.date(t + 1), imf_fixdate(t + 1));
-    assert_eq!(st.date(t), imf_fixdate(t), "a clock that goes back");
+    assert_eq!(st.date(t + 1).as_bytes(), &imf_fixdate(t + 1));
+    assert_eq!(
+        st.date(t).as_bytes(),
+        &imf_fixdate(t),
+        "a clock that goes back"
+    );
 }
 
 /// S8, H40 rule 2: the ticks that a request pushes run before its promise jobs: from the handler,
@@ -940,4 +1010,654 @@ fn s12_the_request_token() {
             Ok(())
         })
         .expect("no throw");
+}
+
+/// S7: `State::date_at` caches the wall-clock second for its remaining monotonic sub-second
+/// window minus [`super::DATE_SKEW_GUARD`], refreshes within the trailing 5 ms guard band, and
+/// refreshes safely if `now` moves before the window.
+#[test]
+fn s7_the_date_window_caches_system_time_and_rolls_over() {
+    use std::cell::Cell;
+
+    let st = super::State::default();
+    let t0 = Instant::now();
+    let calls = Cell::new(0usize);
+    let wall_secs = Cell::new(1_797_500_000u64);
+    let wall_nanos = Cell::new(400_000_000u32);
+    let wall = || {
+        calls.set(calls.get() + 1);
+        Duration::new(wall_secs.get(), wall_nanos.get())
+    };
+
+    // First call anchors `[t0, t0 + 595ms)` (600 ms remaining minus 5 ms skew guard).
+    let d0 = st.date_at(t0, wall);
+    assert_eq!(calls.get(), 1);
+    assert_eq!(d0.as_bytes(), b"Thu, 17 Dec 2026 09:33:20 GMT");
+
+    // Within the guarded window: zero additional wall-clock reads.
+    assert_eq!(st.date_at(t0 + Duration::from_millis(100), wall), d0);
+    assert_eq!(st.date_at(t0 + Duration::from_nanos(594_999_999), wall), d0);
+    assert_eq!(calls.get(), 1);
+
+    // Entering the trailing 5 ms skew guard (`t0 + 595ms`) with < 5 ms remaining refreshes
+    // immediately and stores `None` so every subsequent call until rollover also reads `wall`.
+    wall_nanos.set(997_000_000);
+    assert_eq!(st.date_at(t0 + Duration::from_millis(595), wall), d0);
+    assert_eq!(calls.get(), 2);
+    assert_eq!(st.date_at(t0 + Duration::from_millis(596), wall), d0);
+    assert_eq!(calls.get(), 3);
+
+    // Crossing the second boundary (`t0 + 600ms`): formats next second and anchors 995 ms window.
+    wall_secs.set(1_797_500_001);
+    wall_nanos.set(0);
+    let d1 = st.date_at(t0 + Duration::from_millis(600), wall);
+    assert_eq!(calls.get(), 4);
+    assert_eq!(d1.as_bytes(), b"Thu, 17 Dec 2026 09:33:21 GMT");
+
+    // Guarded window `[t0 + 600ms, t0 + 1595ms)` hits cache, then refreshes at `t0 + 1595ms`.
+    assert_eq!(
+        st.date_at(t0 + Duration::from_nanos(1_594_999_999), wall),
+        d1
+    );
+    assert_eq!(calls.get(), 4);
+    wall_nanos.set(995_000_000);
+    assert_eq!(st.date_at(t0 + Duration::from_millis(1_595), wall), d1);
+    assert_eq!(calls.get(), 5);
+
+    // Monotonic instant earlier than window start refreshes safely.
+    wall_secs.set(1_797_500_002);
+    wall_nanos.set(250_000_000);
+    let d2 = st.date_at(t0, wall);
+    assert_eq!(calls.get(), 6);
+    assert_eq!(d2.as_bytes(), b"Thu, 17 Dec 2026 09:33:22 GMT");
+}
+
+/// S13: multi-connection batched turns with interleaved sync, microtask-async, timer-async,
+/// throwing, and rejected handlers keep full per-request error/rejection/microtask isolation.
+#[test]
+fn s13_batched_multi_connection_sync_async_error_isolation() {
+    let r = run(
+        "let done = 0;
+         const s = Ep9.serve({ port: 0, fetch(req) {
+           const path = new URL(req.url).pathname;
+           if (path === '/stop') { s.stop(); return new Response('stop'); }
+           if (path === '/sync') {
+             queueMicrotask(() => { done++; });
+             return new Response('sync:' + done);
+           }
+           if (path === '/micro') {
+             return Promise.resolve().then(() => new Response('micro:' + done));
+           }
+           if (path === '/timer') {
+             return new Promise((r) => setTimeout(() => r(new Response('timer')), 5));
+           }
+           if (path === '/throw') {
+             throw new Error('sync boom');
+           }
+           if (path === '/reject') {
+             return Promise.reject(new Error('async boom'));
+           }
+           return new Response('other:' + path);
+         } });
+         print('listening ' + s.port);",
+        |buf| {
+            let p = port(&buf, 0);
+            let paths = [
+                ("/sync", 200u16, "sync:"),
+                ("/throw", 500, "Internal Server Error"),
+                ("/micro", 200, "micro:"),
+                ("/reject", 500, "Internal Server Error"),
+                ("/timer", 200, "timer"),
+                ("/sync", 200, "sync:"),
+                ("/micro", 200, "micro:"),
+                ("/sync", 200, "sync:"),
+            ];
+            let mut conns = Vec::with_capacity(paths.len());
+            for (path, _, _) in paths {
+                let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, p));
+                let mut s = TcpStream::connect_timeout(&addr, SOCKET).expect("connect");
+                s.set_read_timeout(Some(SOCKET)).expect("read timeout");
+                s.set_write_timeout(Some(SOCKET)).expect("write timeout");
+                s.set_nodelay(true).expect("nodelay");
+                s.write_all(
+                    format!("GET {path} HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")
+                        .as_bytes(),
+                )
+                .expect("write");
+                conns.push(s);
+            }
+            for ((path, status, prefix), mut s) in paths.into_iter().zip(conns) {
+                let mut got = String::new();
+                s.read_to_string(&mut got).expect("read");
+                assert!(
+                    got.starts_with(&format!("HTTP/1.1 {status} ")),
+                    "{path}: {got}"
+                );
+                let (_, body) = got.split_once("\r\n\r\n").expect("head");
+                assert!(body.starts_with(prefix), "{path}: {body}");
+            }
+            assert!(get(p, "/stop").ends_with("\r\n\r\nstop"));
+        },
+    );
+    assert_eq!(r.status, 0, "{}", r.out);
+    assert!(r.out.contains("sync boom"), "{}", r.out);
+    assert!(r.out.contains("async boom"), "{}", r.out);
+    assert!(!r.out.contains("Uncaught"), "{}", r.out);
+}
+
+/// S13: a `process.exit(n)` or uncaught `nextTick` throw mid-batch flushes answers already
+/// produced on that connection and stops subsequent requests in the same batch from running.
+#[test]
+fn s13_batch_stops_immediately_on_exit_or_uncaught_tick() {
+    // 1. Pipelined `/ok` then `/exit` then `/after`: `/ok` is flushed, `/after` never runs.
+    let r = run(
+        "const s = Ep9.serve({ port: 0, fetch(req) {
+           const path = new URL(req.url).pathname;
+           if (path === '/exit') process.exit(7);
+           if (path === '/after') print('AFTER_RAN');
+           return new Response(path);
+         } });
+         print('listening ' + s.port);",
+        |buf| {
+            let p = port(&buf, 0);
+            let req = "GET /ok HTTP/1.1\r\nHost: h\r\n\r\n\
+                       GET /exit HTTP/1.1\r\nHost: h\r\n\r\n\
+                       GET /after HTTP/1.1\r\nHost: h\r\n\r\n";
+            let got = ask(p, req).expect("read");
+            assert!(got.contains("\r\n\r\n/ok"), "{got}");
+            assert!(!got.contains("/after"), "{got}");
+        },
+    );
+    assert_eq!(r.status, 7, "{}", r.out);
+    assert!(!r.out.contains("AFTER_RAN"), "{}", r.out);
+
+    // 2. Pipelined `/tick-boom` then `/after`: `/tick-boom` response flushes, `/after` never runs.
+    let r = run(
+        "const s = Ep9.serve({ port: 0, fetch(req) {
+           const path = new URL(req.url).pathname;
+           if (path === '/tick-boom') {
+             process.nextTick(() => { throw new Error('tick-fail'); });
+             return new Response('before-boom');
+           }
+           print('AFTER_RAN');
+           return new Response(path);
+         } });
+         print('listening ' + s.port);",
+        |buf| {
+            let p = port(&buf, 0);
+            let req = "GET /tick-boom HTTP/1.1\r\nHost: h\r\n\r\n\
+                       GET /after HTTP/1.1\r\nHost: h\r\n\r\n";
+            let got = ask(p, req).expect("read");
+            assert!(got.contains("\r\n\r\nbefore-boom"), "{got}");
+            assert!(!got.contains("/after"), "{got}");
+        },
+    );
+    assert_eq!(r.status, 1, "{}", r.out);
+    assert!(r.out.contains("Uncaught Error: tick-fail"), "{}", r.out);
+    assert!(!r.out.contains("AFTER_RAN"), "{}", r.out);
+}
+
+/// S13b: an unhandled promise rejection in one request stops the batch immediately before any
+/// subsequent pipelined request or another ready connection in the same POLL batch can run
+/// (or suppress the rejection by attaching a `.catch`), while still flushing the completed
+/// response of the failing turn.
+#[test]
+fn s13_unhandled_rejection_stops_batch_before_next_request() {
+    // 1. Pipelined requests on one connection: request 1 leaves an unhandled rejection and
+    //    returns 200; request 2 tries to `.catch` it. Request 2 must never run.
+    let r = run(
+        "let saved;
+         const s = Ep9.serve({ port: 0, fetch(req) {
+           const path = new URL(req.url).pathname;
+           if (path === '/reject') {
+             saved = Promise.reject(new Error('pipe-unhandled'));
+             return new Response('rej-ok');
+           }
+           saved.catch(() => {});
+           print('CATCH_RAN');
+           return new Response('caught');
+         } });
+         print('listening ' + s.port);",
+        |buf| {
+            let p = port(&buf, 0);
+            let req = "GET /reject HTTP/1.1\r\nHost: h\r\n\r\n\
+                       GET /catch HTTP/1.1\r\nHost: h\r\n\r\n";
+            let got = ask(p, req).expect("read");
+            assert!(got.contains("\r\n\r\nrej-ok"), "{got}");
+            assert!(!got.contains("caught"), "{got}");
+        },
+    );
+    assert_eq!(r.status, 1, "{}", r.out);
+    assert!(
+        r.out.contains("Uncaught Error: pipe-unhandled"),
+        "{}",
+        r.out
+    );
+    assert!(!r.out.contains("CATCH_RAN"), "{}", r.out);
+
+    // 2. Two ready connections in the same POLL batch (queued behind a blocking gate request):
+    //    whichever runs first creates an unhandled rejection and returns 200; the other must
+    //    never run or attach a `.catch`.
+    let r = run_with_setup(
+        "let saved;
+         const s = Ep9.serve({ port: 0, fetch(req) {
+           const path = new URL(req.url).pathname;
+           if (path === '/gate') {
+             __testSleepMs(100);
+             return new Response('gate');
+           }
+           if (!saved) {
+             saved = Promise.reject(new Error('conn-unhandled'));
+             return new Response('first-ok');
+           }
+           saved.catch(() => {});
+           print('SECOND_RAN');
+           return new Response('second-ok');
+         } });
+         print('listening ' + s.port);",
+        register_sleep_helpers,
+        |buf| {
+            let p = port(&buf, 0);
+            let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, p));
+            let connect = || {
+                let s = TcpStream::connect_timeout(&addr, SOCKET).expect("connect");
+                s.set_read_timeout(Some(SOCKET)).expect("read timeout");
+                s.set_write_timeout(Some(SOCKET)).expect("write timeout");
+                s.set_nodelay(true).expect("nodelay");
+                s
+            };
+            let mut gate = connect();
+            let mut c1 = connect();
+            let mut c2 = connect();
+            gate.write_all(b"GET /gate HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")
+                .expect("write gate");
+            // Wait briefly so `/gate` is running while c1 and c2 arrive for the next POLL batch.
+            std::thread::sleep(Duration::from_millis(20));
+            c1.write_all(b"GET /a HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")
+                .expect("write c1");
+            c2.write_all(b"GET /b HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")
+                .expect("write c2");
+            let mut out_gate = String::new();
+            let _ = gate.read_to_string(&mut out_gate);
+            assert!(out_gate.ends_with("\r\n\r\ngate"), "{out_gate}");
+            let mut out1 = String::new();
+            let mut out2 = String::new();
+            let _ = c1.read_to_string(&mut out1);
+            let _ = c2.read_to_string(&mut out2);
+            let first_count = usize::from(out1.contains("\r\n\r\nfirst-ok"))
+                + usize::from(out2.contains("\r\n\r\nfirst-ok"));
+            assert_eq!(first_count, 1, "c1={out1:?} c2={out2:?}");
+            assert!(!out1.contains("second-ok") && !out2.contains("second-ok"));
+        },
+    );
+    assert_eq!(r.status, 1, "{}", r.out);
+    assert!(
+        r.out.contains("Uncaught Error: conn-unhandled"),
+        "{}",
+        r.out
+    );
+    assert!(!r.out.contains("SECOND_RAN"), "{}", r.out);
+}
+
+/// S14: single-pass `HeaderBlock` validation and dense `hlist` reading reject CRLF injection,
+/// CTL/DEL bytes allowed by WHATWG Fetch, mixed-case reserved headers, invalid tokens, and
+/// wide/non-string items, while handling UTF-16 <= 0xFF strings, odd lists, and >128 headers.
+#[test]
+fn s14_single_pass_header_validation_and_dense_hlist() {
+    let r = run(
+        "const K = globalThis[Symbol.for('ep9.rt')];
+         // Initialize fetch record first, then wrap takeResponse to also inject raw forged lists.
+         void Response;
+         const realTake = K.mods['ep9:fetch'].takeResponse;
+         K.mods['ep9:fetch'].takeResponse = (v) => {
+           if (v && v.__raw) return v.__raw;
+           return realTake(v);
+         };
+         const utf16 = (s) => ('\\u0100' + s).slice(1);
+         const s = Ep9.serve({ port: 0, fetch(req) {
+           const path = new URL(req.url).pathname;
+           if (path === '/stop') { s.stop(); return new Response('stop'); }
+           if (path === '/ctl') return new Response('ok', { headers: { 'x-ctl': 'a\\x01b' } });
+           if (path === '/del') return new Response('ok', { headers: { 'x-del': 'a\\x7fb' } });
+           if (path === '/crlf') return { __raw: { status: 200, src: 'ok', hlist: ['x-a', '1\\r\\nEvil: 1'] } };
+           if (path === '/bad-name') return { __raw: { status: 200, src: 'ok', hlist: ['Bad Name', '1'] } };
+           if (path === '/reserved-cl') return { __raw: { status: 200, src: 'ok', hlist: ['Content-Length', '999'] } };
+           if (path === '/reserved-date') return { __raw: { status: 200, src: 'ok', hlist: ['DATE', 'fake'] } };
+           if (path === '/reserved-te') return { __raw: { status: 200, src: 'ok', hlist: ['Transfer-Encoding', 'chunked'] } };
+           if (path === '/reserved-conn') return { __raw: { status: 200, src: 'ok', hlist: ['Connection', 'close'] } };
+           if (path === '/wide') return { __raw: { status: 200, src: 'ok', hlist: ['x-w', '\\u0100'] } };
+           if (path === '/non-str') return { __raw: { status: 200, src: 'ok', hlist: ['x-n', 123] } };
+           if (path === '/odd') return { __raw: { status: 200, src: 'odd', hlist: ['x-a', '1', 'orphan'] } };
+           if (path === '/utf16') return { __raw: { status: 200, src: 'u16', hlist: [utf16('x-u'), utf16('caf\\u00e9')] } };
+           if (path === '/huge') {
+             const headers = Array.from({ length: 140 }, (_, i) => [`x-h${i}`, `v${i}`]);
+             return new Response('huge', { headers });
+           }
+           return new Response('ok');
+         } });
+         print('listening ' + s.port);",
+        |buf| {
+            let p = port(&buf, 0);
+            for path in [
+                "/ctl",
+                "/del",
+                "/crlf",
+                "/bad-name",
+                "/reserved-cl",
+                "/reserved-date",
+                "/reserved-te",
+                "/reserved-conn",
+                "/wide",
+                "/non-str",
+            ] {
+                let got = get(p, path);
+                assert!(
+                    got.starts_with("HTTP/1.1 500 Internal Server Error\r\n"),
+                    "{path}: {got}"
+                );
+                assert!(!got.contains("Evil:"), "{path}: {got}");
+            }
+            let odd = get(p, "/odd");
+            assert!(odd.starts_with("HTTP/1.1 200 OK\r\n"), "{odd}");
+            assert!(odd.contains("x-a: 1\r\n"), "{odd}");
+            assert!(odd.ends_with("\r\n\r\nodd"), "{odd}");
+
+            let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, p));
+            let mut s = TcpStream::connect_timeout(&addr, SOCKET).expect("connect");
+            s.set_read_timeout(Some(SOCKET)).expect("read timeout");
+            s.set_write_timeout(Some(SOCKET)).expect("write timeout");
+            s.write_all(b"GET /utf16 HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")
+                .expect("write");
+            let mut raw = Vec::new();
+            s.read_to_end(&mut raw).expect("read");
+            assert!(raw.windows(12).any(|w| w == b"x-u: caf\xe9\r\n\r" || w.starts_with(b"x-u: caf\xe9\r\n")));
+            assert!(raw.ends_with(b"\r\n\r\nu16"));
+
+            let huge = get(p, "/huge");
+            assert!(huge.starts_with("HTTP/1.1 200 OK\r\n"), "{huge}");
+            assert!(huge.contains("x-h0: v0\r\n"), "{huge}");
+            assert!(huge.contains("x-h139: v139\r\n"), "{huge}");
+            assert!(huge.ends_with("\r\n\r\nhuge"), "{huge}");
+
+            assert!(get(p, "/stop").ends_with("\r\n\r\nstop"));
+        },
+    );
+    assert_eq!(r.status, 0, "{}", r.out);
+    assert!(!r.out.contains("Uncaught"), "{}", r.out);
+}
+
+/// S15: a synchronous handler that blocks longer than `idleTimeoutMs` stamps its connection's
+/// idle timer after answering so the keep-alive connection stays alive for its full idle timeout.
+#[test]
+fn s15_blocking_sync_handler_preserves_idle_timeout() {
+    let r = run_with_setup(
+        "const s = Ep9.serve({ port: 0, idleTimeoutMs: 500, fetch(req) {
+           const path = new URL(req.url).pathname;
+           if (path === '/block') {
+             __testSleepMs(600);
+             return new Response('blocked');
+           }
+           if (path === '/after') {
+             s.stop();
+             return new Response('after');
+           }
+           return new Response('ok');
+         } });
+         print('listening ' + s.port);",
+        register_sleep_helpers,
+        |buf| {
+            let p = port(&buf, 0);
+            let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, p));
+            let mut s = TcpStream::connect_timeout(&addr, SOCKET).expect("connect");
+            s.set_read_timeout(Some(SOCKET)).expect("read timeout");
+            s.set_write_timeout(Some(SOCKET)).expect("write timeout");
+            s.set_nodelay(true).expect("nodelay");
+            s.write_all(b"GET /block HTTP/1.1\r\nHost: h\r\n\r\n")
+                .expect("write 1");
+            let mut buf1 = [0u8; 512];
+            let mut n = 0;
+            loop {
+                let k = s.read(&mut buf1[n..]).expect("read 1");
+                assert!(k > 0, "closed after /block");
+                n += k;
+                if buf1[..n].ends_with(b"\r\n\r\nblocked") {
+                    break;
+                }
+            }
+            // Wait 150 ms so the 125 ms sweep timer fires once while leaving ~350 ms margin below
+            // idleTimeoutMs (500 ms).
+            std::thread::sleep(Duration::from_millis(150));
+            s.write_all(b"GET /after HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")
+                .expect("write 2");
+            let mut rest = String::new();
+            s.read_to_string(&mut rest).expect("read 2");
+            assert!(rest.ends_with("\r\n\r\nafter"), "closed early: {rest:?}");
+        },
+    );
+    assert_eq!(r.status, 0, "{}", r.out);
+}
+
+/// S16: two responses generated inside the same POLL batch across a wall-clock second boundary
+/// emit distinct, up-to-date `Date` headers (never reusing a stale pre-handler POLL timestamp).
+#[test]
+fn s16_date_header_rolls_over_within_single_batch() {
+    let r = run_with_setup(
+        "let firstDone = false;
+         const s = Ep9.serve({ port: 0, fetch(req) {
+           const path = new URL(req.url).pathname;
+           if (path === '/gate') {
+             __testSleepMs(100);
+             return new Response('gate');
+           }
+           if (path === '/stop') {
+             s.stop();
+             return new Response('stop');
+           }
+           if (!firstDone) {
+             firstDone = true;
+             return new Response('first');
+           }
+           __testSleepNextSec();
+           return new Response('second');
+         } });
+         print('listening ' + s.port);",
+        register_sleep_helpers,
+        |buf| {
+            let p = port(&buf, 0);
+            let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, p));
+            let connect = || {
+                let s = TcpStream::connect_timeout(&addr, SOCKET).expect("connect");
+                s.set_read_timeout(Some(SOCKET)).expect("read timeout");
+                s.set_write_timeout(Some(SOCKET)).expect("write timeout");
+                s.set_nodelay(true).expect("nodelay");
+                s
+            };
+            let mut gate = connect();
+            let mut c1 = connect();
+            let mut c2 = connect();
+            gate.write_all(b"GET /gate HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")
+                .expect("write gate");
+            std::thread::sleep(Duration::from_millis(20));
+            c1.write_all(b"GET /one HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")
+                .expect("write c1");
+            c2.write_all(b"GET /two HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")
+                .expect("write c2");
+            let mut out_gate = String::new();
+            gate.read_to_string(&mut out_gate).expect("read gate");
+            assert!(out_gate.ends_with("\r\n\r\ngate"), "{out_gate}");
+            let mut out1 = String::new();
+            let mut out2 = String::new();
+            c1.read_to_string(&mut out1).expect("read c1");
+            c2.read_to_string(&mut out2).expect("read c2");
+            let date_of = |resp: &str| {
+                resp.lines()
+                    .find_map(|l| l.strip_prefix("Date: "))
+                    .map(|s| s.trim_end_matches('\r').to_string())
+                    .unwrap_or_else(|| panic!("missing Date header: {resp:?}"))
+            };
+            let d1 = date_of(&out1);
+            let d2 = date_of(&out2);
+            assert_ne!(
+                d1, d2,
+                "expected distinct Date headers across second rollover: c1={out1:?} c2={out2:?}"
+            );
+            assert!(get(p, "/stop").ends_with("\r\n\r\nstop"));
+        },
+    );
+    assert_eq!(r.status, 0, "{}", r.out);
+}
+
+/// S13c: termination requested during `serve::flush` of one connection in a POLL batch stops
+/// immediately before the next ready connection in the batch can enter JavaScript, and
+/// termination requested after `serve::after_turn` before a pipelined request flushes the first
+/// reply and never starts the second request.
+#[test]
+fn s13_termination_stops_batch_and_pipelined_next_request() {
+    // 1. Two ready connections in one POLL batch behind `/gate`; terminate during flush #2
+    //    (the first batched connection). The second ready connection must never enter JS.
+    let r = run_with_setup(
+        "let seen = 0;
+         const s = Ep9.serve({ port: 0, fetch(req) {
+           const path = new URL(req.url).pathname;
+           if (path === '/gate') {
+             __testSleepMs(100);
+             return new Response('gate');
+           }
+           seen += 1;
+           if (seen === 1) return new Response('first');
+           print('SECOND_RAN');
+           return new Response('second');
+         } });
+         print('listening ' + s.port);",
+        |rt| {
+            register_sleep_helpers(rt);
+            let term = rt.isolate().terminate_handle();
+            let shared = rt.shared();
+            *shared.serve.on_flush.borrow_mut() = Some(Box::new(move |count| {
+                if count == 2 {
+                    term.terminate();
+                }
+            }));
+        },
+        |buf| {
+            let p = port(&buf, 0);
+            let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, p));
+            let connect = || {
+                let s = TcpStream::connect_timeout(&addr, SOCKET).expect("connect");
+                s.set_read_timeout(Some(SOCKET)).expect("read timeout");
+                s.set_write_timeout(Some(SOCKET)).expect("write timeout");
+                s.set_nodelay(true).expect("nodelay");
+                s
+            };
+            let mut gate = connect();
+            let mut c1 = connect();
+            let mut c2 = connect();
+            gate.write_all(b"GET /gate HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")
+                .expect("write gate");
+            std::thread::sleep(Duration::from_millis(20));
+            c1.write_all(b"GET /a HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")
+                .expect("write c1");
+            c2.write_all(b"GET /b HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")
+                .expect("write c2");
+            let mut out_gate = String::new();
+            let _ = gate.read_to_string(&mut out_gate);
+            assert!(out_gate.ends_with("\r\n\r\ngate"), "{out_gate}");
+            let mut out1 = String::new();
+            let mut out2 = String::new();
+            let _ = c1.read_to_string(&mut out1);
+            let _ = c2.read_to_string(&mut out2);
+            let first_count = usize::from(out1.ends_with("\r\n\r\nfirst"))
+                + usize::from(out2.ends_with("\r\n\r\nfirst"));
+            assert_eq!(first_count, 1, "c1={out1:?} c2={out2:?}");
+            assert!(!out1.contains("second") && !out2.contains("second"));
+        },
+    );
+    assert_eq!(r.status, 1, "{}", r.out);
+    assert!(!r.out.contains("SECOND_RAN"), "{}", r.out);
+
+    // 2. Two pipelined requests on one connection; terminate right after `after_turn` of request
+    //    1. Request 1's buffered reply must flush and request 2 must never enter JS.
+    let r = run_with_setup(
+        "const s = Ep9.serve({ port: 0, fetch(req) {
+           const path = new URL(req.url).pathname;
+           if (path === '/one') return new Response('pipe-one');
+           print('PIPE_TWO_RAN');
+           return new Response('pipe-two');
+         } });
+         print('listening ' + s.port);",
+        |rt| {
+            let term = rt.isolate().terminate_handle();
+            let shared = rt.shared();
+            *shared.serve.on_after_turn.borrow_mut() = Some(Box::new(move || {
+                term.terminate();
+            }));
+        },
+        |buf| {
+            let p = port(&buf, 0);
+            let req = "GET /one HTTP/1.1\r\nHost: h\r\n\r\n\
+                       GET /two HTTP/1.1\r\nHost: h\r\n\r\n";
+            let got = ask(p, req).expect("read");
+            assert!(got.contains("\r\n\r\npipe-one"), "{got}");
+            assert!(!got.contains("pipe-two"), "{got}");
+        },
+    );
+    assert_eq!(r.status, 1, "{}", r.out);
+    assert!(!r.out.contains("PIPE_TWO_RAN"), "{}", r.out);
+}
+
+/// S15b: an out-of-batch async reply stamps its post-response idle timer AFTER serialization
+/// completes, so a delay during response writing does not shorten the keep-alive window.
+#[test]
+fn s15_async_reply_idle_timer_starts_after_serialization() {
+    let r = run_with_setup(
+        "const s = Ep9.serve({ port: 0, idleTimeoutMs: 500, fetch(req) {
+           const path = new URL(req.url).pathname;
+           if (path === '/async') {
+             return new Promise((resolve) => {
+               setTimeout(() => resolve(new Response('async-ok')), 10);
+             });
+           }
+           if (path === '/after') {
+             s.stop();
+             return new Response('after');
+           }
+           return new Response('ok');
+         } });
+         print('listening ' + s.port);",
+        |rt| {
+            let shared = rt.shared();
+            *shared.serve.on_async_write.borrow_mut() = Some(Box::new(|| {
+                std::thread::sleep(Duration::from_millis(600));
+            }));
+        },
+        |buf| {
+            let p = port(&buf, 0);
+            let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, p));
+            let mut s = TcpStream::connect_timeout(&addr, SOCKET).expect("connect");
+            s.set_read_timeout(Some(SOCKET)).expect("read timeout");
+            s.set_write_timeout(Some(SOCKET)).expect("write timeout");
+            s.set_nodelay(true).expect("nodelay");
+            s.write_all(b"GET /async HTTP/1.1\r\nHost: h\r\n\r\n")
+                .expect("write 1");
+            let mut buf1 = [0u8; 512];
+            let mut n = 0;
+            loop {
+                let k = s.read(&mut buf1[n..]).expect("read 1");
+                assert!(k > 0, "closed after /async");
+                n += k;
+                if buf1[..n].ends_with(b"\r\n\r\nasync-ok") {
+                    break;
+                }
+            }
+            // Wait 150 ms so the 125 ms sweep timer fires once while leaving ~350 ms margin below
+            // idleTimeoutMs (500 ms).
+            std::thread::sleep(Duration::from_millis(150));
+            s.write_all(b"GET /after HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")
+                .expect("write 2");
+            let mut rest = String::new();
+            s.read_to_string(&mut rest).expect("read 2");
+            assert!(rest.ends_with("\r\n\r\nafter"), "closed early: {rest:?}");
+        },
+    );
+    assert_eq!(r.status, 0, "{}", r.out);
 }

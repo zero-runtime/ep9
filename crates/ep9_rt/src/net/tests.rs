@@ -1517,3 +1517,120 @@ fn an_empty_out_buffer_gives_its_memory_back() {
         room >> 10
     );
 }
+
+/// Keep-alive multi-connection fairness under repeated `pause` / `net_write` / `net_resume`
+/// requeue cycles (without spurious `parent.wake()` syscalls) and `turn_driver` turns:
+/// 8 active keep-alive clients hammer the loop while a 9th client connects mid-burst and must
+/// still be accepted and served promptly without starvation or lost wakeups.
+#[test]
+fn keep_alive_multi_connection_fairness_without_spurious_wakes() {
+    const INITIAL: usize = 8;
+    const ROUNDS: usize = 20;
+    const TOTAL_CONNS: usize = INITIAL + 1;
+
+    struct ReqReply {
+        accepts: usize,
+        closed: Rc<Cell<usize>>,
+    }
+    impl ByteHandler for ReqReply {
+        fn on_accept(&mut self, cx: &mut ConnCx<'_>) {
+            self.accepts = self.accepts.saturating_sub(1);
+            if self.accepts == 0 {
+                cx.close_listener();
+            }
+        }
+        fn on_data(&mut self, cx: &mut ConnCx<'_>, input: &[u8]) -> usize {
+            if input.len() < 4 {
+                return 0;
+            }
+            let token = u32::from_le_bytes([input[0], input[1], input[2], input[3]]);
+            cx.pause();
+            cx.push(token);
+            4
+        }
+        fn on_close(&mut self, _: u32) {
+            self.closed.set(self.closed.get() + 1);
+        }
+    }
+
+    let lp = new_loop();
+    let g = guard(
+        &lp,
+        "keep_alive_multi_connection_fairness_without_spurious_wakes",
+    );
+    let closed = Rc::new(Cell::new(0));
+    let id = lp
+        .listen(
+            ListenOptions {
+                nodelay: true,
+                ..ListenOptions::new(lo())
+            },
+            Box::new(ReqReply {
+                accepts: TOTAL_CONNS,
+                closed: Rc::clone(&closed),
+            }),
+        )
+        .expect("listen");
+    let addr = lp.local_addr(id).expect("an address");
+
+    let mut h = Host::new(&lp, &g);
+    h.on_io = Some(Box::new(|lp: &Loop, conn: u32, token: u32| {
+        assert!(lp.net_write(conn, &token.to_le_bytes()));
+        assert!(lp.net_resume(conn));
+    }));
+
+    let run_client = |cid: u32| {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let res = (|| -> io::Result<()> {
+                let mut s = connect(addr)?;
+                s.set_nodelay(true)?;
+                for r in 0..ROUNDS as u32 {
+                    let msg = (cid << 16) | r;
+                    s.write_all(&msg.to_le_bytes())?;
+                    let mut reply = [0u8; 4];
+                    s.read_exact(&mut reply)?;
+                    if u32::from_le_bytes(reply) != msg {
+                        return Err(io::Error::other("reply mismatch"));
+                    }
+                }
+                Ok(())
+            })();
+            let _ = tx.send(res);
+        });
+        rx
+    };
+
+    let mut clients: Vec<_> = (0..INITIAL as u32).map(run_client).collect();
+    // Spawn a late client after a short delay while the initial 8 are cycling `net_resume`.
+    let late_rx = {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(5));
+            let res = (|| -> io::Result<()> {
+                let mut s = connect(addr)?;
+                s.set_nodelay(true)?;
+                for r in 0..ROUNDS as u32 {
+                    let msg = (99u32 << 16) | r;
+                    s.write_all(&msg.to_le_bytes())?;
+                    let mut reply = [0u8; 4];
+                    s.read_exact(&mut reply)?;
+                    if u32::from_le_bytes(reply) != msg {
+                        return Err(io::Error::other("late reply mismatch"));
+                    }
+                }
+                Ok(())
+            })();
+            let _ = tx.send(res);
+        });
+        rx
+    };
+    clients.push(late_rx);
+
+    assert_eq!(h.run(RunMode::Default), Stop::Done, "time guard 30 s");
+    for rx in &clients {
+        report(rx);
+    }
+    assert_eq!(closed.get(), TOTAL_CONNS);
+    assert_eq!(lp.net_live(), 0);
+}

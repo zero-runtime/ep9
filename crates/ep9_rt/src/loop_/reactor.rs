@@ -10,7 +10,8 @@
 //!    no IO runtime ─► the condvar wait: a post, a wake, or t
 //!    IO runtime    ─► rt.block_on(unconstrained) {   (no coop budget: see io_wait)
 //!                       t == 0, or the last pass ended Ready before the IO driver turned:
-//!                               yield_now   (tokio turns the IO driver once with a 0 timeout)
+//!                               turn_driver (self-wake once; tokio turns the IO/time drivers
+//!                               with a 0 timeout without allocating its defer list)
 //!                       pass:   io.poll_io (accept, read, write, close) ─► out
 //!                               the posted tasks ─► out
 //!                               Ready if: IO work, a task of the pass, a post, a wake, or
@@ -239,6 +240,26 @@ impl ParkReactor {
     }
 }
 
+/// Yields once inside `current_thread::Runtime::block_on` so tokio turns the IO and time drivers
+/// with a 0 timeout, without allocating tokio's per-`block_on` defer list
+/// (`tokio::task::yield_now` pushes a cloned `Waker` onto `Defer`, allocating 64 B on each
+/// `block_on`). In tokio's `current_thread` scheduler, waking the `block_on` waker by ref sets
+/// `shared.woken = true`, so returning `Poll::Pending` takes `park_yield` (`park_timeout(0)`)
+/// with 0 heap allocations.
+async fn turn_driver() {
+    let mut yielded = false;
+    poll_fn(|cx| {
+        if yielded {
+            Poll::Ready(())
+        } else {
+            yielded = true;
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }
+    })
+    .await;
+}
+
 /// The IO wait: one `block_on` of the pass (the steps in the module doc). It returns after one
 /// batch of IO work (libuv's form: POLL returns after its callbacks), so the loop reads
 /// `alive()` again after each batch.
@@ -301,9 +322,9 @@ fn io_wait(
     // run again. The caps of net/ (64 accepts, 4 reads per socket) bound a pass instead.
     rt.block_on(tokio::task::coop::unconstrained(async {
         if turn {
-            // yield_now defers its wake until the scheduler has turned the IO driver once with
-            // a 0 timeout, so a POLL with immediates waiting still sees new socket events.
-            tokio::task::yield_now().await;
+            // Self-wake once so the scheduler turns the IO and time drivers with a 0 timeout
+            // before `pass` runs, with 0 allocations (no tokio `Defer` list).
+            turn_driver().await;
         }
         match timeout
             .filter(|_| !zero)

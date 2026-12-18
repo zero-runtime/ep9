@@ -19,6 +19,7 @@
 //! (`WriteError::NoLength`): with neither, the client could not find the end of the body.
 
 use crate::conn::Reject;
+use crate::date::FixDate;
 use crate::status::reason;
 
 /// The `Connection` line of an answer (node `outgoing.js:571-601`).
@@ -87,14 +88,18 @@ pub enum WriteError {
     Date,
 }
 
-/// The names that only the writer writes.
-const RESERVED: [&[u8]; 5] = [
-    b"content-length",
-    b"transfer-encoding",
-    b"date",
-    b"connection",
-    b"keep-alive",
-];
+/// Whether `name` is one of the 5 writer-owned header names (ASCII case-insensitive).
+/// Length dispatch avoids comparing against all 5 names for other header lengths.
+#[inline]
+fn is_reserved(name: &[u8]) -> bool {
+    match name.len() {
+        4 => name.eq_ignore_ascii_case(b"date"),
+        10 => name.eq_ignore_ascii_case(b"connection") || name.eq_ignore_ascii_case(b"keep-alive"),
+        14 => name.eq_ignore_ascii_case(b"content-length"),
+        17 => name.eq_ignore_ascii_case(b"transfer-encoding"),
+        _ => false,
+    }
+}
 
 /// The bytes of a token (RFC 9110 5.6.2).
 const TCHAR: [bool; 256] = {
@@ -134,12 +139,28 @@ fn is_value_block(block: &[u8; 8]) -> bool {
     doubt & HIGH == 0 || block.iter().all(|&b| is_value_byte(b))
 }
 
-fn is_value(text: &[u8]) -> bool {
+pub(crate) fn is_value(text: &[u8]) -> bool {
     match text.last_chunk() {
         // The last block has bytes of the one before it, unless the length is a multiple of 8.
         Some(last) => text.as_chunks().0.iter().all(is_value_block) && is_value_block(last),
         None => text.iter().all(|&b| is_value_byte(b)),
     }
+}
+
+/// Checks status, length, and framing rules shared by [`write_head`] and [`write_head_block`].
+fn check_frame(status: u16, length: Option<u64>, connection: ConnLine) -> Result<(), WriteError> {
+    if !(100..=999).contains(&status) {
+        return Err(WriteError::Status);
+    }
+    let no_body = (100..=199).contains(&status) || status == 204;
+    if length.is_some() && no_body {
+        return Err(WriteError::Length);
+    }
+    // RFC 9112 6.3: with no length line, the body of a status that has one ends at the close.
+    if length.is_none() && !no_body && status != 304 && connection != ConnLine::Close {
+        return Err(WriteError::NoLength);
+    }
+    Ok(())
 }
 
 fn check(r: &Response<'_>) -> Result<(), WriteError> {
@@ -154,7 +175,7 @@ fn check(r: &Response<'_>) -> Result<(), WriteError> {
         if !is_token(name) {
             return Err(WriteError::HeaderName { index });
         }
-        if RESERVED.iter().any(|res| name.eq_ignore_ascii_case(res)) {
+        if is_reserved(name) {
             return Err(WriteError::Reserved { index });
         }
         if !is_value(value) {
@@ -169,6 +190,139 @@ fn check(r: &Response<'_>) -> Result<(), WriteError> {
         return Err(WriteError::NoLength);
     }
     Ok(())
+}
+
+fn write_status_line(out: &mut Vec<u8>, status: u16) {
+    match status {
+        200 => out.extend_from_slice(b"HTTP/1.1 200 OK\r\n"),
+        204 => out.extend_from_slice(b"HTTP/1.1 204 No Content\r\n"),
+        304 => out.extend_from_slice(b"HTTP/1.1 304 Not Modified\r\n"),
+        400 => out.extend_from_slice(b"HTTP/1.1 400 Bad Request\r\n"),
+        404 => out.extend_from_slice(b"HTTP/1.1 404 Not Found\r\n"),
+        500 => out.extend_from_slice(b"HTTP/1.1 500 Internal Server Error\r\n"),
+        _ => {
+            let d0 = b'0' + (status / 100) as u8;
+            let d1 = b'0' + ((status / 10) % 10) as u8;
+            let d2 = b'0' + (status % 10) as u8;
+            out.extend_from_slice(&[
+                b'H', b'T', b'T', b'P', b'/', b'1', b'.', b'1', b' ', d0, d1, d2, b' ',
+            ]);
+            out.extend_from_slice(reason(status).as_bytes());
+            out.extend_from_slice(b"\r\n");
+        }
+    }
+}
+
+fn write_tail(out: &mut Vec<u8>, date: &[u8; 29], connection: ConnLine, length: Option<u64>) {
+    out.extend_from_slice(b"Date: ");
+    out.extend_from_slice(date);
+    out.extend_from_slice(b"\r\n");
+    match connection {
+        ConnLine::Default => {}
+        ConnLine::Close => out.extend_from_slice(b"Connection: close\r\n"),
+        ConnLine::KeepAlive { timeout_s } => {
+            out.extend_from_slice(b"Connection: keep-alive\r\n");
+            if let Some(t) = timeout_s {
+                out.extend_from_slice(b"Keep-Alive: timeout=");
+                push_u64(out, u64::from(t));
+                out.extend_from_slice(b"\r\n");
+            }
+        }
+    }
+    if let Some(n) = length {
+        out.extend_from_slice(b"Content-Length: ");
+        push_u64(out, n);
+        out.extend_from_slice(b"\r\n");
+    }
+    out.extend_from_slice(b"\r\n");
+}
+
+/// A pre-validated, wire-formatted block of caller header lines (`<name>: <value>\r\n`...)
+/// built into a caller-owned scratch buffer.
+///
+/// Every line appended to a `HeaderBlock` is validated against the exact token, reserved-name,
+/// and value-byte rules of [`write_head`]. Writing the response head with [`write_head_block`]
+/// copies the validated bytes in a single slice copy without re-scanning any header.
+pub struct HeaderBlock<'a> {
+    buf: &'a mut Vec<u8>,
+    start: usize,
+    count: usize,
+}
+
+impl<'a> HeaderBlock<'a> {
+    /// Starts an empty header block at the current end of `buf`.
+    pub fn new(buf: &'a mut Vec<u8>) -> HeaderBlock<'a> {
+        let start = buf.len();
+        HeaderBlock {
+            buf,
+            start,
+            count: 0,
+        }
+    }
+
+    /// Validates `(name, value)` and appends `<name>: <value>\r\n` to the block.
+    ///
+    /// On an error nothing is appended and [`HeaderBlock::len`] is unchanged.
+    #[inline]
+    pub fn push(&mut self, name: &[u8], value: &[u8]) -> Result<(), WriteError> {
+        let index = self.count;
+        if !is_token(name) {
+            return Err(WriteError::HeaderName { index });
+        }
+        if is_reserved(name) {
+            return Err(WriteError::Reserved { index });
+        }
+        if !is_value(value) {
+            return Err(WriteError::HeaderValue { index });
+        }
+        self.buf.reserve(name.len() + value.len() + 4);
+        self.buf.extend_from_slice(name);
+        self.buf.extend_from_slice(b": ");
+        self.buf.extend_from_slice(value);
+        self.buf.extend_from_slice(b"\r\n");
+        self.count += 1;
+        Ok(())
+    }
+
+    /// Appends the known-valid `content-type: text/plain; charset=UTF-8\r\n` line with no scan.
+    #[inline]
+    pub fn push_content_type_text_plain_utf8(&mut self) {
+        self.buf
+            .extend_from_slice(b"content-type: text/plain; charset=UTF-8\r\n");
+        self.count += 1;
+    }
+
+    /// The number of validated header lines in this block.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.count
+    }
+
+    /// True if no header line has been pushed.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    /// The wire-formatted bytes of all pushed header lines.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        self.buf.get(self.start..).unwrap_or_default()
+    }
+}
+
+/// The response head metadata for [`write_head_block`]: caller headers come from a pre-validated
+/// [`HeaderBlock`] and the `Date` value comes from a validated [`FixDate`].
+#[derive(Clone, Copy, Debug)]
+pub struct PreparedResponse<'a> {
+    /// The status code, 100 to 999.
+    pub status: u16,
+    /// The body length (`Content-Length`), or `None`.
+    pub length: Option<u64>,
+    /// The validated `Date` value.
+    pub date: &'a FixDate,
+    /// The `Connection` line.
+    pub connection: ConnLine,
 }
 
 fn push_u64(out: &mut Vec<u8>, mut v: u64) {
@@ -190,38 +344,34 @@ fn push_u64(out: &mut Vec<u8>, mut v: u64) {
 /// Appends the head of `r` to `out`. On an error `out` keeps its old length and bytes.
 pub fn write_head(out: &mut Vec<u8>, r: &Response<'_>) -> Result<(), WriteError> {
     check(r)?;
-    out.extend_from_slice(b"HTTP/1.1 ");
-    push_u64(out, u64::from(r.status));
-    out.push(b' ');
-    out.extend_from_slice(reason(r.status).as_bytes());
-    out.extend_from_slice(b"\r\n");
+    write_status_line(out, r.status);
     for &(name, value) in r.headers {
         out.extend_from_slice(name);
         out.extend_from_slice(b": ");
         out.extend_from_slice(value);
         out.extend_from_slice(b"\r\n");
     }
-    out.extend_from_slice(b"Date: ");
-    out.extend_from_slice(r.date);
-    out.extend_from_slice(b"\r\n");
-    match r.connection {
-        ConnLine::Default => {}
-        ConnLine::Close => out.extend_from_slice(b"Connection: close\r\n"),
-        ConnLine::KeepAlive { timeout_s } => {
-            out.extend_from_slice(b"Connection: keep-alive\r\n");
-            if let Some(t) = timeout_s {
-                out.extend_from_slice(b"Keep-Alive: timeout=");
-                push_u64(out, u64::from(t));
-                out.extend_from_slice(b"\r\n");
-            }
-        }
+    write_tail(out, r.date, r.connection, r.length);
+    Ok(())
+}
+
+/// Appends the head of `r` with pre-validated caller headers `headers` to `out`.
+///
+/// Validates status, length, and framing rules without re-scanning `headers` or `r.date`.
+/// On an error `out` keeps its old length and bytes.
+pub fn write_head_block(
+    out: &mut Vec<u8>,
+    r: &PreparedResponse<'_>,
+    headers: &HeaderBlock<'_>,
+) -> Result<(), WriteError> {
+    check_frame(r.status, r.length, r.connection)?;
+    let header_bytes = headers.as_bytes();
+    out.reserve(128 + header_bytes.len());
+    write_status_line(out, r.status);
+    if !header_bytes.is_empty() {
+        out.extend_from_slice(header_bytes);
     }
-    if let Some(n) = r.length {
-        out.extend_from_slice(b"Content-Length: ");
-        push_u64(out, n);
-        out.extend_from_slice(b"\r\n");
-    }
-    out.extend_from_slice(b"\r\n");
+    write_tail(out, r.date.as_bytes(), r.connection, r.length);
     Ok(())
 }
 

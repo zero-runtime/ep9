@@ -109,6 +109,28 @@ pub(crate) enum Turn {
 pub(crate) trait TurnHost {
     /// One callback and the drain after it.
     fn run_task(&mut self, task: Task) -> Turn;
+    /// Runs a non-empty contiguous batch of [`Task::Io`] tasks from one POLL pass.
+    ///
+    /// The caller checks [`TurnHost::terminated`] before invoking this method. The default
+    /// implementation runs each task through [`TurnHost::run_task`] (checking `terminated` before
+    /// each subsequent task) so test hosts observe the exact per-task contract. The product host
+    /// overrides this to reuse shared batch setup across ready `Task::Io` connections while
+    /// preserving per-request microtask drains, unhandled-rejection checks, termination checks,
+    /// and per-connection flushes.
+    fn run_io_batch(&mut self, tasks: &[Task]) -> Option<Stop> {
+        for (idx, task) in tasks.iter().enumerate() {
+            let Task::Io { handle, token } = *task else {
+                continue;
+            };
+            if idx > 0 && self.terminated() {
+                return Some(Stop::Terminated);
+            }
+            if let Turn::Exit(s) = self.run_task(Task::Io { handle, token }) {
+                return Some(Stop::Exit(s));
+            }
+        }
+        None
+    }
     /// The `Atomics.waitAsync` waiters of the isolate. They do not keep the loop alive (node
     /// exits with a waiter pending: RT call R3); while something else keeps it alive, POLL
     /// waits at most [`WAITER_SLICE`] and then runs a drain turn, so a waiter that a notify from
@@ -443,15 +465,35 @@ impl Loop {
         if host.terminated() {
             return Some(Stop::Terminated);
         }
-        for task in out.drain(..) {
-            if matches!(task, Task::Completion { .. }) {
-                let mut c = self.core.borrow_mut();
-                c.pending_ops = c.pending_ops.saturating_sub(1);
-            }
-            if let Some(s) = self.task(host, task) {
-                return Some(s);
+        let mut i = 0;
+        while i < out.len() {
+            if matches!(out.get(i), Some(Task::Io { .. })) {
+                let start = i;
+                while matches!(out.get(i), Some(Task::Io { .. })) {
+                    i += 1;
+                }
+                if start > 0 && host.terminated() {
+                    return Some(Stop::Terminated);
+                }
+                if let Some(s) = host.run_io_batch(out.get(start..i).unwrap_or_default()) {
+                    return Some(s);
+                }
+            } else {
+                let Some(slot) = out.get_mut(i) else {
+                    break;
+                };
+                let task = std::mem::replace(slot, Task::Drain);
+                i += 1;
+                if matches!(task, Task::Completion { .. }) {
+                    let mut c = self.core.borrow_mut();
+                    c.pending_ops = c.pending_ops.saturating_sub(1);
+                }
+                if let Some(s) = self.task(host, task) {
+                    return Some(s);
+                }
             }
         }
+        out.clear();
         self.polled.replace(out);
         if waiters > 0 {
             return self.task(host, Task::Drain);

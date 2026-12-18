@@ -45,7 +45,7 @@ use ep9_vm::{Cx, Exception, Isolate, JsObject, JsResult, Local};
 
 use crate::error::EXIT_JS_ERROR;
 use crate::keep;
-use crate::loop_::{Task, Turn, TurnHost};
+use crate::loop_::{Stop, Task, Turn, TurnHost};
 use crate::module::{BOOT_NAME, EVAL_NAME, Hooks, ModuleId, WRAP_NAME, cjs};
 use crate::net::http::Next;
 use crate::node::process;
@@ -252,51 +252,73 @@ impl<'a> VmHost<'a> {
         }
     }
 
-    /// The turns of the HTTP request (`id`, `seq`) and of the pipelined ones behind it: each is
-    /// one callback, then the drain. 1 write for all their answers (`serve.rs`). A request whose
-    /// connection closed runs nothing.
-    fn requests(&mut self, id: u32, mut seq: u32) -> Turn {
+    /// Runs a batch of ready HTTP `Task::Io` tasks from one POLL pass, reusing shared batch setup
+    /// (`Rc<Shared>` and module [`Hooks`]) across the batch while preserving per-request microtask
+    /// drains, per-request unhandled-rejection checks (`after_drain`), termination checks, and
+    /// prompt per-connection flushes (`serve::flush`, including on exit/termination so answers
+    /// already buffered still reach the client).
+    fn requests_batch(&mut self, tasks: &[Task]) -> Option<Stop> {
         let shared = Rc::clone(&self.shared);
-        let mut turn = Turn::Continue;
-        let mut next = None;
-        let mut ran = 0;
-        while serve::begin(&shared, id, seq) {
-            ran += 1;
-            turn = self.request_turn(&shared, id, seq);
-            next = match turn {
-                Turn::Continue => serve::after_turn(&shared, id),
-                Turn::Exit(_) => None,
+        let hooks = Hooks::new(Rc::clone(&shared.loader));
+        let maybe = &shared.ticks_maybe;
+        for task in tasks {
+            let Task::Io { handle, mut token } = *task else {
+                continue;
             };
-            match next {
-                Some(Next::Ready(s)) if ran < serve::BATCH_MAX && !serve::batch_full(&shared) => {
-                    seq = s;
+            let mut ran = 0usize;
+            let mut next = None;
+            loop {
+                if self.terminated() {
+                    if ran > 0 {
+                        serve::flush(&shared, handle, None);
+                    }
+                    return Some(Stop::Terminated);
                 }
-                _ => break,
+                if !serve::begin(&shared, handle, token) {
+                    break;
+                }
+                ran += 1;
+                let threw = Cell::new(false);
+                let res = self.iso.with_cx(|cx| {
+                    let k = keep::of_global(cx)?;
+                    let mut resolve = |r: &str, s: &str| hooks.resolve(r, s);
+                    let mut load = |n: &str| hooks.load(n);
+                    let mut text = |n: &str, t: &str| hooks.text(n, t);
+                    cx.with_module_text_host(&mut resolve, &mut load, &mut text, |cx| {
+                        if let Some(p) = serve::dispatch(cx, k, &shared, handle, token)? {
+                            drain(cx, k, Ticks::Pushed, maybe, &threw)?;
+                            serve::settle_after_drain(cx, k, &shared, handle, token, p)?;
+                        }
+                        drain(cx, k, Ticks::Pushed, maybe, &threw)
+                    })
+                });
+                let turn = match res {
+                    Ok(()) => self.after_drain(true),
+                    Err(e) => self.failed(&e, threw.get(), true),
+                };
+                if let Turn::Exit(s) = turn {
+                    serve::flush(&shared, handle, None);
+                    return Some(Stop::Exit(s));
+                }
+                if self.terminated() {
+                    serve::flush(&shared, handle, None);
+                    return Some(Stop::Terminated);
+                }
+                next = serve::after_turn(&shared, handle);
+                match next {
+                    Some(Next::Ready(s))
+                        if ran < serve::BATCH_MAX && !serve::batch_full(&shared) =>
+                    {
+                        token = s;
+                    }
+                    _ => break,
+                }
+            }
+            if ran > 0 {
+                serve::flush(&shared, handle, next);
             }
         }
-        if ran > 0 {
-            serve::flush(&shared, id, next);
-        }
-        turn
-    }
-
-    /// One request: the fetch handler, the drain; for a handler that gave a promise the answer,
-    /// and a second drain. A throw of the handler is an answer (500), not an uncaught error, so
-    /// the host form is not guarded: only the throw of a job or of a tick (which the drain gave
-    /// to [`guard`]) and a termination leave it.
-    fn request_turn(&mut self, shared: &Shared, id: u32, seq: u32) -> Turn {
-        let threw = Cell::new(false);
-        let r = self.host_with(false, Some(Ticks::Pushed), &threw, |cx, k| {
-            if let Some(p) = serve::dispatch(cx, k, shared, id, seq)? {
-                drain(cx, k, Ticks::Pushed, &shared.ticks_maybe, &threw)?;
-                serve::settle_after_drain(cx, k, shared, id, seq, p)?;
-            }
-            Ok(())
-        });
-        match r {
-            Ok(()) => self.after_drain(true),
-            Err(e) => self.failed(&e, threw.get(), true),
-        }
+        None
     }
 
     /// The last turn of a run: `f` (the `exit` event), guarded, with no drain after it.
@@ -433,10 +455,19 @@ impl TurnHost for VmHost<'_> {
             }
             Task::Immediate(id) => self.turn(|cx, k| keep::call(cx, k, id, true)),
             Task::Drain => self.turn(|_, _| Ok(())),
-            Task::Io { handle, token } => self.requests(handle, token),
+            Task::Io { handle, token } => {
+                match self.requests_batch(&[Task::Io { handle, token }]) {
+                    Some(Stop::Exit(s)) => Turn::Exit(s),
+                    _ => Turn::Continue,
+                }
+            }
             // Stage 4: no op and no handle posts these yet.
             Task::Completion { .. } | Task::Close(_) => Turn::Continue,
         }
+    }
+
+    fn run_io_batch(&mut self, tasks: &[Task]) -> Option<Stop> {
+        self.requests_batch(tasks)
     }
 
     fn waiters(&mut self) -> usize {

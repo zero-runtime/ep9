@@ -556,11 +556,12 @@ impl Http {
 
     /// After [`Http::answered`]: drops the bytes of the request and reads on in the bytes that
     /// came with it. `out` gets an interim answer or the refusal of the next request. `None` if
-    /// the request of `id` has no answer yet.
+    /// the request of `id` has no answer yet. `now` is called only when transitioning to an idle
+    /// or refused timer state (never for pending or pipelined requests).
     pub(crate) fn after_answer(
         &mut self,
         id: u32,
-        now: Instant,
+        now: impl FnOnce() -> Instant,
         out: &mut Vec<u8>,
     ) -> Option<Next> {
         let slot = self.conns.get_mut(index(id))?;
@@ -584,12 +585,12 @@ impl Http {
         };
         let next = match step {
             Step::More => {
-                open.since = now;
+                open.since = now();
                 Next::Resume
             }
             Step::Ready => Next::Ready(0),
             Step::Refused | Step::Close => {
-                open.refuse(now);
+                open.refuse(now());
                 Next::Refused
             }
         };
