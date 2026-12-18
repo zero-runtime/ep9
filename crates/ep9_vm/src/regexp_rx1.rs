@@ -1,6 +1,6 @@
 //! RX1 as the RegExp backend (lane L9, RX1 step 5 PR 2; H27): `impl ep9_regexp::Backend` for
-//! the irregexp port (`ep9_rx1::Regex`), behind the ep9_vm feature `rx1`. The feature is off
-//! in every ep9 build until the flip row, so `regexp.rs` names `ep9_regexp::Rx0` there.
+//! the irregexp port (`ep9_rx1::Regex`), behind the ep9_vm feature `rx1`. The feature is on
+//! in every ep9 build since the RX switch (H27); with `rx0` also on, `regexp.rs` names RX0.
 //!
 //! ```text
 //! compile(units, flags)
@@ -113,10 +113,10 @@ const _: () = assert!(align_of::<Rx1Scratch>() == align_of::<Rx0Scratch>());
 #[cfg(debug_assertions)]
 pub(crate) const RX1_NATIVE_NEED: usize = 1 << 20;
 /// The native stack that an RX1 compile, or an exec that makes code, may use, in bytes, in a
-/// release build: more than the deepest of the probe test on ep9-arm64, 643,364 B (`alt-stars`,
-/// a group of 2 alternatives under `*`, 255 deep), with room for other targets.
+/// release build: more than the deepest of the probe test on Windows x64 MSVC, 800,390 B
+/// (`alt-captures /v`), and ep9-arm64, 643,364 B (`alt-stars`), with room for other targets.
 #[cfg(not(debug_assertions))]
-pub(crate) const RX1_NATIVE_NEED: usize = 768 << 10;
+pub(crate) const RX1_NATIVE_NEED: usize = 1 << 20;
 
 /// True when the native stack has [`RX1_NATIVE_NEED`] bytes above `Runtime::native_limit`:
 /// an RX1 compile, or an exec that makes code, may run here. Reads the stack pointer and the

@@ -252,6 +252,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ep9_rx1"
+version = "0.0.0"
+
+[[package]]
 name = "ep9_temporal"
 version = "0.0.0"
 dependencies = [
@@ -288,6 +292,7 @@ dependencies = [
  "ep9_math",
  "ep9_platform",
  "ep9_regexp",
+ "ep9_rx1",
  "ep9_value",
 ]
 

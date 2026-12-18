@@ -16,8 +16,9 @@ import { analyze, label } from "../cross/run.mjs";
 import { EMPTY, OCTANE_7, TS_WORKLOAD, V8V7_7, V8V7_8 } from "../cross/workloads.mjs";
 import { geomean, median } from "../lib/stats.mjs";
 import {
-  BUILD_LINE, compare, counts, crossSuite, JOB_SCHEMA, jetSuite, LABEL, loadDir, m2List, NAMED, NOT_A_LINE, parseArgs,
-  readAll, readVm, renderText, rowsTable, SIDE_WORD, suiteWord, urlSuite, UsageError, words,
+  BUILD_LINE, BUILD_LINES, compare, counts, crossSuite, isBuildLine, JOB_SCHEMA, jetSuite, LABEL, loadDir, m2List,
+  NAMED, NOT_A_LINE, parseArgs, readAll, readVm, renderText, rowsTable, SIDE_WORD, suiteWord, urlSuite, UsageError,
+  words,
 } from "./read.mjs";
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -311,7 +312,7 @@ test("10: URL cells: the ratio is t(node-jitless) / t(ep9rt) per round; a refuse
 test("11: not fresh: a wrong build line, a dirty tree, a binary of another commit, JetStream ep9.commit null", T, () => {
   withTmp((tmp) => {
     const v = vmOf(path.join(tmp, "1"), "arm64", { cross: { line: "features none; preset jit" } });
-    assert.match(v.suites.a.mvp.word, /^no word: not fresh \(cross-jit\.json: the ep9 build line is "features none; preset jit", not "features jit; preset jit"\)$/);
+    assert.equal(v.suites.a.mvp.word, 'no word: not fresh (cross-jit.json: the ep9 build line is "features none; preset jit", not "features jit,rx1; preset jit" or "features jit; preset jit")');
     assert.equal(v.suites.d.mvp.word, SIDE_WORD.above, "the cross line makes only the cross suites not fresh");
     const w = vmOf(path.join(tmp, "2"), "arm64", { cross: { dirty: ["crates/ep9_vm/src/lib.rs"] } });
     assert.equal(w.suites.b.mvp.word, "no word: not fresh (cross-jit.json: uncommitted changes in crates/ep9_vm/src/lib.rs)");
@@ -329,17 +330,42 @@ test("11: not fresh: a wrong build line, a dirty tree, a binary of another commi
     // preset jitless" holds "features jit; preset jit" as a substring, but it is not that line).
     const cfg = (name, edit) => ({ jet: { configEdit: (c) => c.name === name && edit(c) } });
     const j1 = vmOf(path.join(tmp, "6"), "arm64", cfg("ep9", (c) => (c.version = "ep9 0.0.0; features jit; preset jitless")));
-    assert.equal(j1.suites.d.mvp.word, 'no word: not fresh (jetstream.json: config ep9 build line is "features jit; preset jitless", not "features jit; preset jit")');
+    assert.equal(j1.suites.d.mvp.word, 'no word: not fresh (jetstream.json: config ep9 build line is "features jit; preset jitless", not "features jit,rx1; preset jit" or "features jit; preset jit")');
     assert.equal(j1.suites.d.jitless.word, SIDE_WORD.above);
     // The jitless binary under the name ep9: ep9.commit is still the head, so only this check sees it.
     const j2 = vmOf(path.join(tmp, "7"), "arm64", cfg("ep9", (c) => (c.version = VERSION["ep9-jitless"])));
-    assert.equal(j2.suites.d.mvp.word, 'no word: not fresh (jetstream.json: config ep9 build line is "features none; preset jitless", not "features jit; preset jit")');
+    assert.equal(j2.suites.d.mvp.word, 'no word: not fresh (jetstream.json: config ep9 build line is "features rx1; preset jitless", not "features jit,rx1; preset jit" or "features jit; preset jit")');
     const j3 = vmOf(path.join(tmp, "8"), "arm64", cfg("ep9-jitless", (c) => (c.build = { commit: H2, dirty: false })));
     assert.equal(j3.suites.d.jitless.word, "no word: not fresh (jetstream.json: config ep9-jitless names 89abcdef0123, not the head, clean)");
     assert.equal(j3.suites.d.mvp.word, SIDE_WORD.above);
     // The binary of the cross run is dirty (run.mjs then writes commit.ep9 null): both reasons.
     const k = vmOf(path.join(tmp, "9"), "arm64", { cross: { buildDirty: true } });
     assert.equal(k.suites.a.mvp.word, "no word: not fresh (cross-jit.json: commit.ep9 is null, not the head; cross-jit.json: the ep9 binary names 0123456789ab dirty)");
+    // Historical RX0 build lines remain fresh alongside RX1 default lines; rx0/ic-stats/mismatched presets fail.
+    const rx0Hist = vmOf(path.join(tmp, "10"), "arm64", {
+      cross: { line: "features jit; preset jit" },
+      jitless: { line: "features none; preset jitless" },
+      jet: {
+        configEdit: (c) => {
+          if (c.name === "ep9") c.version = "ep9 0.0.0; features jit; preset jit";
+          if (c.name === "ep9-jitless") c.version = "ep9 0.0.0; features none; preset jitless";
+        },
+      },
+    });
+    assert.deepEqual(rx0Hist.fresh, []);
+    assert.equal(rx0Hist.suites.a.mvp.word, SIDE_WORD.above);
+    assert.equal(rx0Hist.suites.d.jitless.word, SIDE_WORD.above);
+    const badRx0 = vmOf(path.join(tmp, "11"), "arm64", {
+      cross: { line: "features jit,rx0; preset jit" },
+      jitless: { line: "features rx0; preset jitless" },
+    });
+    assert.equal(badRx0.fresh.length, 2);
+    assert.ok(isBuildLine(BUILD_LINES.jit[0], "jit") && isBuildLine(BUILD_LINES.jit[1], "jit"));
+    assert.ok(isBuildLine(BUILD_LINES.jitless[0], "jitless") && isBuildLine(BUILD_LINES.jitless[1], "jitless"));
+    assert.ok(!isBuildLine("features jit,rx0; preset jit", "jit"));
+    assert.ok(!isBuildLine("features rx0; preset jitless", "jitless"));
+    assert.ok(!isBuildLine("features rx1; preset jit", "jit"));
+    assert.ok(!isBuildLine("features jit,rx1; preset jitless", "jitless"));
   });
 });
 

@@ -266,8 +266,8 @@ pub(crate) fn records(rt: &crate::runtime::Runtime) -> bool {
 /// [`ExecOptions::default`]. Result JSON files write both (test262, bench).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BuildInfo {
-    /// The ep9_vm features on in this build, out of `jit`, `become`, `spike-native` and
-    /// `ic-stats`, in that order.
+    /// The ep9_vm features on in this build, out of `jit`, `become`, `spike-native`,
+    /// `ic-stats`, `rx1` (only when RX1 is the RegExp backend) and `rx0`, in that order.
     pub features: &'static [&'static str],
     /// The name of the default preset ([`Preset::name`]).
     pub preset: &'static str,
@@ -283,10 +283,13 @@ const FEATURES: &[&str] = &[
     "spike-native",
     #[cfg(feature = "ic-stats")]
     "ic-stats",
-    // RX1 as the RegExp backend (H27; off in every ep9 build until the flip row), so a run
-    // record (test262 `--json`, `ep9 --version`) tells the RX0 and RX1 builds apart.
-    #[cfg(feature = "rx1")]
+    // RX1 as the RegExp backend (H27: `rx1` on and `rx0` off), so a run record (test262
+    // `--json`, `ep9 --version`) tells the RX0 and RX1 builds apart.
+    #[cfg(all(feature = "rx1", not(feature = "rx0")))]
     "rx1",
+    // The RX0 override of the differential checks; never in an ep9 build (H27).
+    #[cfg(feature = "rx0")]
+    "rx0",
 ];
 
 /// The [`BuildInfo`] of this build.

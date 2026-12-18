@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The RX1 check of the test262 RegExp dirs (RX1 step 5 PR 3; the L4 corpus checks; ci.yml job
-// rx1). It compares a test262 exec run of the RX0 build (the default ep9_vm) with a run of the
-// RX1 build (`--features ep9_vm/rx1`) over the same files:
+// rx1). It compares a test262 exec run of the RX0 build (`--features ep9_vm/rx0`, RX0 even with
+// rx1 on) with a run of the RX1 build (`--features ep9_vm/rx1`) over the same files:
 //
 //   - a file that passes with RX0 and fails with RX1 fails the check (the RX1 gate: 0 such files);
 //   - a file that passes only with RX1 is printed, not a failure;
@@ -12,8 +12,8 @@
 //   node .github/scripts/rx-compare.mjs --run [--out-dir DIR] [--cargo CARGO] [--timeout-s N] [--md FILE]
 //
 //   --run        runs both builds first, RX0 then RX1, each as
-//                `cargo run --release --locked -p ep9_test262 [--features ep9_vm/rx1] -- exec
-//                --json DIR/rx0.json|rx1.json <DIRS>`, then compares the two files. The runner
+//                `cargo run --release --locked -p ep9_test262 --features ep9_vm/rx0|ep9_vm/rx1 --
+//                exec --json DIR/rx0.json|rx1.json <DIRS>`, then compares the two files. The runner
 //                exits 1 when the failing set differs from the expectation file, which an RX1 run
 //                may do: exit 0 and 1 are runs. Any other exit (2: an infrastructure error) stops
 //                the check (exit 2). Each run has a wall-clock limit (--timeout-s, default 1500:
@@ -203,7 +203,8 @@ export function runArgs(rx1, json) {
     "--locked",
     "-p",
     "ep9_test262",
-    ...(rx1 ? ["--features", "ep9_vm/rx1"] : []),
+    "--features",
+    rx1 ? "ep9_vm/rx1" : "ep9_vm/rx0",
     "--",
     "exec",
     "--json",

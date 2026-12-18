@@ -655,3 +655,5 @@ pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/slow/call.rs:223	c
 pin	H01-front-end-boundary.md	.github/workflows/ci.yml:1285-1286	.github/workflows/ci.yml	^      \- name\: release tests \(ep9_vm, ep9_builtins, ep9_frontend\)$	0	^        run\: cargo test \-\-release \-\-locked \-p ep9_vm \-p ep9_frontend 	0
 # T1 S6 head 3b (2026-12-17): `mod strf` is `pub(crate)` now, so the first line of H19:29 changed in place (pin).
 pin	H19-strings.md	crates/ep9_vm/src/string.rs:73-76	crates/ep9_vm/src/string.rs	^pub\(crate\) mod strf \{$	0	^    pub const DATA: usize = 16;$	0
+# RX switch P5 (2026-12-18): CACHE_ENTRIES raised from 256 to 1024 (Cause D part 2, validatorjs), so regexp.rs:18 changes in place (doc 13:122 still names the per-isolate cache doc lines).
+pin	13-execution-modes.md	crates/ep9_vm/src/regexp.rs:18-19	crates/ep9_vm/src/regexp.rs	^//!   cache:   the last 1024 programs by \(source units, flag bits\), most recently used first$	0	^//!            \(Rc<Compiled> shared with the entries; no Value, no GC hook\)$	0

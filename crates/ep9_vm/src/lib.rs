@@ -221,7 +221,7 @@ pub use compiler::{LazyCompileResult, LazyEvalHooks, LazyUnit};
 pub mod tier;
 
 // RX1 as the RegExp backend (RX1 step 5 PR 2, H27): `regexp_rx1.rs`, only with the `rx1`
-// feature, off in every ep9 build until the flip row; regexp.rs names it as its `Engine` then.
+// feature on and `rx0` off (`rx0`: the RX0 override); regexp.rs names it as its `Engine` then.
 // Declared here, after the cited lines above, so their line numbers stay.
-#[cfg(feature = "rx1")]
+#[cfg(all(feature = "rx1", not(feature = "rx0")))]
 mod regexp_rx1;

@@ -81,7 +81,7 @@ options:
                        function, on 127.0.0.1 at port <N> (0: a free port{default})
   --gc-stress[=<n>]    collect garbage before every n-th allocation (default 1) and run the
                        heap verifier after every collection
-  --stack-size <MiB>   native stack of the isolate thread (default 64)
+  --stack-size <MiB>   native stack of the isolate thread (default 64; RegExp needs 2 or more)
 {unit_dir}  --load-stats         print the counts of the compiles and the units to stderr, after the first
                        turn and at the end
   --lazy-eval <mode>   eval code compiles its inner functions at their first call: off, on

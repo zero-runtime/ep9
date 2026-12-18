@@ -271,14 +271,14 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
   - a patch of `RegExp.prototype.exec` takes no part (node's RegExp objects call it; decision
     3), and a match leaves the legacy RegExp statics as they were (`RegExp.$1` to `$9`,
     `lastMatch`, `input`, `leftContext`, ...; node's matches set them);
-  - ep9's RegExp engine has no backtrack limit, so the probe of the K7 line #1309 gives `false`
-    and `null` where node throws a RangeError (`crates/ep9_url/PORT.md`, "The K7 lines"); its
-    backtrack memory has no cap either, so that probe takes about 1.25 GB per match (2.47 GB
-    peak RSS for its test and exec; node: 241 MB; release, Mac). A match has no time limit, as
-    in node;
-  - a regexp group with more than 254 levels of groups nested in it (253 in `pathname`) is
-    `ERR_INVALID_URL_PATTERN`: the engine takes 255 nested groups, and the source that ada
-    makes adds levels (node takes far deeper);
+  - RX0 only (`ep9_vm` without `rx1`, or with `rx0`; RX1, with `rx1` and without `rx0`, throws
+    node's RangeError): RX0 has no backtrack limit, so the probe of the K7 line #1309 gives
+    `false` and `null` (`crates/ep9_url/PORT.md`, "The K7 lines"), and its backtrack memory has
+    no cap: about 1.25 GB per match (2.47 GB peak RSS for its test and exec; node: 241 MB;
+    release, Mac). A match has no time limit, as in node;
+  - a regexp group with more than 255 levels of groups nested in it with RX1, 254 with RX0
+    (one less in `pathname`), is `ERR_INVALID_URL_PATTERN`: RX1 takes 256 nested groups, RX0
+    255, and the source that ada makes adds levels (node takes far deeper);
   - `Function.prototype.toString` of the class, its getters, `exec` and `test` gives their JS
     source (node's are C++ functions: `[native code]`);
   - a getter called with `new` throws (in node it makes an object); the class and its getters

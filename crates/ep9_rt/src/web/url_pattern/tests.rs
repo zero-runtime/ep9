@@ -9,9 +9,9 @@
 //!   grouped_part_keeps_braces_with_longer_prefix, file_protocol_matches_special_scheme and
 //!   string_input_without_base_must_parse_alone (with the base too), on [`Engine`] as ada's run
 //!   on its std regex provider.
-//! - `engine_*`: the flags (`vs`, `vis`), the null prototype, a refused regex, and the error of
-//!   the engine that passes out of a match (ada #1309: a throw of `Cx::regexp_exec`, and a
-//!   termination in a long match).
+//! - `engine_*`: the flags (`vs`, `vis`), the null prototype, a refused regex, the nesting cap
+//!   of a regexp group, and the error of the engine that passes out of a match (ada #1309: a
+//!   throw of `Cx::regexp_exec`, and a termination in a long match).
 //! - `slab_*`: the ids, and the entry of a collected instance freed by the registry.
 #![allow(
     clippy::unwrap_used,
@@ -20,6 +20,8 @@
     clippy::panic
 )]
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -457,8 +459,8 @@ fn engine_a_throw_of_the_engine_passes_out() {
 }
 
 /// ada #1309 with ep9's engine running: a termination in a long match ends the script; the
-/// match gives no answer and no catch runs. (ep9's engine has no backtrack limit, so the probe
-/// of the K7 line gives no match where node's V8 throws: the next test.)
+/// match gives no answer and no catch runs. (The probe of the K7 line, which RX0 runs with no
+/// backtrack limit: the next test.)
 #[test]
 fn engine_a_termination_in_a_match_passes_out() {
     let code = "const p = new URLPattern({ pathname: '/(a*a*a*a*a*a*a*a*c)' });\n\
@@ -495,17 +497,83 @@ fn engine_a_termination_in_a_match_passes_out() {
 
 /// The probe of the K7 line #1309 (`crates/ep9_url/PORT.md`): `{pathname: "/((?:a|ab)*)"}`,
 /// test and exec on `/` + 10,000,000 `a` + `X`. node v24.22.1 throws a RangeError ("Maximum
-/// call stack size exceeded", V8's backtrack stack); ep9's engine has no backtrack limit (the
-/// table of `crates/ep9_regexp/src/lib.rs`: it never answers BudgetExceeded), so the match
-/// ends with no match: false and null, and no throw passes out.
+/// call stack size exceeded", V8's backtrack stack). The answer is the RegExp backend's:
+/// - RX1 (`ep9_vm` with `rx1` and without `rx0`: `build_info` lists `rx1`) has V8's backtrack
+///   stack cap (`ep9_rx1::interpreter::MAX_ENTRIES`), so test and exec throw node's RangeError;
+/// - RX0 (without `rx1`, or with `rx0`) has no backtrack limit (the table of
+///   `crates/ep9_regexp/src/lib.rs`: it never answers BudgetExceeded), so the match ends with
+///   no match: false and null, and no throw passes out.
+///
+/// The time guard: RX0 has no time limit here, so a watcher thread ends the run with a
+/// termination after `LIMIT`, and the test fails. RX0 took 15.19 s in a debug build on
+/// ep9-arm64.
 #[test]
-fn engine_the_k7_probe_of_1309_gives_no_match() {
+fn engine_the_k7_probe_of_1309_gives_the_answer_of_the_backend() {
+    const LIMIT: Duration = Duration::from_secs(120);
     let code = "const p = new URLPattern({ pathname: '/((?:a|ab)*)' });\n\
         const input = { pathname: '/' + 'a'.repeat(10000000) + 'X' };\n\
-        print(p.test(input), p.exec(input));\n";
+        for (const m of ['test', 'exec']) {\n\
+          try { print(m, p[m](input)); } catch (e) { print(m, e.name, e.message); }\n\
+        }\n";
+    let (done, wait) = mpsc::channel::<()>();
+    let fired = Arc::new(AtomicBool::new(false));
+    let fired_in_watcher = Arc::clone(&fired);
+    let (out, joined) = run_code(
+        code,
+        move |rt, _| {
+            let handle = rt.isolate().terminate_handle();
+            std::thread::spawn(move || {
+                // `done` drops when the run ends (or the runtime does): no termination then.
+                if wait.recv_timeout(LIMIT) == Err(RecvTimeoutError::Timeout) {
+                    fired_in_watcher.store(true, Ordering::SeqCst);
+                    handle.terminate();
+                }
+            });
+        },
+        move |_| drop(done),
+    );
+    assert!(
+        !fired.load(Ordering::SeqCst),
+        "the K7 probe ran past {LIMIT:?}: {out}"
+    );
+    assert_eq!(joined.map(|(s, ())| s), Some(0), "{out}");
+    let want = if ep9_vm::build_info().features.contains(&"rx1") {
+        "test RangeError Maximum call stack size exceeded\n\
+         exec RangeError Maximum call stack size exceeded\n"
+    } else {
+        "test false\nexec null\n"
+    };
+    assert_eq!(out, want);
+}
+
+/// The nesting cap of a regexp group (`crates/ep9_rt/README.md`, "Differences from node"): the
+/// deepest `(` + n x `(?:` + `a` + n x `)` + `)` that `search` and `pathname` take; one level
+/// more is `ERR_INVALID_URL_PATTERN`. The cap is the RegExp backend's (RX1 takes 256 nested
+/// groups, `ep9_rx1::MAX_NESTING`; RX0 255), less the levels of the source that ada makes (one
+/// more in `pathname`, for its `/` prefix). node takes far deeper. The loop has 31 steps at most.
+#[test]
+fn engine_the_deepest_regexp_group_is_the_cap_of_the_backend() {
+    let code = "const deepest = (key) => {\n\
+          let ok = 0;\n\
+          for (let n = 240; n <= 270; n++) {\n\
+            const open = key === 'pathname' ? '/(' : '(';\n\
+            const v = open + '(?:'.repeat(n) + 'a' + ')'.repeat(n) + ')';\n\
+            try { new URLPattern({ [key]: v }); ok = n; }\n\
+            catch (e) { print(key, e.code); break; }\n\
+          }\n\
+          return ok;\n\
+        };\n\
+        print(deepest('search'), deepest('pathname'));\n";
     let (out, joined) = run_code(code, |_, _| (), |_| ());
     assert_eq!(joined.map(|(s, ())| s), Some(0), "{out}");
-    assert_eq!(out, "false null\n");
+    let deepest = if ep9_vm::build_info().features.contains(&"rx1") {
+        "255 254"
+    } else {
+        "254 253"
+    };
+    let want =
+        format!("search ERR_INVALID_URL_PATTERN\npathname ERR_INVALID_URL_PATTERN\n{deepest}\n");
+    assert_eq!(out, want);
 }
 
 /// Decision 3: the RegExp objects have a null prototype, so a patch of `RegExp.prototype`

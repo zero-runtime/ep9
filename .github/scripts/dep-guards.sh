@@ -673,15 +673,26 @@ else
 fi
 
 # 22, continued: the ep9_vm feature `rx1` (RX1 as the RegExp backend; RX1 step 5, H27)
-#     is off in the default and the jitless ep9, and in the whole workspace with dev edges, until
-#     the flip row of H27: one `cargo test --workspace` builds ep9_vm once, so a dev-dependency
-#     with `rx1` would move every default test to RX1. Control: -p ep9_vm --features rx1. At the
+#     is on in the default and the jitless ep9, and in the whole workspace with dev edges, since
+#     the flip row of H27 (the RX switch: `default = ["rx1"]` in ep9_vm; every dependent keeps
+#     the default features). Control: -p ep9_vm --no-default-features, with no `rx1`. At the
 #     file end, so no line that an ADR cites moves.
 if grep -q "ep9_cli" <<< "$members" && member_exists ep9_vm && member_exists ep9_rx1; then
-  feature_check 22 ep9_vm rx1 on "control: -p ep9_vm --features rx1" -p ep9_vm --features rx1
-  feature_check 22 ep9_vm rx1 off "the default ep9 (-p ep9_cli)" -p ep9_cli
-  feature_check 22 ep9_vm rx1 off "the jitless ep9 (-p ep9_cli --no-default-features)" -p ep9_cli --no-default-features
-  feature_check 22 ep9_vm rx1 off "the workspace with dev edges (--workspace)" --workspace
+  feature_check 22 ep9_vm rx1 off "control: -p ep9_vm --no-default-features" -p ep9_vm --no-default-features
+  feature_check 22 ep9_vm rx1 on "the default ep9 (-p ep9_cli)" -p ep9_cli
+  feature_check 22 ep9_vm rx1 on "the jitless ep9 (-p ep9_cli --no-default-features)" -p ep9_cli --no-default-features
+  feature_check 22 ep9_vm rx1 on "the workspace with dev edges (--workspace)" --workspace
+fi
+
+# 22, the RX0 override: the ep9_vm feature `rx0` (RX0 as the RegExp backend even with `rx1` on;
+#     the RX0 side of the differential checks, H27) is off in the default and the jitless ep9 and
+#     in the whole workspace with dev edges: features add up, so one crate with `rx0` would put
+#     the whole graph on RX0. Control: -p ep9_vm --features rx0. At the file end, as above.
+if grep -q "ep9_cli" <<< "$members" && member_exists ep9_vm && member_exists ep9_rx1; then
+  feature_check 22 ep9_vm rx0 on "control: -p ep9_vm --features rx0" -p ep9_vm --features rx0
+  feature_check 22 ep9_vm rx0 off "the default ep9 (-p ep9_cli)" -p ep9_cli
+  feature_check 22 ep9_vm rx0 off "the jitless ep9 (-p ep9_cli --no-default-features)" -p ep9_cli --no-default-features
+  feature_check 22 ep9_vm rx0 off "the workspace with dev edges (--workspace)" --workspace
 fi
 
 exit "$fail"

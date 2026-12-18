@@ -31,7 +31,7 @@ export const LEVEL0 = {
   ep9_frontend: "its stack constants and depth tests are for the frames of level 0",
   ep9_cli: "its tests run the level 0 engine in the feature matrix; here it is a thin driver",
   ep9_hints: "a table crate; its tests are not slow at level 0",
-  ep9_rx1: "only the feature rx1 of ep9_vm uses it, and no default build has it; its tests take under 1 min",
+  ep9_rx1: "its tests take under 1 min, and its debug stack probe checks opt-level 0 frames",
   ep9_rt: "host code; the engine below it is in the profile",
   ep9_url: "no engine in its graph",
   ep9_http: "no engine in its graph",

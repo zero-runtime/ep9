@@ -30,7 +30,7 @@ function summary(features, { fail = [], infra = [], files = FILES } = {}) {
   };
 }
 
-const RX0 = ["jit"];
+const RX0 = ["jit", "rx0"];
 const RX1 = ["jit", "rx1"];
 const B = "test/built-ins/RegExp/b.js";
 const M = "test/built-ins/String/prototype/match/a.js";
@@ -120,15 +120,16 @@ test("the arguments", () => {
   assert.throws(() => parseArgs(["--run", "a.json"]), /takes no JSON file/);
   assert.throws(() => parseArgs(["--timeout-s", "0", "--run"]), /whole number/);
   assert.throws(() => parseArgs(["--bad"]), /unknown flag --bad/);
-  assert.deepEqual(runArgs(false, "o/rx0.json").slice(0, 9), ["run", "--release", "--locked", "-p", "ep9_test262", "--", "exec", "--json", "o/rx0.json"]);
+  assert.deepEqual(runArgs(false, "o/rx0.json").slice(0, 11), ["run", "--release", "--locked", "-p", "ep9_test262", "--features", "ep9_vm/rx0", "--", "exec", "--json", "o/rx0.json"]);
   assert.deepEqual(runArgs(true, "j").slice(5, 7), ["--features", "ep9_vm/rx1"]);
   assert.deepEqual(runArgs(true, "j").slice(-DIRS.length), DIRS);
 });
 
 /**
  * A fake cargo: it writes the exec summary of the build (RX1 when the arguments have
- * `--features ep9_vm/rx1`) to the --json path and exits with FAKE_EXIT_RX0 / FAKE_EXIT_RX1;
- * FAKE_LOST names a file that only the RX1 run fails; FAKE_SLEEP_RX1 = seconds to hang first.
+ * `--features ep9_vm/rx1`, else RX0 with the feature rx0) to the --json path and exits with
+ * FAKE_EXIT_RX0 / FAKE_EXIT_RX1; FAKE_LOST names a file that only the RX1 run fails;
+ * FAKE_SLEEP_RX1 = seconds to hang first.
  */
 function fakeCargo(dir) {
   const files = JSON.stringify(FILES);
@@ -143,7 +144,7 @@ const json = a[a.indexOf("--json") + 1];
 const lost = process.env.FAKE_LOST;
 const results = rx1 && lost ? [{ path: lost, status: "fail", cause: "Test262Error", detail: "d" }] : [];
 if (rx1 && process.env.FAKE_SLEEP_RX1) await new Promise((r) => setTimeout(r, 1000 * Number(process.env.FAKE_SLEEP_RX1)));
-writeFileSync(json, JSON.stringify({ command: "exec", features: rx1 ? ["jit", "rx1"] : ["jit"], run_paths: ${files}, results }));
+writeFileSync(json, JSON.stringify({ command: "exec", features: rx1 ? ["jit", "rx1"] : ["jit", "rx0"], run_paths: ${files}, results }));
 process.exit(Number(process.env[rx1 ? "FAKE_EXIT_RX1" : "FAKE_EXIT_RX0"] ?? 0));
 `,
   );
@@ -187,6 +188,7 @@ test("the command line: compare mode, and --run with a fake cargo", (t) => {
   const out = path.join(dir, "out");
   r = cli(["--run", "--cargo", cargo, "--out-dir", out]);
   assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /--features ep9_vm\/rx0 -- exec --json/);
   assert.match(r.stdout, /--features ep9_vm\/rx1 -- exec --json/);
   assert.match(r.stdout, /RX0-pass-RX1-fail 0, RX1-only pass 0, infrastructure results 0\nrx-compare: PASS/);
   // exit 1 of the runner (the failing set differs from the expectation file) is a run

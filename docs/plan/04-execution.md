@@ -96,7 +96,7 @@ T2 (/T3)     ep9_opt       ---> T2 / T3 code                   optimized-AOT   (
 - The matcher compiles from its own parser on first exec. A differential fuzz target checks that both parsers agree.
 - Build-time native regex for literal patterns comes after v1. Dart AOT also runs regexps on a bytecode interpreter [R11].
 - D9: pure Rust, so no interim irregexp FFI.
-- As built (M7-P4 RX1-0, plan v12 §7.2; V12-D29): the RX1 port plan. RX1 is the crate `crates/ep9_rx1`, a port of V8's `src/regexp/` at 40f4b69c3bc2 (BSD-3, THIRD-PARTY-LICENSE). Nothing in the engine calls it yet; RX0 stays the backend of every mode until the RX1 gate. The files, in port order:
+- As built (M7-P4 RX1-0, plan v12 §7.2; V12-D29): the RX1 port plan. RX1 is the crate `crates/ep9_rx1`, a port of V8's `src/regexp/` at 40f4b69c3bc2 (BSD-3, THIRD-PARTY-LICENSE). Nothing in the engine calls it yet; RX0 stays the backend of every mode until the RX1 gate. The files, in port order: [2026-12-18, the RX switch (H27, the rewrite row of 2026-12-18):] RX1 is the RegExp backend of every mode; RX0 stays buildable for the differential checks (`ep9_vm` feature `rx0`).
 
   | Step | V8 files | Rust | State |
   |---|---|---|---|

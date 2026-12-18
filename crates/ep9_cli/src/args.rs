@@ -30,7 +30,7 @@ options:
   --print-bytecode     print the disassembly of the unit before it runs
   --facts-out <file>   after the run, write the feedback facts of the script (or of the entry
                        module) to <file> as an encoded FactSnapshot v0 (H16)
-  --stack-size <MiB>   native stack of the isolate thread (default 64)
+  --stack-size <MiB>   native stack of the isolate thread (default 64; RegExp needs 2 or more)
   --reprl              Fuzzilli REPRL mode (not built yet: exits 2)
   -h, --help           print this text
   --version            print the version
@@ -524,7 +524,12 @@ mod tests {
             assert!(lines[1].starts_with("features jit"), "{t}");
             assert!(lines[1].ends_with("; preset jit"), "{t}");
         } else {
-            assert_eq!(lines[1], "features none; preset jitless");
+            // `none`, or `rx1` when RX1 is the RegExp backend (H27); never `jit` or `rx0`.
+            let features = lines[1]
+                .strip_prefix("features ")
+                .and_then(|l| l.strip_suffix("; preset jitless"))
+                .unwrap_or_else(|| panic!("{t}"));
+            assert!(matches!(features, "none" | "rx1"), "{t}");
         }
     }
 

@@ -38,7 +38,8 @@
 //   reading() that is not information (a wrong harness, a round count, a cut series) makes the suite
 //   incomplete. A node other than v24.22.1 in meta.json is a NOT-PREREG line (MD-3).
 // Fresh: the cross views and the JetStream configs name the head, clean, with the whole build line of
-//   their build ("features jit; preset jit" or "features none; preset jitless"); the cross run names no
+//   their build (RX1 default: "features jit,rx1; preset jit" / "features rx1; preset jitless", or
+//   historical RX0: "features jit; preset jit" / "features none; preset jitless"); the cross run names no
 //   uncommitted change; meta.json names the head for both ep9rt builds.
 // MVP-1 line: "MVP-1 MET (VM, provisional)" only with an x64 and an arm64 dir at one head, all 10 cells
 //   (5 suites x 2 VMs) "faster", T1 on in both jobs, JetStream with at least 7 reps, no NOT-PREREG
@@ -73,8 +74,18 @@ export const JOB_SCHEMA = "ep9-mvp1-job/v1";
 export { LABEL };
 export const VMS = ["x64", "arm64"];
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
-/** The build lines of `ep9 --version` (crates/ep9_cli args.rs). */
-export const BUILD_LINE = { jit: "features jit; preset jit", jitless: "features none; preset jitless" };
+/** The current build lines of `ep9 --version` (crates/ep9_cli args.rs; RX1 default, H27). */
+export const BUILD_LINE = { jit: "features jit,rx1; preset jit", jitless: "features rx1; preset jitless" };
+/** Allowed build lines per build: RX1 default and historical RX0 (never rx0, ic-stats or other non-shipped features). */
+export const BUILD_LINES = {
+  jit: [BUILD_LINE.jit, "features jit; preset jit"],
+  jitless: [BUILD_LINE.jitless, "features none; preset jitless"],
+};
+/** True when `line` is an allowed `ep9 --version` build line for `build` ("jit" or "jitless"). */
+export function isBuildLine(line, build) {
+  return BUILD_LINES[build]?.includes(line) ?? false;
+}
+const expectedBuildLines = (build) => BUILD_LINES[build].map((l) => `"${l}"`).join(" or ");
 /** Engine and config names of the job. */
 export const NAMES = {
   node: "node-jitless",
@@ -225,7 +236,7 @@ export function freshness(d) {
     if (!Array.isArray(dirty)) add(part, `${file}: the run does not say whether the tree had changes`);
     else if (dirty.length) add(part, `${file}: uncommitted changes in ${dirty.join(", ")}`);
     const e = (res.engines ?? []).find((x) => x.id === "ep9");
-    if (e?.engine_build !== BUILD_LINE[build]) add(part, `${file}: the ep9 build line is ${JSON.stringify(e?.engine_build ?? null)}, not "${BUILD_LINE[build]}"`);
+    if (!isBuildLine(e?.engine_build, build)) add(part, `${file}: the ep9 build line is ${JSON.stringify(e?.engine_build ?? null)}, not ${expectedBuildLines(build)}`);
     if (e?.build?.commit !== head || e?.build?.dirty !== false) add(part, `${file}: the ep9 binary names ${short(e?.build?.commit)} ${e?.build?.dirty === false ? "clean" : e?.build?.dirty ? "dirty" : "(no clean word)"}`);
   }
   const js = d.files["jetstream.json"];
@@ -235,7 +246,7 @@ export function freshness(d) {
       const c = (js.configs ?? []).find((x) => x.name === name);
       if (!c) continue;
       const line = buildLineOf(c.version);
-      if (line !== BUILD_LINE[build]) add(part, `jetstream.json: config ${name} build line is ${JSON.stringify(line)}, not "${BUILD_LINE[build]}"`);
+      if (!isBuildLine(line, build)) add(part, `jetstream.json: config ${name} build line is ${JSON.stringify(line)}, not ${expectedBuildLines(build)}`);
       if (c.build?.commit !== head || c.build?.dirty !== false) add(part, `jetstream.json: config ${name} names ${short(c.build?.commit)}, not the head, clean`);
     }
   }
@@ -540,7 +551,7 @@ export function loadLast(vm, file, kind, names = m2List()) {
   }
   if (!Array.isArray(j?.runs) || !Array.isArray(j?.configs)) throw new UsageError(`--last-jetstream ${vm}=${file}: not a jetstream/run.mjs JSON`);
   const node = j.configs.find((c) => c.kind === "node" && (c.flags ?? []).includes("--jitless"));
-  const ep9 = j.configs.find((c) => c.kind === "ep9" && buildLineOf(c.version) === BUILD_LINE.jit) ?? j.configs.find((c) => c.name === "ep9");
+  const ep9 = j.configs.find((c) => c.kind === "ep9" && isBuildLine(buildLineOf(c.version), "jit")) ?? j.configs.find((c) => c.name === "ep9");
   if (!node || !ep9) throw new UsageError(`--last-jetstream ${vm}=${file}: no node --jitless config or no ep9 config`);
   const s = jetSuite(j, ep9.name, node.name, names);
   return {

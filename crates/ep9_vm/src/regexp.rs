@@ -15,7 +15,7 @@
 //!            program (Program: regress code, no Value) <───── slot MATCHER: int32 i
 //!            names (the group names, UTF-16, no Value)
 //!   GC: the weak source frees entry i when its owner died; i goes to the free list
-//!   cache:   the last 256 programs by (source units, flag bits), most recently used first
+//!   cache:   the last 1024 programs by (source units, flag bits), most recently used first
 //!            (Rc<Compiled> shared with the entries; no Value, no GC hook)
 //!   scratch: the engine's reusable exec memory (Engine::Scratch; no Value, no GC hook)
 //!   legacy:  per realm (key: its %RegExp%, weak): RegExp.input and the last match (subject
@@ -25,7 +25,7 @@
 //! `Engine` is the one name of the backend here (RX0 = `ep9_regexp::Rx0` on regress 0.12.0,
 //! with the ep9 fork patches from M5-P3 RX0b; RX1/RX2 change only the alias, MC-w14-19). A
 //! program is an int32 table index in the object, never a process address. With the ep9_vm
-//! feature `rx1` (RX1 step 5 PR 2, H27; off in every ep9 build until the flip row) the alias
+//! feature `rx1` on and `rx0` off (RX1 step 5, H27; `rx0`: for the differential checks) the alias
 //! names RX1, `regexp_rx1::Rx1` (the irregexp port), and two checks run that RX0 does not
 //! need: the native stack before each compile and each exec that makes code (RX1 recurses
 //! while it makes code), and the two exec results that only RX1 returns, `StackOverflow` (a
@@ -99,12 +99,12 @@ use crate::shape;
 use crate::string::{self, JsStr};
 
 /// The RegExp backend of this build: the one place that names it (MC-w14-19). RX0 unless
-/// the `rx1` feature is on.
-#[cfg(not(feature = "rx1"))]
+/// `rx1` is on and `rx0` is off (`rx0`: the RX0 side of the differential checks, H27).
+#[cfg(any(not(feature = "rx1"), feature = "rx0"))]
 type Engine = ep9_regexp::Rx0;
-/// The RegExp backend of this build: the one place that names it (MC-w14-19). RX1, with the
-/// `rx1` feature (off in every ep9 build until the flip row, H27).
-#[cfg(feature = "rx1")]
+/// The RegExp backend of this build: the one place that names it (MC-w14-19). RX1, with
+/// `rx1` on and `rx0` off (the ep9_vm features; H27, dep-guards.sh check 22).
+#[cfg(all(feature = "rx1", not(feature = "rx0")))]
 type Engine = crate::regexp_rx1::Rx1;
 /// A compiled program of [`Engine`]: Rust memory, no Value.
 type Program = <Engine as Backend>::Program;
@@ -186,10 +186,10 @@ impl Programs {
 }
 
 /// The most programs the cache keeps ([`ProgramCache`]; BP R8: a small strong LRU, est.).
-/// 256 since M5-P3 (RX0b): the v8-v7 regexp kernel uses 241 programs in turn, and 64 entries
-/// compiled 12,752 times in its N = 5 run (a replay of its order of use), 256 entries 241
-/// times.
-const CACHE_ENTRIES: usize = 256;
+/// 256 since M5-P3 (RX0b: v8-v7 regexp uses 241 programs); 1024 since the RX switch so
+/// workloads with >256 distinct patterns (validatorjs) stay in the LRU without recompiling
+/// on every pass.
+const CACHE_ENTRIES: usize = 1024;
 
 /// The longest pattern (code units) the cache keeps; a longer one compiles each time.
 const CACHE_MAX_UNITS: usize = 4096;
@@ -438,7 +438,7 @@ impl ProgramTable {
     /// True when program `index` has the code of a subject form (`one_byte`: the Latin-1
     /// form): RX1 makes it at the first exec of that form, and the module's `exec` checks the
     /// native stack before an exec that makes it. Not a GC point.
-    #[cfg(feature = "rx1")]
+    #[cfg(all(feature = "rx1", not(feature = "rx0")))]
     fn has_code(&self, index: i32, one_byte: bool) -> bool {
         let t = self.inner.borrow();
         t.entries[index as usize]
@@ -616,8 +616,8 @@ pub(crate) enum Key {
 /// The text of each [`Key`], in its order.
 const KEY_TEXTS: [&str; 6] = ["lastIndex", "index", "input", "groups", "indices", "exec"];
 
-/// Entries of the program index ([`Glue::programs`]; a power of two). As many as the LRU
-/// keeps ([`CACHE_ENTRIES`]), so the patterns of a working set rarely share an entry.
+/// Entries of the program index ([`Glue::programs`]; a power of two). A direct-mapped index
+/// in front of the [`CACHE_ENTRIES`] LRU, so hot literal patterns hit with no scan.
 const FAST_PROGRAMS: usize = 256;
 
 /// One program index entry: the pattern string (bits; 0 = empty), the flag bits, the program.
@@ -1346,7 +1346,7 @@ fn compiled(cx: &mut Cx, source: u64, flags: Flags) -> Res<Rc<Compiled>> {
         None => {
             let units = units_of(source);
             // RX1 recurses while it parses and compiles: it needs its native stack first.
-            #[cfg(feature = "rx1")]
+            #[cfg(all(feature = "rx1", not(feature = "rx0")))]
             if !crate::regexp_rx1::native_stack_ok(rt) {
                 return crate::error::stack_overflow(cx);
             }
@@ -1486,7 +1486,7 @@ pub(crate) fn exec(cx: &mut Cx, re: u64, s: u64, index: usize) -> Res<Option<(Sp
         let rt = cx.rt();
         // RX1 makes the code of a subject form at its first exec, and that recurses. An exec
         // of code made before is a flat loop: it runs here as with RX0 (and V8).
-        #[cfg(feature = "rx1")]
+        #[cfg(all(feature = "rx1", not(feature = "rx0")))]
         if !crate::regexp_rx1::native_stack_ok(rt)
             && !rt
                 .regexp_programs
