@@ -3,7 +3,7 @@
 //!
 //! ```text
 //!  main: args ─► panic hook ─► thread "ep9rt-isolate" (--stack-size MiB)
-//!          Runtime::new ─► run_main ─► flush ─► std::process::exit(status)
+//!          Runtime::new ─► run_main ─► flush ─► after_run ─► std::process::exit(status)
 //! ```
 //!
 //! The isolate thread ends the process with the run's status, so the isolate is not dropped
@@ -23,7 +23,7 @@ use crate::load::{OpenUnits, UnitFolder};
 use crate::options::{Entry, EntryKind, RuntimeOptions};
 use crate::runtime::{Runtime, Trace};
 
-/// The values that a binary gives to [`main`].
+/// The values that a binary gives to [`main`] (or [`parse_with`] and [`run_opts`]).
 #[derive(Clone, Copy, Debug)]
 pub struct Front {
     /// The name of the command in the usage text and in the messages of this module. The messages
@@ -37,12 +37,18 @@ pub struct Front {
     /// What opens the folder of `--unit-dir`. `None`: the binary has no unit loader, so the flag is
     /// unknown.
     pub units: Option<OpenUnits>,
+    /// Extra lines appended to the usage text of [`usage_text`] (binary-specific flags).
+    pub extra_usage: &'static str,
+    /// Hook called on the isolate thread right after `Runtime::run_main` and stdout flush, before
+    /// the process exits (`std::process::exit`).
+    pub after_run: Option<fn()>,
 }
 
 /// The usage text of `front`. The lines of `--lazy-eval` name the default from
 /// [`LazyEval::DEFAULT`], never by hand.
-fn usage(front: &Front) -> String {
+pub fn usage_text(front: &Front) -> String {
     let program = front.program;
+    let extra = front.extra_usage;
     let (lazy_kib, lazy_default) = (LazyEval::MIN_TEXT / 1024, LazyEval::DEFAULT.name());
     let default = match front.default_port {
         Some(port) => format!(
@@ -95,7 +101,7 @@ globals (stage 3): setTimeout, clearTimeout, setInterval, clearInterval, setImme
 clearImmediate, queueMicrotask, process, console, Ep9.serve({{ fetch, port, hostname }}),
 print(...args), gc(); require in CommonJS modules. Built-in modules: node:process, node:events, node:path, node:os, node:fs (sync),
 node:module, node:timers, node:console.
-"
+{extra}"
     )
 }
 
@@ -125,8 +131,15 @@ fn unit_folder(front: &Front, v: &str) -> Result<Option<UnitFolder>, String> {
     }))
 }
 
-/// The command line as runtime options; `None` for `--help`.
-fn parse(front: &Front, argv: &[String]) -> Result<Option<RuntimeOptions>, String> {
+/// The command line as runtime options; `None` for `--help`. `extra_flag` receives any
+/// unrecognized flag before the entry (`<file>` or `-e <code>`) together with the remaining
+/// arguments iterator: `None` treats the flag as unknown, `Some(Ok(()))` accepts it, and
+/// `Some(Err(msg))` fails parsing with `msg`.
+pub fn parse_with(
+    front: &Front,
+    argv: &[String],
+    mut extra_flag: impl FnMut(&str, &mut std::slice::Iter<'_, String>) -> Option<Result<(), String>>,
+) -> Result<Option<RuntimeOptions>, String> {
     let mut opts = RuntimeOptions {
         exec: front.exec,
         ..RuntimeOptions::default()
@@ -185,7 +198,10 @@ fn parse(front: &Front, argv: &[String]) -> Result<Option<RuntimeOptions>, Strin
                     .filter(|n| *n > 0)
                     .ok_or_else(|| format!("bad --gc-stress value {v:?}"))?;
             }
-            a if a.starts_with('-') && a != "-" => return Err(format!("unknown flag {a:?}")),
+            a if a.starts_with('-') && a != "-" => match extra_flag(a, &mut it) {
+                Some(res) => res?,
+                None => return Err(format!("unknown flag {a:?}")),
+            },
             file => entry = Some(Entry::File(PathBuf::from(file))),
         }
     }
@@ -241,23 +257,16 @@ fn internal_error(program: &str, info: &std::panic::PanicHookInfo<'_>) {
     std::process::exit(i32::from(EXIT_INTERNAL));
 }
 
-/// Runs the command line `argv` (the arguments after the name of the command). It returns only when
-/// no program ran: after `--help` (status 0), a usage error (2) or an isolate thread that could not
-/// start (70). A program that ran ends the process with its own status.
-pub fn main(front: &Front, argv: &[String]) -> ExitCode {
-    let mut trace = Trace::new();
+/// Runs `opts` on a fresh isolate thread (`"ep9rt-isolate"`). It returns only when the isolate
+/// thread could not start or ended without exiting the process (status 70). A program that ran
+/// flushes stdout, calls `front.after_run` (if set), and ends the process with its own status.
+pub fn run_opts(front: &Front, opts: RuntimeOptions) -> ExitCode {
+    run_opts_traced(front, opts, Trace::new())
+}
+
+fn run_opts_traced(front: &Front, opts: RuntimeOptions, mut trace: Trace) -> ExitCode {
     let program = front.program;
-    let opts = match parse(front, argv) {
-        Ok(Some(o)) => o,
-        Ok(None) => {
-            print!("{}", usage(front));
-            return ExitCode::SUCCESS;
-        }
-        Err(m) => {
-            eprintln!("{program}: {m}\n{}", usage(front));
-            return ExitCode::from(EXIT_USAGE);
-        }
-    };
+    let after_run = front.after_run;
     trace.mark("args");
     std::panic::set_hook(Box::new(move |info| internal_error(program, info)));
     let stack = opts.stack_mib << 20;
@@ -279,6 +288,9 @@ pub fn main(front: &Front, argv: &[String]) -> ExitCode {
             };
             let _ = std::io::stdout().flush();
             trace.mark("exit");
+            if let Some(after) = after_run {
+                after();
+            }
             std::process::exit(i32::from(status))
         });
     match worker.map(std::thread::JoinHandle::join) {
@@ -293,6 +305,26 @@ pub fn main(front: &Front, argv: &[String]) -> ExitCode {
     ExitCode::from(EXIT_INTERNAL)
 }
 
+/// Runs the command line `argv` (the arguments after the name of the command). It returns only when
+/// no program ran: after `--help` (status 0), a usage error (2) or an isolate thread that could not
+/// start (70). A program that ran ends the process with its own status.
+pub fn main(front: &Front, argv: &[String]) -> ExitCode {
+    let trace = Trace::new();
+    let program = front.program;
+    let opts = match parse_with(front, argv, |_, _| None) {
+        Ok(Some(o)) => o,
+        Ok(None) => {
+            print!("{}", usage_text(front));
+            return ExitCode::SUCCESS;
+        }
+        Err(m) => {
+            eprintln!("{program}: {m}\n{}", usage_text(front));
+            return ExitCode::from(EXIT_USAGE);
+        }
+    };
+    run_opts_traced(front, opts, trace)
+}
+
 #[cfg(test)]
 mod tests {
     use ep9_vm::Feedback;
@@ -305,7 +337,13 @@ mod tests {
             exec: ExecOptions::default(),
             default_port,
             units: None,
+            extra_usage: "",
+            after_run: None,
         }
+    }
+
+    fn parse(front: &Front, argv: &[String]) -> Result<Option<RuntimeOptions>, String> {
+        parse_with(front, argv, |_, _| None)
     }
 
     fn port_of(default_port: Option<u16>, args: &[&str]) -> Option<u16> {
@@ -327,11 +365,11 @@ mod tests {
 
     #[test]
     fn the_usage_text_names_the_command_and_its_default_port() {
-        let text = usage(&front("ep9rt", None));
+        let text = usage_text(&front("ep9rt", None));
         assert!(text.starts_with("usage: ep9rt [options] <file> [args...]\n       ep9rt "));
         assert!(text.contains("(0: a free port)\n"), "{text}");
         assert!(text.contains("Ep9.serve({ fetch, port, hostname }),"));
-        let text = usage(&front("ep9 run", Some(3000)));
+        let text = usage_text(&front("ep9 run", Some(3000)));
         assert!(text.starts_with("usage: ep9 run [options] <file> [args...]\n       ep9 run "));
         let port = "port <N> (0: a free port; default 3000; the\n                       \
                     env var PORT sets the default)\n  --gc-stress";
@@ -387,9 +425,87 @@ mod tests {
         assert!(parse(&with, &["--unit-dir=", "a.mjs"]).is_err());
         let o = parse(&front("ep9rt", None), &["--load-stats", "a.mjs"]);
         assert!(o.is_ok_and(|o| o.load_stats && o.units.is_none()));
-        assert!(usage(&with).contains("  --unit-dir <dir> "));
-        assert!(!usage(&front("ep9rt", None)).contains("--unit-dir"));
-        assert!(usage(&front("ep9rt", None)).contains("\n  --load-stats  "));
+        assert!(usage_text(&with).contains("  --unit-dir <dir> "));
+        assert!(!usage_text(&front("ep9rt", None)).contains("--unit-dir"));
+        assert!(usage_text(&front("ep9rt", None)).contains("\n  --load-stats  "));
+    }
+
+    #[test]
+    fn parse_with_extra_flag_stops_after_entry_and_skips_flag_values() {
+        let with_units = Front {
+            units: Some(|_| Err("a test".into())),
+            ..front("ep9 run", Some(3000))
+        };
+        let to_vec = |a: &[&str]| a.iter().map(ToString::to_string).collect::<Vec<String>>();
+
+        // Recognizes extra flags before the entry and stops calling extra_flag after the entry.
+        let mut seen: Vec<String> = Vec::new();
+        let argv = to_vec(&["--x", "val", "--y=1", "a.mjs", "--x", "ignored", "--y=2"]);
+        let opts = parse_with(&with_units, &argv, |arg, it| match arg {
+            "--x" => {
+                let v = it.next().expect("value");
+                seen.push(format!("{arg}={v}"));
+                Some(Ok(()))
+            }
+            a if a.starts_with("--y=") => {
+                seen.push(a.to_string());
+                Some(Ok(()))
+            }
+            _ => None,
+        })
+        .expect("no usage error")
+        .expect("no --help");
+        assert_eq!(seen, ["--x=val", "--y=1"]);
+        assert_eq!(opts.argv, ["--x", "ignored", "--y=2"]);
+
+        // Also stops after -e <code>.
+        let mut seen: Vec<String> = Vec::new();
+        let argv = to_vec(&["-e", "1", "--x"]);
+        let opts = parse_with(&with_units, &argv, |arg, _| {
+            seen.push(arg.to_string());
+            Some(Ok(()))
+        })
+        .expect("no usage error")
+        .expect("no --help");
+        assert!(seen.is_empty(), "{seen:?}");
+        assert_eq!(opts.argv, ["--x"]);
+
+        // Values of built-in flags are never passed to extra_flag.
+        for args in [
+            &["--unit-dir", "--extra", "a.mjs"][..],
+            &["--port", "--extra", "a.mjs"],
+            &["-e", "--extra"],
+            &["--stack-size", "--extra", "a.mjs"],
+            &["--lazy-eval", "--extra", "a.mjs"],
+        ] {
+            let mut called: Vec<String> = Vec::new();
+            let _ = parse_with(&with_units, &to_vec(args), |arg, _| {
+                called.push(arg.to_string());
+                Some(Ok(()))
+            });
+            assert!(called.is_empty(), "{args:?}: {called:?}");
+        }
+
+        // Propagates errors from extra_flag and rejects flags where extra_flag returns None.
+        let err = parse_with(&with_units, &to_vec(&["--bad", "a.mjs"]), |arg, _| {
+            (arg == "--bad").then(|| Err("bad extra".to_string()))
+        })
+        .unwrap_err();
+        assert_eq!(err, "bad extra");
+
+        let err = parse_with(&with_units, &to_vec(&["--nope", "a.mjs"]), |_, _| None).unwrap_err();
+        assert_eq!(err, "unknown flag \"--nope\"");
+    }
+
+    #[test]
+    fn usage_text_appends_extra_usage() {
+        let base = usage_text(&front("ep9 run", Some(3000)));
+        let extra = "\nextra flags:\n  --custom  example\n";
+        let with_extra = Front {
+            extra_usage: extra,
+            ..front("ep9 run", Some(3000))
+        };
+        assert_eq!(usage_text(&with_extra), format!("{base}{extra}"));
     }
 
     /// The options of the front reach the runtime as they are (the seat of the T1 options).

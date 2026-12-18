@@ -532,3 +532,291 @@ fn the_default_port_is_port_var_then_3000() {
         o.stdout
     );
 }
+
+// ---- the T1 flags of `ep9 run` -----------------------------------------------------------------
+
+/// The count `compiled=N` of the T1 report line, if the last stderr line is one.
+#[cfg(all(
+    feature = "jit",
+    any(
+        all(unix, any(target_arch = "aarch64", target_arch = "x86_64")),
+        all(windows, target_arch = "x86_64")
+    )
+))]
+fn t1_compiled(stderr: &str) -> Option<u64> {
+    let last = stderr.lines().last()?;
+    let rest = last.strip_prefix("ep9: t1 compiled=")?;
+    rest.split(' ').next()?.parse().ok()
+}
+
+#[cfg(all(
+    feature = "jit",
+    any(
+        all(unix, any(target_arch = "aarch64", target_arch = "x86_64")),
+        all(windows, target_arch = "x86_64")
+    )
+))]
+#[test]
+fn tier_flags_compile_t1_and_report() {
+    let forced_src =
+        "function f(x) { return x + 1; } let s = 0; for (let i = 0; i < 5; i++) s = f(s); print(s)";
+    for args in [
+        &[
+            "run",
+            "--force-tier=baseline",
+            "--tier-report",
+            "-e",
+            forced_src,
+        ][..],
+        &[
+            "run",
+            "--force-tier",
+            "baseline",
+            "--tier-report",
+            "-e",
+            forced_src,
+        ][..],
+    ] {
+        let o = ep9(args);
+        assert_eq!(o.code, Some(0), "{args:?}: {}", o.stderr);
+        assert_eq!(o.stdout, "5\n", "{args:?}");
+        let n = t1_compiled(&o.stderr);
+        assert!(n.is_some_and(|n| n >= 1), "{args:?}: {n:?}: {}", o.stderr);
+    }
+
+    let hot_src = "function f(n) { let s = 0; for (let i = 0; i < n; i++) s += i; return s; }
+                   let r = 0; for (let k = 0; k < 20; k++) r = (r + f(5000)) | 0; print(r)";
+    let plain = ep9(&["run", "-e", hot_src]);
+    assert_eq!(plain.code, Some(0), "{}", plain.stderr);
+    for args in [
+        &["run", "--tier=baseline", "--tier-report", "-e", hot_src][..],
+        &["run", "--tier", "baseline", "--tier-report", "-e", hot_src][..],
+    ] {
+        let o = ep9(args);
+        assert_eq!(o.code, Some(0), "{args:?}: {}", o.stderr);
+        assert_eq!(o.stdout, plain.stdout, "{args:?}");
+        let n = t1_compiled(&o.stderr);
+        assert!(n.is_some_and(|n| n >= 1), "{args:?}: {n:?}: {}", o.stderr);
+    }
+}
+
+#[cfg(all(
+    feature = "jit",
+    any(
+        all(unix, any(target_arch = "aarch64", target_arch = "x86_64")),
+        all(windows, target_arch = "x86_64")
+    )
+))]
+#[test]
+fn tier_report_prints_when_js_calls_process_exit() {
+    let o = ep9(&[
+        "run",
+        "--tier=baseline",
+        "--tier-report",
+        "-e",
+        "process.exit(3)",
+    ]);
+    assert_eq!((o.code, o.stdout.as_str()), (Some(3), ""), "{}", o.stderr);
+    assert!(
+        t1_compiled(&o.stderr).is_some(),
+        "no T1 report line: {}",
+        o.stderr
+    );
+
+    let o = ep9(&[
+        "run",
+        "--force-tier=baseline",
+        "--tier-report",
+        "-e",
+        "function f(x) { return x + 1; } f(1); process.exit(3)",
+    ]);
+    assert_eq!((o.code, o.stdout.as_str()), (Some(3), ""), "{}", o.stderr);
+    assert!(
+        t1_compiled(&o.stderr).is_some_and(|n| n >= 1),
+        "{}",
+        o.stderr
+    );
+
+    // Even with EP9_RT_TRACE=startup, the T1 summary stays the final stderr line.
+    let traced = ep9_env(
+        &[
+            "run",
+            "--force-tier=baseline",
+            "--tier-report",
+            "-e",
+            "function f(x) { return x + 1; } f(1);",
+        ],
+        &[("EP9_RT_TRACE", "startup")],
+    );
+    assert_eq!(traced.code, Some(0), "{}", traced.stderr);
+    assert!(
+        traced.stderr.contains("ep9rt-trace: exit "),
+        "{}",
+        traced.stderr
+    );
+    assert!(
+        t1_compiled(&traced.stderr).is_some_and(|n| n >= 1),
+        "T1 report not final stderr line with EP9_RT_TRACE=startup:\n{}",
+        traced.stderr
+    );
+}
+
+#[cfg(all(
+    feature = "jit",
+    any(
+        all(unix, any(target_arch = "aarch64", target_arch = "x86_64")),
+        all(windows, target_arch = "x86_64")
+    )
+))]
+#[test]
+fn tier_report_preserves_exit_status_with_closed_stderr() {
+    for (src, want_code, want_out) in [
+        ("print('done')", 0, "done\n"),
+        ("print('done'); process.exit(3)", 3, "done\n"),
+    ] {
+        let (reader, writer) = std::io::pipe().expect("pipe");
+        drop(reader);
+        let mut cmd = command(
+            ep9_bin(),
+            &["run", "--force-tier=baseline", "--tier-report", "-e", src],
+            &[],
+        );
+        cmd.stderr(Stdio::from(writer));
+        let mut child = cmd.spawn().expect("the binary starts");
+        drop(cmd);
+        let stdout = read_all(child.stdout.take());
+        let code = exit_code(&mut child);
+        let stdout = stdout.join().expect("stdout");
+        assert_eq!(
+            (code, stdout.as_str()),
+            (Some(want_code), want_out),
+            "{src}"
+        );
+    }
+}
+
+#[cfg(not(all(
+    feature = "jit",
+    any(
+        all(unix, any(target_arch = "aarch64", target_arch = "x86_64")),
+        all(windows, target_arch = "x86_64")
+    )
+)))]
+#[test]
+fn tier_flags_fail_in_a_build_with_no_t1() {
+    for args in [
+        &["run", "--tier=baseline", "-e", "print(1)"][..],
+        &["run", "--tier=baseline", "--tier-report", "-e", "print(1)"][..],
+        &["run", "--force-tier=baseline", "-e", "print(1)"][..],
+        &[
+            "run",
+            "--force-tier=baseline",
+            "--tier-report",
+            "-e",
+            "print(1)",
+        ][..],
+    ] {
+        let o = ep9(args);
+        assert_eq!(
+            (o.code, o.stdout.as_str()),
+            (Some(2), ""),
+            "{args:?}: {}",
+            o.stderr
+        );
+        assert!(o.stderr.contains("jit"), "{args:?}: {}", o.stderr);
+    }
+}
+
+#[test]
+fn tier_flags_after_entry_go_to_process_argv() {
+    let dir = Dir::new(
+        "tier-argv",
+        &[("argv.js", "console.log(process.argv.slice(2).join(' '));\n")],
+    );
+    let file = dir.path("argv.js");
+    // Works in both jit and jitless builds because flags after <file> do not enable T1.
+    let o = ep9(&[
+        "run",
+        &file,
+        "--tier=baseline",
+        "--force-tier=baseline",
+        "--tier-report",
+    ]);
+    assert_eq!(
+        (o.code, o.stdout.as_str(), o.stderr.as_str()),
+        (
+            Some(0),
+            "--tier=baseline --force-tier=baseline --tier-report\n",
+            ""
+        )
+    );
+    let o = ep9(&[
+        "run",
+        "-e",
+        "console.log(process.argv.slice(1).join(' '))",
+        "--tier=baseline",
+        "--tier-report",
+    ]);
+    assert_eq!(
+        (o.code, o.stdout.as_str(), o.stderr.as_str()),
+        (Some(0), "--tier=baseline --tier-report\n", "")
+    );
+}
+
+#[test]
+fn tier_flag_usage_help_and_default_off() {
+    for args in [
+        &["run", "--tier-report", "-e", "1"][..],
+        &["run", "--tier=opt", "-e", "1"][..],
+        &["run", "--force-tier=opt", "-e", "1"][..],
+        &["run", "--tier"][..],
+        &["run", "--force-tier"][..],
+    ] {
+        let o = ep9(args);
+        assert_eq!(
+            (o.code, o.stdout.as_str()),
+            (Some(2), ""),
+            "{args:?}: {}",
+            o.stderr
+        );
+        assert!(
+            o.stderr.contains("usage: ep9 run "),
+            "{args:?}: {}",
+            o.stderr
+        );
+        assert!(
+            o.stderr.contains("--tier=baseline"),
+            "{args:?}: {}",
+            o.stderr
+        );
+    }
+
+    for args in [
+        &["run", "--help"][..],
+        &["run", "--tier-report", "--help"][..],
+    ] {
+        let o = ep9(args);
+        assert_eq!((o.code, o.stderr.as_str()), (Some(0), ""), "{args:?}");
+        assert!(
+            o.stdout.contains("--tier=baseline"),
+            "{args:?}: {}",
+            o.stdout
+        );
+        assert!(
+            o.stdout.contains("--force-tier=baseline"),
+            "{args:?}: {}",
+            o.stdout
+        );
+        assert!(o.stdout.contains("--tier-report"), "{args:?}: {}", o.stdout);
+    }
+
+    let o = ep9(&[
+        "run",
+        "-e",
+        "function f(x) { return x; } f(1); f(2); print(3)",
+    ]);
+    assert_eq!(
+        (o.code, o.stdout.as_str(), o.stderr.as_str()),
+        (Some(0), "3\n", "")
+    );
+}

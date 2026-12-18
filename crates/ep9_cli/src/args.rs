@@ -197,19 +197,10 @@ fn parse_script(argv: &[String]) -> Result<Command, String> {
             a if a.starts_with("--feedback-threshold=") => {
                 opts.feedback_threshold = feedback_threshold(&a["--feedback-threshold=".len()..])?;
             }
-            "--tier" => tier.flags.t1 = tier_value(arg, it.next().ok_or("--tier needs a value")?)?,
-            "--force-tier" => {
-                let v = it.next().ok_or("--force-tier needs a value")?;
-                tier.flags.force = tier_value(arg, v)?;
-            }
-            "--tier-report" => tier.report = true,
-            a if a.starts_with("--tier=") => {
-                tier.flags.t1 = tier_value("--tier", &a["--tier=".len()..])?;
-            }
-            a if a.starts_with("--force-tier=") => {
-                tier.flags.force = tier_value("--force-tier", &a["--force-tier=".len()..])?;
-            }
-            a if a.starts_with('-') && a != "-" => return Err(format!("unknown flag {a:?}")),
+            a if a.starts_with('-') && a != "-" => match parse_tier_flag(a, &mut it, &mut tier) {
+                Some(res) => res?,
+                None => return Err(format!("unknown flag {a:?}")),
+            },
             file => set_source(&mut source, Source::File(PathBuf::from(file)))?,
         }
     }
@@ -221,9 +212,7 @@ fn parse_script(argv: &[String]) -> Result<Command, String> {
     if opts.gc_stress > 0 {
         opts.verify_heap = true;
     }
-    if tier.report && !tier.flags.on() {
-        return Err("--tier-report needs --tier=baseline or --force-tier=baseline".into());
-    }
+    check_tier(tier)?;
     Ok(Command::Run(opts, tier))
 }
 
@@ -297,6 +286,48 @@ T1 flags (a diagnostic; default: T0 only; exit 2 in a build with no T1 or with -
   --tier-report        at exit, print the T1 counts to stderr (\"ep9: t1 compiled=N refused=M
                        causes=... text=BYTES\"); needs --tier or --force-tier
 ";
+
+/// Parses one T1 flag (`--tier`, `--force-tier`, `--tier-report`, or `--tier=` / `--force-tier=`).
+/// Returns `None` if `arg` is not a T1 flag.
+pub(crate) fn parse_tier_flag(
+    arg: &str,
+    it: &mut std::slice::Iter<'_, String>,
+    tier: &mut Tier,
+) -> Option<Result<(), String>> {
+    match arg {
+        "--tier" => Some(
+            it.next()
+                .ok_or_else(|| "--tier needs a value".to_string())
+                .and_then(|v| tier_value(arg, v))
+                .map(|on| tier.flags.t1 = on),
+        ),
+        "--force-tier" => Some(
+            it.next()
+                .ok_or_else(|| "--force-tier needs a value".to_string())
+                .and_then(|v| tier_value(arg, v))
+                .map(|on| tier.flags.force = on),
+        ),
+        "--tier-report" => {
+            tier.report = true;
+            Some(Ok(()))
+        }
+        a if a.starts_with("--tier=") => {
+            Some(tier_value("--tier", &a["--tier=".len()..]).map(|on| tier.flags.t1 = on))
+        }
+        a if a.starts_with("--force-tier=") => Some(
+            tier_value("--force-tier", &a["--force-tier=".len()..]).map(|on| tier.flags.force = on),
+        ),
+        _ => None,
+    }
+}
+
+/// Checks that the combined T1 flags are consistent.
+pub(crate) fn check_tier(tier: Tier) -> Result<(), String> {
+    if tier.report && !tier.flags.on() {
+        return Err("--tier-report needs --tier=baseline or --force-tier=baseline".into());
+    }
+    Ok(())
+}
 
 /// True if `a` is a T1 flag: `--tier`, `--force-tier`, `--tier-report`, or a `--tier=` or
 /// `--force-tier=` form.
