@@ -14,6 +14,8 @@ fn main() -> ExitCode {
         exec: ExecOptions::default(),
         default_port: None,
         units: None,
+        extra_usage: "",
+        after_run: None,
     };
     cli::main(&front, &argv)
 }
