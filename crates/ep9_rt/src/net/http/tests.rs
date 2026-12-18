@@ -89,7 +89,7 @@ fn flow(
             let keep = http.asked(id, seq).expect("waits").keep_alive;
             out.extend_from_slice(format!("{};", seen.borrow().len()).as_bytes());
             http.answered(id, !keep);
-            let next = http.after_answer(id, Instant::now(), &mut out);
+            let next = http.after_answer(id, Instant::now, &mut out);
             drop(http);
             match next.expect("it has its answer") {
                 Next::Ready(s) => {
@@ -326,7 +326,7 @@ impl Bare {
         self.http.answered(id, false);
         let t = self.at(ms);
         self.http
-            .after_answer(id, t, &mut self.wrote)
+            .after_answer(id, || t, &mut self.wrote)
             .expect("an answer")
     }
 
@@ -385,7 +385,7 @@ fn a_stale_request_name_gives_nothing() {
     assert_eq!(b.http.header(1, 0, 0), Err(Gone));
     b.http.answered(1, false);
     let t = b.at(0);
-    assert_eq!(b.http.after_answer(1, t, &mut Vec::new()), None);
+    assert_eq!(b.http.after_answer(1, || t, &mut Vec::new()), None);
     // The id comes again: the old name does not fit the new request.
     assert!(b.accept(1, 0));
     assert_eq!(b.feed(1, GET, 0), Fed::Ready(1));
@@ -424,7 +424,7 @@ fn a_stopping_server_drains() {
     b.http.answered(2, true);
     let t = b.at(0);
     assert_eq!(
-        b.http.after_answer(2, t, &mut b.wrote),
+        b.http.after_answer(2, || t, &mut b.wrote),
         Some(Next::Refused),
         "the second pipelined request does not run"
     );
@@ -433,7 +433,10 @@ fn a_stopping_server_drains() {
     assert!(b.http.begin(3, 0));
     assert!(!b.http.asked(3, 0).expect("waits").keep_alive);
     b.http.answered(3, true);
-    assert_eq!(b.http.after_answer(3, t, &mut b.wrote), Some(Next::Refused));
+    assert_eq!(
+        b.http.after_answer(3, || t, &mut b.wrote),
+        Some(Next::Refused)
+    );
     assert!(b.http.least_timeout().is_some(), "connections are open");
     for id in 1..=3 {
         b.http.closed(id);

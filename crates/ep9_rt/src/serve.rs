@@ -109,8 +109,6 @@ struct Scratch {
 #[derive(Default)]
 struct Batch {
     conn: Option<u32>,
-    /// The cached monotonic timestamp of the current request batch (`Loop::now_instant`).
-    now: Option<Instant>,
     out: Vec<u8>,
 }
 
@@ -203,33 +201,21 @@ fn trim(buf: &mut Vec<u8>) {
 
 // ---- the request turn (turn.rs) ---------------------------------------------------------------
 
-/// True if the request (`id`, `seq`) is complete and waiting to run.
-pub(crate) fn is_ready(rt: &Shared, id: u32, seq: u32) -> bool {
-    rt.serve.http().borrow().is_ready(id, seq)
-}
-
 /// Starts the request (`id`, `seq`) of a task: false if it is late, so nothing runs.
-pub(crate) fn begin(rt: &Shared, id: u32, seq: u32, now: Instant) -> bool {
+pub(crate) fn begin(rt: &Shared, id: u32, seq: u32) -> bool {
     let ready = rt.serve.http().borrow_mut().begin(id, seq);
     if ready {
-        let mut batch = rt.serve.batch.borrow_mut();
-        batch.conn = Some(id);
-        batch.now = Some(now);
+        rt.serve.batch.borrow_mut().conn = Some(id);
     }
     ready
 }
 
 /// What the connection `id` does after the request that ran: `None` while that request has no
 /// answer.
-pub(crate) fn after_turn(rt: &Shared, id: u32, now: Instant) -> Option<Next> {
+pub(crate) fn after_turn(rt: &Shared, id: u32) -> Option<Next> {
     let mut batch = rt.serve.batch.borrow_mut();
     let mut http = rt.serve.http().borrow_mut();
-    http.after_answer(id, now, &mut batch.out)
-}
-
-/// Advances idle/refusal timers stamped at `from` up to `to` after a slow synchronous batch.
-pub(crate) fn advance_since(rt: &Shared, from: Instant, to: Instant) {
-    rt.serve.http().borrow_mut().advance_since(from, to);
+    http.after_answer(id, Instant::now, &mut batch.out)
 }
 
 /// Whether the answers of the task that runs are enough for one write.
@@ -241,7 +227,6 @@ pub(crate) fn batch_full(rt: &Shared) -> bool {
 pub(crate) fn flush(rt: &Shared, id: u32, next: Option<Next>) {
     let mut batch = rt.serve.batch.borrow_mut();
     batch.conn = None;
-    batch.now = None;
     #[cfg(test)]
     if !batch.out.is_empty() {
         rt.serve.flushes.set(rt.serve.flushes.get() + 1);
@@ -613,11 +598,7 @@ fn send_with(
     let length_opt = (!no_length).then_some(length);
     let mut batch = st.batch.borrow_mut();
     let in_batch = batch.conn == Some(id);
-    let now = if in_batch {
-        batch.now.unwrap_or_else(Instant::now)
-    } else {
-        Instant::now()
-    };
+    let now = Instant::now();
     let date = st.date_for(now);
     let write = |out: &mut Vec<u8>| -> Result<(), WriteError> {
         write_fn(out, status, length_opt, &date, conn_line)?;
@@ -639,7 +620,7 @@ fn send_with(
     let mut out: Vec<u8> = st.single.take();
     let res = write(&mut out);
     if res.is_ok() {
-        let next = st.http().borrow_mut().after_answer(id, now, &mut out);
+        let next = st.http().borrow_mut().after_answer(id, || now, &mut out);
         write_and_go_on(rt, id, &out, next);
     }
     trim(&mut out);

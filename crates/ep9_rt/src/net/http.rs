@@ -467,12 +467,6 @@ impl Http {
         slot.open.as_ref()
     }
 
-    /// True if the request (`id`, `seq`) is complete and has not started yet.
-    pub(crate) fn is_ready(&self, id: u32, seq: u32) -> bool {
-        self.request(id, seq)
-            .is_some_and(|o| o.stage == Stage::Ready)
-    }
-
     /// Starts the request (`id`, `seq`): true once, when it is complete and did not run yet.
     pub(crate) fn begin(&mut self, id: u32, seq: u32) -> bool {
         let ready = self
@@ -562,11 +556,12 @@ impl Http {
 
     /// After [`Http::answered`]: drops the bytes of the request and reads on in the bytes that
     /// came with it. `out` gets an interim answer or the refusal of the next request. `None` if
-    /// the request of `id` has no answer yet.
+    /// the request of `id` has no answer yet. `now` is called only when transitioning to an idle
+    /// or refused timer state (never for pending or pipelined requests).
     pub(crate) fn after_answer(
         &mut self,
         id: u32,
-        now: Instant,
+        now: impl FnOnce() -> Instant,
         out: &mut Vec<u8>,
     ) -> Option<Next> {
         let slot = self.conns.get_mut(index(id))?;
@@ -590,12 +585,12 @@ impl Http {
         };
         let next = match step {
             Step::More => {
-                open.since = now;
+                open.since = now();
                 Next::Resume
             }
             Step::Ready => Next::Ready(0),
             Step::Refused | Step::Close => {
-                open.refuse(now);
+                open.refuse(now());
                 Next::Refused
             }
         };
@@ -604,30 +599,6 @@ impl Http {
             Next::Ready(_) => Next::Ready(slot.seq),
             n => n,
         })
-    }
-
-    /// Advances any connection idle/refusal timer stamped at `from` up to `to`.
-    ///
-    /// Called after a synchronous request batch that took noticeably longer than `from` so
-    /// connections answered in that batch still receive their full idle/drop timeout after
-    /// answering.
-    pub(crate) fn advance_since(&mut self, from: Instant, to: Instant) {
-        if to <= from {
-            return;
-        }
-        for slot in &mut self.conns {
-            let Some(open) = &mut slot.open else {
-                continue;
-            };
-            if open.since == from {
-                open.since = to;
-            }
-            if let Stage::Refused { at, .. } = &mut open.stage
-                && *at == from
-            {
-                *at = to;
-            }
-        }
     }
 
     /// The timers at the time `now`, `age` after the last look at the sockets (`Loop::io_age`): a

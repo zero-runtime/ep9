@@ -252,55 +252,64 @@ impl<'a> VmHost<'a> {
         }
     }
 
-    /// Runs a batch of ready HTTP `Task::Io` tasks from one POLL pass inside a single
-    /// `Isolate::with_cx`, `keep::of_global`, and `Cx::with_module_text_host` scope.
-    ///
-    /// Each request still gets its own `nextTick` + microtask drain, and each connection still
-    /// flushes promptly (`serve::flush`) once its pipelined slice finishes (and on any failure
-    /// or `process.exit(n)` so answers already buffered still reach the client).
+    /// Runs a batch of ready HTTP `Task::Io` tasks from one POLL pass, reusing shared batch setup
+    /// (`Rc<Shared>` and module [`Hooks`]) across the batch while preserving per-request microtask
+    /// drains, per-request unhandled-rejection checks (`after_drain`), termination checks, and
+    /// prompt per-connection flushes (`serve::flush`, including on exit/termination so answers
+    /// already buffered still reach the client).
     fn requests_batch(&mut self, tasks: &[Task]) -> Option<Stop> {
         let shared = Rc::clone(&self.shared);
-        let any_ready = tasks.iter().any(
-            |t| matches!(*t, Task::Io { handle, token } if serve::is_ready(&shared, handle, token)),
-        );
-        if !any_ready {
-            return None;
-        }
-        let tick_now = shared.lp.now_instant();
-        let threw = Cell::new(false);
         let hooks = Hooks::new(Rc::clone(&shared.loader));
         let maybe = &shared.ticks_maybe;
-        let res = self.iso.with_cx(|cx| {
-            let k = keep::of_global(cx)?;
-            let mut resolve = |r: &str, s: &str| hooks.resolve(r, s);
-            let mut load = |n: &str| hooks.load(n);
-            let mut text = |n: &str, t: &str| hooks.text(n, t);
-            cx.with_module_text_host(&mut resolve, &mut load, &mut text, |cx| {
-                for task in tasks {
-                    let Task::Io { handle, token } = *task else {
-                        continue;
-                    };
-                    run_conn_requests(cx, k, &shared, maybe, &threw, handle, token, tick_now)?;
+        for task in tasks {
+            let Task::Io { handle, mut token } = *task else {
+                continue;
+            };
+            let mut ran = 0usize;
+            let mut next = None;
+            while serve::begin(&shared, handle, token) {
+                ran += 1;
+                let threw = Cell::new(false);
+                let res = self.iso.with_cx(|cx| {
+                    let k = keep::of_global(cx)?;
+                    let mut resolve = |r: &str, s: &str| hooks.resolve(r, s);
+                    let mut load = |n: &str| hooks.load(n);
+                    let mut text = |n: &str, t: &str| hooks.text(n, t);
+                    cx.with_module_text_host(&mut resolve, &mut load, &mut text, |cx| {
+                        if let Some(p) = serve::dispatch(cx, k, &shared, handle, token)? {
+                            drain(cx, k, Ticks::Pushed, maybe, &threw)?;
+                            serve::settle_after_drain(cx, k, &shared, handle, token, p)?;
+                        }
+                        drain(cx, k, Ticks::Pushed, maybe, &threw)
+                    })
+                });
+                let turn = match res {
+                    Ok(()) => self.after_drain(true),
+                    Err(e) => self.failed(&e, threw.get(), true),
+                };
+                if let Turn::Exit(s) = turn {
+                    serve::flush(&shared, handle, None);
+                    return Some(Stop::Exit(s));
                 }
-                Ok(())
-            })
-        });
-        // If a synchronous HTTP request batch took at least 50 ms, advance the idle/drop timers
-        // of connections stamped at the start of the batch so blocking handlers do not truncate
-        // their own connection's idle timeout.
-        const BATCH_SINCE_BUMP: std::time::Duration = std::time::Duration::from_millis(50);
-        let end = std::time::Instant::now();
-        if end.saturating_duration_since(tick_now) >= BATCH_SINCE_BUMP {
-            serve::advance_since(&shared, tick_now, end);
+                if self.terminated() {
+                    serve::flush(&shared, handle, None);
+                    return Some(Stop::Terminated);
+                }
+                next = serve::after_turn(&shared, handle);
+                match next {
+                    Some(Next::Ready(s))
+                        if ran < serve::BATCH_MAX && !serve::batch_full(&shared) =>
+                    {
+                        token = s;
+                    }
+                    _ => break,
+                }
+            }
+            if ran > 0 {
+                serve::flush(&shared, handle, next);
+            }
         }
-        let turn = match res {
-            Ok(()) => self.after_drain(true),
-            Err(e) => self.failed(&e, threw.get(), true),
-        };
-        match turn {
-            Turn::Continue => None,
-            Turn::Exit(s) => Some(Stop::Exit(s)),
-        }
+        None
     }
 
     /// The last turn of a run: `f` (the `exit` event), guarded, with no drain after it.
@@ -408,52 +417,6 @@ impl<'a> VmHost<'a> {
     }
 }
 
-/// Runs one request and up to [`serve::BATCH_MAX`] pipelined requests on connection `id` inside
-/// the caller's `with_cx` + module host scope, flushing `id`'s response buffer before returning
-/// (including on error or termination so answers produced before the failure still go out).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal helper sharing batch state across a connection's pipelined loop"
-)]
-fn run_conn_requests<'s>(
-    cx: &mut Cx<'s>,
-    k: Local<'s, JsObject>,
-    shared: &Shared,
-    maybe: &Cell<bool>,
-    threw: &Cell<bool>,
-    id: u32,
-    mut seq: u32,
-    tick_now: std::time::Instant,
-) -> JsResult<()> {
-    let mut ran = 0usize;
-    let mut next = None;
-    while serve::begin(shared, id, seq, tick_now) {
-        ran += 1;
-        let step = (|| -> JsResult<()> {
-            if let Some(p) = serve::dispatch(cx, k, shared, id, seq)? {
-                drain(cx, k, Ticks::Pushed, maybe, threw)?;
-                serve::settle_after_drain(cx, k, shared, id, seq, p)?;
-            }
-            drain(cx, k, Ticks::Pushed, maybe, threw)
-        })();
-        if let Err(t) = step {
-            serve::flush(shared, id, None);
-            return Err(t);
-        }
-        next = serve::after_turn(shared, id, tick_now);
-        match next {
-            Some(Next::Ready(s)) if ran < serve::BATCH_MAX && !serve::batch_full(shared) => {
-                seq = s;
-            }
-            _ => break,
-        }
-    }
-    if ran > 0 {
-        serve::flush(shared, id, next);
-    }
-    Ok(())
-}
-
 /// The nextTick entries that a [`drain`] runs.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Ticks {
@@ -486,7 +449,6 @@ impl TurnHost for VmHost<'_> {
             Task::Io { handle, token } => {
                 match self.requests_batch(&[Task::Io { handle, token }]) {
                     Some(Stop::Exit(s)) => Turn::Exit(s),
-                    Some(Stop::Terminated) => Turn::Exit(EXIT_JS_ERROR),
                     _ => Turn::Continue,
                 }
             }

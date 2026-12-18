@@ -32,7 +32,7 @@ mod timers;
 
 use std::cell::RefCell;
 use std::collections::{HashSet, VecDeque};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub(crate) use clock::{Clock, MonotonicClock, TestClock};
 pub use reactor::Waker;
@@ -114,8 +114,9 @@ pub(crate) trait TurnHost {
     /// The caller checks [`TurnHost::terminated`] before invoking this method. The default
     /// implementation runs each task through [`TurnHost::run_task`] (checking `terminated` before
     /// each subsequent task) so test hosts observe the exact per-task contract. The product host
-    /// overrides this to amortize `Isolate::with_cx`, `keep::of_global`, and module-host setup
-    /// across the batch while preserving per-request microtask drains and per-connection flushes.
+    /// overrides this to reuse shared batch setup across ready `Task::Io` connections while
+    /// preserving per-request microtask drains, unhandled-rejection checks, termination checks,
+    /// and per-connection flushes.
     fn run_io_batch(&mut self, tasks: &[Task]) -> Option<Stop> {
         for (idx, task) in tasks.iter().enumerate() {
             let Task::Io { handle, token } = *task else {
@@ -168,9 +169,6 @@ struct Core {
     /// The cached time (ms): the last clock read (the start of the iteration, before and after
     /// POLL, in `add_timer` and `io_age`, before an interval callback). It never goes back.
     now: u64,
-    /// The monotonic [`Instant`] from the same clock read as `now`. Reused by `serve.rs` within
-    /// a poll tick so HTTP `Date` caching and idle timestamps avoid per-request clock reads.
-    now_instant: Instant,
     /// The time after the last POLL that looked for new OS events ([`Reactor::saw_io`]).
     io_seen: u64,
     /// The last id given out (timers and immediates share the ids: the keep table key).
@@ -198,11 +196,10 @@ pub(crate) struct Loop {
 
 impl Loop {
     pub(crate) fn new(clock: Box<dyn Clock>, reactor: Box<dyn Reactor>) -> Loop {
-        let (now, now_instant) = clock.now();
+        let now = clock.now_ms();
         Loop {
             core: RefCell::new(Core {
                 now,
-                now_instant,
                 io_seen: now,
                 last_id: 0,
                 timers: Timers::default(),
@@ -325,16 +322,10 @@ impl Loop {
     /// does the same (it calls `uv_update_time`). POLL reads the clock first, so its timeout
     /// counts from a fresh read: a long callback in TIMERS does not make POLL oversleep.
     fn update_now(&self) -> u64 {
-        let (t, inst) = self.clock.now();
+        let t = self.clock.now_ms();
         let mut c = self.core.borrow_mut();
         c.now = c.now.max(t);
-        c.now_instant = c.now_instant.max(inst);
         c.now
-    }
-
-    /// The cached monotonic [`Instant`] from the last loop clock read (`update_now`).
-    pub(crate) fn now_instant(&self) -> Instant {
-        self.core.borrow().now_instant
     }
 
     /// How long ago POLL last looked at the sockets: bytes that came since then can wait there, not

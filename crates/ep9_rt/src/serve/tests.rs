@@ -1119,6 +1119,108 @@ fn s13_batch_stops_immediately_on_exit_or_uncaught_tick() {
     assert!(!r.out.contains("AFTER_RAN"), "{}", r.out);
 }
 
+/// S13b: an unhandled promise rejection in one request stops the batch immediately before any
+/// subsequent pipelined request or another ready connection in the same POLL batch can run
+/// (or suppress the rejection by attaching a `.catch`), while still flushing the completed
+/// response of the failing turn.
+#[test]
+fn s13_unhandled_rejection_stops_batch_before_next_request() {
+    // 1. Pipelined requests on one connection: request 1 leaves an unhandled rejection and
+    //    returns 200; request 2 tries to `.catch` it. Request 2 must never run.
+    let r = run(
+        "let saved;
+         const s = Ep9.serve({ port: 0, fetch(req) {
+           const path = new URL(req.url).pathname;
+           if (path === '/reject') {
+             saved = Promise.reject(new Error('pipe-unhandled'));
+             return new Response('rej-ok');
+           }
+           saved.catch(() => {});
+           print('CATCH_RAN');
+           return new Response('caught');
+         } });
+         print('listening ' + s.port);",
+        |buf| {
+            let p = port(&buf, 0);
+            let req = "GET /reject HTTP/1.1\r\nHost: h\r\n\r\n\
+                       GET /catch HTTP/1.1\r\nHost: h\r\n\r\n";
+            let got = ask(p, req).expect("read");
+            assert!(got.contains("\r\n\r\nrej-ok"), "{got}");
+            assert!(!got.contains("caught"), "{got}");
+        },
+    );
+    assert_eq!(r.status, 1, "{}", r.out);
+    assert!(
+        r.out.contains("Uncaught Error: pipe-unhandled"),
+        "{}",
+        r.out
+    );
+    assert!(!r.out.contains("CATCH_RAN"), "{}", r.out);
+
+    // 2. Two ready connections in the same POLL batch (queued behind a blocking gate request):
+    //    whichever runs first creates an unhandled rejection and returns 200; the other must
+    //    never run or attach a `.catch`.
+    let r = run(
+        "let saved;
+         const s = Ep9.serve({ port: 0, fetch(req) {
+           const path = new URL(req.url).pathname;
+           if (path === '/gate') {
+             const end = Date.now() + 80;
+             while (Date.now() < end) {}
+             return new Response('gate');
+           }
+           if (!saved) {
+             saved = Promise.reject(new Error('conn-unhandled'));
+             return new Response('first-ok');
+           }
+           saved.catch(() => {});
+           print('SECOND_RAN');
+           return new Response('second-ok');
+         } });
+         print('listening ' + s.port);",
+        |buf| {
+            let p = port(&buf, 0);
+            let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, p));
+            let connect = || {
+                let s = TcpStream::connect_timeout(&addr, SOCKET).expect("connect");
+                s.set_read_timeout(Some(SOCKET)).expect("read timeout");
+                s.set_write_timeout(Some(SOCKET)).expect("write timeout");
+                s.set_nodelay(true).expect("nodelay");
+                s
+            };
+            let mut gate = connect();
+            let mut c1 = connect();
+            let mut c2 = connect();
+            gate.write_all(b"GET /gate HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")
+                .expect("write gate");
+            // Wait briefly so `/gate` is running while c1 and c2 arrive for the next POLL batch.
+            std::thread::sleep(Duration::from_millis(20));
+            c1.write_all(b"GET /a HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")
+                .expect("write c1");
+            c2.write_all(b"GET /b HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")
+                .expect("write c2");
+            let mut out_gate = String::new();
+            let _ = gate.read_to_string(&mut out_gate);
+            assert!(out_gate.ends_with("\r\n\r\ngate"), "{out_gate}");
+            let mut out1 = String::new();
+            let mut out2 = String::new();
+            let _ = c1.read_to_string(&mut out1);
+            let _ = c2.read_to_string(&mut out2);
+            let first_count = usize::from(out1.contains("\r\n\r\nfirst-ok"))
+                + usize::from(out2.contains("\r\n\r\nfirst-ok"));
+            assert_eq!(first_count, 1, "c1={out1:?} c2={out2:?}");
+            assert!(!out1.contains("second-ok") && !out2.contains("second-ok"));
+        },
+    );
+    assert_eq!(r.status, 1, "{}", r.out);
+    assert!(
+        r.out.contains("Uncaught Error: conn-unhandled"),
+        "{}",
+        r.out
+    );
+    assert!(!r.out.contains("SECOND_RAN"), "{}", r.out);
+}
+
 /// S14: single-pass `HeaderBlock` validation and dense `hlist` reading reject CRLF injection,
 /// CTL/DEL bytes allowed by WHATWG Fetch, mixed-case reserved headers, invalid tokens, and
 /// wide/non-string items, while handling UTF-16 <= 0xFF strings, odd lists, and >128 headers.
@@ -1252,6 +1354,126 @@ fn s15_blocking_sync_handler_preserves_idle_timeout() {
             let mut rest = String::new();
             s.read_to_string(&mut rest).expect("read 2");
             assert!(rest.ends_with("\r\n\r\nafter"), "closed early: {rest:?}");
+        },
+    );
+    assert_eq!(r.status, 0, "{}", r.out);
+}
+
+/// S15b: a synchronous handler and `idleTimeoutMs` both below 50 ms still stamp `open.since`
+/// after the handler completes so the connection is not closed early by the first sweep.
+#[test]
+fn s15_sub_50ms_handler_and_idle_timeout_keep_alive() {
+    let r = run(
+        "const s = Ep9.serve({ port: 0, idleTimeoutMs: 35, fetch(req) {
+           const path = new URL(req.url).pathname;
+           if (path === '/block') {
+             const end = Date.now() + 42;
+             while (Date.now() < end) {}
+             return new Response('blocked');
+           }
+           if (path === '/after') {
+             s.stop();
+             return new Response('after');
+           }
+           return new Response('ok');
+         } });
+         print('listening ' + s.port);",
+        |buf| {
+            let p = port(&buf, 0);
+            let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, p));
+            let mut s = TcpStream::connect_timeout(&addr, SOCKET).expect("connect");
+            s.set_read_timeout(Some(SOCKET)).expect("read timeout");
+            s.set_write_timeout(Some(SOCKET)).expect("write timeout");
+            s.set_nodelay(true).expect("nodelay");
+            s.write_all(b"GET /block HTTP/1.1\r\nHost: h\r\n\r\n")
+                .expect("write 1");
+            let mut buf1 = [0u8; 512];
+            let mut n = 0;
+            loop {
+                let k = s.read(&mut buf1[n..]).expect("read 1");
+                assert!(k > 0, "closed after /block");
+                n += k;
+                if buf1[..n].ends_with(b"\r\n\r\nblocked") {
+                    break;
+                }
+            }
+            // Wait 12 ms so the 10 ms sweep timer fires once while well below idleTimeoutMs (35 ms).
+            std::thread::sleep(Duration::from_millis(12));
+            s.write_all(b"GET /after HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")
+                .expect("write 2");
+            let mut rest = String::new();
+            s.read_to_string(&mut rest).expect("read 2");
+            assert!(rest.ends_with("\r\n\r\nafter"), "closed early: {rest:?}");
+        },
+    );
+    assert_eq!(r.status, 0, "{}", r.out);
+}
+
+/// S16: two responses generated inside the same POLL batch across a wall-clock second boundary
+/// emit distinct, up-to-date `Date` headers (never reusing a stale pre-handler POLL timestamp).
+#[test]
+fn s16_date_header_rolls_over_within_single_batch() {
+    let r = run(
+        "let firstSec = null;
+         const s = Ep9.serve({ port: 0, fetch(req) {
+           const path = new URL(req.url).pathname;
+           if (path === '/gate') {
+             const end = Date.now() + 80;
+             while (Date.now() < end) {}
+             return new Response('gate');
+           }
+           if (path === '/stop') {
+             s.stop();
+             return new Response('stop');
+           }
+           if (firstSec === null) {
+             firstSec = Math.floor(Date.now() / 1000);
+             return new Response('first');
+           }
+           while (Math.floor(Date.now() / 1000) <= firstSec) {}
+           return new Response('second');
+         } });
+         print('listening ' + s.port);",
+        |buf| {
+            let p = port(&buf, 0);
+            let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, p));
+            let connect = || {
+                let s = TcpStream::connect_timeout(&addr, SOCKET).expect("connect");
+                s.set_read_timeout(Some(SOCKET)).expect("read timeout");
+                s.set_write_timeout(Some(SOCKET)).expect("write timeout");
+                s.set_nodelay(true).expect("nodelay");
+                s
+            };
+            let mut gate = connect();
+            let mut c1 = connect();
+            let mut c2 = connect();
+            gate.write_all(b"GET /gate HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")
+                .expect("write gate");
+            std::thread::sleep(Duration::from_millis(20));
+            c1.write_all(b"GET /one HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")
+                .expect("write c1");
+            c2.write_all(b"GET /two HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")
+                .expect("write c2");
+            let mut out_gate = String::new();
+            gate.read_to_string(&mut out_gate).expect("read gate");
+            assert!(out_gate.ends_with("\r\n\r\ngate"), "{out_gate}");
+            let mut out1 = String::new();
+            let mut out2 = String::new();
+            c1.read_to_string(&mut out1).expect("read c1");
+            c2.read_to_string(&mut out2).expect("read c2");
+            let date_of = |resp: &str| {
+                resp.lines()
+                    .find_map(|l| l.strip_prefix("Date: "))
+                    .map(|s| s.trim_end_matches('\r').to_string())
+                    .unwrap_or_else(|| panic!("missing Date header: {resp:?}"))
+            };
+            let d1 = date_of(&out1);
+            let d2 = date_of(&out2);
+            assert_ne!(
+                d1, d2,
+                "expected distinct Date headers across second rollover: c1={out1:?} c2={out2:?}"
+            );
+            assert!(get(p, "/stop").ends_with("\r\n\r\nstop"));
         },
     );
     assert_eq!(r.status, 0, "{}", r.out);

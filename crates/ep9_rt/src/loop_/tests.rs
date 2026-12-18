@@ -1025,36 +1025,3 @@ fn io_tasks_from_one_poll_are_grouped_into_contiguous_batches() {
     assert_eq!(lp.run(&mut h, RunMode::Default), Stop::Terminated);
     assert_eq!(h.events, ["batch:[1:1]", "completion:9"]);
 }
-
-/// `Loop::now_instant` advances monotonically on `MonotonicClock` across timed POLL waits.
-#[test]
-fn loop_now_instant_advances_monotonically() {
-    struct Check {
-        lp: Rc<Loop>,
-        seen: Vec<std::time::Instant>,
-    }
-    impl TurnHost for Check {
-        fn run_task(&mut self, _: Task) -> Turn {
-            self.seen.push(self.lp.now_instant());
-            Turn::Continue
-        }
-    }
-    let lp = Rc::new(Loop::new(
-        Box::new(MonotonicClock::new()),
-        Box::new(ParkReactor::new()),
-    ));
-    let t0 = lp.now_instant();
-    let id1 = lp.next_id();
-    let id2 = lp.next_id();
-    lp.add_timer(id1, 5, false);
-    lp.add_timer(id2, 20, false);
-    let mut h = Check {
-        lp: Rc::clone(&lp),
-        seen: Vec::new(),
-    };
-    assert_eq!(lp.run(&mut h, RunMode::Default), Stop::Done);
-    assert_eq!(h.seen.len(), 2);
-    assert!(h.seen[0] >= t0);
-    assert!(h.seen[1] >= h.seen[0]);
-    assert!(h.seen[1].saturating_duration_since(t0) >= Duration::from_millis(15));
-}
