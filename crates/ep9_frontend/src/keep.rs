@@ -5,14 +5,14 @@
 //! ```text
 //! caller thread (the VM)                        front-end worker of that thread (worker.rs)
 //! lazy entry (eval.rs compile_lazy_at)
-//!   run_lazy --------------- post(job) -------> parse, checks, semantic, scope pass
+//!   run_lazy --------------- post(job) -------> parse, checks, semantic, scope pass (drop semantic)
 //!                                               the lazy unit U
-//!   worker::set_kept(key) <- U, `parked` ------ Desk::park: the frame waits; the arena, the
-//!                                               semantic and the scope data stay on its stack
+//!   parked += 1 <-------- U, `parked` --------- Desk::park: publishes key in mailbox slot; frame
+//!                                               waits up to KEEP_IDLE_TIMEOUT (2 s) with arena+scope
 //! eager entry, the same input
 //!   resume ----------------- a request -------> the eager unit E from the same state
 //!   E <------------------------ E ------------- the frame returned: the state is dropped
-//! any other job, release_kept, thread end ----> the frame returns: the state is dropped
+//! any other job, release_kept, 2 s idle timeout, thread end -> the frame returns: state dropped
 //! ```
 //!
 //! | # | Rule | Why |
@@ -21,14 +21,15 @@
 //! | K2 | One state per caller thread: the newest lazy text | The bound of the memory |
 //! | K3 | The state is on the stack of the parked job. That frame owns the text too (`Arc<Key>`), and drops it last: no state outlives its text. It holds no JS value, realm or unit, so a collection or a realm switch does not touch it | No `unsafe`; nothing of oxc leaves the worker thread |
 //! | K4 | `resume` answers only for equal text bytes, [`EvalContext`] and [`CompileOptions`], whoever asks (another realm or isolate of the thread too) | A compile is a function of its input (`ep9_vm` compiler.rs) |
-//! | K5 | E comes from the [`FrontEnd`](crate::FrontEnd) and the scope analysis of U; nothing changes them after the scope pass | The same bytes as a new compile (the corpus check in `bytecodegen/lazy_unit.rs`) |
+//! | K5 | E comes from the parsed program and scope analysis of U (`oxc_semantic` is dropped before codegen and park) | The same bytes as a new compile (the corpus check in `bytecodegen/lazy_unit.rs`) |
 //! | K6 | A panic of the job goes to the caller that waits; a job that is gone gives `None`, and the caller compiles again | As `worker::run` |
-//! | K7 | The host calls [`release_kept`] after each collection and at the end of an isolate (`LazyEvalHooks::release`) | A text that is never called again does not hold its arena until the next compile |
+//! | K7 | The host calls [`release_kept`] after GC, on isolate drop, and on `ep9_rt` blocking POLL; an idle worker also drops after [`KEEP_IDLE_TIMEOUT`] (2 s, K8) | Bounds idle memory on every host even without GC, an event loop, or another compile |
 
 use std::cell::Cell;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, mpsc};
 use std::thread;
+use std::time::Duration;
 
 use ep9_bytecode::{EvalContext, VerifiedUnit};
 
@@ -83,7 +84,7 @@ pub struct KeepCounts {
     pub parked: u64,
     /// Eager compiles that used the kept state.
     pub resumed: u64,
-    /// Kept states that another front-end job or [`release_kept`] ended.
+    /// Kept states that another front-end job, [`release_kept`], or the idle timeout ended.
     pub dropped: u64,
 }
 
@@ -99,36 +100,33 @@ fn count(f: impl FnOnce(&mut KeepCounts)) {
     });
 }
 
-/// A state of this thread ended with no use.
-pub(crate) fn count_dropped() {
-    count(|c| c.dropped += 1);
-}
-
-/// The counts of the kept parse states of this thread, for tests and reports.
+/// The counts of the kept parse states of this thread, for tests and reports (teardown-safe).
 #[must_use]
 pub fn keep_counts() -> KeepCounts {
-    COUNTS.with(Cell::get)
+    let mut counts = COUNTS.try_with(Cell::get).unwrap_or_default();
+    counts.dropped = worker::dropped_count();
+    counts
 }
 
 /// Drops the parse state that this thread keeps for the first call of its newest lazy eval text
 /// ([`compile_eval_lazy`](crate::compile_eval_lazy)), if it keeps one. A later first call
 /// compiles the text again, with the same result.
 ///
-/// The host calls it when the memory matters more than that compile:
-/// `ep9_vm::LazyEvalHooks::release` does after each collection and at the end of the isolate. It
-/// does not allocate, wait or take a lock.
+/// The host calls it when memory matters more than that compile (`LazyEvalHooks::release` after GC
+/// and isolate drop, and `ep9_rt` before a blocking POLL wait). No lock, allocation, free or wait.
 pub fn release_kept() {
-    if worker::release_kept() {
-        count_dropped();
-    }
+    let _ = worker::release_kept();
 }
 
 /// The side of a lazy eval job on the worker: it answers the caller that waits.
 pub(crate) struct Desk<'m> {
     mailbox: &'m Mailbox,
+    key: Arc<Key>,
     reply: Cell<Option<Reply>>,
     /// [`KEEP_MAX_ARENA`], or the value of a test.
     max_arena: usize,
+    /// [`KEEP_IDLE_TIMEOUT`], or the value of a test.
+    idle_timeout: Duration,
 }
 
 impl Desk<'_> {
@@ -142,18 +140,21 @@ impl Desk<'_> {
         self.reply.take().is_some_and(|r| r.send(answer).is_ok())
     }
 
-    /// Answers with the lazy unit `unit`, then waits in this frame. True: the eager unit of the
-    /// same state is asked for, and the job answers once more. False: the job must return.
+    /// Answers with the lazy unit `unit`, then waits in this frame up to `idle_timeout`. True:
+    /// the eager unit of the same state is asked for, and the job answers once more. False: return.
+    /// Keeps `run_lazy`'s `catch_unwind` on line 188 (H23:44).
     pub(crate) fn park(&self, unit: VerifiedUnit) -> bool {
+        let state = self.mailbox.begin_kept(Arc::clone(&self.key));
         let compiled = Ok((unit, true));
         let parked = self.answer(Ok(Answer {
             compiled,
             parked: true,
         }));
         if !parked {
+            self.mailbox.cancel_unreported_kept(state);
             return false;
         }
-        let resume = self.mailbox.wait_kept();
+        let resume = self.mailbox.wait_kept(state, self.idle_timeout);
         let go_on = resume.is_some();
         self.reply.set(resume);
         go_on
@@ -173,15 +174,14 @@ pub(crate) fn run_lazy(
     job: impl FnOnce(&Desk<'_>) -> Result<Option<(VerifiedUnit, bool)>, CodegenError> + Send + 'static,
 ) -> Result<Compiled, SpawnError> {
     let (reply, answer) = mpsc::sync_channel(1);
-    #[cfg(not(test))]
-    let max_arena = KEEP_MAX_ARENA;
-    #[cfg(test)]
-    let max_arena = tests::MAX_ARENA.with(Cell::get);
+    let (max_arena, idle_timeout) = keep_limits();
     let posted: Job = Box::new(move |mailbox| {
         let desk = Desk {
             mailbox,
+            key,
             reply: Cell::new(Some(reply)),
             max_arena,
+            idle_timeout,
         };
         // The state of the job is dropped when `job` returns, before the answer, as in
         // `worker::run`.
@@ -203,7 +203,6 @@ pub(crate) fn run_lazy(
     match answer.recv() {
         Ok(Ok(answer)) => {
             if answer.parked {
-                worker::set_kept(key);
                 count(|c| c.parked += 1);
             }
             Ok(answer.compiled)
@@ -213,6 +212,31 @@ pub(crate) fn run_lazy(
         Err(mpsc::RecvError) => Err(SpawnError {
             message: "the front-end worker stopped during a job".into(),
         }),
+    }
+}
+
+/// K8: how long a kept parse state stays parked on an idle worker before dropping itself.
+/// Placed below `run_lazy` so the H23:44 cite (`keep.rs:188`) stays on line 188.
+pub(crate) const KEEP_IDLE_TIMEOUT: Duration = Duration::from_secs(2);
+
+fn keep_limits() -> (usize, Duration) {
+    #[cfg(not(test))]
+    {
+        (KEEP_MAX_ARENA, KEEP_IDLE_TIMEOUT)
+    }
+    #[cfg(test)]
+    {
+        (
+            tests::MAX_ARENA.with(Cell::get),
+            tests::IDLE_TIMEOUT.with(Cell::get),
+        )
+    }
+}
+
+impl Desk<'_> {
+    /// The source text of this lazy eval job.
+    pub(crate) fn text(&self) -> &str {
+        self.key.text()
     }
 }
 
@@ -253,6 +277,8 @@ mod tests {
     thread_local! {
         /// The K1 cap of the lazy jobs that this thread posts.
         pub(super) static MAX_ARENA: Cell<usize> = const { Cell::new(KEEP_MAX_ARENA) };
+        /// The K8 idle timeout of the lazy jobs that this thread posts.
+        pub(super) static IDLE_TIMEOUT: Cell<Duration> = const { Cell::new(KEEP_IDLE_TIMEOUT) };
     }
 
     /// No wait of these tests is longer (not a time bound: a test that needs it hangs).
@@ -575,5 +601,204 @@ mod tests {
             assert!(eager(TEXT, &ctx).is_ok());
             assert_eq!(keep_counts(), counts(2, 1, 0));
         });
+    }
+
+    /// K8: after `IDLE_TIMEOUT`, the worker drops the kept parse state (including `Key`) on its
+    /// own, accounts `dropped += 1`, and a subsequent first call falls back to a byte-identical
+    /// fresh compile.
+    #[test]
+    fn idle_timeout_drops_the_kept_state_and_fallback_matches() {
+        guarded(|| {
+            let ctx = EvalContext::default();
+            let want = fresh(TEXT, &ctx).expect("compiles");
+            IDLE_TIMEOUT.set(Duration::from_millis(20));
+            assert!(lazy(TEXT, &ctx));
+            let key = worker::kept_key().expect("a kept state");
+            assert_eq!(keep_counts().parked, 1);
+            // Worker drops both `Slot::kept` and the job frame on expiry.
+            assert_dropped(&key);
+            assert!(worker::kept_key().is_none());
+            assert_eq!(keep_counts(), counts(1, 0, 1));
+            // A subsequent `release_kept` has nothing to drop and does not double-count.
+            release_kept();
+            assert_eq!(keep_counts(), counts(1, 0, 1));
+            // First call falls back cleanly to an identical eager compile.
+            let got = eager(TEXT, &ctx).expect("compiles");
+            assert_eq!(got.to_bytes(), want.to_bytes());
+            assert_eq!(got.content_hash(), want.content_hash());
+            assert_eq!(keep_counts(), counts(1, 0, 1));
+            // Worker returns to infinite park and still serves a later lazy + resume.
+            IDLE_TIMEOUT.set(KEEP_IDLE_TIMEOUT);
+            assert!(lazy(TEXT, &ctx));
+            let key = worker::kept_key().expect("a kept state");
+            let got = eager(TEXT, &ctx).expect("compiles");
+            assert_eq!(got.to_bytes(), want.to_bytes());
+            assert_dropped(&key);
+            assert_eq!(keep_counts(), counts(2, 1, 1));
+        });
+    }
+
+    /// K8: resuming before the idle timeout succeeds without dropping.
+    #[test]
+    fn resume_before_idle_timeout_succeeds() {
+        guarded(|| {
+            let ctx = EvalContext::default();
+            let want = fresh(TEXT, &ctx).expect("compiles");
+            IDLE_TIMEOUT.set(Duration::from_secs(5));
+            assert!(lazy(TEXT, &ctx));
+            let key = worker::kept_key().expect("a kept state");
+            thread::sleep(Duration::from_millis(5));
+            let got = eager(TEXT, &ctx).expect("compiles");
+            assert_eq!(got.to_bytes(), want.to_bytes());
+            assert_eq!(got.content_hash(), want.content_hash());
+            assert_dropped(&key);
+            assert_eq!(keep_counts(), counts(1, 1, 0));
+        });
+    }
+
+    /// Rapid interleaving of `release_kept`, short idle timeouts, and subsequent lazy parks:
+    /// a stale release never drops the next parked job, and `parked == resumed + dropped` holds.
+    #[test]
+    fn rapid_release_timeout_and_next_park_interleaving() {
+        guarded(|| {
+            let ctx = EvalContext::default();
+            let want = fresh(TEXT, &ctx).expect("compiles").to_bytes();
+            let mut want_resumed = 0u64;
+            for i in 0..30u64 {
+                // Phase 1: park with a short timeout and race `release_kept` right away.
+                IDLE_TIMEOUT.set(Duration::from_millis(if i % 3 == 0 { 0 } else { 2 }));
+                assert!(lazy(TEXT, &ctx));
+                if i % 2 == 0 {
+                    release_kept();
+                } else {
+                    thread::sleep(Duration::from_millis(i % 4));
+                    release_kept();
+                }
+                // Phase 2: immediately park a new job with a long timeout and resume it.
+                // The prior release/timeout must NEVER drop this new parked job.
+                IDLE_TIMEOUT.set(Duration::from_secs(5));
+                assert!(lazy(TEXT, &ctx));
+                let got = eager(TEXT, &ctx).expect("compiles");
+                assert_eq!(got.to_bytes(), want);
+                want_resumed += 1;
+                let c = keep_counts();
+                assert_eq!(c.resumed, want_resumed, "iteration {i}: {c:?}");
+                assert_eq!(c.parked, c.resumed + c.dropped, "iteration {i}: {c:?}");
+            }
+        });
+    }
+
+    /// Multi-iteration stress loop exercising timeout, release, mismatch eviction, non-eval jobs,
+    /// and worker replacement (small -> full stack), verifying `parked == resumed + dropped`.
+    #[test]
+    fn multi_iteration_stress_keeps_exact_counts() {
+        guarded(|| {
+            let ctx = EvalContext::default();
+            let o = CompileOptions::default();
+            let want = fresh(TEXT, &ctx).expect("compiles").to_bytes();
+            let other = TEXT.replace("var n = 2", "var n = 9");
+            let small = Stack::Worker(8 << 20);
+            let timeouts = [
+                Duration::ZERO,
+                Duration::from_millis(1),
+                Duration::from_millis(3),
+                Duration::from_millis(20),
+            ];
+            for i in 0..40usize {
+                IDLE_TIMEOUT.set(timeouts[i % timeouts.len()]);
+                let stack = if i % 7 == 0 { small } else { crate::l1::WORKER };
+                assert!(
+                    compile_lazy_at(TEXT, &ctx, o, stack, Some(LazyMode::Force))
+                        .unwrap()
+                        .1
+                );
+                match i % 5 {
+                    0 => {
+                        // Race eager resume against timeout.
+                        thread::sleep(Duration::from_millis((i % 3) as u64));
+                        let got = eager(TEXT, &ctx).expect("compiles");
+                        assert_eq!(got.to_bytes(), want);
+                    }
+                    1 => {
+                        // Race explicit release against timeout.
+                        thread::sleep(Duration::from_millis((i % 3) as u64));
+                        release_kept();
+                    }
+                    2 => {
+                        // Evict with a different eval text (cache miss -> post).
+                        let got = eager(&other, &ctx).expect("compiles");
+                        assert_eq!(got.source.as_deref(), Some(other.as_str()));
+                    }
+                    3 => {
+                        // Evict with a non-eval script job.
+                        let script = SourceOpts::script(Strictness::Sloppy);
+                        crate::compile("1 + 2", script, o).expect("compiles");
+                    }
+                    _ => {
+                        // Wait for timeout to fire on its own.
+                        if let Some(key) = worker::kept_key() {
+                            assert_dropped(&key);
+                        }
+                    }
+                }
+                let c = keep_counts();
+                assert_eq!(c.parked, c.resumed + c.dropped, "step {i}: {c:?}");
+            }
+        });
+    }
+
+    /// Reading `keep_counts()` from a thread-local destructor registered before the first compile
+    /// (so it runs after `WORKER` TLS teardown) must not panic and must preserve the drop count.
+    #[test]
+    fn keep_counts_in_tls_destructor_after_worker_teardown() {
+        struct ReportOnDrop(Option<mpsc::Sender<KeepCounts>>);
+        impl Drop for ReportOnDrop {
+            fn drop(&mut self) {
+                if let Some(tx) = self.0.take() {
+                    let _ = tx.send(keep_counts());
+                }
+            }
+        }
+        thread_local! {
+            static GUARD_TLS: std::cell::RefCell<Option<ReportOnDrop>> =
+                const { std::cell::RefCell::new(None) };
+        }
+
+        // Case 1: parked + dropped (via timeout & release) + resumed, then thread exits.
+        let (tx, rx) = mpsc::channel();
+        guarded(move || {
+            // Register GUARD_TLS before the first compile so WORKER drops before GUARD_TLS.
+            GUARD_TLS.with(|g| *g.borrow_mut() = Some(ReportOnDrop(Some(tx))));
+            let ctx = EvalContext::default();
+            IDLE_TIMEOUT.set(Duration::from_millis(15));
+            assert!(lazy(TEXT, &ctx));
+            let key = worker::kept_key().expect("a kept state");
+            assert_dropped(&key);
+            IDLE_TIMEOUT.set(Duration::from_secs(5));
+            assert!(lazy(TEXT, &ctx));
+            release_kept();
+            assert!(lazy(TEXT, &ctx));
+            assert!(eager(TEXT, &ctx).is_ok());
+            assert_eq!(keep_counts(), counts(3, 1, 2));
+        });
+        let seen = rx
+            .recv_timeout(GUARD)
+            .expect("TLS destructor reported counts without panicking");
+        assert_eq!(seen, counts(3, 1, 2));
+
+        // Case 2: a kept state is still parked when the thread exits.
+        let (tx, rx) = mpsc::channel();
+        guarded(move || {
+            GUARD_TLS.with(|g| *g.borrow_mut() = Some(ReportOnDrop(Some(tx))));
+            let ctx = EvalContext::default();
+            IDLE_TIMEOUT.set(Duration::from_secs(5));
+            assert!(lazy(TEXT, &ctx));
+            release_kept();
+            assert!(lazy(TEXT, &ctx));
+        });
+        let seen = rx
+            .recv_timeout(GUARD)
+            .expect("TLS destructor reported counts while a job was parked");
+        assert_eq!(seen, counts(2, 0, 1));
     }
 }

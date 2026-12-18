@@ -35,9 +35,9 @@ use ep9_bytecode::{
 };
 
 use super::{
-    CodegenError, CompileOptions, Job, UnitCtx, build_error, function_meta, gen_job, job_meta,
+    CodegenError, CompileOptions, Job, Parsed, UnitCtx, build_error, function_meta, gen_job,
+    job_meta,
 };
-use crate::FrontEnd;
 use crate::scope::ScopeAnalysis;
 
 /// When the lazy entries (`compile_eval_lazy`, `compile_function_ctor_lazy`) give stubs.
@@ -111,12 +111,12 @@ impl LazyEval {
 
 /// [`super::generate_unit`] with the register optimizer on (the eval entry, `eval.rs`).
 pub(crate) fn generate_lazy(
-    fe: &FrontEnd<'_>,
+    parsed: Parsed<'_>,
     sa: &ScopeAnalysis,
     options: CompileOptions,
     lazy: Option<LazyMode>,
 ) -> Result<(VerifiedUnit, bool), CodegenError> {
-    super::generate_unit(fe, sa, options, super::regopt::DEFAULT, lazy)
+    super::generate_unit(parsed, sa, options, super::regopt::DEFAULT, lazy)
 }
 
 /// The lazy part of `generate_unit`: pops `Job::Program` from `queue` and sets function 0. Then
@@ -125,7 +125,7 @@ pub(crate) fn generate_lazy(
 /// is empty and `done` all true).
 pub(super) fn program_then_stubs<'a>(
     cx: &UnitCtx<'_>,
-    fe: &FrontEnd<'a>,
+    parsed: Parsed<'a>,
     unit: &mut UnitBuilder,
     queue: &mut VecDeque<Job<'a>>,
     done: &mut [bool],
@@ -136,7 +136,7 @@ pub(super) fn program_then_stubs<'a>(
             "lazy unit: no function 0 job".into(),
         ));
     };
-    let (id, code, jobs) = gen_job(cx, fe, job).map_err(|e| *e)?;
+    let (id, code, jobs) = gen_job(cx, parsed, job).map_err(|e| *e)?;
     if id.0 != 0 {
         return Err(CodegenError::Internal(format!(
             "lazy unit: the first job is function {}",

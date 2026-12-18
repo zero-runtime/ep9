@@ -349,6 +349,26 @@ pub(crate) fn module_cells(sa: &ScopeAnalysis) -> Vec<i32> {
     cells
 }
 
+/// The parsed program for codegen: everything `bytecodegen` reads from [`FrontEnd`].
+/// `oxc_semantic` is read only by the scope pass and may be dropped before codegen and before
+/// parking a kept lazy-eval parse state (`keep.rs`).
+#[derive(Clone, Copy)]
+pub(crate) struct Parsed<'a> {
+    pub(crate) source: &'a str,
+    pub(crate) opts: SourceOpts,
+    pub(crate) program: &'a Program<'a>,
+}
+
+impl<'a> Parsed<'a> {
+    pub(crate) fn from_front_end(fe: &FrontEnd<'a>) -> Self {
+        Self {
+            source: fe.source,
+            opts: fe.opts,
+            program: fe.program,
+        }
+    }
+}
+
 /// The unit for `fe` from its scope analysis. The code kind follows the goal, and eval code
 /// (`eval.rs`) is recognized by its [`ScopeKind::Eval`] root.
 pub(crate) fn generate(
@@ -366,19 +386,19 @@ pub(crate) fn generate_with(
     options: CompileOptions,
     regopt: regopt::Mode,
 ) -> Result<VerifiedUnit, CodegenError> {
-    generate_unit(fe, sa, options, regopt, None).map(|(unit, _)| unit)
+    generate_unit(Parsed::from_front_end(fe), sa, options, regopt, None).map(|(unit, _)| unit)
 }
 
 /// [`generate_with`]; with `lazy` (A1 EVAL-LAZY, `lazy_unit.rs`) the unit of function
 /// 0 and stubs. The bool: the functions other than 0 are stubs. `None` is the loop of before.
 pub(crate) fn generate_unit(
-    fe: &FrontEnd<'_>,
+    parsed: Parsed<'_>,
     sa: &ScopeAnalysis,
     options: CompileOptions,
     regopt: regopt::Mode,
     lazy: Option<LazyMode>,
 ) -> Result<(VerifiedUnit, bool), CodegenError> {
-    let module = fe.opts.goal() == Goal::Module;
+    let module = parsed.opts.goal() == Goal::Module;
     let code = if module {
         CodeKind::Module
     } else if sa.scopes()[0].kind == ScopeKind::Eval {
@@ -387,7 +407,7 @@ pub(crate) fn generate_unit(
         CodeKind::Script
     };
     let cx = UnitCtx {
-        source: fe.source,
+        source: parsed.source,
         sa,
         module,
         code,
@@ -397,14 +417,14 @@ pub(crate) fn generate_unit(
         cells: module_cells(sa),
         script_ctx_scope: None,
         lines: std::cell::OnceCell::new(),
-        source_texts: SourceTexts::of(fe, sa),
+        source_texts: SourceTexts::of(parsed, sa),
         regopt,
     };
     let mut cx = cx;
     cx.needs_entry_ctx = entry_contexts(sa, &cx.depth);
     let strict = sa.functions()[0].strict;
     let mut unit = UnitBuilder::new(
-        fe.source,
+        parsed.source,
         UnitOptions {
             code_kind: code,
             strict,
@@ -420,10 +440,10 @@ pub(crate) fn generate_unit(
     queue.push_back(Job::Program);
     let mut stubs = false;
     if let Some(mode) = lazy.filter(|_| sa.functions().len() > 1) {
-        stubs = lazy_unit::program_then_stubs(&cx, fe, &mut unit, &mut queue, &mut done, mode)?;
+        stubs = lazy_unit::program_then_stubs(&cx, parsed, &mut unit, &mut queue, &mut done, mode)?;
     }
     while let Some(job) = queue.pop_front() {
-        let (id, code, jobs) = gen_job(&cx, fe, job).map_err(|e| *e)?;
+        let (id, code, jobs) = gen_job(&cx, parsed, job).map_err(|e| *e)?;
         if std::mem::replace(&mut done[id.index()], true) {
             return Err(CodegenError::Internal(format!(
                 "function {} generated twice",
@@ -442,14 +462,16 @@ pub(crate) fn generate_unit(
     }
     // ABI 5 section 5 (module.rs).
     if module {
-        unit.set_module_records(module::module_records(fe.program, sa, &cx.cells).map_err(|e| *e)?);
+        unit.set_module_records(
+            module::module_records(parsed.program, sa, &cx.cells).map_err(|e| *e)?,
+        );
     }
     unit.finish().map_err(build_error).map(|unit| (unit, stubs))
 }
 
 fn gen_job<'a>(
     cx: &UnitCtx<'_>,
-    fe: &FrontEnd<'a>,
+    parsed: Parsed<'a>,
     job: Job<'a>,
 ) -> func::Gen<(FunctionId, ep9_bytecode::FunctionCode, Vec<Job<'a>>)> {
     let sa = cx.sa;
@@ -458,11 +480,11 @@ fn gen_job<'a>(
         Job::Program => {
             let info = &sa.functions()[0];
             let mut g = FnGen::new(cx, info, meta);
-            g.key_root = key_once::KeyRoot::Program(fe.program);
+            g.key_root = key_once::KeyRoot::Program(parsed.program);
             match cx.code {
-                CodeKind::Eval => g.gen_eval_program(fe.program)?,
-                CodeKind::Module => g.gen_module_program(fe.program)?,
-                CodeKind::Script => g.gen_program(fe.program)?,
+                CodeKind::Eval => g.gen_eval_program(parsed.program)?,
+                CodeKind::Module => g.gen_module_program(parsed.program)?,
+                CodeKind::Script => g.gen_program(parsed.program)?,
             }
             let (code, jobs) = g.finish()?;
             Ok((info.id, code, jobs))
@@ -627,7 +649,7 @@ pub(crate) struct SourceTexts {
 }
 
 impl SourceTexts {
-    fn of(fe: &FrontEnd<'_>, sa: &ScopeAnalysis) -> Self {
+    fn of(parsed: Parsed<'_>, sa: &ScopeAnalysis) -> Self {
         let needed = sa.functions().iter().any(|f| {
             matches!(
                 f.kind,
@@ -639,12 +661,12 @@ impl SourceTexts {
             )
         });
         let mut walk = SourceTextWalk {
-            source: fe.source,
+            source: parsed.source,
             classes: Vec::new(),
             at: Vec::new(),
         };
         if needed {
-            walk.visit_program(fe.program);
+            walk.visit_program(parsed.program);
         }
         walk.at.sort_unstable_by_key(|&(start, _)| start);
         Self { at: walk.at }

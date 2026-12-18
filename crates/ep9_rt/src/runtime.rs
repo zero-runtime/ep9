@@ -908,4 +908,64 @@ mod tests {
         lines.sort_unstable();
         assert_eq!((status, lines, started), (0, vec!["i", "p", "t"], false));
     }
+
+    /// Idle POLL waits release any kept lazy-eval parse state immediately via `VmHost::on_idle`
+    /// (0 ms, without waiting for the worker's 2 s timeout), whereas non-blocking `setImmediate`
+    /// keeps the parse state so the first call resumes from it.
+    #[test]
+    fn blocking_poll_releases_kept_parse_state_while_immediate_keeps_it() {
+        use ep9_frontend::LazyEval;
+
+        // Blocking wait (TestClock advances 10 ms immediately without sleeping, proving `on_idle`
+        // — not the 2 s worker timeout — dropped the kept state).
+        let timer_code = "(0, eval)('function f() { return 42 }' + ' '.repeat(32768)); \
+             setTimeout(() => print(f()), 10);";
+        let (status, out, counts) = on_thread(move || {
+            let before = ep9_frontend::keep_counts();
+            let buf = Arc::new(Mutex::new(Vec::new()));
+            let mut o = opts(timer_code, &buf);
+            o.clock = ClockKind::Test;
+            o.lazy_eval = LazyEval::On;
+            let mut rt = Runtime::new(o).expect("a runtime");
+            let _g = guard(&mut rt);
+            let status = rt.run_main();
+            let after = ep9_frontend::keep_counts();
+            (
+                status,
+                text(&buf),
+                (
+                    after.parked - before.parked,
+                    after.resumed - before.resumed,
+                    after.dropped - before.dropped,
+                ),
+            )
+        });
+        assert_eq!((status, out.as_str(), counts), (0, "42\n", (1, 0, 1)));
+
+        // Non-blocking poll (setImmediate -> timeout == 0): `on_idle` does not run, so the
+        // immediate callback resumes from the kept parse state.
+        let imm_code = "(0, eval)('function f() { return 42 }' + ' '.repeat(32768)); \
+             setImmediate(() => print(f()));";
+        let (status, out, counts) = on_thread(move || {
+            let before = ep9_frontend::keep_counts();
+            let buf = Arc::new(Mutex::new(Vec::new()));
+            let mut o = opts(imm_code, &buf);
+            o.clock = ClockKind::Test;
+            o.lazy_eval = LazyEval::On;
+            let mut rt = Runtime::new(o).expect("a runtime");
+            let _g = guard(&mut rt);
+            let status = rt.run_main();
+            let after = ep9_frontend::keep_counts();
+            (
+                status,
+                text(&buf),
+                (
+                    after.parked - before.parked,
+                    after.resumed - before.resumed,
+                    after.dropped - before.dropped,
+                ),
+            )
+        });
+        assert_eq!((status, out.as_str(), counts), (0, "42\n", (1, 1, 0)));
+    }
 }
