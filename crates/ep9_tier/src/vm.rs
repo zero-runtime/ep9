@@ -23,7 +23,7 @@ use ep9_platform::CodeRange;
 use ep9_vm::DispatchKind;
 use ep9_vm::tier::{CodeForm, FunctionRef, InstallRefused, Registered, TierCx};
 
-use crate::space::{CodeSpace, PublishSink, Published, Reserved, UnwindSpec, Unwound};
+use crate::space::{Closed, CodeSpace, PublishSink, Published, Reserved, UnwindSpec, Unwound};
 
 /// The initial and default growth chunk size of one isolate: a multiple of the page size and
 /// of the allocation granularity on every host (16 KiB, 64 KiB). The process code range has
@@ -116,11 +116,33 @@ impl IsolateTier {
     /// Reserves room for one object of `text_len` bytes with `unwind`, growing on demand by
     /// allocating another chunk from [`CodeRange::process`] up to this isolate's cap.
     ///
+    /// Commits the reservation immediately (matching [`CodeSpace::reserve`]). Callers whose
+    /// finalization step can fail before writing should use [`IsolateTier::reserve_pending`] so
+    /// an unwritten reservation rewinds its cursor and releases any newly allocated chunk.
+    pub fn reserve(&mut self, text_len: usize, unwind: UnwindSpec) -> io::Result<Reserved<'_>> {
+        self.reserve_pending(text_len, unwind)
+            .map(PendingReserve::into_reserved)
+    }
+
+    /// Reserves room for one object of `text_len` bytes with `unwind` as a cancellable
+    /// [`PendingReserve`], growing on demand by allocating another chunk from
+    /// [`CodeRange::process`] up to this isolate's cap.
+    ///
     /// Checks existing chunks newest-first so common sequential allocations stay in the latest
     /// chunk while leftover space in earlier chunks is still reused after an oversized object.
+    /// If the preferred [`CHUNK_LEN`] growth allocation fails with `OutOfMemory`, retries with
+    /// the page-aligned minimum (`CodeSpace::min_chunk_len`) before refusing.
+    ///
+    /// Dropping the returned [`PendingReserve`] without writing rewinds the chunk cursor and
+    /// releases any chunk allocated solely for this reservation.
+    ///
     /// Errors: `InvalidInput` for `text_len == 0`; `OutOfMemory` when no existing chunk fits
     /// and allocating another chunk would exceed the cap or the process code range is full.
-    pub fn reserve(&mut self, text_len: usize, unwind: UnwindSpec) -> io::Result<Reserved<'_>> {
+    pub fn reserve_pending(
+        &mut self,
+        text_len: usize,
+        unwind: UnwindSpec,
+    ) -> io::Result<PendingReserve<'_>> {
         if text_len == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -128,7 +150,18 @@ impl IsolateTier {
             ));
         }
         if let Some(idx) = self.spaces.iter().rposition(|s| s.fits(text_len, &unwind)) {
-            return self.spaces[idx].reserve(text_len, unwind);
+            let prev_next = self.spaces[idx].used();
+            let (offset, obj_len) = self.spaces[idx].reserve_parts(text_len, &unwind)?;
+            return Ok(PendingReserve {
+                tier: Some(self),
+                idx,
+                prev_next,
+                grew: false,
+                offset,
+                text_len,
+                obj_len,
+                unwind: Some(unwind),
+            });
         }
         let needed = CodeSpace::min_chunk_len(text_len, &unwind).ok_or_else(|| {
             io::Error::new(
@@ -150,15 +183,31 @@ impl IsolateTier {
             .unwrap_or(budget_pages);
         let chunk_len = needed.max(default_chunk).min(budget_pages);
         let range = CodeRange::process().map_err(io::Error::other)?;
-        let space = CodeSpace::new(range.alloc(chunk_len)?)?;
+        let alloc_space =
+            |len: usize| -> io::Result<CodeSpace> { CodeSpace::new(range.alloc(len)?) };
+        let space = match alloc_space(chunk_len) {
+            Ok(space) => space,
+            Err(e) if e.kind() == io::ErrorKind::OutOfMemory && needed < chunk_len => {
+                alloc_space(needed)?
+            }
+            Err(e) => return Err(e),
+        };
         let actual_len = space.capacity();
-        debug_assert_eq!(actual_len, chunk_len);
+        debug_assert!(actual_len == chunk_len || actual_len == needed);
         self.spaces.push(space);
         self.committed += actual_len;
-        self.spaces
-            .last_mut()
-            .expect("IsolateTier holds at least one CodeSpace")
-            .reserve(text_len, unwind)
+        let idx = self.spaces.len() - 1;
+        let (offset, obj_len) = self.spaces[idx].reserve_parts(text_len, &unwind)?;
+        Ok(PendingReserve {
+            tier: Some(self),
+            idx,
+            prev_next: 0,
+            grew: true,
+            offset,
+            text_len,
+            obj_len,
+            unwind: Some(unwind),
+        })
     }
 
     /// The active (most recently allocated) code space.
@@ -215,6 +264,90 @@ impl Drop for IsolateTier {
     }
 }
 
+/// An unwritten reservation in [`IsolateTier`] (from [`IsolateTier::reserve_pending`] or
+/// [`Held::reserve_pending`]).
+///
+/// Before writing, callers can finalize against [`PendingReserve::addr`]. If finalization fails
+/// and the `PendingReserve` is dropped (or cancelled via [`PendingReserve::cancel`]), the chunk
+/// bump cursor is rewound and any chunk allocated solely for this reservation is popped and
+/// returned to [`CodeRange::process`] immediately, so failed compiles never strand capacity.
+#[derive(Debug)]
+pub struct PendingReserve<'s> {
+    tier: Option<&'s mut IsolateTier>,
+    idx: usize,
+    prev_next: usize,
+    grew: bool,
+    offset: usize,
+    text_len: usize,
+    obj_len: usize,
+    unwind: Option<UnwindSpec>,
+}
+
+impl<'s> PendingReserve<'s> {
+    /// The executable address of text byte 0.
+    pub fn addr(&self) -> usize {
+        let tier = self
+            .tier
+            .as_deref()
+            .expect("pending reservation already consumed");
+        tier.spaces[self.idx].base() + self.offset
+    }
+
+    /// The text length that [`PendingReserve::write`] takes.
+    pub fn text_len(&self) -> usize {
+        self.text_len
+    }
+
+    /// Commits the reservation (disabling rollback on drop) and turns it into a [`Reserved`]
+    /// handle for writing.
+    pub fn into_reserved(mut self) -> Reserved<'s> {
+        let tier = self
+            .tier
+            .take()
+            .expect("pending reservation already consumed");
+        let unwind = self
+            .unwind
+            .take()
+            .expect("pending reservation already consumed");
+        tier.spaces[self.idx].make_reserved(self.offset, self.text_len, self.obj_len, unwind)
+    }
+
+    /// Writes `text` (and on Windows the UNWIND_INFO after it) in one write window, then closes
+    /// it. If `text.len() != self.text_len`, returns `InvalidInput` and rolls back the
+    /// reservation before touching code memory.
+    pub fn write(self, text: &[u8]) -> io::Result<Closed<'s>> {
+        if text.len() != self.text_len {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the text length differs from the reserved length",
+            ));
+        }
+        self.into_reserved().write(text)
+    }
+
+    /// Cancels the unwritten reservation, rewinding the chunk cursor and releasing any chunk
+    /// allocated solely for it. Equivalent to dropping `self`.
+    pub fn cancel(self) {
+        drop(self);
+    }
+}
+
+impl Drop for PendingReserve<'_> {
+    fn drop(&mut self) {
+        if let Some(tier) = self.tier.take() {
+            if self.grew {
+                debug_assert!(tier.spaces.len() > 1);
+                debug_assert_eq!(self.idx, tier.spaces.len() - 1);
+                let space = tier.spaces.pop().expect("newly grown chunk");
+                tier.committed -= space.capacity();
+                drop(space);
+            } else {
+                tier.spaces[self.idx].rewind(self.prev_next);
+            }
+        }
+    }
+}
+
 /// The isolate's [`IsolateTier`] while a hook holds it out of the tier slot (rule S-5): the
 /// code space lives in the state, and [`publish`] needs the `TierCx`. [`Held::put_back`] puts
 /// it back. A `Held` dropped with no `put_back` (a panic in the hook), or put back into a full
@@ -265,6 +398,16 @@ impl Held {
     /// isolate's code chunks on demand up to its cap.
     pub fn reserve(&mut self, text_len: usize, unwind: UnwindSpec) -> io::Result<Reserved<'_>> {
         (**self).reserve(text_len, unwind)
+    }
+
+    /// Forwards to [`IsolateTier::reserve_pending`]: reserves room as a cancellable
+    /// [`PendingReserve`] that rewinds or releases a newly grown chunk if dropped unwritten.
+    pub fn reserve_pending(
+        &mut self,
+        text_len: usize,
+        unwind: UnwindSpec,
+    ) -> io::Result<PendingReserve<'_>> {
+        (**self).reserve_pending(text_len, unwind)
     }
 }
 
@@ -601,5 +744,54 @@ mod tests {
         );
         assert_eq!(tier.spaces().len(), 3);
         assert_eq!(tier.committed(), cap);
+    }
+
+    #[test]
+    fn pending_reserve_cancel_rewinds_existing_chunk_and_drops_new_chunk() {
+        let unwind = dummy_unwind();
+        let mut tier = IsolateTier::new_with_cap(4 * CHUNK_LEN).expect("tier");
+
+        // Take one small object in chunk 0 so `used > 0`.
+        let r0 = tier.reserve(64, unwind.clone()).expect("chunk 0 base");
+        drop(r0);
+        let used_after_r0 = tier.spaces()[0].used();
+        assert!(used_after_r0 >= 64);
+
+        // 1. Existing chunk rollback (`grew == false`): dropping unwritten PendingReserve
+        //    restores chunk 0's cursor exactly.
+        let chunk0 = tier.spaces()[0].chunk_range();
+        let pending_existing = tier
+            .reserve_pending(4096, unwind.clone())
+            .expect("pending in chunk 0");
+        assert!(chunk0.contains(&pending_existing.addr()));
+        pending_existing.cancel();
+        assert_eq!(tier.spaces().len(), 1);
+        assert_eq!(tier.committed(), CHUNK_LEN);
+        assert_eq!(tier.spaces()[0].used(), used_after_r0);
+
+        // 2. Grown chunk rollback (`grew == true`): an oversized ~1.5 MiB reservation allocates
+        //    a new chunk of `3 * CHUNK_LEN`, and cancelling it pops the chunk and restores
+        //    `committed`. (Leave 64 bytes of headroom for Windows UNWIND_INFO bytes.)
+        let oversized = 3 * CHUNK_LEN - 64;
+        let pending_grown = tier
+            .reserve_pending(oversized, unwind.clone())
+            .expect("pending oversized");
+        assert_eq!(pending_grown.text_len(), oversized);
+        pending_grown.cancel();
+        assert_eq!(tier.spaces().len(), 1);
+        assert_eq!(tier.committed(), CHUNK_LEN);
+        assert_eq!(tier.spaces()[0].used(), used_after_r0);
+
+        // 3. Mismatched `write` length fails with InvalidInput AND rolls back the grown chunk.
+        let pending_bad_write = tier
+            .reserve_pending(oversized, unwind.clone())
+            .expect("pending oversized for bad write");
+        assert_eq!(
+            pending_bad_write.write(&[0u8; 4]).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(tier.spaces().len(), 1);
+        assert_eq!(tier.committed(), CHUNK_LEN);
+        assert_eq!(tier.spaces()[0].used(), used_after_r0);
     }
 }

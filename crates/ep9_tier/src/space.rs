@@ -403,6 +403,54 @@ impl CodeSpace {
         let obj_len = unwind.object_len(text_len)?;
         obj_len.checked_next_multiple_of(ep9_platform::page_size())
     }
+
+    /// Reserves `(offset, obj_len)` in this chunk and advances the cursor, without constructing
+    /// [`Reserved`] yet. Paired with [`CodeSpace::rewind`] and [`CodeSpace::make_reserved`] for
+    /// cancellable reservations before writing.
+    pub(crate) fn reserve_parts(
+        &mut self,
+        text_len: usize,
+        unwind: &UnwindSpec,
+    ) -> io::Result<(usize, usize)> {
+        if text_len == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "an object needs a non-empty text",
+            ));
+        }
+        let Some((offset, obj_len)) = self.object_layout(text_len, unwind) else {
+            return Err(io::Error::new(
+                io::ErrorKind::OutOfMemory,
+                "the code space is full",
+            ));
+        };
+        self.next = offset + obj_len;
+        Ok((offset, obj_len))
+    }
+
+    /// Restores the bump cursor to `prev_next` after cancelling an unwritten reservation.
+    pub(crate) fn rewind(&mut self, prev_next: usize) {
+        debug_assert!(prev_next <= self.next);
+        self.next = prev_next;
+    }
+
+    /// Wraps an already-reserved `(offset, text_len, obj_len)` span in [`Reserved`].
+    pub(crate) fn make_reserved(
+        &mut self,
+        offset: usize,
+        text_len: usize,
+        obj_len: usize,
+        unwind: UnwindSpec,
+    ) -> Reserved<'_> {
+        debug_assert!(offset + obj_len <= self.next);
+        Reserved {
+            space: self,
+            offset,
+            text_len,
+            obj_len,
+            unwind,
+        }
+    }
 }
 
 /// One `.eh_frame` section (the host CIE and one FDE for the text).

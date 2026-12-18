@@ -10,7 +10,7 @@
 //!     CompileRequest (the form of the table, DataReg::Vector) -> ep9_baseline::translate  refusal 1-7
 //!     Held::take                                                                     8 STATE
 //!       unwind rows -> UnwindSpec                                                    11 WRITE
-//!       held.reserve                                                                 9 SPACE
+//!       held.reserve_pending                                                         9 SPACE
 //!       finalize_jit at the reserved address                                         10 FINALIZE
 //!       write + close, register_unwind                                               11 WRITE
 //!       publish_form (D6: registry, profiler no-op, slot last)                       12 PUBLISH
@@ -221,7 +221,7 @@ fn place(
     count_text(t);
     let spec = unwind_spec(&t.unwind).ok_or(CAUSE_WRITE)?;
     let len = t.desc.text.len();
-    let reserved = held.reserve(len, spec).map_err(|_| {
+    let reserved = held.reserve_pending(len, spec).map_err(|_| {
         REFUSED_TEXT.fetch_add(len as u64, Ordering::Relaxed);
         CAUSE_SPACE
     })?;
@@ -1935,6 +1935,136 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Failed `finalize_jit` (including ARM64 `A64Branch19` > 1 MiB overflow on an oversized
+    /// object) rolls back the unwritten reservation: restores the cursor for an existing chunk
+    /// and pops/releases any chunk allocated solely for that reservation.
+    #[test]
+    fn failed_finalize_releases_grown_chunk_and_rewinds_cursor() {
+        use ep9_baseline::Share;
+        use ep9_masm::{Assembler, Form, Target};
+
+        fn bad_translation(oversized: bool) -> Translation {
+            let desc = {
+                #[cfg(target_arch = "aarch64")]
+                {
+                    use ep9_masm::enc::a64::*;
+                    let mut a = Assembler::new(ep9_masm::Arch::A64);
+                    if oversized {
+                        // Exact ARM64 `native_stack_check` overflow: `b.ls` has ±1 MiB reach,
+                        // and the cold target is 1.5 MiB forward.
+                        let overflow = a.new_label();
+                        a.a64(
+                            b_cond(Cond::Ls, 0).expect("b.ls"),
+                            Form::A64Branch19,
+                            Target::Local(overflow),
+                        )
+                        .expect("a64 field");
+                        let nops = (3 * crate::vm::CHUNK_LEN) / 4;
+                        for _ in 0..nops {
+                            a.put32(ret());
+                        }
+                        a.bind(overflow).expect("bind overflow");
+                        a.put32(ret());
+                    } else {
+                        a.a64(bl(0).expect("bl"), Form::A64Branch26, Target::Stub(0))
+                            .expect("a64 stub field");
+                        for _ in 0..15 {
+                            a.put32(ret());
+                        }
+                    }
+                    a.finish().expect("finish desc")
+                }
+                #[cfg(target_arch = "x86_64")]
+                {
+                    use ep9_masm::enc::x64::*;
+                    let mut a = Assembler::new(ep9_masm::Arch::X64);
+                    let c = call_rel32(0).expect("call rel32");
+                    a.x64(
+                        c.as_bytes(),
+                        c.field().expect("rel32 field"),
+                        Form::X64Rel32,
+                        Target::Stub(0),
+                    )
+                    .expect("x64 stub field");
+                    let pad = if oversized {
+                        3 * crate::vm::CHUNK_LEN
+                    } else {
+                        59
+                    };
+                    a.put(&vec![0x90u8; pad]);
+                    a.finish().expect("finish desc")
+                }
+            };
+            Translation {
+                desc,
+                sites: Vec::new(),
+                calls: Vec::new(),
+                tail_jumps: Vec::new(),
+                unwind: Vec::new(),
+                share: Share::default(),
+            }
+        }
+
+        thread_local! {
+            static CHECKED: Cell<bool> = const { Cell::new(false) };
+        }
+
+        fn check_hook(cx: &mut TierCx<'_>, f: FunctionRef<'_>, _reason: HotReason) {
+            if f.function_id() != 1 || CHECKED.get() {
+                return;
+            }
+            CHECKED.set(true);
+            let mut held = Held::take(cx).expect("tier state");
+            // Take one baseline object in chunk 0 first so `used > 0`.
+            let unwind = unwind_spec(&[]).expect("empty unwind");
+            let r = held.reserve(64, unwind).expect("base reserve");
+            drop(r);
+            let chunks_before = held.spaces().len();
+            let committed_before = held.committed();
+            let used_before = held.code_space().used();
+
+            // 1. Oversized translation (> 1 MiB) grows a new chunk, fails `finalize_jit`,
+            //    and releases the grown chunk cleanly.
+            let big = bad_translation(true);
+            assert_eq!(
+                place(&mut held, cx, f, &big, Control::Nested),
+                Err(CAUSE_FINALIZE)
+            );
+            assert_eq!(held.spaces().len(), chunks_before);
+            assert_eq!(held.committed(), committed_before);
+            assert_eq!(held.code_space().used(), used_before);
+
+            // 2. Small translation fits in existing chunk 0, fails `finalize_jit`, and rewinds
+            //    chunk 0's cursor cleanly.
+            let small = bad_translation(false);
+            assert_eq!(
+                place(&mut held, cx, f, &small, Control::Nested),
+                Err(CAUSE_FINALIZE)
+            );
+            assert_eq!(held.spaces().len(), chunks_before);
+            assert_eq!(held.committed(), committed_before);
+            assert_eq!(held.code_space().used(), used_before);
+
+            held.put_back(cx);
+        }
+
+        static HOOKS: TierHooks = TierHooks {
+            on_hot: check_hook,
+            on_osr: |_, _, _| 0,
+            on_invalidate: |_, _| {},
+        };
+
+        let _l = lock();
+        let ran = guarded(|| {
+            CHECKED.set(false);
+            let exec = ExecOptions::jit().tier_hooks(&HOOKS, TierStart::FirstEntry);
+            let res = run(exec, "function f() { return 1; } f();");
+            (res, CHECKED.get())
+        });
+        assert_eq!(ran.0, Ok(Some(1)));
+        assert!(ran.1, "check_hook must have executed");
     }
 
     /// The 2 limits of the library fit each other on both targets: a function with more named

@@ -42,7 +42,8 @@ pub use space::{
 };
 #[cfg(feature = "jit")]
 pub use vm::{
-    CHUNK_LEN, Counts, Held, ISOLATE_CODE_CAP, IsolateTier, PublishError, publish, publish_form,
+    CHUNK_LEN, Counts, Held, ISOLATE_CODE_CAP, IsolateTier, PendingReserve, PublishError, publish,
+    publish_form,
 };
 
 // The process permit (doc 13 L-P): every build.
