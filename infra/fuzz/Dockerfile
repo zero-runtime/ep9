@@ -93,8 +93,8 @@ RUN rustup toolchain install \
  && ep9="$(bash infra/fuzz/build-ep9.sh --jitless x86_64-unknown-linux-gnu)" \
  && install -D -m 755 "$ep9" /opt/ep9/bin/ep9-jitless \
  && rm -rf target /root/.cargo/registry \
- && /opt/ep9/bin/ep9 --version | sed -n 2p | grep -Eq '^features jit(,[a-z-]+)*; preset jit$' \
- && /opt/ep9/bin/ep9-jitless --version | sed -n 2p | grep -qx 'features none; preset jitless'
+ && /opt/ep9/bin/ep9 --version | sed -n 2p | grep -Eq '^features jit(,[a-z0-9-]+)*; preset jit$' \
+ && /opt/ep9/bin/ep9-jitless --version | sed -n 2p | grep -Eqx 'features (none|rx1); preset jitless'
 
 # The cargo-fuzz triage tools: the fuzz nightly (fuzz/rust-toolchain.toml) and cargo-fuzz.
 # The fuzz targets are built on the box when a triage needs them (fuzz/README.md).

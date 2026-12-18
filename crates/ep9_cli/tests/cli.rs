@@ -792,3 +792,20 @@ fn tier_in_a_build_with_no_t1() {
         assert!(o.stderr.contains("jit feature"), "{flag}: {}", o.stderr);
     }
 }
+
+/// The `--stack-size` help: a RegExp needs 2 MiB or more. RX1 keeps a fixed amount of native
+/// stack free above the limit for each compile (768 KiB in release, 1 MiB in debug; H27), so at
+/// `--stack-size 1` every compile is a RangeError; at 2 the compile and the match run.
+#[test]
+fn a_regexp_runs_at_stack_size_2() {
+    let o = ep9(&[
+        "--stack-size",
+        "2",
+        "-e",
+        "var r = /a+(b|c)*/g;\n\
+         print(typeof r, r.test('aab'), 'xaacb'.replace(/a+(b|c)*/, '-'));\n\
+         print(new RegExp('d+').test('dd'));",
+    ]);
+    assert_eq!(o.code, Some(0), "{}", o.stderr);
+    assert_eq!(o.stdout, "object true x-\ntrue\n");
+}
