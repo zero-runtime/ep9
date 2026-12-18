@@ -46,7 +46,7 @@ pub(crate) mod scan;
 /// The `EP9_SIMD` and report table name.
 const TABLE_NAME: &str = "rx1";
 
-/// A scanner body. Values are stored in [`key::RX1`] (`0` means "not picked yet").
+/// A scanner body. Values are stored in `key::RX1` (`0` means "not picked yet").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub(crate) enum Body {
@@ -164,7 +164,7 @@ fn test_neon() -> bool {
 use key::{Picked, pick};
 
 /// The key to the SIMD bodies (rule U-1): [`Picked`], whose field only this module can construct,
-/// and the pick slot [`RX1`], which only this module can store to.
+/// and the pick slot `RX1`, which only this module can store to.
 mod key {
     use core::sync::atomic::{AtomicU8, Ordering};
 
