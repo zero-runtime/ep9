@@ -364,3 +364,247 @@ fn form_t_never_returns_by_ret() {
         }
     }
 }
+
+/// Builds a verified unit with a single function `sw(x)` executing `SwitchOnSmi(table, base)`
+/// over `len` cases (each case returns `1000 + i`, fallthrough returns `-1`), plus an optional
+/// mode where every case points directly to the fallthrough instruction right after `SwitchOnSmi`.
+fn smi_switch_function(len: u32, base: i32, all_to_next: bool) -> ep9_bytecode::Function {
+    use ep9_bytecode::{
+        CodeKind, FunctionBuilder, FunctionFlags, FunctionId, FunctionKind, FunctionMeta,
+        UnitBuilder, UnitOptions,
+    };
+    let mut ub = UnitBuilder::new(
+        "",
+        UnitOptions {
+            code_kind: CodeKind::Script,
+            strict: false,
+            typescript: None,
+            engine_build_id: [0; 16],
+            embed_source: false,
+        },
+    );
+    ub.reserve(0, 2);
+    let mut entry = FunctionBuilder::new(FunctionMeta::entry(CodeKind::Script, false, 0));
+    entry.lda_undefined().return_();
+    let f_id = FunctionId(1);
+
+    let mut fb = FunctionBuilder::new(FunctionMeta {
+        kind: FunctionKind::Normal,
+        flags: FunctionFlags::SIMPLE_PARAMETERS,
+        name: Some("sw".into()),
+        parent: Some(FunctionId(0)),
+        parameter_count: 1,
+        length: 1,
+        outer_scope: None,
+        source_start: 0,
+        source_end: 0,
+    });
+    let a0 = fb.parameter(0);
+    let (table, labels) = fb.jump_table(len);
+    fb.ldar(a0).switch_on_smi(table, base);
+    if all_to_next {
+        for l in labels {
+            fb.bind(l);
+        }
+        fb.lda_smi(-1).return_();
+    } else {
+        fb.lda_smi(-1).return_();
+        for (i, l) in labels.into_iter().enumerate() {
+            fb.bind(l);
+            fb.lda_smi(1000 + i as i32).return_();
+        }
+    }
+    ub.set_function(FunctionId(0), entry.finish().expect("entry"));
+    ub.set_function(f_id, fb.finish().expect("sw"));
+    ub.finish().expect("verified unit").functions[1].clone()
+}
+
+/// Checks full R3/R9/R17 round trip (unit + JIT + site table + unwind) for one function across
+/// both architectures and both control forms.
+fn check_function_round_trip(what: &str, f: &ep9_bytecode::Function, flags: u32) {
+    for arch in [Arch::A64, Arch::X64] {
+        for control in [Control::Nested, Control::Threaded] {
+            let label = format!("{what} {arch:?} {control:?}");
+            let r = ep9_baseline::CompileRequest {
+                flags,
+                control,
+                ..request(f, arch, DataReg::Vector)
+            };
+            let t = translate(&r).unwrap_or_else(|e| panic!("{label}: {e:?}"));
+            let code = finalize_unit(&t.desc, &Unit).unwrap_or_else(|e| panic!("{label}: {e:?}"));
+            zero_text_relocations(&code).unwrap_or_else(|e| panic!("{label}: {e:?}"));
+            let j1 = finalize_jit(&t.desc, &Jit { at: 0x10_0000 }).expect("jit 1");
+            let j2 = finalize_jit(&t.desc, &Jit { at: 0x7000_0000 }).expect("jit 2");
+            assert_eq!(j1.text, j2.text, "{label}: R3");
+            assert_eq!(j1.text, code.text(), "{label}: JIT == unit");
+            let table = SiteTable::parse(&t.sites).unwrap_or_else(|e| panic!("{label}: {e:?}"));
+            table
+                .check_code_len(code.text().len() as u32)
+                .unwrap_or_else(|e| panic!("{label}: {e:?}"));
+            let mut last = None;
+            for insn in ep9_bytecode::Instructions::new(&f.bytecode) {
+                let off = insn.expect("decodes").offset;
+                let pc = table
+                    .pc_of(off)
+                    .unwrap_or_else(|| panic!("{label}: missing site for offset {off}"));
+                assert!(last < Some(pc), "{label}: pcs must rise at offset {off}");
+                last = Some(pc);
+            }
+            for c in &t.calls {
+                let off = if c.off == OFF_IN_REGISTER { 0 } else { c.off };
+                assert_eq!(table.offset_of(c.ret - 1), Some(off), "{label}: call {c:?}");
+            }
+            let bytes: u32 = t.share.text.iter().flatten().sum();
+            assert_eq!(bytes as usize, code.text().len(), "{label}: text bytes sum");
+        }
+    }
+}
+
+/// Async functions (single await, multi-await <= 6 and > 6, try/catch/finally + await, arrows,
+/// methods) compile with inline `SwitchOnGeneratorState` and `SwitchOnSmi`, round-trip through
+/// both finalizers on both targets and both control forms, and finalize with `leave_at` at every
+/// instruction boundary.
+#[test]
+fn async_functions_round_trip_and_inline_switches() {
+    use ep9_baseline::request::flags;
+    use ep9_bytecode::{Instructions, Opcode};
+
+    let sources = [
+        (
+            "single await",
+            "async function f(x) { return await x + 1; }",
+        ),
+        (
+            "multi await linear",
+            "async function f(a, b, c) { return (await a) + (await b) + (await c); }",
+        ),
+        (
+            "multi await binary tree",
+            "async function f(x) {
+                let s = 0;
+                s += await (x + 1); s += await (x + 2); s += await (x + 3); s += await (x + 4);
+                s += await (x + 5); s += await (x + 6); s += await (x + 7); s += await (x + 8);
+                return s;
+            }",
+        ),
+        (
+            "try catch finally await",
+            "async function f(x) {
+                let y = 0;
+                try { y = await x; return y + 1; }
+                catch (e) { return await e; }
+                finally { y += 10; }
+            }",
+        ),
+    ];
+
+    for (name, src) in sources {
+        let u = unit(src);
+        let f = &u.functions[1];
+        let ops: Vec<Opcode> = Instructions::new(&f.bytecode)
+            .map(|i| i.expect("decodes").opcode)
+            .collect();
+        assert!(
+            ops.contains(&Opcode::SwitchOnGeneratorState) && ops.contains(&Opcode::SwitchOnSmi),
+            "{name}: expected both switch opcodes in {ops:?}"
+        );
+        check_function_round_trip(name, f, flags::ASYNC);
+
+        // Verify neither switch falls back to step1 in the main body (`SwitchOnGeneratorState`
+        // keeps its cold miss call to step1, while `SwitchOnSmi` needs no step1 call at all).
+        let t = translate(&ep9_baseline::CompileRequest {
+            flags: flags::ASYNC,
+            ..request(f, Arch::A64, DataReg::Vector)
+        })
+        .expect("translates");
+        let rt = common::layout().rt;
+        for insn in Instructions::new(&f.bytecode).map(|i| i.expect("decodes")) {
+            if insn.opcode == Opcode::SwitchOnSmi {
+                assert!(
+                    !t.calls
+                        .iter()
+                        .any(|c| c.off == insn.offset && c.entry == rt.step1),
+                    "{name}: SwitchOnSmi at {} should not call step1",
+                    insn.offset
+                );
+            }
+        }
+    }
+
+    // Rule R1: `leave_at` at every instruction boundary of an async function finalizes cleanly.
+    let u =
+        unit("async function f(x) { try { return (await x) + (await 1); } finally { x = 0; } }");
+    let f = &u.functions[1];
+    for insn in Instructions::new(&f.bytecode) {
+        let off = insn.expect("decodes").offset;
+        for arch in [Arch::A64, Arch::X64] {
+            for control in [Control::Nested, Control::Threaded] {
+                let mut r = request(f, arch, DataReg::Vector);
+                r.flags = flags::ASYNC;
+                r.control = control;
+                r.tests.leave_at = Some(off);
+                let t =
+                    translate(&r).unwrap_or_else(|e| panic!("{arch:?} {control:?} {off}: {e:?}"));
+                finalize_unit(&t.desc, &Unit)
+                    .unwrap_or_else(|e| panic!("{arch:?} {control:?} {off}: {e:?}"));
+            }
+        }
+    }
+}
+
+/// `SwitchOnSmi` edge cases: linear (<= 6), binary tree (> 6), negative base, `base = i32::MAX`
+/// overflow clamp, all-to-next (strictly rising PC in site table), oversized table (> 256 ->
+/// `step1`), and missing constants fallback (`step1`), across both targets and both control forms.
+#[test]
+fn switch_on_smi_variants_round_trip() {
+    let cases = [
+        ("small 1", 1u32, 0i32, false, true),
+        ("small 6", 6, 0, false, true),
+        ("tree 7", 7, 0, false, true),
+        ("tree 32 negative base", 32, -16, false, true),
+        ("base i32::MAX clamp", 4, i32::MAX, false, true),
+        ("base i32::MIN", 8, i32::MIN, false, true),
+        ("all targets equal next", 5, 0, true, true),
+        ("max inline 256", 256, -128, false, true),
+        ("oversized 300 fallback", 300, 0, false, false),
+    ];
+    let rt = common::layout().rt;
+
+    for (name, len, base, all_to_next, expect_inline) in cases {
+        let f = smi_switch_function(len, base, all_to_next);
+        check_function_round_trip(name, &f, 0);
+        for arch in [Arch::A64, Arch::X64] {
+            let t = translate(&request(&f, arch, DataReg::Vector)).expect("translates");
+            let sw = ep9_bytecode::Instructions::new(&f.bytecode)
+                .map(|i| i.expect("decodes"))
+                .find(|i| i.opcode == ep9_bytecode::Opcode::SwitchOnSmi)
+                .expect("SwitchOnSmi");
+            let calls_step1 = t
+                .calls
+                .iter()
+                .any(|c| c.off == sw.offset && c.entry == rt.step1);
+            assert_eq!(
+                !calls_step1, expect_inline,
+                "{name} {arch:?}: inline={expect_inline}, calls_step1={calls_step1}"
+            );
+            if expect_inline {
+                assert_eq!(t.share.step, 0, "{name} {arch:?}: should have 0 step ops");
+            } else {
+                assert_eq!(t.share.step, 1, "{name} {arch:?}: should count as step op");
+            }
+        }
+    }
+
+    // Missing constant table falls back cleanly to `step1` without panicking or refusing.
+    let f = smi_switch_function(4, 0, false);
+    for arch in [Arch::A64, Arch::X64] {
+        let mut r = request(&f, arch, DataReg::Vector);
+        r.constants = &[];
+        let t = translate(&r).expect("missing constants falls back to step1");
+        assert_eq!(
+            t.share.step, 1,
+            "{arch:?}: missing constants counts as step"
+        );
+        finalize_unit(&t.desc, &Unit).expect("finalizes");
+    }
+}

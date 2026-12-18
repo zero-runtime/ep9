@@ -547,7 +547,7 @@ pub(crate) fn run_resumed(
     let fi = function_info(f);
     // A1 EVAL-LAZY: a generator object exists only after its function ran, so resolved.
     debug_assert_ne!(fi.slot.kind_byte(), crate::dispatch::LAZY);
-    if !fi.is_bytecode() || fi.slot.kind_byte() != crate::dispatch::DispatchKind::Interp as u8 {
+    if !fi.is_bytecode() || !resumable_slot(fi) {
         return Err(not_implemented(cx, "calling code of this dispatch kind"));
     }
     let caller = rt.stack().fp();
@@ -600,8 +600,8 @@ fn resume_here(
     rt.stack().clear_scratch();
     cx.budget -= 1;
     // SAFETY: `fp` is a frame for `fi` that `push_resume_frame` just wrote; its code is
-    // verified.
-    let r = unsafe { interp::run(cx, fi.code, fp) };
+    // verified and its dispatch slot is re-checked right before dispatch.
+    let r = unsafe { dispatch_resumed(cx, fi, fp) };
     rt.stack().set_fp(caller);
     restore_scratch(rt, saved);
     if r == 0 { Err(Throw) } else { Ok(r) }
@@ -2514,4 +2514,44 @@ fn call_lazy_from_rust(
     });
     restore_scratch(cx.rt(), saved);
     r
+}
+
+// ---- T1 async functions: resumed-frame dispatch helpers -------------------------------------
+//
+// At the end of the file, so no cited line above moves (`call.rs:635`, etc.).
+
+/// True if `fi`'s dispatch slot can be entered by [`run_resumed`]: T0 bytecode (`Interp`) or
+/// installed baseline/AOT native code (`Baseline` or `AotBaseline`).
+#[inline(always)]
+fn resumable_slot(fi: &FunctionInfo) -> bool {
+    let k = fi.slot.kind_byte();
+    k == crate::dispatch::DispatchKind::Interp as u8
+        || k == crate::dispatch::DispatchKind::Baseline as u8
+        || k == crate::dispatch::DispatchKind::AotBaseline as u8
+}
+
+/// Dispatches a published resumed frame `fp` of `fi` (`resume_here`), re-reading
+/// `fi.slot.kind_byte()` after `poll` and frame setup so a slot change during `poll` cannot
+/// jump to the wrong kind. An unsupported kind sets a pending `not_implemented` error and
+/// returns `0` so `resume_here` unwinds `fp` and restores `caller` and scratch cleanly.
+///
+/// # Safety
+/// `fp` is the published top frame of `fi`, pushed by [`push_resume_frame`] with `EXIT_STUB`
+/// as its return pc, and `fi` is a verified bytecode function.
+#[inline(always)]
+unsafe fn dispatch_resumed(cx: &mut Cx, fi: &FunctionInfo, fp: *mut u64) -> u64 {
+    let k = fi.slot.kind_byte();
+    if k == crate::dispatch::DispatchKind::Interp as u8 {
+        // SAFETY: caller contract.
+        return unsafe { interp::run(cx, fi.code, fp) };
+    }
+    if k == crate::dispatch::DispatchKind::Baseline as u8
+        || k == crate::dispatch::DispatchKind::AotBaseline as u8
+    {
+        // SAFETY: caller contract (`fp` is published and returns to `EXIT_STUB`; `fi.slot`
+        // holds `Baseline` or `AotBaseline` code obeying the install contract).
+        return unsafe { crate::native::run_resumed_native(cx, fi, fp) };
+    }
+    not_implemented(cx, "calling code of this dispatch kind");
+    0
 }

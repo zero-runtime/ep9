@@ -832,3 +832,20 @@ pub fn named_step_counts() -> [[u64; 14]; 3] {
 pub fn call_frame_counts() -> [u64; 9] {
     crate::native::call_frame_counts()
 }
+
+// ---- T1 async functions and inline switches: function constant table -------------------------
+//
+// At the end of the file, so no cited line above moves.
+
+impl<'t> FunctionRef<'t> {
+    /// Its bytecode constant table (for compile-time jump tables of `SwitchOnSmi` and
+    /// `SwitchOnGeneratorState`).
+    pub fn constants(self) -> &'t [ep9_bytecode::Constant] {
+        self.fi.loaded_unit().map_or(&[], |u| {
+            u.unit
+                .functions
+                .get(self.fi.function_id as usize)
+                .map_or(&[], |f| &f.constants[..])
+        })
+    }
+}

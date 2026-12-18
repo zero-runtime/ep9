@@ -44,6 +44,7 @@ mod poly;
 mod seam;
 mod step;
 mod store;
+mod switch;
 mod tail;
 mod value;
 
@@ -621,6 +622,9 @@ impl<'r, 'a> Emitter<'r, 'a> {
                 } else {
                     Class::Step
                 }
+            }
+            Opcode::SwitchOnSmi | Opcode::SwitchOnGeneratorState if !self.switch_inline(insn) => {
+                Class::Step
             }
             op => class_of(op),
         })

@@ -753,3 +753,37 @@ fn the_head_3b_exports_are_the_vm_facts() {
         assert_eq!(state.read(), object::cell(object).header().gc_state());
     }
 }
+
+/// The generator layout facts for inline `SwitchOnGeneratorState` on a live GENERATOR cell.
+#[test]
+fn the_generator_exports_read_a_live_generator() {
+    let iso = isolate(config(Dispatch::DEFAULT, false));
+    let rt = &*iso.rt;
+    let g = object::new_generator(
+        rt,
+        crate::frame::NULL,
+        UNDEFINED,
+        UNDEFINED,
+        UNDEFINED,
+        object::genf::MODE_ASYNC_FUNCTION,
+        1,
+    );
+    assert_eq!(layout::KIND_GENERATOR, kinds::GENERATOR.get());
+    assert_eq!(layout::GEN_STATE, object::genf::STATE as u32);
+    assert_eq!(layout::GEN_STATE_EXECUTING, object::genf::STATE_EXECUTING);
+    assert_eq!(layout::GEN_STATE_EXECUTING, -2);
+    // SAFETY: `g` is a live GENERATOR cell of `iso`, which runs nothing.
+    unsafe {
+        let kind = ((g as usize + layout::KIND_BYTE as usize) as *const u8).read();
+        assert_eq!(kind, layout::KIND_GENERATOR);
+        assert_eq!(
+            word_at(g, layout::GEN_STATE as usize),
+            int32_bits(layout::GEN_STATE_EXECUTING)
+        );
+    }
+    object::gen_set(rt, g, object::genf::STATE, int32_bits(3));
+    // SAFETY: as above.
+    unsafe {
+        assert_eq!(int32_of(word_at(g, layout::GEN_STATE as usize)), 3);
+    }
+}

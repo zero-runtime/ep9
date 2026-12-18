@@ -1524,6 +1524,8 @@ ep9_vm::layout::FUSE_ENTRY_SIZE :: const FUSE_ENTRY_SIZE: u32
 ep9_vm::layout::FUSE_INTACT :: const FUSE_INTACT: u32
 ep9_vm::layout::FUSE_SIZE :: const FUSE_SIZE: u32
 ep9_vm::layout::GC_STATE_BYTE :: const GC_STATE_BYTE: u32
+ep9_vm::layout::GEN_STATE :: const GEN_STATE: u32
+ep9_vm::layout::GEN_STATE_EXECUTING :: const GEN_STATE_EXECUTING: i32
 ep9_vm::layout::HEAP_BARRIER_THRESHOLD :: const HEAP_BARRIER_THRESHOLD: usize
 ep9_vm::layout::HEAP_TLAB_CURSOR :: const HEAP_TLAB_CURSOR: usize
 ep9_vm::layout::HEAP_TLAB_LIMIT :: const HEAP_TLAB_LIMIT: usize
@@ -1544,6 +1546,7 @@ ep9_vm::layout::KIND_ELEMENTS_DICT :: const KIND_ELEMENTS_DICT: u8
 ep9_vm::layout::KIND_ELEMENTS_DOUBLE :: const KIND_ELEMENTS_DOUBLE: u8
 ep9_vm::layout::KIND_FIRST_VIEW :: const KIND_FIRST_VIEW: u8
 ep9_vm::layout::KIND_FUSE :: const KIND_FUSE: u8
+ep9_vm::layout::KIND_GENERATOR :: const KIND_GENERATOR: u8
 ep9_vm::layout::KIND_LAST_VIEW :: const KIND_LAST_VIEW: u8
 ep9_vm::layout::KIND_OBJECT :: const KIND_OBJECT: u8
 ep9_vm::layout::KIND_OBJECT_LAST :: const KIND_OBJECT_LAST: u8
@@ -1699,6 +1702,7 @@ ep9_vm::tier::FunctionRef :: impl<'t> !core::marker::Sync for FunctionRef<'t> (a
 ep9_vm::tier::FunctionRef :: impl<'t> FunctionRef<'t>
 ep9_vm::tier::FunctionRef :: impl<'t> FunctionRef<'t> :: fn bytecode(self) -> &'t [u8]
 ep9_vm::tier::FunctionRef :: impl<'t> FunctionRef<'t> :: fn calls(self) -> u32
+ep9_vm::tier::FunctionRef :: impl<'t> FunctionRef<'t> :: fn constants(self) -> &'t [ep9_bytecode::unit::Constant]
 ep9_vm::tier::FunctionRef :: impl<'t> FunctionRef<'t> :: fn flags(self) -> u32
 ep9_vm::tier::FunctionRef :: impl<'t> FunctionRef<'t> :: fn function_id(self) -> u32
 ep9_vm::tier::FunctionRef :: impl<'t> FunctionRef<'t> :: fn handlers(self) -> &'t [ep9_bytecode::unit::Handler]

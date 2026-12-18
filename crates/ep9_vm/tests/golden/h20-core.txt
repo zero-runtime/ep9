@@ -986,3 +986,7 @@ embed (not core): pub fn call_frame_counts() -> [u64; 9]
 embed (not core): pub const FI_SLOT_FORM: usize
 embed (not core): pub const KIND_OBJECT_LAST: u8
 embed (not core): pub const SLOT_FORM_THREADED: u8
+embed (not core): impl<'t> FunctionRef<'t> :: pub fn constants(self) -> &'t [ep9_bytecode::Constant]
+embed (not core): pub const GEN_STATE: u32
+embed (not core): pub const GEN_STATE_EXECUTING: i32
+embed (not core): pub const KIND_GENERATOR: u8

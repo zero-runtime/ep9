@@ -19,7 +19,7 @@
 //! |---|---|
 //! | constants and moves | I |
 //! | jumps, `JumpLoop` (budget + poll) | I; `JumpIfToBooleanTrue`/`False` are I with a step miss (the tag tests of TO-BOOL-2) |
-//! | `SwitchOnSmi` | S in this slice: an inline form needs the jump table in the request |
+//! | `SwitchOnSmi`, `SwitchOnGeneratorState` | I with a `step1` miss (decision tree up to 256 entries; larger tables keep S) |
 //! | `Return`, `Throw`, `ReThrow` | seams (`ReThrow`: the step form of the throw seam) |
 //! | the Spike B set `Add`, `AddSmi`, `Inc`, `TestLessThan` on int32; since S6 also `Sub`, `SubSmi`, `Dec`, the logic operators, the shifts by a constant, and the other compares | I, the miss is the number family entry |
 //! | other arithmetic (`Mul`, `Div`, `Mod`, `Exp`, the shifts by a register, `Negate`) | F (number family) |
@@ -246,7 +246,8 @@ pub const fn class_of(op: Opcode) -> Class {
         | O::JumpIfNotUndefined
         | O::JumpIfUndefinedOrNull => I(NONE),
         O::JumpIfToBooleanTrue | O::JumpIfToBooleanFalse => I(Miss::Step),
-        O::JumpIfJSReceiver | O::JumpIfForInDone | O::SwitchOnSmi => S,
+        O::SwitchOnSmi => I(Miss::Step),
+        O::JumpIfJSReceiver | O::JumpIfForInDone => S,
         // ---- iteration ----
         O::ForInEnumerate | O::ForInPrepare | O::ForInNext | O::ForInStep | O::GetIterator => S,
         // ---- exceptions and returns ----
@@ -258,8 +259,9 @@ pub const fn class_of(op: Opcode) -> Class {
         | O::ThrowSuperAlreadyCalledIfNotHole
         | O::ThrowIfNotSuperConstructor
         | O::GetSuperConstructor => S,
-        // ---- generators (refused functions never reach them) and the debugger ----
-        O::SwitchOnGeneratorState | O::SuspendGenerator | O::ResumeGenerator => S,
+        // ---- async / generators (sync and async generators stay refused; async functions compile) and the debugger ----
+        O::SwitchOnGeneratorState => I(Miss::Step),
+        O::SuspendGenerator | O::ResumeGenerator => S,
         O::Debugger => S,
     }
 }
