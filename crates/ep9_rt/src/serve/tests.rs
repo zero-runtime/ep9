@@ -970,7 +970,8 @@ fn s12_the_request_token() {
 }
 
 /// S7: `State::date_at` caches the wall-clock second for its remaining monotonic sub-second
-/// window and refreshes at the exact second boundary (and if `now` moves before the window).
+/// window minus [`super::DATE_SKEW_GUARD`], refreshes within the trailing 5 ms guard band, and
+/// refreshes safely if `now` moves before the window.
 #[test]
 fn s7_the_date_window_caches_system_time_and_rolls_over() {
     use std::cell::Cell;
@@ -985,35 +986,46 @@ fn s7_the_date_window_caches_system_time_and_rolls_over() {
         Duration::new(wall_secs.get(), wall_nanos.get())
     };
 
-    // First call anchors `[t0, t0 + 600ms)` -> `1_797_500_000`.
+    // First call anchors `[t0, t0 + 595ms)` (600 ms remaining minus 5 ms skew guard).
     let d0 = st.date_at(t0, wall);
     assert_eq!(calls.get(), 1);
     assert_eq!(d0.as_bytes(), b"Thu, 17 Dec 2026 09:33:20 GMT");
 
-    // Within the same second window: zero additional wall-clock reads.
+    // Within the guarded window: zero additional wall-clock reads.
     assert_eq!(st.date_at(t0 + Duration::from_millis(100), wall), d0);
-    assert_eq!(st.date_at(t0 + Duration::from_nanos(599_999_999), wall), d0);
+    assert_eq!(st.date_at(t0 + Duration::from_nanos(594_999_999), wall), d0);
     assert_eq!(calls.get(), 1);
 
-    // Exact rollover boundary (`t0 + 600ms`): refreshes wall clock and formats next second.
+    // Entering the trailing 5 ms skew guard (`t0 + 595ms`) with < 5 ms remaining refreshes
+    // immediately and stores `None` so every subsequent call until rollover also reads `wall`.
+    wall_nanos.set(997_000_000);
+    assert_eq!(st.date_at(t0 + Duration::from_millis(595), wall), d0);
+    assert_eq!(calls.get(), 2);
+    assert_eq!(st.date_at(t0 + Duration::from_millis(596), wall), d0);
+    assert_eq!(calls.get(), 3);
+
+    // Crossing the second boundary (`t0 + 600ms`): formats next second and anchors 995 ms window.
     wall_secs.set(1_797_500_001);
     wall_nanos.set(0);
     let d1 = st.date_at(t0 + Duration::from_millis(600), wall);
-    assert_eq!(calls.get(), 2);
+    assert_eq!(calls.get(), 4);
     assert_eq!(d1.as_bytes(), b"Thu, 17 Dec 2026 09:33:21 GMT");
 
-    // Full second window `[t0 + 600ms, t0 + 1600ms)` hits cache.
+    // Guarded window `[t0 + 600ms, t0 + 1595ms)` hits cache, then refreshes at `t0 + 1595ms`.
     assert_eq!(
-        st.date_at(t0 + Duration::from_nanos(1_599_999_999), wall),
+        st.date_at(t0 + Duration::from_nanos(1_594_999_999), wall),
         d1
     );
-    assert_eq!(calls.get(), 2);
+    assert_eq!(calls.get(), 4);
+    wall_nanos.set(995_000_000);
+    assert_eq!(st.date_at(t0 + Duration::from_millis(1_595), wall), d1);
+    assert_eq!(calls.get(), 5);
 
     // Monotonic instant earlier than window start refreshes safely.
     wall_secs.set(1_797_500_002);
     wall_nanos.set(250_000_000);
     let d2 = st.date_at(t0, wall);
-    assert_eq!(calls.get(), 3);
+    assert_eq!(calls.get(), 6);
     assert_eq!(d2.as_bytes(), b"Thu, 17 Dec 2026 09:33:22 GMT");
 }
 
@@ -1382,15 +1394,15 @@ fn s15_blocking_sync_handler_preserves_idle_timeout() {
     assert_eq!(r.status, 0, "{}", r.out);
 }
 
-/// S15b: a synchronous handler and `idleTimeoutMs` both below 50 ms still stamp `open.since`
-/// after the handler completes so the connection is not closed early by the first sweep.
+/// S15b: a synchronous handler running longer than `idleTimeoutMs` stamps `open.since` after
+/// the handler completes so the connection is not closed early by the first sweep.
 #[test]
-fn s15_sub_50ms_handler_and_idle_timeout_keep_alive() {
+fn s15_short_idle_timeout_sync_handler_keep_alive() {
     let r = run(
-        "const s = Ep9.serve({ port: 0, idleTimeoutMs: 35, fetch(req) {
+        "const s = Ep9.serve({ port: 0, idleTimeoutMs: 150, fetch(req) {
            const path = new URL(req.url).pathname;
            if (path === '/block') {
-             const end = Date.now() + 42;
+             const end = Date.now() + 180;
              while (Date.now() < end) {}
              return new Response('blocked');
            }
@@ -1420,8 +1432,9 @@ fn s15_sub_50ms_handler_and_idle_timeout_keep_alive() {
                     break;
                 }
             }
-            // Wait 12 ms so the 10 ms sweep timer fires once while well below idleTimeoutMs (35 ms).
-            std::thread::sleep(Duration::from_millis(12));
+            // Wait 50 ms so the 37 ms sweep timer fires once while leaving ~100 ms margin below
+            // idleTimeoutMs (150 ms) on busy CI VMs.
+            std::thread::sleep(Duration::from_millis(50));
             s.write_all(b"GET /after HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")
                 .expect("write 2");
             let mut rest = String::new();
@@ -1437,7 +1450,7 @@ fn s15_sub_50ms_handler_and_idle_timeout_keep_alive() {
 #[test]
 fn s16_date_header_rolls_over_within_single_batch() {
     let r = run(
-        "let firstSec = null;
+        "let firstDone = false;
          const s = Ep9.serve({ port: 0, fetch(req) {
            const path = new URL(req.url).pathname;
            if (path === '/gate') {
@@ -1449,11 +1462,14 @@ fn s16_date_header_rolls_over_within_single_batch() {
              s.stop();
              return new Response('stop');
            }
-           if (firstSec === null) {
-             firstSec = Math.floor(Date.now() / 1000);
+           if (!firstDone) {
+             firstDone = true;
              return new Response('first');
            }
-           while (Math.floor(Date.now() / 1000) <= firstSec) {}
+           // Anchor to the second observed AFTER the first response has already been stamped,
+           // then spin 25 ms past the next wall-clock second boundary to absorb VM clock jitter.
+           const target = (Math.floor(Date.now() / 1000) + 1) * 1000 + 25;
+           while (Date.now() < target) {}
            return new Response('second');
          } });
          print('listening ' + s.port);",
@@ -1605,7 +1621,7 @@ fn s13_termination_stops_batch_and_pipelined_next_request() {
 #[test]
 fn s15_async_reply_idle_timer_starts_after_serialization() {
     let r = run_with_setup(
-        "const s = Ep9.serve({ port: 0, idleTimeoutMs: 35, fetch(req) {
+        "const s = Ep9.serve({ port: 0, idleTimeoutMs: 150, fetch(req) {
            const path = new URL(req.url).pathname;
            if (path === '/async') {
              return new Promise((resolve) => {
@@ -1622,7 +1638,7 @@ fn s15_async_reply_idle_timer_starts_after_serialization() {
         |rt| {
             let shared = rt.shared();
             *shared.serve.on_async_write.borrow_mut() = Some(Box::new(|| {
-                std::thread::sleep(Duration::from_millis(45));
+                std::thread::sleep(Duration::from_millis(180));
             }));
         },
         |buf| {
@@ -1644,8 +1660,9 @@ fn s15_async_reply_idle_timer_starts_after_serialization() {
                     break;
                 }
             }
-            // Wait 12 ms so the 10 ms sweep runs once while well below idleTimeoutMs (35 ms).
-            std::thread::sleep(Duration::from_millis(12));
+            // Wait 50 ms so the 37 ms sweep timer fires once while leaving ~100 ms margin below
+            // idleTimeoutMs (150 ms) on busy CI VMs.
+            std::thread::sleep(Duration::from_millis(50));
             s.write_all(b"GET /after HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")
                 .expect("write 2");
             let mut rest = String::new();

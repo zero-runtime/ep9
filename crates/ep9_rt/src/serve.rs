@@ -117,6 +117,11 @@ type FlushHook = Box<dyn FnMut(usize)>;
 #[cfg(test)]
 type TestHook = Box<dyn FnMut()>;
 
+/// Guard band subtracted from the monotonic `Date` cache window so slight `CLOCK_REALTIME`
+/// ahead-of-monotonic slew (e.g. NTP adjustment on virtualized hosts) cannot serve a previous
+/// second's `Date` header right across a wall-clock second rollover.
+const DATE_SKEW_GUARD: Duration = Duration::from_millis(5);
+
 /// The state of the HTTP servers of a runtime: empty, with no allocation, until the first
 /// `Ep9.serve`.
 #[derive(Default)]
@@ -177,7 +182,8 @@ impl State {
     }
 
     /// The `Date` text at monotonic instant `now`, calling `wall` at most once per wall-clock
-    /// second (and whenever `now` falls outside the anchored second window).
+    /// second outside the trailing [`DATE_SKEW_GUARD`] band (and whenever `now` falls outside the
+    /// anchored second window).
     fn date_at(&self, now: Instant, wall: impl FnOnce() -> Duration) -> FixDate {
         let secs = match self.date_window.get() {
             Some((from, until, secs)) if now >= from && now < until => secs,
@@ -186,9 +192,13 @@ impl State {
                 let secs = d.as_secs();
                 let rem = Duration::from_nanos(
                     1_000_000_000u64.saturating_sub(u64::from(d.subsec_nanos())),
-                );
-                self.date_window
-                    .set(now.checked_add(rem).map(|until| (now, until, secs)));
+                )
+                .saturating_sub(DATE_SKEW_GUARD);
+                self.date_window.set(if rem.is_zero() {
+                    None
+                } else {
+                    now.checked_add(rem).map(|until| (now, until, secs))
+                });
                 secs
             }
         };
