@@ -122,6 +122,11 @@ pub(crate) trait TurnHost {
     fn terminated(&mut self) -> bool {
         false
     }
+    /// Called right before POLL actually blocks (`timeout != Some(Duration::ZERO)` and no IO
+    /// work, queued task, or wake signal is already ready). The product host releases any kept
+    /// lazy-eval parse state immediately so an idle loop holds 0 bytes of parse state. Must not
+    /// re-enter the `Loop`.
+    fn on_idle(&mut self) {}
 }
 
 /// The longest POLL wait while an `Atomics.waitAsync` waiter is pending (and something else
@@ -406,16 +411,27 @@ impl Loop {
         let saw_io = {
             let mut r = self.reactor.borrow_mut();
             let mut net = self.net.borrow_mut();
+            let mut on_idle = || host.on_idle();
             match timeout {
-                Some(t)
-                    if !t.is_zero()
-                        && self
+                Some(t) if !t.is_zero() => {
+                    if self.clock.advance(0) {
+                        // Virtual clock (TestClock): drain ready work first so `on_idle` does not
+                        // fire when work is already queued, then always advance virtual time so
+                        // sustained ready work cannot starve virtual timers.
+                        let mut noop = || {};
+                        if !r.wait_with_idle(Some(Duration::ZERO), &mut *net, &mut out, &mut noop) {
+                            on_idle();
+                        }
+                        let _ = self
                             .clock
-                            .advance(u64::try_from(t.as_millis()).unwrap_or(u64::MAX)) =>
-                {
-                    r.wait(Some(Duration::ZERO), &mut *net, &mut out);
+                            .advance(u64::try_from(t.as_millis()).unwrap_or(u64::MAX));
+                    } else {
+                        r.wait_with_idle(Some(t), &mut *net, &mut out, &mut on_idle);
+                    }
                 }
-                _ => r.wait(timeout, &mut *net, &mut out),
+                _ => {
+                    r.wait_with_idle(timeout, &mut *net, &mut out, &mut on_idle);
+                }
             }
             r.saw_io()
         };

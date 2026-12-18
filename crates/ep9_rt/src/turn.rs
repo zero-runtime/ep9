@@ -448,4 +448,9 @@ impl TurnHost for VmHost<'_> {
     fn terminated(&mut self) -> bool {
         self.iso.block_for_async_waiters(std::time::Duration::ZERO)
     }
+
+    /// Before POLL blocks: release any kept lazy-eval parse state at once (0 ms idle release).
+    fn on_idle(&mut self) {
+        ep9_frontend::release_kept();
+    }
 }

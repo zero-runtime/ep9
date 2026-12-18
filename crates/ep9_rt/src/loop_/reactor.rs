@@ -37,7 +37,25 @@ pub(crate) trait Reactor {
     /// Waits until a task is posted, a [`Waker::wake`] comes, an IO source of `io` does work, or
     /// `timeout` passes (`None`: no limit; `Some(0)`: no wait, but one IO pass). Moves the
     /// posted tasks into `out`, in post order, after the tasks of the IO pass.
-    fn wait(&mut self, timeout: Option<Duration>, io: &mut dyn IoSources, out: &mut Vec<Task>);
+    ///
+    /// Calls `on_idle` at most once, right before blocking when `timeout != Some(Duration::ZERO)`
+    /// and no IO work, posted task, or wake signal is already ready. Returns `true` when ready
+    /// IO, a posted task, or a wake ended the wait; `false` on timeout (or zero timeout with
+    /// nothing ready).
+    fn wait_with_idle(
+        &mut self,
+        timeout: Option<Duration>,
+        io: &mut dyn IoSources,
+        out: &mut Vec<Task>,
+        on_idle: &mut dyn FnMut(),
+    ) -> bool;
+
+    /// [`Self::wait_with_idle`] with no idle callback.
+    #[cfg(test)]
+    fn wait(&mut self, timeout: Option<Duration>, io: &mut dyn IoSources, out: &mut Vec<Task>) {
+        let mut noop = || {};
+        self.wait_with_idle(timeout, io, out, &mut noop);
+    }
     /// The last wait looked for new OS events. False: it ended before that (work was there already),
     /// so a socket can have bytes that no IO pass saw.
     fn saw_io(&self) -> bool;
@@ -164,30 +182,55 @@ impl ParkReactor {
     }
 
     /// The stage 1 wait: the condition variable, no OS source.
-    fn park(&self, timeout: Option<Duration>, out: &mut Vec<Task>) {
-        let deadline = timeout.map(|t| Instant::now().checked_add(t));
+    fn park(
+        &self,
+        timeout: Option<Duration>,
+        out: &mut Vec<Task>,
+        on_idle: &mut dyn FnMut(),
+    ) -> bool {
+        let zero = timeout == Some(Duration::ZERO);
+        let deadline = timeout
+            .filter(|_| !zero)
+            .map(|t| Instant::now().checked_add(t));
+        let mut idled = false;
         let mut st = self.inner.lock();
         loop {
             if !st.tasks.is_empty() || st.woken {
                 st.woken = false;
                 out.append(&mut st.tasks);
-                return;
+                return true;
             }
-            st = match deadline {
+            if zero {
+                return false;
+            }
+            let wait_for = match deadline {
                 // No limit: a timeout too large for an Instant waits as long as `None`.
-                None | Some(None) => self
+                None | Some(None) => None,
+                Some(Some(end)) => {
+                    let now = Instant::now();
+                    if now >= end {
+                        return false;
+                    }
+                    Some(end.saturating_duration_since(now))
+                }
+            };
+            if !idled {
+                idled = true;
+                drop(st);
+                on_idle();
+                st = self.inner.lock();
+                continue;
+            }
+            st = match wait_for {
+                None => self
                     .inner
                     .cv
                     .wait(st)
                     .unwrap_or_else(PoisonError::into_inner),
-                Some(Some(end)) => {
-                    let now = Instant::now();
-                    if now >= end {
-                        return;
-                    }
+                Some(rem) => {
                     self.inner
                         .cv
-                        .wait_timeout(st, end.saturating_duration_since(now))
+                        .wait_timeout(st, rem)
                         .unwrap_or_else(PoisonError::into_inner)
                         .0
                 }
@@ -218,10 +261,13 @@ fn io_wait(
     io: &mut dyn IoSources,
     out: &mut Vec<Task>,
     turn_first: &mut bool,
-) {
+    on_idle: &mut dyn FnMut(),
+) -> bool {
     let zero = timeout == Some(Duration::ZERO);
     let turn = zero || *turn_first;
     let mut polls = 0u32;
+    let mut ready = false;
+    let mut idled = false;
     let mut pass = poll_fn(|cx| {
         polls += 1;
         // A task that the pass pushed ends the wait too, also with no other IO work (a handler
@@ -233,10 +279,19 @@ fn io_wait(
         st.woken = false;
         out.append(&mut st.tasks);
         if got || zero {
+            ready = got;
             st.io_waker = None;
             Poll::Ready(())
         } else {
             st.io_waker = Some(cx.waker().clone());
+            drop(st);
+            // Fire `on_idle` right as POLL yields to tokio's park (never via an extra
+            // `yield_now`, which allocates 64 B in tokio's defer list per `block_on` and would
+            // regress `serve_alloc`).
+            if !idled {
+                idled = true;
+                on_idle();
+            }
             Poll::Pending
         }
     });
@@ -274,16 +329,31 @@ fn io_wait(
     *turn_first = !turn && polls == 1;
     // The wait is over: a later post or wake must not wake a block_on that has ended.
     inner.lock().io_waker = None;
+    ready
 }
 
 impl Reactor for ParkReactor {
-    fn wait(&mut self, timeout: Option<Duration>, io: &mut dyn IoSources, out: &mut Vec<Task>) {
+    fn wait_with_idle(
+        &mut self,
+        timeout: Option<Duration>,
+        io: &mut dyn IoSources,
+        out: &mut Vec<Task>,
+        on_idle: &mut dyn FnMut(),
+    ) -> bool {
         match &self.io {
             None => {
                 debug_assert_eq!(io.live(), 0, "an open IO source with no IO runtime");
-                self.park(timeout, out);
+                self.park(timeout, out, on_idle)
             }
-            Some(rt) => io_wait(rt, &self.inner, timeout, io, out, &mut self.turn_first),
+            Some(rt) => io_wait(
+                rt,
+                &self.inner,
+                timeout,
+                io,
+                out,
+                &mut self.turn_first,
+                on_idle,
+            ),
         }
     }
 

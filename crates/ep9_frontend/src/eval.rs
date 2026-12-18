@@ -39,7 +39,6 @@
 //! | E10 | (A2 PREPARSE) `on_worker` does not run 3 walks whose result it knows: the allowed set when the caller permits nothing (W1), the second layer-2 check when the bound of the new depth passes it (W2, `rewritten_depth`), the post-checks when no check can fail (W3). The job of a lazy text also parks with its parse state for the first call (keep.rs) | Speed only: the units, the errors and their order are the same. A build with debug assertions, and each test build of this crate (the corpus run of CI is one, in release), runs each walk and asserts the known result (`check_skip`) |
 
 use std::borrow::Cow;
-use std::sync::Arc;
 
 use ep9_bytecode::{EvalContext, VerifiedUnit};
 use oxc_allocator::{Allocator, CloneIn, GetAllocator, TakeIn};
@@ -134,12 +133,12 @@ pub(crate) fn compile_lazy_at(
         // A `Function()` text compiles inside a job (function_ctor.rs): never kept.
         crate::l1::Stack::Worker(bytes) if lazy.is_some() && !crate::worker::on_worker() => {
             let key = keep::Key::new(owned, ctx.clone(), options);
-            let job = kept_job(Arc::clone(&key), allow, options, lazy);
+            let job = kept_job(allow, options, lazy);
             keep::run_lazy(bytes, key, job)
         }
         _ => crate::l1::run(stack, move || {
-            let (unit, stubs) = on_worker(&owned, &allow, &mut shim, |fe, analysis, _| {
-                bytecodegen::lazy_unit::generate_lazy(fe, analysis, options, lazy)
+            let (unit, stubs) = on_worker(&owned, &allow, &mut shim, |parsed, analysis, _| {
+                bytecodegen::lazy_unit::generate_lazy(parsed, analysis, options, lazy)
             })?;
             Ok((shim.finish(unit)?, stubs))
         }),
@@ -160,7 +159,6 @@ pub(crate) fn compile_lazy_at(
 /// stubs goes out through the desk, and the frame parks with the parse state; on a request it
 /// makes the eager unit of the same state.
 fn kept_job(
-    key: Arc<keep::Key>,
     allow: Allow,
     options: CompileOptions,
     lazy: Option<LazyMode>,
@@ -169,18 +167,18 @@ fn kept_job(
     let generate = bytecodegen::lazy_unit::generate_lazy;
     move |desk| {
         on_worker(
-            key.text(),
+            desk.text(),
             &allow,
             &mut Shim::default(),
-            |fe, analysis, arena| {
-                let (unit, stubs) = generate(fe, analysis, options, lazy)?;
+            |parsed, analysis, arena| {
+                let (unit, stubs) = generate(parsed, analysis, options, lazy)?;
                 if !stubs || !desk.keeps(arena.capacity()) {
                     return Ok(Some((unit, stubs)));
                 }
                 if !desk.park(unit) {
                     return Ok(None);
                 }
-                generate(fe, analysis, options, None).map(Some)
+                generate(parsed, analysis, options, None).map(Some)
             },
         )
     }
@@ -299,7 +297,11 @@ fn on_worker<R>(
     source: &str,
     allow: &Allow,
     shim: &mut Shim,
-    codegen: impl FnOnce(&FrontEnd<'_>, &scope::ScopeAnalysis, &Allocator) -> Result<R, CodegenError>,
+    codegen: impl FnOnce(
+        bytecodegen::Parsed<'_>,
+        &scope::ScopeAnalysis,
+        &Allocator,
+    ) -> Result<R, CodegenError>,
 ) -> Result<R, CodegenError> {
     let allocator = Allocator::default();
     // As crate::parse: oxc_parser, then the regex literal check (regex_check::parse). A
@@ -359,8 +361,10 @@ fn on_worker<R>(
         crate::check_depth(&parsed.program, source).map_err(CompileError::Range)?;
     }
 
-    let program = &parsed.program;
-    let built = SemanticBuilder::new_compiler().build(program);
+    let oxc_parser::ParserReturn {
+        program, tokens, ..
+    } = parsed;
+    let built = SemanticBuilder::new_compiler().build(&program);
     if built.diagnostics.has_errors() {
         // The allowed set (E1-E3).
         let kept: Vec<&OxcDiagnostic> = built
@@ -372,11 +376,12 @@ fn on_worker<R>(
             return Err(syntax(source, kept.into_iter()));
         }
     }
+    drop(allowed);
     // W3: the walk can only fail at `arguments` with that flag and at a private name.
-    if allow.in_class_field_init || has_private_name(&parsed.tokens) {
-        post_checks(source, program, allow)?;
+    if allow.in_class_field_init || has_private_name(&tokens) {
+        post_checks(source, &program, allow)?;
     } else {
-        check_skip(|| !PrivateNode::any(program) && post_checks(source, program, allow).is_ok());
+        check_skip(|| !PrivateNode::any(&program) && post_checks(source, &program, allow).is_ok());
     }
 
     let strictness = if allow.strict {
@@ -384,21 +389,32 @@ fn on_worker<R>(
     } else {
         Strictness::Sloppy
     };
-    let fe = FrontEnd {
-        source,
-        opts: SourceOpts::script(strictness),
-        program,
-        semantic: &built.semantic,
-    };
-    debug_assert_eq!(fe.opts.goal(), Goal::Script);
+    let opts = SourceOpts::script(strictness);
     let kind = if allow.direct {
         EvalKind::Direct
     } else {
         EvalKind::Indirect
     };
-    let mut analysis = scope::analyze_eval(&fe, kind)?;
+    let mut analysis = {
+        let fe = FrontEnd {
+            source,
+            opts,
+            program: &program,
+            semantic: &built.semantic,
+        };
+        debug_assert_eq!(fe.opts.goal(), Goal::Script);
+        scope::analyze_eval(&fe, kind)?
+    };
+    // `oxc_semantic` (~10-15 MiB on a 1 MB bundle) is read only by the scope pass.
+    // Drop it before codegen and before `desk.park` to cut peak RSS and kept memory.
+    drop(built);
     analysis.set_caller_private(allow.caller_private());
-    codegen(&fe, &analysis, &allocator)
+    let parsed = bytecodegen::Parsed {
+        source,
+        opts,
+        program: &program,
+    };
+    codegen(parsed, &analysis, &allocator)
 }
 
 /// Layer 1: the backstop of `rewrite_completion` stopped the walk.

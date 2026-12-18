@@ -712,3 +712,173 @@ fn io_age_counts_from_the_last_look_for_events() {
     assert!(looks.iter().any(|&i| h.ages[i] < TURN), "{:?}", h.ages);
     assert!(none.iter().all(|&i| h.ages[i] >= TURN), "{:?}", h.ages);
 }
+
+/// `TurnHost::on_idle` runs right before POLL blocks (`timeout != Some(Duration::ZERO)`), and not
+/// on non-blocking polls (`RunMode::NoWait`, pending immediates, or already-due timers).
+#[test]
+fn on_idle_runs_before_blocking_poll_only() {
+    struct IdleRec {
+        rec: Rec,
+        idle_calls: usize,
+    }
+    impl TurnHost for IdleRec {
+        fn run_task(&mut self, task: Task) -> Turn {
+            self.rec.run_task(task)
+        }
+        fn waiters(&mut self) -> usize {
+            self.rec.waiters()
+        }
+        fn on_idle(&mut self) {
+            self.idle_calls += 1;
+            self.rec
+                .log
+                .push(format!("idle@{}", self.rec.clock.now_ms()));
+        }
+    }
+
+    // Non-blocking cases: NoWait, pending immediate, and delay-0 timer never call on_idle.
+    let mut h = IdleRec {
+        rec: Rec::new(),
+        idle_calls: 0,
+    };
+    h.rec.timer("future", 10);
+    let lp = Rc::clone(&h.rec.lp);
+    assert_eq!(lp.run(&mut h, RunMode::NoWait), Stop::Alive);
+    assert_eq!(h.idle_calls, 0);
+
+    let mut h = IdleRec {
+        rec: Rec::new(),
+        idle_calls: 0,
+    };
+    h.rec.immediate("imm");
+    h.rec.timer("t0", 0);
+    let lp = Rc::clone(&h.rec.lp);
+    assert_eq!(lp.run(&mut h, RunMode::Default), Stop::Done);
+    assert_eq!(h.idle_calls, 0);
+    assert_eq!(log(&h.rec), "t0@0 imm@0");
+
+    // Blocking timer wait: on_idle runs right before POLL waits (at t=0, before t@10).
+    let mut h = IdleRec {
+        rec: Rec::new(),
+        idle_calls: 0,
+    };
+    h.rec.timer("t10", 10);
+    let lp = Rc::clone(&h.rec.lp);
+    assert_eq!(lp.run(&mut h, RunMode::Default), Stop::Done);
+    assert_eq!(h.idle_calls, 1);
+    assert_eq!(log(&h.rec), "idle@0 t10@10");
+
+    // Blocking wait with no timeout (pending op): on_idle runs before POLL blocks.
+    let mut h = IdleRec {
+        rec: Rec::new(),
+        idle_calls: 0,
+    };
+    h.rec.lp.begin_op();
+    let waker = h.rec.lp.waker();
+    let poster = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(10));
+        waker.post(Task::Completion {
+            op: 1,
+            result: Ok(7),
+        });
+    });
+    let lp = Rc::clone(&h.rec.lp);
+    assert_eq!(lp.run(&mut h, RunMode::Default), Stop::Done);
+    poster.join().unwrap();
+    assert_eq!(h.idle_calls, 1);
+    assert_eq!(log(&h.rec), "idle@0 completion 1 Ok(7)");
+
+    // Pre-queued Task::Io (e.g. next pipelined HTTP batch from `serve.rs`) with a blocking-capable
+    // timeout (both TestClock future timer and real IO reactor with timeout = None) must NOT fire
+    // `on_idle` because POLL never blocks.
+    let mut h = IdleRec {
+        rec: Rec::new(),
+        idle_calls: 0,
+    };
+    h.rec.timer("t10", 10);
+    h.rec.lp.waker().post(Task::Io {
+        handle: 1,
+        token: 2,
+    });
+    let lp = Rc::clone(&h.rec.lp);
+    assert_eq!(lp.run(&mut h, RunMode::Default), Stop::Done);
+    // Poll 1 drains the pre-queued Io task without going idle and still advances virtual time
+    // to 10 so t10 fires on the next iteration without ever going idle.
+    assert_eq!(h.idle_calls, 0);
+    assert_eq!(log(&h.rec), "io 1 2@10 t10@10");
+
+    // Sustained ready Task::Io reposts under TestClock must not starve a virtual timer.
+    struct RepostIo {
+        rec: Rec,
+        idle_calls: usize,
+        stop: bool,
+    }
+    impl TurnHost for RepostIo {
+        fn run_task(&mut self, task: Task) -> Turn {
+            let is_io = matches!(task, Task::Io { .. });
+            if matches!(task, Task::Timer(_)) {
+                self.stop = true;
+            }
+            let t = self.rec.run_task(task);
+            if is_io && !self.stop {
+                self.rec.lp.waker().post(Task::Io {
+                    handle: 1,
+                    token: 9,
+                });
+            }
+            t
+        }
+        fn on_idle(&mut self) {
+            self.idle_calls += 1;
+        }
+    }
+    let mut h = RepostIo {
+        rec: Rec::new(),
+        idle_calls: 0,
+        stop: false,
+    };
+    h.rec.timer("done", 10);
+    h.rec.lp.waker().post(Task::Io {
+        handle: 1,
+        token: 9,
+    });
+    let lp = Rc::clone(&h.rec.lp);
+    assert_eq!(lp.run(&mut h, RunMode::Default), Stop::Done);
+    assert_eq!(h.idle_calls, 0);
+    assert_eq!(log(&h.rec), "io 1 9@10 done@10 io 1 9@10");
+
+    // Same on the real tokio IO reactor and condvar reactor with `timeout = None` (unlimited):
+    // pre-queued Task::Io or wake signal returns immediately without calling `on_idle`.
+    let _guard = abort_guard("on_idle_prequeued_io_reactor", 30);
+    for mut reactor in [ParkReactor::new(), io_reactor()] {
+        let mut out = Vec::new();
+        let mut idled = 0usize;
+        reactor.waker().post(Task::Io {
+            handle: 3,
+            token: 4,
+        });
+        assert!(reactor.wait_with_idle(None, &mut (), &mut out, &mut || idled += 1));
+        assert_eq!(idled, 0, "pre-queued Task::Io must not trigger on_idle");
+        assert!(matches!(
+            out.as_slice(),
+            [Task::Io {
+                handle: 3,
+                token: 4
+            }]
+        ));
+        out.clear();
+
+        reactor.waker().wake();
+        assert!(reactor.wait_with_idle(None, &mut (), &mut out, &mut || idled += 1));
+        assert_eq!(idled, 0, "pre-queued wake must not trigger on_idle");
+
+        // Now truly idle (positive timeout, nothing queued): `on_idle` fires exactly once.
+        assert!(!reactor.wait_with_idle(
+            Some(Duration::from_millis(5)),
+            &mut (),
+            &mut out,
+            &mut || idled += 1
+        ));
+        assert_eq!(idled, 1, "blocking wait must trigger on_idle once");
+    }
+}
