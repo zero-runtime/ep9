@@ -61,6 +61,30 @@ fn slot_regexp<'s>(
     Ok(o.into())
 }
 
+/// `hostSourceRegExp(pattern, useProto, slots)`: a host-created `ObjectClass::RegExp` with
+/// `slots` internal slots (at least 1) and slot 0 (`SOURCE`) set to `pattern`, with either
+/// `%RegExp.prototype%` or `null` prototype (Codex round 1 finding 1).
+fn host_source_regexp<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let pat = cx.to_string(args.get(0))?;
+    let use_proto = cx.to_boolean(args.get(1));
+    let slots = cx.to_uint32(args.get(2))? as usize;
+    let proto = if use_proto {
+        cx.intrinsic(IntrinsicId::RegExpPrototype).value()
+    } else {
+        Local::null()
+    };
+    let o = cx.new_object_with_slots(proto, ObjectClass::RegExp, slots);
+    if slots > 0 {
+        cx.set_slot(o, ObjectClass::RegExp, 0, pat)?;
+    }
+    Ok(o.into())
+}
+
 /// The FASTDIFF Switch rows of the glue, in the order of a case's hit counts.
 const ROWS: [&str; 4] = [
     "regexp-literal",
@@ -95,6 +119,7 @@ fn run(src: &'static str, on: bool, stress: bool) -> (Result<Vec<String>, String
             .expect("an isolate");
             iso.register_host_function("print", 1, print);
             iso.register_host_function("slotRegExp", 0, slot_regexp);
+            iso.register_host_function("hostSourceRegExp", 3, host_source_regexp);
             OUT.with(|o| o.borrow_mut().clear());
             let _ = ep9_vm::internals::take_fastdiff_hits();
             let r = iso.with_cx_checkpoint(|cx| {
@@ -589,5 +614,55 @@ print(JSON.stringify(out));"#,
         let (out, got) = run(src, false, false);
         assert_eq!(out, Ok(want), "{name}: fast paths off");
         assert_eq!(got, [0; 4], "{name}: hits with fast paths off");
+    }
+}
+
+/// Codex round 1 finding 1: a host-created `ObjectClass::RegExp` receiver with only slot 0
+/// (`SOURCE`), 2 slots, or 5 uninitialized slots must fall back cleanly in `@@split` without
+/// panicking/aborting (including when `limit === 0`).
+#[test]
+fn split_handles_host_created_regexp_receivers_without_panicking() {
+    let src = r#"var a = hostSourceRegExp("a", false, 1);
+a.flags = "";
+print(RegExp.prototype[Symbol.split].call(a, "bab").join("|"), RegExp.prototype[Symbol.split].call(a, "bab", 0).length);
+var b = hostSourceRegExp("a", true, 1);
+Object.defineProperty(b, "flags", { value: "i" });
+print(RegExp.prototype[Symbol.split].call(b, "bAb").join("|"), RegExp.prototype[Symbol.split].call(b, "bAb", 0).length);
+var c = hostSourceRegExp("a", true, 5);
+c.lastIndex = 0;
+Object.defineProperty(c, "flags", { value: "" });
+print(RegExp.prototype[Symbol.split].call(c, "bab").join("|"), RegExp.prototype[Symbol.split].call(c, "bab", 0).length);
+var d = hostSourceRegExp("a", true, 2);
+Object.defineProperty(d, "flags", { value: "" });
+print(RegExp.prototype[Symbol.split].call(d, "bab").join("|"));"#;
+    let want: Vec<String> = ["b|b 0", "b|b 0", "b|b 0", "b|b"]
+        .map(String::from)
+        .to_vec();
+    for (on, stress, what) in [
+        (true, false, "plain"),
+        (true, true, "GC stress"),
+        (false, false, "fast paths off"),
+    ] {
+        let (out, _) = run(src, on, stress);
+        assert_eq!(out, Ok(want.clone()), "{what}");
+    }
+}
+
+/// Codex round 1 finding 2: a large replacement template exceeding `MAX_PARSED_PARTS` (4096)
+/// made of capture references that evaluate to empty text streams directly without unbounded
+/// native `Vec<Part>` allocation, both in global and non-global replace.
+#[test]
+fn replace_streams_large_templates_beyond_parsed_part_cap() {
+    let src = r#"var emptyCaps = "$1".repeat(20000);
+print(
+  "a".replace(/a|(b)/g, emptyCaps).length,
+  "a".replace(/a|(b)/, emptyCaps).length,
+  "aa".replace(/a|(b)/g, "x" + "$1".repeat(6000) + "$&"),
+  "ab".replace(/(?<k>a)|(?<k>b)/g, "$<missing>".repeat(5000) + "[$<k>]")
+);"#;
+    let want: Vec<String> = ["0 0 xaxa [a][b]"].map(String::from).to_vec();
+    for (on, stress, what) in [(true, false, "plain"), (false, false, "fast paths off")] {
+        let (out, _) = run(src, on, stress);
+        assert_eq!(out, Ok(want.clone()), "{what}");
     }
 }

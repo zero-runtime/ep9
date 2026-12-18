@@ -227,7 +227,7 @@ pub(super) fn replace<'s>(
     }
     let mut flat_s: Option<Local<'s, FlatStr>> = None;
     let mut subject_units: Option<Vec<u16>> = None;
-    let mut template = ReplaceTemplate::new(template_str, length_s);
+    let mut template = ReplaceTemplate::new(template_str, length_s, global);
     // 13. Let accumulatedResult be the empty String.
     let mut accumulated = JsonText::new();
     // 14. Let nextSourcePosition be 0.
@@ -1030,6 +1030,11 @@ fn split_search_loop<'s>(
 
 // ---- RX-REPLACE-TEMPLATE: pre-parsed `$` template and Latin-1-first buffer ------------------
 
+/// Maximum number of pre-parsed `Part` tokens kept in native memory for a global replacement
+/// template (`4096 * 24 B = 96 KiB` cap). Larger templates (and all non-global single-match
+/// replaces) stream directly without allocating a `Vec<Part>`.
+const MAX_PARSED_PARTS: usize = 4096;
+
 /// One pre-parsed piece of a replacement template for `GetSubstitution` (§22.1.3.19.1).
 #[derive(Clone, Copy)]
 enum Part {
@@ -1047,34 +1052,45 @@ enum Part {
     Named(usize, usize),
 }
 
-struct ParsedTemplate {
-    capture_len: usize,
-    has_named: bool,
-    parts: Vec<Part>,
+enum TemplateCache {
+    Empty,
+    Parsed {
+        capture_len: usize,
+        has_named: bool,
+        parts: Vec<Part>,
+    },
+    /// Exceeded `MAX_PARSED_PARTS`: stream directly without caching a `Vec<Part>`.
+    Streaming {
+        capture_len: usize,
+        has_named: bool,
+    },
 }
 
 /// Replacement template state across one `@@replace` call: flattened lazily on first match,
-/// pre-parsed once per `(capture_len, has_named)`, and converted to `Vec<u16>` only if the
-/// fallback `results` list path needs `get_substitution`.
+/// pre-parsed once per `(capture_len, has_named)` for global replaces up to `MAX_PARSED_PARTS`
+/// (streaming directly for non-global or huge templates), and converted to `Vec<u16>` only if
+/// the fallback `results` list path needs `get_substitution`.
 struct ReplaceTemplate<'s> {
     str: Option<Local<'s, JsString>>,
     length_s: usize,
+    global: bool,
     flat: Option<Local<'s, FlatStr>>,
     has_dollar: Option<bool>,
     bound: usize,
-    parsed: Option<ParsedTemplate>,
+    cache: TemplateCache,
     units: Option<Vec<u16>>,
 }
 
 impl<'s> ReplaceTemplate<'s> {
-    fn new(str: Option<Local<'s, JsString>>, length_s: usize) -> Self {
+    fn new(str: Option<Local<'s, JsString>>, length_s: usize, global: bool) -> Self {
         Self {
             str,
             length_s,
+            global,
             flat: None,
             has_dollar: None,
             bound: 0,
-            parsed: None,
+            cache: TemplateCache::Empty,
             units: None,
         }
     }
@@ -1103,28 +1119,48 @@ impl<'s> ReplaceTemplate<'s> {
         Ok(self.bound)
     }
 
-    /// Pre-parsed template parts for `(capture_len, has_named)`, parsed once and reused across
-    /// every match of the loop.
-    fn parts(
+    /// Pre-parsed template parts for `(capture_len, has_named)` when `global` is true and the
+    /// template fits within `MAX_PARSED_PARTS`; `None` when the caller should stream directly.
+    fn cached_parts(
         &mut self,
         cx: &Cx<'s>,
         flat_t: Local<'s, FlatStr>,
         capture_len: usize,
         has_named: bool,
-    ) -> &[Part] {
-        let reuse = self
-            .parsed
-            .as_ref()
-            .is_some_and(|p| p.capture_len == capture_len && p.has_named == has_named);
-        if !reuse {
-            let parts = parse_template(cx.json_units(flat_t), capture_len, has_named);
-            self.parsed = Some(ParsedTemplate {
-                capture_len,
-                has_named,
-                parts,
-            });
+    ) -> Option<&[Part]> {
+        if !self.global {
+            return None;
         }
-        &self.parsed.as_ref().expect("parsed template").parts
+        let hit = match &self.cache {
+            TemplateCache::Parsed {
+                capture_len: c,
+                has_named: n,
+                ..
+            }
+            | TemplateCache::Streaming {
+                capture_len: c,
+                has_named: n,
+            } => *c == capture_len && *n == has_named,
+            TemplateCache::Empty => false,
+        };
+        if !hit {
+            self.cache = match parse_template_capped(cx.json_units(flat_t), capture_len, has_named)
+            {
+                Some(parts) => TemplateCache::Parsed {
+                    capture_len,
+                    has_named,
+                    parts,
+                },
+                None => TemplateCache::Streaming {
+                    capture_len,
+                    has_named,
+                },
+            };
+        }
+        match &self.cache {
+            TemplateCache::Parsed { parts, .. } => Some(parts),
+            TemplateCache::Streaming { .. } | TemplateCache::Empty => None,
+        }
     }
 
     /// UTF-16 code units of the template (allocated only on the fallback `results` path).
@@ -1139,15 +1175,19 @@ impl<'s> ReplaceTemplate<'s> {
     }
 }
 
-/// Parses `t` according to ECMA-262 §22.1.3.19.1 `GetSubstitution` for a RegExp with
-/// `capture_len` capturing groups and `has_named` (`namedCaptures !== undefined`).
-fn parse_template(t: JsStr<'_>, capture_len: usize, has_named: bool) -> Vec<Part> {
+/// Scans the next `GetSubstitution` (§22.1.3.19.1) part starting at `start` (`start < t.len()`),
+/// returning `(part, next_index)`. Coalesces maximal literal runs (including `$$` attached to
+/// the preceding literal and out-of-range `$n`/`$<`).
+fn next_template_part(
+    t: JsStr<'_>,
+    start: usize,
+    capture_len: usize,
+    has_named: bool,
+) -> (Part, usize) {
     const DOLLAR: u16 = b'$' as u16;
     let is_digit = |u: u16| (u16::from(b'0')..=u16::from(b'9')).contains(&u);
     let len = t.len();
-    let mut parts = Vec::new();
-    let mut lit_start = 0usize;
-    let mut i = 0usize;
+    let mut i = start;
     while i < len {
         if t.at(i) != DOLLAR || i + 1 == len {
             i += 1;
@@ -1156,39 +1196,18 @@ fn parse_template(t: JsStr<'_>, capture_len: usize, has_named: bool) -> Vec<Part
         let next = t.at(i + 1);
         match next {
             // `$$` -> literal `$` (attach the first `$` to the current literal run).
-            DOLLAR => {
-                if lit_start < i + 1 {
-                    parts.push(Part::Literal(lit_start, i + 1));
+            DOLLAR => return (Part::Literal(start, i + 1), i + 2),
+            // `$&`, ``$` ``, `$'` -> emit pending literal first, then the special part.
+            0x26 | 0x60 | 0x27 => {
+                if start < i {
+                    return (Part::Literal(start, i), i);
                 }
-                i += 2;
-                lit_start = i;
-            }
-            // `$&` -> matched substring.
-            0x26 => {
-                if lit_start < i {
-                    parts.push(Part::Literal(lit_start, i));
-                }
-                parts.push(Part::Match);
-                i += 2;
-                lit_start = i;
-            }
-            // ``$` `` -> prefix `0..position`.
-            0x60 => {
-                if lit_start < i {
-                    parts.push(Part::Literal(lit_start, i));
-                }
-                parts.push(Part::Prefix);
-                i += 2;
-                lit_start = i;
-            }
-            // `$'` -> suffix `min(end, lengthS)..lengthS`.
-            0x27 => {
-                if lit_start < i {
-                    parts.push(Part::Literal(lit_start, i));
-                }
-                parts.push(Part::Suffix);
-                i += 2;
-                lit_start = i;
+                let part = match next {
+                    0x26 => Part::Match,
+                    0x60 => Part::Prefix,
+                    _ => Part::Suffix,
+                };
+                return (part, i + 2);
             }
             // `$n` or `$nn`.
             d if is_digit(d) => {
@@ -1206,16 +1225,13 @@ fn parse_template(t: JsStr<'_>, capture_len: usize, has_named: bool) -> Vec<Part
                 }
                 let ref_len = 1 + digit_count;
                 if (1..=capture_len).contains(&index) {
-                    if lit_start < i {
-                        parts.push(Part::Literal(lit_start, i));
+                    if start < i {
+                        return (Part::Literal(start, i), i);
                     }
-                    parts.push(Part::Capture(index));
-                    i += ref_len;
-                    lit_start = i;
-                } else {
-                    // Out-of-range `$0`, `$00`, `$n`: stays literal inside the current run.
-                    i += ref_len;
+                    return (Part::Capture(index), i + ref_len);
                 }
+                // Out-of-range `$0`, `$00`, `$n`: stays literal inside the current run.
+                i += ref_len;
             }
             // `$<name>`: consumes up to `>` ONLY when `has_named` is true and `>` exists.
             0x3C => {
@@ -1225,30 +1241,78 @@ fn parse_template(t: JsStr<'_>, capture_len: usize, has_named: bool) -> Vec<Part
                     None
                 };
                 if let Some(gt) = gt {
-                    if lit_start < i {
-                        parts.push(Part::Literal(lit_start, i));
+                    if start < i {
+                        return (Part::Literal(start, i), i);
                     }
-                    parts.push(Part::Named(i + 2, gt));
-                    i = gt + 1;
-                    lit_start = i;
-                } else {
-                    // Literal `$<` (2 units only; `$<a$1>` without named groups expands `$1`).
-                    i += 2;
+                    return (Part::Named(i + 2, gt), gt + 1);
                 }
+                // Literal `$<` (2 units only; `$<a$1>` without named groups expands `$1`).
+                i += 2;
             }
             // Any other `$x`: `$` alone is literal (1 unit).
             _ => i += 1,
         }
     }
-    if lit_start < len {
-        parts.push(Part::Literal(lit_start, len));
+    (Part::Literal(start, len), len)
+}
+
+/// Parses `t` into at most `MAX_PARSED_PARTS` tokens; returns `None` if the cap is exceeded so
+/// callers stream directly without unbounded native memory allocation.
+fn parse_template_capped(t: JsStr<'_>, capture_len: usize, has_named: bool) -> Option<Vec<Part>> {
+    let len = t.len();
+    let mut parts = Vec::new();
+    let mut i = 0usize;
+    while i < len {
+        if parts.len() == MAX_PARSED_PARTS {
+            return None;
+        }
+        let (part, next) = next_template_part(t, i, capture_len, has_named);
+        parts.push(part);
+        i = next;
     }
-    parts
+    Some(parts)
+}
+
+/// Emits one template `part` into `accumulated`.
+#[allow(clippy::too_many_arguments)]
+fn emit_part<'s>(
+    cx: &mut Cx<'s>,
+    flat_s: Local<'s, FlatStr>,
+    flat_t: Local<'s, FlatStr>,
+    length_s: usize,
+    m: &MatchRecord,
+    position: usize,
+    end: usize,
+    part: Part,
+    accumulated: &mut JsonText,
+) -> JsResult<()> {
+    match part {
+        Part::Literal(from, to) => push_flat_slice(cx, accumulated, flat_t, from, to),
+        Part::Match => push_flat_slice(cx, accumulated, flat_s, position, end),
+        Part::Prefix => push_flat_slice(cx, accumulated, flat_s, 0, position),
+        Part::Suffix => {
+            let tail_pos = end.min(length_s);
+            push_flat_slice(cx, accumulated, flat_s, tail_pos, length_s)
+        }
+        Part::Capture(idx) => {
+            if let Some((from, to)) = m.get(idx) {
+                push_flat_slice(cx, accumulated, flat_s, from, to)?;
+            }
+            Ok(())
+        }
+        Part::Named(name_from, name_to) => {
+            if let Some((from, to)) = find_named_capture(cx, flat_t, name_from, name_to, m) {
+                push_flat_slice(cx, accumulated, flat_s, from, to)?;
+            }
+            Ok(())
+        }
+    }
 }
 
 /// Applies one builtin-exec match `m` directly into `accumulated` using the pre-parsed
-/// `template`, reading subject and capture spans straight from `flat_s` with zero temporary
-/// JS strings or UTF-16 copies.
+/// `template` (or streaming directly when non-global or past `MAX_PARSED_PARTS`), reading
+/// subject and capture spans straight from `flat_s` with zero temporary JS strings or UTF-16
+/// copies.
 fn apply_record_template<'s>(
     cx: &mut Cx<'s>,
     flat_s: Local<'s, FlatStr>,
@@ -1269,35 +1333,41 @@ fn apply_record_template<'s>(
         if t_len > 0 {
             push_flat_slice(cx, accumulated, flat_t, 0, t_len)?;
         }
-    } else {
-        let parts = template.parts(cx, flat_t, m.group_count(), m.has_group_names());
+    } else if let Some(parts) =
+        template.cached_parts(cx, flat_t, m.group_count(), m.has_group_names())
+    {
         for &part in parts {
-            match part {
-                Part::Literal(from, to) => {
-                    push_flat_slice(cx, accumulated, flat_t, from, to)?;
-                }
-                Part::Match => {
-                    push_flat_slice(cx, accumulated, flat_s, position, end)?;
-                }
-                Part::Prefix => {
-                    push_flat_slice(cx, accumulated, flat_s, 0, position)?;
-                }
-                Part::Suffix => {
-                    let tail_pos = end.min(length_s);
-                    push_flat_slice(cx, accumulated, flat_s, tail_pos, length_s)?;
-                }
-                Part::Capture(idx) => {
-                    if let Some((from, to)) = m.get(idx) {
-                        push_flat_slice(cx, accumulated, flat_s, from, to)?;
-                    }
-                }
-                Part::Named(name_from, name_to) => {
-                    if let Some((from, to)) = find_named_capture(cx, flat_t, name_from, name_to, m)
-                    {
-                        push_flat_slice(cx, accumulated, flat_s, from, to)?;
-                    }
-                }
-            }
+            emit_part(
+                cx,
+                flat_s,
+                flat_t,
+                length_s,
+                m,
+                position,
+                end,
+                part,
+                accumulated,
+            )?;
+        }
+    } else {
+        let t_len = cx.string_len(flat_t);
+        let capture_len = m.group_count();
+        let has_named = m.has_group_names();
+        let mut i = 0usize;
+        while i < t_len {
+            let (part, next) = next_template_part(cx.json_units(flat_t), i, capture_len, has_named);
+            emit_part(
+                cx,
+                flat_s,
+                flat_t,
+                length_s,
+                m,
+                position,
+                end,
+                part,
+                accumulated,
+            )?;
+            i = next;
         }
     }
     *next_source_position = end;

@@ -1063,7 +1063,7 @@ pub(crate) fn has_initial_flags(rt: &Runtime, rx: u64, getters: &[BuiltinId; 9])
         return false;
     }
     let s = shape::shape_of(rx);
-    if shape::is_dictionary(s) || shape::count(s) != 1 {
+    if shape::is_dictionary(s) || shape::count(s) != 1 || !is_last_index(rt, shape::key_at(s, 0)) {
         return false;
     }
     let proto = builtins::intrinsic(rt, IntrinsicId::RegExpPrototype);
@@ -1563,12 +1563,24 @@ fn same_realm_ctor(rt: &Runtime, re: u64) -> Option<u64> {
     (kinds::is_object(ctor) && object::slot_get(re, slot::REALM) == ctor).then_some(ctor)
 }
 
-/// Whether `re` (a RegExp object) has `[[LegacyFeaturesEnabled]]` true and was made in the
-/// current realm: the checks of RegExp.prototype.compile (legacy proposal, B.2.4.1 steps 3-6).
+/// Whether `re` (a RegExp object with initialized VM RegExp slots) has
+/// `[[LegacyFeaturesEnabled]]` true and was made in the current realm: the checks of
+/// RegExp.prototype.compile (legacy proposal, B.2.4.1 steps 3-6) and `RX-SPLIT-DIRECT`.
+/// Host-created `ObjectClass::RegExp` objects without full VM slots safely return `false`.
 pub(crate) fn legacy_features(rt: &Runtime, re: u64) -> bool {
-    is_regexp(re)
-        && int32_of(object::slot_get(re, slot::RECORD)) & slot::LEGACY != 0
-        && same_realm_ctor(rt, re).is_some()
+    if !is_regexp(re) || object::slot_count(re) != slot::COUNT {
+        return false;
+    }
+    let source = object::slot_get(re, slot::SOURCE);
+    let flags = object::slot_get(re, slot::FLAGS);
+    let record = object::slot_get(re, slot::RECORD);
+    let matcher = object::slot_get(re, slot::MATCHER);
+    if !kinds::is_string(source) || !kinds::is_string(flags) || !val(record).is_int32() {
+        return false;
+    }
+    let matcher_ok = matcher == UNDEFINED
+        || (val(matcher).is_int32() && rt.regexp_programs.owns(re, int32_of(matcher)));
+    matcher_ok && int32_of(record) & slot::LEGACY != 0 && same_realm_ctor(rt, re).is_some()
 }
 
 /// Sets `[[LegacyFeaturesEnabled]]` of the RegExp object `re` to false (RegExpAlloc for a
@@ -1751,6 +1763,19 @@ impl Glue {
             .iter()
             .all(|p| p.source == 0 || is_live(p.source));
         keys_ok && flags_ok && obj_ok && shapes_ok && exec_ok && fuse_ok && progs_ok
+    }
+}
+
+impl ProgramTable {
+    /// True if `index` is a valid live program table entry owned by `re`. Not a GC point.
+    fn owns(&self, re: u64, index: i32) -> bool {
+        let Ok(i) = usize::try_from(index) else {
+            return false;
+        };
+        let t = self.inner.borrow();
+        t.entries
+            .get(i)
+            .is_some_and(|e| e.owner == re && e.compiled.is_some())
     }
 }
 
