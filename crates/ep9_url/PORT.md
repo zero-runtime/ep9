@@ -102,10 +102,10 @@ provider that fails, and U6c the class with ep9's engine (below the table).
 
 #1309 with ep9's RegExp engine (U6c, unit tests of `crates/ep9_rt/src/web/url_pattern.rs`): an
 error of the engine in a match passes out of `test` and `exec` as it is (a throw of
-`Cx::regexp_exec`, and a termination in a long match: no catch runs). ep9's engine has no
-backtrack limit (`crates/ep9_regexp/src/lib.rs`: it never answers BudgetExceeded), so the probe
-of the row gives `false` and `null` in `ep9rt` where node throws its RangeError: a difference of
-the engine, not of the port. A regex that the engine refuses is a failed construct
+`Cx::regexp_exec`, and a termination in a long match: no catch runs). On the probe of the row,
+RX1 (`ep9_vm` with `rx1` and without `rx0`) throws node's RangeError (V8's backtrack stack cap);
+RX0 (without `rx1`, or with `rx0`) has no backtrack limit, so it gives `false` and `null`: a
+difference of the engine, not of the port. A regex that the engine refuses is a failed construct
 (`ERR_INVALID_URL_PATTERN`), as node's `RegExp::New` failure. No case of the 369 of
 `urlpatterntestdata.json` shows a K7 difference: node v24.22.1 (ada 4.0.0) passes them all (its
 WPT status file lists no failure; M on v24.22.2 too), ada v4.1.1 too, and so does `ep9rt`
