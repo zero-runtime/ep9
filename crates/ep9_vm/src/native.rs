@@ -1911,24 +1911,27 @@ native_fns! {
 // At the end of the file, so no cited line above moves. `native_callee` keeps its form: every
 // call path keeps refusing a class constructor, so `[[Call]]` of one throws its TypeError first.
 
-/// True if [`install_code`] takes a class constructor with code of kind `kind`: AotBaseline
-/// unit code (the A2 loader, `unit_loader::install_picked`), in a build without the feature
-/// `spike-native`. Such code runs the bytecode of the constructor and returns as the MC-w33-6
-/// contract says (M7-P5-D7): a derived constructor returns its `this` binding, the HOLE before
-/// `super()`, and the caller of `new` checks it (`call::construct_result`, in its realm).
-/// Refused: a Baseline slot (no writer of T1 code has the contract yet; T1, M5), and every
-/// class constructor in a `spike-native` build: its T0 `call_fast` sends an AotBaseline slot to
-/// `hot_stub` with no class-constructor check (`interp/ops.rs` `call_fast` of that build and its
-/// doc: "never class constructors (the installs refuse them)"), so `C()` would run the body.
+/// True if [`install_code`] takes a class constructor with code of kind `kind`: Baseline T1
+/// code (route T1-CLASS-CTOR) or AotBaseline unit code (the A2 loader,
+/// `unit_loader::install_picked`), in a build without the feature `spike-native`. Such code runs
+/// the bytecode of the constructor and returns as the MC-w33-6 contract says (M7-P5-D7): a
+/// derived constructor returns its `this` binding, the HOLE before `super()`, and the caller of
+/// `new` checks it (`call::construct_result`, in its realm, or T1 form T `return_exit` falling
+/// through to `OP_CONSTRUCT_RETURN` when the stub receiver is the HOLE).
+/// Refused: every class constructor in a `spike-native` build: its T0 `call_fast` sends an
+/// AotBaseline slot to `hot_stub` with no class-constructor check (`interp/ops.rs` `call_fast`
+/// of that build and its doc: "never class constructors (the installs refuse them)"), so `C()`
+/// would run the body.
 pub(crate) const fn installs_class_code(kind: DispatchKind) -> bool {
-    !cfg!(feature = "spike-native") && matches!(kind, DispatchKind::AotBaseline)
+    !cfg!(feature = "spike-native")
+        && matches!(kind, DispatchKind::Baseline | DispatchKind::AotBaseline)
 }
 
 /// The FunctionInfo of `callee` if a `[[Construct]]` enters it natively: [`native_callee`], or
-/// a class constructor (not a host function) with an AotBaseline slot, which only
-/// [`install_code`] writes for one ([`installs_class_code`]). The construct paths use it:
-/// `slow::call` (`construct_native_cold`) and the Rust entry (`call::call_native_from_rust`
-/// through [`native_callee_for`]). A call path never does.
+/// a class constructor (not a host function) with a Baseline or AotBaseline slot, which only
+/// [`install_code`] / [`register_code`] writes for one ([`installs_class_code`]). The construct
+/// paths use it: `slow::call` (`construct_native_cold`) and the Rust entry
+/// (`call::call_native_from_rust` through [`native_callee_for`]). A call path never does.
 pub(crate) fn native_construct_callee<'a>(callee: u64) -> Option<&'a FunctionInfo> {
     if let Some(fi) = native_callee(callee) {
         return Some(fi);
@@ -1937,8 +1940,9 @@ pub(crate) fn native_construct_callee<'a>(callee: u64) -> Option<&'a FunctionInf
         return None;
     }
     let fi = object::function_info(callee);
-    let aot = fi.slot.kind_byte() == DispatchKind::AotBaseline as u8;
-    (aot && fi.host.is_none() && fi.is_class_constructor()).then_some(fi)
+    let k = fi.slot.kind_byte();
+    let native = k == DispatchKind::Baseline as u8 || k == DispatchKind::AotBaseline as u8;
+    (native && fi.host.is_none() && fi.is_class_constructor()).then_some(fi)
 }
 
 /// [`native_callee`] for a call (`new_target` undefined), [`native_construct_callee`] for a
@@ -3285,15 +3289,18 @@ unsafe fn call_frame(cx: &mut Cx, fp: *mut u64, off: u32, w: u64) -> Result<u64,
         return Err(CallFrame::NotFunction);
     }
     let fi = object::function_info(callee);
+    if fi.is_class_constructor() {
+        return Err(CallFrame::Slot);
+    }
     if fi.slot.form() == crate::dispatch::FORM_THREADED {
-        // What a form T slot says: the installs refuse a class constructor and a generator, and
-        // T1 compiles only a function with a vector (H38 R10), so there is no call to count.
+        // What a form T slot says: the installs refuse generators, and T1 compiles only a
+        // function with a vector (H38 R10), so there is no call to count.
         debug_assert!(is_threaded(fi) && fi.is_bytecode());
-        debug_assert!(!fi.is_class_constructor() && !fi.is_generator() && !fi.is_async_generator());
+        debug_assert!(!fi.is_generator() && !fi.is_async_generator());
         debug_assert!(!fi.feedback.get().is_null());
         // SAFETY: caller contract.
         unsafe { push_call_frame::<true>(cx, fp, off, w, callee, fi) }
-    } else if fi.slot.kind_byte() == DispatchKind::Interp as u8 && !fi.is_class_constructor() {
+    } else if fi.slot.kind_byte() == DispatchKind::Interp as u8 {
         // SAFETY: caller contract.
         unsafe { push_call_frame::<false>(cx, fp, off, w, callee, fi) }
     } else {

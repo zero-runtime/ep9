@@ -1213,25 +1213,36 @@ fn t1_call_class_constructor_throws() {
             let fi: *const FunctionInfo = info(&iso, "C");
             // SAFETY: the FunctionInfo of a loaded unit lives as long as the isolate.
             let fi = unsafe { &*fi };
-            assert_eq!(
-                // SAFETY: as in `isolate_with`.
-                unsafe {
-                    install_code_form(
-                        &iso.rt,
-                        fi,
-                        DispatchKind::Baseline,
-                        CodeForm::Threaded,
-                        handler_start(t_ctor)..handler_start(t_ctor) + 1,
-                    )
-                },
-                Err(InstallError::ClassConstructor),
-                "the install refuses it"
-            );
-            fi.slot
-                .install_form(DispatchKind::Baseline, handler_start(t_ctor), FORM_THREADED);
+            let n0 = iso.rt.registry.borrow().len();
+            // SAFETY: `t_ctor` has the form T handler ABI; calling `C()` without `new` must still
+            // reject before entering it. Under `spike-native`, `install_code_form` still refuses
+            // class constructors so `call_fast` cannot bypass the `new` check.
+            let res = unsafe {
+                install_code_form(
+                    &iso.rt,
+                    fi,
+                    DispatchKind::Baseline,
+                    CodeForm::Threaded,
+                    handler_start(t_ctor)..handler_start(t_ctor) + 1,
+                )
+            };
+            if cfg!(feature = "spike-native") {
+                assert_eq!(res, Err(InstallError::ClassConstructor));
+                assert_eq!(iso.rt.registry.borrow().len(), n0);
+                assert_eq!(fi.slot.kind(), Some(DispatchKind::Interp));
+                fi.slot
+                    .install_form(DispatchKind::Baseline, handler_start(t_ctor), FORM_THREADED);
+            } else {
+                let installed = res.expect("form T installs class constructor (T1-CLASS-CTOR)");
+                assert_eq!(installed.start, handler_start(t_ctor));
+            }
             let got = rows(&mut iso, &CALLERS);
-            fi.slot
-                .install_form(DispatchKind::Interp, fi.code as usize, FORM_NESTED);
+            if cfg!(feature = "spike-native") {
+                fi.slot
+                    .install_form(DispatchKind::Interp, fi.code as usize, FORM_NESTED);
+            } else {
+                crate::native::uninstall_code(&iso.rt, fi).expect("uninstall class constructor");
+            }
             for ((label, t, runs, _), (_, w, ..)) in got.iter().zip(&want) {
                 assert_eq!(t, w, "{} {label}", d.name());
                 assert_eq!(*runs, 0, "{} {label}: the code never runs", d.name());

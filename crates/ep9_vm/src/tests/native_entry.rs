@@ -570,10 +570,10 @@ fn native_entry_registry_entries_and_refusals() {
             install_code(&iso.rt, print, base, free.clone()),
             Err(InstallError::NotBytecode)
         );
-        assert_eq!(
-            install_code(&iso.rt, kc, base, free.clone()),
-            Err(InstallError::ClassConstructor)
-        );
+        // Baseline installs class constructors outside `spike-native` (T1-CLASS-CTOR);
+        // `spike-native` keeps refusing them so `call_fast` cannot bypass the `new` check.
+        assert_class_ctor_install(&iso.rt, kc, base, free.clone());
+        assert_eq!(kc.slot.kind(), Some(DispatchKind::Interp));
         assert_eq!(
             install_code(&iso.rt, t, base, other.clone()),
             Err(InstallError::Registry(RegistryError::Overlap(e.start)))
@@ -1778,4 +1778,27 @@ fn native_entry_run_resumed_handles_native_and_refuses_other_kinds() {
     assert_ne!(pending, 0);
     assert!(iso.rt.stack().fp().is_null());
     assert!(iso.rt.stack().scratch_top().is_null());
+}
+
+/// Checks `install_code` on a class constructor: refused under `spike-native` (leaving the
+/// registry and dispatch slot unchanged), installed and uninstalled cleanly otherwise.
+unsafe fn assert_class_ctor_install(
+    rt: &crate::runtime::Runtime,
+    kc: &FunctionInfo,
+    kind: DispatchKind,
+    code: core::ops::Range<usize>,
+) {
+    let n0 = rt.registry.borrow().len();
+    // SAFETY: caller upholds `install_code`'s contract on `kc` and `code`.
+    let r = unsafe { install_code(rt, kc, kind, code.clone()) };
+    if cfg!(feature = "spike-native") {
+        assert_eq!(r, Err(InstallError::ClassConstructor));
+        assert_eq!(rt.registry.borrow().len(), n0);
+        assert_eq!(kc.slot.kind(), Some(DispatchKind::Interp));
+    } else {
+        let ke = r.unwrap();
+        assert_eq!(ke.range(), code);
+        assert_eq!(uninstall_code(rt, kc), Ok(ke));
+        assert_eq!(rt.registry.borrow().len(), n0);
+    }
 }

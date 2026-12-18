@@ -787,3 +787,42 @@ fn the_generator_exports_read_a_live_generator() {
         assert_eq!(int32_of(word_at(g, layout::GEN_STATE as usize)), 3);
     }
 }
+
+/// The CompareHint, TypeOf kind-id, and module layout facts for the T1 Core Unblock bundle.
+#[test]
+fn the_t1_unblock_exports_match_live_cells_and_hints() {
+    use crate::profile::compare_bits;
+    let iso = isolate(config(Dispatch::DEFAULT, false));
+    let rt = &*iso.rt;
+    let sym = crate::symbol::new_symbol(rt, UNDEFINED);
+    let big = crate::bigint::from_i128(rt, 7);
+    let m = crate::module::new_module_record(rt);
+    let env = object::new_context(rt, UNDEFINED, core::ptr::null(), 5);
+    object::record_set(rt, m, object::modf::ENVIRONMENT, env);
+    assert_eq!(
+        layout::COMPARE_HINT_BOOLEAN,
+        compare_bits(crate::frame::TRUE, crate::frame::FALSE)
+    );
+    assert_eq!(layout::COMPARE_HINT_SYMBOL, compare_bits(sym, sym));
+    assert_eq!(
+        layout::COMPARE_HINT_OTHER,
+        compare_bits(int32_bits(1), crate::frame::NULL)
+    );
+    assert_eq!(layout::COMPARE_HINT_OTHER, compare_bits(sym, UNDEFINED));
+    assert_eq!(layout::KIND_SYMBOL, kinds::SYMBOL.get());
+    assert_eq!(layout::KIND_BIGINT, kinds::BIGINT.get());
+    assert_eq!(layout::KIND_FUNCTION, kinds::FUNCTION.get());
+    assert_eq!(layout::KIND_BOUND_FUNCTION, kinds::BOUND_FUNCTION.get());
+    assert_eq!(layout::KIND_PROXY_CALLABLE, kinds::PROXY_CALLABLE.get());
+    assert_eq!(layout::KIND_MODULE, kinds::MODULE.get());
+    assert_eq!(layout::MODULE_ENVIRONMENT, object::modf::ENVIRONMENT as u32);
+    assert_eq!(layout::MODULE_ENV_CELLS, crate::module::env::CELLS);
+    // SAFETY: `sym`, `big`, and `m` are live cells of `iso`, which runs nothing.
+    unsafe {
+        let kind_of = |c: u64| ((c as usize + layout::KIND_BYTE as usize) as *const u8).read();
+        assert_eq!(kind_of(sym), layout::KIND_SYMBOL);
+        assert_eq!(kind_of(big), layout::KIND_BIGINT);
+        assert_eq!(kind_of(m), layout::KIND_MODULE);
+        assert_eq!(word_at(m, layout::MODULE_ENVIRONMENT as usize), env);
+    }
+}

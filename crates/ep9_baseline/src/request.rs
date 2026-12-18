@@ -22,7 +22,7 @@ use crate::ops::{PolyFacts, SmiField};
 /// The FunctionInfo flag bits that the translator reads (H14 header; `ep9_vm`
 /// `function_info::fi_flags`).
 pub mod flags {
-    /// A class constructor: refused until route T1-CLASS-CTOR (the S4 design, section 4).
+    /// A class constructor (compiled since route T1-CLASS-CTOR; kept for flag reporting).
     pub const CLASS_CONSTRUCTOR: u32 = 64;
     /// A generator function.
     pub const GENERATOR: u32 = 256;
@@ -260,6 +260,8 @@ pub struct VmLayout {
     pub call_frame: CallFrameFacts,
     /// The cell facts of `SwitchOnGeneratorState`.
     pub generator: GeneratorFacts,
+    /// The cell facts of `LdaModuleVariable`.
+    pub module: ModuleFacts,
 }
 
 /// The test controls of a request (none in production code).
@@ -324,7 +326,8 @@ pub enum Refusal {
     NoVector,
     /// A sync or async generator function (stays T0-only; `ep9_vm` `InstallError::Generator`).
     Generator,
-    /// A class constructor, until route T1-CLASS-CTOR.
+    /// A class constructor (no longer refused since route T1-CLASS-CTOR; kept so cause numbers
+    /// stay stable).
     ClassConstructor,
     /// A breakpoint or a debug session needs T0.
     Debug,
@@ -365,9 +368,6 @@ pub(crate) fn check(req: &CompileRequest<'_>) -> Result<(), Refusal> {
     }
     if req.flags & (flags::GENERATOR | flags::ASYNC_GENERATOR) != 0 {
         return Err(Refusal::Generator);
-    }
-    if req.flags & flags::CLASS_CONSTRUCTOR != 0 {
-        return Err(Refusal::ClassConstructor);
     }
     if req.debug {
         return Err(Refusal::Debug);
@@ -427,6 +427,21 @@ pub struct HeapFacts {
     /// The window floor of the keyed record: at or below it in `Cx::budget` a load hit of an
     /// Array records nothing.
     pub window_floor: u64,
+    /// Shape cell: the `counts` word (an int32 Value whose bits `shape_elements_kind_shift..+4`
+    /// hold the elements kind).
+    pub shape_counts: u32,
+    /// The bit shift of the elements kind inside `shape_counts` (28).
+    pub shape_elements_kind_shift: u32,
+    /// The kind id of a Symbol cell (8).
+    pub kind_symbol: u8,
+    /// The kind id of a BigInt cell (9).
+    pub kind_bigint: u8,
+    /// The kind id of a Function cell (17).
+    pub kind_function: u8,
+    /// The kind id of a BoundFunction cell (22).
+    pub kind_bound_function: u8,
+    /// The kind id of a callable Proxy cell (28).
+    pub kind_proxy_callable: u8,
 }
 
 /// The facts of the inline number paths of T1 S6 head 2 (the Value encoding, and the hint bits of
@@ -445,6 +460,12 @@ pub struct NumberFacts {
     pub nullish_hint: u32,
     /// CompareOp slot: an object on a side (with `nullish_hint`: null or undefined on the other).
     pub receiver_hint: u32,
+    /// CompareOp slot: boolean operands.
+    pub boolean_hint: u32,
+    /// CompareOp slot: symbol operands.
+    pub symbol_hint: u32,
+    /// CompareOp slot: mixed or other operands.
+    pub other_hint: u32,
 }
 
 /// The site word of the direct call (T1 S6 head 3): the operand of `RtEntries::call_frame`
@@ -475,4 +496,15 @@ pub struct GeneratorFacts {
     pub state_off: u32,
     /// The int32 Value bits for `STATE_EXECUTING` (`Value::int32(layout::GEN_STATE_EXECUTING)`).
     pub executing: u64,
+}
+
+/// The cell facts of an inline `LdaModuleVariable` (OBJECT_LAYOUT in `ep9_vm::layout`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ModuleFacts {
+    /// The kind id of a MODULE cell (`layout::KIND_MODULE`, 76).
+    pub kind: u8,
+    /// MODULE cell: its environment CONTEXT cell (`layout::MODULE_ENVIRONMENT`, 16).
+    pub environment: u32,
+    /// Module environment CONTEXT: the first module-cell box slot (`layout::MODULE_ENV_CELLS`, 3).
+    pub env_cells: u32,
 }

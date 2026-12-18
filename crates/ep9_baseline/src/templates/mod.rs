@@ -130,6 +130,17 @@ enum Cold {
         next: Label,
         miss: Label,
     },
+    /// A keyed store of a non-int32 Value into an Array's `ELEMENTS` cell (in T0; the int32 key
+    /// in T1; the old element already checked != hole): verifies the cached Shape in IC `word`
+    /// has a Values elements kind (`PACKED_ELEMENTS` or `HOLEY_ELEMENTS`) and runs the write
+    /// barrier on T0 when the accumulator is a cell, then jumps to `store`.
+    ElementsValue {
+        label: Label,
+        off: u32,
+        word: u32,
+        store: Label,
+        miss: Label,
+    },
     /// The poll of a `JumpLoop` that used up the budget.
     Poll {
         label: Label,
@@ -607,10 +618,13 @@ impl<'r, 'a> Emitter<'r, 'a> {
             | Opcode::LdaContextSlot
             | Opcode::LdaImmutableContextSlot
             | Opcode::LdaContextSlotStar
+            | Opcode::StaCurrentContextSlot
+            | Opcode::StaContextSlot
                 if !Self::context_inline(insn) =>
             {
                 Class::Family(Family::Access)
             }
+            Opcode::LdaModuleVariable if self.module_cell_slot(insn).is_none() => Class::Step,
             Opcode::GetKeyedProperty | Opcode::SetKeyedProperty => {
                 // A load reads no IC word.
                 let word = match insn.opcode {
@@ -735,6 +749,17 @@ impl<'r, 'a> Emitter<'r, 'a> {
                 self.ops.bind(label)?;
                 self.site(off)?;
                 self.doubles_block(store, next, miss)?;
+            }
+            Cold::ElementsValue {
+                label,
+                off,
+                word,
+                store,
+                miss,
+            } => {
+                self.ops.bind(label)?;
+                self.site(off)?;
+                self.elements_value_block(word, store, miss)?;
             }
             Cold::Poll {
                 label,

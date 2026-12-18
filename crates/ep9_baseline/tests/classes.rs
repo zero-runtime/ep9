@@ -117,6 +117,15 @@ fn the_inline_subset_is_named() {
         O::DefineNamedOwnProperty,
         O::SwitchOnSmi,
         O::SwitchOnGeneratorState,
+        O::PushContext,
+        O::PopContext,
+        O::LdaCurrentContext,
+        O::StaContextSlot,
+        O::StaCurrentContextSlot,
+        O::LdaModuleVariable,
+        O::TestReferenceEqual,
+        O::TestTypeOf,
+        O::JumpIfJSReceiver,
     ];
     let mut got: Vec<Opcode> = all()
         .into_iter()

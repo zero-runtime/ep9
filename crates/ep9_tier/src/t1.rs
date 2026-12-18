@@ -42,8 +42,8 @@ use core::sync::atomic::Ordering;
 use ep9_baseline::ops::{PolyFacts, SmiField, UnwindReg, UnwindRow};
 use ep9_baseline::{
     Arch, CallFrameFacts, CompileRequest, Control, DataReg, GeneratorFacts, HeapFacts, IcFacts,
-    LengthFacts, NumberFacts, ProtoFacts, RtEntries, StoreFacts, TestControls, Translation,
-    ValueBits, VmLayout, translate,
+    LengthFacts, ModuleFacts, NumberFacts, ProtoFacts, RtEntries, StoreFacts, TestControls,
+    Translation, ValueBits, VmLayout, translate,
 };
 use ep9_masm::{JitEnv, finalize_jit};
 use ep9_vm::layout;
@@ -379,6 +379,13 @@ pub(crate) fn layout() -> VmLayout {
             kind_elements_double: layout::KIND_ELEMENTS_DOUBLE,
             double_hole: layout::ELEMENTS_DOUBLE_HOLE,
             window_floor: layout::PROFILE_WINDOW_FLOOR as u64,
+            shape_counts: layout::SHAPE_COUNTS,
+            shape_elements_kind_shift: layout::SHAPE_ELEMENTS_KIND_SHIFT,
+            kind_symbol: layout::KIND_SYMBOL,
+            kind_bigint: layout::KIND_BIGINT,
+            kind_function: layout::KIND_FUNCTION,
+            kind_bound_function: layout::KIND_BOUND_FUNCTION,
+            kind_proxy_callable: layout::KIND_PROXY_CALLABLE,
         },
         number: NumberFacts {
             double_offset: Value::number(0.5).to_bits() - 0.5f64.to_bits(),
@@ -387,6 +394,9 @@ pub(crate) fn layout() -> VmLayout {
             compare_hint: layout::COMPARE_HINT_NUMBER,
             nullish_hint: layout::COMPARE_HINT_NULLISH,
             receiver_hint: layout::COMPARE_HINT_RECEIVER,
+            boolean_hint: layout::COMPARE_HINT_BOOLEAN,
+            symbol_hint: layout::COMPARE_HINT_SYMBOL,
+            other_hint: layout::COMPARE_HINT_OTHER,
         },
         length: LengthFacts {
             array: layout::SMI_ARRAY_LENGTH as u32,
@@ -413,6 +423,11 @@ pub(crate) fn layout() -> VmLayout {
             kind: layout::KIND_GENERATOR,
             state_off: layout::GEN_STATE,
             executing: Value::int32(layout::GEN_STATE_EXECUTING).to_bits(),
+        },
+        module: ModuleFacts {
+            kind: layout::KIND_MODULE,
+            environment: layout::MODULE_ENVIRONMENT,
+            env_cells: layout::MODULE_ENV_CELLS,
         },
     }
 }

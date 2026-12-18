@@ -608,3 +608,264 @@ fn switch_on_smi_variants_round_trip() {
         finalize_unit(&t.desc, &Unit).expect("finalizes");
     }
 }
+
+/// Round-trip coverage (A64 + X64, Form N + Form T) for the T1 Core Unblock bundle:
+/// base & derived class constructors (including `leave_at` at every offset), `truthy`,
+/// `TestTypeOf` (all 9 literals), `TestEqualStrict`, `TestReferenceEqual`, `JumpIfJSReceiver`
+/// (including `target == next`), context ops (`PushContext`, `PopContext`, `LdaCurrentContext`,
+/// `StaCurrentContextSlot`, `StaContextSlot` depths 1..=3), `LdaModuleVariable` (depths 0..=4),
+/// and `SetKeyedProperty` (`Cold::ElementsValue`).
+#[test]
+fn t1_core_unblock_round_trip() {
+    use ep9_bytecode::{
+        CodeKind, FunctionBuilder, FunctionFlags, FunctionId, FunctionKind, FunctionMeta,
+        Instructions, Opcode, TypeOfLiteral, UnitBuilder, UnitOptions,
+    };
+
+    // 1. Base & derived class constructors + R1 leave_at at every offset of derived ctor.
+    let u = unit(
+        "class Base { constructor(x) { this.x = x; } }
+         class Derived extends Base { constructor(x, y) { super(x); this.y = y; } }",
+    );
+    let mut saw_base = false;
+    let mut saw_derived = false;
+    for (i, f) in u.functions.iter().enumerate() {
+        let is_ctor = matches!(
+            f.kind,
+            FunctionKind::ClassConstructor | FunctionKind::DerivedConstructor
+        );
+        let flags = if is_ctor {
+            ep9_baseline::request::flags::CLASS_CONSTRUCTOR
+        } else {
+            0
+        };
+        check_function_round_trip(&format!("class fn {i}"), f, flags);
+        if f.kind == FunctionKind::DerivedConstructor {
+            saw_derived = true;
+            for insn in Instructions::new(&f.bytecode) {
+                let off = insn.expect("decodes").offset;
+                for arch in [Arch::A64, Arch::X64] {
+                    for control in [Control::Nested, Control::Threaded] {
+                        let mut r = request(f, arch, DataReg::Vector);
+                        r.flags = flags;
+                        r.control = control;
+                        r.tests.leave_at = Some(off);
+                        let t = translate(&r).unwrap_or_else(|e| {
+                            panic!("derived leave {arch:?} {control:?} {off}: {e:?}")
+                        });
+                        finalize_unit(&t.desc, &Unit).expect("finalizes");
+                    }
+                }
+            }
+        } else if f.kind == FunctionKind::ClassConstructor {
+            saw_base = true;
+        }
+    }
+    assert!(
+        saw_base && saw_derived,
+        "expected base and derived class constructors"
+    );
+
+    // 2. Direct bytecode builder for all 9 TypeOfLiteral values, TestReferenceEqual,
+    // JumpIfJSReceiver (both real jump and target == next), and LdaModuleVariable depths 0..=4.
+    let make_unit = |build: &dyn Fn(&mut FunctionBuilder)| {
+        let mut ub = UnitBuilder::new(
+            "",
+            UnitOptions {
+                code_kind: CodeKind::Script,
+                strict: false,
+                typescript: None,
+                engine_build_id: [0; 16],
+                embed_source: false,
+            },
+        );
+        ub.reserve(0, 2);
+        let mut entry = FunctionBuilder::new(FunctionMeta::entry(CodeKind::Script, false, 0));
+        entry.lda_undefined().return_();
+        let mut fb = FunctionBuilder::new(FunctionMeta {
+            kind: FunctionKind::Normal,
+            flags: FunctionFlags::SIMPLE_PARAMETERS,
+            name: Some("f".into()),
+            parent: Some(FunctionId(0)),
+            parameter_count: 2,
+            length: 2,
+            outer_scope: None,
+            source_start: 0,
+            source_end: 0,
+        });
+        build(&mut fb);
+        ub.set_function(FunctionId(0), entry.finish().expect("entry"));
+        ub.set_function(FunctionId(1), fb.finish().expect("f"));
+        ub.finish().expect("verified unit").functions[1].clone()
+    };
+
+    // All 9 TypeOfLiteral values (both standalone and fused with JumpIfTrue/JumpIfFalse).
+    let typeof_fn = make_unit(&|fb| {
+        let a0 = fb.parameter(0);
+        for (idx, lit) in [
+            TypeOfLiteral::Number,
+            TypeOfLiteral::String,
+            TypeOfLiteral::Symbol,
+            TypeOfLiteral::Boolean,
+            TypeOfLiteral::BigInt,
+            TypeOfLiteral::Undefined,
+            TypeOfLiteral::Function,
+            TypeOfLiteral::Object,
+            TypeOfLiteral::Other,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let hit = fb.new_label();
+            fb.ldar(a0).test_type_of(lit);
+            if idx % 2 == 0 {
+                fb.jump_if_true(hit);
+            } else {
+                fb.jump_if_false(hit);
+            }
+            fb.bind(hit);
+            fb.ldar(a0).test_type_of(lit);
+        }
+        fb.return_();
+    });
+    check_function_round_trip("all 9 TestTypeOf", &typeof_fn, 0);
+    for arch in [Arch::A64, Arch::X64] {
+        let t = translate(&request(&typeof_fn, arch, DataReg::Vector)).expect("translates");
+        assert_eq!(t.share.step, 0, "{arch:?}: TestTypeOf must have 0 step ops");
+        assert_eq!(
+            t.share.family, 0,
+            "{arch:?}: TestTypeOf must have 0 family ops"
+        );
+    }
+
+    // TestReferenceEqual + JumpIfJSReceiver (including jump target == next_offset).
+    let ref_recv_fn = make_unit(&|fb| {
+        let (a0, a1) = (fb.parameter(0), fb.parameter(1));
+        let is_recv = fb.new_label();
+        let next_lbl = fb.new_label();
+        let eq_lbl = fb.new_label();
+        fb.ldar(a0).jump_if_js_receiver(is_recv);
+        fb.ldar(a0).jump_if_js_receiver(next_lbl);
+        fb.bind(next_lbl);
+        fb.ldar(a1).test_reference_equal(a0).jump_if_true(eq_lbl);
+        fb.ldar(a1).test_reference_equal(a0);
+        fb.bind(eq_lbl);
+        fb.bind(is_recv);
+        fb.return_();
+    });
+    check_function_round_trip("TestReferenceEqual + JumpIfJSReceiver", &ref_recv_fn, 0);
+    for arch in [Arch::A64, Arch::X64] {
+        let t = translate(&request(&ref_recv_fn, arch, DataReg::Vector)).expect("translates");
+        assert_eq!(t.share.step, 0, "{arch:?}: ref/recv must have 0 step ops");
+        assert_eq!(
+            t.share.family, 0,
+            "{arch:?}: ref/recv must have 0 family ops"
+        );
+    }
+
+    // Context ops: PushContext, PopContext, LdaCurrentContext, StaCurrentContextSlot,
+    // StaContextSlot at depths 1, 2 (inline) and depth 3 (family_access).
+    let ctx_u = unit(
+        "function outer() {
+           let a = 1;
+           return function mid1() {
+             let b = 2; const g1 = () => b;
+             return function mid2() {
+               let c = 3; const g2 = () => c;
+               return function inner(v) {
+                 let d = 4; const g3 = () => d;
+                 d = v; c = v; b = v; a = v;
+                 return g1() + g2() + g3() + a;
+               };
+             };
+           };
+         }",
+    );
+    let inner_name = ep9_bytecode::UnitString::new("inner");
+    let inner = ctx_u
+        .functions
+        .iter()
+        .find(|f| f.name.is_some_and(|id| ctx_u.string(id) == &inner_name))
+        .expect("inner");
+    check_function_round_trip("context ops depths 0..=3", inner, 0);
+    let rt = common::layout().rt;
+    for arch in [Arch::A64, Arch::X64] {
+        let t = translate(&request(inner, arch, DataReg::Vector)).expect("translates");
+        let sta_ops: Vec<_> = Instructions::new(&inner.bytecode)
+            .map(|i| i.expect("decodes"))
+            .filter(|i| {
+                matches!(
+                    i.opcode,
+                    Opcode::StaCurrentContextSlot | Opcode::StaContextSlot
+                )
+            })
+            .collect();
+        assert!(
+            sta_ops.len() >= 4,
+            "expected depths 0..=3 stores: {sta_ops:?}"
+        );
+        for insn in sta_ops {
+            let depth = if insn.opcode == Opcode::StaCurrentContextSlot {
+                0
+            } else {
+                insn.operand(2)
+            };
+            // Depth 0..=2 have inline stores + miss block calling family_access; depth 3 is Class::Family.
+            assert!(
+                t.calls
+                    .iter()
+                    .any(|c| c.off == insn.offset && c.entry == rt.family_access),
+                "{arch:?} depth {depth}: expected family_access entry"
+            );
+        }
+    }
+
+    // LdaModuleVariable: real ES module (depths 0..=3 inline, depth 4 -> Class::Step).
+    let mod_u = ep9_frontend::compile_module(
+        "export let x = 1;
+         export function d0() { return x; }
+         export function d1() { let a = 1; const g = () => a; return x + g(); }
+         export function d4() {
+           let a = 1; const g1 = () => a;
+           return function () {
+             let b = 2; const g2 = () => b;
+             return function () {
+               let c = 3; const g3 = () => c;
+               return function () {
+                 let d = 4; const g4 = () => d;
+                 return x + g1() + g2() + g3() + g4();
+               };
+             };
+           };
+         }",
+    )
+    .expect("module compiles");
+    let mut saw_inline_mod = 0usize;
+    let mut saw_step_mod = 0usize;
+    for (i, f) in mod_u.functions.iter().enumerate() {
+        check_function_round_trip(&format!("module fn {i}"), f, 0);
+        for insn in Instructions::new(&f.bytecode).map(|x| x.expect("decodes")) {
+            if insn.opcode == Opcode::LdaModuleVariable {
+                if insn.operand(1) <= 3 {
+                    saw_inline_mod += 1;
+                } else {
+                    saw_step_mod += 1;
+                }
+            }
+        }
+    }
+    assert!(
+        saw_inline_mod > 0 && saw_step_mod > 0,
+        "expected inline ({saw_inline_mod}) and deep ({saw_step_mod}) LdaModuleVariable"
+    );
+
+    // SetKeyedProperty + TestEqualStrict + truthy round trip.
+    let keyed_u = unit(
+        "function f(a, i, v, x, y) {
+           a[i] = v;
+           if (x === y && !v) return a[i];
+           return v ? 1 : 0;
+         }",
+    );
+    check_function_round_trip("keyed + eq + truthy", &keyed_u.functions[1], 0);
+}
