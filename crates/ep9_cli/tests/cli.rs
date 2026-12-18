@@ -794,7 +794,7 @@ fn tier_in_a_build_with_no_t1() {
 }
 
 /// The `--stack-size` help: a RegExp needs 2 MiB or more. RX1 keeps a fixed amount of native
-/// stack free above the limit for each compile (768 KiB in release, 1 MiB in debug; H27), so at
+/// stack free above the limit for each compile (1 MiB in release and debug; H27), so at
 /// `--stack-size 1` every compile is a RangeError; at 2 the compile and the match run.
 #[test]
 fn a_regexp_runs_at_stack_size_2() {

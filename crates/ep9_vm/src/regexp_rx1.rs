@@ -113,10 +113,10 @@ const _: () = assert!(align_of::<Rx1Scratch>() == align_of::<Rx0Scratch>());
 #[cfg(debug_assertions)]
 pub(crate) const RX1_NATIVE_NEED: usize = 1 << 20;
 /// The native stack that an RX1 compile, or an exec that makes code, may use, in bytes, in a
-/// release build: more than the deepest of the probe test on ep9-arm64, 643,364 B (`alt-stars`,
-/// a group of 2 alternatives under `*`, 255 deep), with room for other targets.
+/// release build: more than the deepest of the probe test on Windows x64 MSVC, 800,390 B
+/// (`alt-captures /v`), and ep9-arm64, 643,364 B (`alt-stars`), with room for other targets.
 #[cfg(not(debug_assertions))]
-pub(crate) const RX1_NATIVE_NEED: usize = 768 << 10;
+pub(crate) const RX1_NATIVE_NEED: usize = 1 << 20;
 
 /// True when the native stack has [`RX1_NATIVE_NEED`] bytes above `Runtime::native_limit`:
 /// an RX1 compile, or an exec that makes code, may run here. Reads the stack pointer and the
