@@ -787,3 +787,55 @@ var stage = "before";"#,
         Ok((true, Some("before".to_string()), Some("again".to_string())))
     );
 }
+
+/// An uncompiled RegExp literal that exceeds the backend's nesting limit (256 in both RX0 and
+/// RX1) must still throw SyntaxError in `@@split` when `limit === 0` (step 10 constructs the
+/// splitter before step 13 returns `[]`), matching fast-paths-off.
+#[test]
+fn split_limit_zero_compiles_uncompiled_regexp_literal() {
+    let deep = format!("/{}{}/", "(".repeat(260), ")".repeat(260));
+    let src = format!(
+        "var r = {deep};\n\
+         var err = 'none';\n\
+         try {{ 'abc'.split(r, 0); }} catch (e) {{ err = e.name; }}\n\
+         var compiled = new RegExp('a');\n\
+         var zero = 'aba'.split(compiled, 0).length;\n\
+         print(err, zero);"
+    );
+    let eval = |on: bool| -> Result<Vec<String>, String> {
+        let src = src.clone();
+        std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(move || {
+                let unit = ep9_frontend::compile(
+                    &src,
+                    SourceOpts::script(Strictness::Sloppy),
+                    CompileOptions::default(),
+                )
+                .expect("deep literal parses");
+                let mut iso = Isolate::new(IsolateConfig {
+                    heap: HeapConfig::default(),
+                    builtins: Some(&ep9_builtins::TABLE),
+                    ..IsolateConfig::default()
+                })
+                .expect("an isolate");
+                iso.register_host_function("print", 1, print);
+                OUT.with(|o| o.borrow_mut().clear());
+                let r = iso.with_cx_checkpoint(|cx| {
+                    cx.set_human_fast_paths(on);
+                    let r = cx.run_script(unit, "deep.js").map(|_| ());
+                    cx.set_human_fast_paths(true);
+                    r
+                });
+                let out = OUT.with(|o| core::mem::take(&mut *o.borrow_mut()));
+                r.map(|_| out).map_err(|e| e.message)
+            })
+            .expect("thread")
+            .join()
+            .expect("no panic")
+    };
+    let fast = eval(true);
+    let slow = eval(false);
+    assert_eq!(fast, Ok(vec!["SyntaxError 0".to_string()]));
+    assert_eq!(fast, slow);
+}

@@ -959,6 +959,16 @@ fn try_split_direct<'s>(
         return Ok(None);
     };
     if lim == 0 {
+        // An uncompiled RegExp literal (`[[RegExpMatcher]]` slot 3 is undefined) may still
+        // fail Engine::compile (e.g. nesting/capture limits): fall back to
+        // Construct(%RegExp%, rx, newFlags) so step 10's SyntaxError still runs before step 13.
+        const SLOT_MATCHER: usize = 3;
+        if cx
+            .slot(rx, ObjectClass::RegExp, SLOT_MATCHER)?
+            .is_undefined()
+        {
+            return Ok(None);
+        }
         return Ok(Some(cx.new_array().value()));
     }
     if cx.string_len(s) == 0 {
@@ -1013,6 +1023,7 @@ fn split_search_loop<'s>(
         }
         p = e;
         for i in 1..=m.group_count() {
+            cx.poll_interrupt()?;
             let cap = match m.get(i) {
                 Some((from, to)) => substring(cx, s, from, to)?.value(),
                 None => Local::undefined(),
@@ -1224,13 +1235,13 @@ impl<'s> ReplaceTemplate<'s> {
     /// `TemplateCache::Parsed`, or `false` when the caller should stream directly.
     fn prepare_cached_parts(
         &mut self,
-        cx: &Cx<'s>,
+        cx: &mut Cx<'s>,
         flat_t: Local<'s, FlatStr>,
         capture_len: usize,
         has_named: bool,
-    ) -> bool {
+    ) -> JsResult<bool> {
         if !self.global {
-            return false;
+            return Ok(false);
         }
         let hit = match &self.cache {
             TemplateCache::Parsed {
@@ -1245,8 +1256,7 @@ impl<'s> ReplaceTemplate<'s> {
             TemplateCache::Empty => false,
         };
         if !hit {
-            self.cache = match parse_template_capped(cx.json_units(flat_t), capture_len, has_named)
-            {
+            self.cache = match parse_template_capped(cx, flat_t, capture_len, has_named)? {
                 Some(parts) => TemplateCache::Parsed {
                     capture_len,
                     has_named,
@@ -1258,7 +1268,7 @@ impl<'s> ReplaceTemplate<'s> {
                 },
             };
         }
-        matches!(self.cache, TemplateCache::Parsed { .. })
+        Ok(matches!(self.cache, TemplateCache::Parsed { .. }))
     }
 
     /// UTF-16 code units of the template (allocated only on the fallback `results` path).
@@ -1273,11 +1283,15 @@ impl<'s> ReplaceTemplate<'s> {
     }
 }
 
+/// Maximum code units coalesced into one `Part::Literal` chunk so multi-megabyte templates
+/// yield regularly to the caller's `poll_interrupt` loop.
+const MAX_LITERAL_CHUNK: usize = 65_536;
+
 /// Scans the next `GetSubstitution` (§22.1.3.19.1) part starting at `start` (`start < t.len()`),
-/// returning `(part, next_index)`. Coalesces maximal literal runs (including `$$` attached to
-/// the preceding literal and out-of-range `$n`/`$<`). `*has_gt` starts as `has_named` and is
-/// cleared once a `$<` search reaches the end without finding `'>'`, keeping templates with
-/// many unclosed `$<` linear (`O(t.len())`).
+/// returning `(part, next_index)`. Coalesces literal runs up to [`MAX_LITERAL_CHUNK`] units
+/// (including `$$` attached to the preceding literal and out-of-range `$n`/`$<`). `*has_gt`
+/// starts as `has_named` and is cleared once a `$<` search reaches the end without finding
+/// `'>'`, keeping templates with many unclosed `$<` linear (`O(t.len())`).
 fn next_template_part(
     t: JsStr<'_>,
     start: usize,
@@ -1289,6 +1303,9 @@ fn next_template_part(
     let len = t.len();
     let mut i = start;
     while i < len {
+        if i - start >= MAX_LITERAL_CHUNK {
+            return (Part::Literal(start, i), i);
+        }
         if t.at(i) != DOLLAR || i + 1 == len {
             i += 1;
             continue;
@@ -1336,7 +1353,16 @@ fn next_template_part(
             // `$<name>`: consumes up to `>` ONLY when `has_named` is true and `>` exists.
             0x3C => {
                 let gt = if *has_gt {
-                    let found = (i + 2..len).find(|&k| t.at(k) == u16::from(b'>'));
+                    let found = match t {
+                        JsStr::Latin1(b) => b[i + 2..]
+                            .iter()
+                            .position(|&c| c == b'>')
+                            .map(|d| i + 2 + d),
+                        JsStr::Utf16(w) => w[i + 2..]
+                            .iter()
+                            .position(|&c| c == u16::from(b'>'))
+                            .map(|d| i + 2 + d),
+                    };
                     if found.is_none() {
                         *has_gt = false;
                     }
@@ -1360,22 +1386,28 @@ fn next_template_part(
     (Part::Literal(start, len), len)
 }
 
-/// Parses `t` into at most `MAX_PARSED_PARTS` tokens; returns `None` if the cap is exceeded so
-/// callers stream directly without unbounded native memory allocation.
-fn parse_template_capped(t: JsStr<'_>, capture_len: usize, has_named: bool) -> Option<Vec<Part>> {
-    let len = t.len();
+/// Parses `flat_t` into at most `MAX_PARSED_PARTS` tokens; returns `None` if the cap is
+/// exceeded so callers stream directly without unbounded native memory allocation.
+fn parse_template_capped<'s>(
+    cx: &mut Cx<'s>,
+    flat_t: Local<'s, FlatStr>,
+    capture_len: usize,
+    has_named: bool,
+) -> JsResult<Option<Vec<Part>>> {
+    let len = cx.string_len(flat_t);
     let mut parts = Vec::new();
     let mut has_gt = has_named;
     let mut i = 0usize;
     while i < len {
+        cx.poll_interrupt()?;
         if parts.len() == MAX_PARSED_PARTS {
-            return None;
+            return Ok(None);
         }
-        let (part, next) = next_template_part(t, i, capture_len, &mut has_gt);
+        let (part, next) = next_template_part(cx.json_units(flat_t), i, capture_len, &mut has_gt);
         parts.push(part);
         i = next;
     }
-    Some(parts)
+    Ok(Some(parts))
 }
 
 /// Emits one template `part` into `accumulated`.
@@ -1449,7 +1481,7 @@ fn apply_record_template<'s>(
         if t_len > 0 {
             push_flat_slice(cx, accumulated, flat_t, 0, t_len)?;
         }
-    } else if template.prepare_cached_parts(cx, flat_t, m.group_count(), m.has_group_names()) {
+    } else if template.prepare_cached_parts(cx, flat_t, m.group_count(), m.has_group_names())? {
         let TemplateCache::Parsed { parts, .. } = &template.cache else {
             unreachable!("prepared parsed cache");
         };
