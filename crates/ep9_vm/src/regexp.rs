@@ -363,9 +363,9 @@ impl ProgramTable {
                 .try_borrow_mut()
                 .expect("the RegExp program table is borrowed across a GC point");
             t.sweep(|b| w.is_live(val(b)));
-            // Every collection ends the glue epoch (minor and major: a weak source runs at
-            // each), so no cached Value outlives a GC point that could free its cell.
-            t.glue.clear();
+            // Retain entries whose cells survived this collection and clear dead ones
+            // (RX-GLUE-EPOCH: the heap never moves cells, so live cached Values stay valid).
+            t.glue.sweep(|b| w.is_live(val(b)));
             realms
                 .try_borrow_mut()
                 .expect("the RegExp legacy state is borrowed across a GC point")
@@ -659,15 +659,15 @@ impl Glue {
         }
     }
 
-    /// Ends the epoch: every entry empty (the programs' `Rc`s are dropped). Not a GC point.
-    fn clear(&mut self) {
-        self.keys = [0; KEY_TEXTS.len()];
-        self.flag_texts.fill(0);
-        self.object = (0, 0);
-        self.match_shapes = (0, [0; 2]);
-        self.exec = None;
-        self.flags_fuse = None;
-        self.programs.fill(FastProgram::default());
+    /// Drops dead entries after marking and keeps live ones (RX-GLUE-EPOCH). Not a GC point.
+    fn sweep(&mut self, is_live: impl FnMut(u64) -> bool) {
+        self.sweep_live(is_live);
+    }
+
+    /// True if every cached non-zero cell in the glue passes `is_live` (tests).
+    #[cfg(test)]
+    fn all_live(&self, is_live: impl FnMut(u64) -> bool) -> bool {
+        self.all_live_impl(is_live)
     }
 
     /// Whether every entry is empty (tests).
@@ -942,7 +942,7 @@ fn result_shape(rt: &Runtime, values: [u64; 3], indices: Option<u64>) -> Option<
     for (k, &name) in keys.iter_mut().zip(&names).take(n) {
         *k = key(rt, name);
     }
-    let root = shape::initial_shape(rt, proto, kinds::ARRAY, 0);
+    let root = shape::initial_shape(rt, proto, kinds::ARRAY, n as u8);
     let packed = crate::elements::kind::PACKED_ELEMENTS;
     let mut s = shape::with_elements_kind(rt, root, packed)?;
     for (i, &k) in keys.iter().enumerate().take(n) {
@@ -955,6 +955,7 @@ fn result_shape(rt: &Runtime, values: [u64; 3], indices: Option<u64>) -> Option<
     }
     let fit = !shape::is_dictionary(s)
         && shape::count(s) == n
+        && usize::from(shape::capacity(s)) == n
         && shape::proto(s) == proto
         && shape::elements_kind(s) == packed
         && (0..n).all(|i| {
@@ -1017,9 +1018,8 @@ pub(crate) fn match_array(
     object::init(a, object::arr::LENGTH, int32_bits(n as i32));
     object::init(a, object::obj::ELEMENTS, e);
     let a = a.to_value().to_bits();
-    let count = shape::count(shape);
-    // GC point (the out-of-line field cell): `a` lives in this frame.
-    props::reserve_field(rt, a, shape, count - 1);
+    // RX-RESULT-INLINE: all 3 or 4 fields are in-object (no out-of-line SLOTS cell).
+    debug_assert_eq!(usize::from(shape::capacity(shape)), shape::count(shape));
     props::field_init(rt, a, shape, 0, index);
     props::field_init(rt, a, shape, 1, s);
     props::field_init(rt, a, shape, 2, UNDEFINED);
@@ -1063,7 +1063,7 @@ pub(crate) fn has_initial_flags(rt: &Runtime, rx: u64, getters: &[BuiltinId; 9])
         return false;
     }
     let s = shape::shape_of(rx);
-    if shape::is_dictionary(s) || shape::count(s) != 1 {
+    if shape::is_dictionary(s) || shape::count(s) != 1 || !is_last_index(rt, shape::key_at(s, 0)) {
         return false;
     }
     let proto = builtins::intrinsic(rt, IntrinsicId::RegExpPrototype);
@@ -1563,12 +1563,24 @@ fn same_realm_ctor(rt: &Runtime, re: u64) -> Option<u64> {
     (kinds::is_object(ctor) && object::slot_get(re, slot::REALM) == ctor).then_some(ctor)
 }
 
-/// Whether `re` (a RegExp object) has `[[LegacyFeaturesEnabled]]` true and was made in the
-/// current realm: the checks of RegExp.prototype.compile (legacy proposal, B.2.4.1 steps 3-6).
+/// Whether `re` (a RegExp object with initialized VM RegExp slots) has
+/// `[[LegacyFeaturesEnabled]]` true and was made in the current realm: the checks of
+/// RegExp.prototype.compile (legacy proposal, B.2.4.1 steps 3-6) and `RX-SPLIT-DIRECT`.
+/// Host-created `ObjectClass::RegExp` objects without full VM slots safely return `false`.
 pub(crate) fn legacy_features(rt: &Runtime, re: u64) -> bool {
-    is_regexp(re)
-        && int32_of(object::slot_get(re, slot::RECORD)) & slot::LEGACY != 0
-        && same_realm_ctor(rt, re).is_some()
+    if !is_regexp(re) || object::slot_count(re) != slot::COUNT {
+        return false;
+    }
+    let source = object::slot_get(re, slot::SOURCE);
+    let flags = object::slot_get(re, slot::FLAGS);
+    let record = object::slot_get(re, slot::RECORD);
+    let matcher = object::slot_get(re, slot::MATCHER);
+    if !kinds::is_string(source) || !kinds::is_string(flags) || !val(record).is_int32() {
+        return false;
+    }
+    let matcher_ok = matcher == UNDEFINED
+        || (val(matcher).is_int32() && rt.regexp_programs.owns(re, int32_of(matcher)));
+    matcher_ok && int32_of(record) & slot::LEGACY != 0 && same_realm_ctor(rt, re).is_some()
 }
 
 /// Sets `[[LegacyFeaturesEnabled]]` of the RegExp object `re` to false (RegExpAlloc for a
@@ -1679,6 +1691,110 @@ fn cut(rt: &Runtime, s: u64, from: usize, to: usize) -> u64 {
     // Copied out first: the view of a flat cell must not live across the allocation.
     let units: Vec<u16> = string::with_text(s, |t| (from..to).map(|i| t.at(i)).collect());
     string::new_string_utf16(rt, &units)
+}
+
+impl Glue {
+    /// Retains entries whose cached heap cells are live after marking and clears dead ones
+    /// (RX-GLUE-EPOCH). Cells in `ep9_heap` never move, so live atoms, shapes, flag texts,
+    /// functions, prototypes, realms and pattern strings keep their identity across minor and
+    /// major collections without keeping anything alive. Not a GC point.
+    fn sweep_live(&mut self, mut is_live: impl FnMut(u64) -> bool) {
+        for k in &mut self.keys {
+            if *k != 0 && !is_live(*k) {
+                *k = 0;
+            }
+        }
+        for t in self.flag_texts.iter_mut() {
+            if *t != 0 && !is_live(*t) {
+                *t = 0;
+            }
+        }
+        if self.object.1 != 0 && !(is_live(self.object.0) && is_live(self.object.1)) {
+            self.object = (0, 0);
+        }
+        if self.match_shapes.0 != 0 {
+            if !is_live(self.match_shapes.0) {
+                self.match_shapes = (0, [0; 2]);
+            } else {
+                for s in &mut self.match_shapes.1 {
+                    if *s != 0 && !is_live(*s) {
+                        *s = 0;
+                    }
+                }
+                if self.match_shapes.1 == [0; 2] {
+                    self.match_shapes.0 = 0;
+                }
+            }
+        }
+        if let Some((realm, _, func)) = self.exec
+            && !(is_live(realm) && is_live(func))
+        {
+            self.exec = None;
+        }
+        if let Some((proto, ref word)) = self.flags_fuse
+            && (!is_live(proto) || !word.intact())
+        {
+            self.flags_fuse = None;
+        }
+        for p in self.programs.iter_mut() {
+            if p.source != 0 && !is_live(p.source) {
+                *p = FastProgram::default();
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn all_live_impl(&self, mut is_live: impl FnMut(u64) -> bool) -> bool {
+        let keys_ok = self.keys.iter().all(|&k| k == 0 || is_live(k));
+        let flags_ok = self.flag_texts.iter().all(|&t| t == 0 || is_live(t));
+        let obj_ok = self.object.1 == 0 || (is_live(self.object.0) && is_live(self.object.1));
+        let shapes_ok = self.match_shapes.0 == 0
+            || (is_live(self.match_shapes.0)
+                && self.match_shapes.1.iter().all(|&s| s == 0 || is_live(s)));
+        let exec_ok = self
+            .exec
+            .is_none_or(|(realm, _, func)| is_live(realm) && is_live(func));
+        let fuse_ok = self
+            .flags_fuse
+            .as_ref()
+            .is_none_or(|(proto, word)| is_live(*proto) && word.intact());
+        let progs_ok = self
+            .programs
+            .iter()
+            .all(|p| p.source == 0 || is_live(p.source));
+        keys_ok && flags_ok && obj_ok && shapes_ok && exec_ok && fuse_ok && progs_ok
+    }
+}
+
+impl ProgramTable {
+    /// True if `index` is a valid live program table entry owned by `re`. Not a GC point.
+    fn owns(&self, re: u64, index: i32) -> bool {
+        let Ok(i) = usize::try_from(index) else {
+            return false;
+        };
+        let t = self.inner.borrow();
+        t.entries
+            .get(i)
+            .is_some_and(|e| e.owner == re && e.compiled.is_some())
+    }
+}
+
+#[cfg(test)]
+impl ProgramTable {
+    /// True if every cached cell in the glue is currently live in `rt.heap` (tests).
+    pub(crate) fn glue_all_live(&self, rt: &Runtime) -> bool {
+        self.glue()
+            .all_live(|b| !kinds::is_cell_bits(b) || rt.heap.is_cell(b as usize))
+    }
+
+    /// Number of non-empty program index entries currently cached in the glue (tests).
+    pub(crate) fn glue_program_count(&self) -> usize {
+        self.glue()
+            .programs
+            .iter()
+            .filter(|p| p.source != 0 && p.compiled.is_some())
+            .count()
+    }
 }
 
 #[cfg(test)]

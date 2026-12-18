@@ -63,9 +63,9 @@ pub(crate) fn substring<'s>(
     from: usize,
     to: usize,
 ) -> JsResult<Local<'s, JsString>> {
-    let mut units = Vec::with_capacity(to - from);
-    cx.regexp_push_units(s, from, to, &mut units);
-    cx.new_string_utf16(&units)
+    // Direct VM slice / short copy / 1-char atom: avoids a temporary Vec<u16> copy
+    // and UTF-16 widening/re-narrowing on Latin-1 subjects (RX-SLICE).
+    cx.substring(s, from, to)
 }
 
 /// `n` as a Number value (an int32 when it fits).

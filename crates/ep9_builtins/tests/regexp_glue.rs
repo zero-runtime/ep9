@@ -25,10 +25,44 @@ use std::cell::RefCell;
 use ep9_frontend::{CompileOptions, SourceOpts, Strictness};
 use ep9_heap::HeapConfig;
 use ep9_vm::abi::ObjectClass;
-use ep9_vm::{Args, Cx, IntrinsicId, Isolate, IsolateConfig, JsResult, Local};
+use ep9_vm::{Args, Cx, IntrinsicId, Isolate, IsolateConfig, JsResult, Local, TerminateHandle};
 
 thread_local! {
     static OUT: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static TERM: RefCell<Option<TerminateHandle>> = const { RefCell::new(None) };
+}
+
+/// `hostRegExp(pattern, flags, bits)`: a host-created `ObjectClass::RegExp` with initialized
+/// VM slots (`SOURCE`, `FLAGS`, `RECORD`, `MATCHER=undefined`, `REALM=undefined`) and
+/// `%RegExp.prototype%`, without a non-configurable `lastIndex`, so tests can install a
+/// `lastIndex` setter that fires AFTER `Cx::regexp_exec` succeeds and BEFORE
+/// `apply_record_template` runs.
+fn host_regexp<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let pat = cx.to_string(args.get(0))?;
+    let flg = cx.to_string(args.get(1))?;
+    let bits = cx.to_int32(args.get(2))?;
+    let proto = cx.intrinsic(IntrinsicId::RegExpPrototype).value();
+    let o = cx.new_object_with_slots(proto, ObjectClass::RegExp, 5);
+    cx.set_slot(o, ObjectClass::RegExp, 0, pat)?;
+    cx.set_slot(o, ObjectClass::RegExp, 1, flg)?;
+    cx.set_slot(o, ObjectClass::RegExp, 2, Local::int32(bits))?;
+    Ok(o.into())
+}
+
+/// `stop()`: requests termination of the current isolate; the next interrupt poll stops it.
+fn stop<'s>(
+    _cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    _args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    TERM.with(|t| t.borrow().as_ref().expect("TERM set").terminate());
+    Ok(Local::undefined())
 }
 
 /// `print(...args)`: ToString of each argument, joined by a space.
@@ -58,6 +92,30 @@ fn slot_regexp<'s>(
 ) -> JsResult<Local<'s>> {
     let proto = cx.intrinsic(IntrinsicId::RegExpPrototype);
     let o = cx.new_object_with_slots(proto, ObjectClass::RegExp, 0);
+    Ok(o.into())
+}
+
+/// `hostSourceRegExp(pattern, useProto, slots)`: a host-created `ObjectClass::RegExp` with
+/// `slots` internal slots (at least 1) and slot 0 (`SOURCE`) set to `pattern`, with either
+/// `%RegExp.prototype%` or `null` prototype (Codex round 1 finding 1).
+fn host_source_regexp<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let pat = cx.to_string(args.get(0))?;
+    let use_proto = cx.to_boolean(args.get(1));
+    let slots = cx.to_uint32(args.get(2))? as usize;
+    let proto = if use_proto {
+        cx.intrinsic(IntrinsicId::RegExpPrototype).value()
+    } else {
+        Local::null()
+    };
+    let o = cx.new_object_with_slots(proto, ObjectClass::RegExp, slots);
+    if slots > 0 {
+        cx.set_slot(o, ObjectClass::RegExp, 0, pat)?;
+    }
     Ok(o.into())
 }
 
@@ -95,6 +153,7 @@ fn run(src: &'static str, on: bool, stress: bool) -> (Result<Vec<String>, String
             .expect("an isolate");
             iso.register_host_function("print", 1, print);
             iso.register_host_function("slotRegExp", 0, slot_regexp);
+            iso.register_host_function("hostSourceRegExp", 3, host_source_regexp);
             OUT.with(|o| o.borrow_mut().clear());
             let _ = ep9_vm::internals::take_fastdiff_hits();
             let r = iso.with_cx_checkpoint(|cx| {
@@ -261,7 +320,9 @@ print(RegExp.prototype[Symbol.match].call(o, 'ab').join('|'));"#,
             "the builtin exec: test, match, replace, search, split",
             r#"print(/a/.test('ba'), 'xab'.match(/a(b)/).join(), 'aXa'.replace(/a/g, 'b'), 'xa'.search(/a/), 'a,b,,c'.split(/,/).join('|'), 'aba'.match(/a/g).join());"#,
             &["true ab,b bXb 1 a|b||c a,a"],
-            [8, 19, 14, 1],
+            // RX-SPLIT-DIRECT eliminates the 2 splitter/searcher RegExp allocations (8 -> 6)
+            // and checks @@match + exec via the glue (+2 regexp-method-get: 14 -> 16).
+            [6, 19, 16, 1],
         ),
         (
             "an own exec on the regexp is called",
@@ -461,4 +522,448 @@ print("x".split(q));"#;
         assert_eq!(out, Ok(want.clone()), "{what}");
         assert_eq!(got, [0; 4], "{what}: hits of {ROWS:?}");
     }
+}
+
+/// Regression tests for `RX-RESULT-INLINE` (in-object match array slots with & without `d`
+/// flag, extra properties, deletions, freezing, named groups), `RX-SPLIT-DIRECT` (zero RegExp
+/// allocs on unmodified `%RegExp%` splits, empty matches, unicode `u`/`v` surrogate pairs,
+/// `lim == 0`, object `limit` side effects, custom `@@species`/`flags`/`@@match`/`exec`
+/// fallbacks), and `RX-REPLACE-TEMPLATE` (pre-parsed `$` templates, Latin-1/UTF-16 widening,
+/// `$&`/`$``/`$'`/`$1`..`$99`/`$01`/`$$`/`$<name>`/duplicate named groups/undefined captures).
+/// Every output matches node; each case runs plain, under GC stress, and with fast paths off.
+#[test]
+fn rx_glue_fast_paths_match_node_on_inline_split_and_replace_edges() {
+    let cases: &[(&str, &str, &[&str], Option<u64>)] = &[
+        (
+            "RX-RESULT-INLINE: in-object fields with and without d flag, mutations and groups",
+            r#"var out = [];
+for (var i = 0; i < 4; i++) {
+  var m = /(a)(b)?/.exec("xab");
+  if (i === 0) { m.extra = 99; out.push(m.index, m.input, m.groups, m.extra, Object.keys(m).join()); }
+  if (i === 1) { delete m.input; out.push("input" in m, m.index, Object.keys(m).join()); }
+  if (i === 2) { delete m[0]; out.push(0 in m, m[1], m.index); }
+  if (i === 3) { Object.freeze(m); out.push(Object.isFrozen(m), m.index, m.input, m[1]); }
+}
+var md = /(a)(b)?/d.exec("xab");
+md.extra = 7;
+out.push(JSON.stringify(md.indices), md.extra, Object.keys(md).join());
+var md2 = /(a)(b)?/d.exec("xab");
+delete md2.indices;
+out.push("indices" in md2, md2.index, Object.keys(md2).join());
+var ng = /(?<k>a)(b)?/d.exec("xab");
+out.push(ng.groups.k, JSON.stringify(ng.indices.groups), Object.keys(ng).join());
+print(JSON.stringify(out));"#,
+            &[
+                r#"[1,"xab",null,99,"0,1,2,index,input,groups,extra",false,1,"0,1,2,index,groups",false,"a",1,true,1,"xab","a","[[1,3],[1,2],[2,3]]",7,"0,1,2,index,input,groups,indices,extra",false,1,"0,1,2,index,input,groups","a","{\"k\":[1,2]}","0,1,2,index,input,groups,indices"]"#,
+            ],
+            None,
+        ),
+        (
+            "RX-SPLIT-DIRECT: zero extra RegExp allocations on direct split",
+            r#"var re = /,/g;
+re.lastIndex = 5;
+var out = [];
+for (var i = 0; i < 5; i++) out.push("a,b,,c".split(re).join("|"));
+out.push(re.lastIndex, "".split(re).length, "a,b".split(re, 0).length, "a,b,c".split(re, 2).join("|"));
+print(out.join(" "));"#,
+            &["a|b||c a|b||c a|b||c a|b||c a|b||c 5 1 0 a|b"],
+            // Only the 1 literal `var re = /,/g` is allocated across 8 split calls.
+            Some(1),
+        ),
+        (
+            "RX-SPLIT-DIRECT: empty matches, unicode u/v pairs, lim=0, sticky and custom fallbacks",
+            r#"var out = [];
+var rg = /,/g; rg.lastIndex = 5;
+out.push("a,b,,c".split(rg).join("|"), rg.lastIndex);
+out.push("a1b2c".split(/(\d)(z)?/).map(String).join("|"));
+out.push("a\u{1F600}b".split(/(?:)/u).join("|"), "a\u{1F600}b".split(/(?:)/v).join("|"), "a\u{1F600}b".split(/(?:)/).length);
+out.push("abc".split(/a*/).join("|"), "abc".split(/$/).join("|"), "abc".split(/^/).join("|"));
+out.push(JSON.stringify("".split(/a/)), JSON.stringify("".split(/(?:)/)));
+"q".replace(/(q)/, "$1");
+out.push(JSON.stringify("".split(/(?:)/, 0)), RegExp.$1);
+out.push(JSON.stringify("a,b,c".split(/,/, 0)), JSON.stringify("a,b,c".split(/,/, 2)), JSON.stringify("a,b,c".split(/,/, 2.9)), JSON.stringify("a,b,c".split(/,/, NaN)), JSON.stringify("a,b,c".split(/,/, -1)));
+out.push("bab".split(/a/y).join("|"));
+var r = /a/;
+out.push("aba".split(r, { valueOf: function () { r.compile("b"); return 2; } }).join("|"));
+var log = [];
+var r2 = /a/;
+Object.defineProperty(r2, "flags", { get: function () { log.push("flags"); return "i"; } });
+out.push("bAb".split(r2).join("|"), log.join());
+log = [];
+var origMatch = RegExp.prototype[Symbol.match];
+Object.defineProperty(RegExp.prototype, Symbol.match, { get: function () { log.push("match-get"); return origMatch; }, configurable: true });
+out.push("a,b".split(/,/).join("|"), log.join());
+Object.defineProperty(RegExp.prototype, Symbol.match, { value: origMatch, writable: true, configurable: true });
+log = [];
+var origExec = RegExp.prototype.exec;
+RegExp.prototype.exec = function (s) { log.push("exec"); return origExec.call(this, s); };
+out.push("a,b".split(/,/).join("|"), log.length);
+RegExp.prototype.exec = origExec;
+class Sub extends RegExp { static get [Symbol.species]() { return RegExp; } }
+"a1b".split(new Sub("(\\d)"));
+out.push(RegExp.$1);
+print(JSON.stringify(out));"#,
+            &[
+                r#"["a|b||c",5,"a|1|undefined|b|2|undefined|c","a|😀|b","a|😀|b",4,"|b|c","abc","abc","[\"\"]","[]","[]","q","[]","[\"a\",\"b\"]","[\"a\",\"b\"]","[]","[\"a\",\"b\",\"c\"]","b|b","|b","b|b","flags","a|b","match-get","a|b",3,"1"]"#,
+            ],
+            None,
+        ),
+        (
+            "RX-REPLACE-TEMPLATE: all $ forms, Latin-1/UTF-16, named/duplicate groups, ropes",
+            r#"var out = [];
+out.push("a1b2".replace(/(\d)/g, "<$1>"), "a1b2".replace(/(\d)/g, "[$&|$`|$'|$$|$x|$]"));
+var r12 = /(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)(l)/;
+out.push("abcdefghijkl".replace(r12, "$1|$9|$10|$12|$01|$09|$00|$0|$13|$99|$123"));
+out.push("xa".replace(/(a)/, "$01|$10|$00|$0|$2|$9$1|$102|$012|$<a$1>|$<unclosed"));
+out.push("xa".replace(/a/, "$01|$0|$1|$<a$1>"));
+out.push("xab".replace(/(a)(z)?(b)/, "[$1|$2|$3|$02]"));
+out.push("2026-12".replace(/(?<y>\d+)-(?<m>\d+)/, "$<m>/$<y>|$<nope>|$<>|$<a$1>|$<unclosed"));
+out.push("ab".replace(/(?<x>a)|(?<x>b)/g, "[$<x>]"));
+out.push("ab".replace(/(?<x>a)?|(?<x>b)?/g, "[$<x>]"));
+out.push("a".replace(/(?<\u03b1>a)/, "[$<\u03b1>]"), "a".replace(/(?<\u{1d49c}>a)/u, "[$<\u{1d49c}>]"));
+out.push("\u03b1a\u03b2".replace(/(a)/g, "[$1]"), "xax".replace(/(a)/g, "\u03b1$1\u03b2"), "\u03b1a\u03b1".replace(/\u03b1/g, "b"));
+out.push("hello".replace(/z/g, "$1"), "hello".replace(/l/g, ""));
+var rope = "a".repeat(20) + "b" + "c".repeat(20);
+var rtpl = "$1" + "-".repeat(20) + "$&";
+out.push(rope.replace(/(b)/g, rtpl).length, rope.replace(/(b)/g, function (m, g1, pos) { return g1.toUpperCase() + pos; }).slice(18, 26));
+print(JSON.stringify(out));"#,
+            &[
+                r#"["a<1>b<2>","a[1|a|b2|$|$x|$]b[2|a1b||$|$x|$]","a|i|j|l|a|i|$00|$0|a3|i9|l3","xa|a0|$00|$0|$2|$9a|a02|a2|$<aa>|$<unclosed","x$01|$0|$1|$<a$1>","x[a||b|]","12/2026||||$<unclosed","[a][b]","[a][]b[]","[a]","[a]","α[a]β","xαaβx","bab","hello","heo",62,"aaB20ccc"]"#,
+            ],
+            None,
+        ),
+    ];
+    for &(name, src, want, expect_literals) in cases {
+        let want: Vec<String> = want.iter().map(|l| l.to_string()).collect();
+        let (out, got) = run(src, true, false);
+        assert_eq!(out, Ok(want.clone()), "{name}");
+        if let Some(n) = expect_literals {
+            assert_eq!(got[0], n, "{name}: regexp-literal hits");
+        }
+        let (out, got) = run(src, true, true);
+        assert_eq!(out, Ok(want.clone()), "{name}: GC stress");
+        if let Some(n) = expect_literals {
+            assert_eq!(got[0], n, "{name}: regexp-literal hits under GC stress");
+        }
+        let (out, got) = run(src, false, false);
+        assert_eq!(out, Ok(want), "{name}: fast paths off");
+        assert_eq!(got, [0; 4], "{name}: hits with fast paths off");
+    }
+}
+
+/// Codex round 1 finding 1: a host-created `ObjectClass::RegExp` receiver with only slot 0
+/// (`SOURCE`), 2 slots, or 5 uninitialized slots must fall back cleanly in `@@split` without
+/// panicking/aborting (including when `limit === 0`).
+#[test]
+fn split_handles_host_created_regexp_receivers_without_panicking() {
+    let src = r#"var a = hostSourceRegExp("a", false, 1);
+a.flags = "";
+print(RegExp.prototype[Symbol.split].call(a, "bab").join("|"), RegExp.prototype[Symbol.split].call(a, "bab", 0).length);
+var b = hostSourceRegExp("a", true, 1);
+Object.defineProperty(b, "flags", { value: "i" });
+print(RegExp.prototype[Symbol.split].call(b, "bAb").join("|"), RegExp.prototype[Symbol.split].call(b, "bAb", 0).length);
+var c = hostSourceRegExp("a", true, 5);
+c.lastIndex = 0;
+Object.defineProperty(c, "flags", { value: "" });
+print(RegExp.prototype[Symbol.split].call(c, "bab").join("|"), RegExp.prototype[Symbol.split].call(c, "bab", 0).length);
+var d = hostSourceRegExp("a", true, 2);
+Object.defineProperty(d, "flags", { value: "" });
+print(RegExp.prototype[Symbol.split].call(d, "bab").join("|"));"#;
+    let want: Vec<String> = ["b|b 0", "b|b 0", "b|b 0", "b|b"]
+        .map(String::from)
+        .to_vec();
+    for (on, stress, what) in [
+        (true, false, "plain"),
+        (true, true, "GC stress"),
+        (false, false, "fast paths off"),
+    ] {
+        let (out, _) = run(src, on, stress);
+        assert_eq!(out, Ok(want.clone()), "{what}");
+    }
+}
+
+/// Codex round 1 finding 2: a large replacement template exceeding `MAX_PARSED_PARTS` (4096)
+/// made of capture references that evaluate to empty text streams directly without unbounded
+/// native `Vec<Part>` allocation, both in global and non-global replace.
+#[test]
+fn replace_streams_large_templates_beyond_parsed_part_cap() {
+    let src = r#"var emptyCaps = "$1".repeat(20000);
+print(
+  "a".replace(/a|(b)/g, emptyCaps).length,
+  "a".replace(/a|(b)/, emptyCaps).length,
+  "aa".replace(/a|(b)/g, "x" + "$1".repeat(6000) + "$&"),
+  "ab".replace(/(?<k>a)|(?<k>b)/g, "$<missing>".repeat(5000) + "[$<k>]")
+);"#;
+    let want: Vec<String> = ["0 0 xaxa [a][b]"].map(String::from).to_vec();
+    for (on, stress, what) in [(true, false, "plain"), (false, false, "fast paths off")] {
+        let (out, _) = run(src, on, stress);
+        assert_eq!(out, Ok(want.clone()), "{what}");
+    }
+}
+
+/// Codex round 2 finding 2: named-capture templates on patterns with many capturing groups
+/// use a lazily built hash index (and per-match duplicate resolution cache) instead of
+/// quadratic `O(groups * refs)` linear scans, keep unclosed `$<` linear, and invalidate the
+/// index if `exec` or `lastIndex.valueOf` recompiles the RegExp between matches.
+#[test]
+fn replace_named_group_index_avoids_quadratic_scans_and_tracks_recompile() {
+    let src = r#"var out = [];
+var longName = "g" + "x".repeat(70);
+var pat = "(?<first>a)" + "()".repeat(198) + "(?<last>b)(?:" + "(?<dup>x)|(?<dup>y))(?<" + longName + ">z)(?<\u03b1>w)";
+var reG = new RegExp(pat, "g");
+var re1 = new RegExp(pat);
+var tpl = "$<missing>".repeat(5000) + "[$<first>|$<last>|$<dup>|$<" + longName + ">|$<\u03b1>]";
+out.push("abxzwabyzw".replace(reG, tpl));
+out.push("abxzw".replace(re1, tpl));
+var dupHit = "(?<d>x)|".repeat(40) + "(?<d>y)";
+out.push("y".replace(new RegExp(dupHit), "$<d>".repeat(5000)).length);
+var dupMiss = "(?<d>x)|".repeat(40) + "(?<e>y)";
+out.push("y".replace(new RegExp(dupMiss), "$<d>".repeat(5000) + "[$<e>]"));
+out.push("a".replace(/(?<n>a)/, "$<".repeat(5000)).length);
+var pads = "()".repeat(19);
+var n = 0;
+var rc = new RegExp(pads + "(?<p1>a)", "g");
+Object.defineProperty(rc, "exec", {
+  configurable: true,
+  get: function () {
+    n++;
+    if (n === 2) rc.compile(pads + "(?<p2>a)", "g");
+    return RegExp.prototype.exec;
+  }
+});
+out.push("aa".replace(rc, "[$<p1>|$<p2>]"));
+var calls = 0;
+var rc2 = new RegExp(pads + "(?<q1>a|)");
+Object.defineProperty(rc2, "flags", { configurable: true, value: "g" });
+Object.defineProperty(rc2, "exec", {
+  configurable: true,
+  get: function () {
+    delete rc2.exec;
+    delete rc2.flags;
+    rc2.lastIndex = {
+      valueOf: function () {
+        calls++;
+        if (calls === 2) rc2.compile(pads + "(?<q2>a)", "g");
+        return 0;
+      }
+    };
+    return RegExp.prototype.exec;
+  }
+});
+out.push("ba".replace(rc2, "[$<q1>|$<q2>]"));
+var unusedLong = "u" + "y".repeat(4000);
+var reOwn = new RegExp("(?<first>a)" + "()".repeat(198) + "(?<" + unusedLong + ">z)?", "g");
+reOwn.unrelatedProp = 1;
+out.push("a".repeat(200).replace(reOwn, "$<first>").length);
+print(JSON.stringify(out));"#;
+    let want: Vec<String> =
+        [r#"["[a|b|x|z|w][a|b|y|z|w]","[a|b|x|z|w]",5000,"[y]",10000,"[a|][|a]","[|]b[|a]",200]"#]
+            .map(String::from)
+            .to_vec();
+    for (on, stress, what) in [(true, false, "plain"), (false, false, "fast paths off")] {
+        let (out, _) = run(src, on, stress);
+        assert_eq!(out, Ok(want.clone()), "{what}");
+    }
+}
+
+/// Codex round 2 finding 2 + round 3 findings 1 & 2:
+/// - A large missing `$<name>` (Latin-1 or UTF-16) on a pattern with >16 captures rejects in
+///   O(1) by `max_name_len` without widening or native buffer allocation.
+/// - In-flight termination requested AFTER match 1 (via an `exec` getter returning builtin
+///   `exec` on match 2, after `ensure_bound` is cached) stops template processing inside
+///   `apply_record_template` for: (1) streaming `$<missing>` refs, (2) large literal
+///   scan/copy (`8 MiB`), and (3) huge unclosed `$<` search for `>`, leaving the isolate
+///   usable afterwards.
+#[test]
+fn replace_template_zero_alloc_large_missing_name_and_inflight_termination() {
+    // Part 1: large missing Latin-1 and UTF-16 capture names (>16 captures).
+    let src = r#"var re = new RegExp("(?<a>a)" + "()".repeat(20));
+var big = "x".repeat(4 * 1024 * 1024);
+var latin1 = "a".replace(re, "$<" + big + ">[$<a>]");
+var utf16 = "a".replace(re, "\u03b1$<" + big + ">[$<a>]");
+print(latin1, utf16);"#;
+    let want = vec!["[a] α[a]".to_string()];
+    for (on, what) in [(true, "plain"), (false, "fast paths off")] {
+        let (out, _) = run(src, on, false);
+        assert_eq!(out, Ok(want.clone()), "{what}");
+    }
+
+    // Part 2: deterministic in-flight termination armed AFTER Cx::regexp_exec succeeds (via a
+    // host RegExp's `lastIndex` setter firing when `builtin_match` stores `m.end()`), proving
+    // termination occurs exclusively inside template processing (never at matcher entry and
+    // never on a subsequent loop iteration: `armed === true`, `calls === stop_at`, `stage === 'before'`).
+    let cases = [
+        (
+            "streaming named refs",
+            r#"var re = hostRegExp("(?<a>a)" + "()".repeat(20), "g", 2);
+var tpl = "$<missing>".repeat(20000);"#,
+            "aa",
+            2,
+        ),
+        (
+            "cached large literal copy",
+            r#"var re = hostRegExp("(a)", "g", 2);
+var tpl = "b".repeat(8 * 1024 * 1024) + "$1";"#,
+            "aa",
+            2,
+        ),
+        (
+            "streaming large unclosed $< search for >",
+            r#"var re = hostRegExp("(?<a>a)", "g", 2);
+var tpl = "$<missing>".repeat(4200) + "$<" + "b".repeat(8 * 1024 * 1024);"#,
+            "aa",
+            2,
+        ),
+        (
+            "non-global large literal scan and copy",
+            r#"var re = hostRegExp("(a)", "y", 128);
+Object.defineProperty(re, "flags", { value: "" });
+var tpl = "b".repeat(8 * 1024 * 1024) + "$1";"#,
+            "a",
+            1,
+        ),
+        (
+            "chunked long capture-name hash and compare",
+            r#"var longName = "g" + "k".repeat(70000);
+var re = hostRegExp("(?<" + longName + ">a)" + "()".repeat(20), "g", 2);
+var tpl = ("$<" + longName + ">").repeat(200);"#,
+            "aa",
+            2,
+        ),
+    ];
+    for (label, setup_vars, subject, stop_at) in cases {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(move || {
+                let mut iso = Isolate::new(IsolateConfig {
+                    heap: HeapConfig::default(),
+                    builtins: Some(&ep9_builtins::TABLE),
+                    ..IsolateConfig::default()
+                })
+                .expect("an isolate");
+                TERM.with(|t| *t.borrow_mut() = Some(iso.terminate_handle()));
+                iso.register_host_function("stop", 0, stop);
+                iso.register_host_function("hostRegExp", 3, host_regexp);
+                let compile = |src: &str| {
+                    ep9_frontend::compile(
+                        src,
+                        SourceOpts::script(Strictness::Sloppy),
+                        CompileOptions::default(),
+                    )
+                    .expect("compiles")
+                };
+                let setup_src = format!(
+                    "{setup_vars}\n\
+                     var calls = 0;\n\
+                     var armed = false;\n\
+                     var li = 0;\n\
+                     Object.defineProperty(re, 'lastIndex', {{\n\
+                       get: function () {{ return li; }},\n\
+                       set: function (v) {{\n\
+                         li = v;\n\
+                         if (v === {stop_at}) {{ armed = true; stop(); }}\n\
+                       }}\n\
+                     }});\n\
+                     Object.defineProperty(re, 'exec', {{\n\
+                       get: function () {{\n\
+                         calls++;\n\
+                         return RegExp.prototype.exec;\n\
+                       }}\n\
+                     }});\n\
+                     var stage = 'before';"
+                );
+                iso.with_cx(|cx| cx.run_script(compile(&setup_src), "setup.js").map(|_| ()))
+                    .expect("setup runs");
+                let call_src = format!("var r = '{subject}'.replace(re, tpl); stage = 'reached';");
+                let r = iso.with_cx(|cx| cx.run_script(compile(&call_src), "call.js").map(|_| ()));
+                let terminated = r.is_err_and(|e| e.terminated);
+                let (before, armed, calls) = iso
+                    .with_cx(|cx| {
+                        let s = cx.global_binding("stage")?.map(|v| cx.display(v));
+                        let a = cx.global_binding("armed")?.map(|v| cx.display(v));
+                        let c = cx.global_binding("calls")?.map(|v| cx.display(v));
+                        Ok((s, a, c))
+                    })
+                    .expect("reads globals");
+                iso.with_cx(|cx| {
+                    cx.run_script(compile(r#"stage = "again";"#), "again.js")
+                        .map(|_| ())
+                })
+                .expect("isolate stays usable");
+                let after = iso
+                    .with_cx(|cx| {
+                        let v = cx.global_binding("stage")?;
+                        Ok(v.map(|v| cx.display(v)))
+                    })
+                    .expect("reads stage after");
+                TERM.with(|t| *t.borrow_mut() = None);
+                let _ = tx.send((terminated, before, armed, calls, after));
+            })
+            .expect("thread");
+        let got = rx.recv_timeout(std::time::Duration::from_secs(60));
+        assert_eq!(
+            got,
+            Ok((
+                true,
+                Some("before".to_string()),
+                Some("true".to_string()),
+                Some(stop_at.to_string()),
+                Some("again".to_string()),
+            )),
+            "{label}"
+        );
+    }
+}
+
+/// An uncompiled RegExp literal that exceeds the backend's nesting limit (256 in both RX0 and
+/// RX1) must still throw SyntaxError in `@@split` when `limit === 0` (step 10 constructs the
+/// splitter before step 13 returns `[]`), matching fast-paths-off.
+#[test]
+fn split_limit_zero_compiles_uncompiled_regexp_literal() {
+    let deep = format!("/{}{}/", "(".repeat(260), ")".repeat(260));
+    let src = format!(
+        "var r = {deep};\n\
+         var err = 'none';\n\
+         try {{ 'abc'.split(r, 0); }} catch (e) {{ err = e.name; }}\n\
+         var compiled = new RegExp('a');\n\
+         var zero = 'aba'.split(compiled, 0).length;\n\
+         print(err, zero);"
+    );
+    let eval = |on: bool| -> Result<Vec<String>, String> {
+        let src = src.clone();
+        std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(move || {
+                let unit = ep9_frontend::compile(
+                    &src,
+                    SourceOpts::script(Strictness::Sloppy),
+                    CompileOptions::default(),
+                )
+                .expect("deep literal parses");
+                let mut iso = Isolate::new(IsolateConfig {
+                    heap: HeapConfig::default(),
+                    builtins: Some(&ep9_builtins::TABLE),
+                    ..IsolateConfig::default()
+                })
+                .expect("an isolate");
+                iso.register_host_function("print", 1, print);
+                OUT.with(|o| o.borrow_mut().clear());
+                let r = iso.with_cx_checkpoint(|cx| {
+                    cx.set_human_fast_paths(on);
+                    let r = cx.run_script(unit, "deep.js").map(|_| ());
+                    cx.set_human_fast_paths(true);
+                    r
+                });
+                let out = OUT.with(|o| core::mem::take(&mut *o.borrow_mut()));
+                r.map(|_| out).map_err(|e| e.message)
+            })
+            .expect("thread")
+            .join()
+            .expect("no panic")
+    };
+    let fast = eval(true);
+    let slow = eval(false);
+    assert_eq!(fast, Ok(vec!["SyntaxError 0".to_string()]));
+    assert_eq!(fast, slow);
 }

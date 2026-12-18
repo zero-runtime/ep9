@@ -1991,3 +1991,51 @@ fn flat_unit_at_reads_each_flat_kind_as_the_view_does() {
     assert_flat_units(&mut iso, slice, "SLICED after a GC");
     assert_flat_units(&mut iso, rope, "a flattened CONS after a GC");
 }
+
+#[test]
+fn substring_of_one_latin1_unit_reuses_single_char_atom() {
+    for stress in [false, true] {
+        let mut iso = isolate(config(Dispatch::DEFAULT, stress));
+        let rt: &Runtime = &iso.rt;
+        let l1 = string::new_string_latin1(rt, b"abc\xe9xyz");
+        // 1-unit Latin-1 slice (ASCII and high Latin-1) returns the isolate's single_char atom.
+        let a1 = string::substring(rt, l1, 0, 1);
+        let a2 = string::substring(rt, l1, 0, 1);
+        assert_eq!(a1, string::single_char(rt, b'a'));
+        assert_eq!(a1, a2);
+        assert!(string::is_atom(a1));
+        assert_eq!(kinds::cell_kind(a1), kinds::SEQ_LATIN1.get());
+        let hi = string::substring(rt, l1, 3, 4);
+        assert_eq!(hi, string::single_char(rt, 0xe9));
+        assert!(string::is_atom(hi));
+        // UTF-16 parent: 1-unit <= 0xFF uses single_char atom; > 0xFF allocates SEQ_UTF16.
+        let u16s = string::new_string_utf16(rt, &[0x03b1, u16::from(b'a'), 0x03b2]);
+        let u_ascii = string::substring(rt, u16s, 1, 2);
+        assert_eq!(u_ascii, string::single_char(rt, b'a'));
+        assert!(string::is_atom(u_ascii));
+        let u_wide = string::substring(rt, u16s, 0, 1);
+        assert_eq!(kinds::cell_kind(u_wide), kinds::SEQ_UTF16.get());
+        assert!(string::equals_text(u_wide, JsStr::Utf16(&[0x03b1])));
+        // Full span of a 1-char non-atom returns the parent itself (identity preserved).
+        let single_non_atom = string::new_string_latin1(rt, b"z");
+        assert!(!string::is_atom(single_non_atom));
+        assert_eq!(
+            string::substring(rt, single_non_atom, 0, 1),
+            single_non_atom
+        );
+        // Rope (CONS) sliced to 1 Latin-1 unit returns the single_char atom too.
+        let r1 = string::new_string(rt, "0123456789");
+        let r2 = string::new_string(rt, "abcdefghij");
+        let rope = cat(rt, r1, r2);
+        assert_eq!(kinds::cell_kind(rope), kinds::CONS.get());
+        let from_rope = cx_substring(&mut iso, rope, 10, 11);
+        assert_eq!(from_rope, string::single_char(&iso.rt, b'a'));
+        assert_eq!(
+            cx_substring(&mut iso, l1, 2, 3),
+            string::single_char(&iso.rt, b'c')
+        );
+        iso.collect_garbage();
+        iso.verify_heap().unwrap();
+        atoms::verify(&iso.rt).unwrap();
+    }
+}

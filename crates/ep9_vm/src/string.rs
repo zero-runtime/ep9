@@ -899,12 +899,13 @@ fn new_cons(rt: &Runtime, first: u64, second: u64, len: usize) -> u64 {
 /// The substring `s[from..to]` (`from <= to <= str_len(s)`), for the String.prototype methods
 /// through `Cx::substring` (M5-P3 STR3). GC point. A result of at least [`MIN_SLICE_LENGTH`]
 /// code units is a SLICED cell over the flat parent (O(1) after the flatten; H19), a shorter
-/// one a copy. Two cases allocate nothing: the full span gives `s` itself (checked first, so
-/// an empty parent gives itself; a SEQ cell with no units can exist), and an empty span of a
-/// non-empty `s` gives the empty atom. A slice of a SLICED string points at the SEQ parent,
-/// never at another slice. A slice keeps its whole parent alive while it lives (as in V8), and
-/// a GC frees both after its last use. Panics on a range that is not inside `s` (a caller bug:
-/// the slice would read past its parent).
+/// one a copy (except a 1-unit Latin-1 slice, which reuses the isolate's single-char atom table
+/// via [`single_char`], RX-SLICE). Two cases allocate nothing: the full span gives `s` itself
+/// (checked first, so an empty parent gives itself; a SEQ cell with no units can exist), and an
+/// empty span of a non-empty `s` gives the empty atom. A slice of a SLICED string points at the
+/// SEQ parent, never at another slice. A slice keeps its whole parent alive while it lives (as
+/// in V8), and a GC frees both after its last use. Panics on a range that is not inside `s` (a
+/// caller bug: the slice would read past its parent).
 pub(crate) fn substring(rt: &Runtime, s: u64, from: usize, to: usize) -> u64 {
     let n = str_len(s);
     assert!(from <= to && to <= n, "substring {from}..{to} of {n} units");
@@ -918,11 +919,10 @@ pub(crate) fn substring(rt: &Runtime, s: u64, from: usize, to: usize) -> u64 {
     // GC point for a rope: `s` is in this frame.
     let f = flatten_rt(rt, s);
     if len < MIN_SLICE_LENGTH {
-        let r = match units(f) {
-            JsStr::Latin1(x) => new_string_latin1(rt, &x[from..to]),
-            JsStr::Utf16(x) => new_string_utf16(rt, &x[from..to]),
-        };
-        return r;
+        // Short slices copy, and 1-unit Latin-1 slices reuse the single-char atom table
+        // (RX-SLICE) without allocating a new string cell (`short_substring` lives at the
+        // end of this file so the ADR-cited lines below do not move).
+        return short_substring(rt, f, from, to);
     }
     let (parent, off) = if cell_kind(f) == kind::SLICED.get() {
         let c = cell(f);
@@ -1614,5 +1614,24 @@ pub(crate) fn view_seq_first<'c>(cx: &'c Cx, s: u64) -> JsStr<'c> {
         1 => seq_units(cell(s), false),
         2 => seq_units(cell(s), true),
         _ => view(cx, s),
+    }
+}
+
+/// A short substring (`1 <= to - from < MIN_SLICE_LENGTH`) of the flat string `f` (RX-SLICE):
+/// 1-unit Latin-1 slices reuse the isolate's single-char atom table (`single_char`) with no
+/// allocation after first use; 1-unit UTF-16 slices above 0xFF allocate a 1-unit `SEQ_UTF16`
+/// directly; longer short slices copy into a new `SEQ` cell. GC point.
+#[inline]
+fn short_substring(rt: &Runtime, f: u64, from: usize, to: usize) -> u64 {
+    if to - from == 1 {
+        let u = units(f).at(from);
+        return match u8::try_from(u) {
+            Ok(c) => single_char(rt, c),
+            Err(_) => new_seq_utf16(rt, &[u]),
+        };
+    }
+    match units(f) {
+        JsStr::Latin1(x) => new_string_latin1(rt, &x[from..to]),
+        JsStr::Utf16(x) => new_string_utf16(rt, &x[from..to]),
     }
 }
