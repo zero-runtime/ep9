@@ -10,7 +10,7 @@
 //!     CompileRequest (the form of the table, DataReg::Vector) -> ep9_baseline::translate  refusal 1-7
 //!     Held::take                                                                     8 STATE
 //!       unwind rows -> UnwindSpec                                                    11 WRITE
-//!       space.reserve                                                                9 SPACE
+//!       held.reserve                                                                 9 SPACE
 //!       finalize_jit at the reserved address                                         10 FINALIZE
 //!       write + close, register_unwind                                               11 WRITE
 //!       publish_form (D6: registry, profiler no-op, slot last)                       12 PUBLISH
@@ -64,7 +64,7 @@ const HOST: Arch = Arch::X64;
 /// Refusal: `Held::take` failed (no code chunk: the process code range is full, or the slot
 /// holds the state of another tier manager).
 pub(crate) const CAUSE_STATE: u8 = ep9_baseline::Refusal::LAST_CAUSE + 1;
-/// Refusal: the code space of the isolate is full (`CodeSpace::reserve`, H38-Q4).
+/// Refusal: the code space of the isolate is full (`IsolateTier::reserve`, H38-Q4).
 pub(crate) const CAUSE_SPACE: u8 = CAUSE_STATE + 1;
 /// Refusal: `finalize_jit` failed.
 pub(crate) const CAUSE_FINALIZE: u8 = CAUSE_SPACE + 1;
@@ -221,7 +221,7 @@ fn place(
     count_text(t);
     let spec = unwind_spec(&t.unwind).ok_or(CAUSE_WRITE)?;
     let len = t.desc.text.len();
-    let reserved = held.space().reserve(len, spec).map_err(|_| {
+    let reserved = held.reserve(len, spec).map_err(|_| {
         REFUSED_TEXT.fetch_add(len as u64, Ordering::Relaxed);
         CAUSE_SPACE
     })?;
@@ -558,9 +558,7 @@ mod tests {
     //! (`crate::permit::grant_for_tests`); the permit test P4 runs its child in a new process.
 
     use super::*;
-    #[cfg(all(not(debug_assertions), not(windows)))]
-    use crate::exec::exec_options_for;
-    use crate::exec::{TierFlags, exec_options, report};
+    use crate::exec::{TierFlags, exec_options, exec_options_for, report};
     use ep9_vm::tier::TierStart;
     use ep9_vm::{ExecOptions, Isolate, IsolateConfig, Preset};
     use std::cell::Cell;
@@ -1616,9 +1614,126 @@ mod tests {
         );
     }
 
+    /// Generates a script with `count` functions `f0..f{count-1}`, each carrying `loads` cold
+    /// named property loads so its T1 text is large while execution stays fast. `f_i` calls
+    /// `f_{i+1}` (wrapping from `f_{count-1}` back to `f0`) so a single chain crosses every
+    /// chunk boundary. Uses `o.zero` and `step` for control flow so `LdaSmi` tag tweaks only
+    /// perturb the returned `5` / thrown `77`.
+    fn multi_chunk_script(count: usize, loads: usize) -> String {
+        let mut src = String::from("function sink() {}\n");
+        let cold: String = (0..loads)
+            .collect::<Vec<_>>()
+            .chunks(4)
+            .map(|c| {
+                let args: Vec<String> = c.iter().map(|i| format!("o.p{i}")).collect();
+                format!("sink({});", args.join(", "))
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        for i in 0..count {
+            let next = (i + 1) % count;
+            let throw_arm = if i + 1 == count {
+                " if (depth < o.zero) throw 77;"
+            } else {
+                ""
+            };
+            src.push_str(&format!(
+                "function f{i}(o, depth, step) {{ if (o.cold) {{ {cold} }}{throw_arm} if (depth === o.zero) return 5; return 5 + f{next}(o, depth - step, step); }}\n"
+            ));
+        }
+        src.push_str("const fs = [");
+        for i in 0..count {
+            src.push_str(&format!("f{i},"));
+        }
+        src.push_str(
+            "];\n\
+             const o = { cold: 0, zero: 0 };\n\
+             let r = 0;\n\
+             for (const g of fs) r = (r + g(o, 0, 1)) | 0;\n\
+             for (let i = 0; i < 120; i++) r = (r + f0(o, 0, 1)) | 0;\n\
+             r = (r + f0(o, 60, 1)) | 0;\n\
+             try { f0(o, -1, 1); } catch (e) { r = (r + e) | 0; }\n\
+             r;",
+        );
+        src
+    }
+
+    thread_local! {
+        static TEST_CAP: Cell<usize> = const { Cell::new(crate::vm::ISOLATE_CODE_CAP) };
+        static SEEN_CHUNKS: std::cell::RefCell<Vec<core::ops::Range<usize>>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+        static SEEN_COMMITTED: Cell<usize> = const { Cell::new(0) };
+        static SEEN_FNS: std::cell::RefCell<Vec<(u32, usize)>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+        static TAG_ONLY_FN: Cell<Option<u32>> = const { Cell::new(None) };
+    }
+
+    /// Hook wrapper that pre-seeds the isolate tier slot with a capped [`IsolateTier`],
+    /// optionally tags a single function id with `int32_tag |= 2` (for negative controls),
+    /// and records the isolate's chunk ranges and compiled function locations.
+    fn capped_offer(cx: &mut TierCx<'_>, f: FunctionRef<'_>, control: Control) {
+        if cx.state().is_none() {
+            let cap = TEST_CAP.get();
+            *cx.state() = Some(Box::new(
+                crate::vm::IsolateTier::new_with_cap(cap).expect("capped tier state"),
+            ));
+        }
+        let before_used: Vec<usize> = cx
+            .state()
+            .as_deref()
+            .and_then(|s| s.downcast_ref::<crate::vm::IsolateTier>())
+            .map(|t| t.spaces().iter().map(|s| s.used()).collect())
+            .unwrap_or_default();
+        let was_idle = f.tier().state() == TierState::Idle;
+        if TAG_ONLY_FN.get() == Some(f.function_id()) {
+            tagged(cx, f, control);
+        } else {
+            offer(cx, f, control);
+        }
+        if let Some(tier) = cx
+            .state()
+            .as_deref()
+            .and_then(|s| s.downcast_ref::<crate::vm::IsolateTier>())
+        {
+            let ranges: Vec<_> = tier.spaces().iter().map(|s| s.chunk_range()).collect();
+            SEEN_COMMITTED.set(tier.committed());
+            SEEN_CHUNKS.with(|c| *c.borrow_mut() = ranges);
+            if was_idle && f.tier().state() == TierState::Installed {
+                let placed = tier
+                    .spaces()
+                    .iter()
+                    .enumerate()
+                    .find(|&(i, s)| i >= before_used.len() || s.used() > before_used[i])
+                    .map(|(i, _)| i)
+                    .expect("newly installed function must have consumed space in a chunk");
+                SEEN_FNS.with(|v| v.borrow_mut().push((f.function_id(), placed)));
+            }
+        }
+    }
+
+    fn capped_hooks(dispatch: Dispatch) -> &'static TierHooks {
+        static N: TierHooks = TierHooks {
+            on_hot: |cx, f, _| capped_offer(cx, f, Control::Nested),
+            on_osr: |_, _, _| 0,
+            on_invalidate: |_, _| {},
+        };
+        static T: TierHooks = TierHooks {
+            on_hot: |cx, f, _| capped_offer(cx, f, Control::Threaded),
+            on_osr: |_, _, _| 0,
+            on_invalidate: |_, _| {},
+        };
+        match control_for(dispatch) {
+            Control::Nested => &N,
+            Control::Threaded => &T,
+        }
+    }
+
     #[test]
     fn a_full_space_refuses_and_runs_t0() {
         let _l = lock();
+        let cause = usize::from(CAUSE_SPACE);
+        // 1. Single-chunk cap: refuses once chunk 0 (CHUNK_LEN) fills and runs refused functions
+        //    in T0.
         let mut src = String::new();
         let n = 3000;
         for i in 0..n {
@@ -1631,17 +1746,195 @@ mod tests {
             src.push_str(&format!("f{i},"));
         }
         src.push_str("];\nlet r = 0; for (let k = 0; k < 2; k++) { for (const g of fs) r = (r + g(k)) | 0; } r;");
-        let cause = usize::from(CAUSE_SPACE);
-        let before = report();
-        let (want, got) = t0_and(FORCE, &src);
-        let after = report();
+        let want = {
+            let src = src.clone();
+            guarded(move || run(ExecOptions::jit(), &src))
+        };
         assert!(matches!(want, Ok(Some(_))), "T0 gives {want:?}");
+        let before = report();
+        let (got, chunks, committed) = {
+            let src = src.clone();
+            guarded(move || {
+                TEST_CAP.set(crate::vm::CHUNK_LEN);
+                TAG_ONLY_FN.set(None);
+                SEEN_CHUNKS.with(|c| c.borrow_mut().clear());
+                SEEN_FNS.with(|v| v.borrow_mut().clear());
+                SEEN_COMMITTED.set(0);
+                let exec = ExecOptions::jit()
+                    .tier_hooks(capped_hooks(Dispatch::DEFAULT), TierStart::FirstEntry);
+                let got = run(exec, &src);
+                (
+                    got,
+                    SEEN_CHUNKS.with(|c| c.borrow().len()),
+                    SEEN_COMMITTED.get(),
+                )
+            })
+        };
+        let after = report();
         assert_eq!(got, want);
+        assert_eq!(chunks, 1, "capped at 1 chunk");
+        assert_eq!(committed, crate::vm::CHUNK_LEN);
         assert!(
             after.refused[cause] > before.refused[cause],
             "no refusal with cause {cause} (space full): {before} -> {after}"
         );
         assert!(after.compiled > before.compiled, "{before} -> {after}");
+
+        // 2. Two-chunk cap (1 MiB): grows from chunk 0 -> chunk 1, executes compiled code from
+        //    both chunks, then refuses with CAUSE_SPACE at the cap and falls back to T0.
+        let fat = multi_chunk_script(28, 220);
+        let want = {
+            let fat = fat.clone();
+            guarded(move || run(ExecOptions::jit(), &fat))
+        };
+        assert!(matches!(want, Ok(Some(_))), "T0 gives {want:?}");
+        let before = report();
+        let (got, chunks, committed) = {
+            let fat = fat.clone();
+            guarded(move || {
+                TEST_CAP.set(2 * crate::vm::CHUNK_LEN);
+                TAG_ONLY_FN.set(None);
+                SEEN_CHUNKS.with(|c| c.borrow_mut().clear());
+                SEEN_FNS.with(|v| v.borrow_mut().clear());
+                SEEN_COMMITTED.set(0);
+                let exec = ExecOptions::jit()
+                    .tier_hooks(capped_hooks(Dispatch::DEFAULT), TierStart::FirstEntry);
+                let got = run(exec, &fat);
+                (
+                    got,
+                    SEEN_CHUNKS.with(|c| c.borrow().len()),
+                    SEEN_COMMITTED.get(),
+                )
+            })
+        };
+        let after = report();
+        assert_eq!(got, want);
+        assert_eq!(chunks, 2, "grew to chunk 1 before hitting the 2-chunk cap");
+        assert_eq!(committed, 2 * crate::vm::CHUNK_LEN);
+        assert!(
+            after.refused[cause] > before.refused[cause],
+            "no refusal with cause {cause} at 2-chunk cap: {before} -> {after}"
+        );
+        assert!(after.compiled > before.compiled, "{before} -> {after}");
+    }
+
+    /// Multi-chunk growth across chunk 0 -> chunk 1 -> chunk 2 using the default
+    /// `ISOLATE_CODE_CAP`, executing compiled functions across every chunk boundary under both
+    /// Form N (`Dispatch::Match`) and Form T direct calls (`Dispatch::Sibling` on unix), plus
+    /// cross-chunk exception unwinding and per-chunk negative controls proving compiled T1 code
+    /// in chunk 0, chunk 1, and chunk 2 all executed.
+    #[test]
+    fn multi_chunk_growth_and_cross_chunk_calls() {
+        let _l = lock();
+        let count = 24;
+        let src = multi_chunk_script(count, 240);
+        let cause = usize::from(CAUSE_SPACE);
+        for dispatch in [Dispatch::Match, Dispatch::Sibling] {
+            let want = {
+                let src = src.clone();
+                guarded(move || run_under(dispatch, ExecOptions::jit(), &src))
+            };
+            assert!(
+                matches!(want, Ok(Some(_))),
+                "{dispatch:?}: T0 gives {want:?}"
+            );
+            // Real library hook (uncapped, ISOLATE_CODE_CAP = 16 MiB).
+            let exec = exec_options_for(Preset::JIT, FORCE, dispatch).expect("T1 in this build");
+            let before = report();
+            let got = {
+                let src = src.clone();
+                guarded(move || run_under(dispatch, exec, &src))
+            };
+            let after = report();
+            assert_eq!(got, want, "{dispatch:?}: T1 matches T0 across chunks");
+            assert_eq!(
+                after.refused[cause], before.refused[cause],
+                "{dispatch:?}: unexpected CAUSE_SPACE refusal: {before} -> {after}"
+            );
+            assert!(
+                after.compiled - before.compiled >= count as u64,
+                "{dispatch:?}: expected all {count} functions compiled: {before} -> {after}"
+            );
+            assert!(
+                after.text - before.text > 2 * (crate::vm::CHUNK_LEN as u64),
+                "{dispatch:?}: expected > 1 MiB text across >= 3 chunks: {before} -> {after}"
+            );
+
+            // Inspect chunks and function placement across chunk 0, chunk 1, chunk 2.
+            let (got_inspected, chunks, committed, fns) = {
+                let src = src.clone();
+                guarded(move || {
+                    TEST_CAP.set(crate::vm::ISOLATE_CODE_CAP);
+                    TAG_ONLY_FN.set(None);
+                    SEEN_CHUNKS.with(|c| c.borrow_mut().clear());
+                    SEEN_FNS.with(|v| v.borrow_mut().clear());
+                    SEEN_COMMITTED.set(0);
+                    let exec = ExecOptions::jit()
+                        .tier_hooks(capped_hooks(dispatch), TierStart::FirstEntry);
+                    let got = run_under(dispatch, exec, &src);
+                    (
+                        got,
+                        SEEN_CHUNKS.with(|c| c.borrow().clone()),
+                        SEEN_COMMITTED.get(),
+                        SEEN_FNS.with(|v| v.borrow().clone()),
+                    )
+                })
+            };
+            assert_eq!(got_inspected, want, "{dispatch:?}: inspected run");
+            assert!(
+                chunks.len() >= 3,
+                "{dispatch:?}: expected >= 3 chunks, got {} (committed={committed})",
+                chunks.len()
+            );
+            assert!(
+                (3 * crate::vm::CHUNK_LEN..=crate::vm::ISOLATE_CODE_CAP).contains(&committed),
+                "{dispatch:?}: committed={committed}"
+            );
+            for (i, a) in chunks.iter().enumerate() {
+                for (j, b) in chunks.iter().enumerate().skip(i + 1) {
+                    assert!(
+                        a.end <= b.start || b.end <= a.start,
+                        "{dispatch:?}: chunks {i} ({a:x?}) and {j} ({b:x?}) overlap"
+                    );
+                }
+            }
+            // Pick one compiled function from chunk 0, one from chunk 1, and one from chunk 2+
+            // (excluding script 0 and sink 1: f0..f23 are ids 2..=25).
+            let fn_in = |chunk_idx: usize| -> u32 {
+                fns.iter()
+                    .find(|&&(id, ci)| id >= 2 && ci == chunk_idx)
+                    .map(|&(id, _)| id)
+                    .unwrap_or_else(|| {
+                        panic!("{dispatch:?}: no compiled f_i in chunk {chunk_idx}: {fns:?}")
+                    })
+            };
+            let id_chunk0 = fn_in(0);
+            let id_chunk1 = fn_in(1);
+            let id_chunk2 = fn_in(2);
+
+            // Negative controls: tag a single function in chunk 0, chunk 1, and chunk 2 in
+            // turn with `int32_tag |= 2` (`return 5` -> `7`) while all other functions use the
+            // real layout. A shifted result in each run proves compiled T1 code in that chunk
+            // actually executed in the cross-chunk call chain.
+            for (label, id) in [
+                ("chunk 0", id_chunk0),
+                ("chunk 1", id_chunk1),
+                ("chunk 2", id_chunk2),
+            ] {
+                let src = src.clone();
+                let got_tagged = guarded(move || {
+                    TEST_CAP.set(crate::vm::ISOLATE_CODE_CAP);
+                    TAG_ONLY_FN.set(Some(id));
+                    let exec = ExecOptions::jit()
+                        .tier_hooks(capped_hooks(dispatch), TierStart::FirstEntry);
+                    run_under(dispatch, exec, &src)
+                });
+                assert_ne!(
+                    got_tagged, want,
+                    "{dispatch:?}: tagged function {id} in {label} must shift result from T0"
+                );
+            }
+        }
     }
 
     /// The 2 limits of the library fit each other on both targets: a function with more named

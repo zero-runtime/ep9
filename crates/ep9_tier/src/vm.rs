@@ -23,15 +23,23 @@ use ep9_platform::CodeRange;
 use ep9_vm::DispatchKind;
 use ep9_vm::tier::{CodeForm, FunctionRef, InstallRefused, Registered, TierCx};
 
-use crate::space::{CodeSpace, PublishSink, Published, Unwound};
+use crate::space::{CodeSpace, PublishSink, Published, Reserved, UnwindSpec, Unwound};
 
-/// The bytes of the code chunk of one isolate: a multiple of the page size and of the
-/// allocation granularity on every host (16 KiB, 64 KiB). The process code range has 128 MiB,
-/// so 256 isolates can hold a chunk at a time. A full space refuses the next object (H38-Q4).
-/// The number is from the T1 S6 size report (aarch64, `--tier-report`): the most text of 4
-/// v8-v7 kernels is 145,636 bytes with `--tier=baseline` (raytrace), and the rule is 2 times
-/// that, up to a power of 2. The forced tier filled 256 KiB on raytrace.
+/// The initial and default growth chunk size of one isolate: a multiple of the page size and
+/// of the allocation granularity on every host (16 KiB, 64 KiB). The process code range has
+/// 128 MiB, so 256 small isolates can hold a chunk at a time. An isolate grows on demand up
+/// to [`ISOLATE_CODE_CAP`]; once full, it refuses the next object (H38-Q4). The number is
+/// from the T1 S6 size report (aarch64, `--tier-report`): the most text of 4 v8-v7 kernels
+/// is 145,636 bytes with `--tier=baseline` (raytrace), doubled up to a power of 2.
 pub const CHUNK_LEN: usize = 512 << 10;
+
+/// Maximum code memory one isolate may commit across all its chunks (16 MiB).
+///
+/// An isolate starts with one chunk of [`CHUNK_LEN`] bytes (no extra RSS or Windows commit
+/// charge for small isolates) and allocates additional chunks from [`CodeRange::process`] on
+/// demand up to this cap (8 full-cap isolates, or 256 small isolates, fit in the 128 MiB
+/// process code range).
+pub const ISOLATE_CODE_CAP: usize = 16 << 20;
 
 /// What the tier manager of one isolate counts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -43,42 +51,143 @@ pub struct Counts {
     pub refused: u64,
 }
 
-/// The tier state of one isolate, in its tier slot (`TierCx::state`): the code space, which
-/// owns the isolate's chunk of the process code range, and the counts. It drops with the
-/// isolate, after `Cx`, when no code of the isolate runs (`ep9_vm` `tier.rs`): the unwind
-/// registrations, then the code memory, then the chunk (its pages go back to the range).
+/// The tier state of one isolate, in its tier slot (`TierCx::state`): the code spaces owning
+/// the isolate's chunks of the process code range (starting with one [`CHUNK_LEN`] chunk and
+/// growing on demand up to [`ISOLATE_CODE_CAP`]), and the counts. It drops with the isolate,
+/// after `Cx`, when no code of the isolate runs (`ep9_vm` `tier.rs`): for each space, the
+/// unwind registrations, then the code memory, then the chunk (all pages go back to the
+/// range).
 ///
-/// A drop while the thread panics leaks the space. A hook that panics before [`Held::take`]
+/// A drop while the thread panics leaks every space. A hook that panics before [`Held::take`]
 /// or after [`Held::put_back`] unwinds out of the VM's sample call, which holds the state out
 /// of the slot for the hook call, so the state drops while the isolate lives and a dispatch
-/// slot may name code in its space; an embedder can catch the panic and call that code. Only a
-/// build that unwinds gets there (debug and test builds; the release profile aborts, H23).
+/// slot may name code in any of its spaces; an embedder can catch the panic and call that
+/// code. Only a build that unwinds gets there (debug and test builds; the release profile
+/// aborts, H23).
 #[derive(Debug)]
 pub struct IsolateTier {
     /// Dropped by `Drop for IsolateTier` only when the thread does not panic.
-    space: ManuallyDrop<CodeSpace>,
+    /// Always contains at least one [`CodeSpace`].
+    spaces: ManuallyDrop<Vec<CodeSpace>>,
+    /// Total bytes committed across all chunks in `spaces`.
+    committed: usize,
+    /// Maximum bytes this isolate may commit across all chunks in `spaces`.
+    cap: usize,
     counts: Counts,
 }
 
 impl IsolateTier {
-    /// A state with a new code space of [`CHUNK_LEN`] bytes from the process code range.
+    /// A state with one initial code space of [`CHUNK_LEN`] bytes from the process code range
+    /// and growth cap [`ISOLATE_CODE_CAP`].
     pub fn new() -> io::Result<IsolateTier> {
+        Self::with_cap(ISOLATE_CODE_CAP)
+    }
+
+    /// A state with growth cap `cap` bytes. The initial chunk is `min(CHUNK_LEN, cap)`
+    /// rounded down to whole pages (at least one page).
+    fn with_cap(cap: usize) -> io::Result<IsolateTier> {
+        let ps = ep9_platform::page_size();
+        let cap_pages = cap - (cap % ps);
+        if cap_pages == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the isolate code cap must be at least one page",
+            ));
+        }
+        let default_chunk = CHUNK_LEN.checked_next_multiple_of(ps).unwrap_or(cap_pages);
+        let initial = default_chunk.min(cap_pages);
         let range = CodeRange::process().map_err(io::Error::other)?;
-        let space = CodeSpace::new(range.alloc(CHUNK_LEN)?)?;
+        let space = CodeSpace::new(range.alloc(initial)?)?;
+        let committed = space.capacity();
         Ok(IsolateTier {
-            space: ManuallyDrop::new(space),
+            spaces: ManuallyDrop::new(vec![space]),
+            committed,
+            cap,
             counts: Counts::default(),
         })
     }
 
-    /// The code space.
-    pub fn space(&mut self) -> &mut CodeSpace {
-        &mut self.space
+    /// Creates a tier state with a custom code-memory cap for deterministic tests.
+    #[cfg(test)]
+    pub(crate) fn new_with_cap(cap: usize) -> io::Result<IsolateTier> {
+        Self::with_cap(cap)
     }
 
-    /// The code space, to read.
+    /// Reserves room for one object of `text_len` bytes with `unwind`, growing on demand by
+    /// allocating another chunk from [`CodeRange::process`] up to this isolate's cap.
+    ///
+    /// Checks existing chunks newest-first so common sequential allocations stay in the latest
+    /// chunk while leftover space in earlier chunks is still reused after an oversized object.
+    /// Errors: `InvalidInput` for `text_len == 0`; `OutOfMemory` when no existing chunk fits
+    /// and allocating another chunk would exceed the cap or the process code range is full.
+    pub fn reserve(&mut self, text_len: usize, unwind: UnwindSpec) -> io::Result<Reserved<'_>> {
+        if text_len == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "an object needs a non-empty text",
+            ));
+        }
+        if let Some(idx) = self.spaces.iter().rposition(|s| s.fits(text_len, &unwind)) {
+            return self.spaces[idx].reserve(text_len, unwind);
+        }
+        let needed = CodeSpace::min_chunk_len(text_len, &unwind).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::OutOfMemory,
+                "the object does not fit the isolate code cap",
+            )
+        })?;
+        let ps = ep9_platform::page_size();
+        let remaining = self.cap.saturating_sub(self.committed);
+        let budget_pages = remaining - (remaining % ps);
+        if needed > budget_pages {
+            return Err(io::Error::new(
+                io::ErrorKind::OutOfMemory,
+                "the isolate code cap is full",
+            ));
+        }
+        let default_chunk = CHUNK_LEN
+            .checked_next_multiple_of(ps)
+            .unwrap_or(budget_pages);
+        let chunk_len = needed.max(default_chunk).min(budget_pages);
+        let range = CodeRange::process().map_err(io::Error::other)?;
+        let space = CodeSpace::new(range.alloc(chunk_len)?)?;
+        let actual_len = space.capacity();
+        debug_assert_eq!(actual_len, chunk_len);
+        self.spaces.push(space);
+        self.committed += actual_len;
+        self.spaces
+            .last_mut()
+            .expect("IsolateTier holds at least one CodeSpace")
+            .reserve(text_len, unwind)
+    }
+
+    /// The active (most recently allocated) code space.
+    pub fn space(&mut self) -> &mut CodeSpace {
+        self.spaces
+            .last_mut()
+            .expect("IsolateTier holds at least one CodeSpace")
+    }
+
+    /// The active (most recently allocated) code space, to read.
     pub fn code_space(&self) -> &CodeSpace {
-        &self.space
+        self.spaces
+            .last()
+            .expect("IsolateTier holds at least one CodeSpace")
+    }
+
+    /// All code spaces owned by this isolate, in allocation order.
+    pub fn spaces(&self) -> &[CodeSpace] {
+        &self.spaces
+    }
+
+    /// Total bytes committed across all code spaces of this isolate.
+    pub fn committed(&self) -> usize {
+        self.committed
+    }
+
+    /// Maximum bytes this isolate may commit across all its code spaces.
+    pub fn cap(&self) -> usize {
+        self.cap
     }
 
     /// The counts.
@@ -96,11 +205,12 @@ impl IsolateTier {
 }
 
 impl Drop for IsolateTier {
-    /// Drops the space, or leaks it while the thread panics (the doc of [`IsolateTier`]).
+    /// Drops all code spaces, or leaks them while the thread panics (the doc of
+    /// [`IsolateTier`]).
     fn drop(&mut self) {
         if !std::thread::panicking() {
-            // SAFETY: this is the one drop of `space`; nothing reads the field after it.
-            unsafe { ManuallyDrop::drop(&mut self.space) }
+            // SAFETY: this is the one drop of `spaces`; nothing reads the field after it.
+            unsafe { ManuallyDrop::drop(&mut self.spaces) }
         }
     }
 }
@@ -149,6 +259,12 @@ impl Held {
             return;
         }
         *slot = self.0.take().map(|t| t as Box<dyn core::any::Any>);
+    }
+
+    /// Forwards to [`IsolateTier::reserve`]: reserves room for one object, growing the
+    /// isolate's code chunks on demand up to its cap.
+    pub fn reserve(&mut self, text_len: usize, unwind: UnwindSpec) -> io::Result<Reserved<'_>> {
+        (**self).reserve(text_len, unwind)
     }
 }
 
@@ -323,4 +439,167 @@ pub unsafe fn publish_form<'t: 'r, 'r>(
             Some(r) => PublishError::Refused(r),
             None => PublishError::Sink(e),
         })
+}
+
+#[cfg(all(
+    test,
+    any(
+        all(unix, any(target_arch = "aarch64", target_arch = "x86_64")),
+        all(windows, target_arch = "x86_64")
+    )
+))]
+mod tests {
+    use super::*;
+    use ep9_platform::page_size;
+
+    fn dummy_unwind() -> UnwindSpec {
+        #[cfg(unix)]
+        {
+            // SAFETY: these unit tests only test chunk allocation and reservation bounds; no
+            // unwind info is registered or executed.
+            unsafe { UnwindSpec::cfi(ep9_platform::unwind::cfi::CfiProgram::new()) }
+        }
+        #[cfg(windows)]
+        {
+            // SAFETY: these unit tests only test chunk allocation and reservation bounds; no
+            // unwind info is registered or executed.
+            unsafe { UnwindSpec::win64(vec![0u8; 8]) }
+        }
+    }
+
+    #[test]
+    fn default_starts_with_one_chunk_and_full_cap() {
+        let tier = IsolateTier::new().expect("default tier");
+        assert_eq!(tier.spaces().len(), 1);
+        assert_eq!(tier.committed(), CHUNK_LEN);
+        assert_eq!(tier.cap(), ISOLATE_CODE_CAP);
+        assert_eq!(tier.code_space().capacity(), CHUNK_LEN);
+    }
+
+    #[test]
+    fn cap_below_one_page_is_rejected() {
+        let ps = page_size();
+        for cap in [0, 1, ps - 1] {
+            let err = IsolateTier::new_with_cap(cap).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "cap={cap}");
+        }
+    }
+
+    #[test]
+    fn reserve_invalid_and_overflow_do_not_grow() {
+        let mut tier = IsolateTier::new_with_cap(2 * CHUNK_LEN).expect("tier");
+        let unwind = dummy_unwind();
+        assert_eq!(
+            tier.reserve(0, unwind.clone()).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(tier.spaces().len(), 1);
+        assert_eq!(tier.committed(), CHUNK_LEN);
+
+        for huge in [usize::MAX, usize::MAX - 3, ISOLATE_CODE_CAP + 1] {
+            assert_eq!(
+                tier.reserve(huge, unwind.clone()).unwrap_err().kind(),
+                io::ErrorKind::OutOfMemory,
+                "huge={huge:#x}"
+            );
+            assert_eq!(tier.spaces().len(), 1);
+            assert_eq!(tier.committed(), CHUNK_LEN);
+        }
+    }
+
+    #[test]
+    fn oversized_reservation_allocates_exact_pages_and_reuses_remaining_space() {
+        let ps = page_size();
+        let unwind = dummy_unwind();
+        let mut tier = IsolateTier::new_with_cap(3 * CHUNK_LEN).expect("tier");
+
+        // Take a small object in chunk 0, leaving most of chunk 0 free.
+        let r0_addr = tier
+            .reserve(64, unwind.clone())
+            .expect("chunk 0 small")
+            .addr();
+        let chunk0 = tier.spaces()[0].chunk_range();
+        assert!(chunk0.contains(&r0_addr));
+        assert_eq!(tier.spaces().len(), 1);
+
+        // Reserve a single object larger than CHUNK_LEN (but <= remaining cap).
+        let big_len = CHUNK_LEN + 1;
+        let expected_chunk1 = CodeSpace::min_chunk_len(big_len, &unwind).expect("min_chunk_len");
+        assert!(expected_chunk1 > CHUNK_LEN);
+        assert_eq!(expected_chunk1 % ps, 0);
+
+        let big_addr = tier
+            .reserve(big_len, unwind.clone())
+            .expect("oversized reservation succeeds")
+            .addr();
+        assert_eq!(tier.spaces().len(), 2);
+        assert_eq!(tier.committed(), CHUNK_LEN + expected_chunk1);
+        let chunk1 = tier.spaces()[1].chunk_range();
+        assert_eq!(chunk1.len(), expected_chunk1);
+        assert!(chunk1.contains(&big_addr));
+        assert!(chunk0.end <= chunk1.start || chunk1.end <= chunk0.start);
+
+        // A subsequent small reservation reuses remaining space in chunk 1 without growing.
+        let small_addr = tier
+            .reserve(64, unwind.clone())
+            .expect("small reservation reuses remaining tail")
+            .addr();
+        assert_eq!(tier.spaces().len(), 2);
+        assert!(chunk1.contains(&small_addr));
+
+        // A medium reservation too large for chunk 1's small tail reuses chunk 0's free room
+        // instead of allocating chunk 2.
+        let medium_addr = tier
+            .reserve(256 << 10, unwind.clone())
+            .expect("medium reservation reuses chunk 0")
+            .addr();
+        assert_eq!(tier.spaces().len(), 2);
+        assert!(chunk0.contains(&medium_addr));
+
+        // An object larger than the remaining cap budget fails cleanly without growing.
+        let remaining_cap = tier.cap() - tier.committed();
+        assert_eq!(
+            tier.reserve(remaining_cap + 1, unwind.clone())
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::OutOfMemory
+        );
+        assert_eq!(tier.spaces().len(), 2);
+    }
+
+    #[test]
+    fn cap_clamps_final_chunk_and_refuses_when_full() {
+        let ps = page_size();
+        let unwind = dummy_unwind();
+        let cap = 2 * CHUNK_LEN + 2 * ps;
+        let mut tier = IsolateTier::new_with_cap(cap).expect("tier");
+
+        // Fill chunk 0 completely, leaving less than 1 object of room.
+        let fill0 = CHUNK_LEN - 32;
+        tier.reserve(fill0, unwind.clone()).expect("fill chunk 0");
+        assert_eq!(tier.spaces().len(), 1);
+
+        // Next large object triggers chunk 1 (CHUNK_LEN).
+        tier.reserve(fill0, unwind.clone()).expect("fill chunk 1");
+        assert_eq!(tier.spaces().len(), 2);
+        assert_eq!(tier.committed(), 2 * CHUNK_LEN);
+
+        // Next reservation triggers chunk 2 clamped to the remaining `2 * ps` cap budget.
+        let r2_addr = tier
+            .reserve(ps + 64, unwind.clone())
+            .expect("clamped tail chunk")
+            .addr();
+        assert_eq!(tier.spaces().len(), 3);
+        assert_eq!(tier.spaces()[2].capacity(), 2 * ps);
+        assert_eq!(tier.committed(), cap);
+        assert!(tier.spaces()[2].chunk_range().contains(&r2_addr));
+
+        // Exceeding the remaining room in all 3 chunks now refuses with OutOfMemory.
+        assert_eq!(
+            tier.reserve(ps, unwind.clone()).unwrap_err().kind(),
+            io::ErrorKind::OutOfMemory
+        );
+        assert_eq!(tier.spaces().len(), 3);
+        assert_eq!(tier.committed(), cap);
+    }
 }
