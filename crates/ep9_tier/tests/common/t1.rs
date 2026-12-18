@@ -16,8 +16,8 @@ use std::cell::RefCell;
 use ep9_baseline::ops::{PolyFacts, SmiField, UnwindReg, UnwindRow};
 use ep9_baseline::{
     Arch, CallFrameFacts, CompileRequest, Control, DataReg, GeneratorFacts, HeapFacts, IcFacts,
-    LengthFacts, NumberFacts, ProtoFacts, RtEntries, StoreFacts, TestControls, ValueBits, VmLayout,
-    translate,
+    LengthFacts, ModuleFacts, NumberFacts, ProtoFacts, RtEntries, StoreFacts, TestControls,
+    ValueBits, VmLayout, translate,
 };
 use ep9_masm::{JitEnv, finalize_jit};
 use ep9_tier::{Held, UnwindSpec};
@@ -232,6 +232,13 @@ pub fn layout() -> VmLayout {
             kind_elements_double: l::KIND_ELEMENTS_DOUBLE,
             double_hole: l::ELEMENTS_DOUBLE_HOLE,
             window_floor: l::PROFILE_WINDOW_FLOOR as u64,
+            shape_counts: l::SHAPE_COUNTS,
+            shape_elements_kind_shift: l::SHAPE_ELEMENTS_KIND_SHIFT,
+            kind_symbol: l::KIND_SYMBOL,
+            kind_bigint: l::KIND_BIGINT,
+            kind_function: l::KIND_FUNCTION,
+            kind_bound_function: l::KIND_BOUND_FUNCTION,
+            kind_proxy_callable: l::KIND_PROXY_CALLABLE,
         },
         number: NumberFacts {
             double_offset: Value::number(0.5).to_bits() - 0.5f64.to_bits(),
@@ -240,6 +247,9 @@ pub fn layout() -> VmLayout {
             compare_hint: l::COMPARE_HINT_NUMBER,
             nullish_hint: l::COMPARE_HINT_NULLISH,
             receiver_hint: l::COMPARE_HINT_RECEIVER,
+            boolean_hint: l::COMPARE_HINT_BOOLEAN,
+            symbol_hint: l::COMPARE_HINT_SYMBOL,
+            other_hint: l::COMPARE_HINT_OTHER,
         },
         length: LengthFacts {
             array: l::SMI_ARRAY_LENGTH as u32,
@@ -266,6 +276,11 @@ pub fn layout() -> VmLayout {
             kind: l::KIND_GENERATOR,
             state_off: l::GEN_STATE,
             executing: Value::int32(l::GEN_STATE_EXECUTING).to_bits(),
+        },
+        module: ModuleFacts {
+            kind: l::KIND_MODULE,
+            environment: l::MODULE_ENVIRONMENT,
+            env_cells: l::MODULE_ENV_CELLS,
         },
     }
 }

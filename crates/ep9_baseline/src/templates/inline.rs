@@ -87,6 +87,19 @@ impl Emitter<'_, '_> {
             O::JumpIfUndefined => self.jump_if(insn, &[v.undefined], Cc::Eq)?,
             O::JumpIfNotUndefined => self.jump_if(insn, &[v.undefined], Cc::Ne)?,
             O::JumpIfUndefinedOrNull => self.jump_if(insn, &[v.undefined, v.null], Cc::Eq)?,
+            O::JumpIfJSReceiver => {
+                let to = self.jump_label(insn)?;
+                let next = self.label(insn.next_offset())?;
+                self.ops.is_cell(R::Acc, v.not_cell_mask, next)?;
+                self.ops.kind_outside(
+                    R::Acc,
+                    l.heap.kind_off,
+                    l.heap.kind_object,
+                    l.heap.kind_object_last,
+                    next,
+                )?;
+                self.ops.jmp(to)?;
+            }
             O::JumpLoop => {
                 let target = insn.jump_target().ok_or(Refusal::Bytecode(off))?;
                 let slot = Self::slot_operand(insn)?;
@@ -112,15 +125,40 @@ impl Emitter<'_, '_> {
                 self.truthy(insn, miss, yes, no)?;
             }
             O::LdaConstant => self.constant(insn)?,
+            O::PushContext => {
+                let save = self.slot(insn.operand(0));
+                self.ops.ld(R::T0, Base::Fp, i64::from(l.heap.fp_context))?;
+                self.ops.st_slot(R::T0, save)?;
+                self.ops
+                    .st(R::Acc, Base::Fp, i64::from(l.heap.fp_context))?;
+            }
+            O::PopContext => {
+                let ctx = self.slot(insn.operand(0));
+                self.ops.ld_slot(R::T0, ctx)?;
+                self.ops.st(R::T0, Base::Fp, i64::from(l.heap.fp_context))?;
+            }
+            O::LdaCurrentContext => {
+                self.ops
+                    .ld(R::Acc, Base::Fp, i64::from(l.heap.fp_context))?;
+            }
             O::LdaCurrentContextSlot
             | O::LdaImmutableCurrentContextSlot
             | O::LdaCurrentContextSlotStar
             | O::LdaContextSlot
             | O::LdaImmutableContextSlot
             | O::LdaContextSlotStar => self.context_load(insn, miss)?,
+            O::StaCurrentContextSlot | O::StaContextSlot => self.context_store(insn, miss)?,
+            O::LdaModuleVariable => self.module_load(insn, miss)?,
             O::LogicalNot | O::TestNull | O::ToBooleanLogicalNot | O::ThrowReferenceErrorIfHole => {
                 self.acc_test(insn, miss)?
             }
+            O::TestReferenceEqual => {
+                let s = self.slot(insn.operand(0));
+                self.ops.ld_slot(R::T0, s)?;
+                self.ops.cmp(R::T0, R::Acc)?;
+                self.bool_result(insn, Cc::Eq)?;
+            }
+            O::TestTypeOf => self.test_type_of(insn)?,
             O::ToNumeric | O::ToNumber => {
                 self.int32_acc(miss, insn)?;
             }
@@ -352,6 +390,15 @@ pub(crate) const TEMPLATED: &[Opcode] = &[
     Opcode::DefineNamedOwnProperty,
     Opcode::SwitchOnSmi,
     Opcode::SwitchOnGeneratorState,
+    Opcode::PushContext,
+    Opcode::PopContext,
+    Opcode::LdaCurrentContext,
+    Opcode::StaCurrentContextSlot,
+    Opcode::StaContextSlot,
+    Opcode::LdaModuleVariable,
+    Opcode::TestReferenceEqual,
+    Opcode::TestTypeOf,
+    Opcode::JumpIfJSReceiver,
 ];
 
 #[cfg(test)]

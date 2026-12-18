@@ -17,7 +17,7 @@ mod common;
 
 use common::{
     ASYNC_SWITCH, CONTEXT_LOADS, CORPUS, GLOBAL_LOADS, IC_CELL_MAX, IC_SITES_MAX, IC_STATES,
-    IC_STORES, INT32, Jit, KEYED_ELEMENTS, NUMBER_EDGES, Unit, request, unit,
+    IC_STORES, INT32, Jit, KEYED_ELEMENTS, NUMBER_EDGES, T1_UNBLOCK, Unit, request, unit,
 };
 use ep9_baseline::ops::{self, R};
 use ep9_baseline::{
@@ -42,10 +42,18 @@ fn the_run_programs_hold_each_inline_opcode() {
         NUMBER_EDGES,
         GLOBAL_LOADS,
         ASYNC_SWITCH,
+        T1_UNBLOCK,
     ] {
         for f in &unit(src).functions {
             used.extend(Instructions::new(&f.bytecode).map(|i| i.expect("decodes").opcode as u8));
         }
+    }
+    // ES module opcodes (e.g. `LdaModuleVariable`, exercised in `ep9_cli/tests/t1_unblock.rs`).
+    let module_unit =
+        ep9_frontend::compile_module("export let x = 1; export function get() { return x; }")
+            .expect("module compiles");
+    for f in &module_unit.functions {
+        used.extend(Instructions::new(&f.bytecode).map(|i| i.expect("decodes").opcode as u8));
     }
     let rare = [
         Opcode::LdaCurrentFunction,
@@ -360,8 +368,8 @@ fn the_site_sizes_with_their_blocks() {
             "a == null",
             "function f(a) { return a == null; }",
             O::TestEqual,
-            240,
-            342,
+            476,
+            673,
         ),
         (
             "a[i]",
@@ -374,8 +382,8 @@ fn the_site_sizes_with_their_blocks() {
             "a[i] = v",
             "function f(a, i, v) { a[i] = v; }",
             O::SetKeyedProperty,
-            268,
-            349,
+            324,
+            441,
         ),
         (
             "o.a = v",

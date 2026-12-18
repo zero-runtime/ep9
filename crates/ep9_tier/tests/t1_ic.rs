@@ -242,10 +242,10 @@ fn same_text(got: &Result<String, String>, want: &Result<String, String>, what: 
     panic!("{what}: T1 gives {got:?}, T0 gives {want:?}");
 }
 
-/// Each function of `offers` got code (but the script, and a class constructor or a generator,
-/// which T1 refuses: `Refusal::ClassConstructor`, `Refusal::Generator`).
+/// Each function of `offers` got code (but the script, and a generator, which T1 refuses:
+/// `Refusal::Generator`). Class constructors compile since route T1-CLASS-CTOR.
 fn all_compiled(offers: &[t1::Seen], what: &str) {
-    let refused = |s: &t1::Seen| matches!(&s.result, Err(e) if e == "refused ClassConstructor" || e == "refused Generator");
+    let refused = |s: &t1::Seen| matches!(&s.result, Err(e) if e == "refused Generator");
     let functions: Vec<_> = offers
         .iter()
         .filter(|s| s.function_id != 0 && !refused(s))
@@ -717,11 +717,45 @@ fn the_site_hits_after_a_gc_in_the_frame() {
 
 #[test]
 fn r11_facts_are_the_t0_facts() {
-    guarded(|| facts_are_the_t0_facts(arms_and_scripts));
+    guarded(|| facts_are_the_t0_facts_with(arms_and_scripts, true));
+}
+
+/// True if `g` matches `w`, or (in Form N when `allow_nested_construct_count` is set) both are
+/// identical `CallFacts` except `g`'s count is at least `w`'s (Form N `construct_native_cold`
+/// records on every construct of a compiled constructor, see `slow/call.rs` and
+/// `head_3_facts_are_the_t0_facts`).
+fn same_fact(control: Control, allow_nested_construct_count: bool, g: &str, w: &str) -> bool {
+    if g == w {
+        return true;
+    }
+    if !allow_nested_construct_count || control_here(control) != Control::Nested {
+        return false;
+    }
+    const HEAD: &str = " Call(CallFacts { count: ";
+    const TAIL: &str = ", callees: ";
+    let (Some((gp, gr)), Some((wp, wr))) = (g.split_once(HEAD), w.split_once(HEAD)) else {
+        return false;
+    };
+    if gp != wp {
+        return false;
+    }
+    let (Some((gc, gt)), Some((wc, wt))) = (gr.split_once(TAIL), wr.split_once(TAIL)) else {
+        return false;
+    };
+    gt == wt
+        && gc
+            .parse::<u64>()
+            .ok()
+            .zip(wc.parse::<u64>().ok())
+            .is_some_and(|(gn, wn)| gn >= wn)
 }
 
 /// Rule R11 for each run of `runs`.
 fn facts_are_the_t0_facts(runs: fn() -> Runs) {
+    facts_are_the_t0_facts_with(runs, false);
+}
+
+fn facts_are_the_t0_facts_with(runs: fn() -> Runs, allow_nested_construct_count: bool) {
     for feedback in [Feedback::FULL, Feedback::ICS_ONLY] {
         for ((control, dispatch), src) in runs() {
             let what = format!("{control:?} {}", feedback.name());
@@ -737,7 +771,10 @@ fn facts_are_the_t0_facts(runs: fn() -> Runs) {
             );
             assert!(!want.facts.is_empty(), "{what}: T0 has facts");
             for (g, w) in got.facts.iter().zip(&want.facts) {
-                assert_eq!(g, w, "{what}: the first record that is not T0's");
+                assert!(
+                    same_fact(control, allow_nested_construct_count, g, w),
+                    "{what}: the first record that is not T0's\n  left: {g:?}\n right: {w:?}"
+                );
             }
             assert_eq!(got.facts.len(), want.facts.len(), "{what}");
         }
@@ -1031,12 +1068,64 @@ fn the_head_2_path_is_what_runs() {
                 FLIP,
             ),
             (
-                "a not of a value: a string goes to the step entry",
+                "a not of a value: strings and objects are inline; doubles and BigInts miss",
                 "function f(a) { return !a; }",
                 "go(1);",
-                "go(1); go(0); go(null); go(''); go('s');",
-                "false,true,true,true,false",
-                "true,false,false,true,false",
+                "go(1); go(0); go(null); go(''); go('s'); go({}); go([]); go(0.5); go(0n); go(1n);",
+                "false,true,true,true,false,false,false,false,true,false",
+                "true,false,false,false,true,true,true,false,true,false",
+                FLIP,
+            ),
+            (
+                "a store of the current context slot",
+                "var read;
+                 const f = (function () { let a = 1, b = 2; read = () => a + '/' + b;
+                   return function f(v, r) { if (v) a = v; return r(); }; })();",
+                "go(0, read);",
+                "go(3, read); go(4, read);",
+                "3/2,4/2",
+                "1/3,1/4",
+                SLOT,
+            ),
+            (
+                "a store of a context slot 1 context up",
+                "var read;
+                 const f = (function () { let a = 1, b = 2; read = () => a + '/' + b;
+                   return function f(v, r) { let c = 5, d = 6; const h = () => c + d; if (v) a = v; h(); return r(); }; })();",
+                "go(0, read);",
+                "go(3, read); go(4, read);",
+                "3/2,4/2",
+                "1/3,1/4",
+                SLOT,
+            ),
+            (
+                "a keyed store of non-int32 values into PACKED_ELEMENTS: inline, while PACKED_INT32 misses",
+                "function f(a, i, v) { a[i] = v; return a; }",
+                "go(['a', 'b', 'c'], 0, 'w');",
+                "go(['a', 'b', 'c'], 0, 'z'); go(['a', 'b', 'c'], 1, null); go(['a', 'b', 'c'], 0, true); go([1, 2, 3], 0, 'x');",
+                "z/b/c,a//c,true/b/c,x/2/3",
+                "a/z/c,a/b/,a/true/c,x/2/3",
+                SLOT,
+            ),
+            (
+                "TestTypeOf inline for all common literals",
+                "function f(a, k) {
+                   if (k === 0) return typeof a === 'undefined';
+                   if (k === 1) return typeof a === 'boolean';
+                   if (k === 2) return typeof a === 'number';
+                   if (k === 3) return typeof a === 'string';
+                   if (k === 4) return typeof a === 'symbol';
+                   if (k === 5) return typeof a === 'bigint';
+                   if (k === 6) return typeof a === 'function';
+                   if (k === 7) return typeof a === 'object';
+                   return typeof a === 'unknown';
+                 }",
+                "go(1, 2);",
+                "go(undefined, 0); go(true, 1); go(1.5, 2); go('a', 3); go(Symbol('s'), 4);
+                 go(1n, 5); go(() => {}, 6); go(new Proxy(() => {}, {}), 6);
+                 go(null, 7); go({}, 7); go(new Proxy({}, {}), 7); go(() => {}, 7); go({}, 8);",
+                "true,true,true,true,true,true,true,true,true,true,true,false,false",
+                "false,false,false,false,false,false,false,false,false,false,false,true,true",
                 FLIP,
             ),
             (
@@ -1203,12 +1292,23 @@ fn the_head_2_path_is_what_runs() {
                 FLIP,
             ),
             (
-                "a loose null test: an Array, a string and a number miss",
+                "a loose null test: Array is inline, first string misses to set OTHER, then number and string hit",
                 "function f(a) { return a == null; }",
                 "go({}); go(null);",
-                "go({}); go(null); go(undefined); go([]); go('s'); go(0);",
-                "false,true,true,false,false,false",
-                "true,false,false,false,false,false",
+                "go({}); go(null); go(undefined); go([]); go('s'); go(0); go('s');",
+                "false,true,true,false,false,false,false",
+                "true,false,false,true,false,true,true",
+                FLIP,
+            ),
+            (
+                "a strict equality test: objects, null, booleans, symbols, NaN, -0 are inline; strings and BigInts miss",
+                "function f(a, b) { return a === b; }",
+                "const o1 = {}, o2 = {}, s1 = Symbol('a'), s2 = Symbol('b');
+                 go(o1, o1); go(o1, o2); go(null, null); go(o1, null); go(true, false); go(s1, s2); go(0, null); go(0.5, 0.5);",
+                "go(o1, o1); go(o1, o2); go([], null); go(true, true); go(s1, s1); go(s1, s2);
+                 go(o1, 1); go(NaN, NaN); go(-0, 0); go('ab', 'a' + 'b'); go(1n, 1n);",
+                "true,false,false,true,true,false,false,false,true,true,true",
+                "false,true,true,false,false,true,true,true,false,true,true",
                 FLIP,
             ),
             (
@@ -1382,7 +1482,7 @@ fn head_3b_scripts_give_the_t0_results() {
 
 #[test]
 fn head_3b_facts_are_the_t0_facts() {
-    guarded_for(120, || facts_are_the_t0_facts(head_3b_runs));
+    guarded_for(120, || facts_are_the_t0_facts_with(head_3b_runs, true));
 }
 
 #[test]

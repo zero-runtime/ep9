@@ -177,19 +177,29 @@ fn the_glue_caches_retain_live_entries_and_sweep_dead_ones() {
     );
     core::hint::black_box(p);
     // Dead pattern strings are swept from the glue on major GC (never left dangling).
+    // Insert 32 ephemeral patterns into the 256-slot direct-mapped glue table while keeping all
+    // 32 rooted on the stack inside `below_a_pad` so no mid-loop minor GC sweeps them early, and
+    // assert >= 16 distinct slots (P(< 16) < 10^-18 under SipHash) before scrubbing & collecting.
     below_a_pad(|| {
         iso.with_cx(|cx| {
             let proto = cx.new_object().value();
-            for i in 0..8 {
+            let mut held = [0u64; 32];
+            for (i, slot) in held.iter_mut().enumerate() {
                 let pat = cx.new_string(&format!("ephemeral_{i}+")).unwrap();
+                *slot = pat.bits();
                 let flags = cx.new_string("i").unwrap();
                 let _ = cx.regexp_create(proto, pat, flags)?;
             }
+            core::hint::black_box(&held);
             Ok(())
         })
         .unwrap();
     });
-    assert!(iso.rt.regexp_programs.glue_program_count() >= 8);
+    let populated = iso.rt.regexp_programs.glue_program_count();
+    assert!(
+        populated >= 16,
+        "expected >= 16 distinct glue entries for 32 ephemeral patterns, got {populated}"
+    );
     scrub_stack();
     iso.collect_garbage();
     assert!(iso.rt.regexp_programs.glue_all_live(&iso.rt));

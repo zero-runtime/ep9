@@ -785,3 +785,37 @@ pub const GEN_STATE: u32 = crate::object::genf::STATE as u32;
 /// OBJECT_LAYOUT. GENERATOR cell [`GEN_STATE`] while the body runs
 /// (`object::genf::STATE_EXECUTING`, -2).
 pub const GEN_STATE_EXECUTING: i32 = crate::object::genf::STATE_EXECUTING;
+
+// ---- T1 Core Unblock: CompareHint, TypeOf kind ids, and module variable layout facts ----
+// Appended at the end, so no line above moves. Facts that exist already: no version moves.
+// `tests::layout5` proves them on live cells and `profile::compare_bits`.
+/// FACT_SCHEMA. CompareOp slot: boolean operands (`CompareHint::BOOLEAN`).
+pub const COMPARE_HINT_BOOLEAN: u32 = ep9_facts::CompareHint::BOOLEAN.bits() as u32;
+/// FACT_SCHEMA. CompareOp slot: symbol operands (`CompareHint::SYMBOL`).
+pub const COMPARE_HINT_SYMBOL: u32 = ep9_facts::CompareHint::SYMBOL.bits() as u32;
+/// FACT_SCHEMA. CompareOp slot: mixed or other operands (`CompareHint::OTHER`).
+pub const COMPARE_HINT_OTHER: u32 = ep9_facts::CompareHint::OTHER.bits() as u32;
+/// OBJECT_LAYOUT. Kind id of a Symbol cell (`kinds::SYMBOL`, 8).
+pub const KIND_SYMBOL: u8 = crate::kinds::SYMBOL.get();
+/// OBJECT_LAYOUT. Kind id of a BigInt cell (`kinds::BIGINT`, 9).
+pub const KIND_BIGINT: u8 = crate::kinds::BIGINT.get();
+/// OBJECT_LAYOUT. Kind id of a Function cell (`kinds::FUNCTION`, 17).
+pub const KIND_FUNCTION: u8 = crate::kinds::FUNCTION.get();
+/// OBJECT_LAYOUT. Kind id of a BoundFunction cell (`kinds::BOUND_FUNCTION`, 22).
+pub const KIND_BOUND_FUNCTION: u8 = crate::kinds::BOUND_FUNCTION.get();
+/// OBJECT_LAYOUT. Kind id of a callable Proxy cell (`kinds::PROXY_CALLABLE`, 28).
+pub const KIND_PROXY_CALLABLE: u8 = crate::kinds::PROXY_CALLABLE.get();
+/// OBJECT_LAYOUT. Kind id of a MODULE cell (`kinds::MODULE`, 76).
+pub const KIND_MODULE: u8 = crate::kinds::MODULE.get();
+/// OBJECT_LAYOUT. MODULE cell: its environment CONTEXT cell (`object::modf::ENVIRONMENT`, 16).
+pub const MODULE_ENVIRONMENT: u32 = crate::object::modf::ENVIRONMENT as u32;
+/// OBJECT_LAYOUT. Module environment CONTEXT: the first module-cell box slot
+/// (`module::env::CELLS`, 3).
+pub const MODULE_ENV_CELLS: u32 = crate::module::env::CELLS;
+const _: () = assert!(
+    ELEMENTS_KIND_PACKED_INT32 & 4 == 0
+        && ELEMENTS_KIND_HOLEY_INT32 & 4 == 0
+        && ELEMENTS_KIND_PACKED_ELEMENTS & 4 != 0
+        && ELEMENTS_KIND_HOLEY_ELEMENTS & 4 != 0
+        && SHAPE_ELEMENTS_KIND_SHIFT + 2 <= 30
+);

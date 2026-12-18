@@ -990,3 +990,14 @@ embed (not core): impl<'t> FunctionRef<'t> :: pub fn constants(self) -> &'t [ep9
 embed (not core): pub const GEN_STATE: u32
 embed (not core): pub const GEN_STATE_EXECUTING: i32
 embed (not core): pub const KIND_GENERATOR: u8
+embed (not core): pub const COMPARE_HINT_BOOLEAN: u32
+embed (not core): pub const COMPARE_HINT_OTHER: u32
+embed (not core): pub const COMPARE_HINT_SYMBOL: u32
+embed (not core): pub const KIND_BIGINT: u8
+embed (not core): pub const KIND_BOUND_FUNCTION: u8
+embed (not core): pub const KIND_FUNCTION: u8
+embed (not core): pub const KIND_MODULE: u8
+embed (not core): pub const KIND_PROXY_CALLABLE: u8
+embed (not core): pub const KIND_SYMBOL: u8
+embed (not core): pub const MODULE_ENVIRONMENT: u32
+embed (not core): pub const MODULE_ENV_CELLS: u32

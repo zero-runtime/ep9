@@ -151,14 +151,18 @@ impl TextClass {
                 O::JumpIfToBooleanTrue | O::JumpIfToBooleanFalse | O::ToBooleanLogicalNot => {
                     TextClass::Truth
                 }
-                O::LdaCurrentContextSlot
+                O::PushContext
+                | O::PopContext
+                | O::LdaCurrentContext
+                | O::LdaCurrentContextSlot
                 | O::LdaImmutableCurrentContextSlot
                 | O::LdaCurrentContextSlotStar
                 | O::LdaContextSlot
                 | O::LdaImmutableContextSlot
                 | O::LdaContextSlotStar
                 | O::StaContextSlot
-                | O::StaCurrentContextSlot => TextClass::Context,
+                | O::StaCurrentContextSlot
+                | O::LdaModuleVariable => TextClass::Context,
                 _ => TextClass::Other,
             },
         }

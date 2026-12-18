@@ -136,16 +136,17 @@ pub const fn class_of(op: Opcode) -> Class {
         // ---- globals, contexts, lookup slots, modules ----
         O::LdaGlobal | O::LdaGlobalInsideTypeof => I(ACC),
         O::StaGlobal => S,
-        O::PushContext | O::PopContext | O::LdaCurrentContext => S,
+        O::PushContext | O::PopContext | O::LdaCurrentContext => I(NONE),
         O::LdaContextSlot
         | O::LdaImmutableContextSlot
         | O::LdaCurrentContextSlot
         | O::LdaImmutableCurrentContextSlot
         | O::LdaCurrentContextSlotStar
         | O::LdaContextSlotStar => I(ACC),
-        O::StaContextSlot | O::StaCurrentContextSlot => F(A),
+        O::StaContextSlot | O::StaCurrentContextSlot => I(ACC),
         O::LdaLookupSlot | O::LdaLookupSlotInsideTypeof | O::StaLookupSlot => S,
-        O::LdaModuleVariable | O::StaModuleVariable => S,
+        O::LdaModuleVariable => I(Miss::Step),
+        O::StaModuleVariable => S,
         // ---- properties ----
         O::GetNamedProperty | O::GetNamedPropertyStar => I(ACC),
         O::SetNamedProperty | O::DefineNamedOwnProperty => I(ACC),
@@ -194,14 +195,9 @@ pub const fn class_of(op: Opcode) -> Class {
         | O::TestGreaterThan
         | O::TestLessThanOrEqual
         | O::TestGreaterThanOrEqual => I(NUM),
-        O::TestNull => I(NONE),
+        O::TestNull | O::TestReferenceEqual | O::TestTypeOf => I(NONE),
         // The front end makes no TestUndetectable and no TestUndefined.
-        O::TestReferenceEqual
-        | O::TestInstanceOf
-        | O::TestIn
-        | O::TestUndetectable
-        | O::TestUndefined
-        | O::TestTypeOf => S,
+        O::TestInstanceOf | O::TestIn | O::TestUndetectable | O::TestUndefined => S,
         // ---- conversions ----
         O::ToNumber | O::ToNumeric => I(Miss::Step),
         O::ToName | O::ToObject | O::ToString | O::ToBoolean => S,
@@ -247,7 +243,8 @@ pub const fn class_of(op: Opcode) -> Class {
         | O::JumpIfUndefinedOrNull => I(NONE),
         O::JumpIfToBooleanTrue | O::JumpIfToBooleanFalse => I(Miss::Step),
         O::SwitchOnSmi => I(Miss::Step),
-        O::JumpIfJSReceiver | O::JumpIfForInDone => S,
+        O::JumpIfJSReceiver => I(NONE),
+        O::JumpIfForInDone => S,
         // ---- iteration ----
         O::ForInEnumerate | O::ForInPrepare | O::ForInNext | O::ForInStep | O::GetIterator => S,
         // ---- exceptions and returns ----

@@ -149,7 +149,7 @@ impl Emitter<'_, '_> {
                 let insn = decode_at(self.req.bytecode, off).map_err(|_| Refusal::Bytecode(off))?;
                 let (yes, no) = (self.new_label(), self.new_label());
                 if cc == Cc::Eq {
-                    self.null_test(insn.opcode == Opcode::TestEqualStrict, yes, no, miss)?;
+                    self.eq_test(insn.opcode == Opcode::TestEqualStrict, yes, no, miss)?;
                 }
                 self.two_doubles(n.compare_hint, miss)?;
                 self.ops.f_jcc(cc, F::F0, F::F1, yes)?;
@@ -169,40 +169,159 @@ impl Emitter<'_, '_> {
         Ok(())
     }
 
-    /// An equality test whose right operand is null or undefined; another one goes on.
-    fn null_test(
-        &mut self,
-        strict: bool,
-        yes: Label,
-        no: Label,
-        miss: Label,
-    ) -> Result<(), Refusal> {
+    /// Equality test (`==` or `===`) on non-int32 pairs, before `two_doubles`: handles nullish,
+    /// JS objects (`16..=63`), symbols (`8`), booleans, and (for `strict`) type mismatches
+    /// between cell / nullish / boolean / number, checking the exact `CompareHint` bit(s) that
+    /// T0 records (H38 R11). Numbers fall through to `two_doubles` (which handles `NaN === NaN`
+    /// -> `false` and `-0.0 === +0.0` -> `true`). Strings and BigInts miss to `family_number`.
+    fn eq_test(&mut self, strict: bool, yes: Label, no: Label, miss: Label) -> Result<(), Refusal> {
         let (v, h, n) = (
             self.req.layout.values,
             self.req.layout.heap,
             self.req.layout.number,
         );
-        let (nullish, other) = (self.new_label(), self.new_label());
+        let [
+            rhs_null,
+            rhs_not_null,
+            both_null,
+            null_other,
+            neither_null,
+            null_obj,
+            other_false,
+            same_bits,
+            t0_not_cell,
+            t0_not_obj,
+            t0_other_cell,
+            neither_cell,
+            t0_bool,
+            both_bool,
+            t0_not_bool,
+        ] = [0; 15].map(|_| self.new_label());
+        let bit = |mask: u32| mask.trailing_zeros();
+
+        // 1. Acc is null or undefined?
         self.ops.cmp_imm(R::Acc, v.null)?;
-        self.ops.jcc(Cc::Eq, nullish)?;
+        self.ops.jcc(Cc::Eq, rhs_null)?;
         self.ops.cmp_imm(R::Acc, v.undefined)?;
-        self.ops.jcc(Cc::Ne, other)?;
-        self.ops.bind(nullish)?;
-        self.ops
-            .jz_bit(R::T1, n.nullish_hint.trailing_zeros(), miss)?;
-        if strict {
-            self.ops.cmp(R::T0, R::Acc)?;
-            self.ops.jcc(Cc::Eq, yes)?;
-        }
-        for word in [v.null, v.undefined] {
-            self.ops.cmp_imm(R::T0, word)?;
-            self.ops.jcc(Cc::Eq, if strict { no } else { yes })?;
-        }
-        self.ops
-            .jz_bit(R::T1, n.receiver_hint.trailing_zeros(), miss)?;
-        self.ops.is_cell(R::T0, v.not_cell_mask, miss)?;
-        self.ops.is_kind(R::T0, h.kind_off, h.kind_object, miss)?;
+        self.ops.jcc(Cc::Ne, rhs_not_null)?;
+        self.ops.bind(rhs_null)?;
+        self.ops.cmp_imm(R::T0, v.null)?;
+        self.ops.jcc(Cc::Eq, both_null)?;
+        self.ops.cmp_imm(R::T0, v.undefined)?;
+        self.ops.jcc(Cc::Ne, null_other)?;
+        self.ops.bind(both_null)?;
+        self.ops.jz_bit(R::T1, bit(n.nullish_hint), miss)?;
+        self.ops.jmp(if strict { same_bits } else { yes })?;
+
+        // One side is null/undefined, the other side (now in T0; T0 is scratch on miss) is not.
+        self.ops.bind(null_other)?;
+        self.ops.is_cell(R::T0, v.not_cell_mask, other_false)?;
+        self.ops.kind_outside(
+            R::T0,
+            h.kind_off,
+            h.kind_object,
+            h.kind_object_last,
+            other_false,
+        )?;
+        self.ops.bind(null_obj)?;
+        self.ops.jz_bit(R::T1, bit(n.nullish_hint), miss)?;
+        self.ops.jz_bit(R::T1, bit(n.receiver_hint), miss)?;
         self.ops.jmp(no)?;
-        Ok(self.ops.bind(other)?)
+
+        // 2. T0 is null or undefined (we know Acc is neither)? Reuse `null_other` with T0 = Acc.
+        self.ops.bind(rhs_not_null)?;
+        let lhs_null = self.new_label();
+        self.ops.cmp_imm(R::T0, v.null)?;
+        self.ops.jcc(Cc::Eq, lhs_null)?;
+        self.ops.cmp_imm(R::T0, v.undefined)?;
+        self.ops.jcc(Cc::Ne, neither_null)?;
+        self.ops.bind(lhs_null)?;
+        self.ops.mov(R::T0, R::Acc)?;
+        self.ops.jmp(null_other)?;
+
+        // Shared tails: `other_false` (OTHER -> false) and `same_bits` (T0 == Acc ? yes : no).
+        self.ops.bind(other_false)?;
+        self.ops.jz_bit(R::T1, bit(n.other_hint), miss)?;
+        self.ops.jmp(no)?;
+
+        self.ops.bind(same_bits)?;
+        self.ops.cmp(R::T0, R::Acc)?;
+        self.ops.jcc(Cc::Eq, yes)?;
+        self.ops.jmp(no)?;
+
+        // 3. Neither is null or undefined. Check cells.
+        self.ops.bind(neither_null)?;
+        let mismatch = if strict { other_false } else { miss };
+        self.ops.is_cell(R::T0, v.not_cell_mask, t0_not_cell)?;
+        self.ops.is_cell(R::Acc, v.not_cell_mask, mismatch)?;
+        self.ops.kind_outside(
+            R::T0,
+            h.kind_off,
+            h.kind_object,
+            h.kind_object_last,
+            t0_not_obj,
+        )?;
+        self.ops.kind_outside(
+            R::Acc,
+            h.kind_off,
+            h.kind_object,
+            h.kind_object_last,
+            mismatch,
+        )?;
+        self.ops.jz_bit(R::T1, bit(n.receiver_hint), miss)?;
+        self.ops.jmp(same_bits)?;
+
+        self.ops.bind(t0_not_obj)?;
+        self.ops
+            .is_kind(R::T0, h.kind_off, h.kind_symbol, t0_other_cell)?;
+        self.ops
+            .is_kind(R::Acc, h.kind_off, h.kind_symbol, mismatch)?;
+        self.ops.jz_bit(R::T1, bit(n.symbol_hint), miss)?;
+        self.ops.jmp(same_bits)?;
+
+        self.ops.bind(t0_other_cell)?;
+        if strict {
+            let not_obj = self.new_label();
+            self.ops.kind_outside(
+                R::Acc,
+                h.kind_off,
+                h.kind_object,
+                h.kind_object_last,
+                not_obj,
+            )?;
+            self.ops.jmp(other_false)?;
+            self.ops.bind(not_obj)?;
+            self.ops.is_kind(R::Acc, h.kind_off, h.kind_symbol, miss)?;
+            self.ops.jmp(other_false)?;
+        } else {
+            self.ops.jmp(miss)?;
+        }
+
+        // 4. T0 is not a cell (and not null/undefined).
+        self.ops.bind(t0_not_cell)?;
+        self.ops.is_cell(R::Acc, v.not_cell_mask, neither_cell)?;
+        self.ops.jmp(mismatch)?;
+
+        // 5. Neither is cell nor nullish -> Boolean or Number (or Hole -> two_doubles misses).
+        self.ops.bind(neither_cell)?;
+        self.ops.cmp_imm(R::T0, v.true_)?;
+        self.ops.jcc(Cc::Eq, t0_bool)?;
+        self.ops.cmp_imm(R::T0, v.false_)?;
+        self.ops.jcc(Cc::Ne, t0_not_bool)?;
+        self.ops.bind(t0_bool)?;
+        self.ops.cmp_imm(R::Acc, v.true_)?;
+        self.ops.jcc(Cc::Eq, both_bool)?;
+        self.ops.cmp_imm(R::Acc, v.false_)?;
+        self.ops.jcc(Cc::Ne, mismatch)?;
+        self.ops.bind(both_bool)?;
+        self.ops.jz_bit(R::T1, bit(n.boolean_hint), miss)?;
+        self.ops.jmp(same_bits)?;
+
+        self.ops.bind(t0_not_bool)?;
+        self.ops.cmp_imm(R::Acc, v.true_)?;
+        self.ops.jcc(Cc::Eq, mismatch)?;
+        self.ops.cmp_imm(R::Acc, v.false_)?;
+        self.ops.jcc(Cc::Eq, mismatch)?;
+        Ok(())
     }
 }

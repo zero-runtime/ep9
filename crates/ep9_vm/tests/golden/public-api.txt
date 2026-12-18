@@ -1456,9 +1456,12 @@ ep9_vm::layout::CALL_FRAME_RECEIVER :: const CALL_FRAME_RECEIVER: u32
 ep9_vm::layout::CALL_FRAME_RECEIVER_BIAS :: const CALL_FRAME_RECEIVER_BIAS: i16
 ep9_vm::layout::CALL_FRAME_REGISTERS :: const CALL_FRAME_REGISTERS: u32
 ep9_vm::layout::CALL_FRAME_T0 :: const CALL_FRAME_T0: u64
+ep9_vm::layout::COMPARE_HINT_BOOLEAN :: const COMPARE_HINT_BOOLEAN: u32
 ep9_vm::layout::COMPARE_HINT_NULLISH :: const COMPARE_HINT_NULLISH: u32
 ep9_vm::layout::COMPARE_HINT_NUMBER :: const COMPARE_HINT_NUMBER: u32
+ep9_vm::layout::COMPARE_HINT_OTHER :: const COMPARE_HINT_OTHER: u32
 ep9_vm::layout::COMPARE_HINT_RECEIVER :: const COMPARE_HINT_RECEIVER: u32
+ep9_vm::layout::COMPARE_HINT_SYMBOL :: const COMPARE_HINT_SYMBOL: u32
 ep9_vm::layout::CONTEXT_LENGTH :: const CONTEXT_LENGTH: u32
 ep9_vm::layout::CONTEXT_PREVIOUS :: const CONTEXT_PREVIOUS: u32
 ep9_vm::layout::CONTEXT_SCOPE :: const CONTEXT_SCOPE: u32
@@ -1538,6 +1541,8 @@ ep9_vm::layout::IC_HANDLER_PROTO_LOAD :: const IC_HANDLER_PROTO_LOAD: i32
 ep9_vm::layout::IC_HANDLER_REF :: const IC_HANDLER_REF: u32
 ep9_vm::layout::KEYED_KINDS_SET_SHIFT :: const KEYED_KINDS_SET_SHIFT: u32
 ep9_vm::layout::KIND_ARRAY :: const KIND_ARRAY: u8
+ep9_vm::layout::KIND_BIGINT :: const KIND_BIGINT: u8
+ep9_vm::layout::KIND_BOUND_FUNCTION :: const KIND_BOUND_FUNCTION: u8
 ep9_vm::layout::KIND_BYTE :: const KIND_BYTE: u32
 ep9_vm::layout::KIND_BYTES :: const KIND_BYTES: u8
 ep9_vm::layout::KIND_CONTEXT :: const KIND_CONTEXT: u8
@@ -1545,14 +1550,20 @@ ep9_vm::layout::KIND_ELEMENTS :: const KIND_ELEMENTS: u8
 ep9_vm::layout::KIND_ELEMENTS_DICT :: const KIND_ELEMENTS_DICT: u8
 ep9_vm::layout::KIND_ELEMENTS_DOUBLE :: const KIND_ELEMENTS_DOUBLE: u8
 ep9_vm::layout::KIND_FIRST_VIEW :: const KIND_FIRST_VIEW: u8
+ep9_vm::layout::KIND_FUNCTION :: const KIND_FUNCTION: u8
 ep9_vm::layout::KIND_FUSE :: const KIND_FUSE: u8
 ep9_vm::layout::KIND_GENERATOR :: const KIND_GENERATOR: u8
 ep9_vm::layout::KIND_LAST_VIEW :: const KIND_LAST_VIEW: u8
+ep9_vm::layout::KIND_MODULE :: const KIND_MODULE: u8
 ep9_vm::layout::KIND_OBJECT :: const KIND_OBJECT: u8
 ep9_vm::layout::KIND_OBJECT_LAST :: const KIND_OBJECT_LAST: u8
 ep9_vm::layout::KIND_PROPS_INDEXED :: const KIND_PROPS_INDEXED: u8
+ep9_vm::layout::KIND_PROXY_CALLABLE :: const KIND_PROXY_CALLABLE: u8
 ep9_vm::layout::KIND_SHAPE :: const KIND_SHAPE: u8
 ep9_vm::layout::KIND_STRING_LAST :: const KIND_STRING_LAST: u8
+ep9_vm::layout::KIND_SYMBOL :: const KIND_SYMBOL: u8
+ep9_vm::layout::MODULE_ENVIRONMENT :: const MODULE_ENVIRONMENT: u32
+ep9_vm::layout::MODULE_ENV_CELLS :: const MODULE_ENV_CELLS: u32
 ep9_vm::layout::NATIVE_WORD_OFFSET :: const NATIVE_WORD_OFFSET: u64
 ep9_vm::layout::NativeCx :: #[repr(c)] struct NativeCx { .. }
 ep9_vm::layout::NativeCx :: impl core::marker::Send for NativeCx (auto)

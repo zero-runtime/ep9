@@ -6,7 +6,8 @@
 use ep9_baseline::ops::{PolyFacts, SmiField};
 use ep9_baseline::{
     Arch, CallFrameFacts, CompileRequest, Control, DataReg, GeneratorFacts, HeapFacts, IcFacts,
-    LengthFacts, NumberFacts, ProtoFacts, RtEntries, StoreFacts, TestControls, ValueBits, VmLayout,
+    LengthFacts, ModuleFacts, NumberFacts, ProtoFacts, RtEntries, StoreFacts, TestControls,
+    ValueBits, VmLayout,
 };
 use ep9_bytecode::{Function, VerifiedUnit};
 use ep9_masm::{JitEnv, UnitEnv};
@@ -121,6 +122,13 @@ pub fn layout() -> VmLayout {
             kind_elements_double: l::KIND_ELEMENTS_DOUBLE,
             double_hole: l::ELEMENTS_DOUBLE_HOLE,
             window_floor: l::PROFILE_WINDOW_FLOOR as u64,
+            shape_counts: l::SHAPE_COUNTS,
+            shape_elements_kind_shift: l::SHAPE_ELEMENTS_KIND_SHIFT,
+            kind_symbol: l::KIND_SYMBOL,
+            kind_bigint: l::KIND_BIGINT,
+            kind_function: l::KIND_FUNCTION,
+            kind_bound_function: l::KIND_BOUND_FUNCTION,
+            kind_proxy_callable: l::KIND_PROXY_CALLABLE,
         },
         number: NumberFacts {
             double_offset: Value::number(0.5).to_bits() - 0.5f64.to_bits(),
@@ -129,6 +137,9 @@ pub fn layout() -> VmLayout {
             compare_hint: l::COMPARE_HINT_NUMBER,
             nullish_hint: l::COMPARE_HINT_NULLISH,
             receiver_hint: l::COMPARE_HINT_RECEIVER,
+            boolean_hint: l::COMPARE_HINT_BOOLEAN,
+            symbol_hint: l::COMPARE_HINT_SYMBOL,
+            other_hint: l::COMPARE_HINT_OTHER,
         },
         length: LengthFacts {
             array: l::SMI_ARRAY_LENGTH as u32,
@@ -155,6 +166,11 @@ pub fn layout() -> VmLayout {
             kind: l::KIND_GENERATOR,
             state_off: l::GEN_STATE,
             executing: Value::int32(l::GEN_STATE_EXECUTING).to_bits(),
+        },
+        module: ModuleFacts {
+            kind: l::KIND_MODULE,
+            environment: l::MODULE_ENVIRONMENT,
+            env_cells: l::MODULE_ENV_CELLS,
         },
     }
 }
@@ -217,6 +233,7 @@ pub const CORPUS: &[&str] = &[
     GLOBAL_LOADS,
     DIRECT_CALLS,
     ASYNC_SWITCH,
+    T1_UNBLOCK,
 ];
 
 /// The int32 program of the e2e corpus and of the run tests of `ep9_tier` (T1 S6).
@@ -240,6 +257,10 @@ pub const DIRECT_CALLS: &str = include_str!("../../../ep9_cli/tests/e2e/function
 
 /// Async functions and `SwitchOnSmi` / `SwitchOnGeneratorState` program.
 pub const ASYNC_SWITCH: &str = include_str!("../../../ep9_cli/tests/e2e/async/async-switch.js");
+
+/// T1 Core Unblock program (class constructors, truthy, TestTypeOf, TestEqualStrict, context ops,
+/// non-int32 SetKeyedProperty).
+pub const T1_UNBLOCK: &str = include_str!("../../../ep9_cli/tests/e2e/scope/t1-core-unblock.js");
 
 /// The table slot of entry `id` (K4).
 fn slot(id: u32) -> Option<i64> {
