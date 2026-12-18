@@ -261,7 +261,9 @@ print(RegExp.prototype[Symbol.match].call(o, 'ab').join('|'));"#,
             "the builtin exec: test, match, replace, search, split",
             r#"print(/a/.test('ba'), 'xab'.match(/a(b)/).join(), 'aXa'.replace(/a/g, 'b'), 'xa'.search(/a/), 'a,b,,c'.split(/,/).join('|'), 'aba'.match(/a/g).join());"#,
             &["true ab,b bXb 1 a|b||c a,a"],
-            [8, 19, 14, 1],
+            // RX-SPLIT-DIRECT eliminates the 2 splitter/searcher RegExp allocations (8 -> 6)
+            // and checks @@match + exec via the glue (+2 regexp-method-get: 14 -> 16).
+            [6, 19, 16, 1],
         ),
         (
             "an own exec on the regexp is called",
@@ -460,5 +462,132 @@ print("x".split(q));"#;
         let (out, got) = run(src, on, stress);
         assert_eq!(out, Ok(want.clone()), "{what}");
         assert_eq!(got, [0; 4], "{what}: hits of {ROWS:?}");
+    }
+}
+
+/// Regression tests for `RX-RESULT-INLINE` (in-object match array slots with & without `d`
+/// flag, extra properties, deletions, freezing, named groups), `RX-SPLIT-DIRECT` (zero RegExp
+/// allocs on unmodified `%RegExp%` splits, empty matches, unicode `u`/`v` surrogate pairs,
+/// `lim == 0`, object `limit` side effects, custom `@@species`/`flags`/`@@match`/`exec`
+/// fallbacks), and `RX-REPLACE-TEMPLATE` (pre-parsed `$` templates, Latin-1/UTF-16 widening,
+/// `$&`/`$``/`$'`/`$1`..`$99`/`$01`/`$$`/`$<name>`/duplicate named groups/undefined captures).
+/// Every output matches node; each case runs plain, under GC stress, and with fast paths off.
+#[test]
+fn rx_glue_fast_paths_match_node_on_inline_split_and_replace_edges() {
+    let cases: &[(&str, &str, &[&str], Option<u64>)] = &[
+        (
+            "RX-RESULT-INLINE: in-object fields with and without d flag, mutations and groups",
+            r#"var out = [];
+for (var i = 0; i < 4; i++) {
+  var m = /(a)(b)?/.exec("xab");
+  if (i === 0) { m.extra = 99; out.push(m.index, m.input, m.groups, m.extra, Object.keys(m).join()); }
+  if (i === 1) { delete m.input; out.push("input" in m, m.index, Object.keys(m).join()); }
+  if (i === 2) { delete m[0]; out.push(0 in m, m[1], m.index); }
+  if (i === 3) { Object.freeze(m); out.push(Object.isFrozen(m), m.index, m.input, m[1]); }
+}
+var md = /(a)(b)?/d.exec("xab");
+md.extra = 7;
+out.push(JSON.stringify(md.indices), md.extra, Object.keys(md).join());
+var md2 = /(a)(b)?/d.exec("xab");
+delete md2.indices;
+out.push("indices" in md2, md2.index, Object.keys(md2).join());
+var ng = /(?<k>a)(b)?/d.exec("xab");
+out.push(ng.groups.k, JSON.stringify(ng.indices.groups), Object.keys(ng).join());
+print(JSON.stringify(out));"#,
+            &[
+                r#"[1,"xab",null,99,"0,1,2,index,input,groups,extra",false,1,"0,1,2,index,groups",false,"a",1,true,1,"xab","a","[[1,3],[1,2],[2,3]]",7,"0,1,2,index,input,groups,indices,extra",false,1,"0,1,2,index,input,groups","a","{\"k\":[1,2]}","0,1,2,index,input,groups,indices"]"#,
+            ],
+            None,
+        ),
+        (
+            "RX-SPLIT-DIRECT: zero extra RegExp allocations on direct split",
+            r#"var re = /,/g;
+re.lastIndex = 5;
+var out = [];
+for (var i = 0; i < 5; i++) out.push("a,b,,c".split(re).join("|"));
+out.push(re.lastIndex, "".split(re).length, "a,b".split(re, 0).length, "a,b,c".split(re, 2).join("|"));
+print(out.join(" "));"#,
+            &["a|b||c a|b||c a|b||c a|b||c a|b||c 5 1 0 a|b"],
+            // Only the 1 literal `var re = /,/g` is allocated across 8 split calls.
+            Some(1),
+        ),
+        (
+            "RX-SPLIT-DIRECT: empty matches, unicode u/v pairs, lim=0, sticky and custom fallbacks",
+            r#"var out = [];
+var rg = /,/g; rg.lastIndex = 5;
+out.push("a,b,,c".split(rg).join("|"), rg.lastIndex);
+out.push("a1b2c".split(/(\d)(z)?/).map(String).join("|"));
+out.push("a\u{1F600}b".split(/(?:)/u).join("|"), "a\u{1F600}b".split(/(?:)/v).join("|"), "a\u{1F600}b".split(/(?:)/).length);
+out.push("abc".split(/a*/).join("|"), "abc".split(/$/).join("|"), "abc".split(/^/).join("|"));
+out.push(JSON.stringify("".split(/a/)), JSON.stringify("".split(/(?:)/)));
+"q".replace(/(q)/, "$1");
+out.push(JSON.stringify("".split(/(?:)/, 0)), RegExp.$1);
+out.push(JSON.stringify("a,b,c".split(/,/, 0)), JSON.stringify("a,b,c".split(/,/, 2)), JSON.stringify("a,b,c".split(/,/, 2.9)), JSON.stringify("a,b,c".split(/,/, NaN)), JSON.stringify("a,b,c".split(/,/, -1)));
+out.push("bab".split(/a/y).join("|"));
+var r = /a/;
+out.push("aba".split(r, { valueOf: function () { r.compile("b"); return 2; } }).join("|"));
+var log = [];
+var r2 = /a/;
+Object.defineProperty(r2, "flags", { get: function () { log.push("flags"); return "i"; } });
+out.push("bAb".split(r2).join("|"), log.join());
+log = [];
+var origMatch = RegExp.prototype[Symbol.match];
+Object.defineProperty(RegExp.prototype, Symbol.match, { get: function () { log.push("match-get"); return origMatch; }, configurable: true });
+out.push("a,b".split(/,/).join("|"), log.join());
+Object.defineProperty(RegExp.prototype, Symbol.match, { value: origMatch, writable: true, configurable: true });
+log = [];
+var origExec = RegExp.prototype.exec;
+RegExp.prototype.exec = function (s) { log.push("exec"); return origExec.call(this, s); };
+out.push("a,b".split(/,/).join("|"), log.length);
+RegExp.prototype.exec = origExec;
+class Sub extends RegExp { static get [Symbol.species]() { return RegExp; } }
+"a1b".split(new Sub("(\\d)"));
+out.push(RegExp.$1);
+print(JSON.stringify(out));"#,
+            &[
+                r#"["a|b||c",5,"a|1|undefined|b|2|undefined|c","a|😀|b","a|😀|b",4,"|b|c","abc","abc","[\"\"]","[]","[]","q","[]","[\"a\",\"b\"]","[\"a\",\"b\"]","[]","[\"a\",\"b\",\"c\"]","b|b","|b","b|b","flags","a|b","match-get","a|b",3,"1"]"#,
+            ],
+            None,
+        ),
+        (
+            "RX-REPLACE-TEMPLATE: all $ forms, Latin-1/UTF-16, named/duplicate groups, ropes",
+            r#"var out = [];
+out.push("a1b2".replace(/(\d)/g, "<$1>"), "a1b2".replace(/(\d)/g, "[$&|$`|$'|$$|$x|$]"));
+var r12 = /(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)(l)/;
+out.push("abcdefghijkl".replace(r12, "$1|$9|$10|$12|$01|$09|$00|$0|$13|$99|$123"));
+out.push("xa".replace(/(a)/, "$01|$10|$00|$0|$2|$9$1|$102|$012|$<a$1>|$<unclosed"));
+out.push("xa".replace(/a/, "$01|$0|$1|$<a$1>"));
+out.push("xab".replace(/(a)(z)?(b)/, "[$1|$2|$3|$02]"));
+out.push("2026-12".replace(/(?<y>\d+)-(?<m>\d+)/, "$<m>/$<y>|$<nope>|$<>|$<a$1>|$<unclosed"));
+out.push("ab".replace(/(?<x>a)|(?<x>b)/g, "[$<x>]"));
+out.push("ab".replace(/(?<x>a)?|(?<x>b)?/g, "[$<x>]"));
+out.push("a".replace(/(?<\u03b1>a)/, "[$<\u03b1>]"), "a".replace(/(?<\u{1d49c}>a)/u, "[$<\u{1d49c}>]"));
+out.push("\u03b1a\u03b2".replace(/(a)/g, "[$1]"), "xax".replace(/(a)/g, "\u03b1$1\u03b2"), "\u03b1a\u03b1".replace(/\u03b1/g, "b"));
+out.push("hello".replace(/z/g, "$1"), "hello".replace(/l/g, ""));
+var rope = "a".repeat(20) + "b" + "c".repeat(20);
+var rtpl = "$1" + "-".repeat(20) + "$&";
+out.push(rope.replace(/(b)/g, rtpl).length, rope.replace(/(b)/g, function (m, g1, pos) { return g1.toUpperCase() + pos; }).slice(18, 26));
+print(JSON.stringify(out));"#,
+            &[
+                r#"["a<1>b<2>","a[1|a|b2|$|$x|$]b[2|a1b||$|$x|$]","a|i|j|l|a|i|$00|$0|a3|i9|l3","xa|a0|$00|$0|$2|$9a|a02|a2|$<aa>|$<unclosed","x$01|$0|$1|$<a$1>","x[a||b|]","12/2026||||$<unclosed","[a][b]","[a][]b[]","[a]","[a]","α[a]β","xαaβx","bab","hello","heo",62,"aaB20ccc"]"#,
+            ],
+            None,
+        ),
+    ];
+    for &(name, src, want, expect_literals) in cases {
+        let want: Vec<String> = want.iter().map(|l| l.to_string()).collect();
+        let (out, got) = run(src, true, false);
+        assert_eq!(out, Ok(want.clone()), "{name}");
+        if let Some(n) = expect_literals {
+            assert_eq!(got[0], n, "{name}: regexp-literal hits");
+        }
+        let (out, got) = run(src, true, true);
+        assert_eq!(out, Ok(want.clone()), "{name}: GC stress");
+        if let Some(n) = expect_literals {
+            assert_eq!(got[0], n, "{name}: regexp-literal hits under GC stress");
+        }
+        let (out, got) = run(src, false, false);
+        assert_eq!(out, Ok(want), "{name}: fast paths off");
+        assert_eq!(got, [0; 4], "{name}: hits with fast paths off");
     }
 }
