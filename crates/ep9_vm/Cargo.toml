@@ -47,6 +47,9 @@ tier-stats = []
 # RX1 as the RegExp backend in place of RX0 (`regexp_rx1.rs`; RX1 step 5, H27). Off in every ep9
 # build until the flip row: no crate turns it on, in no edge kind (dep-guards.sh check 22).
 rx1 = ["dep:ep9_rx1"]
+# RX0 as the RegExp backend even with `rx1` on: the RX0 side of the differential checks
+# (rx-compare, the mjsunit RX0 column) only. Never in an ep9 build (dep-guards.sh check 22). H27.
+rx0 = []
 
 [lints]
 workspace = true

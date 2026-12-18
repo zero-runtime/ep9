@@ -684,4 +684,15 @@ if grep -q "ep9_cli" <<< "$members" && member_exists ep9_vm && member_exists ep9
   feature_check 22 ep9_vm rx1 off "the workspace with dev edges (--workspace)" --workspace
 fi
 
+# 22, the RX0 override: the ep9_vm feature `rx0` (RX0 as the RegExp backend even with `rx1` on;
+#     the RX0 side of the differential checks, H27) is off in the default and the jitless ep9 and
+#     in the whole workspace with dev edges: features add up, so one crate with `rx0` would put
+#     the whole graph on RX0. Control: -p ep9_vm --features rx0. At the file end, as above.
+if grep -q "ep9_cli" <<< "$members" && member_exists ep9_vm && member_exists ep9_rx1; then
+  feature_check 22 ep9_vm rx0 on "control: -p ep9_vm --features rx0" -p ep9_vm --features rx0
+  feature_check 22 ep9_vm rx0 off "the default ep9 (-p ep9_cli)" -p ep9_cli
+  feature_check 22 ep9_vm rx0 off "the jitless ep9 (-p ep9_cli --no-default-features)" -p ep9_cli --no-default-features
+  feature_check 22 ep9_vm rx0 off "the workspace with dev edges (--workspace)" --workspace
+fi
+
 exit "$fail"

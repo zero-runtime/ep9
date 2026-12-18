@@ -404,8 +404,8 @@ mod json_shapes;
 // E8 PRIVATE-NAME-IC: the private cases of the stub cache (ic/private.rs). At the file end.
 mod private_ic;
 
-// RX1 step 5 PR 2: RX1 as the RegExp backend (regexp_rx1.rs, feature `rx1`). At the file end.
-#[cfg(feature = "rx1")]
+// RX1 step 5 PR 2: RX1 as the RegExp backend (regexp_rx1.rs, `rx1` on, `rx0` off). At the file end.
+#[cfg(all(feature = "rx1", not(feature = "rx0")))]
 mod regexp_rx1;
 
 // T1 entries 20 construct and 21 unwind_frame (t1_entries.rs). At the file end.

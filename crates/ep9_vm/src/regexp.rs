@@ -25,7 +25,7 @@
 //! `Engine` is the one name of the backend here (RX0 = `ep9_regexp::Rx0` on regress 0.12.0,
 //! with the ep9 fork patches from M5-P3 RX0b; RX1/RX2 change only the alias, MC-w14-19). A
 //! program is an int32 table index in the object, never a process address. With the ep9_vm
-//! feature `rx1` (RX1 step 5 PR 2, H27; off in every ep9 build until the flip row) the alias
+//! feature `rx1` on and `rx0` off (RX1 step 5, H27; `rx0`: for the differential checks) the alias
 //! names RX1, `regexp_rx1::Rx1` (the irregexp port), and two checks run that RX0 does not
 //! need: the native stack before each compile and each exec that makes code (RX1 recurses
 //! while it makes code), and the two exec results that only RX1 returns, `StackOverflow` (a
@@ -99,12 +99,12 @@ use crate::shape;
 use crate::string::{self, JsStr};
 
 /// The RegExp backend of this build: the one place that names it (MC-w14-19). RX0 unless
-/// the `rx1` feature is on.
-#[cfg(not(feature = "rx1"))]
+/// `rx1` is on and `rx0` is off (`rx0`: the RX0 side of the differential checks, H27).
+#[cfg(any(not(feature = "rx1"), feature = "rx0"))]
 type Engine = ep9_regexp::Rx0;
-/// The RegExp backend of this build: the one place that names it (MC-w14-19). RX1, with the
-/// `rx1` feature (off in every ep9 build until the flip row, H27).
-#[cfg(feature = "rx1")]
+/// The RegExp backend of this build: the one place that names it (MC-w14-19). RX1, with
+/// `rx1` on and `rx0` off (the ep9_vm features; H27, dep-guards.sh check 22).
+#[cfg(all(feature = "rx1", not(feature = "rx0")))]
 type Engine = crate::regexp_rx1::Rx1;
 /// A compiled program of [`Engine`]: Rust memory, no Value.
 type Program = <Engine as Backend>::Program;
@@ -438,7 +438,7 @@ impl ProgramTable {
     /// True when program `index` has the code of a subject form (`one_byte`: the Latin-1
     /// form): RX1 makes it at the first exec of that form, and the module's `exec` checks the
     /// native stack before an exec that makes it. Not a GC point.
-    #[cfg(feature = "rx1")]
+    #[cfg(all(feature = "rx1", not(feature = "rx0")))]
     fn has_code(&self, index: i32, one_byte: bool) -> bool {
         let t = self.inner.borrow();
         t.entries[index as usize]
@@ -1346,7 +1346,7 @@ fn compiled(cx: &mut Cx, source: u64, flags: Flags) -> Res<Rc<Compiled>> {
         None => {
             let units = units_of(source);
             // RX1 recurses while it parses and compiles: it needs its native stack first.
-            #[cfg(feature = "rx1")]
+            #[cfg(all(feature = "rx1", not(feature = "rx0")))]
             if !crate::regexp_rx1::native_stack_ok(rt) {
                 return crate::error::stack_overflow(cx);
             }
@@ -1486,7 +1486,7 @@ pub(crate) fn exec(cx: &mut Cx, re: u64, s: u64, index: usize) -> Res<Option<(Sp
         let rt = cx.rt();
         // RX1 makes the code of a subject form at its first exec, and that recurses. An exec
         // of code made before is a flat loop: it runs here as with RX0 (and V8).
-        #[cfg(feature = "rx1")]
+        #[cfg(all(feature = "rx1", not(feature = "rx0")))]
         if !crate::regexp_rx1::native_stack_ok(rt)
             && !rt
                 .regexp_programs
