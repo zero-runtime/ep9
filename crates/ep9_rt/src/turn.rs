@@ -267,7 +267,16 @@ impl<'a> VmHost<'a> {
             };
             let mut ran = 0usize;
             let mut next = None;
-            while serve::begin(&shared, handle, token) {
+            loop {
+                if self.terminated() {
+                    if ran > 0 {
+                        serve::flush(&shared, handle, None);
+                    }
+                    return Some(Stop::Terminated);
+                }
+                if !serve::begin(&shared, handle, token) {
+                    break;
+                }
                 ran += 1;
                 let threw = Cell::new(false);
                 let res = self.iso.with_cx(|cx| {

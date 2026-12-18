@@ -112,6 +112,11 @@ struct Batch {
     out: Vec<u8>,
 }
 
+#[cfg(test)]
+type FlushHook = Box<dyn FnMut(usize)>;
+#[cfg(test)]
+type TestHook = Box<dyn FnMut()>;
+
 /// The state of the HTTP servers of a runtime: empty, with no allocation, until the first
 /// `Ep9.serve`.
 #[derive(Default)]
@@ -138,6 +143,15 @@ pub(crate) struct State {
     /// The settings of each server that listened (test S4).
     #[cfg(test)]
     listened: RefCell<Vec<ServerOptions>>,
+    /// Test hook fired after a non-empty flush completes (count = total flushes so far).
+    #[cfg(test)]
+    on_flush: RefCell<Option<FlushHook>>,
+    /// Test hook fired right after `after_turn` advances HTTP state.
+    #[cfg(test)]
+    on_after_turn: RefCell<Option<TestHook>>,
+    /// Test hook fired inside out-of-batch async serialization before `after_answer`.
+    #[cfg(test)]
+    on_async_write: RefCell<Option<TestHook>>,
 }
 
 impl State {
@@ -213,9 +227,16 @@ pub(crate) fn begin(rt: &Shared, id: u32, seq: u32) -> bool {
 /// What the connection `id` does after the request that ran: `None` while that request has no
 /// answer.
 pub(crate) fn after_turn(rt: &Shared, id: u32) -> Option<Next> {
-    let mut batch = rt.serve.batch.borrow_mut();
-    let mut http = rt.serve.http().borrow_mut();
-    http.after_answer(id, Instant::now, &mut batch.out)
+    let next = {
+        let mut batch = rt.serve.batch.borrow_mut();
+        let mut http = rt.serve.http().borrow_mut();
+        http.after_answer(id, Instant::now, &mut batch.out)
+    };
+    #[cfg(test)]
+    if let Some(cb) = rt.serve.on_after_turn.borrow_mut().as_mut() {
+        cb();
+    }
+    next
 }
 
 /// Whether the answers of the task that runs are enough for one write.
@@ -228,11 +249,22 @@ pub(crate) fn flush(rt: &Shared, id: u32, next: Option<Next>) {
     let mut batch = rt.serve.batch.borrow_mut();
     batch.conn = None;
     #[cfg(test)]
-    if !batch.out.is_empty() {
-        rt.serve.flushes.set(rt.serve.flushes.get() + 1);
-    }
+    let flushed_count = if !batch.out.is_empty() {
+        let n = rt.serve.flushes.get() + 1;
+        rt.serve.flushes.set(n);
+        Some(n)
+    } else {
+        None
+    };
     write_and_go_on(rt, id, &batch.out, next);
     trim(&mut batch.out);
+    drop(batch);
+    #[cfg(test)]
+    if let Some(n) = flushed_count
+        && let Some(cb) = rt.serve.on_flush.borrow_mut().as_mut()
+    {
+        cb(n);
+    }
 }
 
 /// Writes `bytes` to the connection `id`; then what it does `next` (`None`: its request waits for
@@ -619,8 +651,17 @@ fn send_with(
     drop(batch);
     let mut out: Vec<u8> = st.single.take();
     let res = write(&mut out);
+    #[cfg(test)]
+    if res.is_ok()
+        && let Some(cb) = st.on_async_write.borrow_mut().as_mut()
+    {
+        cb();
+    }
     if res.is_ok() {
-        let next = st.http().borrow_mut().after_answer(id, || now, &mut out);
+        let next = st
+            .http()
+            .borrow_mut()
+            .after_answer(id, Instant::now, &mut out);
         write_and_go_on(rt, id, &out, next);
     }
     trim(&mut out);
