@@ -1082,46 +1082,96 @@ enum TemplateCache {
 /// avoiding `O(groups * refs)` quadratic scans on patterns with many capturing groups.
 const NAMED_GROUP_INDEX_THRESHOLD: usize = 16;
 
-/// Entry in [`NamedGroupIndex`]: 1-based capture group indices sharing a `[[GroupName]]`,
-/// plus a per-match resolved span cache when duplicate named groups exist (`indices.len() > 1`)
-/// so repeated `$<name>` references to an unmatched duplicate name stay O(1).
+/// Entry in [`NamedGroupIndex`]: the `[[GroupName]]` UTF-16 code units, the 1-based capture
+/// group indices sharing that name in ascending order, and a per-match resolved span cache
+/// when duplicate named groups exist (`indices.len() > 1`) so repeated `$<name>` references
+/// to an unmatched duplicate name stay O(1).
 struct NamedEntry {
+    name: Box<[u16]>,
     indices: Vec<usize>,
     resolved_match: u64,
     resolved_span: Option<(usize, usize)>,
 }
 
+/// Keyed SipHash of a UTF-16 code-unit slice (identical value to [`hash_js_str`] on the same
+/// code units, allowing zero-allocation Latin-1 and UTF-16 lookups in [`NamedGroupIndex`]).
+fn hash_u16_units(hasher: &std::collections::hash_map::RandomState, units: &[u16]) -> u64 {
+    use core::hash::{BuildHasher, Hash, Hasher};
+    let mut h = hasher.build_hasher();
+    units.len().hash(&mut h);
+    for &u in units {
+        u.hash(&mut h);
+    }
+    h.finish()
+}
+
+/// Keyed SipHash of `s[from..to]` as UTF-16 code units, with zero allocation for both Latin-1
+/// and UTF-16 slices.
+fn hash_js_str(
+    hasher: &std::collections::hash_map::RandomState,
+    s: JsStr<'_>,
+    from: usize,
+    to: usize,
+) -> u64 {
+    use core::hash::{BuildHasher, Hash, Hasher};
+    let mut h = hasher.build_hasher();
+    (to - from).hash(&mut h);
+    match s {
+        JsStr::Latin1(b) => {
+            for &x in &b[from..to] {
+                u16::from(x).hash(&mut h);
+            }
+        }
+        JsStr::Utf16(w) => {
+            for &x in &w[from..to] {
+                x.hash(&mut h);
+            }
+        }
+    }
+    h.finish()
+}
+
 /// O(1) lookup table mapping each `[[GroupName]]` (UTF-16 code units) to its capture indices.
+/// Stores `max_name_len` to reject longer `$<name>` tokens in O(1) without scanning or
+/// allocating, and hashes Latin-1/UTF-16 slices in place via [`hash_js_str`].
 struct NamedGroupIndex {
     group_count: usize,
-    by_name: std::collections::HashMap<Box<[u16]>, NamedEntry>,
+    max_name_len: usize,
+    hasher: std::collections::hash_map::RandomState,
+    buckets: std::collections::HashMap<u64, Vec<NamedEntry>>,
 }
 
 impl NamedGroupIndex {
     fn build<'s>(cx: &mut Cx<'s>, m: &MatchRecord) -> JsResult<Self> {
         let group_count = m.group_count();
-        let mut by_name: std::collections::HashMap<Box<[u16]>, NamedEntry> =
+        let hasher = std::collections::hash_map::RandomState::new();
+        let mut buckets: std::collections::HashMap<u64, Vec<NamedEntry>> =
             std::collections::HashMap::new();
+        let mut max_name_len = 0usize;
         for i in 1..=group_count {
             cx.poll_interrupt()?;
             if let Some(name) = m.group_name(i) {
-                if let Some(entry) = by_name.get_mut(name) {
+                max_name_len = max_name_len.max(name.len());
+                poll_work(cx, name.len())?;
+                let h = hash_u16_units(&hasher, name);
+                let bucket = buckets.entry(h).or_default();
+                if let Some(entry) = bucket.iter_mut().find(|e| &*e.name == name) {
                     entry.indices.push(i);
                 } else {
-                    by_name.insert(
-                        Box::from(name),
-                        NamedEntry {
-                            indices: vec![i],
-                            resolved_match: 0,
-                            resolved_span: None,
-                        },
-                    );
+                    bucket.push(NamedEntry {
+                        name: Box::from(name),
+                        indices: vec![i],
+                        resolved_match: 0,
+                        resolved_span: None,
+                    });
                 }
             }
         }
         Ok(Self {
             group_count,
-            by_name,
+            max_name_len,
+            hasher,
+            buckets,
         })
     }
 
@@ -1134,21 +1184,19 @@ impl NamedGroupIndex {
         m: &MatchRecord,
         match_id: u64,
     ) -> JsResult<Option<(usize, usize)>> {
-        let entry = match cx.json_units(flat_t) {
-            JsStr::Utf16(w) => self.by_name.get_mut(&w[from..to]),
-            JsStr::Latin1(b) => {
-                let slice = &b[from..to];
-                if slice.len() <= 64 {
-                    let mut buf = [0u16; 64];
-                    for (dst, &src) in buf.iter_mut().zip(slice) {
-                        *dst = u16::from(src);
-                    }
-                    self.by_name.get_mut(&buf[..slice.len()])
-                } else {
-                    let buf: Vec<u16> = slice.iter().map(|&x| u16::from(x)).collect();
-                    self.by_name.get_mut(buf.as_slice())
-                }
-            }
+        let len = to - from;
+        if len > self.max_name_len {
+            return Ok(None);
+        }
+        poll_work(cx, len)?;
+        let entry = {
+            let t = cx.json_units(flat_t);
+            let h = hash_js_str(&self.hasher, t, from, to);
+            self.buckets.get_mut(&h).and_then(|bucket| {
+                bucket
+                    .iter_mut()
+                    .find(|e| js_str_eq_u16(t, from, to, &e.name))
+            })
         };
         let Some(entry) = entry else {
             return Ok(None);
@@ -1220,6 +1268,7 @@ impl<'s> ReplaceTemplate<'s> {
             JsStr::Latin1(b) => (b.contains(&b'$'), b.len()),
             JsStr::Utf16(u) => (u.contains(&u16::from(b'$')), u.len()),
         };
+        poll_work(cx, len)?;
         self.flat = Some(flat);
         self.has_dollar = Some(has_dollar);
         self.bound = if has_dollar {
@@ -1283,28 +1332,45 @@ impl<'s> ReplaceTemplate<'s> {
     }
 }
 
+/// Charges `units / 512` interrupt budget units (10_000 units ≈ 5 MiB scanned or copied)
+/// so multi-megabyte template scans and copies observe termination promptly while small
+/// templates (< 512 code units) pay zero extra polls.
+#[inline]
+fn poll_work<'s>(cx: &mut Cx<'s>, units: usize) -> JsResult<()> {
+    for _ in 0..(units >> 9) {
+        cx.poll_interrupt()?;
+    }
+    Ok(())
+}
+
 /// Maximum code units coalesced into one `Part::Literal` chunk so multi-megabyte templates
 /// yield regularly to the caller's `poll_interrupt` loop.
 const MAX_LITERAL_CHUNK: usize = 65_536;
 
-/// Scans the next `GetSubstitution` (§22.1.3.19.1) part starting at `start` (`start < t.len()`),
-/// returning `(part, next_index)`. Coalesces literal runs up to [`MAX_LITERAL_CHUNK`] units
-/// (including `$$` attached to the preceding literal and out-of-range `$n`/`$<`). `*has_gt`
-/// starts as `has_named` and is cleared once a `$<` search reaches the end without finding
-/// `'>'`, keeping templates with many unclosed `$<` linear (`O(t.len())`).
-fn next_template_part(
+/// Outcome of one non-interruptible scan slice inside [`next_template_part`].
+enum ScanStep {
+    /// Emitted a complete template part ending at `next`.
+    Part(Part, usize),
+    /// Hit `$<` at `dollar_pos` while `*has_gt` is true; caller runs interruptible `'>'` search.
+    NeedGt(usize),
+}
+
+/// Scans `t` starting from `cur` (extending literal run `lit_start..`) until a complete part,
+/// `MAX_LITERAL_CHUNK` units, or a `$<` requiring `'>'` search when `has_gt` is true.
+fn scan_template_step(
     t: JsStr<'_>,
-    start: usize,
+    lit_start: usize,
+    cur: usize,
     capture_len: usize,
-    has_gt: &mut bool,
-) -> (Part, usize) {
+    has_gt: bool,
+) -> ScanStep {
     const DOLLAR: u16 = b'$' as u16;
     let is_digit = |u: u16| (u16::from(b'0')..=u16::from(b'9')).contains(&u);
     let len = t.len();
-    let mut i = start;
+    let mut i = cur;
     while i < len {
-        if i - start >= MAX_LITERAL_CHUNK {
-            return (Part::Literal(start, i), i);
+        if i - lit_start >= MAX_LITERAL_CHUNK {
+            return ScanStep::Part(Part::Literal(lit_start, i), i);
         }
         if t.at(i) != DOLLAR || i + 1 == len {
             i += 1;
@@ -1313,18 +1379,18 @@ fn next_template_part(
         let next = t.at(i + 1);
         match next {
             // `$$` -> literal `$` (attach the first `$` to the current literal run).
-            DOLLAR => return (Part::Literal(start, i + 1), i + 2),
+            DOLLAR => return ScanStep::Part(Part::Literal(lit_start, i + 1), i + 2),
             // `$&`, ``$` ``, `$'` -> emit pending literal first, then the special part.
             0x26 | 0x60 | 0x27 => {
-                if start < i {
-                    return (Part::Literal(start, i), i);
+                if lit_start < i {
+                    return ScanStep::Part(Part::Literal(lit_start, i), i);
                 }
                 let part = match next {
                     0x26 => Part::Match,
                     0x60 => Part::Prefix,
                     _ => Part::Suffix,
                 };
-                return (part, i + 2);
+                return ScanStep::Part(part, i + 2);
             }
             // `$n` or `$nn`.
             d if is_digit(d) => {
@@ -1342,39 +1408,18 @@ fn next_template_part(
                 }
                 let ref_len = 1 + digit_count;
                 if (1..=capture_len).contains(&index) {
-                    if start < i {
-                        return (Part::Literal(start, i), i);
+                    if lit_start < i {
+                        return ScanStep::Part(Part::Literal(lit_start, i), i);
                     }
-                    return (Part::Capture(index), i + ref_len);
+                    return ScanStep::Part(Part::Capture(index), i + ref_len);
                 }
                 // Out-of-range `$0`, `$00`, `$n`: stays literal inside the current run.
                 i += ref_len;
             }
             // `$<name>`: consumes up to `>` ONLY when `has_named` is true and `>` exists.
             0x3C => {
-                let gt = if *has_gt {
-                    let found = match t {
-                        JsStr::Latin1(b) => b[i + 2..]
-                            .iter()
-                            .position(|&c| c == b'>')
-                            .map(|d| i + 2 + d),
-                        JsStr::Utf16(w) => w[i + 2..]
-                            .iter()
-                            .position(|&c| c == u16::from(b'>'))
-                            .map(|d| i + 2 + d),
-                    };
-                    if found.is_none() {
-                        *has_gt = false;
-                    }
-                    found
-                } else {
-                    None
-                };
-                if let Some(gt) = gt {
-                    if start < i {
-                        return (Part::Literal(start, i), i);
-                    }
-                    return (Part::Named(i + 2, gt), gt + 1);
+                if has_gt {
+                    return ScanStep::NeedGt(i);
                 }
                 // Literal `$<` (2 units only; `$<a$1>` without named groups expands `$1`).
                 i += 2;
@@ -1383,7 +1428,68 @@ fn next_template_part(
             _ => i += 1,
         }
     }
-    (Part::Literal(start, len), len)
+    ScanStep::Part(Part::Literal(lit_start, len), len)
+}
+
+/// Interruptible search for `'>'` in `flat_t[from..]`, scanning in 64 KiB chunks and charging
+/// interrupt budget proportional to units scanned.
+fn find_gt_interruptible<'s>(
+    cx: &mut Cx<'s>,
+    flat_t: Local<'s, FlatStr>,
+    from: usize,
+) -> JsResult<Option<usize>> {
+    let len = cx.string_len(flat_t);
+    let mut pos = from;
+    while pos < len {
+        let end = (pos + MAX_LITERAL_CHUNK).min(len);
+        let found = match cx.json_units(flat_t) {
+            JsStr::Latin1(b) => b[pos..end].iter().position(|&c| c == b'>').map(|d| pos + d),
+            JsStr::Utf16(w) => w[pos..end]
+                .iter()
+                .position(|&c| c == u16::from(b'>'))
+                .map(|d| pos + d),
+        };
+        if let Some(gt) = found {
+            poll_work(cx, gt - pos)?;
+            return Ok(Some(gt));
+        }
+        poll_work(cx, end - pos)?;
+        pos = end;
+    }
+    Ok(None)
+}
+
+/// Scans the next `GetSubstitution` (§22.1.3.19.1) part starting at `start` (`start < len`),
+/// returning `(part, next_index)` while charging interrupt work proportional to scanned text
+/// (including `'>'` searches for `$<name>`). `*has_gt` starts as `has_named` and is cleared
+/// once a `$<` search reaches the end without finding `'>'`, keeping unclosed `$<` linear.
+fn next_template_part<'s>(
+    cx: &mut Cx<'s>,
+    flat_t: Local<'s, FlatStr>,
+    start: usize,
+    capture_len: usize,
+    has_gt: &mut bool,
+) -> JsResult<(Part, usize)> {
+    let mut cur = start;
+    loop {
+        match scan_template_step(cx.json_units(flat_t), start, cur, capture_len, *has_gt) {
+            ScanStep::Part(part, next) => {
+                poll_work(cx, next - cur)?;
+                return Ok((part, next));
+            }
+            ScanStep::NeedGt(dollar_pos) => {
+                poll_work(cx, dollar_pos - cur)?;
+                if let Some(gt) = find_gt_interruptible(cx, flat_t, dollar_pos + 2)? {
+                    if start < dollar_pos {
+                        return Ok((Part::Literal(start, dollar_pos), dollar_pos));
+                    }
+                    return Ok((Part::Named(dollar_pos + 2, gt), gt + 1));
+                }
+                *has_gt = false;
+                cur = dollar_pos + 2;
+            }
+        }
+    }
 }
 
 /// Parses `flat_t` into at most `MAX_PARSED_PARTS` tokens; returns `None` if the cap is
@@ -1403,7 +1509,7 @@ fn parse_template_capped<'s>(
         if parts.len() == MAX_PARSED_PARTS {
             return Ok(None);
         }
-        let (part, next) = next_template_part(cx.json_units(flat_t), i, capture_len, &mut has_gt);
+        let (part, next) = next_template_part(cx, flat_t, i, capture_len, &mut has_gt)?;
         parts.push(part);
         i = next;
     }
@@ -1508,8 +1614,7 @@ fn apply_record_template<'s>(
         let mut i = 0usize;
         while i < t_len {
             cx.poll_interrupt()?;
-            let (part, next) =
-                next_template_part(cx.json_units(flat_t), i, capture_len, &mut has_gt);
+            let (part, next) = next_template_part(cx, flat_t, i, capture_len, &mut has_gt)?;
             emit_part(
                 cx,
                 flat_s,
@@ -1580,7 +1685,8 @@ fn js_str_eq_u16(s: JsStr<'_>, from: usize, to: usize, u: &[u16]) -> bool {
 }
 
 /// Appends code units `from..to` of `flat` into `out` (Latin-1 stays 1-byte; widens only on a
-/// code unit above 0xFF); throws RangeError past `MAX_STRING_UNITS`.
+/// code unit above 0xFF); throws RangeError past `MAX_STRING_UNITS`. Copies larger than 1 MiB
+/// chunk and charge interrupt work so near-limit copies observe termination before finishing.
 fn push_flat_slice<'s>(
     cx: &mut Cx<'s>,
     out: &mut JsonText,
@@ -1588,6 +1694,7 @@ fn push_flat_slice<'s>(
     from: usize,
     to: usize,
 ) -> JsResult<()> {
+    const COPY_CHUNK: usize = 1 << 20;
     let add = to - from;
     if add == 0 {
         return Ok(());
@@ -1595,9 +1702,23 @@ fn push_flat_slice<'s>(
     if add > MAX_STRING_UNITS.saturating_sub(out.len()) {
         return Err(cx.throw_range_error("Invalid string length"));
     }
-    match cx.json_units(flat) {
-        JsStr::Latin1(b) => out.push_ascii(&b[from..to]),
-        JsStr::Utf16(u) => out.push_units(&u[from..to]),
+    if add <= COPY_CHUNK {
+        poll_work(cx, add)?;
+        match cx.json_units(flat) {
+            JsStr::Latin1(b) => out.push_ascii(&b[from..to]),
+            JsStr::Utf16(u) => out.push_units(&u[from..to]),
+        }
+        return Ok(());
+    }
+    let mut pos = from;
+    while pos < to {
+        let end = (pos + COPY_CHUNK).min(to);
+        poll_work(cx, end - pos)?;
+        match cx.json_units(flat) {
+            JsStr::Latin1(b) => out.push_ascii(&b[pos..end]),
+            JsStr::Utf16(u) => out.push_units(&u[pos..end]),
+        }
+        pos = end;
     }
     Ok(())
 }

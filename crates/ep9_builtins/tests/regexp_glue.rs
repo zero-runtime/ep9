@@ -25,10 +25,22 @@ use std::cell::RefCell;
 use ep9_frontend::{CompileOptions, SourceOpts, Strictness};
 use ep9_heap::HeapConfig;
 use ep9_vm::abi::ObjectClass;
-use ep9_vm::{Args, Cx, IntrinsicId, Isolate, IsolateConfig, JsResult, Local};
+use ep9_vm::{Args, Cx, IntrinsicId, Isolate, IsolateConfig, JsResult, Local, TerminateHandle};
 
 thread_local! {
     static OUT: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static TERM: RefCell<Option<TerminateHandle>> = const { RefCell::new(None) };
+}
+
+/// `stop()`: requests termination of the current isolate; the next interrupt poll stops it.
+fn stop<'s>(
+    _cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    _args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    TERM.with(|t| t.borrow().as_ref().expect("TERM set").terminate());
+    Ok(Local::undefined())
 }
 
 /// `print(...args)`: ToString of each argument, joined by a space.
@@ -728,64 +740,132 @@ print(JSON.stringify(out));"#;
     }
 }
 
-/// Codex round 2 finding 2: interrupt polling inside template replacement stops long
-/// named-capture templates promptly when terminated, leaving the isolate usable afterwards.
+/// Codex round 2 finding 2 + round 3 findings 1 & 2:
+/// - A large missing `$<name>` (Latin-1 or UTF-16) on a pattern with >16 captures rejects in
+///   O(1) by `max_name_len` without widening or native buffer allocation.
+/// - In-flight termination requested AFTER match 1 (via an `exec` getter returning builtin
+///   `exec` on match 2, after `ensure_bound` is cached) stops template processing inside
+///   `apply_record_template` for: (1) streaming `$<missing>` refs, (2) large literal
+///   scan/copy (`8 MiB`), and (3) huge unclosed `$<` search for `>`, leaving the isolate
+///   usable afterwards.
 #[test]
-fn replace_template_polls_interrupts_during_large_named_templates() {
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::Builder::new()
-        .stack_size(64 << 20)
-        .spawn(move || {
-            let mut iso = Isolate::new(IsolateConfig {
-                heap: HeapConfig::default(),
-                builtins: Some(&ep9_builtins::TABLE),
-                ..IsolateConfig::default()
-            })
-            .expect("an isolate");
-            let compile = |src: &str| {
-                ep9_frontend::compile(
-                    src,
-                    SourceOpts::script(Strictness::Sloppy),
-                    CompileOptions::default(),
-                )
-                .expect("compiles")
-            };
-            let setup = compile(
-                r#"var re = new RegExp("(?<a>a)" + "()".repeat(200), "g");
-var tpl = "$<missing>".repeat(50000);
-var stage = "before";"#,
-            );
-            iso.with_cx(|cx| cx.run_script(setup, "setup.js").map(|_| ()))
-                .expect("setup runs");
-            iso.terminate_handle().terminate();
-            let call = compile(r#"var r = "a".replace(re, tpl); stage = "reached";"#);
-            let r = iso.with_cx(|cx| cx.run_script(call, "call.js").map(|_| ()));
-            let terminated = r.is_err_and(|e| e.terminated);
-            let before = iso
-                .with_cx(|cx| {
-                    let v = cx.global_binding("stage")?;
-                    Ok(v.map(|v| cx.display(v)))
+fn replace_template_zero_alloc_large_missing_name_and_inflight_termination() {
+    // Part 1: large missing Latin-1 and UTF-16 capture names (>16 captures).
+    let src = r#"var re = new RegExp("(?<a>a)" + "()".repeat(20));
+var big = "x".repeat(4 * 1024 * 1024);
+var latin1 = "a".replace(re, "$<" + big + ">[$<a>]");
+var utf16 = "a".replace(re, "\u03b1$<" + big + ">[$<a>]");
+print(latin1, utf16);"#;
+    let want = vec!["[a] α[a]".to_string()];
+    for (on, what) in [(true, "plain"), (false, "fast paths off")] {
+        let (out, _) = run(src, on, false);
+        assert_eq!(out, Ok(want.clone()), "{what}");
+    }
+
+    // Part 2: in-flight termination triggered during match 2 (after match 1 caches template
+    // flattening/bounds), proving template emission/scanning itself polls and terminates.
+    let cases = [
+        (
+            "streaming named refs",
+            r#"var re = new RegExp("(?<a>a)" + "()".repeat(20), "g");
+var tpl = "$<missing>".repeat(20000);"#,
+            "aa",
+            2,
+        ),
+        (
+            "cached large literal copy",
+            r#"var re = new RegExp("(a)", "g");
+var tpl = "b".repeat(8 * 1024 * 1024) + "$1";"#,
+            "aa",
+            2,
+        ),
+        (
+            "streaming large unclosed $< search for >",
+            r#"var re = new RegExp("(?<a>a)", "g");
+var tpl = "$<missing>".repeat(4200) + "$<" + "b".repeat(8 * 1024 * 1024);"#,
+            "aa",
+            2,
+        ),
+        (
+            "non-global large literal scan and copy",
+            r#"var re = new RegExp("(a)");
+var tpl = "b".repeat(8 * 1024 * 1024) + "$1";"#,
+            "a",
+            1,
+        ),
+    ];
+    for (label, setup_vars, subject, stop_at) in cases {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(move || {
+                let mut iso = Isolate::new(IsolateConfig {
+                    heap: HeapConfig::default(),
+                    builtins: Some(&ep9_builtins::TABLE),
+                    ..IsolateConfig::default()
                 })
-                .expect("reads stage");
-            iso.with_cx(|cx| {
-                cx.run_script(compile(r#"stage = "again";"#), "again.js")
-                    .map(|_| ())
-            })
-            .expect("isolate stays usable");
-            let after = iso
-                .with_cx(|cx| {
-                    let v = cx.global_binding("stage")?;
-                    Ok(v.map(|v| cx.display(v)))
+                .expect("an isolate");
+                TERM.with(|t| *t.borrow_mut() = Some(iso.terminate_handle()));
+                iso.register_host_function("stop", 0, stop);
+                let compile = |src: &str| {
+                    ep9_frontend::compile(
+                        src,
+                        SourceOpts::script(Strictness::Sloppy),
+                        CompileOptions::default(),
+                    )
+                    .expect("compiles")
+                };
+                let setup_src = format!(
+                    "{setup_vars}\n\
+                     var calls = 0;\n\
+                     Object.defineProperty(re, 'exec', {{\n\
+                       get: function () {{\n\
+                         calls++;\n\
+                         if (calls === {stop_at}) stop();\n\
+                         return RegExp.prototype.exec;\n\
+                       }}\n\
+                     }});\n\
+                     var stage = 'before';"
+                );
+                iso.with_cx(|cx| cx.run_script(compile(&setup_src), "setup.js").map(|_| ()))
+                    .expect("setup runs");
+                let call_src = format!("var r = '{subject}'.replace(re, tpl); stage = 'reached';");
+                let r = iso.with_cx(|cx| cx.run_script(compile(&call_src), "call.js").map(|_| ()));
+                let terminated = r.is_err_and(|e| e.terminated);
+                let (before, calls) = iso
+                    .with_cx(|cx| {
+                        let s = cx.global_binding("stage")?.map(|v| cx.display(v));
+                        let c = cx.global_binding("calls")?.map(|v| cx.display(v));
+                        Ok((s, c))
+                    })
+                    .expect("reads globals");
+                iso.with_cx(|cx| {
+                    cx.run_script(compile(r#"stage = "again";"#), "again.js")
+                        .map(|_| ())
                 })
-                .expect("reads stage after");
-            let _ = tx.send((terminated, before, after));
-        })
-        .expect("thread");
-    let got = rx.recv_timeout(std::time::Duration::from_secs(60));
-    assert_eq!(
-        got,
-        Ok((true, Some("before".to_string()), Some("again".to_string())))
-    );
+                .expect("isolate stays usable");
+                let after = iso
+                    .with_cx(|cx| {
+                        let v = cx.global_binding("stage")?;
+                        Ok(v.map(|v| cx.display(v)))
+                    })
+                    .expect("reads stage after");
+                TERM.with(|t| *t.borrow_mut() = None);
+                let _ = tx.send((terminated, before, calls, after));
+            })
+            .expect("thread");
+        let got = rx.recv_timeout(std::time::Duration::from_secs(60));
+        assert_eq!(
+            got,
+            Ok((
+                true,
+                Some("before".to_string()),
+                Some(stop_at.to_string()),
+                Some("again".to_string()),
+            )),
+            "{label}"
+        );
+    }
 }
 
 /// An uncompiled RegExp literal that exceeds the backend's nesting limit (256 in both RX0 and
