@@ -666,3 +666,124 @@ print(
         assert_eq!(out, Ok(want.clone()), "{what}");
     }
 }
+
+/// Codex round 2 finding 2: named-capture templates on patterns with many capturing groups
+/// use a lazily built hash index (and per-match duplicate resolution cache) instead of
+/// quadratic `O(groups * refs)` linear scans, keep unclosed `$<` linear, and invalidate the
+/// index if `exec` or `lastIndex.valueOf` recompiles the RegExp between matches.
+#[test]
+fn replace_named_group_index_avoids_quadratic_scans_and_tracks_recompile() {
+    let src = r#"var out = [];
+var longName = "g" + "x".repeat(70);
+var pat = "(?<first>a)" + "()".repeat(198) + "(?<last>b)(?:" + "(?<dup>x)|(?<dup>y))(?<" + longName + ">z)(?<\u03b1>w)";
+var reG = new RegExp(pat, "g");
+var re1 = new RegExp(pat);
+var tpl = "$<missing>".repeat(5000) + "[$<first>|$<last>|$<dup>|$<" + longName + ">|$<\u03b1>]";
+out.push("abxzwabyzw".replace(reG, tpl));
+out.push("abxzw".replace(re1, tpl));
+var dupHit = "(?<d>x)|".repeat(40) + "(?<d>y)";
+out.push("y".replace(new RegExp(dupHit), "$<d>".repeat(5000)).length);
+var dupMiss = "(?<d>x)|".repeat(40) + "(?<e>y)";
+out.push("y".replace(new RegExp(dupMiss), "$<d>".repeat(5000) + "[$<e>]"));
+out.push("a".replace(/(?<n>a)/, "$<".repeat(5000)).length);
+var pads = "()".repeat(19);
+var n = 0;
+var rc = new RegExp(pads + "(?<p1>a)", "g");
+Object.defineProperty(rc, "exec", {
+  configurable: true,
+  get: function () {
+    n++;
+    if (n === 2) rc.compile(pads + "(?<p2>a)", "g");
+    return RegExp.prototype.exec;
+  }
+});
+out.push("aa".replace(rc, "[$<p1>|$<p2>]"));
+var calls = 0;
+var rc2 = new RegExp(pads + "(?<q1>a|)");
+Object.defineProperty(rc2, "flags", { configurable: true, value: "g" });
+Object.defineProperty(rc2, "exec", {
+  configurable: true,
+  get: function () {
+    delete rc2.exec;
+    delete rc2.flags;
+    rc2.lastIndex = {
+      valueOf: function () {
+        calls++;
+        if (calls === 2) rc2.compile(pads + "(?<q2>a)", "g");
+        return 0;
+      }
+    };
+    return RegExp.prototype.exec;
+  }
+});
+out.push("ba".replace(rc2, "[$<q1>|$<q2>]"));
+print(JSON.stringify(out));"#;
+    let want: Vec<String> =
+        [r#"["[a|b|x|z|w][a|b|y|z|w]","[a|b|x|z|w]",5000,"[y]",10000,"[a|][|a]","[|]b[|a]"]"#]
+            .map(String::from)
+            .to_vec();
+    for (on, stress, what) in [(true, false, "plain"), (false, false, "fast paths off")] {
+        let (out, _) = run(src, on, stress);
+        assert_eq!(out, Ok(want.clone()), "{what}");
+    }
+}
+
+/// Codex round 2 finding 2: interrupt polling inside template replacement stops long
+/// named-capture templates promptly when terminated, leaving the isolate usable afterwards.
+#[test]
+fn replace_template_polls_interrupts_during_large_named_templates() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(move || {
+            let mut iso = Isolate::new(IsolateConfig {
+                heap: HeapConfig::default(),
+                builtins: Some(&ep9_builtins::TABLE),
+                ..IsolateConfig::default()
+            })
+            .expect("an isolate");
+            let compile = |src: &str| {
+                ep9_frontend::compile(
+                    src,
+                    SourceOpts::script(Strictness::Sloppy),
+                    CompileOptions::default(),
+                )
+                .expect("compiles")
+            };
+            let setup = compile(
+                r#"var re = new RegExp("(?<a>a)" + "()".repeat(200), "g");
+var tpl = "$<missing>".repeat(50000);
+var stage = "before";"#,
+            );
+            iso.with_cx(|cx| cx.run_script(setup, "setup.js").map(|_| ()))
+                .expect("setup runs");
+            iso.terminate_handle().terminate();
+            let call = compile(r#"var r = "a".replace(re, tpl); stage = "reached";"#);
+            let r = iso.with_cx(|cx| cx.run_script(call, "call.js").map(|_| ()));
+            let terminated = r.is_err_and(|e| e.terminated);
+            let before = iso
+                .with_cx(|cx| {
+                    let v = cx.global_binding("stage")?;
+                    Ok(v.map(|v| cx.display(v)))
+                })
+                .expect("reads stage");
+            iso.with_cx(|cx| {
+                cx.run_script(compile(r#"stage = "again";"#), "again.js")
+                    .map(|_| ())
+            })
+            .expect("isolate stays usable");
+            let after = iso
+                .with_cx(|cx| {
+                    let v = cx.global_binding("stage")?;
+                    Ok(v.map(|v| cx.display(v)))
+                })
+                .expect("reads stage after");
+            let _ = tx.send((terminated, before, after));
+        })
+        .expect("thread");
+    let got = rx.recv_timeout(std::time::Duration::from_secs(60));
+    assert_eq!(
+        got,
+        Ok((true, Some("before".to_string()), Some("again".to_string())))
+    );
+}

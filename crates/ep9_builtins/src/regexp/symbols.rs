@@ -182,12 +182,9 @@ const MAX_STRING_UNITS: usize = (1 << 29) - 24;
 /// RegExp.prototype [ %Symbol.replace% ] ( string, replaceValue ) (§22.2.6.11).
 ///
 /// Step 15 for a template (no replace function) and a match of the builtin exec runs no JS
-/// and reads nothing that JS can change, so each such match is applied directly in the
-/// step-12 loop into a Latin-1-first `JsonText` buffer with a pre-parsed `$` template
-/// (RX-REPLACE-TEMPLATE; M5-P2 F5: no per-match memory outside the heap). The first result
-/// that is not such a record (an object of another `exec`), or any replacement that could
-/// pass the string length limit, takes the spec's list so side effects and RangeErrors keep
-/// their exact step-15 timing.
+/// and reads nothing that JS can change, so each such match streams directly into a
+/// Latin-1-first `JsonText` buffer with a pre-parsed `$` template (RX-REPLACE-TEMPLATE;
+/// M5-P2 F5); custom `exec` results or near-limit outputs use the spec's list.
 pub(super) fn replace<'s>(
     cx: &mut Cx<'s>,
     this: Local<'s>,
@@ -236,6 +233,7 @@ pub(super) fn replace<'s>(
     // 10. Let results be a new empty List.
     let objects = cx.scratch_list();
     let mut results: Vec<Found> = Vec::new();
+    let mut prev_stable = true;
     // 11. Let done be false.
     // 12. Repeat, while done is false,
     loop {
@@ -245,8 +243,8 @@ pub(super) fn replace<'s>(
         //  b. If result is null, set done to true.
         //  c. Else,
         //     i. Append result to results.
-        let result = match exec::regexp_exec(cx, rx, s)? {
-            Exec::Null => break,
+        let (result, stable) = match exec::regexp_exec_tracked(cx, rx, s)? {
+            (Exec::Null, _) => break,
             r => r,
         };
         matched_any = true;
@@ -279,6 +277,7 @@ pub(super) fn replace<'s>(
                         fs,
                         length_s,
                         &m,
+                        prev_stable && stable,
                         &mut template,
                         &mut accumulated,
                         &mut next_source_position,
@@ -293,6 +292,7 @@ pub(super) fn replace<'s>(
             Exec::Object(o) => results.push(Found::Object(objects.push(o))),
             Exec::Null => unreachable!(),
         }
+        prev_stable = stable;
         match empty {
             None => break,
             Some(true) => step_past_empty(cx, rx, s, full_unicode)?,
@@ -1066,6 +1066,102 @@ enum TemplateCache {
     },
 }
 
+/// Threshold above which `$<name>` lookups in `apply_record_template` build a hash index
+/// instead of linearly scanning `1..=group_count`. Keeps small patterns zero-allocation while
+/// avoiding `O(groups * refs)` quadratic scans on patterns with many capturing groups.
+const NAMED_GROUP_INDEX_THRESHOLD: usize = 16;
+
+/// Entry in [`NamedGroupIndex`]: 1-based capture group indices sharing a `[[GroupName]]`,
+/// plus a per-match resolved span cache when duplicate named groups exist (`indices.len() > 1`)
+/// so repeated `$<name>` references to an unmatched duplicate name stay O(1).
+struct NamedEntry {
+    indices: Vec<usize>,
+    resolved_match: u64,
+    resolved_span: Option<(usize, usize)>,
+}
+
+/// O(1) lookup table mapping each `[[GroupName]]` (UTF-16 code units) to its capture indices.
+struct NamedGroupIndex {
+    group_count: usize,
+    by_name: std::collections::HashMap<Box<[u16]>, NamedEntry>,
+}
+
+impl NamedGroupIndex {
+    fn build<'s>(cx: &mut Cx<'s>, m: &MatchRecord) -> JsResult<Self> {
+        let group_count = m.group_count();
+        let mut by_name: std::collections::HashMap<Box<[u16]>, NamedEntry> =
+            std::collections::HashMap::new();
+        for i in 1..=group_count {
+            cx.poll_interrupt()?;
+            if let Some(name) = m.group_name(i) {
+                if let Some(entry) = by_name.get_mut(name) {
+                    entry.indices.push(i);
+                } else {
+                    by_name.insert(
+                        Box::from(name),
+                        NamedEntry {
+                            indices: vec![i],
+                            resolved_match: 0,
+                            resolved_span: None,
+                        },
+                    );
+                }
+            }
+        }
+        Ok(Self {
+            group_count,
+            by_name,
+        })
+    }
+
+    fn find<'s>(
+        &mut self,
+        cx: &mut Cx<'s>,
+        flat_t: Local<'s, FlatStr>,
+        from: usize,
+        to: usize,
+        m: &MatchRecord,
+        match_id: u64,
+    ) -> JsResult<Option<(usize, usize)>> {
+        let entry = match cx.json_units(flat_t) {
+            JsStr::Utf16(w) => self.by_name.get_mut(&w[from..to]),
+            JsStr::Latin1(b) => {
+                let slice = &b[from..to];
+                if slice.len() <= 64 {
+                    let mut buf = [0u16; 64];
+                    for (dst, &src) in buf.iter_mut().zip(slice) {
+                        *dst = u16::from(src);
+                    }
+                    self.by_name.get_mut(&buf[..slice.len()])
+                } else {
+                    let buf: Vec<u16> = slice.iter().map(|&x| u16::from(x)).collect();
+                    self.by_name.get_mut(buf.as_slice())
+                }
+            }
+        };
+        let Some(entry) = entry else {
+            return Ok(None);
+        };
+        if entry.indices.len() == 1 {
+            return Ok(m.get(entry.indices[0]));
+        }
+        if entry.resolved_match == match_id {
+            return Ok(entry.resolved_span);
+        }
+        let mut found = None;
+        for &i in &entry.indices {
+            cx.poll_interrupt()?;
+            if let Some(span) = m.get(i) {
+                found = Some(span);
+                break;
+            }
+        }
+        entry.resolved_match = match_id;
+        entry.resolved_span = found;
+        Ok(found)
+    }
+}
+
 /// Replacement template state across one `@@replace` call: flattened lazily on first match,
 /// pre-parsed once per `(capture_len, has_named)` for global replaces up to `MAX_PARSED_PARTS`
 /// (streaming directly for non-global or huge templates), and converted to `Vec<u16>` only if
@@ -1078,6 +1174,8 @@ struct ReplaceTemplate<'s> {
     has_dollar: Option<bool>,
     bound: usize,
     cache: TemplateCache,
+    named_index: Option<NamedGroupIndex>,
+    match_id: u64,
     units: Option<Vec<u16>>,
 }
 
@@ -1091,6 +1189,8 @@ impl<'s> ReplaceTemplate<'s> {
             has_dollar: None,
             bound: 0,
             cache: TemplateCache::Empty,
+            named_index: None,
+            match_id: 0,
             units: None,
         }
     }
@@ -1119,17 +1219,18 @@ impl<'s> ReplaceTemplate<'s> {
         Ok(self.bound)
     }
 
-    /// Pre-parsed template parts for `(capture_len, has_named)` when `global` is true and the
-    /// template fits within `MAX_PARSED_PARTS`; `None` when the caller should stream directly.
-    fn cached_parts(
+    /// Prepares pre-parsed template parts for `(capture_len, has_named)` when `global` is true
+    /// and the template fits within `MAX_PARSED_PARTS`; returns `true` when `self.cache` holds
+    /// `TemplateCache::Parsed`, or `false` when the caller should stream directly.
+    fn prepare_cached_parts(
         &mut self,
         cx: &Cx<'s>,
         flat_t: Local<'s, FlatStr>,
         capture_len: usize,
         has_named: bool,
-    ) -> Option<&[Part]> {
+    ) -> bool {
         if !self.global {
-            return None;
+            return false;
         }
         let hit = match &self.cache {
             TemplateCache::Parsed {
@@ -1157,10 +1258,7 @@ impl<'s> ReplaceTemplate<'s> {
                 },
             };
         }
-        match &self.cache {
-            TemplateCache::Parsed { parts, .. } => Some(parts),
-            TemplateCache::Streaming { .. } | TemplateCache::Empty => None,
-        }
+        matches!(self.cache, TemplateCache::Parsed { .. })
     }
 
     /// UTF-16 code units of the template (allocated only on the fallback `results` path).
@@ -1177,12 +1275,14 @@ impl<'s> ReplaceTemplate<'s> {
 
 /// Scans the next `GetSubstitution` (§22.1.3.19.1) part starting at `start` (`start < t.len()`),
 /// returning `(part, next_index)`. Coalesces maximal literal runs (including `$$` attached to
-/// the preceding literal and out-of-range `$n`/`$<`).
+/// the preceding literal and out-of-range `$n`/`$<`). `*has_gt` starts as `has_named` and is
+/// cleared once a `$<` search reaches the end without finding `'>'`, keeping templates with
+/// many unclosed `$<` linear (`O(t.len())`).
 fn next_template_part(
     t: JsStr<'_>,
     start: usize,
     capture_len: usize,
-    has_named: bool,
+    has_gt: &mut bool,
 ) -> (Part, usize) {
     const DOLLAR: u16 = b'$' as u16;
     let is_digit = |u: u16| (u16::from(b'0')..=u16::from(b'9')).contains(&u);
@@ -1235,8 +1335,12 @@ fn next_template_part(
             }
             // `$<name>`: consumes up to `>` ONLY when `has_named` is true and `>` exists.
             0x3C => {
-                let gt = if has_named {
-                    (i + 2..len).find(|&k| t.at(k) == u16::from(b'>'))
+                let gt = if *has_gt {
+                    let found = (i + 2..len).find(|&k| t.at(k) == u16::from(b'>'));
+                    if found.is_none() {
+                        *has_gt = false;
+                    }
+                    found
                 } else {
                     None
                 };
@@ -1261,12 +1365,13 @@ fn next_template_part(
 fn parse_template_capped(t: JsStr<'_>, capture_len: usize, has_named: bool) -> Option<Vec<Part>> {
     let len = t.len();
     let mut parts = Vec::new();
+    let mut has_gt = has_named;
     let mut i = 0usize;
     while i < len {
         if parts.len() == MAX_PARSED_PARTS {
             return None;
         }
-        let (part, next) = next_template_part(t, i, capture_len, has_named);
+        let (part, next) = next_template_part(t, i, capture_len, &mut has_gt);
         parts.push(part);
         i = next;
     }
@@ -1284,6 +1389,8 @@ fn emit_part<'s>(
     position: usize,
     end: usize,
     part: Part,
+    named_index: &mut Option<NamedGroupIndex>,
+    match_id: u64,
     accumulated: &mut JsonText,
 ) -> JsResult<()> {
     match part {
@@ -1301,7 +1408,9 @@ fn emit_part<'s>(
             Ok(())
         }
         Part::Named(name_from, name_to) => {
-            if let Some((from, to)) = find_named_capture(cx, flat_t, name_from, name_to, m) {
+            if let Some((from, to)) =
+                find_named_capture(cx, flat_t, name_from, name_to, m, named_index, match_id)?
+            {
                 push_flat_slice(cx, accumulated, flat_s, from, to)?;
             }
             Ok(())
@@ -1313,19 +1422,26 @@ fn emit_part<'s>(
 /// `template` (or streaming directly when non-global or past `MAX_PARSED_PARTS`), reading
 /// subject and capture spans straight from `flat_s` with zero temporary JS strings or UTF-16
 /// copies.
+#[allow(clippy::too_many_arguments)]
 fn apply_record_template<'s>(
     cx: &mut Cx<'s>,
     flat_s: Local<'s, FlatStr>,
     length_s: usize,
     m: &MatchRecord,
+    pattern_stable: bool,
     template: &mut ReplaceTemplate<'s>,
     accumulated: &mut JsonText,
     next_source_position: &mut usize,
 ) -> JsResult<()> {
+    if !pattern_stable {
+        template.named_index = None;
+    }
     let (position, end) = (m.start(), m.end());
     if position < *next_source_position {
         return Ok(());
     }
+    template.match_id += 1;
+    let match_id = template.match_id;
     push_flat_slice(cx, accumulated, flat_s, *next_source_position, position)?;
     let flat_t = template.flat.expect("template flattened by ensure_bound");
     if !template.has_dollar.expect("checked by ensure_bound") {
@@ -1333,10 +1449,12 @@ fn apply_record_template<'s>(
         if t_len > 0 {
             push_flat_slice(cx, accumulated, flat_t, 0, t_len)?;
         }
-    } else if let Some(parts) =
-        template.cached_parts(cx, flat_t, m.group_count(), m.has_group_names())
-    {
+    } else if template.prepare_cached_parts(cx, flat_t, m.group_count(), m.has_group_names()) {
+        let TemplateCache::Parsed { parts, .. } = &template.cache else {
+            unreachable!("prepared parsed cache");
+        };
         for &part in parts {
+            cx.poll_interrupt()?;
             emit_part(
                 cx,
                 flat_s,
@@ -1346,16 +1464,20 @@ fn apply_record_template<'s>(
                 position,
                 end,
                 part,
+                &mut template.named_index,
+                match_id,
                 accumulated,
             )?;
         }
     } else {
         let t_len = cx.string_len(flat_t);
         let capture_len = m.group_count();
-        let has_named = m.has_group_names();
+        let mut has_gt = m.has_group_names();
         let mut i = 0usize;
         while i < t_len {
-            let (part, next) = next_template_part(cx.json_units(flat_t), i, capture_len, has_named);
+            cx.poll_interrupt()?;
+            let (part, next) =
+                next_template_part(cx.json_units(flat_t), i, capture_len, &mut has_gt);
             emit_part(
                 cx,
                 flat_s,
@@ -1365,6 +1487,8 @@ fn apply_record_template<'s>(
                 position,
                 end,
                 part,
+                &mut template.named_index,
+                match_id,
                 accumulated,
             )?;
             i = next;
@@ -1375,24 +1499,41 @@ fn apply_record_template<'s>(
 }
 
 /// First participating capture span in `m` whose `[[GroupName]]` equals `flat_t[from..to]`
-/// (handles duplicate named capturing groups identically to `exec::groups_object`).
+/// (handles duplicate named capturing groups identically to `exec::groups_object`). Uses a
+/// linear scan for small group counts and a lazily built [`NamedGroupIndex`] above
+/// [`NAMED_GROUP_INDEX_THRESHOLD`].
+#[allow(clippy::too_many_arguments)]
 fn find_named_capture<'s>(
-    cx: &Cx<'s>,
+    cx: &mut Cx<'s>,
     flat_t: Local<'s, FlatStr>,
     name_from: usize,
     name_to: usize,
     m: &MatchRecord,
-) -> Option<(usize, usize)> {
+    named_index: &mut Option<NamedGroupIndex>,
+    match_id: u64,
+) -> JsResult<Option<(usize, usize)>> {
+    if m.group_count() > NAMED_GROUP_INDEX_THRESHOLD {
+        let rebuild = named_index
+            .as_ref()
+            .is_none_or(|idx| idx.group_count != m.group_count());
+        if rebuild {
+            *named_index = Some(NamedGroupIndex::build(cx, m)?);
+        }
+        return named_index
+            .as_mut()
+            .expect("built above")
+            .find(cx, flat_t, name_from, name_to, m, match_id);
+    }
     let t = cx.json_units(flat_t);
     for i in 1..=m.group_count() {
         if let Some(name) = m.group_name(i)
             && js_str_eq_u16(t, name_from, name_to, name)
             && let Some(span) = m.get(i)
         {
-            return Some(span);
+            return Ok(Some(span));
         }
     }
-    None
+    Ok(None)
 }
 
 /// True if `s[from..to]` has the exact UTF-16 code units `u`.
