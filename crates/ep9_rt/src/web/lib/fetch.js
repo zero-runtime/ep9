@@ -39,13 +39,11 @@
 //   n.wellFormed(s)   s itself when it has no lone surrogate; else a new string with U+FFFD for
 //                     each one (the USVString step; String.prototype.toWellFormed always makes
 //                     a new string, and this runs for each text answer of a server)
-//   n.setPair(list, length, name, value)  Headers.set on the flat list [name, value, ...] of
-//                     `length` elements: true = done; false = nothing was changed, and the JS
-//                     steps must run (a name or value that is not valid, a name that is in the
-//                     list more than once, or a long list)
-//   n.findPair(list, length, name)  the index of the only pair of `name` in the flat list, or -1
-//                     when there is none; -2 = the JS steps must run (a name that is not valid, or
-//                     is in the list more than once, or a long list)
+//   n.headersMethods(env)  returns { append, delete, get, has, set, forEach } as non-constructor
+//                     builtin closures (free `args.len()` without `CreateUnmappedArguments`,
+//                     direct index scans on `s[0]`, and copy-on-write detach before mutation)
+//   n.copyList(list)  dense copy of an even-length header list (immune to `Array.prototype`
+//                     index setters)
 //   n.requestUrl(s, any)  the href of the URL s (s itself when equal); 0 when s does not
 //                     parse; 1 when it has a user name or password and `any` is false
 //   n.encode(s)       a Uint8Array of exact size with the UTF-8 bytes of s (web/encoding.rs)
@@ -58,27 +56,34 @@
 // after this point (the built-ins below are taken once, at the start). TextEncoder,
 // TextDecoder and URL are not used: the host functions do that work.
 //
-// The state of each object is one private field #s, a record made by one object literal (all
-// fields present). Each member reads #s once; a wrong receiver is node's TypeError "Illegal
-// invocation" (code ERR_INVALID_THIS). The members are added once, in the class static block
-// (the F-1 form of web/lib/url.js), so they are enumerable as in node, in node's key order.
+// The state of each object is one private field #s. Each member reads #s once; a wrong receiver
+// is node's TypeError "Illegal invocation" (code ERR_INVALID_THIS). The members are added once,
+// in the class static block (the F-1 form of web/lib/url.js), so they are enumerable as in node,
+// in node's key order.
 //
-//  Headers   #s = { list: [name0, value0, name1, value1, ...],  names lower case, in order
-//                   sorted: null | [[name, value], ...] }       the sort-and-combine view: made
+//  Headers   #s = [list, sorted, flags]
+//                   list: [name0, value0, name1, value1, ...]   names lower case, in order
+//                   sorted: null | [[name, value], ...]         the sort-and-combine view: made
 //                                                               at the first iteration, dropped
 //                                                               at any change
+//                   flags: bit 0 = shared (CoW), bit 1 = may contain an empty value ''
 //  Response  #s = { status, statusText, type: 'default',
 //                   src: null | string | Uint8Array,            the body (null: no body); bytes
 //                                                               are copied at construction
 //                   used,                                       read (while there is no hs)
 //                   hs: null | handle state, h: null | handle,  made at the first res.body read,
 //                                                               or taken from a handle body
-//                   hlist: [name, value, ...],                  the checked header list
-//                   headers: null | Headers }                   made from hlist at its first read
+//                   hlist: null | [name, value, ...],           the checked header list (moved
+//                                                               into hbox once .headers is read;
+//                                                               synced back in takeResponse)
+//                   hflags: 0..3,                               flags while hbox is null
+//                   hbox: null | [list, sorted, flags],         shared with .headers.#s (no
+//                                                               back-pointer to Response/body)
+//                   headers: null | Headers }                   made from hbox at its first read
 //  Request   #s = { method, url, src, used, hs, h,
 //                   stream,                                     the body came from a handle
 //                                                               (undici: a stream, no source)
-//                   hlist, headers, opts,                       opts: null (the 8 options are
+//                   hlist, hflags, hbox, headers, opts,         opts: null (the 8 options are
 //                                                               the defaults) | the 8 options
 //                   rid }                                       0 | the request of Ep9.serve: its
 //                                                               hlist is null until the first
@@ -86,9 +91,10 @@
 //  handle    #s = { src, disturbed, locked }                    the state of res.body (node: a
 //                                                               ReadableStream), shared by
 //                                                               new Response(res.body, res)
-// Changes to `list` are made in place (the array stays the same), so a Request or Response that
-// made its Headers from its own list sees the changes. A body is read at once: each reader gives
-// a settled promise (node's reads go through a stream).
+// Changes to `list` are made in place when unshared, and copy-on-write detached when shared
+// (updating the shared `[list, sorted, flags]` cell directly so a Request or Response sees the
+// change without Headers retaining a back-pointer to the Response/Request body). A body is read
+// at once: each reader gives a settled promise (node's reads go through a stream).
 (function (n) {
   'use strict';
 
@@ -99,6 +105,7 @@
   const MathFloor = Math.floor;
   const NumberCtor = Number;
   const ObjectDefineProperties = Object.defineProperties;
+  const ObjectDefineProperty = Object.defineProperty;
   const ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
   const ObjectGetOwnPropertyDescriptors = Object.getOwnPropertyDescriptors;
   const ObjectGetOwnPropertyNames = Object.getOwnPropertyNames;
@@ -198,52 +205,73 @@
   const kConstruct = {};
   // The mark of a pair that is not 2 long in a converted HeadersInit (its length follows).
   const kBadPair = {};
-  // The list of a Headers that the next `new Headers(kConstruct)` adopts.
-  let adoptList = null;
-  // The last list that convertHeadersInit copied from a Headers: its names and values are normal,
-  // so normalizeList does not check them again. This holds because each maker of a Headers list
-  // gives normal pairs (normalizeList, pushChecked, set, the fixed content types, and
-  // n.requestHeaders: src/serve.rs); a new maker must do so too. User code can run between the
-  // copy and normalizeList (the getters of an init). When it copies another Headers, this is
-  // that other list, and the first one gets the full check: slower, the same result. When it
-  // throws, one small list stays alive until the next copy.
-  let cleanList = null;
-  // Hooks of the Headers static block: the state of a Headers (throws for another value).
-  let headersState;
+  // Bit flags in Headers `#s[2]` and Response/Request `hflags` (must match `headers.rs`).
+  // Bits 2..29 of `#s[2]` carry a wrapping mutation generation counter (+4 per mutation).
+  const kFlagShared = 1;
+  const kFlagHasEmpty = 2;
+  const kFlagBits = 3;
+  const kFlagMask = 0x3fffffff;
+  // The `[list, sorted, flags]` cell that the next `new Headers(kConstruct)` adopts.
+  let adoptBox = null;
+  // Side-channel output of `convertHeadersInit` and `shareOwnerList`, read immediately by the
+  // caller before any user code can run: `lastShared` is true iff the returned list is an
+  // already-normalized CoW-shared list from a Headers, and `lastFlags` carries its flags.
+  let lastShared = false;
+  let lastFlags = 0;
+  // Hook of the Headers static block: `#s` of a Headers, or null for any other value.
+  let headersStateOrNull;
+
+  function throwIllegalInvocation() {
+    throw illegalInvocation();
+  }
 
   // HeadersInit (webidl.converters.HeadersInit) to a flat list [name, value, ...] of
-  // ByteStrings (not yet checked as header names and values). A pair that is not 2 long is
-  // [kBadPair, length] in its place: fill throws there, after all conversions, as undici.
+  // ByteStrings (not yet checked as header names and values unless `lastShared` is true). A pair
+  // that is not 2 long is [kBadPair, length] in its place: fill throws there, after all
+  // conversions, as undici.
   function convertHeadersInit(v, prefix, argument) {
     if (!isObject(v)) {
       throw exception('Headers constructor', 'Argument 1 could not be converted to one of: sequence<sequence<ByteString>>, record<ByteString, ByteString>.');
     }
     const iterator = v[SymbolIterator];
-    // undici: a Headers with the original entries iterator gives its list (a copy).
+    // undici: a Headers with the original entries iterator gives its list (CoW-shared unless it
+    // holds an empty value, where undici's entriesList join + fill trim drops the trailing space).
     if (iterator === HeadersPrototype.entries) {
-      let s;
-      try {
-        s = headersState(v);
-      } catch {
-        s = null;
-      }
+      const s = headersStateOrNull(v);
       if (s !== null) {
-        const list = s.list;
-        const out = [];
-        for (let i = 0; i < list.length; i += 2) {
-          const value = list[i + 1];
-          // undici copies entriesList: one joined value per name, which fill then trims. The
-          // trim changes a join only when it ends in an empty value (", " or "; " at the end).
-          if (value === '') return combineList(list);
-          out[i] = list[i];
-          out[i + 1] = value;
+        const list = s[0];
+        const f0 = s[2];
+        if ((f0 & kFlagHasEmpty) !== 0) {
+          for (let i = 1; i < list.length; i += 2) {
+            if (list[i] === '') {
+              const out = combineList(list);
+              lastShared = false;
+              lastFlags = 0;
+              return out;
+            }
+          }
+          // If a hole getter mutated `s` during the scan, an earlier slot may now hold ''.
+          if (s[0] !== list || ((s[2] ^ f0) & ~kFlagShared) !== 0) {
+            const out = combineList(list);
+            lastShared = false;
+            lastFlags = 0;
+            return out;
+          }
         }
-        cleanList = out;
-        return out;
+        const flags = s[2] | kFlagShared;
+        s[2] = flags;
+        lastShared = true;
+        lastFlags = flags & kFlagBits;
+        return list;
       }
     }
-    if (typeof iterator === 'function') return convertSequence(v, iterator, prefix, argument);
-    return convertRecord(v, prefix, argument);
+    const out = typeof iterator === 'function'
+      ? convertSequence(v, iterator, prefix, argument)
+      : convertRecord(v, prefix, argument);
+    // Reset after user iterators/getters so re-entrant `new Headers(other)` cannot leak `true`.
+    lastShared = false;
+    lastFlags = 0;
+    return out;
   }
 
   // undici HeadersList.entriesList of the header list `list`, flat: one pair per name with its
@@ -329,14 +357,11 @@
     return out;
   }
 
-  // undici fill + appendHeader over a converted HeadersInit (a new list): checks each pair in
-  // order (as Headers.append) and writes its normal name and value back in place; the list is
-  // then a header list. The copy of a Headers (cleanList) is one already.
+  // undici fill + appendHeader over a fresh converted HeadersInit: checks each pair in order (as
+  // Headers.append) and writes its normal name and value back in place; returns the flags bitmask
+  // (`0` or `kFlagHasEmpty`). Never called on a CoW-shared list.
   function normalizeList(list) {
-    if (list === cleanList) {
-      cleanList = null;
-      return list;
-    }
+    let flags = 0;
     for (let i = 0; i < list.length; i += 2) {
       const name = list[i];
       if (name === kBadPair) {
@@ -347,17 +372,51 @@
       const v = valueOf(value);
       if (nm === -1) throw exception('Headers.append', `"${name}" is an invalid header name.`);
       if (v === -1) throw exception('Headers.append', `"${headerValueNormalize(value)}" is an invalid header value.`);
+      if (v === '') flags = kFlagHasEmpty;
       list[i] = nm;
       list[i + 1] = v;
     }
-    return list;
+    return flags;
   }
 
-  // A copy of the header list `list`.
-  function copyList(list) {
-    const out = [];
-    for (let i = 0; i < list.length; i++) out[i] = list[i];
-    return out;
+  // Copy-on-write detach for a Headers state array `s` before a JS slow-path mutation.
+  function detach(s) {
+    while ((s[2] & kFlagShared) !== 0) {
+      const list = s[0];
+      const f0 = s[2];
+      const copy = n.copyList(list);
+      // If a hole getter detached or mutated `s` during copyList, re-check current state.
+      if (s[0] === list && ((s[2] ^ f0) & ~kFlagShared) === 0) {
+        s[0] = copy;
+        s[2] = ((s[2] & ~kFlagShared) + 4) & kFlagMask;
+        return copy;
+      }
+    }
+    return s[0];
+  }
+
+  // Drops cached sorted view, bumps the mutation generation counter, and records `kFlagHasEmpty`
+  // when `empty` is true.
+  function finishMutation(s, empty) {
+    s[1] = null;
+    const flags = s[2];
+    s[2] = ((empty ? (flags | kFlagHasEmpty) : flags) + 4) & kFlagMask;
+  }
+
+  // Marks a Response/Request record `s` as CoW-shared, sets `lastFlags` to its flag bits, and
+  // returns its header list.
+  function shareOwnerList(s) {
+    const box = s.hbox;
+    if (box !== null) {
+      const flags = box[2] | kFlagShared;
+      box[2] = flags;
+      lastFlags = flags & kFlagBits;
+      return box[0];
+    }
+    const flags = s.hflags | kFlagShared;
+    s.hflags = flags;
+    lastFlags = flags & kFlagBits;
+    return s.hlist;
   }
 
   // Whether the header list `list` has the (lower-case) name `name`.
@@ -384,15 +443,6 @@
     return v;
   }
 
-  // undici appendHeader after the ByteString steps: the name check, then the value check,
-  // then the pair goes to the end of `list`.
-  function pushChecked(list, name, nm, value, v, prefix) {
-    if (nm === -1) throw exception(prefix, `"${name}" is an invalid header name.`);
-    if (v === -1) throw exception(prefix, `"${headerValueNormalize(value)}" is an invalid header value.`);
-    list[list.length] = nm;
-    list[list.length] = v;
-  }
-
   // undici headerValueNormalize (for the text of the error only).
   function headerValueNormalize(s) {
     let i = 0;
@@ -412,21 +462,6 @@
     return nm;
   }
 
-  // Removes every pair of `name` from `list` (in place).
-  function removeAll(list, name) {
-    let w = 0;
-    for (let r = 0; r < list.length; r += 2) {
-      if (list[r] !== name) {
-        if (w !== r) {
-          list[w] = list[r];
-          list[w + 1] = list[r + 1];
-        }
-        w += 2;
-      }
-    }
-    list.length = w;
-  }
-
   // The joined value of `name` (", "; "; " for cookie, as undici), or null.
   function getValue(list, name) {
     let out = null;
@@ -441,8 +476,8 @@
   // undici headersListSortAndCombine: [name, value] pairs sorted by name, the values of a name
   // joined, each set-cookie value its own pair (in the order of the list).
   function sortAndCombine(s) {
-    if (s.sorted !== null) return s.sorted;
-    const list = s.list;
+    if (s[1] !== null) return s[1];
+    const list = s[0];
     const out = [];
     for (let i = 0; i < list.length; i += 2) {
       const name = list[i];
@@ -466,8 +501,149 @@
         out[found][1] = out[found][1] + (name === 'cookie' ? '; ' : ', ') + value;
       }
     }
-    s.sorted = out;
+    s[1] = out;
     return out;
+  }
+
+  function defineEl(arr, i, value) {
+    ObjectDefineProperty(arr, i, { __proto__: null, value, writable: true, enumerable: true, configurable: true });
+  }
+
+  // Slow paths of the builtin `Headers.prototype` methods (headers.rs): invoked with the exact
+  // `argc` (no `arguments` allocation) for missing args, non-string values, invalid names/values,
+  // multi-value `get`, or `forEach`.
+  function slowAppend(s, argc, name, value) {
+    argumentLengthCheck(argc, 2, 'Headers.append');
+    name = byteStringOf(name, 'Headers.append', 'name');
+    const nm = nameOf(name);
+    value = byteStringOf(value, 'Headers.append', 'value');
+    const v = valueOf(value);
+    if (nm === -1) throw exception('Headers.append', `"${name}" is an invalid header name.`);
+    if (v === -1) throw exception('Headers.append', `"${headerValueNormalize(value)}" is an invalid header value.`);
+    const list = detach(s);
+    const len = list.length;
+    defineEl(list, len, nm);
+    defineEl(list, len + 1, v);
+    finishMutation(s, v === '');
+  }
+
+  function slowDelete(s, argc, name) {
+    argumentLengthCheck(argc, 1, 'Headers.delete');
+    name = checkedName(byteStringOf(name, 'Headers.delete', 'name'), 'Headers.delete');
+    while (true) {
+      const list = s[0];
+      const f0 = s[2];
+      let found = false;
+      for (let i = 0; i < list.length; i += 2) {
+        if (list[i] === name) {
+          found = true;
+          break;
+        }
+      }
+      if (!found) {
+        if (s[0] === list && ((s[2] ^ f0) & ~kFlagShared) === 0) return;
+        continue;
+      }
+      const out = [];
+      let w = 0;
+      for (let r = 0; r < list.length; r += 2) {
+        const k = list[r];
+        if (k !== name) {
+          defineEl(out, w, k);
+          defineEl(out, w + 1, list[r + 1]);
+          w += 2;
+        }
+      }
+      if (s[0] === list && ((s[2] ^ f0) & ~kFlagShared) === 0) {
+        s[0] = out;
+        s[1] = null;
+        s[2] = ((s[2] & ~kFlagShared) + 4) & kFlagMask;
+        return;
+      }
+    }
+  }
+
+  function slowGet(s, argc, name) {
+    argumentLengthCheck(argc, 1, 'Headers.get');
+    name = checkedName(byteStringOf(name, 'Headers.get', 'name'), 'Headers.get');
+    return getValue(s[0], name);
+  }
+
+  function slowHas(s, argc, name) {
+    argumentLengthCheck(argc, 1, 'Headers.has');
+    name = checkedName(byteStringOf(name, 'Headers.has', 'name'), 'Headers.has');
+    return hasName(s[0], name);
+  }
+
+  function slowSet(s, argc, name, value) {
+    argumentLengthCheck(argc, 2, 'Headers.set');
+    name = byteStringOf(name, 'Headers.set', 'name');
+    const nm = nameOf(name);
+    value = byteStringOf(value, 'Headers.set', 'value');
+    const v = valueOf(value);
+    if (nm === -1) throw exception('Headers.set', `"${name}" is an invalid header name.`);
+    if (v === -1) throw exception('Headers.set', `"${headerValueNormalize(value)}" is an invalid header value.`);
+    while (true) {
+      const list = s[0];
+      const f0 = s[2];
+      let at = -1;
+      for (let i = 0; i < list.length; i += 2) {
+        if (list[i] === nm) {
+          at = i;
+          break;
+        }
+      }
+      if (at === -1) {
+        if (s[0] !== list || ((s[2] ^ f0) & ~kFlagShared) !== 0) continue;
+        const target = detach(s);
+        const expected = target === list
+          ? (f0 & ~kFlagShared)
+          : (((f0 & ~kFlagShared) + 4) & kFlagMask);
+        if ((s[2] & ~kFlagShared) !== expected) continue;
+        const len = target.length;
+        defineEl(target, len, nm);
+        defineEl(target, len + 1, v);
+        finishMutation(s, v === '');
+        return;
+      }
+      const out = [];
+      let w = 0;
+      for (let r = 0; r < list.length; r += 2) {
+        if (r === at) {
+          defineEl(out, w, nm);
+          defineEl(out, w + 1, v);
+          w += 2;
+        } else {
+          const k = list[r];
+          if (k !== nm) {
+            defineEl(out, w, k);
+            defineEl(out, w + 1, list[r + 1]);
+            w += 2;
+          }
+        }
+      }
+      if (s[0] === list && ((s[2] ^ f0) & ~kFlagShared) === 0) {
+        s[0] = out;
+        s[1] = null;
+        const base = s[2] & ~kFlagShared;
+        s[2] = ((v === '' ? (base | kFlagHasEmpty) : base) + 4) & kFlagMask;
+        return;
+      }
+    }
+  }
+
+  function slowForEach(self, s, argc, callbackfn, thisArg = globalThis) {
+    argumentLengthCheck(argc, 1, 'Headers.forEach');
+    if (typeof callbackfn !== 'function') {
+      throw new TypeErrorCtor("Failed to execute 'forEach' on 'Headers': parameter 1 is not of type 'Function'.");
+    }
+    // As undici: an iterator that reads the sorted view again at each step.
+    for (let i = 0; ; i++) {
+      const pairs = sortAndCombine(s);
+      if (i >= pairs.length) break;
+      const pair = pairs[i];
+      call(callbackfn, thisArg, pair[1], pair[0], self);
+    }
   }
 
   class Headers {
@@ -475,140 +651,52 @@
 
     constructor(init = undefined) {
       if (init === kConstruct) {
-        this.#s = { list: adoptList, sorted: null };
-        adoptList = null;
+        this.#s = adoptBox;
+        adoptBox = null;
         return;
       }
-      const list = init === undefined ? [] : normalizeList(convertHeadersInit(init, 'Headers constructor', 'init'));
-      this.#s = { list, sorted: null };
+      if (init === undefined) {
+        this.#s = [[], null, 0];
+        return;
+      }
+      const list = convertHeadersInit(init, 'Headers constructor', 'init');
+      const flags = lastShared ? lastFlags : normalizeList(list);
+      this.#s = [list, null, flags];
     }
 
     static {
-      headersState = (h) => h.#s;
+      headersStateOrNull = (h) => {
+        try {
+          return h.#s;
+        } catch {
+          return null;
+        }
+      };
+      function getThisState() {
+        try {
+          return this.#s;
+        } catch {
+          return null;
+        }
+      }
+
+      const fast = n.headersMethods([
+        getThisState,
+        slowAppend,
+        slowDelete,
+        slowGet,
+        slowHas,
+        slowSet,
+        slowForEach,
+        throwIllegalInvocation,
+      ]);
 
       const members = ObjectGetOwnPropertyDescriptors({
-        append(name, value) {
-          let s;
-          try {
-            s = this.#s;
-          } catch {
-            throw illegalInvocation();
-          }
-          argumentLengthCheck(arguments.length, 2, 'Headers.append');
-          name = byteStringOf(name, 'Headers.append', 'name');
-          const nm = nameOf(name);
-          value = byteStringOf(value, 'Headers.append', 'value');
-          pushChecked(s.list, name, nm, value, valueOf(value), 'Headers.append');
-          s.sorted = null;
-        },
-
-        delete(name) {
-          let s;
-          try {
-            s = this.#s;
-          } catch {
-            throw illegalInvocation();
-          }
-          // A string (so 1 argument): one host call. On -2 the steps below give the error, or
-          // remove each pair of the name.
-          if (typeof name === 'string') {
-            const at = n.findPair(s.list, s.list.length, name);
-            if (at === -1) return;
-            if (at !== -2) {
-              removeAll(s.list, s.list[at]);
-              s.sorted = null;
-              return;
-            }
-          }
-          argumentLengthCheck(arguments.length, 1, 'Headers.delete');
-          name = checkedName(byteStringOf(name, 'Headers.delete', 'name'), 'Headers.delete');
-          if (getValue(s.list, name) === null) return;
-          removeAll(s.list, name);
-          s.sorted = null;
-        },
-
-        get(name) {
-          let s;
-          try {
-            s = this.#s;
-          } catch {
-            throw illegalInvocation();
-          }
-          // A string: one host call. On -2 the steps below give the error, or join the values.
-          if (typeof name === 'string') {
-            const at = n.findPair(s.list, s.list.length, name);
-            if (at !== -2) return at === -1 ? null : s.list[at + 1];
-          }
-          argumentLengthCheck(arguments.length, 1, 'Headers.get');
-          name = checkedName(byteStringOf(name, 'Headers.get', 'name'), 'Headers.get');
-          return getValue(s.list, name);
-        },
-
-        has(name) {
-          let s;
-          try {
-            s = this.#s;
-          } catch {
-            throw illegalInvocation();
-          }
-          // A string: one host call. On -2 the steps below give the error, or walk the list.
-          if (typeof name === 'string') {
-            const at = n.findPair(s.list, s.list.length, name);
-            if (at !== -2) return at !== -1;
-          }
-          argumentLengthCheck(arguments.length, 1, 'Headers.has');
-          name = checkedName(byteStringOf(name, 'Headers.has', 'name'), 'Headers.has');
-          return hasName(s.list, name);
-        },
-
-        set(name, value) {
-          let s;
-          try {
-            s = this.#s;
-          } catch {
-            throw illegalInvocation();
-          }
-          // 2 strings (so 2 arguments): one host call. On false the steps below give the error, or
-          // remove the other pairs of the name.
-          if (typeof name === 'string' && typeof value === 'string' && n.setPair(s.list, s.list.length, name, value)) {
-            s.sorted = null;
-            return;
-          }
-          argumentLengthCheck(arguments.length, 2, 'Headers.set');
-          name = byteStringOf(name, 'Headers.set', 'name');
-          const nm = nameOf(name);
-          value = byteStringOf(value, 'Headers.set', 'value');
-          // The checks of append on a scratch list, then the change in place: the first pair of
-          // the name takes the value (its place is kept), the others go.
-          const one = [];
-          pushChecked(one, name, nm, value, valueOf(value), 'Headers.set');
-          const list = s.list;
-          let at = -1;
-          for (let i = 0; i < list.length; i += 2) {
-            if (list[i] === nm) {
-              at = i;
-              break;
-            }
-          }
-          if (at === -1) {
-            list[list.length] = nm;
-            list[list.length] = one[1];
-          } else {
-            list[at + 1] = one[1];
-            let w = at + 2;
-            for (let r = at + 2; r < list.length; r += 2) {
-              if (list[r] !== nm) {
-                if (w !== r) {
-                  list[w] = list[r];
-                  list[w + 1] = list[r + 1];
-                }
-                w += 2;
-              }
-            }
-            list.length = w;
-          }
-          s.sorted = null;
-        },
+        append: fast.append,
+        delete: fast.delete,
+        get: fast.get,
+        has: fast.has,
+        set: fast.set,
 
         getSetCookie() {
           let s;
@@ -617,7 +705,7 @@
           } catch {
             throw illegalInvocation();
           }
-          const list = s.list;
+          const list = s[0];
           const out = [];
           for (let i = 0; i < list.length; i += 2) {
             if (list[i] === 'set-cookie') out[out.length] = list[i + 1];
@@ -655,25 +743,7 @@
           return makeIterator(s, 2);
         },
 
-        forEach(callbackfn, thisArg = globalThis) {
-          let s;
-          try {
-            s = this.#s;
-          } catch {
-            throw illegalInvocation();
-          }
-          argumentLengthCheck(arguments.length, 1, 'Headers.forEach');
-          if (typeof callbackfn !== 'function') {
-            throw new TypeErrorCtor("Failed to execute 'forEach' on 'Headers': parameter 1 is not of type 'Function'.");
-          }
-          // As undici: an iterator that reads the sorted view again at each step.
-          for (let i = 0; ; i++) {
-            const pairs = sortAndCombine(s);
-            if (i >= pairs.length) break;
-            const pair = pairs[i];
-            call(callbackfn, thisArg, pair[1], pair[0], this);
-          }
-        },
+        forEach: fast.forEach,
       });
       members[SymbolIterator] = {
         value: members.entries.value, writable: true, enumerable: false, configurable: true,
@@ -687,10 +757,14 @@
 
   const HeadersPrototype = Headers.prototype;
 
-  // A Headers over `list` (adopted, not copied).
-  function adoptHeaders(list) {
-    adoptList = list;
-    return new Headers(kConstruct);
+  // A Headers sharing a `[list, sorted, flags]` cell with `owner` (no back-pointer to `owner`).
+  function adoptHeaders(owner) {
+    const box = [owner.hlist, null, owner.hflags];
+    adoptBox = box;
+    const h = new Headers(kConstruct);
+    owner.hbox = box;
+    owner.hlist = null;
+    return h;
   }
 
   // undici createIterator ("Headers Iterator"): `kind` 0 keys, 1 values, 2 entries. Each next()
@@ -1039,11 +1113,11 @@
   // Hook of the static block: the state of the object `v` when it is a Response, else null.
   let responseStateOf;
 
-  function newResponseState() {
+  function newResponseState(hlist, hflags) {
     return {
       status: 200, statusText: '', type: 'default',
       src: null, used: false, hs: null, h: null,
-      hlist: [], headers: null,
+      hlist, hflags, hbox: null, headers: null,
     };
   }
 
@@ -1065,15 +1139,18 @@
   }
 
   // webidl.converters.ResponseInit (keys in sorted order: headers, status, statusText), into
-  // the record `s`: hlist is the converted (not yet checked) list when headers is given. `s` must
-  // be a new record: a key that is undefined (and an empty statusText) leaves its default there.
+  // the record `s`: hlist is the converted (not yet checked unless shared) list when headers is
+  // given, else stays null until initResponse. `s` must be a new record.
   function readResponseInit(s, init) {
     if (init != null && !isObject(init)) {
       throw exception(undefined, `Expected ${init} to be one of: Null, Undefined, Object.`);
     }
     const o = init == null ? kNoInit : init;
     let v = o.headers;
-    if (v !== undefined) s.hlist = convertHeadersInit(v, undefined, 'undefined.headers');
+    if (v !== undefined) {
+      s.hlist = convertHeadersInit(v, undefined, 'undefined.headers');
+      s.hflags = lastFlags;
+    }
     v = o.status;
     if (v !== undefined) s.status = unsignedShort(v);
     v = o.statusText;
@@ -1098,12 +1175,23 @@
     }
     const text = s.statusText;
     if (text !== '' && !isReasonPhrase(text)) throw new TypeErrorCtor('Invalid statusText');
-    const list = normalizeList(s.hlist);
+    let list = s.hlist;
+    if (list === null) {
+      list = [];
+      s.hlist = list;
+    } else if ((s.hflags & kFlagShared) === 0) {
+      s.hflags = normalizeList(list);
+    }
     if (hasBody) {
       if (status === 101 || status === 204 || status === 205 || status === 304) {
         throw exception('Response constructor', `Invalid response status code ${status}`);
       }
       if (type !== null && !hasName(list, 'content-type')) {
+        if ((s.hflags & kFlagShared) !== 0) {
+          list = n.copyList(list);
+          s.hlist = list;
+          s.hflags &= ~kFlagShared;
+        }
         list[list.length] = 'content-type';
         list[list.length] = type;
       }
@@ -1123,7 +1211,7 @@
       // can read or cancel the body, so its flags are tested after readResponseInit.
       const hs = body === null ? null : handleStateOf(body);
       if (hs === null && body !== null) body = convertBody(body, 'Response', 'body');
-      const s = newResponseState();
+      const s = newResponseState(null, 0);
       readResponseInit(s, init);
       if (hs !== null) {
         if (hs.disturbed || hs.locked) throw new TypeErrorCtor('Response body object should not be disturbed or locked');
@@ -1159,7 +1247,7 @@
         },
         json(data, init = undefined) {
           argumentLengthCheck(arguments.length, 1, 'Response.json');
-          const s = newResponseState();
+          const s = newResponseState(null, 0);
           if (init !== null) readResponseInit(s, init);
           const text = JSONStringify(data);
           if (text === undefined) throw new TypeErrorCtor('Value is not JSON serializable');
@@ -1237,7 +1325,7 @@
           }
           let h = s.headers;
           if (h === null) {
-            h = adoptHeaders(s.hlist);
+            h = adoptHeaders(s);
             s.headers = h;
           }
           return h;
@@ -1269,11 +1357,11 @@
           }
           if (unusable(s)) throw exception('Response.clone', 'Body has already been consumed.');
           teeBody(s);
-          const c = newResponseState();
+          const hlist = shareOwnerList(s);
+          const c = newResponseState(hlist, lastFlags);
           c.status = s.status;
           c.statusText = s.statusText;
           c.src = s.src;
-          c.hlist = copyList(s.hlist);
           return newResponse(c);
         },
         blob() {
@@ -1345,6 +1433,7 @@
     if (s === null) return null;
     if (unusable(s)) throw new TypeErrorCtor('Response body object should not be disturbed or locked');
     if (s.src !== null) take(s);
+    if (s.hbox !== null) s.hlist = s.hbox[0];
     return s;
   }
 
@@ -1358,10 +1447,13 @@
   // The header list of the Request record `s`. A request of Ep9.serve has none until this first
   // read: a handler that reads no header makes no header string (R40 3.4, F1).
   function requestList(s) {
+    if (s.hbox !== null) return s.hbox[0];
     let list = s.hlist;
     if (list === null) {
       list = n.requestHeaders(s.rid);
       s.hlist = list;
+      // Incoming wire headers may contain empty values.
+      s.hflags = kFlagHasEmpty;
     }
     return list;
   }
@@ -1456,7 +1548,14 @@
       v = o.duplex;
       const duplex = v === undefined ? undefined : enumOption(v, 'duplex', kDuplexes);
       v = o.headers;
-      const headers = v === undefined ? undefined : convertHeadersInit(v, undefined, 'undefined.headers');
+      let headers;
+      let headersShared = false;
+      let headersFlags = 0;
+      if (v !== undefined) {
+        headers = convertHeadersInit(v, undefined, 'undefined.headers');
+        headersShared = lastShared;
+        headersFlags = lastFlags;
+      }
       v = o.integrity;
       const integrity = v === undefined ? undefined : domString(v, undefined, 'undefined.integrity');
       v = o.keepalive;
@@ -1528,7 +1627,18 @@
       if (modeIn === 'no-cors' && m !== 'GET' && m !== 'HEAD' && m !== 'POST') {
         throw new TypeErrorCtor(`'${m} is unsupported in no-cors mode.`);
       }
-      const hlist = headers !== undefined ? normalizeList(headers) : inputS !== null ? copyList(requestList(inputS)) : [];
+      let hlist;
+      let hflags = 0;
+      if (headers !== undefined) {
+        hlist = headers;
+        hflags = headersShared ? headersFlags : normalizeList(hlist);
+      } else if (inputS !== null) {
+        requestList(inputS);
+        hlist = shareOwnerList(inputS);
+        hflags = lastFlags;
+      } else {
+        hlist = [];
+      }
       const inputHasBody = inputS !== null && inputS.src !== null;
       if ((body !== null || inputHasBody) && (m === 'GET' || m === 'HEAD')) {
         throw new TypeErrorCtor('Request with GET/HEAD method cannot have body.');
@@ -1550,6 +1660,10 @@
           src = extractSource(body);
           const type = contentTypeOf(body, src);
           if (type !== null && !hasName(hlist, 'content-type')) {
+            if ((hflags & kFlagShared) !== 0) {
+              hlist = n.copyList(hlist);
+              hflags &= ~kFlagShared;
+            }
             hlist[hlist.length] = 'content-type';
             hlist[hlist.length] = type;
           }
@@ -1577,7 +1691,7 @@
         rRedirect === 'follow' && rReferrer === 'about:client' && rReferrerPolicy === '' &&
         rIntegrity === '' && rKeepalive === false;
       this.#s = {
-        method: m, url, src, used: false, hs, h, stream, hlist, headers: null,
+        method: m, url, src, used: false, hs, h, stream, hlist, hflags, hbox: null, headers: null,
         opts: same ? null : {
           __proto__: null,
           mode: rMode, credentials: rCredentials, cache: rCache, redirect: rRedirect,
@@ -1619,7 +1733,8 @@
           }
           let h = s.headers;
           if (h === null) {
-            h = adoptHeaders(requestList(s));
+            requestList(s);
+            h = adoptHeaders(s);
             s.headers = h;
           }
           return h;
@@ -1762,11 +1877,13 @@
             throw illegalInvocation();
           }
           if (unusable(s)) throw new TypeErrorCtor('unusable');
-          const hlist = copyList(requestList(s));
+          requestList(s);
+          const hlist = shareOwnerList(s);
+          const hflags = lastFlags;
           teeBody(s);
           return newRequest({
             method: s.method, url: s.url, src: s.src, used: false, hs: null, h: null,
-            stream: s.stream, hlist, headers: null, opts: s.opts, rid: 0,
+            stream: s.stream, hlist, hflags, hbox: null, headers: null, opts: s.opts, rid: 0,
           });
         },
         blob() {
@@ -1837,7 +1954,7 @@
   function serveRequest(method, url, body, rid) {
     return newRequest({
       method, url, src: body, used: false, hs: null, h: null,
-      stream: false, hlist: null, headers: null, opts: null,
+      stream: false, hlist: null, hflags: 0, hbox: null, headers: null, opts: null,
       rid,
     });
   }

@@ -15,8 +15,8 @@
 //!  n.headerName, n.headerValue, n.isToken   headers.rs (the checks of a header name, a value,
 //!                                           a method name)
 //!  n.wideAt                                 headers.rs (the ByteString step of a string)
-//!  n.setPair, n.findPair                    headers.rs (Headers.set on the flat list; the walk
-//!                                           of get, has and delete)
+//!  n.headersMethods, n.copyList             headers.rs (builtin Headers.prototype methods with
+//!                                           direct index scans and CoW detach; dense list copy)
 //!  n.wellFormed                             headers.rs (the USVString step of a string)
 //!  n.requestUrl                             request.rs (the URL of a Request, over ep9_url)
 //!  n.encode, n.decode, n.utf8               encoding.rs (UTF-8 bytes of a string, the text of
@@ -50,8 +50,8 @@ const TABLE: [(&str, u32, HostFn); 11] = [
     ("wideAt", 1, headers::host_wide_at),
     ("isToken", 1, headers::host_is_token),
     ("wellFormed", 1, headers::host_well_formed),
-    ("setPair", 4, headers::host_set_pair),
-    ("findPair", 3, headers::host_find_pair),
+    ("headersMethods", 1, headers::host_headers_methods),
+    ("copyList", 1, headers::host_copy_list),
     ("requestUrl", 2, request::host_request_url),
     ("encode", 1, super::encoding::host_encode),
     ("decode", 4, super::encoding::host_decode),
