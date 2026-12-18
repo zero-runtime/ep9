@@ -88,7 +88,7 @@ use crate::layout::{
     LINES_PER_PAGE, Large, MARK_BITS_OFFSET, MAX_LINE_CELL, MAX_SMALL_SIZE, PAGE_CELL_BYTES,
     PAGE_MASK, PAGE_SIZE, Page, VO_BITS_OFFSET, ZAP_WORD, cell_size_for,
 };
-use crate::memory::{HeapError, Memory};
+use crate::memory::{HeapError, MAX_ADAPTIVE_CACHED_PAGES, MIN_CACHED_FREE_PAGES, Memory};
 use crate::remembered::GenerationalCage;
 use crate::roots::{GlobalHandle, Handles, RootId, RootStrength, Roots, ScratchRoots, WeakHandle};
 use crate::trace::{Mode, Tracer, WeakVisitor, find_cell};
@@ -875,7 +875,7 @@ impl Heap {
         let trigger = self.inner.borrow_mut().gc_trigger(size);
         match trigger {
             Some(kind) => {
-                self.collect_kind(kind);
+                self.collect_kind(GcReq::auto(kind));
                 kind == GcKind::Major
             }
             None => false,
@@ -975,27 +975,27 @@ impl Heap {
     /// callee-saved registers and scans this thread's stack conservatively, so every cell
     /// that a Rust local holds stays alive.
     pub fn collect(&self) {
-        self.collect_kind(GcKind::Major);
+        self.collect_kind(GcReq::TRIM_MAJOR);
     }
 
     /// A minor GC of a generational heap ([`HeapConfig::generational`]; module doc): it frees
     /// only young cells that nothing reaches, and the young cells it keeps become old. A
     /// heap that is not generational runs a full collection instead.
     pub fn collect_minor(&self) {
-        self.collect_kind(GcKind::Minor);
+        self.collect_kind(GcReq::TRIM_MINOR);
     }
 
-    fn collect_kind(&self, kind: GcKind) {
+    fn collect_kind(&self, req: GcReq) {
         #[cfg(not(miri))]
-        ep9_platform::with_spilled_registers(|regs| self.collect_at(regs.sp(), kind));
+        ep9_platform::with_spilled_registers(|regs| self.collect_at(regs.sp(), req));
         #[cfg(miri)]
-        self.collect_phased(Scan::Stack(0), kind);
+        self.collect_phased(Scan::Stack(0), req);
     }
 
     #[cfg_attr(miri, allow(dead_code))]
     #[inline(never)]
-    fn collect_at(&self, sp: usize, kind: GcKind) {
-        self.collect_phased(Scan::Stack(sp), kind);
+    fn collect_at(&self, sp: usize, req: GcReq) {
+        self.collect_phased(Scan::Stack(sp), req);
     }
 
     /// A collection whose conservative scan reads `words` instead of the stack (tests only:
@@ -1003,17 +1003,17 @@ impl Heap {
     #[cfg(test)]
     pub(crate) fn collect_with_words(&self, words: &[usize]) {
         let lo = words.as_ptr().addr();
-        self.collect_phased(Scan::Words(lo, lo + words.len() * 8), GcKind::Major);
+        self.collect_phased(Scan::Words(lo, lo + words.len() * 8), GcReq::TRIM_MAJOR);
     }
 
     /// [`Heap::collect_with_words`] as a minor GC (tests only).
     #[cfg(test)]
     pub(crate) fn collect_minor_with_words(&self, words: &[usize]) {
         let lo = words.as_ptr().addr();
-        self.collect_phased(Scan::Words(lo, lo + words.len() * 8), GcKind::Minor);
+        self.collect_phased(Scan::Words(lo, lo + words.len() * 8), GcReq::TRIM_MINOR);
     }
 
-    fn collect_scanning(&self, scan: Scan, kind: GcKind, clock: &mut crate::phase::Clock) {
+    fn collect_scanning(&self, scan: Scan, req: GcReq, clock: &mut crate::phase::Clock) {
         let (verify, mark_errors, pushed, large_kept, old_before) = {
             let mut inner_ref = self.inner.borrow_mut();
             let inner = &mut *inner_ref;
@@ -1043,7 +1043,7 @@ impl Heap {
             // second trace; verify.rs).
             let verify = inner.s.verify_after_gc;
             let sticky = inner.s.generational;
-            let minor = sticky && kind == GcKind::Minor;
+            let minor = sticky && req.kind == GcKind::Minor;
             // GC-stress: the first GC, then a major GC at most every STRESS_PARALLEL_EVERY GCs,
             // use the parallel mark and the concurrent sweep with low thresholds (parallel.rs;
             // route GCPAR-STRESS), so GC-stress runs reach them.
@@ -1188,8 +1188,8 @@ impl Heap {
                 inner.sweep_queue = pages;
                 inner.shape_sweep_queue = shape_pages;
             }
-
             inner.after_gc(minor, marked_bytes, promoted_bytes);
+            inner.update_page_cache(req.trim);
             inner.allocated_since_gc = 0;
             let st = &mut inner.stats;
             st.collections += 1;
@@ -1789,11 +1789,26 @@ impl Inner {
     #[cold]
     #[inline(never)]
     fn sweep_before_out_of_memory(&mut self) -> bool {
+        let cached_before = self.mem.cached_bytes();
+        self.mem.set_max_cached_pages(MIN_CACHED_FREE_PAGES);
+        let trimmed = self.mem.cached_bytes() < cached_before;
         let queued = !self.sweep_queue.is_empty()
             || !self.shape_sweep_queue.is_empty()
             || self.concurrent.0.is_some();
         self.finish_sweeping();
-        queued
+        trimmed || queued
+    }
+
+    /// Updates the small-page free cache cap from the new GC budget (automatic GCs) or trims it
+    /// to [`MIN_CACHED_FREE_PAGES`] (explicit and limit/OOM recovery GCs). Runs before this GC's
+    /// lazy or concurrent sweep frees empty pages so both cached and incoming pages obey the cap.
+    fn update_page_cache(&mut self, trim: bool) {
+        let cap = if trim {
+            MIN_CACHED_FREE_PAGES
+        } else {
+            (self.budget / PAGE_SIZE).clamp(MIN_CACHED_FREE_PAGES, MAX_ADAPTIVE_CACHED_PAGES)
+        };
+        self.mem.set_max_cached_pages(cap);
     }
 
     pub(crate) fn finish_sweeping(&mut self) {
@@ -2658,6 +2673,29 @@ pub(crate) fn s1_budget(initial: usize, old_bytes: usize) -> usize {
     base.max(grow)
 }
 
+/// Request passed to [`Heap::collect_kind`] / [`Heap::collect_phased`].
+#[derive(Clone, Copy, Debug)]
+struct GcReq {
+    kind: GcKind,
+    /// Trim the free small-page cache to [`MIN_CACHED_FREE_PAGES`] instead of adapting to `budget`.
+    trim: bool,
+}
+
+impl GcReq {
+    const TRIM_MAJOR: Self = Self {
+        kind: GcKind::Major,
+        trim: true,
+    };
+    const TRIM_MINOR: Self = Self {
+        kind: GcKind::Minor,
+        trim: true,
+    };
+
+    const fn auto(kind: GcKind) -> Self {
+        Self { kind, trim: false }
+    }
+}
+
 impl Heap {
     /// Every GC runs here: [`Heap::collect_scanning`] with the clock of the GC phase stats
     /// (phase.rs, R35 F5). With the switch off (the default) it reads one thread-local flag and
@@ -2665,13 +2703,13 @@ impl Heap {
     /// adds the GC to this thread's record after it. In a minor GC the old bytes grow by the
     /// promoted bytes and by nothing else (`Inner::after_gc`), so their growth is the promoted
     /// bytes. No borrow of the heap is held across the GC.
-    fn collect_phased(&self, scan: Scan, kind: GcKind) {
+    fn collect_phased(&self, scan: Scan, req: GcReq) {
         let mut clock = crate::phase::Clock::start();
         let before = clock.on().then(|| {
             let inner = self.inner.borrow();
             (inner.allocated_since_gc, inner.old_bytes)
         });
-        self.collect_scanning(scan, kind, &mut clock);
+        self.collect_scanning(scan, req, &mut clock);
         if let Some((young, old_before)) = before {
             let inner = self.inner.borrow();
             let minor = inner.stats.last_minor;
@@ -3013,7 +3051,7 @@ impl Heap {
             }
         };
         if let Some(kind) = stress {
-            self.collect_kind(kind);
+            self.collect_kind(GcReq::auto(kind));
             major = kind == GcKind::Major;
         }
         if !major && self.external.bytes.get() + n > self.external_limit() {
