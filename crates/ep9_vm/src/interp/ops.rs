@@ -2216,7 +2216,7 @@ fn call_fast<const LIST: bool, const EARLY: bool>(
     }
     // SAFETY: as above; the receiver and the arguments are written.
     unsafe {
-        call::write_call_header(nfp, fi, callee, argc, fp, next, || {
+        call::write_call_header::<true>(nfp, fi, callee, argc, fp, next, || {
             object::function_context(callee)
         })
     };

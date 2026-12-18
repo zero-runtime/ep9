@@ -1,0 +1,682 @@
+//! Tests of the RuntimeTable entry 23 `call_frame`, the leaf of the direct call (T1 S6 head 3).
+//! Every test name starts with `t1_frame_`.
+//!
+//! The caller frame is made by hand at the stack base: `caller` has `Call*` instructions with 0
+//! to 3 arguments, and it never runs. Each test calls entry 23 with the site word that T1 text
+//! passes ([`Site::word`]), and entry 22 `call_push`, the T0 call path, in the same state.
+//!
+//! | Test | It shows |
+//! |---|---|
+//! | `t1_frame_is_the_frame_of_the_t0_push` | a callee with form T code and one in T0, 0 to 3 arguments, 0 to 3 formals, 6 receivers, sloppy and strict, on a stack filled with a mark: each word is the word of entry 22, but the argument slots and the return pc, which the text writes; the budget, the offset slot of the caller and `Cx::out_fp` too, and `Cx::out_pc` for a callee in T0; the last frame that fits (with 4 slots more for the fill), and 1 slot too few |
+//! | `t1_frame_a_result_0_changes_nothing` | each reason of a 0: the budget, the counts, the stack words, `Cx::out_fp` and `Cx::out_pc` are as before |
+//! | `t1_frame_the_unit_and_the_window_are_those_of_t0` | budgets at the edges: the direct call takes the unit of entry 22, and it never takes a call that entry 22 records or polls |
+//! | `t1_frame_the_count_of_a_callee_with_no_vector` | the calls of a T0 callee count as in entry 22, up to the threshold, where the vector is entry 22's |
+//! | `t1_frame_the_layout` | the site word fields and the stub bytes |
+
+use ep9_bytecode::{
+    FunctionBuilder, FunctionCode, FunctionFlags, FunctionId, FunctionKind, Opcode, VerifiedUnit,
+};
+
+use super::t1_lean::guarded_for;
+use crate::dispatch::DispatchKind;
+use crate::error::FrameRef;
+use crate::frame::{HEADER, NULL, UNDEFINED, int32_bits, native_of, slot};
+use crate::interp::{BUDGET, Cx, EXIT_STUB};
+use crate::layout::{self, NativeCx, RtFn1};
+use crate::native::{form_ok, install_code_form};
+use crate::object::{function_context, function_info};
+use crate::profile::CALL_WINDOW;
+use crate::tests::{Asm, config, meta, unit};
+use crate::tier::CodeForm;
+use crate::{Dispatch, ExecOptions, Feedback, Isolate, IsolateConfig, Value};
+
+/// The word of a stack slot that nothing wrote.
+const MARK: u64 = 0x7FF8_0000_DEAD_BEEF;
+/// The stack words that the tests mark and read, from the top of the caller frame.
+const WORDS: usize = 64;
+/// A budget with no poll and no record.
+const QUIET: i64 = BUDGET / 2;
+
+/// A resume marker: its first byte is the RESUME stub.
+static MARKER: [u8; 4] = [crate::interp::OP_RESUME_NATIVE; 4];
+/// Fake code starts: no test here calls the code.
+static TEXT: [u8; 16] = [0; 16];
+
+/// The callees: the name (`s<n>` is sloppy and `t<n>` strict), the formals `n`, the registers.
+const CALLEES: [(&str, bool, u32, u32); 8] = [
+    ("s0", false, 0, 0),
+    ("s1", false, 1, 1),
+    ("s2", false, 2, 2),
+    ("s3", false, 3, 3),
+    ("t0", true, 0, 4),
+    ("t1", true, 1, 5),
+    ("t2", true, 2, 8),
+    ("t3", true, 3, 9),
+];
+
+/// The callees, `cold` (a function that stays in T0), `nested` (as `cold`; a test gives it form N
+/// code), the class constructor `C`, and `caller` with a call of each kind.
+fn program() -> VerifiedUnit {
+    let mut fns: Vec<(&str, FunctionCode)> = Vec::new();
+    for (name, strict, formals, registers) in CALLEES {
+        let mut m = meta(name, formals, 0, 0, 0);
+        if strict {
+            m.flags = FunctionFlags::STRICT | FunctionFlags::SIMPLE_PARAMETERS;
+        }
+        let mut f = FunctionBuilder::new(m);
+        for _ in 0..registers {
+            f.new_register();
+        }
+        f.lda_undefined().return_();
+        fns.push((name, f.finish().expect("a function")));
+    }
+    for name in ["cold", "nested"] {
+        let mut f = Asm::new(meta(name, 1, 0, 0, 0));
+        f.b.lda_undefined().return_();
+        fns.push((name, f.finish()));
+    }
+    let mut m = meta("C", 0, 0, 0, 0);
+    m.kind = FunctionKind::ClassConstructor;
+    m.flags = FunctionFlags::STRICT | FunctionFlags::SIMPLE_PARAMETERS;
+    let mut c = Asm::new(m);
+    c.b.lda_undefined().return_();
+    fns.push(("C", c.finish()));
+    let mut a = Asm::new(meta("caller", 0, 0, 0, 0));
+    let (f, slot) = (a.f, a.call);
+    let l = a.b.new_register_list(4);
+    let sub = |n: u32| ep9_bytecode::RegisterList::new(l.get(0).local_index().expect("a local"), n);
+    a.b.lda_undefined().star(f);
+    for i in 0..4 {
+        a.b.star(l.get(i));
+    }
+    for n in 0..=3 {
+        a.b.call_undefined_receiver(f, sub(n), n, slot);
+        a.b.call_property(f, sub(n + 1), n + 1, slot);
+    }
+    a.b.call_undefined_receiver0(f, slot);
+    a.b.call_undefined_receiver1(f, l.get(1), slot);
+    a.b.call_undefined_receiver2(f, l.get(1), l.get(2), slot);
+    a.b.call_property0(f, l.get(0), slot);
+    a.b.call_property1(f, l.get(0), l.get(1), slot);
+    a.b.call_property2(f, l.get(0), l.get(1), l.get(2), slot);
+    a.b.call_any_receiver(f, sub(3), 3, slot);
+    a.b.return_();
+    fns.push(("caller", a.finish()));
+    let mut sc = Asm::script(0);
+    for (k, (name, _)) in fns.iter().enumerate() {
+        let c = sc.b.function_constant(FunctionId(k as u32 + 1));
+        sc.b.create_closure(c, sc.closure, 0);
+        sc.sta_global(name);
+    }
+    sc.b.create_empty_object_literal();
+    sc.sta_global("O");
+    sc.b.lda_undefined().return_();
+    let mut all = vec![sc.finish()];
+    all.extend(fns.into_iter().map(|(_, f)| f));
+    unit("", all)
+}
+
+/// A call instruction of `caller`, as T1 text passes it to entry 23.
+#[derive(Clone, Debug)]
+struct Site {
+    off: u32,
+    op: Opcode,
+    callee: isize,
+    receiver: Option<isize>,
+    args: Vec<isize>,
+    registers: u32,
+}
+
+impl Site {
+    fn word(&self) -> u64 {
+        let receiver = match self.receiver {
+            Some(r) => (r as i16 + layout::CALL_FRAME_RECEIVER_BIAS) as u16,
+            None => 0,
+        };
+        u64::from(self.callee as i16 as u16) << layout::CALL_FRAME_CALLEE
+            | u64::from(receiver) << layout::CALL_FRAME_RECEIVER
+            | (self.args.len() as u64) << layout::CALL_FRAME_ARGC
+            | u64::from(self.registers) << layout::CALL_FRAME_REGISTERS
+    }
+}
+
+/// The calls of the bytecode of frame `fp`, by `call::decode_call`'s rule.
+fn sites(fp: *mut u64) -> Vec<Site> {
+    let fi = FrameRef(fp).info();
+    // SAFETY: the code of a bytecode FunctionInfo is `code_len` bytes of verified bytecode.
+    let code = unsafe { core::slice::from_raw_parts(fi.code, fi.code_len as usize) };
+    ep9_bytecode::Instructions::new(code)
+        .map(|i| i.expect("verified code"))
+        .filter_map(|i| {
+            let reg = |k: usize| i.operand(k) as isize;
+            let list = |from: isize| (from..i.operand(2) as isize).map(|k| reg(1) + k).collect();
+            let (receiver, args) = match i.opcode {
+                Opcode::CallUndefinedReceiver => (None, list(0)),
+                Opcode::CallProperty | Opcode::CallAnyReceiver => (Some(reg(1)), list(1)),
+                Opcode::CallUndefinedReceiver0 => (None, vec![]),
+                Opcode::CallUndefinedReceiver1 => (None, vec![reg(1)]),
+                Opcode::CallUndefinedReceiver2 => (None, vec![reg(1), reg(2)]),
+                Opcode::CallProperty0 => (Some(reg(1)), vec![]),
+                Opcode::CallProperty1 => (Some(reg(1)), vec![reg(2)]),
+                Opcode::CallProperty2 => (Some(reg(1)), vec![reg(2), reg(3)]),
+                _ => return None,
+            };
+            Some(Site {
+                off: i.offset,
+                op: i.opcode,
+                callee: reg(0),
+                receiver,
+                args,
+                registers: fi.register_count,
+            })
+        })
+        .collect()
+}
+
+/// The raw bits of the global `name`.
+fn global(iso: &Isolate, name: &str) -> u64 {
+    iso.global_raw(name).unwrap().to_bits()
+}
+
+/// An isolate with [`program`], a vector for each function, and a live frame of `caller` at the
+/// stack base; with `code`, form T code (a fake range) for [`CALLEES`]. `None` on a target with
+/// no form T.
+fn setup(full: bool, code: bool) -> Option<(Isolate, *mut u64)> {
+    form_ok(DispatchKind::Baseline, CodeForm::Threaded).ok()?;
+    let c = IsolateConfig {
+        feedback_threshold: 0,
+        ..config(Dispatch::DEFAULT, false)
+    };
+    let mode = if full {
+        Feedback::FULL
+    } else {
+        Feedback::ICS_ONLY
+    };
+    let mut iso = Isolate::new_with(c, ExecOptions::jitless().feedback(mode)).unwrap();
+    iso.register_host_function("host", 1, super::print);
+    iso.with_cx_checkpoint(|cx| cx.run_script(program(), "t1f.js").map(|_| ()))
+        .unwrap();
+    for (i, (name, strict, formals, registers)) in CALLEES.into_iter().enumerate() {
+        let fi = function_info(global(&iso, name));
+        let got = (fi.is_strict(), fi.parameter_count, fi.register_count);
+        assert_eq!(got, (strict, formals, registers));
+        crate::feedback::ensure(&iso.rt, 0, fi);
+        if !code {
+            continue;
+        }
+        let at = core::ptr::from_ref(&TEXT[i]).addr();
+        // SAFETY: nothing calls `name` while it has the fake range.
+        unsafe {
+            install_code_form(
+                &iso.rt,
+                fi,
+                DispatchKind::Baseline,
+                CodeForm::Threaded,
+                at..at + 1,
+            )
+        }
+        .unwrap();
+    }
+    let f = global(&iso, "caller");
+    let fi = function_info(f);
+    crate::feedback::ensure(&iso.rt, 0, fi);
+    let cx = &mut iso.cx;
+    let base = cx.rt().stack().base();
+    // SAFETY: the stack is empty, and no argument is read.
+    let fp = unsafe {
+        crate::call::push_frame(
+            base,
+            cx.stack_limit,
+            fi,
+            f,
+            UNDEFINED,
+            0,
+            |_| UNDEFINED,
+            core::ptr::null_mut(),
+            EXIT_STUB.as_ptr(),
+            function_context(f),
+            UNDEFINED,
+        )
+    }
+    .expect("the frame fits");
+    // Published: a later script run of the test pushes its frames above it.
+    cx.rt().stack().set_fp(fp);
+    cx.budget = QUIET;
+    Some((iso, fp))
+}
+
+/// What a call can change, but the heap.
+#[derive(Clone, Debug, PartialEq)]
+struct State {
+    budget: i64,
+    out_fp: usize,
+    out_pc: usize,
+    offset: u64,
+    /// The stack from the top of the caller frame.
+    words: Vec<u64>,
+}
+
+/// The first free slot above the frame `fp`.
+fn top(fp: *mut u64) -> *mut u64 {
+    fp.wrapping_add(FrameRef(fp).info().register_count as usize)
+}
+
+fn state(cx: &Cx, fp: *mut u64) -> State {
+    State {
+        budget: cx.budget,
+        out_fp: cx.out_fp.addr(),
+        out_pc: cx.out_pc.addr(),
+        // SAFETY: a header slot of the live frame `fp`.
+        offset: unsafe { *fp.offset(slot::BYTECODE_OFFSET) },
+        words: (0..WORDS)
+            // SAFETY: the first words above the top frame: the stack has 2^20 slots.
+            .map(|i| unsafe { *top(fp).wrapping_add(i) })
+            .collect(),
+    }
+}
+
+/// Marks the words of [`State`] and sets the registers of the site: the callee, the receiver,
+/// and the arguments 100, 101, ..
+fn prepare(cx: &mut Cx, fp: *mut u64, s: &Site, callee: u64, this: u64, budget: i64) {
+    // SAFETY: as in `state`; the registers of the site are slots of the live frame `fp`.
+    unsafe {
+        for i in 0..WORDS {
+            *top(fp).wrapping_add(i) = MARK;
+        }
+        *fp.offset(s.callee) = callee;
+        if let Some(r) = s.receiver {
+            *fp.offset(r) = this;
+        }
+        for (i, &a) in s.args.iter().enumerate() {
+            *fp.offset(a) = int32_bits(100 + i as i32);
+        }
+        *fp.offset(slot::BYTECODE_OFFSET) = int32_bits(0);
+    }
+    cx.budget = budget;
+    cx.out_fp = core::ptr::null_mut();
+    cx.out_pc = core::ptr::null();
+}
+
+/// Entry `rt` of the inline table of `cx`, called for the frame `fp`.
+fn entry(cx: &mut Cx, rt: usize, fp: *mut u64, off: u32, operand: u64) -> u64 {
+    let cx = core::ptr::from_mut(cx).cast::<NativeCx>();
+    // SAFETY: a live Cx, whose inline table holds an `RtFn1` at `rt` (entries 22 and 23), the live
+    // top frame `fp`, and the offset of a call in its code.
+    unsafe {
+        let f = cx
+            .cast::<u8>()
+            .add(layout::CX_RT_INLINE + rt)
+            .cast::<RtFn1>()
+            .read();
+        f(cx, fp, off, operand)
+    }
+}
+
+/// The direct call of `s`: entry 23.
+fn call_frame(cx: &mut Cx, fp: *mut u64, s: &Site) -> u64 {
+    entry(cx, layout::RT_CALL_FRAME, fp, s.off, s.word())
+}
+
+/// The T0 call path of `s`: entry 22 with [`MARKER`].
+fn call_push(cx: &mut Cx, fp: *mut u64, s: &Site) -> u64 {
+    let resume = MARKER.as_ptr().addr() + crate::interp::MARKER_LEN;
+    entry(cx, layout::RT_CALL_PUSH, fp, s.off, resume as u64)
+}
+
+#[test]
+fn t1_frame_is_the_frame_of_the_t0_push() {
+    guarded_for(60, || {
+        frames_equal(true);
+        frames_equal(false);
+    });
+}
+
+/// The body of the test above for callees with form T code (`code`) or in T0.
+fn frames_equal(code: bool) {
+    let Some((mut iso, fp)) = setup(false, code) else {
+        return;
+    };
+    let object = global(&iso, "O");
+    let name = iso.with_cx(|cx| cx.new_string("a string").map(|s| s.bits()));
+    let string = name.unwrap();
+    let receivers = [
+        UNDEFINED,
+        NULL,
+        object,
+        int32_bits(7),
+        Value::number(0.5).to_bits(),
+        string,
+    ];
+    let sites = sites(fp);
+    assert_eq!(sites.len(), 15);
+    let (mut pushed, mut refused) = (0, 0);
+    for (name, strict, formals, _) in CALLEES {
+        let f = global(&iso, name);
+        let fi = function_info(f);
+        for s in &sites {
+            for this in receivers {
+                if s.receiver.is_none() && this != UNDEFINED {
+                    continue;
+                }
+                let n = s.args.len();
+                let what = format!("{name} {:?} {n} this {this:#x} code {code}", s.op);
+                let cx = &mut iso.cx;
+                prepare(cx, fp, s, f, this, QUIET);
+                if !strict && this != UNDEFINED && this != NULL && this != object {
+                    // T0 makes a wrapper object.
+                    let before = state(cx, fp);
+                    assert_eq!(call_frame(cx, fp, s), 0, "{what}");
+                    assert_eq!(state(cx, fp), before, "{what}");
+                    refused += 1;
+                    continue;
+                }
+                assert_eq!(call_push(cx, fp, s), 0, "{what}");
+                let want = state(cx, fp);
+                prepare(cx, fp, s, f, this, QUIET);
+                let entry = if code { fi.slot.entry() as u64 } else { 1 };
+                assert_eq!(call_frame(cx, fp, s), entry, "{what}");
+                let got = state(cx, fp);
+                assert_eq!(got.budget, QUIET - 1, "{what}");
+                assert_eq!(
+                    (got.budget, got.out_fp, got.offset),
+                    (want.budget, want.out_fp, want.offset),
+                    "{what}"
+                );
+                assert_eq!(got.offset, int32_bits(s.off as i32), "{what}");
+                // The text needs no pc for form T code.
+                let pc = if code { 0 } else { fi.code.addr() };
+                assert_eq!(got.out_pc, pc, "{what}");
+                assert!(code || want.out_pc == pc, "{what}");
+                let at = |i: isize| {
+                    let word = (cx.out_fp.addr() - top(fp).addr()) / 8;
+                    word.checked_add_signed(i).expect("in the frame")
+                };
+                let mut want_words = want.words.clone();
+                assert_eq!(
+                    want_words[at(slot::RETURN_PC)],
+                    native_of(MARKER.as_ptr()),
+                    "{what}"
+                );
+                want_words[at(slot::RETURN_PC)] = native_of(core::ptr::null::<u8>());
+                for i in 0..s.args.len() {
+                    let a = at(slot::PARAM0 - i as isize);
+                    assert_eq!(want_words[a], int32_bits(100 + i as i32), "{what}");
+                    want_words[a] = MARK;
+                }
+                // The fill of the registers may write undefined to the 4 slots past the frame.
+                let end = at(fi.register_count as isize);
+                for (g, w) in got.words[end..].iter().zip(&mut want_words[end..]).take(4) {
+                    assert!([MARK, UNDEFINED].contains(g), "{what}: past the frame");
+                    *w = *g;
+                }
+                assert_eq!(got.words, want_words, "{what}");
+                // A stack that ends 4 slots past the frame, and 1 slot before that.
+                let end = cx.out_fp.wrapping_add(fi.register_count as usize);
+                let size = (s.args.len() as u32).max(formals) as usize
+                    + 1
+                    + HEADER
+                    + fi.register_count as usize;
+                assert_eq!(end.addr() - top(fp).addr(), 8 * size, "{what}");
+                let limit = cx.stack_limit;
+                prepare(cx, fp, s, f, this, QUIET);
+                let before = state(cx, fp);
+                cx.stack_limit = end.wrapping_add(3);
+                assert_eq!(call_frame(cx, fp, s), 0, "{what}: 1 slot too few");
+                assert_eq!(state(cx, fp), before, "{what}: 1 slot too few");
+                cx.stack_limit = end.wrapping_add(4);
+                assert_ne!(call_frame(cx, fp, s), 0, "{what}: the frame fits");
+                cx.stack_limit = limit;
+                pushed += 1;
+            }
+        }
+    }
+    assert!(pushed > 200 && refused > 50, "{pushed} {refused}");
+}
+
+#[test]
+fn t1_frame_a_result_0_changes_nothing() {
+    guarded_for(60, || {
+        let Some((mut iso, fp)) = setup(false, true) else {
+            return;
+        };
+        // A function of another realm with form T code, and a bound function.
+        let f = global(&iso, "s1");
+        let bound = crate::bound::new_bound_function(&mut iso.cx, f, UNDEFINED, &[]).unwrap();
+        let other = iso.with_cx(|cx| {
+            let b = cx.create_realm()?;
+            cx.with_realm(b, |cx| cx.run_script(program(), "t1f-other.js").map(|_| ()))?;
+            cx.get(b, "s1").map(|v| v.bits())
+        });
+        let other = other.unwrap();
+        let fi = function_info(other);
+        crate::feedback::ensure(&iso.rt, 0, fi);
+        // A function with form N code and a vector.
+        let nested = global(&iso, "nested");
+        let nested_fi = function_info(nested);
+        crate::feedback::ensure(&iso.rt, 0, nested_fi);
+        for (i, (fi, form)) in [(fi, CodeForm::Threaded), (nested_fi, CodeForm::Nested)]
+            .into_iter()
+            .enumerate()
+        {
+            let at = core::ptr::from_ref(&TEXT[CALLEES.len() + i]).addr();
+            // SAFETY: nothing calls the function while it has the fake range.
+            unsafe { install_code_form(&iso.rt, fi, DispatchKind::Baseline, form, at..at + 1) }
+                .unwrap();
+        }
+        let s = sites(fp)
+            .into_iter()
+            .find(|s| s.op == Opcode::CallProperty1)
+            .unwrap();
+        let object = global(&iso, "O");
+        let host = global(&iso, "host");
+        let class = global(&iso, "C");
+        let cold = global(&iso, "cold");
+        let cases: [(&str, u64, u64, i64); 18] = [
+            ("undefined", UNDEFINED, object, QUIET),
+            ("a number", int32_bits(5), object, QUIET),
+            ("an object", object, object, QUIET),
+            ("a host function", host, object, QUIET),
+            ("a bound function", bound, object, QUIET),
+            ("a class constructor", class, object, QUIET),
+            ("a function with form N code", nested, object, QUIET),
+            ("the call that makes the vector", cold, object, QUIET),
+            ("a function of another realm", other, object, QUIET),
+            ("a primitive receiver", f, int32_bits(1), QUIET),
+            ("budget 1", f, object, 1),
+            ("budget 0", f, object, 0),
+            ("a negative budget", f, object, -3),
+            ("the first call of the window", f, object, BUDGET),
+            (
+                "the last call of the window",
+                f,
+                object,
+                BUDGET - CALL_WINDOW + 1,
+            ),
+            ("the units before the window", f, object, BUDGET + 20),
+            ("a taken call", f, object, QUIET),
+            (
+                "the first call after the window",
+                f,
+                object,
+                BUDGET - CALL_WINDOW,
+            ),
+        ];
+        for (name, callee, this, budget) in cases {
+            let calls =
+                crate::object::is_function(callee).then(|| function_info(callee).invocations.get());
+            let cx = &mut iso.cx;
+            // The count of a callee with no vector must not give the 0 for another reason.
+            let threshold = cx.feedback_threshold;
+            if !name.contains("the vector") {
+                cx.feedback_threshold = u32::MAX;
+            }
+            prepare(cx, fp, &s, callee, this, budget);
+            let before = state(cx, fp);
+            let r = call_frame(cx, fp, &s);
+            cx.feedback_threshold = threshold;
+            let taken = name.contains("taken") || name.contains("after the window");
+            assert_eq!(r != 0, taken, "{name}");
+            assert_eq!(state(cx, fp) == before, !taken, "{name}");
+            let after =
+                crate::object::is_function(callee).then(|| function_info(callee).invocations.get());
+            assert_eq!(calls, after, "{name}");
+        }
+    });
+}
+
+/// The count in the Call slot of the instruction at `off` of frame `fp`.
+fn call_count(fp: *mut u64, off: u32) -> i32 {
+    let fi = FrameRef(fp).info();
+    let v = crate::feedback::vector(fi).expect("a vector");
+    // SAFETY: as in `sites`.
+    let code = unsafe { core::slice::from_raw_parts(fi.code, fi.code_len as usize) };
+    let insn = ep9_bytecode::decode_at(code, off).expect("verified code");
+    let operands = insn.opcode.info().operands;
+    let slot = operands
+        .iter()
+        .position(|o| matches!(o.kind, ep9_bytecode::OperandKind::Slot))
+        .expect("a call has a slot");
+    crate::frame::int32_of(crate::feedback::value(v, insn.operand(slot) as u32))
+}
+
+#[test]
+fn t1_frame_the_unit_and_the_window_are_those_of_t0() {
+    guarded_for(60, || {
+        let Some((mut iso, fp)) = setup(true, true) else {
+            return;
+        };
+        let f = global(&iso, "t2");
+        let s = sites(fp)
+            .into_iter()
+            .find(|s| s.op == Opcode::CallUndefinedReceiver2)
+            .unwrap();
+        let edge = BUDGET - CALL_WINDOW;
+        let budgets = [
+            BUDGET + 64,
+            BUDGET + 1,
+            BUDGET,
+            BUDGET - 1,
+            edge + 2,
+            edge + 1,
+            edge,
+            edge - 1,
+            3,
+            2,
+            1,
+            0,
+        ];
+        let (mut direct, mut records) = (0, 0);
+        for budget in budgets {
+            let count = call_count(fp, s.off);
+            let cx = &mut iso.cx;
+            prepare(cx, fp, &s, f, UNDEFINED, budget);
+            assert_eq!(call_push(cx, fp, &s), 0, "budget {budget}");
+            let after = cx.budget;
+            let recorded = call_count(fp, s.off) != count;
+            records += u32::from(recorded);
+            let cx = &mut iso.cx;
+            prepare(cx, fp, &s, f, UNDEFINED, budget);
+            let taken = call_frame(cx, fp, &s) != 0;
+            assert_eq!(taken, (2..=edge).contains(&budget), "budget {budget}");
+            if taken {
+                assert!(!recorded, "budget {budget}: T0 records the call");
+                assert_eq!((cx.budget, after), (budget - 1, budget - 1));
+                direct += 1;
+            } else {
+                assert_eq!(cx.budget, budget, "the unit is entry 22's");
+            }
+        }
+        assert_eq!((direct, records), (4, 4), "the edges");
+    });
+}
+
+#[test]
+fn t1_frame_the_count_of_a_callee_with_no_vector() {
+    guarded_for(60, || {
+        let Some((mut iso, fp)) = setup(false, true) else {
+            return;
+        };
+        let cold = global(&iso, "cold");
+        let fi = function_info(cold);
+        assert!(fi.feedback.get().is_null());
+        let s = sites(fp)
+            .into_iter()
+            .find(|s| s.op == Opcode::CallUndefinedReceiver1)
+            .unwrap();
+        // (the count before the call, the threshold, the count after it; `None`: a result 0)
+        for (calls, threshold, after) in [
+            (0, 8, Some(1)),
+            (6, 8, Some(7)),
+            (7, 8, None),
+            (0, 1, None),
+            (0, 0, None),
+            (5, u32::MAX, Some(6)),
+        ] {
+            let what = format!("{calls} of {threshold}");
+            let cx = &mut iso.cx;
+            cx.feedback_threshold = threshold;
+            prepare(cx, fp, &s, cold, UNDEFINED, QUIET);
+            let before = state(cx, fp);
+            fi.invocations.set(calls);
+            let r = call_frame(cx, fp, &s);
+            assert_eq!(r, u64::from(after.is_some()), "{what}");
+            assert_eq!(fi.invocations.get(), after.unwrap_or(calls), "{what}");
+            if after.is_none() {
+                assert_eq!(state(cx, fp), before, "{what}");
+                continue;
+            }
+            // Entry 22 counts the same.
+            prepare(cx, fp, &s, cold, UNDEFINED, QUIET);
+            fi.invocations.set(calls);
+            assert_eq!(call_push(cx, fp, &s), 0, "{what}");
+            assert_eq!(Some(fi.invocations.get()), after, "{what}");
+            assert!(fi.feedback.get().is_null(), "{what}");
+            // A call that does not fit, or that polls, counts nothing.
+            fi.invocations.set(calls);
+            let limit = cx.stack_limit;
+            prepare(cx, fp, &s, cold, UNDEFINED, QUIET);
+            cx.stack_limit = top(fp).wrapping_add(4);
+            assert_eq!(call_frame(cx, fp, &s), 0, "{what}: no room");
+            cx.stack_limit = limit;
+            prepare(cx, fp, &s, cold, UNDEFINED, 1);
+            assert_eq!(call_frame(cx, fp, &s), 0, "{what}: a poll");
+            assert_eq!(fi.invocations.get(), calls, "{what}");
+        }
+        fi.invocations.set(0);
+    });
+}
+
+#[test]
+fn t1_frame_the_layout() {
+    use core::mem::offset_of;
+    assert_eq!(
+        (
+            layout::RT_CALL_FRAME,
+            offset_of!(layout::RuntimeTable, tail.call_frame),
+            size_of::<layout::RuntimeTable>()
+        ),
+        (184, 184, 192)
+    );
+    let s = Site {
+        off: 0,
+        op: Opcode::CallProperty,
+        callee: -9,
+        receiver: Some(3),
+        args: vec![4, 5],
+        registers: 300,
+    };
+    assert_eq!(s.word(), 300 << 40 | 2 << 32 | 4 << 16 | 0xfff7);
+    let stubs = [
+        layout::STUB_RESUME_NATIVE,
+        layout::STUB_ENTER_NATIVE,
+        layout::STUB_CONSTRUCT_RETURN,
+    ];
+    assert_eq!(stubs, [0xFB, 0xFD, 0xFE]);
+    // With the feature `tier-stats` the counts grow with the other tests of the process.
+    let counts = crate::tier::call_frame_counts();
+    assert!(crate::tier::STATS || counts == [0; 9]);
+    assert_eq!(layout::CALL_FRAME_T0, 1);
+    assert_eq!(layout::FI_SLOT_FORM, layout::FI_SLOT_KIND + 1);
+    assert_eq!(layout::SLOT_FORM_THREADED, crate::dispatch::FORM_THREADED);
+    assert_eq!((layout::KIND_OBJECT, layout::KIND_OBJECT_LAST), (16, 63));
+}

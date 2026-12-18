@@ -278,7 +278,7 @@ fn form_t_text(arch: Arch) -> (ep9_baseline::Translation, Vec<u8>) {
 /// `lea [rip]` and `jmp r11`); the piece entry pad + `adr` + marker R + pad P alone passes
 /// `check_pads`; in a full `check_pads` run the only findings are `IndirectTargetNotProven` (at
 /// the `br x16` of the exit and at the table calls: the text writes x28, route
-/// UNIT-PADS-WIRING, O-11).
+/// UNIT-PADS-WIRING, O-11) and `NoLandingPad` at a marker R, which is data.
 #[test]
 fn form_t_call_sequence_checks() {
     use ep9_baseline::ops::{self, R};
@@ -307,9 +307,15 @@ fn form_t_call_sequence_checks() {
         assert_eq!(piece[at], 0xfb, "{arch:?}: R starts with 0xFB");
         if arch == Arch::A64 {
             let full = check_pads(arch, &text);
+            // A direct call takes the address of its marker R as a return pc (`adr`). No jump
+            // goes to R: a return exit adds the distance of the pad DP to it.
+            let marker = |at: u32| text[at as usize..].starts_with(&[0xfb, 0, 0, 0]);
             assert!(
-                full.iter()
-                    .all(|f| matches!(f, Finding::IndirectTargetNotProven { .. })),
+                full.iter().all(|f| match *f {
+                    Finding::IndirectTargetNotProven { .. } => true,
+                    Finding::NoLandingPad { at } => marker(at),
+                    _ => false,
+                }),
                 "{full:?}"
             );
             let br_x16 = 0xd61f_0200u32.to_le_bytes();

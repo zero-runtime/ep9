@@ -73,8 +73,11 @@ fn main() -> ExitCode {
     let status = run::main(opts);
     if tier.report {
         // A `tier-stats` build of `ep9_vm` only; the T1 counts stay the last line.
-        if let Some(steps) = ep9_tier::steps_line() {
-            eprintln!("ep9: {steps}");
+        for line in [ep9_tier::steps_line(), ep9_tier::calls_line()]
+            .into_iter()
+            .flatten()
+        {
+            eprintln!("ep9: {line}");
         }
         for line in ep9_tier::detail_lines() {
             eprintln!("ep9: {line}");

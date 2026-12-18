@@ -835,7 +835,9 @@ fn the_fast_frame_write_equals_push_frame() {
                         if early {
                             args();
                         }
-                        write_call_header(fp, &fi, callee, argc, caller_fp, return_pc, context_of);
+                        write_call_header::<true>(
+                            fp, &fi, callee, argc, caller_fp, return_pc, context_of,
+                        );
                         if !early {
                             args();
                         }
@@ -2282,7 +2284,7 @@ fn write_both(
             if early {
                 args();
             }
-            write_call_header(fp, fi, callee, argc, caller_fp, return_pc, || context);
+            write_call_header::<true>(fp, fi, callee, argc, caller_fp, return_pc, || context);
             if !early {
                 args();
             }
@@ -2403,7 +2405,7 @@ fn a_fast_frame_that_ends_at_the_stack_end_puts_the_round_up_in_the_guard_slot()
                 let pb = call_frame_fp(base, fast.end(), &fi, argc).expect(&case);
                 fill_missing_args(base, pb, argc);
                 write_call_args::<false>(pb, this, argc, arg);
-                write_call_header(pb, &fi, callee, argc, caller_fp, return_pc, || context);
+                write_call_header::<true>(pb, &fi, callee, argc, caller_fp, return_pc, || context);
                 (pa, pb)
             };
             assert_eq!(pa.wrapping_add(regs as usize), pushed.end(), "{case}");

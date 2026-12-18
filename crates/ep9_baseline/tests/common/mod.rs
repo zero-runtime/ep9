@@ -5,8 +5,8 @@
 
 use ep9_baseline::ops::{PolyFacts, SmiField};
 use ep9_baseline::{
-    Arch, CompileRequest, Control, DataReg, HeapFacts, IcFacts, LengthFacts, NumberFacts,
-    ProtoFacts, RtEntries, StoreFacts, TestControls, ValueBits, VmLayout,
+    Arch, CallFrameFacts, CompileRequest, Control, DataReg, HeapFacts, IcFacts, LengthFacts,
+    NumberFacts, ProtoFacts, RtEntries, StoreFacts, TestControls, ValueBits, VmLayout,
 };
 use ep9_bytecode::{Function, VerifiedUnit};
 use ep9_masm::{JitEnv, UnitEnv};
@@ -36,9 +36,13 @@ pub fn layout() -> VmLayout {
         fp_new_target: l::FP_NEW_TARGET as i32,
         fp_caller_fp: l::FP_CALLER_FP as i32,
         fp_return_pc: l::FP_RETURN_PC as i32,
+        fp_receiver: l::FP_RECEIVER as i32,
         header_words: l::FRAME_HEADER_WORDS as u32,
         fi_vector: l::FI_VECTOR as u32,
         fi_code: l::FI_CODE as u32,
+        fi_slot_form: l::FI_SLOT_FORM as u32,
+        slot_form_threaded: l::SLOT_FORM_THREADED,
+        fi_slot_entry: l::FI_SLOT_ENTRY as u32,
         native_word_offset: l::NATIVE_WORD_OFFSET,
         rt: RtEntries {
             poll: rt(l::RT_POLL),
@@ -55,6 +59,7 @@ pub fn layout() -> VmLayout {
             construct: rt(l::RT_CONSTRUCT),
             unwind_frame: rt(l::RT_UNWIND_FRAME),
             call_push: rt(l::RT_CALL_PUSH),
+            call_frame: rt(l::RT_CALL_FRAME),
         },
         values: ValueBits {
             undefined: Value::UNDEFINED.to_bits(),
@@ -112,6 +117,7 @@ pub fn layout() -> VmLayout {
             realm_lexical: l::REALM_GLOBAL_LEXICAL,
             global_handler: l::IC_HANDLER_GLOBAL as u32,
             kind_object: l::KIND_OBJECT,
+            kind_object_last: l::KIND_OBJECT_LAST,
             kind_elements_double: l::KIND_ELEMENTS_DOUBLE,
             double_hole: l::ELEMENTS_DOUBLE_HOLE,
             window_floor: l::PROFILE_WINDOW_FLOOR as u64,
@@ -136,6 +142,14 @@ pub fn layout() -> VmLayout {
             heap: l::SMI_FIELD_HEAP_IN_OBJECT as u32,
             heap_word: l::CX_HEAP as u32,
             gc_state: l::GC_STATE_BYTE,
+        },
+        call_frame: CallFrameFacts {
+            callee: l::CALL_FRAME_CALLEE,
+            receiver: l::CALL_FRAME_RECEIVER,
+            argc: l::CALL_FRAME_ARGC,
+            registers: l::CALL_FRAME_REGISTERS,
+            receiver_bias: l::CALL_FRAME_RECEIVER_BIAS,
+            t0: l::CALL_FRAME_T0,
         },
     }
 }
@@ -195,6 +209,7 @@ pub const CORPUS: &[&str] = &[
     KEYED_ELEMENTS,
     NUMBER_EDGES,
     GLOBAL_LOADS,
+    DIRECT_CALLS,
 ];
 
 /// The int32 program of the e2e corpus and of the run tests of `ep9_tier` (T1 S6).
@@ -212,6 +227,9 @@ pub const KEYED_ELEMENTS: &str =
 pub const NUMBER_EDGES: &str = include_str!("../../../ep9_cli/tests/e2e/arith/number-edges.js");
 /// The program of the head 2 global loads, of the same 2 places.
 pub const GLOBAL_LOADS: &str = include_str!("../../../ep9_cli/tests/e2e/scope/global-loads.js");
+
+/// The program of the head 3 calls and constructs, of the same 2 places.
+pub const DIRECT_CALLS: &str = include_str!("../../../ep9_cli/tests/e2e/functions/direct-calls.js");
 
 /// The table slot of entry `id` (K4).
 fn slot(id: u32) -> Option<i64> {

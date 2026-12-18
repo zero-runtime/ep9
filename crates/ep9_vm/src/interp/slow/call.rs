@@ -64,7 +64,7 @@ pub(crate) fn call(cx: &mut Cx, fp: *mut u64, pc: *const u8, acc: u64) -> u64 {
         // as `count_call` below: the callee and arguments are in the caller's registers
         // (the frame is recorded) and `acc` is a Rust local.
         feedback::ensure(cx.rt(), cx.feedback_threshold, super::info(fp));
-        crate::tier::sample(cx.rt(), super::info(fp), crate::tier::HotReason::CallPoll);
+        sample_call_poll(cx, fp, pc);
     }
     #[cfg(feature = "spike-native")]
     // SAFETY: `pc` is a call (or its prefix) of verified code in the live top frame `fp` (call.rs).
@@ -1653,4 +1653,21 @@ fn list_fit_arm(cx: &mut Cx, fp: *mut u64, fi: &FunctionInfo, callee: u64) -> Op
     list_fit::ARM_HITS.with(|h| h.set(h.get() + 1));
     list_fit::count(Col::Arm);
     Some(object::new_array(cx.rt(), 0))
+}
+
+// ---- T1 S6 head 3: the samples of a call poll ------------------------------------------------
+
+/// The samples of the budget poll at the call `pc` of the frame `fp`: the caller, then the callee.
+/// A leaf function has no poll of its own, so without the second one a hot leaf gets no T1 code.
+/// With no tier table nothing is decoded. No GC point (`tier::sample`).
+fn sample_call_poll(cx: &Cx, fp: *mut u64, pc: *const u8) {
+    if cx.rt().exec.get().tier_table().is_none() {
+        return;
+    }
+    let reason = crate::tier::HotReason::CallPoll;
+    crate::tier::sample(cx.rt(), super::info(fp), reason);
+    let callee = call::decode_call(fp, pc).callee;
+    if object::is_function(callee) {
+        crate::tier::sample(cx.rt(), object::function_info(callee), reason);
+    }
 }

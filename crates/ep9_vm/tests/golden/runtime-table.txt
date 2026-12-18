@@ -26,3 +26,4 @@
      20     160  construct  RtFn1
      21     168  unwind_frame  RtFn0
      22     176  call_push  RtFn1
+     23     184  call_frame  RtFn1

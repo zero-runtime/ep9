@@ -39,10 +39,13 @@ fn print_tier_report() {
     use std::io::Write as _;
 
     let mut err = std::io::stderr().lock();
-    if let Some(steps) = ep9_tier::steps_line()
-        && writeln!(err, "ep9: {steps}").is_err()
+    for line in [ep9_tier::steps_line(), ep9_tier::calls_line()]
+        .into_iter()
+        .flatten()
     {
-        return;
+        if writeln!(err, "ep9: {line}").is_err() {
+            return;
+        }
     }
     for line in ep9_tier::detail_lines() {
         if writeln!(err, "ep9: {line}").is_err() {

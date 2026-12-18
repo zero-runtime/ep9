@@ -14,6 +14,7 @@
 //! | `s6_scripts_under_gc_stress` | the scripts (debug: a small one) with a GC before each allocation and the heap check after it |
 //! | `r1_a_leave_at_each_offset_of_the_s6_scripts` | rule R1 in form T: a leave for T0 at each offset of each function gives the T0 result (release only: 1 run per offset) |
 //! | `head_2_scripts_give_the_t0_results`, `head_2_facts_are_the_t0_facts`, `head_2_scripts_under_gc_stress`, `r1_a_leave_at_each_offset_of_the_head_2_scripts` | the same 4 checks for the programs of head 2, 1 per family of inline paths |
+//! | `head_3_scripts_give_the_t0_results`, `head_3_facts_are_the_t0_facts`, `head_3_scripts_under_gc_stress`, `r1_a_leave_at_each_offset_of_the_head_3_scripts` | the same 4 checks for the calls and constructs of head 3 (`functions/direct-calls.js`). Its R1 test has a second run for each offset: the other functions have T1 code too, so a function that its caller entered at DE leaves, and one that leaves has callees with T1 code |
 //! | `the_head_2_path_is_what_runs` | the negative controls of head 2: changed code gives a changed result where the inline path answers, and the right result where a guard sent the instruction to the table entry |
 //! | `head_3b_*` | the same 4 checks for the programs of head 3b; each field kind of a store site with each class of Value; the negative control of the inline store; an old host takes the miss entry 1 time; with the barrier left out, the heap verifier stops a run that passes with it |
 //!
@@ -241,13 +242,13 @@ fn same_text(got: &Result<String, String>, want: &Result<String, String>, what: 
     panic!("{what}: T1 gives {got:?}, T0 gives {want:?}");
 }
 
-/// Each function of `offers` got code (but the script, and a class constructor, which T1
-/// refuses: `Refusal::ClassConstructor`).
+/// Each function of `offers` got code (but the script, and a class constructor or a generator,
+/// which T1 refuses: `Refusal::ClassConstructor`, `Refusal::Generator`).
 fn all_compiled(offers: &[t1::Seen], what: &str) {
-    let class = |s: &t1::Seen| matches!(&s.result, Err(e) if e == "refused ClassConstructor");
+    let refused = |s: &t1::Seen| matches!(&s.result, Err(e) if e == "refused ClassConstructor" || e == "refused Generator");
     let functions: Vec<_> = offers
         .iter()
-        .filter(|s| s.function_id != 0 && !class(s))
+        .filter(|s| s.function_id != 0 && !refused(s))
         .collect();
     assert!(!functions.is_empty(), "{what}: no function got an offer");
     for s in functions {
@@ -777,9 +778,16 @@ fn r1_a_leave_at_each_offset_of_the_s6_scripts() {
     });
 }
 
-/// Rule R1 in form T for each script.
+/// Rule R1 in form T for each script: 1 function has code and the others stay in T0.
 #[cfg(not(debug_assertions))]
 fn a_leave_at_each_offset(scripts: Vec<String>) {
+    leaves(scripts, |p, id| p.only = Some(id));
+}
+
+/// A run of each script for each offset of each function: a leave for T0 at the offset, in the
+/// function that `in_function` puts in the plan.
+#[cfg(not(debug_assertions))]
+fn leaves(scripts: Vec<String>, in_function: fn(&mut Plan, u32)) {
     let (control, dispatch) = ARMS[1];
     for src in scripts {
         let want = t0(&src, dispatch, Feedback::FULL);
@@ -791,11 +799,11 @@ fn a_leave_at_each_offset(scripts: Vec<String>) {
         all_compiled(&offers, "R1");
         for s in offers.into_iter().filter(|s| s.function_id != 0) {
             for off in 0..s.len {
-                let p = Plan {
-                    only: Some(s.function_id),
+                let mut p = Plan {
                     leave_at: Some(off),
                     ..arm(control)
                 };
+                in_function(&mut p, s.function_id);
                 let what = format!("function {} with a leave at offset {off}", s.function_id);
                 same_text(&go(p).0.text, &want.text, &what);
             }
@@ -834,22 +842,25 @@ fn head_2_runs() -> Runs {
 
 #[test]
 fn head_2_scripts_give_the_t0_results() {
-    guarded(|| {
-        for ((control, dispatch), src) in head_2_runs() {
-            let want = t0(&src, dispatch, Feedback::FULL);
-            for count in [false, true] {
-                let p = Plan {
-                    count,
-                    ..arm(control)
-                };
-                let what = format!("{control:?} count {count}");
-                let mut iso = isolate_of(dispatch, Feedback::FULL, false);
-                let (got, offers) = run(&mut iso, &src, Some(p));
-                same_text(&got.text, &want.text, &what);
-                all_compiled(&offers, &what);
-            }
+    guarded(|| give_the_t0_results(head_2_runs()));
+}
+
+/// The T0 result of each run of `runs`, with and without the instruction count.
+fn give_the_t0_results(runs: Runs) {
+    for ((control, dispatch), src) in runs {
+        let want = t0(&src, dispatch, Feedback::FULL);
+        for count in [false, true] {
+            let p = Plan {
+                count,
+                ..arm(control)
+            };
+            let what = format!("{control:?} count {count}");
+            let mut iso = isolate_of(dispatch, Feedback::FULL, false);
+            let (got, offers) = run(&mut iso, &src, Some(p));
+            same_text(&got.text, &want.text, &what);
+            all_compiled(&offers, &what);
         }
-    });
+    }
 }
 
 #[test]
@@ -1856,5 +1867,75 @@ fn head_3b_length_loads() {
                 }
             }
         }
+    });
+}
+
+// ---- T1 S6 head 3 -----------------------------------------------------------------------------
+
+/// The e2e program of the calls and constructs of head 3.
+fn direct_calls() -> String {
+    as_script(include_str!(
+        "../../ep9_cli/tests/e2e/functions/direct-calls.js"
+    ))
+}
+
+/// Each arm with the program of head 3.
+fn head_3_runs() -> Runs {
+    ARMS.map(|arm| (arm, direct_calls())).to_vec()
+}
+
+#[test]
+fn head_3_scripts_give_the_t0_results() {
+    guarded(|| give_the_t0_results(head_3_runs()));
+}
+
+/// Form T only. A construct in form N does not hit the construct IC when the constructor has form
+/// N code (T0 does not push such a frame), so it records each time; head 3 changes form T.
+#[test]
+fn head_3_facts_are_the_t0_facts() {
+    guarded(|| {
+        facts_are_the_t0_facts(|| {
+            let mut runs = head_3_runs();
+            runs.retain(|((control, _), _)| control_here(*control) == Control::Threaded);
+            runs
+        });
+    });
+}
+
+/// A small program for GC stress in a debug build: calls, closures, a method, a throw over 2
+/// frames, and constructs, with an allocation in each callee. The first loop takes the budget past
+/// the record window, where no call is a direct one.
+const SMALL_3: &str = "for (let i = 0; i < 100; i++);
+    function leaf(o, x) { const a = [o, x]; return {v: a[0].v + a[1]}; }
+    function mid(o, x, y) { const p = leaf(o, x), q = leaf(p, y); return {v: p.v + q.v, m: method}; }
+    function method(d) { return this.v + leaf(this, d).v; }
+    function F(x) { this.w = leaf({v: x}, 1); }
+    function G(x) { this.w = 0; return {w: leaf({v: x}, 2)}; }
+    function top(i) { const f = new F(i), g = new G(i); return mid(f.w, i, 1).m(i) + g.w.v; }
+    function thr(i) { if (i % 3 === 2) throw {v: i}; return {v: 1}; }
+    function over(i) { return {v: thr(i).v + 1}; }
+    function caught(i) { try { return over(i).v; } catch (e) { return e.v * 100; } }
+    let s = 0; for (let i = 0; i < 8; i++) s = s + top(i) + caught(i); s;";
+
+#[test]
+fn head_3_scripts_under_gc_stress() {
+    guarded_for(300, || {
+        let mut runs: Runs = ARMS.map(|arm| (arm, SMALL_3.to_string())).to_vec();
+        if cfg!(not(debug_assertions)) {
+            runs.extend(head_3_runs());
+        }
+        under_gc_stress(runs);
+    });
+}
+
+/// Release only (the time: 1 run per offset).
+#[cfg(not(debug_assertions))]
+#[test]
+fn r1_a_leave_at_each_offset_of_the_head_3_scripts() {
+    guarded_for(300, || {
+        let scripts = || vec![direct_calls(), SMALL_3.to_string()];
+        a_leave_at_each_offset(scripts());
+        // Each function has code, and 1 of them leaves.
+        leaves(scripts(), |p, id| p.leave_in = Some(id));
     });
 }

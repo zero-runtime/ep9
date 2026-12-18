@@ -524,3 +524,17 @@ b.hs .Lis_string
 ldr x17, [x9, #8]
 movz x12, #0xfffe, lsl #48
 add x0, x12, w17, uxtw
+// op set_fp
+mov x26, x10
+// op jmp_at
+add x16, x9, #48
+br x16
+// op jmp_at_acc
+add x16, x0, #4095
+br x16
+// op kind_outside
+ldrb w17, [x0, #5]
+sub x17, x17, #16
+cmp x17, #48
+b.hs .Lkind_outside
+.Lkind_outside:

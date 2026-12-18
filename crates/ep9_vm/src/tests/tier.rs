@@ -715,10 +715,66 @@ fn a_counting_table_sees_each_sample() {
             s.iter().all(|e| e.word.state() == TierState::Idle),
             "{label}"
         );
-        assert_eq!(words.map(TierWord::hotness), [1, 1, 0], "{label}");
+        // `h` has no vector: the table does not see it, but the poll of `g` counts.
+        assert_eq!(words.map(TierWord::hotness), [1, 1, 1], "{label}");
         // The slot: empty at the first call, full later.
         let full: Vec<_> = s.iter().map(|e| e.slot_full).collect();
         assert_eq!(full, [false, true, true, true, true], "{label}");
+    }
+}
+
+/// A call poll samples the callee too, after the caller and at the same frame: `h`, which has
+/// no poll of its own. A callee that is no function gives no sample.
+#[test]
+fn a_call_poll_samples_the_callee() {
+    if !jit_runs() {
+        return;
+    }
+    for (c, label) in each_config() {
+        let c = IsolateConfig {
+            feedback_threshold: 1,
+            ..c
+        };
+        let (s, bad) = on_big_stack(move || {
+            let exec = ExecOptions::jit().tier_hooks(&COUNT, TierStart::Sampled);
+            let mut iso = loaded(c.clone(), exec);
+            call(&mut iso, "g", None);
+            reset(Mode::Count);
+            assert_eq!(call(&mut iso, "g", Some(1)).to_bits(), int(7));
+            let s = seen();
+            // `k`: `return 1();`.
+            let mut k = Asm::new(meta("k", 0, 0, 0, 0));
+            let r = k.b.new_register();
+            k.b.lda_smi(1).star(r);
+            k.b.call_undefined_receiver0(r, k.call).return_();
+            let mut sc = Asm::script(0);
+            let f = sc.b.function_constant(FunctionId(1));
+            sc.b.create_closure(f, sc.closure, 0);
+            sc.sta_global("k");
+            sc.b.lda_undefined().return_();
+            iso.run_raw(unit("", vec![sc.finish(), k.finish()]), "k.js")
+                .expect("the script runs");
+            let k = iso.global_raw("k").expect("k");
+            reset(Mode::Count);
+            iso.cx.budget = 1;
+            assert!(iso.call_raw(k, Value::UNDEFINED, &[]).is_err());
+            (s, seen())
+        });
+        let polls = |s: &[Seen]| -> Vec<_> {
+            s.iter()
+                .filter(|e| e.reason == HotReason::CallPoll)
+                .map(|e| (e.function, e.frame_fn, e.opcode, e.has_vector))
+                .collect()
+        };
+        let call0 = Some(Opcode::CallUndefinedReceiver0);
+        assert_eq!(
+            polls(&s),
+            [(2, Some(2), call0, true), (3, Some(2), call0, true)],
+            "{label}"
+        );
+        let at = |e: &Seen| (e.frame, e.offset);
+        assert_eq!(at(&s[s.len() - 2]), at(&s[s.len() - 1]), "{label}");
+        assert_eq!(polls(&bad), [(1, Some(1), call0, true)], "{label}: 1()");
     }
 }
 

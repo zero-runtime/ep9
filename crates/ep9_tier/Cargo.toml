@@ -27,6 +27,7 @@ ep9_vm = { path = "../ep9_vm" }
 # T1 run tests (ep9_baseline, `tests/t1_run.rs`). The library edges are the optional ones above.
 [dev-dependencies]
 ep9_baseline = { path = "../ep9_baseline" }
+ep9_bytecode = { path = "../ep9_bytecode" }
 ep9_frontend = { path = "../ep9_frontend" }
 ep9_masm = { path = "../ep9_masm", default-features = false, features = ["jit"] }
 

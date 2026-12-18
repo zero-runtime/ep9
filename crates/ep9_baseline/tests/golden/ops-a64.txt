@@ -348,3 +348,12 @@ f1001e3f ; cmp x17, #0x7
 f9400531 ; ldr x17, [x9, #0x8]
 d2ffffcc ; mov x12, #-0x2000000000000 // =-562949953421312
 8b314180 ; add x0, x12, w17, uxtw
+aa0a03fa ; mov x26, x10
+9100c130 ; add x16, x9, #0x30
+d61f0200 ; br x16
+913ffc10 ; add x16, x0, #0xfff
+d61f0200 ; br x16
+39401411 ; ldrb w17, [x0, #0x5]
+d1004231 ; sub x17, x17, #0x10
+f100c23f ; cmp x17, #0x30
+54000022 ; b.hs 0x590 <.text+0x590>

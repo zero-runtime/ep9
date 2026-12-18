@@ -880,7 +880,7 @@ fn scrub_stack() {
 // ---- (d) threads -----------------------------------------------------------------------------
 
 /// Calls of each runtime-table entry through the counting table.
-static COUNTS: [AtomicU64; 23] = [const { AtomicU64::new(0) }; 23];
+static COUNTS: [AtomicU64; 24] = [const { AtomicU64::new(0) }; 24];
 
 macro_rules! counting {
     ($($name:ident = $idx:literal, $($field:ident).+, ($($a:ident: $t:ty),*);)*) => {$(
@@ -923,6 +923,7 @@ counting! {
     c_construct = 20, tail.construct, (cx: *mut NativeCx, fp: *mut u64, off: u32, v: u64);
     c_unwind_frame = 21, tail.unwind_frame, (cx: *mut NativeCx, fp: *mut u64, off: u32);
     c_call_push = 22, tail.call_push, (cx: *mut NativeCx, fp: *mut u64, off: u32, v: u64);
+    c_call_frame = 23, tail.call_frame, (cx: *mut NativeCx, fp: *mut u64, off: u32, v: u64);
 }
 
 /// A runtime table that counts each call, then runs the process table's entry.
@@ -951,6 +952,7 @@ static COUNTING: RuntimeTable = RuntimeTable {
         construct: c_construct,
         unwind_frame: c_unwind_frame,
         call_push: c_call_push,
+        call_frame: c_call_frame,
     },
 };
 
