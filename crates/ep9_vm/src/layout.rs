@@ -542,11 +542,11 @@ pub const HEAP_TLAB_LIMIT: usize = ep9_heap::Heap::TLAB_LIMIT_OFFSET;
 // Appended at the end, so no line above moves. The entries from 14 on are the fields of
 // [`RuntimeTableTail`], the last field of [`RuntimeTable`]: both are `repr(C)` with one word per
 // entry, so entry `i` is at `8i` as before. Each append is an H13 index (H13-Q3) and moves no
-// version (C-18: the table length is no VM_LAYOUT fact). The next free entry is 23 (offset 184).
+// version (C-18: the table length is no VM_LAYOUT fact). The next free entry is 24 (offset 192).
 
 /// The [`RuntimeTable`] entries from 14 on (T1 stage S4b, the S4 design §4, §5, §9 and §11 row
 /// 5). They take `(cx, fp, off, ..)` and run `Runtime::enter` first, as entries 0-13 do; 14, 18,
-/// 19 and 22 do it only on a cold path, as T0. The step entries have their own result rule (§4):
+/// 19 and 22 do it only on a cold path, as T0; 23 never. The step entries have their own result rule (§4):
 ///
 /// | Result | The next state |
 /// |---|---|
@@ -620,6 +620,16 @@ pub struct RuntimeTableTail {
     /// code, a function of another realm), or 0 with the callee's first state (accumulator
     /// undefined), a handler or the `Exit` stub. An internal error (another opcode) walks on too.
     pub call_push: RtFn1,
+    /// Entry 23, the direct call of form T (T1 S6 head 3): a leaf (no `Runtime::enter`, no GC
+    /// point, no poll, no throw) that pushes the frame of the `Call*` instruction at `off`,
+    /// when T0 would push it with no record and no poll. Operand: the site word
+    /// ([`CALL_FRAME_CALLEE`] and the 4 names after it). The result is the start of the callee's
+    /// form T code, or [`CALL_FRAME_T0`] for a callee that runs in T0 (its first pc in
+    /// `Cx::out_pc`), with the new frame in `Cx::out_fp`, the budget unit taken and `off` in the
+    /// offset slot of `fp`. The caller's text then writes the arguments and the return pc (the
+    /// resume marker R): the frame has neither, so nothing may walk it before. 0: nothing
+    /// changed, and the text makes the call through entry 22.
+    pub call_frame: RtFn1,
 }
 
 /// VM_LAYOUT. Entry 14 (T1 S4b): the step entry `step1` (class S).
@@ -721,3 +731,44 @@ pub const KIND_STRING_LAST: u8 = crate::kinds::EXT_UTF16.get();
 // A field offset is a multiple of 8, so bits 4 to 6 of a smi field handler are 0: native code
 // tests the kind with the low 5 bits as a shift count.
 const _: () = assert!(obj::FIXED.is_multiple_of(8) && crate::shape::slf::DATA.is_multiple_of(8));
+
+// ---- the direct call of T1 S6 head 3 ----
+// Appended at the end, so no line above moves: 1 more field at the end of
+// [`RuntimeTableTail`], an H13 index (H13-Q3), the operand of it, and the 3 stub bytes that T1
+// text compares with; no version moves (C-18).
+/// VM_LAYOUT. Entry 23: the direct call of form T `call_frame`.
+pub const RT_CALL_FRAME: usize = offset_of!(RuntimeTable, tail.call_frame);
+/// The site word of entry 23: the first bit of the frame slot of the callee register (an i16:
+/// a word offset from fp).
+pub const CALL_FRAME_CALLEE: u32 = 0;
+/// The site word of entry 23: the first bit of the frame slot of the receiver plus
+/// [`CALL_FRAME_RECEIVER_BIAS`] (an i16); 0 says that the receiver is undefined.
+pub const CALL_FRAME_RECEIVER: u32 = 16;
+/// The site word of entry 23: the first bit of the argument count (8 bits).
+pub const CALL_FRAME_ARGC: u32 = 32;
+/// The site word of entry 23: the first bit of the register count of the caller (16 bits).
+pub const CALL_FRAME_REGISTERS: u32 = 40;
+/// What the receiver field of a site word adds to the frame slot, so that no receiver has the
+/// field 0: the slot -1 is a header word, no register.
+pub const CALL_FRAME_RECEIVER_BIAS: i16 = 1;
+/// The result of entry 23 for a callee that runs in T0 (no code starts at this address).
+pub const CALL_FRAME_T0: u64 = 1;
+/// The stub byte at the start of a resume marker R (`interp::OP_RESUME_NATIVE`).
+pub const STUB_RESUME_NATIVE: u8 = crate::interp::OP_RESUME_NATIVE;
+/// The byte of the ENTER stub (`interp::OP_ENTER_NATIVE`): the pc after a push of a frame for
+/// form T code.
+pub const STUB_ENTER_NATIVE: u8 = crate::interp::OP_ENTER_NATIVE;
+/// The byte of the construct stub (`interp::OP_CONSTRUCT_RETURN`): the return pc of a
+/// constructor's frame.
+pub const STUB_CONSTRUCT_RETURN: u8 = crate::interp::OP_CONSTRUCT_RETURN;
+/// VM_LAYOUT. FunctionInfo: the code form byte of its dispatch slot (`DispatchSlot::FORM_OFFSET`,
+/// 0 = form N, 1 = form T). Form T code checks it before jumping to a callee's direct entry DE
+/// after `call_push` sets the ENTER stub.
+pub const FI_SLOT_FORM: usize =
+    offset_of!(FunctionInfo, slot) + crate::dispatch::DispatchSlot::FORM_OFFSET;
+/// VM_LAYOUT. Dispatch slot code form byte for form T (`dispatch::FORM_THREADED`, 1).
+pub const SLOT_FORM_THREADED: u8 = crate::dispatch::FORM_THREADED;
+/// OBJECT_LAYOUT. The last JS object kind id (63); JS object kinds are [`KIND_OBJECT`] to this
+/// one (`kinds::is_object`, 16..=63). Internal cells start at 64 (`kinds::PROPS`).
+pub const KIND_OBJECT_LAST: u8 = crate::kinds::PROPS.get() - 1;
+const _: () = assert!(KIND_OBJECT == 16 && KIND_OBJECT_LAST == 63);

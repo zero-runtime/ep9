@@ -1052,8 +1052,8 @@ pub(crate) unsafe fn write_call_args<const LIST: bool>(
     }
 }
 
-/// Writes the header (new.target undefined) and the registers of the call frame at `fp` that
-/// [`push_frame`] writes; [`fill_missing_args`] and [`write_call_args`] write the slots below
+/// Writes the header (new.target undefined) and, with `FILL`, the registers of the call frame at
+/// `fp` that [`push_frame`] writes; [`fill_missing_args`] and [`write_call_args`] write the slots below
 /// the header. `context` runs at its store (the fast path loads the callee's context there,
 /// not before: one register less for the list forms on x86-64).
 ///
@@ -1061,7 +1061,7 @@ pub(crate) unsafe fn write_call_args<const LIST: bool>(
 /// `fp` is `call_frame_fp(base, limit, fi, argc)` (not `None`) with the [`push_frame`]
 /// contract for `base` and `limit`.
 #[inline(always)]
-pub(crate) unsafe fn write_call_header(
+pub(crate) unsafe fn write_call_header<const FILL: bool>(
     fp: *mut u64,
     fi: &FunctionInfo,
     callee: u64,
@@ -1081,7 +1081,9 @@ pub(crate) unsafe fn write_call_header(
         *fp.offset(slot::NEW_TARGET) = UNDEFINED;
         *fp.offset(slot::CONTEXT) = context();
         *fp.offset(slot::BYTECODE_OFFSET) = int32_bits(0);
-        fill_registers(fp, fi.register_count);
+        if FILL {
+            fill_registers(fp, fi.register_count);
+        }
     }
 }
 
@@ -1915,7 +1917,7 @@ unsafe fn forward_frame_in(
             None if apply => write_call_args::<true>(nfp, this_arg, 0, |_| UNDEFINED),
             None => write_call_args::<true>(nfp, this_arg, n, |i| arg(fp, i + 1)),
         }
-        write_call_header(nfp, fi, func, n, fp, next, || function_context(func));
+        write_call_header::<true>(nfp, fi, func, n, fp, next, || function_context(func));
     }
     // The count of `feedback::count_call` (no vector: below the threshold, checked above).
     if novector {

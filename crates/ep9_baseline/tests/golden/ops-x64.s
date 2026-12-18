@@ -584,3 +584,17 @@ mov r11d, dword ptr [r10 + 8]
 mov rax, -131072
 shl rax, 32
 or rax, r11
+# op set_fp
+mov r13, r8
+# op jmp_at
+lea r11, [r10 + 48]
+jmp r11
+# op jmp_at_acc
+lea r11, [rax + 4095]
+jmp r11
+# op kind_outside
+movzx r11, byte ptr [rax + 5]
+sub r11, 16
+cmp r11, 48
+{disp32} jae .Lkind_outside
+.Lkind_outside:

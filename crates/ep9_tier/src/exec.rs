@@ -280,6 +280,29 @@ fn named_text(counts: &[[u64; 14]; 3]) -> Option<String> {
     })
 }
 
+/// The calls of T1 code through the RuntimeTable entry 23 (`ep9_vm::tier::call_frame_counts`):
+/// the direct calls, those of a callee that runs in T0, and those that took the slow way, by
+/// cause. `None` with no count: every build without the `ep9_vm` feature `tier-stats`.
+pub fn calls_line() -> Option<String> {
+    calls_text(ep9_vm::tier::call_frame_counts())
+}
+
+/// `t1 calls direct=N t0=N slow=N CAUSE=N ..`.
+fn calls_text(counts: [u64; 9]) -> Option<String> {
+    let [direct, t0, slow @ ..] = counts;
+    let causes = [
+        "function", "slot", "count", "realm", "receiver", "budget", "stack",
+    ];
+    let causes: String = causes
+        .iter()
+        .zip(slow)
+        .map(|(c, n)| format!(" {c}={n}"))
+        .collect();
+    let slow: u64 = slow.iter().sum();
+    (direct + t0 + slow > 0)
+        .then(|| format!("t1 calls direct={direct} t0={t0} slow={slow}{causes}"))
+}
+
 /// The T1 counts of the process so far: the totals of every isolate (zeros in a build with no
 /// T1).
 pub fn report() -> Report {
@@ -439,6 +462,21 @@ mod tests {
         assert_eq!(lines[0].split(' ').count(), 2 + TEXT_CLASSES.len());
         assert!(lines[1].starts_with("t1 refused_text="), "{lines:?}");
         assert!(ep9_vm::tier::STATS || lines.len() == 2, "{lines:?}");
+    }
+
+    #[test]
+    fn calls_line_sums_the_causes() {
+        assert_eq!(calls_text([0; 9]), None);
+        assert_eq!(
+            calls_text([9, 8, 1, 2, 3, 4, 5, 6, 7]).as_deref(),
+            Some(
+                "t1 calls direct=9 t0=8 slow=28 function=1 slot=2 count=3 realm=4 receiver=5 \
+                 budget=6 stack=7"
+            )
+        );
+        if !ep9_vm::tier::STATS {
+            assert_eq!(calls_line(), None);
+        }
     }
 
     #[test]

@@ -10,8 +10,8 @@ use ep9_masm::enc::a64::{
 use ep9_masm::{Arch, Assembler, Form, Label, Target};
 
 use super::{
-    Arg, Base, Bit, Cc, F, FOp, NumberBits, OpError, OpResult, Ops, PolyFacts, R, SmiField,
-    UnwindReg, UnwindRow, count32, halves, small, top_run,
+    Arg, Base, Bit, Cc, F, FOp, NumberBits, OpError, OpResult, Ops, PolyFacts, R, STUB_RESUME,
+    SmiField, UnwindReg, UnwindRow, count32, halves, small, top_run,
 };
 
 /// The isolate register.
@@ -515,7 +515,7 @@ impl Ops for A64 {
     }
 
     fn marker(&mut self) -> OpResult {
-        self.asm.put32(e::udf(0xfb));
+        self.asm.put32(e::udf(u16::from(STUB_RESUME)));
         Ok(())
     }
 
@@ -835,6 +835,39 @@ impl Ops for A64 {
         self.put(e::ldr(S0, reg(base), i64::from(off)))?;
         self.imm(S1, tag)?;
         self.put(e::add_uxtw(reg(dst), S1, S0, 0))
+    }
+
+    fn kind_outside(&mut self, r: R, off: u32, first: u8, last: u8, l: Label) -> OpResult {
+        if first > last {
+            return Err(OpError::Range);
+        }
+        let span = u32::from(last) - u32::from(first) + 1;
+        self.put(e::ldrb(S0, reg(r), i64::from(off)))?;
+        if first != 0 {
+            self.put(e::sub_imm(S0, S0, u32::from(first), false))?;
+        }
+        self.put(e::cmp_imm(S0, span, false))?;
+        self.jcc(Cc::Hs, l)
+    }
+
+    fn set_fp(&mut self, src: R) -> OpResult {
+        self.put(e::mov(FP, reg(src)))
+    }
+
+    fn jmp_at(&mut self, r: R, disp: u32) -> OpResult {
+        // x16: the register of an indirect jump (`check_pads`, `bti`).
+        self.put(e::add_imm(CALL, reg(r), disp, false))?;
+        self.put(e::br(CALL))
+    }
+
+    fn direct_entry_off(&self, _limit: u32) -> u32 {
+        // The pad 1, the record 4, the arguments 3, the stack check 4 instructions.
+        4 * (1 + 4 + 3 + 4)
+    }
+
+    fn resume_direct_off(&self) -> u32 {
+        // The marker 1, the pad 1, the record 4, the arguments 3 instructions.
+        4 * (1 + 1 + 4 + 3)
     }
 }
 

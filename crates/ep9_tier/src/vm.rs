@@ -206,7 +206,8 @@ impl<'a, 't: 'r, 'r, P: FnMut(Range<usize>, &str)> VmSink<'a, 't, 'r, P> {
     ///
     /// # Safety
     /// Every range given to the registry step is the text of code with the ABI of `form` (the
-    /// `NativeEntry` ABI for form N; the T0 handler ABI and the jump rules for form T,
+    /// `NativeEntry` ABI for form N; for form T, the T0 handler ABI, jump rules, a valid DE pad
+    /// at `code.start + direct_entry_off`, and valid P/DP pads after each 0xFB resume marker,
     /// `TierCx::register_form`) that runs the bytecode of `f` and follows the `RuntimeTable`
     /// rules (the contract of `TierCx::install`), and it stays mapped and unchanged while the
     /// isolate lives: its space is in the isolate's tier state ([`Held::put_back`]).
@@ -303,7 +304,9 @@ pub unsafe fn publish<'t: 'r, 'r>(
 /// # Safety
 /// As [`publish`], with the ABI of `form`: for `CodeForm::Threaded`, the object's entry has
 /// the T0 handler ABI (`(cx, pc, fp, acc) -> u64`, entered by a jump from the handler of byte
-/// 0xFD) and leaves only by a jump through `Cx.table` (`TierCx::register_form`).
+/// 0xFD), leaves only by a jump through `Cx.table` or a direct form T jump, has a valid DE pad
+/// at `code.start + direct_entry_off`, and has valid P/DP pads after every 0xFB resume marker
+/// (`TierCx::register_form`).
 pub unsafe fn publish_form<'t: 'r, 'r>(
     object: Unwound<'_>,
     cx: &mut TierCx<'t>,

@@ -866,6 +866,50 @@ impl Ops for X64 {
         self.put(e::mov_load32(S0, m));
         self.box_int32(dst, tag)
     }
+
+    fn kind_outside(&mut self, r: R, off: u32, first: u8, last: u8, l: Label) -> OpResult {
+        if first > last {
+            return Err(OpError::Range);
+        }
+        let m = Mem::new(reg(r), disp(i64::from(off))?);
+        let span = i32::from(last) - i32::from(first) + 1;
+        self.put(e::movzx_load8(S0, m));
+        if first != 0 {
+            self.put(e::sub_ri(S0, i32::from(first)));
+        }
+        self.put(e::cmp_ri(S0, span));
+        self.jcc(Cc::Hs, l)
+    }
+
+    fn set_fp(&mut self, src: R) -> OpResult {
+        self.put(e::mov_rr(FP, reg(src)));
+        Ok(())
+    }
+
+    fn jmp_at(&mut self, r: R, disp: u32) -> OpResult {
+        if disp > 4095 {
+            return Err(OpError::Range); // the limit of the aarch64 form
+        }
+        self.put(e::lea(S0, Mem::new(reg(r), disp as i32)));
+        self.put(e::jmp_r(S0));
+        Ok(())
+    }
+
+    fn direct_entry_off(&self, limit: u32) -> u32 {
+        // The pad 4, the record 14, the arguments 9, the stack check 12 bytes and the
+        // displacement of the limit.
+        let disp = match limit {
+            0 => 0,
+            1..=127 => 1,
+            _ => 4,
+        };
+        4 + 14 + 9 + 12 + disp
+    }
+
+    fn resume_direct_off(&self) -> u32 {
+        // The marker 1, the pad 4, the record 14, the arguments 9 bytes.
+        1 + 4 + 14 + 9
+    }
 }
 
 impl X64 {

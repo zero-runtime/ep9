@@ -2026,11 +2026,12 @@ const RUNTIME_TABLE_TAIL: crate::layout::RuntimeTableTail = crate::layout::Runti
     construct: rt_construct,
     unwind_frame: rt_unwind_frame,
     call_push: rt_call_lean,
+    call_frame: rt_call_frame,
 };
 
 /// The entries from 14 on in declaration order (the tail of `RuntimeTable::ENTRIES`).
 #[cfg(feature = "spike-native")]
-const TAIL_ENTRIES: [(&str, usize, &str); 9] = [
+const TAIL_ENTRIES: [(&str, usize, &str); 10] = [
     ("step1", layout::RT_STEP1, "RtFn1"),
     ("run_t0", layout::RT_RUN_T0, "RtFn1"),
     ("record_call", layout::RT_RECORD_CALL, "RtFn1"),
@@ -2040,6 +2041,7 @@ const TAIL_ENTRIES: [(&str, usize, &str); 9] = [
     ("construct", layout::RT_CONSTRUCT, "RtFn1"),
     ("unwind_frame", layout::RT_UNWIND_FRAME, "RtFn0"),
     ("call_push", layout::RT_CALL_PUSH, "RtFn1"),
+    ("call_frame", layout::RT_CALL_FRAME, "RtFn1"),
 ];
 
 /// The length of `RuntimeTable::ENTRIES`: the 14 entries of its literal, then [`TAIL_ENTRIES`].
@@ -3200,4 +3202,231 @@ crate::interp::dsl::handler! {
         // SAFETY: caller contract.
         unsafe { step_prefixed::<crate::interp::dsl::S4>(cx, pc, fp, acc) }
     }
+}
+
+// ---- T1 S6 head 3: the direct call, entry 23 `call_frame` ------------------------------------
+//
+// ```text
+// T1 code (form T) --23--> rt_call_frame(cx, fp, off, w): a leaf
+//   each test of the T0 call path (`interp::ops::call_fast`) with no write
+//     a call that T0 polls, records, or does not push --> 0, nothing changed (the text: entry 22)
+//   then the writes: the budget unit, the offset slot, the header and the registers, `out_fp`
+//   --> the callee's code start: the text writes the arguments and the return pc, and jumps
+//   --> `CALL_FRAME_T0`, with the bytecode start in `out_pc`: the same, and the text leaves to T0
+// ```
+//
+// The frame is the one of `call::push_frame`, made by the parts that the x86-64 `call_fast`
+// uses (`call::write_call_header`, `fill_missing_args`), with its own fill of the registers.
+
+/// Why entry 23 gave 0, or what it gave (the `tier-stats` counts, `tier::call_frame_counts`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CallFrame {
+    /// A frame for form T code.
+    Direct,
+    /// A frame for T0.
+    T0,
+    /// The callee is no FUNCTION cell (a bound function, a proxy, no callable).
+    NotFunction,
+    /// The callee runs neither in form T code nor in T0 (a host function, form N code), or it is
+    /// a class constructor.
+    Slot,
+    /// The callee gets its feedback vector at this call.
+    Count,
+    /// The callee is of another realm.
+    Realm,
+    /// A primitive receiver of a sloppy callee.
+    Receiver,
+    /// The call polls, or the record window is not over yet (it is open, or it comes next).
+    Budget,
+    /// The frame does not fit.
+    Stack,
+}
+
+native_fns! {
+    /// [`RuntimeTableTail::call_frame`](crate::layout::RuntimeTableTail::call_frame).
+    ///
+    /// # Safety
+    /// The [`RuntimeTable`] contract for `(cx, fp, off)`, with `w` the site word of the `Call*`
+    /// instruction at `off` of the function of frame `fp`, which is the live top frame.
+    unsafe fn rt_call_frame(cx: *mut NativeCx, fp: *mut u64, off: u32, w: u64) -> u64 {
+        // SAFETY: caller contract: `cx` came from `&mut Cx`, whose borrow is not used while
+        // native code runs.
+        let cx = unsafe { &mut *cx.cast::<Cx>() };
+        // SAFETY: caller contract.
+        match unsafe { call_frame(cx, fp, off, w) } {
+            Ok(entry) => {
+                count_call_frame(if entry == layout::CALL_FRAME_T0 {
+                    CallFrame::T0
+                } else {
+                    CallFrame::Direct
+                });
+                entry
+            }
+            Err(why) => {
+                count_call_frame(why);
+                0
+            }
+        }
+    }
+}
+
+/// The body of [`rt_call_frame`].
+///
+/// # Safety
+/// As [`rt_call_frame`].
+#[inline(always)]
+unsafe fn call_frame(cx: &mut Cx, fp: *mut u64, off: u32, w: u64) -> Result<u64, CallFrame> {
+    #[cfg(debug_assertions)]
+    assert!(insn_start(fp, off) && site_insn(fp, off, is_call_seam).is_some());
+    let slot = (w >> layout::CALL_FRAME_CALLEE) as i16;
+    // SAFETY: the site word names registers of the live frame `fp` (caller contract).
+    let callee = unsafe { *fp.offset(slot as isize) };
+    if !object::is_function(callee) {
+        return Err(CallFrame::NotFunction);
+    }
+    let fi = object::function_info(callee);
+    if fi.slot.form() == crate::dispatch::FORM_THREADED {
+        // What a form T slot says: the installs refuse a class constructor and a generator, and
+        // T1 compiles only a function with a vector (H38 R10), so there is no call to count.
+        debug_assert!(is_threaded(fi) && fi.is_bytecode());
+        debug_assert!(!fi.is_class_constructor() && !fi.is_generator());
+        debug_assert!(!fi.feedback.get().is_null());
+        // SAFETY: caller contract.
+        unsafe { push_call_frame::<true>(cx, fp, off, w, callee, fi) }
+    } else if fi.slot.kind_byte() == DispatchKind::Interp as u8 && !fi.is_class_constructor() {
+        // SAFETY: caller contract.
+        unsafe { push_call_frame::<false>(cx, fp, off, w, callee, fi) }
+    } else {
+        Err(CallFrame::Slot)
+    }
+}
+
+/// The steps of [`call_frame`] for the function `callee` with the FunctionInfo `fi`: form T code
+/// (`THREADED`) or bytecode. A copy for each, so the direct call has no test of the other.
+///
+/// # Safety
+/// As [`rt_call_frame`].
+#[inline(always)]
+unsafe fn push_call_frame<const THREADED: bool>(
+    cx: &mut Cx,
+    fp: *mut u64,
+    off: u32,
+    w: u64,
+    callee: u64,
+    fi: &FunctionInfo,
+) -> Result<u64, CallFrame> {
+    if object::function_realm(callee) != cx.realm {
+        return Err(CallFrame::Realm);
+    }
+    let receiver = (w >> layout::CALL_FRAME_RECEIVER) as i16;
+    let this = if receiver == 0 {
+        call::try_bind_this(fi, UNDEFINED, cx.global_this)
+    } else {
+        let slot = receiver as isize - layout::CALL_FRAME_RECEIVER_BIAS as isize;
+        // SAFETY: the site word names a register of the live frame `fp` (caller contract).
+        call::try_bind_this(fi, unsafe { *fp.offset(slot) }, cx.global_this)
+    };
+    let Some(this) = this else {
+        return Err(CallFrame::Receiver);
+    };
+    let budget = cx.budget - 1;
+    if budget <= 0 || crate::profile::call_window_after_unit(budget) {
+        return Err(CallFrame::Budget);
+    }
+    // The count of a callee with no vector (`interp::ops::count_call`).
+    let calls = if THREADED || !fi.feedback.get().is_null() {
+        None
+    } else {
+        let calls = fi.invocations.get() + 1;
+        if calls >= cx.feedback_threshold {
+            return Err(CallFrame::Count);
+        }
+        Some(calls)
+    };
+    let argc = u32::from((w >> layout::CALL_FRAME_ARGC) as u8);
+    let registers = (w >> layout::CALL_FRAME_REGISTERS) as usize;
+    debug_assert_eq!(registers, FrameRef(fp).info().register_count as usize);
+    let base = fp.wrapping_add(registers);
+    // The place of `call::call_frame_fp`. The size test has room for the last pass of
+    // `fill_frame_registers`: a frame that ends in the last `FILL` slots is entry 22's.
+    let nfp = base.wrapping_add(argc.max(fi.parameter_count) as usize + 1 + HEADER);
+    let top = nfp.wrapping_add(fi.register_count as usize);
+    if top.wrapping_add(FILL).addr() > cx.stack_limit.addr() {
+        return Err(CallFrame::Stack);
+    }
+    cx.budget = budget;
+    if let Some(calls) = calls {
+        fi.invocations.set(calls);
+    }
+    // SAFETY: `fp` is the live top frame, so `[base, stack_limit)` is free, and the frame of
+    // `nfp` with `FILL` more slots lies in it. The return pc is null until the text writes
+    // the marker: nothing walks the frame before (no GC point and no call lies between).
+    unsafe {
+        *fp.offset(slot::BYTECODE_OFFSET) = crate::frame::int32_bits(off as i32);
+        let context = || object::function_context(callee);
+        call::write_call_header::<false>(nfp, fi, callee, argc, fp, core::ptr::null(), context);
+        fill_frame_registers(nfp, top);
+        *nfp.offset(slot::RECEIVER) = this;
+        if argc < fi.parameter_count {
+            call::fill_missing_args(base, nfp, argc);
+        }
+    }
+    cx.out_fp = nfp;
+    if THREADED {
+        return Ok(fi.slot.entry() as u64);
+    }
+    cx.out_pc = fi.code;
+    Ok(layout::CALL_FRAME_T0)
+}
+
+/// The slots that a pass of [`fill_frame_registers`] writes.
+const FILL: usize = 4;
+
+/// Writes undefined to the registers `[fp, top)` of a new frame, [`FILL`] slots per pass, 1 pass
+/// at least: up to `FILL` slots past `top` get it too. They lie above the top frame, where no
+/// live Value is (as the round-up of `call::fill_registers`).
+///
+/// # Safety
+/// `[fp, top + FILL)` is writable and above every live frame and scratch Value.
+#[inline(always)]
+unsafe fn fill_frame_registers(fp: *mut u64, top: *mut u64) {
+    let mut p = fp;
+    loop {
+        // SAFETY: the block has no instruction and gives `p` back. LLVM does not see the next
+        // value of `p`, so it makes no wider loop, whose set-up costs more than these passes.
+        #[allow(clippy::pointers_in_nomem_asm_block)]
+        unsafe {
+            core::arch::asm!("/* {0} */", inout(reg) p, options(pure, nomem, nostack, preserves_flags));
+        }
+        for i in 0..FILL {
+            // SAFETY: caller contract.
+            unsafe { *p.wrapping_add(i) = UNDEFINED };
+        }
+        p = p.wrapping_add(FILL);
+        if p.addr() >= top.addr() {
+            break;
+        }
+    }
+}
+
+/// The `tier-stats` count of one run of entry 23. Nothing without the feature.
+#[inline(always)]
+fn count_call_frame(what: CallFrame) {
+    #[cfg(feature = "tier-stats")]
+    CALL_FRAMES[what as usize].fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(feature = "tier-stats"))]
+    let _ = what;
+}
+
+/// The counts of [`count_call_frame`]: process totals.
+#[cfg(feature = "tier-stats")]
+static CALL_FRAMES: [core::sync::atomic::AtomicU64; 9] =
+    [const { core::sync::atomic::AtomicU64::new(0) }; 9];
+
+/// The counts of entry 23 so far (`tier::call_frame_counts`): zeros without the feature.
+pub(crate) fn call_frame_counts() -> [u64; 9] {
+    #[cfg(feature = "tier-stats")]
+    return core::array::from_fn(|i| CALL_FRAMES[i].load(core::sync::atomic::Ordering::Relaxed));
+    #[cfg(not(feature = "tier-stats"))]
+    [0; 9]
 }

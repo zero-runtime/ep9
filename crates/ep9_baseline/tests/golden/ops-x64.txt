@@ -405,3 +405,12 @@ e9 03 00 00 00 ; jmp 0x6bd <.text+0x6bd>
 48 c7 c0 00 00 fe ff ; mov rax, -0x20000
 48 c1 e0 20 ; shl rax, 0x20
 4c 09 d8 ; or rax, r11
+4d 89 c5 ; mov r13, r8
+4d 8d 5a 30 ; lea r11, [r10 + 0x30]
+41 ff e3 ; jmp r11
+4c 8d 98 ff 0f 00 00 ; lea r11, [rax + 0xfff]
+41 ff e3 ; jmp r11
+4c 0f b6 58 05 ; movzx r11, byte ptr [rax + 0x5]
+49 83 eb 10 ; sub r11, 0x10
+49 83 fb 30 ; cmp r11, 0x30
+0f 83 00 00 00 00 ; jae 0x709 <.text+0x709>

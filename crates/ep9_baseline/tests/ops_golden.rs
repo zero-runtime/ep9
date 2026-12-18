@@ -268,6 +268,11 @@ fn cases() -> Vec<Case> {
         }),
         ("is_string", |o, l| o.is_string(R::T0, 1, 7, l)),
         ("ld_len", |o, _| o.ld_len(R::Acc, R::T0, 8, TAG)),
+        // T1 S6 head 3: the jumps between 2 texts of form T.
+        ("set_fp", |o, _| o.set_fp(R::T1)),
+        ("jmp_at", |o, _| o.jmp_at(R::T0, 48)),
+        ("jmp_at_acc", |o, _| o.jmp_at(R::Acc, 4095)),
+        ("kind_outside", |o, l| o.kind_outside(R::Acc, 5, 16, 63, l)),
     ]
 }
 
@@ -392,8 +397,38 @@ fn x64_ops_match_the_llvm_golden() {
     check(Arch::X64, X64_S, X64_TXT);
 }
 
+/// T1 S6 head 3: the distances to the direct pads DE and DP are the lengths of the 2 seams, with
+/// a limit offset of a short and of a long displacement on x86-64.
+#[test]
+fn the_direct_offsets_are_the_lengths_of_the_seams() {
+    for arch in [Arch::A64, Arch::X64] {
+        for limit in [0, 120, 128, 4096] {
+            let mut o = ops::new(arch);
+            let l = o.asm().new_label();
+            o.pad_jc().expect("pad");
+            o.enter_record_t(false).expect("record");
+            o.native_stack_check(limit, l).expect("check");
+            let k = o.asm().offset();
+            assert_eq!(o.direct_entry_off(limit), k, "{arch:?}: DE, limit {limit}");
+        }
+        let mut o = ops::new(arch);
+        o.marker().expect("marker");
+        o.pad_jc().expect("pad");
+        o.enter_record_t(true).expect("record");
+        let c = o.asm().offset();
+        assert_eq!(o.resume_direct_off(), c, "{arch:?}: DP");
+        let mut o = ops::new(arch);
+        o.marker().expect("marker");
+        let text = finalize_jit(&o.into_asm().finish().expect("finish"), &Env)
+            .expect("finalize")
+            .text;
+        assert_eq!(text[0], ops::STUB_RESUME, "{arch:?}: the first byte of R");
+    }
+}
+
 /// H38 R15: the one op with a free base that stores refuses the data register and emits
-/// nothing; the shift ops refuse a count past 31, and `mov_keep` an immediate past 31 bits.
+/// nothing; the shift ops refuse a count past 31, `mov_keep` an immediate past 31 bits, and
+/// `jmp_at` a distance past 4095.
 #[test]
 fn the_ops_refuse_what_they_cannot_do() {
     for arch in [Arch::A64, Arch::X64] {
@@ -408,6 +443,12 @@ fn the_ops_refuse_what_they_cannot_do() {
             "{arch:?}"
         );
         assert_eq!(o.mov_keep(R::Acc, TAG), Err(OpError::Range), "{arch:?}");
+        assert_eq!(o.jmp_at(R::T0, 4096), Err(OpError::Range), "{arch:?}");
+        assert_eq!(
+            o.kind_outside(R::Acc, 5, 64, 16, l),
+            Err(OpError::Range),
+            "{arch:?}"
+        );
         assert_eq!(o.asm().offset(), 0, "{arch:?}: a refused op emits nothing");
         o.sar32_imm(R::Acc, R::Acc, 31, TAG).expect("count 31");
         o.shr32_imm(R::Acc, R::Acc, 31, TAG, l).expect("count 31");

@@ -15,8 +15,8 @@ use std::cell::RefCell;
 
 use ep9_baseline::ops::{PolyFacts, SmiField, UnwindReg, UnwindRow};
 use ep9_baseline::{
-    Arch, CompileRequest, Control, DataReg, HeapFacts, IcFacts, LengthFacts, NumberFacts,
-    ProtoFacts, RtEntries, StoreFacts, TestControls, ValueBits, VmLayout, translate,
+    Arch, CallFrameFacts, CompileRequest, Control, DataReg, HeapFacts, IcFacts, LengthFacts,
+    NumberFacts, ProtoFacts, RtEntries, StoreFacts, TestControls, ValueBits, VmLayout, translate,
 };
 use ep9_masm::{JitEnv, finalize_jit};
 use ep9_tier::{Held, UnwindSpec};
@@ -40,6 +40,9 @@ pub struct Plan {
     pub skip: Option<u32>,
     /// Rule R1: leave for T0 at this bytecode offset of the compiled functions.
     pub leave_at: Option<u32>,
+    /// `leave_at` is for this function id only; the other functions get their whole code
+    /// (`None`: for each compiled function).
+    pub leave_in: Option<u32>,
     /// The negative control: an int32 tag with these low bits set (0: the real layout).
     pub tag_bits: u32,
     /// The second negative control: `true` and `false` of the T1 code change places, so a
@@ -66,6 +69,7 @@ impl Default for Plan {
             only: None,
             skip: None,
             leave_at: None,
+            leave_in: None,
             tag_bits: 0,
             flip_bool: false,
             ic_bias: 0,
@@ -142,9 +146,13 @@ pub fn layout() -> VmLayout {
         fp_new_target: l::FP_NEW_TARGET as i32,
         fp_caller_fp: l::FP_CALLER_FP as i32,
         fp_return_pc: l::FP_RETURN_PC as i32,
+        fp_receiver: l::FP_RECEIVER as i32,
         header_words: l::FRAME_HEADER_WORDS as u32,
         fi_vector: l::FI_VECTOR as u32,
         fi_code: l::FI_CODE as u32,
+        fi_slot_form: l::FI_SLOT_FORM as u32,
+        slot_form_threaded: l::SLOT_FORM_THREADED,
+        fi_slot_entry: l::FI_SLOT_ENTRY as u32,
         native_word_offset: l::NATIVE_WORD_OFFSET,
         rt: RtEntries {
             poll: rt(l::RT_POLL),
@@ -161,6 +169,7 @@ pub fn layout() -> VmLayout {
             construct: rt(l::RT_CONSTRUCT),
             unwind_frame: rt(l::RT_UNWIND_FRAME),
             call_push: rt(l::RT_CALL_PUSH),
+            call_frame: rt(l::RT_CALL_FRAME),
         },
         values: ValueBits {
             undefined: Value::UNDEFINED.to_bits(),
@@ -218,6 +227,7 @@ pub fn layout() -> VmLayout {
             realm_lexical: l::REALM_GLOBAL_LEXICAL,
             global_handler: l::IC_HANDLER_GLOBAL as u32,
             kind_object: l::KIND_OBJECT,
+            kind_object_last: l::KIND_OBJECT_LAST,
             kind_elements_double: l::KIND_ELEMENTS_DOUBLE,
             double_hole: l::ELEMENTS_DOUBLE_HOLE,
             window_floor: l::PROFILE_WINDOW_FLOOR as u64,
@@ -242,6 +252,14 @@ pub fn layout() -> VmLayout {
             heap: l::SMI_FIELD_HEAP_IN_OBJECT as u32,
             heap_word: l::CX_HEAP as u32,
             gc_state: l::GC_STATE_BYTE,
+        },
+        call_frame: CallFrameFacts {
+            callee: l::CALL_FRAME_CALLEE,
+            receiver: l::CALL_FRAME_RECEIVER,
+            argc: l::CALL_FRAME_ARGC,
+            registers: l::CALL_FRAME_REGISTERS,
+            receiver_bias: l::CALL_FRAME_RECEIVER_BIAS,
+            t0: l::CALL_FRAME_T0,
         },
     }
 }
@@ -405,7 +423,9 @@ fn on_hot(cx: &mut TierCx<'_>, f: FunctionRef<'_>, _: HotReason) {
         count: plan.count,
         layout: lay,
         tests: TestControls {
-            leave_at: plan.leave_at,
+            leave_at: plan
+                .leave_at
+                .filter(|_| plan.leave_in.is_none_or(|id| id == f.function_id())),
             ic_bias: plan.ic_bias,
             slot_bias: plan.slot_bias,
             drop_barrier: plan.drop_barrier,

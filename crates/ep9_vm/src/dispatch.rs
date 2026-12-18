@@ -221,8 +221,8 @@ impl CodeRegistry for RangeRegistry {
 // (`kind` then `entry`); `kind[1]` is now the code form of native code: 0 = form N (nested:
 // the `NativeEntry` ABI, entered by a Rust call), 1 = form T (threaded: the T0 handler ABI,
 // entered by a jump from the T0 handler of byte 0xFD). T0 reads it only when the kind byte
-// says Baseline or AotBaseline (`call::start_pc`); for every other kind it is 0. T1 code never
-// reads it, and no layout export names it.
+// says Baseline or AotBaseline (`call::start_pc`); for every other kind it is 0. Form T code
+// also reads it (`layout::FI_SLOT_FORM`) before jumping to a callee's direct entry DE.
 
 /// The form byte of form N code (and of every slot that holds no native code).
 pub(crate) const FORM_NESTED: u8 = 0;

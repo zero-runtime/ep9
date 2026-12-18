@@ -17,6 +17,9 @@
 //!  form T   marker  addr  pad_jc             resume marker R (first byte 0xFB), address of a label, jump pad
 //!           enter_record_t  leave_t          the record with the handler arguments; leave by a jump
 //!                                            to cx.table[*pc] (byte load, table load, record, `br`/`jmp`)
+//!           set_fp  jmp_at                   a jump to other T1 text with the record as it is, to
+//!           direct_entry_off                 the pad DE after the enter seam's record, or
+//!           resume_direct_off                the pad DP after a resume pad's record
 //! ```
 //!
 //! | Register | aarch64 | x86-64 |
@@ -419,7 +422,6 @@ pub trait Ops {
     /// `dst` = the int32 product of `a` and `b` as a Value; jumps to `miss` when it is no int32
     /// (an overflow, or the -0 of a 0 and a negative factor).
     fn mul32(&mut self, dst: R, a: R, b: R, tag: u64, miss: Label) -> OpResult;
-
     // T1 S6 head 3b.
 
     /// Branches to `miss` unless `a` and `b` are int32 Values.
@@ -460,7 +462,38 @@ pub trait Ops {
     fn is_string(&mut self, r: R, off: u32, last: u8, miss: Label) -> OpResult;
     /// `dst` = the int32 Value of the u32 (below 2^31) at `off` in the cell `base`.
     fn ld_len(&mut self, dst: R, base: R, off: u32, tag: u64) -> OpResult;
+
+    // T1 S6 head 3.
+
+    /// Jumps to `l` when the cell in `r` has a kind id outside `first..=last` (the byte at `off`).
+    /// Refuses `first > last` with [`OpError::Range`].
+    fn kind_outside(&mut self, r: R, off: u32, first: u8, last: u8, l: Label) -> OpResult;
+    /// Form T: the VM frame pointer = `src`. Only before a [`Ops::jmp_at`]: the frame slots of
+    /// this function are not in reach after it.
+    fn set_fp(&mut self, src: R) -> OpResult;
+    /// Form T: jumps to `r + disp`, a [`Ops::pad_jc`] in the text of form T code (`disp` is at
+    /// most 4095). The native record stays: the target runs in the same span.
+    fn jmp_at(&mut self, r: R, disp: u32) -> OpResult;
+    /// Form T: the distance from the entry to the direct entry DE, the second pad, which comes
+    /// after the entry pad, [`Ops::enter_record_t`] and [`Ops::native_stack_check`] of `limit`.
+    /// It has no operand of the function: 1 value for each target and layout.
+    fn direct_entry_off(&self, limit: u32) -> u32;
+    /// Form T: the distance from a resume marker R to its direct pad DP, the second pad, which
+    /// comes after the marker, the pad P and [`Ops::enter_record_t`]: 1 value for each target.
+    fn resume_direct_off(&self) -> u32;
 }
+
+/// The stub byte at the start of a resume marker ([`Ops::marker`]): a return pc with this byte
+/// is in the text of form T code.
+pub const STUB_RESUME: u8 = 0xfb;
+
+/// The byte of the ENTER stub: the pc at which a call goes on after the push of a frame whose
+/// function has form T code.
+pub const STUB_ENTER: u8 = 0xfd;
+
+/// The byte of the construct stub: the return pc of a constructor's frame. The caller frame is
+/// then the construct stub frame, which holds the receiver.
+pub const STUB_CONSTRUCT: u8 = 0xfe;
 
 /// The op set of `arch` over a new stream.
 pub fn new(arch: Arch) -> Box<dyn Ops> {

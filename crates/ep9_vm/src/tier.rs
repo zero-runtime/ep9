@@ -74,7 +74,7 @@ pub enum HotReason {
     /// The budget poll at a `JumpLoop` (`slow::interrupt_at`), after the frame's function got
     /// its vector.
     LoopPoll,
-    /// The budget poll at a call (`slow::call`), for the caller, after it got its vector.
+    /// The budget poll at a call (`slow::call`): the caller, with its vector, then the callee.
     CallPoll,
     /// The function just got its feedback vector (`feedback::make`).
     VectorMade,
@@ -764,11 +764,11 @@ impl<'t> TierCx<'t> {
     /// changes when the kind or the target cannot run the form (`native::form_ok`).
     ///
     /// # Safety
-    /// As [`TierCx::install`], with the ABI of `form`: for [`CodeForm::Threaded`],
-    /// `code.start` is the entry of a function with the T0 handler ABI
-    /// (`(cx, pc, fp, acc) -> u64`, called by a jump from the handler of byte 0xFD with `pc`
-    /// the ENTER stub and `fp` the frame of `f`) that runs the bytecode of `f` and leaves only
-    /// by the rules of the S4 design section 5 (a jump through `Cx.table`).
+    /// As [`TierCx::install`], with the ABI of `form`: for [`CodeForm::Threaded`], `code.start`
+    /// is the entry of a function with the T0 handler ABI (`(cx, pc, fp, acc) -> u64`, jumped to
+    /// from byte 0xFD with `pc` = ENTER stub, `fp` = frame of `f`) that runs `f`'s bytecode,
+    /// leaves only per S4 §5 (a jump through `Cx.table` or direct form T jump), has a valid DE
+    /// pad at `code.start + direct_entry_off`, and valid P/DP pads after each 0xFB resume marker.
     pub unsafe fn register_form<'r>(
         &mut self,
         f: FunctionRef<'r>,
@@ -819,4 +819,16 @@ pub fn step_counts() -> [u64; 256] {
 /// | 13 | a megamorphic site |
 pub fn named_step_counts() -> [[u64; 14]; 3] {
     crate::interp::dsl::named_step_counts()
+}
+
+// ---- T1 S6 head 3: the direct calls of T1 code ------------------------------------------------
+
+/// What the RuntimeTable entry 23 `call_frame` did, as the totals of the process: the direct
+/// calls; the calls of a callee that runs in T0; then the calls that it left to entry 22: the
+/// callee is no function, has no code that the entry pushes, gets its vector at this call, is of
+/// another realm, needs a receiver object, the budget (the call polls, is in the record window, or
+/// is in the 0 to 127 units between a poll and that window, where T0 records nothing), the frame
+/// does not fit. A [`STATS`] build only; zeros in every other build.
+pub fn call_frame_counts() -> [u64; 9] {
+    crate::native::call_frame_counts()
 }

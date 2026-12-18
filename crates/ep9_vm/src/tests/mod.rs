@@ -417,3 +417,6 @@ mod t1_call;
 
 // T1 S6 head 2: the lean steps behind entries 14, 18 and 19 (t1_lean.rs). At the file end.
 mod t1_lean;
+
+// T1 S6 head 3: entry 23 `call_frame`, the direct call (t1_frame.rs). At the file end.
+mod t1_frame;

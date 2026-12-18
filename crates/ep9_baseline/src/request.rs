@@ -95,6 +95,8 @@ pub struct RtEntries {
     pub unwind_frame: u32,
     /// 22, `call_push` (the call and construct seams of form T).
     pub call_push: u32,
+    /// 23, `call_frame` (the direct call of form T).
+    pub call_frame: u32,
 }
 
 /// The Value bits that T1 code compares with or makes (`ep9_value::encoding`).
@@ -223,6 +225,8 @@ pub struct VmLayout {
     /// The byte offset from fp of the return pc (header slot -7, a native word; the return
     /// seam of form T).
     pub fp_return_pc: i32,
+    /// The byte offset from fp of the receiver (the construct return of form T).
+    pub fp_receiver: i32,
     /// The header words between the receiver and `r0` (8): a register operand `o < 0` is the
     /// frame slot `o - header_words`.
     pub header_words: u32,
@@ -230,6 +234,12 @@ pub struct VmLayout {
     pub fi_vector: u32,
     /// `FunctionInfo::code` (`*const u8`).
     pub fi_code: u32,
+    /// FunctionInfo: the code form byte of its dispatch slot (u8; 0 = form N, 1 = form T).
+    pub fi_slot_form: u32,
+    /// Dispatch slot code form byte for form T (`1`).
+    pub slot_form_threaded: u8,
+    /// FunctionInfo: the entry of its dispatch slot (usize; form T code: the code start).
+    pub fi_slot_entry: u32,
     /// The offset of a native word (`address + offset`; 2^49).
     pub native_word_offset: u64,
     /// The table entries.
@@ -246,6 +256,8 @@ pub struct VmLayout {
     pub length: LengthFacts,
     /// The facts of the inline named store of T1 S6 head 3b.
     pub store: StoreFacts,
+    /// The site word of `RtEntries::call_frame`.
+    pub call_frame: CallFrameFacts,
 }
 
 /// The test controls of a request (none in production code).
@@ -400,8 +412,10 @@ pub struct HeapFacts {
     pub realm_lexical: u32,
     /// The handler kind of a property of the global object.
     pub global_handler: u32,
-    /// The kind id of a plain object.
+    /// The kind id of a plain object (first JS object kind, 16).
     pub kind_object: u8,
+    /// The last JS object kind id (63; JS objects are `kind_object..=kind_object_last`).
+    pub kind_object_last: u8,
     /// The kind id of an elements cell of raw f64.
     pub kind_elements_double: u8,
     /// The hole of raw f64 elements.
@@ -427,4 +441,23 @@ pub struct NumberFacts {
     pub nullish_hint: u32,
     /// CompareOp slot: an object on a side (with `nullish_hint`: null or undefined on the other).
     pub receiver_hint: u32,
+}
+
+/// The site word of the direct call (T1 S6 head 3): the operand of `RtEntries::call_frame`
+/// (VM_LAYOUT in `ep9_vm::layout`, `CALL_FRAME_*`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct CallFrameFacts {
+    /// The first bit of the frame slot of the callee (an i16).
+    pub callee: u32,
+    /// The first bit of the frame slot of the receiver plus `receiver_bias` (an i16); 0: the
+    /// receiver is undefined.
+    pub receiver: u32,
+    /// The first bit of the argument count (8 bits).
+    pub argc: u32,
+    /// The first bit of the register count of the caller (16 bits).
+    pub registers: u32,
+    /// What the receiver field adds to the frame slot.
+    pub receiver_bias: i16,
+    /// The result of `RtEntries::call_frame` for a callee that runs in T0.
+    pub t0: u64,
 }

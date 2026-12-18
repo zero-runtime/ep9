@@ -41,8 +41,9 @@ use core::sync::atomic::Ordering;
 
 use ep9_baseline::ops::{PolyFacts, SmiField, UnwindReg, UnwindRow};
 use ep9_baseline::{
-    Arch, CompileRequest, Control, DataReg, HeapFacts, IcFacts, LengthFacts, NumberFacts,
-    ProtoFacts, RtEntries, StoreFacts, TestControls, Translation, ValueBits, VmLayout, translate,
+    Arch, CallFrameFacts, CompileRequest, Control, DataReg, HeapFacts, IcFacts, LengthFacts,
+    NumberFacts, ProtoFacts, RtEntries, StoreFacts, TestControls, Translation, ValueBits, VmLayout,
+    translate,
 };
 use ep9_masm::{JitEnv, finalize_jit};
 use ep9_vm::layout;
@@ -237,15 +238,16 @@ fn place(
         Control::Threaded => CodeForm::Threaded,
     };
     // SAFETY: the translator's code has the ABI of its control form (form N: the NativeEntry
-    // ABI; form T: the T0 handler ABI, entered by a jump from the handler of byte 0xFD, and it
-    // leaves only by a jump through `Cx.table`) and runs the bytecode of `f` (`req.bytecode` is
-    // `f.bytecode()`; every instruction goes through its template, a table entry or the leave
-    // to T0) and follows the RuntimeTable rules (each table call passes its own cx, frame and
-    // offset; no Value in a caller-saved register across a call, H38 R2). It was finalized at
-    // the address the space reserved for it. Its space is in the isolate's tier state, which
-    // `compile` puts back into the slot after this call, so the code stays mapped and unchanged
-    // while the isolate lives (a put back into a full slot leaks the state, so the space is
-    // never freed then either).
+    // ABI; form T: the T0 handler ABI, entered by a jump from the handler of byte 0xFD, leaves
+    // only by a jump through `Cx.table` or a direct form T jump, has a valid DE pad at
+    // `code.start + direct_entry_off` and valid P/DP pads after each 0xFB resume marker) and runs
+    // the bytecode of `f` (`req.bytecode` is `f.bytecode()`; every instruction goes through its
+    // template, a table entry or the leave to T0) and follows the RuntimeTable rules (each table
+    // call passes its own cx, frame and offset; no Value in a caller-saved register across a
+    // call, H38 R2). It was finalized at the address the space reserved for it. Its space is in
+    // the isolate's tier state, which `compile` puts back into the slot after this call, so the
+    // code stays mapped and unchanged while the isolate lives (a put back into a full slot leaks
+    // the state, so the space is never freed then either).
     let published = unsafe { publish_form(unwound, cx, f, "ep9 t1", form, |_, _| {}) };
     held.count(&published);
     published.map_err(|_| CAUSE_PUBLISH)?;
@@ -291,9 +293,13 @@ pub(crate) fn layout() -> VmLayout {
         fp_new_target: layout::FP_NEW_TARGET as i32,
         fp_caller_fp: layout::FP_CALLER_FP as i32,
         fp_return_pc: layout::FP_RETURN_PC as i32,
+        fp_receiver: layout::FP_RECEIVER as i32,
         header_words: layout::FRAME_HEADER_WORDS as u32,
         fi_vector: layout::FI_VECTOR as u32,
         fi_code: layout::FI_CODE as u32,
+        fi_slot_form: layout::FI_SLOT_FORM as u32,
+        slot_form_threaded: layout::SLOT_FORM_THREADED,
+        fi_slot_entry: layout::FI_SLOT_ENTRY as u32,
         native_word_offset: layout::NATIVE_WORD_OFFSET,
         rt: RtEntries {
             poll: rt(layout::RT_POLL),
@@ -310,6 +316,7 @@ pub(crate) fn layout() -> VmLayout {
             construct: rt(layout::RT_CONSTRUCT),
             unwind_frame: rt(layout::RT_UNWIND_FRAME),
             call_push: rt(layout::RT_CALL_PUSH),
+            call_frame: rt(layout::RT_CALL_FRAME),
         },
         values: ValueBits {
             undefined: Value::UNDEFINED.to_bits(),
@@ -367,6 +374,7 @@ pub(crate) fn layout() -> VmLayout {
             realm_lexical: layout::REALM_GLOBAL_LEXICAL,
             global_handler: layout::IC_HANDLER_GLOBAL as u32,
             kind_object: layout::KIND_OBJECT,
+            kind_object_last: layout::KIND_OBJECT_LAST,
             kind_elements_double: layout::KIND_ELEMENTS_DOUBLE,
             double_hole: layout::ELEMENTS_DOUBLE_HOLE,
             window_floor: layout::PROFILE_WINDOW_FLOOR as u64,
@@ -391,6 +399,14 @@ pub(crate) fn layout() -> VmLayout {
             heap: layout::SMI_FIELD_HEAP_IN_OBJECT as u32,
             heap_word: layout::CX_HEAP as u32,
             gc_state: layout::GC_STATE_BYTE,
+        },
+        call_frame: CallFrameFacts {
+            callee: layout::CALL_FRAME_CALLEE,
+            receiver: layout::CALL_FRAME_RECEIVER,
+            argc: layout::CALL_FRAME_ARGC,
+            registers: layout::CALL_FRAME_REGISTERS,
+            receiver_bias: layout::CALL_FRAME_RECEIVER_BIAS,
+            t0: layout::CALL_FRAME_T0,
         },
     }
 }
@@ -1135,6 +1151,325 @@ mod tests {
                 assert_eq!(got, Ok(Some(want)), "{dispatch:?}");
             }
         }
+    }
+
+    /// The calls of form T code are direct with the call facts of the library (T1 S6 head 3), for
+    /// a callee with form T code and for one in T0. The receiver goes through the site word only
+    /// on this way: with 1 more in `receiver_bias` the callee gets the next register of the list,
+    /// the first argument (2). Entry 22 reads the bytecode and gives the right one (1).
+    #[test]
+    fn the_library_calls_are_direct() {
+        let _l = lock();
+        let src = "function f(o, p) { return o.m(p, 0, 0); }
+                   function m(a, b, c) { return this.v + arguments.length - 3; }
+                   const o = {v: 1, m}, p = {v: 2};
+                   for (let i = 0; i < 200; i++) f(o, p);
+                   let r = 0; for (let k = 0; k < 3; k++) r = r * 10 + f(o, p); r;";
+        for dispatch in [Dispatch::Match, Dispatch::Sibling] {
+            let direct = control_for(dispatch) == Control::Threaded;
+            for only in [None, Some(1)] {
+                let got = |edit| changed_result(dispatch, src.to_string(), (0, only, edit));
+                let what = format!("{dispatch:?} {only:?}");
+                assert_eq!(got(|_| {}), Ok(Some(111)), "{what}");
+                let want = if direct { 222 } else { 111 };
+                let moved = got(|l| l.call_frame.receiver_bias += 1);
+                assert_eq!(moved, Ok(Some(want)), "{what}: the next register");
+            }
+        }
+    }
+
+    /// Form T `leave_or_enter` (after `call_push` sets `out_pc = &0xFD`) checks
+    /// `fi.slot.form() == SLOT_FORM_THREADED` using the library `layout()` before jumping to
+    /// `entry + DE`: a non-threaded 0xFD callee (such as `spike-native` placement (b), form 0)
+    /// leaves through `Cx.table[0xFD]` with `(cx, &0xFD, out_fp, out_acc)` intact instead of
+    /// mis-entering at `entry + DE`; a form T callee (form 1) jumps directly to `entry + DE`.
+    #[cfg(unix)]
+    #[test]
+    fn the_library_enter_checks_slot_form() {
+        use crate::space::{PublishSink, Published};
+        use crate::vm::IsolateTier;
+        use std::io;
+        use std::ops::Range;
+
+        #[cfg(target_arch = "x86_64")]
+        type HandlerFn = unsafe extern "sysv64" fn(*mut u8, *const u8, *mut u64, u64) -> u64;
+        #[cfg(not(target_arch = "x86_64"))]
+        type HandlerFn = unsafe extern "C" fn(*mut u8, *const u8, *mut u64, u64) -> u64;
+
+        static ENTER_STUB: u8 = layout::STUB_ENTER_NATIVE;
+        static EXIT_STUB: u8 = 0xff;
+        const SENTINEL_ACC: u64 = 0x7ffe_0000_0000_002a; // int32(42)
+        const ENTER_HANDLER_RET: u64 = 0x0000_0000_1234_5678;
+
+        thread_local! {
+            static NEXT_FP: Cell<*mut u64> = const { Cell::new(core::ptr::null_mut()) };
+            static SAW_ENTER: Cell<Option<(usize, usize, usize, u64)>> = const { Cell::new(None) };
+        }
+
+        #[cfg(target_arch = "x86_64")]
+        unsafe extern "sysv64" fn fake_call_push(
+            cx: *mut u8,
+            _fp: *mut u64,
+            _off: u32,
+            _resume: u64,
+        ) -> u64 {
+            // SAFETY: `cx` is the aligned fake Cx buffer from this test.
+            unsafe {
+                cx.add(layout::CX_OUT_PC)
+                    .cast::<*const u8>()
+                    .write(&ENTER_STUB);
+                cx.add(layout::CX_OUT_FP)
+                    .cast::<*mut u64>()
+                    .write(NEXT_FP.get());
+                cx.add(layout::CX_OUT_ACC).cast::<u64>().write(SENTINEL_ACC);
+            }
+            0
+        }
+
+        #[cfg(not(target_arch = "x86_64"))]
+        unsafe extern "C" fn fake_call_push(
+            cx: *mut u8,
+            _fp: *mut u64,
+            _off: u32,
+            _resume: u64,
+        ) -> u64 {
+            // SAFETY: `cx` is the aligned fake Cx buffer from this test.
+            unsafe {
+                cx.add(layout::CX_OUT_PC)
+                    .cast::<*const u8>()
+                    .write(&ENTER_STUB);
+                cx.add(layout::CX_OUT_FP)
+                    .cast::<*mut u64>()
+                    .write(NEXT_FP.get());
+                cx.add(layout::CX_OUT_ACC).cast::<u64>().write(SENTINEL_ACC);
+            }
+            0
+        }
+
+        #[cfg(target_arch = "x86_64")]
+        unsafe extern "sysv64" fn fake_enter_handler(
+            cx: *mut u8,
+            pc: *const u8,
+            fp: *mut u64,
+            acc: u64,
+        ) -> u64 {
+            SAW_ENTER.set(Some((cx.addr(), pc.addr(), fp.addr(), acc)));
+            ENTER_HANDLER_RET
+        }
+
+        #[cfg(not(target_arch = "x86_64"))]
+        unsafe extern "C" fn fake_enter_handler(
+            cx: *mut u8,
+            pc: *const u8,
+            fp: *mut u64,
+            acc: u64,
+        ) -> u64 {
+            SAW_ENTER.set(Some((cx.addr(), pc.addr(), fp.addr(), acc)));
+            ENTER_HANDLER_RET
+        }
+
+        #[cfg(target_arch = "x86_64")]
+        unsafe extern "sysv64" fn fake_exit_handler(
+            _cx: *mut u8,
+            _pc: *const u8,
+            _fp: *mut u64,
+            acc: u64,
+        ) -> u64 {
+            acc
+        }
+
+        #[cfg(not(target_arch = "x86_64"))]
+        unsafe extern "C" fn fake_exit_handler(
+            _cx: *mut u8,
+            _pc: *const u8,
+            _fp: *mut u64,
+            acc: u64,
+        ) -> u64 {
+            acc
+        }
+
+        struct NullSink;
+        impl PublishSink for NullSink {
+            fn registry(&mut self, _: Range<usize>, _: u8) -> io::Result<()> {
+                Ok(())
+            }
+            fn profiler(&mut self, _: Range<usize>, _: &str) {}
+            fn slot(&mut self, _: usize) {}
+        }
+
+        let lay = super::layout();
+        let unit = ep9_frontend::compile_script_with_completion(
+            "function caller(g) { return new g(); } function callee() { return 999; }",
+            ep9_frontend::Strictness::Sloppy,
+        )
+        .expect("compiles");
+        let mut tier = IsolateTier::new().expect("code space");
+        let mut publish_fn = |idx: usize| -> Published {
+            let f = &unit.functions[idx];
+            let req = CompileRequest {
+                bytecode: &f.bytecode,
+                handlers: &f.handlers,
+                register_count: f.register_count,
+                parameter_count: f.parameter_count,
+                flags: 0,
+                has_vector: true,
+                debug: false,
+                arch: HOST,
+                control: Control::Threaded,
+                data: DataReg::Vector,
+                count: false,
+                layout: lay,
+                tests: TestControls::default(),
+            };
+            let t = translate(&req).expect("translates");
+            let spec = unwind_spec(&t.unwind).expect("unwind spec");
+            let reserved = tier
+                .space()
+                .reserve(t.desc.text.len(), spec)
+                .expect("reserve");
+            let code = finalize_jit(
+                &t.desc,
+                &Env {
+                    at: reserved.addr() as u64,
+                },
+            )
+            .expect("finalize");
+            let unwound = reserved
+                .write(&code.text)
+                .and_then(Closed::register_unwind)
+                .expect("write");
+            unwound.publish(&mut NullSink, "test").expect("publish")
+        };
+        let caller_code = publish_fn(1);
+        let callee_code = publish_fn(2);
+
+        let max_cx = [
+            lay.cx_table as usize + 256 * 8,
+            lay.cx_native_limit as usize + 8,
+            lay.cx_out_fp as usize + 8,
+            lay.cx_out_pc as usize + 8,
+            lay.cx_out_acc as usize + 8,
+            layout::CX_RT_INLINE + layout::RT_CALL_PUSH + 8,
+        ]
+        .into_iter()
+        .max()
+        .unwrap();
+        let mut cx_buf = vec![0u64; max_cx.div_ceil(8) + 16];
+        let cx_ptr = cx_buf.as_mut_ptr().cast::<u8>();
+        let fi_words = [
+            lay.fi_slot_entry,
+            lay.fi_slot_form,
+            lay.fi_vector,
+            lay.fi_code,
+        ]
+        .into_iter()
+        .max()
+        .unwrap() as usize
+            / 8
+            + 8;
+        let caller_fi = vec![0u64; fi_words];
+        let mut callee_fi = vec![0u64; fi_words];
+        let mut caller_stack = [0u64; 32];
+        let mut callee_stack = [0u64; 32];
+        // SAFETY: 16 words below and 16 words above `caller_fp` cover every header and local slot.
+        let caller_fp = unsafe { caller_stack.as_mut_ptr().add(16) };
+        // SAFETY: 16 words below and 16 words above `callee_fp` cover every header and local slot.
+        let callee_fp = unsafe { callee_stack.as_mut_ptr().add(16) };
+        let tag = |addr: usize| (addr as u64) ^ lay.native_word_offset;
+
+        // SAFETY: offsets come from `super::layout()` and fit in the sized buffers above.
+        unsafe {
+            cx_ptr
+                .add(layout::CX_RT_INLINE + layout::RT_CALL_PUSH)
+                .cast::<usize>()
+                .write(fake_call_push as *const () as usize);
+            cx_ptr
+                .add(lay.cx_table as usize + 8 * usize::from(layout::STUB_ENTER_NATIVE))
+                .cast::<usize>()
+                .write(fake_enter_handler as *const () as usize);
+            cx_ptr
+                .add(lay.cx_table as usize + 8 * usize::from(EXIT_STUB))
+                .cast::<usize>()
+                .write(fake_exit_handler as *const () as usize);
+            caller_fp
+                .cast::<u8>()
+                .offset(lay.fp_function_info as isize)
+                .cast::<u64>()
+                .write(tag(caller_fi.as_ptr().addr()));
+            callee_fp
+                .cast::<u8>()
+                .offset(lay.fp_function_info as isize)
+                .cast::<u64>()
+                .write(tag(callee_fi.as_ptr().addr()));
+            callee_fp
+                .cast::<u8>()
+                .offset(lay.fp_return_pc as isize)
+                .cast::<u64>()
+                .write(tag(core::ptr::from_ref(&EXIT_STUB).addr()));
+            callee_fp
+                .cast::<u8>()
+                .offset(lay.fp_caller_fp as isize)
+                .cast::<u64>()
+                .write(tag(caller_fp.addr()));
+            callee_fi
+                .as_mut_ptr()
+                .cast::<u8>()
+                .add(layout::FI_SLOT_ENTRY)
+                .cast::<usize>()
+                .write(callee_code.entry());
+        }
+
+        // SAFETY: `caller_code.entry()` is finalized form T code with the T0 handler ABI.
+        let entry: HandlerFn = unsafe { core::mem::transmute(caller_code.entry()) };
+        NEXT_FP.set(callee_fp);
+
+        // Non-threaded 0xFD callees (form 0 like placement (b), or any byte != FORM_THREADED)
+        // must leave through `Cx.table[0xFD]` with `(cx, &ENTER_STUB, callee_fp, SENTINEL_ACC)`.
+        for form in [0u8, 2u8] {
+            SAW_ENTER.set(None);
+            // SAFETY: `FI_SLOT_FORM` is within `callee_fi`.
+            unsafe {
+                callee_fi
+                    .as_mut_ptr()
+                    .cast::<u8>()
+                    .add(layout::FI_SLOT_FORM)
+                    .write(form);
+            }
+            // SAFETY: `entry` is finalized form T code; `cx_ptr` and `caller_fp` are sized buffers
+            // populated with valid table/slot pointers for this test.
+            let r = unsafe { entry(cx_ptr, &ENTER_STUB, caller_fp, Value::UNDEFINED.to_bits()) };
+            assert_eq!(r, ENTER_HANDLER_RET, "form {form} must leave to 0xFD");
+            assert_eq!(
+                SAW_ENTER.get(),
+                Some((
+                    cx_ptr.addr(),
+                    core::ptr::from_ref(&ENTER_STUB).addr(),
+                    callee_fp.addr(),
+                    SENTINEL_ACC,
+                )),
+                "form {form} must preserve (cx, pc, fp, acc) for epilogue"
+            );
+        }
+
+        // Positive control: form T (`SLOT_FORM_THREADED == 1`) enters `callee_code + DE` directly.
+        SAW_ENTER.set(None);
+        // SAFETY: `FI_SLOT_FORM` is within `callee_fi`.
+        unsafe {
+            callee_fi
+                .as_mut_ptr()
+                .cast::<u8>()
+                .add(layout::FI_SLOT_FORM)
+                .write(layout::SLOT_FORM_THREADED);
+        }
+        // SAFETY: `entry` is finalized form T code; `callee_code` is finalized form T code with a
+        // valid direct-entry pad at `+DE` and exits via `EXIT_STUB`.
+        let r = unsafe { entry(cx_ptr, &ENTER_STUB, caller_fp, Value::UNDEFINED.to_bits()) };
+        assert_eq!(
+            r,
+            Value::int32(999).to_bits(),
+            "form T must enter callee directly at entry + DE"
+        );
+        assert_eq!(SAW_ENTER.get(), None, "form T must not leave to 0xFD");
     }
 
     /// The facts records of `src` after a run with T0 (`None`) or under [`biased`] with no bias

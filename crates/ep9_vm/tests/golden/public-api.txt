@@ -1450,6 +1450,12 @@ ep9_vm::layout::ARRAY_LENGTH :: const ARRAY_LENGTH: u32
 ep9_vm::layout::BINARY_HINT_NUMBER :: const BINARY_HINT_NUMBER: u32
 ep9_vm::layout::BYTES_DATA :: const BYTES_DATA: u32
 ep9_vm::layout::BYTES_LENGTH :: const BYTES_LENGTH: u32
+ep9_vm::layout::CALL_FRAME_ARGC :: const CALL_FRAME_ARGC: u32
+ep9_vm::layout::CALL_FRAME_CALLEE :: const CALL_FRAME_CALLEE: u32
+ep9_vm::layout::CALL_FRAME_RECEIVER :: const CALL_FRAME_RECEIVER: u32
+ep9_vm::layout::CALL_FRAME_RECEIVER_BIAS :: const CALL_FRAME_RECEIVER_BIAS: i16
+ep9_vm::layout::CALL_FRAME_REGISTERS :: const CALL_FRAME_REGISTERS: u32
+ep9_vm::layout::CALL_FRAME_T0 :: const CALL_FRAME_T0: u64
 ep9_vm::layout::COMPARE_HINT_NULLISH :: const COMPARE_HINT_NULLISH: u32
 ep9_vm::layout::COMPARE_HINT_NUMBER :: const COMPARE_HINT_NUMBER: u32
 ep9_vm::layout::COMPARE_HINT_RECEIVER :: const COMPARE_HINT_RECEIVER: u32
@@ -1498,6 +1504,7 @@ ep9_vm::layout::FI_FEEDBACK :: const FI_FEEDBACK: usize
 ep9_vm::layout::FI_PARAMETER_COUNT :: const FI_PARAMETER_COUNT: usize
 ep9_vm::layout::FI_REGISTER_COUNT :: const FI_REGISTER_COUNT: usize
 ep9_vm::layout::FI_SLOT_ENTRY :: const FI_SLOT_ENTRY: usize
+ep9_vm::layout::FI_SLOT_FORM :: const FI_SLOT_FORM: usize
 ep9_vm::layout::FI_SLOT_KIND :: const FI_SLOT_KIND: usize
 ep9_vm::layout::FI_VECTOR :: const FI_VECTOR: usize
 ep9_vm::layout::FP_ARGC :: const FP_ARGC: isize
@@ -1539,6 +1546,7 @@ ep9_vm::layout::KIND_FIRST_VIEW :: const KIND_FIRST_VIEW: u8
 ep9_vm::layout::KIND_FUSE :: const KIND_FUSE: u8
 ep9_vm::layout::KIND_LAST_VIEW :: const KIND_LAST_VIEW: u8
 ep9_vm::layout::KIND_OBJECT :: const KIND_OBJECT: u8
+ep9_vm::layout::KIND_OBJECT_LAST :: const KIND_OBJECT_LAST: u8
 ep9_vm::layout::KIND_PROPS_INDEXED :: const KIND_PROPS_INDEXED: u8
 ep9_vm::layout::KIND_SHAPE :: const KIND_SHAPE: u8
 ep9_vm::layout::KIND_STRING_LAST :: const KIND_STRING_LAST: u8
@@ -1563,6 +1571,7 @@ ep9_vm::layout::REALM_GLOBAL_LEXICAL :: const REALM_GLOBAL_LEXICAL: u32
 ep9_vm::layout::RT_ADD :: const RT_ADD: usize
 ep9_vm::layout::RT_ALLOC_SITE :: const RT_ALLOC_SITE: usize
 ep9_vm::layout::RT_CALL_ANY :: const RT_CALL_ANY: usize
+ep9_vm::layout::RT_CALL_FRAME :: const RT_CALL_FRAME: usize
 ep9_vm::layout::RT_CALL_PUSH :: const RT_CALL_PUSH: usize
 ep9_vm::layout::RT_CLONE_WIDEN :: const RT_CLONE_WIDEN: usize
 ep9_vm::layout::RT_COMPARE :: const RT_COMPARE: usize
@@ -1609,6 +1618,7 @@ ep9_vm::layout::RuntimeTable :: impl core::fmt::Debug for RuntimeTable
 ep9_vm::layout::RuntimeTable :: impl core::marker::Send for RuntimeTable (auto)
 ep9_vm::layout::RuntimeTable :: impl core::marker::Sync for RuntimeTable (auto)
 ep9_vm::layout::RuntimeTableTail :: #[repr(c)] struct RuntimeTableTail {}
+ep9_vm::layout::RuntimeTableTail :: field call_frame: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field call_push: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field construct: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field family_access: RtFn1
@@ -1629,6 +1639,7 @@ ep9_vm::layout::SHAPE_FLAG_FROZEN :: const SHAPE_FLAG_FROZEN: i32
 ep9_vm::layout::SHAPE_FLAG_SEALED :: const SHAPE_FLAG_SEALED: i32
 ep9_vm::layout::SHAPE_ID_BYTE :: const SHAPE_ID_BYTE: u32
 ep9_vm::layout::SLOTS_DATA :: const SLOTS_DATA: u32
+ep9_vm::layout::SLOT_FORM_THREADED :: const SLOT_FORM_THREADED: u8
 ep9_vm::layout::SMI_ARRAY_LENGTH :: const SMI_ARRAY_LENGTH: i32
 ep9_vm::layout::SMI_FIELD_HEAP_IN_OBJECT :: const SMI_FIELD_HEAP_IN_OBJECT: i32
 ep9_vm::layout::SMI_FIELD_INT32_IN_OBJECT :: const SMI_FIELD_INT32_IN_OBJECT: i32
@@ -1639,6 +1650,9 @@ ep9_vm::layout::SMI_KIND_MASK :: const SMI_KIND_MASK: i32
 ep9_vm::layout::SMI_SHIFT :: const SMI_SHIFT: u32
 ep9_vm::layout::SMI_STRING_LENGTH :: const SMI_STRING_LENGTH: i32
 ep9_vm::layout::STRING_CELL_LENGTH :: const STRING_CELL_LENGTH: u32
+ep9_vm::layout::STUB_CONSTRUCT_RETURN :: const STUB_CONSTRUCT_RETURN: u8
+ep9_vm::layout::STUB_ENTER_NATIVE :: const STUB_ENTER_NATIVE: u8
+ep9_vm::layout::STUB_RESUME_NATIVE :: const STUB_RESUME_NATIVE: u8
 ep9_vm::layout::VALIDITY_STATE :: const VALIDITY_STATE: u32
 ep9_vm::layout::VALIDITY_VALID :: const VALIDITY_VALID: u64
 ep9_vm::layout::VALUE_UNDEFINED :: const VALUE_UNDEFINED: u64
@@ -1819,6 +1833,7 @@ ep9_vm::tier::TierWord :: impl core::marker::Send for TierWord (auto)
 ep9_vm::tier::TierWord :: impl core::marker::StructuralPartialEq for TierWord
 ep9_vm::tier::TierWord :: impl core::marker::Sync for TierWord (auto)
 ep9_vm::tier::TierWord :: struct TierWord(_)
+ep9_vm::tier::call_frame_counts :: fn call_frame_counts() -> [u64; 9]
 ep9_vm::tier::family_of :: const fn family_of(ep9_bytecode::opcodes::Opcode) -> core::option::Option<Family>
 ep9_vm::tier::named_step_counts :: fn named_step_counts() -> [[u64; 14]; 3]
 ep9_vm::tier::step_counts :: fn step_counts() -> [u64; 256]
