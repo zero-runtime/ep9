@@ -396,6 +396,70 @@ impl Program {
     }
 }
 
+/// Conservative upper bound check for [`compile`] register overflow ([`Error::TooLarge`]).
+///
+/// Returns `false` only when it is mathematically impossible for a two-byte [`compile`] of
+/// `pattern` to hit `next_register >= MAX_REGISTER` in [`Compiler::allocate_register`]:
+/// - Initial capture registers: `(capture_count + 1) * 2`.
+/// - Cached unicode look-around registers (`unicode_lookaround_*_register`): at most `2` per
+///   compilation.
+/// - Every other [`Compiler::allocate_register`] call comes from `Tree::Quantifier` (`<= 2`),
+///   `Tree::Lookaround` (`2`), or `Tree::Assertion(AssertionType::EndOfLine)` (`2`). Each such
+///   AST node consumes at least one disjoint code unit of `source`, and quantifier unrolling
+///   visits any subtree at most [`tonode::MAX_EXPANSION_FACTOR`] times when `optimize` is on
+///   (`source_length <= MAX_OPTIMIZED_PATTERN_LENGTH`) or `1` time otherwise.
+///
+/// An O(1) loose check using `source_length` handles normal patterns immediately; only huge
+/// patterns fall through to an iterative tree count before forcing an eager [`compile`].
+pub(crate) fn may_exceed_max_registers(pattern: &Pattern, source_length: usize) -> bool {
+    let base = (u64::from(pattern.capture_count) + 1) * 2;
+    let expansion = if source_length <= MAX_OPTIMIZED_PATTERN_LENGTH {
+        tonode::MAX_EXPANSION_FACTOR
+    } else {
+        1
+    };
+    let max_reg = u64::from(MAX_REGISTER);
+    // Stage 1: O(1) upper bound from source length.
+    let loose_extra = 2u64.saturating_add((source_length as u64).saturating_mul(2 * expansion));
+    if base.saturating_add(loose_extra) <= max_reg {
+        return false;
+    }
+    // Stage 2: iterative walk counting only AST nodes that can allocate registers.
+    let mut reg_nodes = 0u64;
+    let mut stack = vec![&pattern.tree];
+    while let Some(tree) = stack.pop() {
+        match tree {
+            crate::ast::Tree::Quantifier(q) => {
+                reg_nodes += 1;
+                stack.push(&q.body);
+            }
+            crate::ast::Tree::Lookaround(l) => {
+                reg_nodes += 1;
+                stack.push(&l.body);
+            }
+            crate::ast::Tree::Assertion(crate::ast::AssertionType::EndOfLine) => {
+                reg_nodes += 1;
+            }
+            crate::ast::Tree::Disjunction(list)
+            | crate::ast::Tree::Alternative(list)
+            | crate::ast::Tree::Text(list) => {
+                stack.extend(list.iter());
+            }
+            crate::ast::Tree::Capture(c) => stack.push(&c.body),
+            crate::ast::Tree::Group(g) => stack.push(&g.body),
+            crate::ast::Tree::Assertion(_)
+            | crate::ast::Tree::ClassRanges(_)
+            | crate::ast::Tree::ClassSetOperand(_)
+            | crate::ast::Tree::ClassSetExpression(_)
+            | crate::ast::Tree::Atom(_)
+            | crate::ast::Tree::BackReference(_)
+            | crate::ast::Tree::Empty => {}
+        }
+    }
+    let tight_extra = 2u64.saturating_add(reg_nodes.saturating_mul(2 * expansion));
+    base.saturating_add(tight_extra) > max_reg
+}
+
 /// Compiles a parsed pattern (V8 `RegExpImpl::Compile` up to the code generator:
 /// `PreprocessRegExp`, then `AnalyzeRegExp`).
 ///

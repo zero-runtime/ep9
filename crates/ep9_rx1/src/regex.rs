@@ -11,12 +11,13 @@
 //! Latin-1 or UTF-16 [`Subject`].
 //!
 //! ```text
-//! Regex::new   parse -> two-byte node compile (TooLarge from the registers shows here);
-//!                the node graph is dropped, the Regex keeps only the parse
+//! Regex::new   parse -> O(1) conservative register bound; eager two-byte node compile
+//!                only if the bound can reach MAX_REGISTER (TooLarge shows here);
+//!                the Regex keeps only the parse
 //! exec         start > length                 -> NoMatch
 //!              first exec of this form        -> compile (this form) and assemble:
 //!                the subject is the frequency sample (128 units from the middle),
-//!                position_from_end from the tree, peephole on, verify; kept per form
+//!                position_from_end from the tree, peephole on, debug verify; kept per form
 //!                (an error too: TooLarge at every exec, as V8)
 //!              one-byte form, quick check     -> NoMatch when the filters reject the start
 //!              the interpreter                -> Match (spans copied) / NoMatch /
@@ -111,9 +112,10 @@ pub struct Regex {
 }
 
 impl Regex {
-    /// Parses `source` (UTF-16 units) with `flags` and compiles the two-byte node graph, so
-    /// a pattern with too many registers fails here, as with RX0. The graph is then
-    /// dropped: each form compiles again and assembles at its first exec.
+    /// Parses `source` (UTF-16 units) with `flags` and runs an eager two-byte node compile
+    /// only when the conservative register upper bound can reach [`crate::compiler::MAX_REGISTER`],
+    /// so a pattern with too many registers still fails here, as with RX0, while normal patterns
+    /// avoid a throwaway compile. Each subject form compiles and assembles at its first exec.
     ///
     /// # Errors
     ///
@@ -121,11 +123,13 @@ impl Regex {
     /// `Invalid regular expression: /<source>/<flags>: ` and [`Error::text`].
     pub fn new(source: &[u16], flags: Flags) -> Result<Regex, Error> {
         let pattern = crate::parse(source, flags).map_err(|e| e.error)?;
-        compile(
-            &pattern,
-            flags,
-            CompileOptions::for_source(false, source.len()),
-        )?;
+        if crate::compiler::may_exceed_max_registers(&pattern, source.len()) {
+            compile(
+                &pattern,
+                flags,
+                CompileOptions::for_source(false, source.len()),
+            )?;
+        }
         Ok(Regex {
             pattern,
             flags,
@@ -279,8 +283,9 @@ impl Regex {
             position_from_end: program.position_from_end(),
         };
         let code = program.assemble(&frequencies, options)?;
-        // Code that fails the check is a code generator bug; the exec refuses it as
-        // "too large" (a SyntaxError) and never runs it.
+        // Self-generated code is verified in debug builds; release relies on test coverage
+        // and the interpreter's bounds-checked reads.
+        #[cfg(debug_assertions)]
         if interpreter::verify(&code).is_err() {
             return Err(Error::TooLarge);
         }

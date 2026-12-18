@@ -116,6 +116,21 @@ fn mentions(action: Action, register: u32) -> bool {
     (from..=to).contains(&register)
 }
 
+/// Which fixed-length loop form a [`SpecialLoop`] trace is emitting inside.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SpecialLoopKind {
+    /// V8 greedy unbounded fixed-length loop (back edge at `ChoiceNode`).
+    GreedyUnbounded,
+    /// Backtrack-free exact counted `{N}` / `{N}?` loop over pure fixed-length text
+    /// (back edge at `Action::IncrementRegister { register }` -> `node`).
+    ExactCounted {
+        increment_node: NodeId,
+        register: u32,
+        count: i32,
+        step: i32,
+    },
+}
+
 /// The state of a fixed-length loop the code is in (V8 `SpecialLoopState`, the part a
 /// trace reads).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,6 +139,8 @@ pub(crate) struct SpecialLoop {
     node: NodeId,
     /// The top of the loop body.
     loop_top: Label,
+    /// Unbounded greedy fixed-length loop or exact counted loop.
+    kind: SpecialLoopKind,
 }
 
 /// V8 `Trace`.
@@ -707,6 +724,23 @@ impl<'a> Emitter<'a> {
 
     /// V8 `ActionNode::Emit`.
     fn emit_action(&mut self, id: NodeId, trace: &mut Trace) -> EmitResult {
+        if let Some(special) = trace.special_loop
+            && let SpecialLoopKind::ExactCounted {
+                increment_node,
+                register,
+                count,
+                step,
+            } = special.kind
+            && id == increment_node
+        {
+            debug_assert_eq!(trace.cp_offset, step);
+            debug_assert!(!trace.has_any_actions());
+            self.masm.advance_register(register, 1);
+            self.masm.advance_current_position(step);
+            self.masm
+                .if_register_lt(register, count, Some(special.loop_top));
+            return Ok(());
+        }
         if self.limit_versions(id, trace)? == Limit::Done {
             return Ok(());
         }
@@ -1397,7 +1431,7 @@ impl Program {
         frequencies: &FrequencyCollator,
         options: AssembleOptions,
     ) -> Result<Code, Error> {
-        let mut generator = BytecodeGenerator::new(self.one_byte());
+        let mut generator = BytecodeGenerator::with_node_hint(self.one_byte(), self.nodes.len());
         if let Some(by) = options.position_from_end {
             generator.set_current_position_from_end(by);
         }

@@ -1465,3 +1465,339 @@ fn skip_until_cross_64kib_poll_counts_and_loads_cc() {
         }
     }
 }
+
+/// Verifies Cause A's conservative register bound preserves exact `Error::TooLarge` semantics at
+/// `Regex::new` while skipping the throwaway two-byte compile on normal patterns.
+#[test]
+fn register_bound_preserves_exact_too_large_semantics() {
+    // Normal patterns stay below MAX_REGISTER without an eager compile.
+    for (pat, fl) in [
+        (r"^\d{4}$", ""),
+        (r"^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{12}$", "i"),
+        (&"a|".repeat(5_000), ""),
+    ] {
+        let u = units(pat);
+        let parsed = parse(&u, flags(fl)).expect("parses");
+        assert!(
+            !crate::compiler::may_exceed_max_registers(&parsed, u.len()),
+            "pattern len {} should not need eager compile",
+            u.len()
+        );
+        let re = Regex::new(&u, flags(fl)).expect("new succeeds");
+        assert!(!re.has_code(true) && !re.has_code(false));
+    }
+
+    // Exact boundary at MAX_CAPTURES (base = 65536):
+    // 0 extra allocate_register calls -> Ok; >= 1 extra call -> Err(TooLarge).
+    let max_caps = "(a)".repeat(MAX_CAPTURES as usize);
+    let u = units(&max_caps);
+    let parsed = parse(&u, Flags::empty()).expect("parses");
+    assert!(crate::compiler::may_exceed_max_registers(&parsed, u.len()));
+    assert!(Regex::new(&u, Flags::empty()).is_ok());
+
+    let mut max_caps_la = max_caps;
+    max_caps_la.push_str("(?=a)");
+    assert_eq!(
+        Regex::new(&units(&max_caps_la), Flags::empty()).map(|_| ()),
+        Err(Error::TooLarge)
+    );
+
+    // MAX_CAPTURES - 1 captures (base = 65534):
+    // 1 extra register (65534 -> 65535) succeeds; 2 extra registers hits 65535 -> TooLarge.
+    let almost = "(a)".repeat(MAX_CAPTURES as usize - 1);
+    let one_extra = format!("{almost}a{{1,2}}");
+    assert!(Regex::new(&units(&one_extra), Flags::empty()).is_ok());
+    let two_extra = format!("{almost}a{{1,2}}b{{1,2}}");
+    assert_eq!(
+        Regex::new(&units(&two_extra), Flags::empty()).map(|_| ()),
+        Err(Error::TooLarge)
+    );
+    let la_extra = format!("{almost}(?=a)");
+    assert_eq!(
+        Regex::new(&units(&la_extra), Flags::empty()).map(|_| ()),
+        Err(Error::TooLarge)
+    );
+    let ui_boundary = format!("{almost}\\b");
+    assert_eq!(
+        Regex::new(&units(&ui_boundary), flags("ui")).map(|_| ()),
+        Err(Error::TooLarge)
+    );
+}
+
+/// Verifies Cause C exact counted loops `{N}` / `{N}?` (both backtrack-free fixed-length and
+/// general mutually-exclusive dispatch) plus Cause B standard escape edge cases against `regress`
+/// and the bytecode reference runner.
+#[test]
+fn exact_counted_loops_and_standard_escapes_match_regress() {
+    fn regress_exec(pattern: &str, f: Flags, subject: &[u16]) -> Groups {
+        let rf = regress::Flags {
+            icase: f.ignore_case(),
+            multiline: f.multiline(),
+            dot_all: f.dot_all(),
+            no_opt: false,
+            unicode: f.either_unicode(),
+            unicode_sets: f.unicode_sets(),
+        };
+        let re = regress::Regex::with_flags(pattern, rf).expect("regress compiles");
+        let m = if f.either_unicode() {
+            re.find_from_utf16(subject, 0).next()
+        } else {
+            re.find_from_ucs2(subject, 0).next()
+        }?;
+        let mut out = vec![Some((m.range.start, m.range.end))];
+        for g in m.captures {
+            out.push(g.map(|r| (r.start, r.end)));
+        }
+        Some(out)
+    }
+
+    let cases: &[(&str, &str, &[&str])] = &[
+        (
+            r"^\d{4}$",
+            "",
+            &["", "123", "1234", "12345", "123a", "a234"],
+        ),
+        (r"^\d{4}?$", "", &["", "123", "1234", "12345", "123a"]),
+        (r"^\d{5}$", "", &["1234", "12345", "123456", "1234x"]),
+        (
+            r"^[a-fA-F0-9]{128}$",
+            "",
+            &[
+                "",
+                "0123456789abcdef",
+                "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdeZ",
+            ],
+        ),
+        (
+            r"^[0-9A-F]{8}-[0-9A-F]{4}-[1-5][0-9A-F]{3}-[89AB][0-9A-F]{3}-[0-9A-F]{12}$",
+            "i",
+            &[
+                "550e8400-e29b-41d4-a716-446655440000",
+                "550E8400-E29B-41D4-A716-446655440000",
+                "550e8400-e29b-41d4-a716-44665544000Z",
+                "550e8400-e29b-41d4-a716-44665544000",
+            ],
+        ),
+        (
+            r"^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$",
+            "",
+            &["", "YWJj", "YWJjZA==", "YWJjZGU=", "YWJjZ", "YWJj!"],
+        ),
+        (
+            r"^\d{13}$",
+            "",
+            &["9783161484100", "978316148410", "978316148410X"],
+        ),
+        // Nested exact loops
+        (
+            r"^(?:\d{4}){5}$",
+            "",
+            &[
+                "12345678901234567890",
+                "1234567890123456789x",
+                "1234567890123456789",
+            ],
+        ),
+        (
+            r"(?:\d{4}-){4}\d{4}",
+            "",
+            &["xx1111-2222-3333-4444-5555yy", "1111-2222-3333-4444-555x"],
+        ),
+        // Lookbehind exact loops (including `^` right before `\d{4}` inside lookbehind!)
+        (
+            r"(?<=\d{4})x",
+            "",
+            &["x", "123x", "1234x", "a1234x", "123ax"],
+        ),
+        (r"(?<=^\d{4})x", "", &["1234x", "01234x", "123x"]),
+        (
+            r"(?<=(?:ab){4})x",
+            "",
+            &["ababababx", "abababax", "zababababx"],
+        ),
+        (
+            r"(?<=(?:a|ab){4})x",
+            "",
+            &["aaaax", "aaabx", "ababababx", "aaax"],
+        ),
+        (r"(?<!\d{4})x", "", &["x", "123x", "1234x", "a1234x"]),
+        // Captures inside exact loops (must clear/restore properly!)
+        (r"^(\d){4}$", "", &["1234", "123", "123a"]),
+        (r"^(?:(a)|(b)){4}$", "", &["abba", "aaaa", "baab", "abbc"]),
+        (r"(?:(\d){4}x|\d{4}y)", "", &["1234x", "1234y", "1234z"]),
+        (r"(?:(\d{4})x|\d{4}y)", "", &["1234x", "1234y", "1234z"]),
+        // Alternation & backtracking inside exact loops (Part C1)
+        (
+            r"^(?:a|ab){4}$",
+            "",
+            &["aaaa", "aaaab", "abababab", "aaab", "aaa"],
+        ),
+        (
+            r"(?:a|ab){4}c",
+            "",
+            &["aaaac", "aaaabc", "ababababc", "aaabc"],
+        ),
+        (
+            r"^(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}$",
+            "i",
+            &[
+                "2001:0db8:85a3:0000:0000:8a2e:0370:7334",
+                "2001:db8::1",
+                "2001:0db8:85a3:0000:0000:8a2e:0370:ZZZZ",
+            ],
+        ),
+        // Backreferences, empty-capable bodies, zero-count, modifier groups, outer choices
+        (r"^(a)\1{4}$", "", &["aaaaa", "aaaa", "aaaaaa"]),
+        (r"^(a?){4}b$", "", &["b", "ab", "aaaab", "aaaaab"]),
+        (r"^(?:){4}x$", "", &["x", "y"]),
+        (r"^\d{0}$", "", &["", "1"]),
+        (r"a{0}b", "", &["b", "ab", ""]),
+        (r"^(?:(?i:a)b){4}$", "", &["abAbABab", "aBababab"]),
+        (r"(?:\d{4}a|\d{4}b)", "", &["1234a", "1234b", "1234c"]),
+        (r"(?:\d{4}|x)*y", "", &["1234xy", "1234x1234y", "1234z"]),
+        (r"\d{4}^", "", &["1234", ""]),
+        // Standard escapes + Unicode /s /i /u regression checks
+        (r"(?<=.)x", "su", &["ax", "\nx", "😀x", "x"]),
+        (r".a", "su", &["xa", "\na", "😀a", "a"]),
+        (r"^\w{4}$", "ui", &["abCD", "ab\u{017f}\u{212a}", "ab!!"]),
+        (r"^\W{4}$", "ui", &["!!!!", "!!\u{017f}!", "!!\u{212a}!"]),
+        (r"^\d+\D+\s+\S+\w+\W+$", "i", &["123abc   xyz___!!!", "123"]),
+    ];
+
+    for &(pattern, fl, subjects) in cases {
+        let f = flags(fl);
+        let pu = units(pattern);
+        let re = Regex::new(&pu, f).unwrap_or_else(|e| panic!("/{pattern}/{fl}: {e:?}"));
+        for one_byte in [false, true] {
+            let codes_list = codes(&pu, f, one_byte);
+            for code in &codes_list {
+                verify(code)
+                    .unwrap_or_else(|b| panic!("/{pattern}/{fl} (one_byte={one_byte}): {b}"));
+            }
+            for &s in subjects {
+                let su = units(s);
+                if one_byte && !is_latin1(&su) {
+                    continue;
+                }
+                let expected = regress_exec(pattern, f, &su);
+                let got_api = regex_exec(&re, &su, one_byte, 0, true);
+                assert_eq!(
+                    got_api, expected,
+                    "/{pattern}/{fl} on {s:?} (one_byte={one_byte}): api vs regress"
+                );
+                for code in &codes_list {
+                    let got_interp = interpret_groups(code, &su, 0);
+                    let got_runner = runner::exec(code, &su, RUN_STEPS).expect("runner finishes");
+                    assert_eq!(
+                        got_interp,
+                        expected,
+                        "/{pattern}/{fl} on {s:?} (one_byte={one_byte}): interp vs regress\n{}",
+                        code.disassemble()
+                    );
+                    assert_eq!(
+                        got_runner,
+                        expected,
+                        "/{pattern}/{fl} on {s:?} (one_byte={one_byte}): runner vs regress\n{}",
+                        code.disassemble()
+                    );
+                }
+            }
+        }
+    }
+
+    // Structural verification: tight backtrack-free exact counted loops have zero
+    // PushCurrentPosition and zero per-iteration PushBacktrack, plus hoisted CheckPosition.
+    for (pat, fl) in [
+        (r"^\d{4}$", ""),
+        (r"^\d{4}?$", ""),
+        (r"^[a-fA-F0-9]{128}$", ""),
+        (r"(?<=\d{4})x", "y"),
+    ] {
+        let code = code_of(pat, fl, true);
+        verify(&code).expect("valid");
+        let bcs: Vec<Bytecode> = code.bytecodes().into_iter().map(|(_, b)| b).collect();
+        assert!(
+            !bcs.contains(&Bytecode::PushCurrentPosition),
+            "/{pat}/{fl} should not push current position:\n{}",
+            code.disassemble()
+        );
+        assert!(
+            bcs.contains(&Bytecode::CheckPosition),
+            "/{pat}/{fl} should hoist CheckPosition:\n{}",
+            code.disassemble()
+        );
+        assert!(
+            bcs.contains(&Bytecode::IfRegisterLT),
+            "/{pat}/{fl} should loop via IfRegisterLT:\n{}",
+            code.disassemble()
+        );
+    }
+
+    // Complex exact loop (Part C1) uses IfRegisterGE directly with no dead IfRegisterLT guard.
+    let complex_code = code_of(r"^(?:a|ab){4}$", "", true);
+    verify(&complex_code).expect("valid");
+    let complex_bcs: Vec<Bytecode> = complex_code
+        .bytecodes()
+        .into_iter()
+        .map(|(_, b)| b)
+        .collect();
+    assert!(complex_bcs.contains(&Bytecode::IfRegisterGE));
+    assert!(!complex_bcs.contains(&Bytecode::IfRegisterLT));
+
+    // Huge exact count (> MAX_CP_OFFSET = 32767): skips hoisted CheckPosition (no i16 overflow),
+    // still matches/rejects accurately and polls cleanly on long runs.
+    let huge = Regex::new(&units(r"^a{40000}$"), Flags::empty()).expect("compiles");
+    let mut out = Vec::new();
+    let mut scratch = Scratch::default();
+    let ok_s = vec![b'a'; 40_000];
+    let short_s = vec![b'a'; 39_999];
+    let long_s = vec![b'a'; 40_001];
+    assert_eq!(
+        huge.exec(
+            Subject::Latin1(&ok_s),
+            0,
+            &mut out,
+            &mut scratch,
+            &mut never
+        ),
+        Outcome::Match
+    );
+    assert_eq!(out, vec![Some((0, 40_000))]);
+    assert_eq!(
+        huge.exec(
+            Subject::Latin1(&short_s),
+            0,
+            &mut out,
+            &mut scratch,
+            &mut never
+        ),
+        Outcome::NoMatch
+    );
+    assert_eq!(
+        huge.exec(
+            Subject::Latin1(&long_s),
+            0,
+            &mut out,
+            &mut scratch,
+            &mut never
+        ),
+        Outcome::NoMatch
+    );
+    // Interruptible mid-loop via backward IfRegisterLT jump ticks.
+    let mut calls = 0usize;
+    assert_eq!(
+        huge.exec(
+            Subject::Latin1(&ok_s),
+            0,
+            &mut out,
+            &mut scratch,
+            &mut || {
+                calls += 1;
+                calls == 3
+            }
+        ),
+        Outcome::Interrupted
+    );
+    assert_eq!(calls, 3);
+}

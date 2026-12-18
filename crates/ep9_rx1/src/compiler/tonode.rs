@@ -43,7 +43,7 @@ const NON_BMP_START: u32 = 0x10000;
 const MAX_ONE_BYTE_CHAR_CODE: u32 = 0xff;
 
 /// V8 `ExpansionLimiter::kMaxExpansionFactor`.
-const MAX_EXPANSION_FACTOR: u64 = 6;
+pub(crate) const MAX_EXPANSION_FACTOR: u64 = 6;
 /// V8 `kMaxUnrolledMinMatches`.
 const MAX_UNROLLED_MIN_MATCHES: u32 = 3;
 /// V8 `kMaxUnrolledMaxMatches`.
@@ -455,7 +455,11 @@ impl Compiler {
         charset::canonicalize(&mut ranges);
         let flags = self.flags;
         if flags.either_unicode() && flags.ignore_case() && !c.no_case_folding_needed {
-            charset::add_unicode_case_equivalents(&mut ranges);
+            if self.one_byte {
+                charset::add_unicode_case_equivalents_one_byte(&mut ranges);
+            } else {
+                charset::add_unicode_case_equivalents(&mut ranges);
+            }
         }
         if !flags.either_unicode() || self.one_byte || c.contains_split_surrogate {
             let elements = vec![TextElement {
