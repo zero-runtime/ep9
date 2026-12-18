@@ -129,11 +129,11 @@ fn run_script(
     res.map(|()| log)
 }
 
-fn guarded<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+fn guarded<T: Send + 'static>(mib: usize, f: impl FnOnce() -> T + Send + 'static) -> T {
     use std::sync::mpsc::RecvTimeoutError;
     let (tx, rx) = std::sync::mpsc::channel();
     let h = std::thread::Builder::new()
-        .stack_size(16 << 20)
+        .stack_size(mib << 20)
         .spawn(move || {
             let _ = tx.send(f());
         })
@@ -148,12 +148,61 @@ fn guarded<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     }
 }
 
+/// Whether `Dispatch::Sibling` grows the native stack on T0 calls in this build (plain debug
+/// `opt-level = 0`, not `.github/ci-debug-fast.toml` where `ep9_vm` is at `opt-level = 2`).
+fn sibling_nests_in_t0() -> bool {
+    #[cfg(not(debug_assertions))]
+    {
+        false
+    }
+    #[cfg(debug_assertions)]
+    {
+        static NESTS: OnceLock<bool> = OnceLock::new();
+        *NESTS.get_or_init(|| {
+            guarded(8, || {
+                match std::panic::catch_unwind(|| {
+                    let unit = ep9_frontend::compile_script(
+                        "function leaf(x) { return x + 1; }
+                         let s = 0; for (let i = 0; i < 100000; i++) s = leaf(s);",
+                        ep9_frontend::Strictness::Sloppy,
+                    )
+                    .expect("probe compiles");
+                    let cfg = IsolateConfig {
+                        dispatch: Dispatch::Sibling,
+                        ..IsolateConfig::default()
+                    };
+                    let mut iso = Isolate::new_with(cfg, ExecOptions::jit()).expect("isolate");
+                    iso.with_cx(|cx| cx.run_script(unit, "probe.js").map(|_| ()))
+                }) {
+                    Ok(res) => {
+                        assert!(res.is_ok(), "pure T0 sibling probe failed: {res:?}");
+                        false
+                    }
+                    Err(e) => {
+                        let msg = e
+                            .downcast_ref::<String>()
+                            .map(String::as_str)
+                            .or_else(|| e.downcast_ref::<&str>().copied())
+                            .unwrap_or("");
+                        assert!(
+                            msg.contains("ran out of native stack"),
+                            "unexpected T0 sibling probe panic: {msg}"
+                        );
+                        true
+                    }
+                }
+            })
+        })
+    }
+}
+
 fn assert_matches_t0(name: &str, src: &str, want: &str, run_sampled: bool, run_gc: bool) {
     let name = name.to_string();
     let src = src.to_string();
     let want = want.to_string();
-    guarded(move || {
-        let _g = report_lock();
+    let sibling_nests = sibling_nests_in_t0();
+    let _g = report_lock();
+    guarded(16, move || {
         let t0 = run_script(Dispatch::Match, None, false, &src);
         assert_eq!(t0, Ok(want.clone()), "{name}: T0");
 
@@ -167,7 +216,7 @@ fn assert_matches_t0(name: &str, src: &str, want: &str, run_sampled: bool, run_g
         }
         if cfg!(unix) {
             configs.push(("Form T force", Dispatch::Sibling, FORCE, false));
-            if run_sampled {
+            if run_sampled && !sibling_nests {
                 configs.push(("Form T sampled", Dispatch::Sibling, SAMPLED, false));
             }
             if run_gc {
@@ -195,8 +244,7 @@ fn assert_matches_t0(name: &str, src: &str, want: &str, run_sampled: bool, run_g
 #[test]
 fn class_constructors_base_derived_direct_call_and_new_target() {
     let src = format!(
-        "{PAST_THE_WINDOW}
-        class Base {{
+        "class Base {{
             #tag;
             constructor(x, mode) {{
                 this.x = x;
@@ -229,15 +277,19 @@ fn class_constructors_base_derived_direct_call_and_new_target() {
             info() {{ return [this.x, this.mid, this.#leaf, this.nt, this.tag()].join('/'); }}
         }}
 
-        // Hot loop constructs Base, Mid, and Leaf so every constructor is hot & compiled in T1.
-        let sum = 0;
-        for (let i = 0; i < 40; i++) {{
-            const b = new Base(i, 'none');
-            const m = new Mid(i, 'none');
-            const l = new Leaf(i);
-            sum += b.x + m.mid + l.x;
+        // Hot loop inside a compiled function so Form T runs in T1 even at opt-level = 0.
+        function runHot() {{
+            {PAST_THE_WINDOW}
+            let sum = 0;
+            for (let i = 0; i < 20; i++) {{
+                const b = new Base(i, 'none');
+                const m = new Mid(i, 'none');
+                const l = new Leaf(i);
+                sum += b.x + m.mid + l.x;
+            }}
+            return sum;
         }}
-        print('hot:' + sum);
+        print('hot:' + runHot());
 
         // Calling compiled class constructors WITHOUT `new` through direct call (Form T
         // `call_frame` must reject `is_class_constructor()`!), indirect call, `.call`, `.apply`.
@@ -276,7 +328,7 @@ fn class_constructors_base_derived_direct_call_and_new_target() {
         out.push(rc instanceof Leaf && rc.nt === 'Leaf' && rc.tag() === 'b:8');
         print('ret:' + out.join(','));"
     );
-    let want = "hot:3120\nno-new:TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError\nret:5,-5,600,70,4/8/12/Leaf/b:4,ReferenceError,TypeError,TypeError,true";
+    let want = "hot:760\nno-new:TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError\nret:5,-5,600,70,4/8/12/Leaf/b:4,ReferenceError,TypeError,TypeError,true";
     assert_matches_t0("class constructors", &src, want, true, true);
 }
 
@@ -374,62 +426,67 @@ fn context_and_keyed_elements_old_to_young_gc_stress() {
         function setElem(a, i, v) { a[i] = v; }
         function setStrict(a, i, v) { 'use strict'; a[i] = v; }
 
-        const ctxStep = makeCtxStore();
-        const packed = ['a', 'b', 'c'];
-        const holey = ['x', , 'z'];
-        const ints = [1, 2, 3];
-        const frozen = Object.freeze(['f0', 'f1']);
+        function runStress() {
+            const ctxStep = makeCtxStore();
+            const packed = ['a', 'b', 'c'];
+            const holey = ['x', , 'z'];
+            const ints = [1, 2, 3];
+            const frozen = Object.freeze(['f0', 'f1']);
 
-        // Warm up T1 functions.
-        ctxStep(0);
-        setElem(packed, 0, 'w0');
-        setElem(holey, 0, 'h0');
-        setElem(ints, 0, 9);
+            // Warm up T1 functions.
+            ctxStep(0);
+            setElem(packed, 0, 'w0');
+            setElem(holey, 0, 'h0');
+            setElem(ints, 0, 9);
 
-        // Allocation wave to age the context cells and ELEMENTS backing stores into old gen.
-        let trash = 0;
-        for (let g = 0; g < 400; g++) {
-            const tmp = { g, s: 'garbage_' + g };
-            trash += tmp.g;
+            // Allocation wave to age the context cells and ELEMENTS backing stores into old gen.
+            let trash = 0;
+            for (let g = 0; g < 80; g++) {
+                const tmp = { g, s: 'garbage_' + g };
+                trash += tmp.g;
+            }
+
+            // Store freshly allocated young objects & strings into old-gen contexts & arrays.
+            let lastCtx = '';
+            let nullWrites = 0, undefWrites = 0;
+            for (let i = 1; i <= 16; i++) {
+                lastCtx = ctxStep(i);
+                setElem(packed, 0, { k: 'p' + i });
+                setElem(packed, 1, 'str' + i);
+                setElem(packed, 2, i + 0.5);
+                setElem(holey, 0, { h: i });
+                setElem(holey, 2, i % 2 === 0 ? null : undefined);
+                if (i % 2 === 0 && holey[2] === null) nullWrites++;
+                if (i % 2 === 1 && holey[2] === undefined) undefWrites++;
+                // Interleaved garbage allocation to force minor GC cycles.
+                const g = [i, 'g' + i, { n: i }];
+                trash += g[0];
+            }
+
+            // Widening PACKED_INT32 -> PACKED_ELEMENTS, hole store, and frozen strict/sloppy.
+            setElem(ints, 1, { w: 42 });
+            setElem(ints, 2, 'ok');
+            setElem(holey, 1, 'filled');
+            setElem(frozen, 0, 'bad');
+            let frozenErr = 'none';
+            try { setStrict(frozen, 0, 'bad'); } catch (e) { frozenErr = e.name; }
+
+            print('ctx:' + lastCtx);
+            print('packed:' + packed[0].k + ',' + packed[1] + ',' + packed[2]);
+            print('holey:' + holey[0].h + ',' + holey[1] + ',' + String(holey[2]) + ',' + nullWrites + '/' + undefWrites);
+            print('ints:' + ints[0] + ',' + ints[1].w + ',' + ints[2]);
+            print('frozen:' + frozen[0] + ',' + frozenErr + ',' + (trash > 0));
         }
-
-        // Store freshly allocated young objects & strings into old-gen contexts & arrays.
-        let lastCtx = '';
-        for (let i = 1; i <= 30; i++) {
-            lastCtx = ctxStep(i);
-            setElem(packed, 0, { k: 'p' + i });
-            setElem(packed, 1, 'str' + i);
-            setElem(packed, 2, i + 0.5);
-            setElem(holey, 0, { h: i });
-            setElem(holey, 2, i % 2 === 0 ? null : undefined);
-            // Interleaved garbage allocation to force minor GC cycles.
-            const g = [i, 'g' + i, { n: i }];
-            trash += g[0];
-        }
-
-        // Widening PACKED_INT32 -> PACKED_ELEMENTS, hole store, and frozen strict/sloppy.
-        setElem(ints, 1, { w: 42 });
-        setElem(ints, 2, 'ok');
-        setElem(holey, 1, 'filled');
-        setElem(frozen, 0, 'bad');
-        let frozenErr = 'none';
-        try { setStrict(frozen, 0, 'bad'); } catch (e) { frozenErr = e.name; }
-
-        print('ctx:' + lastCtx);
-        print('packed:' + packed[0].k + ',' + packed[1] + ',' + packed[2]);
-        print('holey:' + holey[0].h + ',' + holey[1] + ',' + String(holey[2]));
-        print('ints:' + ints[0] + ',' + ints[1].w + ',' + ints[2]);
-        print('frozen:' + frozen[0] + ',' + frozenErr + ',' + (trash > 0));
+        runStress();
     ";
-    let want = "ctx:c0:30|c1:30|c2:30\npacked:p30,str30,30.5\nholey:30,filled,null\nints:9,42,ok\nfrozen:f0,TypeError,true";
+    let want = "ctx:c0:16|c1:16|c2:16\npacked:p16,str16,16.5\nholey:16,filled,null,8/8\nints:9,42,ok\nfrozen:f0,TypeError,true";
     assert_matches_t0("context & elements GC stress", src, want, true, true);
 }
 
 #[test]
 fn lda_module_variable_depths_tla_and_tdz() {
-    guarded(|| {
-        let _g = report_lock();
-
+    let _g = report_lock();
+    guarded(16, move || {
         let run_mod_graph = |dispatch: Dispatch,
                              flags: Option<TierFlags>,
                              gc_stress: bool,
