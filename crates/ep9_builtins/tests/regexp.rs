@@ -572,9 +572,9 @@ print("x".replace(/x/g, "$'$`$$"), "abc".replace(/b/g, "$0$1$01"));"#
 }
 
 // ---- RX1 step 5 edge items (E1-E10) -----------------------------------------------------------
-// The tests below run in both builds: RX0 (default) and RX1 (`--features ep9_vm/rx1`, the CI
-// job `rx1`). Their lines are node v24.22.2's output, except the one line of E6 that its
-// comment names.
+// The tests below passed with both backends at the RX switch (H27): RX1, the default, and RX0
+// (`--features ep9_vm/rx0`). CI runs them with RX1 only (RX0 keeps the mjsunit and rx-compare
+// columns). Their lines are node v24.22.2's output, except the line of E6 its comment names.
 
 /// E1 (RX1 step 5 edge items): `lastIndex` at the length, past it, -1, 2**53, from `valueOf`; `g` and `y`; a start past the length is no exec, a start at the length runs.
 #[test]

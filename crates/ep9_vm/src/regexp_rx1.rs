@@ -1,6 +1,6 @@
 //! RX1 as the RegExp backend (lane L9, RX1 step 5 PR 2; H27): `impl ep9_regexp::Backend` for
-//! the irregexp port (`ep9_rx1::Regex`), behind the ep9_vm feature `rx1`. The feature is off
-//! in every ep9 build until the flip row, so `regexp.rs` names `ep9_regexp::Rx0` there.
+//! the irregexp port (`ep9_rx1::Regex`), behind the ep9_vm feature `rx1`. The feature is on
+//! in every ep9 build since the RX switch (H27); with `rx0` also on, `regexp.rs` names RX0.
 //!
 //! ```text
 //! compile(units, flags)

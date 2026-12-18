@@ -2041,14 +2041,14 @@ jobs:
         run: bash scripts/rolldown-plugin-test.sh
 
   # RX1 step 5 PR 2 (H27; the ep9_vm feature `rx1`): RX1 (crates/ep9_rx1, the irregexp port) as
-  # the RegExp backend. The feature is off in every ep9 build until the flip row of H27
-  # (dep-guards check 22), so no other job builds the `#[cfg(feature = "rx1")]` code: this job
+  # the RegExp backend, a default feature of ep9_vm since the RX switch (H27; dep-guards check
+  # 22): every job builds RX1, and the RX0 side builds with `--features ep9_vm/rx0`. This job
   # lints it (clippy -D warnings, rustdoc -D warnings with private items), runs the ep9_vm RegExp
   # tests with it (src/tests/regexp.rs, regexp_glue.rs and the RX1 tests of regexp_rx1.rs; debug
   # and release, since RX1_NATIVE_NEED is set per profile) and the ep9_builtins RegExp and String
   # tests (with the edge items E1-E10, which the default build runs on RX0 in builtins, release-tests and no-jit-units).
-  # Rule 25: no measured time yet (est. 70-100 min: PR 2's steps 30-45; the PR 3 corpus checks at
-  # the end: an RX0 debug build and 2 release builds of the test262 runner), so 150.
+  # (That was before the RX switch: the default build now runs them on RX1.) Rule 25: no time yet
+  # (est. 70-100 min: PR 2's steps 30-45, the PR 3 corpus checks, the RX0 builds), so 150.
   rx1:
     name: rx1 (linux-x64)
     needs: scope
