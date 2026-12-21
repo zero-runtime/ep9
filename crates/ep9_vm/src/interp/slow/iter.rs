@@ -22,19 +22,22 @@
 
 use ep9_value::Throw;
 
+use crate::abi::copy_elements;
 use crate::builtins::{self, BuiltinId, IntrinsicId};
 use crate::call;
 use crate::conv::{Res, describe, num, to_boolean};
 use crate::error::{FrameRef, throw_error};
 use crate::frame::{NULL, UNDEFINED};
 use crate::interp::Cx;
+use crate::key::Probe;
 use crate::kinds::is_callable;
 use crate::natives;
 use crate::object::{self, is_array, is_object, is_string};
 use crate::property;
+use crate::props;
 use crate::runtime::{Atom, ErrorKind, Root, Runtime, val};
 use crate::symbol::{self, WellKnownSymbol};
-use crate::{kinds, typed_array};
+use crate::{kinds, shape, typed_array};
 
 use super::{enter, info, interrupt, ret, throw_msg_now};
 
@@ -132,10 +135,36 @@ fn next_is_intrinsic(rt: &Runtime, proto: u64, index: u16) -> bool {
     object::own_get(proto, rt.atom(Atom::Next)).is_some_and(|(f, _)| is_vm_builtin(rt, f, index))
 }
 
+/// True if the steps of IterableToList(v) are those of [`copy_array`] (CALL-SPREAD): `v` is an
+/// Array with this realm's %Array.prototype% and no own property besides `length` and its
+/// elements, the prototype's own `@@iterator` is the realm's `values`, and `next` of the array
+/// iterators is the realm's. Three own-property reads with no walk, no key test and no JS; the
+/// lookup below gives the same method. False with the human fast paths off. Not a GC point.
+fn plain_array_iteration(rt: &Runtime, v: u64) -> bool {
+    if !is_array(v) || !call::human_fast_paths(rt) {
+        return false;
+    }
+    let (s, proto) = (shape::shape_of(v), rt.root(Root::ArrayPrototype));
+    if shape::proto(s) != proto || shape::is_dictionary(s) || shape::count(s) != 0 {
+        return false;
+    }
+    // Atoms and symbols compare by bits (`key::probe`). An accessor's value is its pair cell,
+    // which is no function.
+    let own = |o: u64, key: u64| props::own_get_with(rt, o, key, Probe::Bits).map(|(f, _)| f);
+    let values = own(proto, symbol::well_known(rt, WellKnownSymbol::Iterator));
+    let next = own(rt.root(Root::ArrayIteratorPrototype), rt.atom(Atom::Next));
+    values.is_some_and(|f| is_vm_builtin(rt, f, natives::vm::ARRAY_VALUES))
+        && next.is_some_and(|f| is_vm_builtin(rt, f, natives::vm::ITERATOR_NEXT))
+}
+
 /// IterableToList(v) (§7.4.15, with GetIterator) as a new Array: the values of
 /// CreateArrayFromIterable (`[...v]`, and the spread argument of `f(...v)`, which BytecodeGen
 /// lowers to it) and of a call spread operand that is not an Array (`slow::call`). GC point.
 pub(super) fn iterable_to_array(cx: &mut Cx, v: u64) -> Res<u64> {
+    if plain_array_iteration(cx.rt(), v) {
+        call::fast_hit!(37);
+        return copy_array(cx, v);
+    }
     let method = iterator_method(cx, v)?;
     let rt = cx.rt();
     match builtin_iterator(rt, v, method) {
@@ -208,12 +237,21 @@ pub(super) fn iterable_to_array(cx: &mut Cx, v: u64) -> Res<u64> {
 }
 
 /// The steps of %ArrayIteratorPrototype%.next over the Array `v`: element `i` while `i` is
-/// below the length (read at each step), a hole through `[[Get]]`. GC point.
+/// below the length (read at each step), a hole through `[[Get]]`. A run of elements goes over
+/// in one block (`abi::dense::copy_elements`: up to a hole; no JS runs in it). GC point.
 fn copy_array(cx: &mut Cx, v: u64) -> Res<u64> {
     let rt = cx.rt();
-    let a = object::new_array(rt, object::array_len(v) as usize);
+    let a = object::new_array(rt, 0);
+    if object::array_len(v) == 0 {
+        return Ok(a);
+    }
     let mut i = 0u32;
-    while i < object::array_len(v) {
+    loop {
+        let left = u64::from(object::array_len(v).saturating_sub(i));
+        i += copy_elements(cx, a, u64::from(i), (v, u64::from(i)), left, 0)? as u32;
+        if i >= object::array_len(v) {
+            break;
+        }
         let x = match object::array_get(v, i) {
             Some(x) => x,
             None => property::get_keyed(cx, v, num(f64::from(i)))?,
@@ -328,17 +366,18 @@ pub(crate) fn arguments(cx: &mut Cx, fp: *mut u64, pc: *const u8, rest: bool) ->
 
 // ---- for-in --------------------------------------------------------------------------------
 
-/// `ForInEnumerate(receiver)`: the key array (v0: the cache type and the cache array are both
-/// this array).
+/// `ForInEnumerate(receiver)`: the key array, from the key cache if the receiver's shape has an
+/// entry (`property::ForInCache`).
 #[cold]
 #[inline(never)]
 pub(crate) fn for_in_enumerate(cx: &mut Cx, fp: *mut u64, pc: *const u8, receiver: u64) -> u64 {
     enter(cx, fp, pc);
-    ret(property::for_in_keys(cx, receiver))
+    ret(property::for_in_enumerate(cx, receiver))
 }
 
-/// `ForInNext`: key `index` of the cache array, or undefined if the receiver lost it (the
-/// filter [`property::for_in_has`]: `[[GetOwnProperty]]` at a proxy, never `has`).
+/// `ForInNext`: key `index` of the cache array `keys`, or undefined if the receiver lost it (the
+/// filter [`property::for_in_has`]: `[[GetOwnProperty]]` at a proxy, never `has`). A receiver of the
+/// shape `ty`, the cache type, still has every key.
 #[cold]
 #[inline(never)]
 pub(crate) fn for_in_next(
@@ -346,19 +385,22 @@ pub(crate) fn for_in_next(
     fp: *mut u64,
     pc: *const u8,
     receiver: u64,
-    keys: u64,
+    (ty, keys): (u64, u64),
     index: u64,
 ) -> u64 {
-    enter(cx, fp, pc);
     let i = val(index).as_int32().unwrap_or(-1);
     if !is_array(keys) || i < 0 {
+        enter(cx, fp, pc);
         return throw_msg_now(cx, "ForInNext state is broken");
     }
-    let Some(k) = object::array_get(keys, i as u32) else {
+    // The shape after the last key of a cached array is not a key.
+    let Some(k) = object::array_get(keys, i as u32).filter(|&k| !property::is_shape_value(k))
+    else {
         return UNDEFINED;
     };
-    if !is_object(receiver) {
+    if !is_object(receiver) || crate::shape::shape_of(receiver) == ty {
         return k;
     }
+    enter(cx, fp, pc);
     ret(property::for_in_has(cx, receiver, k).map(|h| if h { k } else { UNDEFINED }))
 }

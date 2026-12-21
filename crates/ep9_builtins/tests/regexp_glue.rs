@@ -199,7 +199,7 @@ var d = Object.getOwnPropertyDescriptor(a, 'lastIndex');
 print(a === b, a.source, a.flags, Object.getOwnPropertyNames(a).join(), d.value, d.writable, d.enumerable, d.configurable);
 a.lastIndex = 4; print(a.lastIndex, b.lastIndex, a.test('xabbc'), b.test('xABC'), a.lastIndex, b.lastIndex);"#,
             &["false ab+c gi lastIndex 0 true false false", "4 0 false true 0 4"],
-            [2, 4, 2, 0],
+            [2, 2, 2, 0],
         ),
         (
             "each flag set of a literal and of the constructor",
@@ -207,13 +207,13 @@ a.lastIndex = 4; print(a.lastIndex, b.lastIndex, a.test('xabbc'), b.test('xABC')
 print(t.map(function (r) { return r.flags; }).join('|'));
 print(t.map(function (r) { return r.global + '' + r.sticky + r.unicode + r.hasIndices; }).join('|'));"#,
             &["|d|g|i|m|s|u|v|y|dgimsuy|gimsvy|dgimsy|gi|g", "falsefalsefalsefalse|falsefalsefalsetrue|truefalsefalsefalse|falsefalsefalsefalse|falsefalsefalsefalse|falsefalsefalsefalse|falsefalsetruefalse|falsefalsefalsefalse|falsetruefalsefalse|truetruetruetrue|truetruefalsefalse|truetruefalsetrue|truefalsefalsefalse|truefalsefalsefalse"],
-            [15, 0, 0, 0],
+            [15, 0, 2, 0],
         ),
         (
             "a literal in a loop with two flag sets keeps each program",
             r#"var s = []; for (var i = 0; i < 6; i++) { var r = i % 2 ? /a(b)?/i : /a(b)?/; s.push(r.test('A'), (r.exec('xAB') || ['-'])[0]); } print(s.join());"#,
             &["false,-,true,AB,false,-,true,AB,false,-,true,AB"],
-            [6, 12, 6, 3],
+            [6, 0, 6, 3],
         ),
         (
             "a subclass instance and an object of another prototype",
@@ -228,14 +228,14 @@ print(Object.getPrototypeOf(o) === F.prototype, o.flags, o.test('b'), o.lastInde
             "compile on a literal",
             r#"var r = /a/g; r.lastIndex = 3; r.compile('b+', 'i'); print(r.source, r.flags, r.lastIndex, r.test('xBB'), r.lastIndex);"#,
             &["b+ i 0 true 0"],
-            [1, 2, 1, 0],
+            [1, 1, 1, 0],
         ),
         (
             "a global exec loop and a sticky exec",
             r#"var r = /a(\d)?/g, s = 'a1xa2aa3', out = [], m; while ((m = r.exec(s)) !== null) out.push(m[0] + '@' + m.index + ':' + r.lastIndex); print(out.join(), r.lastIndex);
 var y = /b/y; y.lastIndex = 1; print(y.exec('abc').index, y.lastIndex, y.exec('abc'), y.lastIndex, y.test('b'), y.lastIndex);"#,
             &["a1@0:2,a2@3:5,a@5:6,a3@6:8 0", "1 2 null 0 true 1"],
-            [2, 16, 1, 5],
+            [2, 8, 1, 5],
         ),
         (
             "lastIndex values that ToLength converts",
@@ -288,19 +288,19 @@ var t = /b/; t.lastIndex = -0; print(Object.is(t.lastIndex, -0), 'abc'.search(t)
 var o = { valueOf: function () { print('not called'); return 1; } }; var u = /c/; u.lastIndex = o; print('abc'.search(u), u.lastIndex === o);
 var f = Object.freeze(/b/); f.lastIndex; try { print('abc'.search(f)); } catch (e) { print(e.name); }"#,
             &["1 5", "true 1 true", "2 true", "1"],
-            [4, 19, 6, 0],
+            [4, 13, 5, 0],
         ),
         (
             "@@match and @@replace step past empty matches, in unicode mode too",
             r#"print('a\u{1F600}b'.match(/(?:)/gu).length, 'a\u{1F600}b'.match(/(?:)/g).length, 'abc'.replace(/x*/g, '-'), '\u{1F600}'.replace(/(?:)/gu, '|'));"#,
             &["4 5 -a-b-c- |😀|"],
-            [4, 72, 23, 0],
+            [4, 0, 4, 0],
         ),
         (
             "@@replace with a function that changes lastIndex",
             r#"var r = /a/g; print('aaaa'.replace(r, function (m, i) { r.lastIndex = 0; return i; }), r.lastIndex);"#,
             &["0123 0"],
-            [1, 11, 6, 0],
+            [1, 0, 1, 0],
         ),
         (
             "@@match on an object that is not a regexp: its lastIndex accessors run",
@@ -314,15 +314,15 @@ print(RegExp.prototype[Symbol.match].call(o, 'ab').join('|'));"#,
             "matchAll copies lastIndex to its matcher",
             r#"var r = /a/g; r.lastIndex = 2; print([...'aaaa'.matchAll(r)].map(function (m) { return m.index; }).join(), r.lastIndex);"#,
             &["2,3 2"],
-            [2, 8, 4, 2],
+            [2, 4, 6, 2],
         ),
         (
             "the builtin exec: test, match, replace, search, split",
             r#"print(/a/.test('ba'), 'xab'.match(/a(b)/).join(), 'aXa'.replace(/a/g, 'b'), 'xa'.search(/a/), 'a,b,,c'.split(/,/).join('|'), 'aba'.match(/a/g).join());"#,
             &["true ab,b bXb 1 a|b||c a,a"],
-            // RX-SPLIT-DIRECT eliminates the 2 splitter/searcher RegExp allocations (8 -> 6)
-            // and checks @@match + exec via the glue (+2 regexp-method-get: 14 -> 16).
-            [6, 19, 16, 1],
+            // Each operation takes `regexp-direct` or `regexp-batch` (`regexp/fast.rs`): no
+            // splitter object, no lastIndex step, and @@match read by split only.
+            [6, 0, 7, 1],
         ),
         (
             "an own exec on the regexp is called",
@@ -336,14 +336,14 @@ print(RegExp.prototype[Symbol.match].call(o, 'ab').join('|'));"#,
 print(/a/.test('a'), 'ab'.match(/b/)[0], 'abab'.replace(/b/g, 'X'), 'xa'.search(/a/));
 RegExp.prototype.exec = saved; print(/a/.test('a'), 'ab'.match(/b/)[0]);"#,
             &["user exec a", "user exec ab", "user exec abab", "user exec abab", "user exec abab", "user exec xa", "true b aXaX 1", "true b"],
-            [6, 14, 6, 6],
+            [6, 6, 5, 6],
         ),
         (
             "RegExp.prototype.exec as a getter",
             r#"var saved = RegExp.prototype.exec; Object.defineProperty(RegExp.prototype, 'exec', { get: function () { print('get exec'); return saved; }, configurable: true });
 print(/a/.test('a'), 'b'.replace(/b/, 'c')); Object.defineProperty(RegExp.prototype, 'exec', { value: saved, writable: true, configurable: true }); print(/a/.test('a'));"#,
             &["get exec", "get exec", "true c", "true"],
-            [3, 3, 2, 0],
+            [3, 2, 2, 0],
         ),
         (
             "RegExp.prototype.exec deleted, then on Object.prototype",
@@ -351,7 +351,7 @@ print(/a/.test('a'), 'b'.replace(/b/, 'c')); Object.defineProperty(RegExp.protot
 Object.prototype.exec = function () { print('Object.prototype.exec'); return null; }; print(/a/.test('a'));
 delete Object.prototype.exec; RegExp.prototype.exec = saved; print(/a/.test('a'));"#,
             &["true 1 b", "Object.prototype.exec", "false", "true"],
-            [5, 6, 3, 0],
+            [5, 5, 3, 0],
         ),
         (
             "exec that returns a non-object",
@@ -376,14 +376,14 @@ var r = /b/; r[Symbol.split] = function (s, l) { return ['own split', s, l]; }; 
 var se = RegExp.prototype[Symbol.search]; RegExp.prototype[Symbol.search] = null; try { 'abc'.search(/c/); } catch (e) { print(e.name, 'null'); }
 RegExp.prototype[Symbol.search] = 5; try { 'abc'.search(/c/); } catch (e) { print(e.name, 5); } RegExp.prototype[Symbol.search] = se; print('abc'.search(/c/));"#,
             &["user match ab", "b", "b", "get replace", "ac", "own split,abc,2", "TypeError null", "TypeError 5", "2"],
-            [8, 6, 9, 2],
+            [8, 5, 16, 2],
         ),
         (
             "IsRegExp and SpeciesConstructor read the well-known symbols",
             r#"try { 'abc'.startsWith(/a/); } catch (e) { print(e.name); } var o = /a/; o[Symbol.match] = false; print('/a/'.startsWith(o));
 class S extends RegExp { static get [Symbol.species]() { print('species'); return RegExp; } } print('a,b'.split(new S(',')).join('|'));"#,
             &["TypeError", "true", "species", "a|b"],
-            [5, 0, 0, 0],
+            [5, 0, 1, 0],
         ),
         (
             "an exec result: elements, keys, attributes, length",
@@ -391,14 +391,14 @@ class S extends RegExp { static get [Symbol.species]() { print('species'); retur
 print(m.length, m[0], m[1], m[2], m.index, m.input, m.groups, Array.isArray(m), Object.getPrototypeOf(m) === Array.prototype);
 print(Object.keys(m).join(), Object.getOwnPropertyNames(m).join(), d.writable, d.enumerable, d.configurable, JSON.stringify(m));"#,
             &["3 b undefined b 1 xb undefined true true", "0,1,2,index,input,groups 0,1,2,length,index,input,groups true true true [\"b\",null,\"b\"]"],
-            [1, 1, 0, 1],
+            [1, 0, 0, 1],
         ),
         (
             "a result with more than 3 groups and a long capture",
             r#"var long = 'q'.repeat(40); var m = new RegExp('(a)(b)(c)(d)(e)(' + long + ')?(z)?').exec('_abcde' + long);
 print(m.length, m.slice(1, 6).join(''), m[6].length, m[7], m.index, Object.keys(m).length);"#,
             &["8 abcde 40 undefined 1 11"],
-            [1, 1, 0, 1],
+            [1, 0, 0, 1],
         ),
         (
             "the d flag: indices",
@@ -406,15 +406,15 @@ print(m.length, m.slice(1, 6).join(''), m[6].length, m[7], m.index, Object.keys(
 print(JSON.stringify(m), JSON.stringify(m.indices), m.indices.groups, Object.keys(m).join(), d.writable, d.enumerable, d.configurable);
 var g = /(z)?/dg.exec('a'); print(JSON.stringify(g.indices), g.indices.length);"#,
             &["[\"xy\",\"x\",\"y\"] [[1,3],[1,2],[2,3]] undefined 0,1,2,index,input,groups,indices true true true", "[[0,0],null] 2"],
-            [2, 3, 0, 2],
+            [2, 1, 0, 2],
         ),
         (
-            "named groups take the spec steps, with and without the d flag",
+            "named groups, with and without the d flag",
             r#"var n = /(?<k>x)(y)?(?<j>z)?/.exec('axy'); print(JSON.stringify(n), JSON.stringify(n.groups), Object.getPrototypeOf(n.groups), Object.keys(n).join());
 var q = /(?<k>x)/d.exec('ax'); print(JSON.stringify(q.indices), JSON.stringify(q.indices.groups), Object.keys(q).join());
 print('2024-12'.replace(/(?<y>\d+)-(?<m>\d+)/, '$<m>/$<y>'), JSON.stringify('ab'.match(/(?<c>a)|(?<c>b)/).groups));"#,
             &["[\"xy\",\"x\",\"y\",null] {\"k\":\"x\"} null 0,1,2,3,index,input,groups", "[[1,2],[1,2]] {\"k\":[1,2]} 0,1,index,input,groups,indices", "12/2024 {\"c\":\"a\"}"],
-            [4, 4, 4, 0],
+            [4, 1, 3, 2],
         ),
         (
             "a result changed after it is made",
@@ -422,7 +422,7 @@ print('2024-12'.replace(/(?<y>\d+)-(?<m>\d+)/, '$<m>/$<y>'), JSON.stringify('ab'
 print(JSON.stringify(m), m.index, m.foo, 'input' in m, m.length, Object.keys(m).join());
 var k = /a(b)/.exec('ab'); Object.freeze(k); print(Object.isFrozen(k), k.index, k[1]);"#,
             &["[\"z\",\"b\",\"x\"] 5 1 false 3 0,1,2,index,groups,foo", "true 0 b"],
-            [2, 2, 0, 2],
+            [2, 0, 0, 2],
         ),
         (
             "setters and getters on Array.prototype do not run",
@@ -431,7 +431,7 @@ Object.defineProperty(Array.prototype, '0', { set: function () { print('setter 0
 var m = /(b)/.exec('abc'); print(m.index, m[0], m.length, Object.keys(m).join());
 delete Array.prototype.index; delete Array.prototype[0]; print([].index, /c/.exec('abc').index);"#,
             &["1 b 2 0,1,index,input,groups", "undefined 2"],
-            [2, 2, 0, 2],
+            [2, 0, 0, 2],
         ),
         (
             "many results kept across collections",
@@ -439,14 +439,14 @@ delete Array.prototype.index; delete Array.prototype[0]; print([].index, /c/.exe
 var bad = 0; for (var i = 0; i < 300; i++) { var m = keep[i]; if (m[1] !== String(i) || m[2] !== 'abc'[i % 3] || m.index !== 1 || m.input !== 'n' + i + '-' + 'abc'[i % 3]) bad++; }
 print(keep.length, bad, keep[299].join());"#,
             &["300 0 299-c,299,c"],
-            [300, 300, 0, 300],
+            [300, 0, 0, 300],
         ),
         (
             "UTF-16 subjects and surrogate pairs",
             r#"var m = /(\u{1F600})(.)/u.exec('x\u{1F600}y\u{1F601}'); print(m.index, m[1].length, m[2], m.input.length);
 var g = /\u{1F600}/gu; g.lastIndex = 2; print(g.exec('x\u{1F600}\u{1F600}').index, g.lastIndex);"#,
             &["1 2 y 6", "1 3"],
-            [2, 3, 0, 2],
+            [2, 1, 0, 2],
         ),
         (
             "the flags getters changed after use",
@@ -455,7 +455,7 @@ Object.defineProperty(RegExp.prototype, 'global', { get: function () { print('gl
 print('aXa'.replace(/a/g, 'b'), 'aa'.match(/a/g).length);
 Object.defineProperty(RegExp.prototype, 'flags', { get: function () { print('flags getter'); return ''; }, configurable: true }); print('aXa'.replace(/a/g, 'b'));"#,
             &["bXb", "global getter", "global getter", "bXb 2", "flags getter", "bXa"],
-            [4, 23, 14, 0],
+            [4, 16, 17, 0],
         ),
         (
             "many patterns, one text with several flag sets, SyntaxErrors",
@@ -464,14 +464,14 @@ var s = 'a.c'; var A = new RegExp(s), B = new RegExp(s, 'i'), C = new RegExp(s, 
 print(ok, A.test('ABC'), B.test('ABC'), C.test('abc'), C.lastIndex);
 for (var i = 0; i < 2; i++) { try { new RegExp('('); } catch (e) { print(e.name); } }"#,
             &["600 false true true 3", "SyntaxError", "SyntaxError"],
-            [603, 1804, 1203, 0],
+            [603, 601, 1203, 0],
         ),
         (
             "the legacy static values after the glue paths",
             r#"/(b)(c)/.exec('abcd'); print(RegExp.$1, RegExp.$2, RegExp.lastMatch, RegExp.leftContext, RegExp.rightContext, RegExp.input);
 'xyz'.replace(/(y)/g, 'Y'); print(RegExp.$1, RegExp.lastParen); 'qrs'.match(/r/); print(RegExp.lastMatch, RegExp['$`']);"#,
             &["b c bc a d abcd", "y y", "r q"],
-            [3, 7, 5, 2],
+            [3, 0, 2, 2],
         ),
     ];
     let print_hits = std::env::var_os("EP9_RXG_PRINT_HITS").is_some();

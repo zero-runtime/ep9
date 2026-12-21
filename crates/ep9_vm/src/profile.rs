@@ -56,8 +56,8 @@
 //! | Hook | Called from | Arguments |
 //! |---|---|---|
 //! | [`binary_pair_bits`], [`int32_result_bits`], [`int32_pair_bits`], [`NUMBER_PAIR`], [`INT32_OVERFLOW`] | the fast body of the 12 binary and 12 `*Smi` operators (`binop_fast`, `binop_fast_boxed` for `*` and `/`): the pair's record is chosen from the tags before the operation, the int32 overflow record of `*`, `/` and `>>>` from the result; an int32 `+` or `-` records [`INT32_OVERFLOW`] on its overflow arm only | operator, operand tags, result |
-//! | [`record_binary_cold`] | their cold body (`binop_cold`): an int32 `%` with a negative dividend or a 0 divisor, an int32 `**`, `%`, `**` and the bitwise operators on a double, or other types | slot, operator, left, right |
-//! | [`NUMBER_OPERAND`], [`INT32_OVERFLOW`], [`record_unary`] | `Inc`, `Dec`, `Negate`, `ToNumber`, `ToNumeric` (BinaryOp slots): a double in the fast body; an int32 `Inc` or `Dec` that overflows on its overflow arm ([`INT32_OVERFLOW`]); other operands (and every `BitwiseNot` that is not int32) in the cold body | slot, operand |
+//! | [`record_binary_cold`] | their cold body (`binop_cold`): an int32 `%` with a negative dividend or a 0 divisor, an int32 `**`, `%` and `**` on a double, a bit operator with an operand past 2^63, or other types | slot, operator, left, right |
+//! | [`NUMBER_OPERAND`], [`INT32_OVERFLOW`], [`record_unary`] | `Inc`, `Dec`, `Negate`, `BitwiseNot`, `ToNumber`, `ToNumeric` (BinaryOp slots): a double in the fast body; an int32 `Inc` or `Dec` that overflows on its overflow arm ([`INT32_OVERFLOW`]); other operands (and a `BitwiseNot` past 2^63) in the cold body | slot, operand |
 //! | [`NUMBER_COMPARE`], [`Pair`], [`record_compare`] | `TestEqual`, `TestEqualStrict`, `TestLessThan`, `TestGreaterThan`, `TestLessThanOrEqual`, `TestGreaterThanOrEqual`: fast body as above, cold body otherwise | slot, left, right |
 //! | [`record_typeof`] | the `TypeOf` cold body (its fast body is only `Flow::Cold`) | slot, operand |
 //! | [`record_call`], [`record_call_pushed`] | every `Call*` site except `CallRuntime`: after the frame push of `call_fast`, or in the cold body (`call_record_cold`: every cold exit, `CallWithSpread`, a `CallProperty`/`CallAnyReceiver` list without a receiver) | slot, callee |
@@ -67,7 +67,7 @@
 //! | [`record_jump_loop`] | `JumpLoop` | slot |
 //! | [`record_closure`] | the `CreateClosure` cold body, after the closure exists (0 = an exception is pending) | slot, the closure bits |
 //! | [`for_in_bits`], [`record_for_in`] | `ForInPrepare`: its fast body after the cache registers are set, or its cold body | slot, the key array |
-//! | [`record_for_in_next`] | the `ForInNext` cold body (its fast body is only `Flow::Cold`) | slot, receiver |
+//! | [`record_for_in_next`] | the `ForInNext` cold body (its fast body takes a key past the first while the receiver has the shape of the cached key array: the cold body recorded that shape at the first key) | slot, receiver |
 //!
 //! **What T0 records (M4-P1 PROFILE, H16-Q2).** Every value half that this module writes is
 //! an int32. A function records nothing until it has its feedback vector (`feedback.rs`,
@@ -569,8 +569,8 @@ pub(crate) const INT32_OVERFLOW: u32 = BinaryHint::INT32_OVERFLOW.bits() as u32;
 pub(crate) const NUMBER_COMPARE: u32 = CompareHint::NUMBER.bits() as u32;
 
 /// A binary operator site whose fast path failed (BinaryOp slot), before the generic operation:
-/// a number pair the fast path does not finish (`%`, `**` and the bitwise operators on a
-/// double, an int32 `%` that is not exact in int32, an int32 `**`) or other operands.
+/// a number pair the fast path does not finish (`%` and `**` on a double, a bit operator with an
+/// operand past 2^63, an int32 `%` that is not exact in int32, an int32 `**`) or other operands.
 #[inline(always)]
 pub(crate) fn record_binary_cold(st: &mut St<'_>, s: FSlot, op: BinOp, l: u64, r: u64) {
     let bits = if is_i32(l) && is_i32(r) {
@@ -594,7 +594,7 @@ pub(crate) fn unary_bits(v: u64) -> u32 {
 }
 
 /// A unary operator or a numeric conversion (BinaryOp slot) whose fast path failed (the
-/// operand is not a number, or `~` of a double), before the generic operation:
+/// operand is not a number, or `~` of one past 2^63), before the generic operation:
 /// [`unary_bits`].
 #[inline(always)]
 pub(crate) fn record_unary(st: &mut St<'_>, s: FSlot, v: u64) {
@@ -950,8 +950,8 @@ pub(crate) fn record_closure(st: &mut St<'_>, s: FSlot, closure: u64) {
     }
 }
 
-/// The bits of `ForInPrepare` (ForIn slot): `keys` is the key array of the accumulator. v0
-/// has no enum cache, so the keys always come from the generic path (`ForInEnumerate`): `ANY`.
+/// The bits of `ForInPrepare` (ForIn slot): `keys` is the key array of the accumulator. `ANY`
+/// also for a cached array (`property::ForInCache`): no compiled code reads the cache.
 #[inline(always)]
 pub(crate) fn for_in_bits(_keys: u64) -> u32 {
     u32::from(ForInHint::ANY.bits())

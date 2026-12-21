@@ -549,6 +549,35 @@ fn new_functions_have_length_and_name() {
     );
 }
 
+/// replaceAll joins the pieces of up to 64 matches in one step, but a result past the length
+/// limit ends at the match that passes it, as in the spec loop and in node: no replace function
+/// runs after it. (`half` and `full`, the longest string, are ropes that nothing flattens, so
+/// the test needs little memory.)
+#[test]
+fn replace_all_stops_at_the_match_that_passes_the_length_limit() {
+    let src = "var n, half = 'x'.repeat(1 << 14), full = half.slice(24);\n\
+               while (half.length < 1 << 28) { full += half; half += half; }\n\
+               full += half;\n\
+               function calls(s, small, text) {\n\
+                 n = 0;\n\
+                 try { s.replaceAll('a', () => n++ < small ? 'b' : text); } catch (e) { return [e.name, e.message, n].join(' '); }\n\
+                 return n;\n\
+               }\n\
+               print(calls('aaaaaaaa', 0, half)); print(calls('a'.repeat(100), 0, half));\n\
+               print(calls('a-'.repeat(100), 70, half)); print(calls('a--a--a', 0, full));\n\
+               print(full.length, calls('-aaa', 0, full), calls('a'.repeat(100), 100, full));";
+    assert_eq!(
+        common::run_both(src),
+        lines(&[
+            "RangeError Invalid string length 2",
+            "RangeError Invalid string length 2",
+            "RangeError Invalid string length 72",
+            "RangeError Invalid string length 2",
+            "536870888 RangeError Invalid string length 1 100",
+        ])
+    );
+}
+
 /// Loops that make a string per pass (split, replaceAll) or can run to 2^53 - 1 (String.raw)
 /// take one interrupt budget unit per pass (`Cx::poll_interrupt`), and a search (indexOf,
 /// lastIndexOf, includes, and the StringIndexOf of split, replace and replaceAll) takes one

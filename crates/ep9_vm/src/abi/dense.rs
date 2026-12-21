@@ -60,14 +60,17 @@
 //! `Cx::set_human_fast_paths(false)`, `dense_shift` gives `None` and a scan gives
 //! `Stop(from)`, so the builtin runs only its spec steps.
 
-use ep9_heap::CellPtr;
+use ep9_heap::{CellPtr, Slot};
 use ep9_value::{JsResult, Throw};
 
-use super::{Cx, JsObject, Local};
-use crate::frame::{HOLE, UNDEFINED};
-use crate::object::{self, delems, elems, obj};
-use crate::runtime::Runtime;
-use crate::{call, conv, elements, interp, kinds, shape};
+use super::{Cx, JsArray, JsObject, Local};
+use crate::arguments::InitStores;
+use crate::builtins::{self, BuiltinId, IntrinsicId};
+use crate::frame::{HOLE, UNDEFINED, int32_bits};
+use crate::key::Probe;
+use crate::object::{self, attr, delems, elems, obj};
+use crate::runtime::{Atom, Root, Runtime};
+use crate::{accessor, call, conv, elements, interp, kinds, props, shape, symbol};
 
 /// The answer of a dense element loop ([`Cx::dense_index_of`], [`Cx::dense_last_index_of`],
 /// [`Cx::dense_includes`]).
@@ -286,7 +289,7 @@ impl<'s> Cx<'s> {
     /// it is at or below 1): a chunk of a dense loop with no poll in it.
     #[inline(always)]
     fn free_units(&self) -> u64 {
-        (self.cx.budget - 1).max(0) as u64
+        free_units(self.cx)
     }
 
     /// The poll for the next index of a dense loop, whose unit uses the budget up (the budget
@@ -295,17 +298,29 @@ impl<'s> Cx<'s> {
     /// isolate must stop. The poll sets a new budget, and the index's unit came out of the old
     /// one; the next chunk (or the builtin's spec step at a stop) takes that unit again, so the
     /// new budget gets it back: the count stays one unit per index.
-    #[cold]
-    #[inline(never)]
+    #[inline(always)]
     fn poll_before_unit(&mut self) -> JsResult<()> {
-        self.cx.budget -= 1;
-        debug_assert!(self.cx.budget <= 0);
-        if interp::slow::interrupt(self.cx, core::ptr::null_mut()) == 0 {
-            return Err(Throw);
-        }
-        self.cx.budget += 1;
-        Ok(())
+        poll_before_unit(self.cx)
     }
+}
+
+/// [`Cx::free_units`] of the interpreter context.
+#[inline(always)]
+fn free_units(cx: &interp::Cx) -> u64 {
+    (cx.budget - 1).max(0) as u64
+}
+
+/// [`Cx::poll_before_unit`] of the interpreter context.
+#[cold]
+#[inline(never)]
+fn poll_before_unit(cx: &mut interp::Cx) -> JsResult<()> {
+    cx.budget -= 1;
+    debug_assert!(cx.budget <= 0);
+    if interp::slow::interrupt(cx, core::ptr::null_mut()) == 0 {
+        return Err(Throw);
+    }
+    cx.budget += 1;
+    Ok(())
 }
 
 /// The dense store of `a` for a read-only loop: an Array with a dense kind (any integrity
@@ -638,4 +653,456 @@ fn set_numbers_in_place(rt: &Runtime, a: u64, from: u64, values: &[f64]) -> bool
         }
     }
     true
+}
+
+// ---- ARRAY-DENSE-COPY: the element loops of slice, concat, splice, reverse and `[...x]` --------
+//
+//   Cx::dense_copy(a, to, o, from, count, room)      the loop that reads o[from + i] and defines
+//                                                    a[to + i]: a prefix of it in one block
+//     copy_pair   the guards, read at the start and after each poll
+//     Store::run  how many elements come before the first hole
+//     put_run     kind of `a` -> join with the values, room in its store, the words, `length`
+//   Cx::dense_reverse(o, len)                        steps 5.a-5.l of reverse, a prefix
+//   Cx::array_length, Cx::array_species_is_intrinsic, Cx::new_array_of_length: the steps around
+//   the loops, with no property read by name
+//
+// | Rule | Why the result is that of the spec loop |
+// |---|---|
+// | the source is an Array with a dense store | each element is an own data property: HasProperty and Get of it run no JS |
+// | the copy stops at the first hole | HasProperty of a hole reads the prototype chain; the caller runs the spec steps for that index |
+// | the target is another Array, extensible, no prototype, no level, a dense kind | CreateDataProperty of an index makes or replaces a {w, e, c} element and calls no setter |
+// | `to` is at most the target's `length` | the kind stays as packed as in the spec loop (`object::array_set`) |
+// | the new kind is the join with the kinds of the copied values, not with the source's kind | `object::array_set` joins value by value |
+// | one interrupt budget unit per element, the poll at the spec loop's index | as the other dense loops (module docs) |
+
+/// The two stores of a copy, read together: the source `o` and the guards of the target `a`
+/// (the table above). `None`: the caller runs the spec steps.
+fn copy_pair(rt: &Runtime, a: u64, to: u64, o: u64, count: u64) -> Option<Store> {
+    let src = search_store(rt, o)?;
+    if a == o
+        || !kinds::is_array(a)
+        || shape::is_prototype_object(a)
+        || !shape::is_extensible(shape::shape_of(a))
+    {
+        return None;
+    }
+    let dst = Store::of(a)?;
+    // At most `length`, near the store (`object::array_set` moves a far index to DICTIONARY),
+    // and below the dense limit to the end.
+    let near = u64::from(dst.capacity()) + u64::from(elements::ARRAY_GAP);
+    let fits = to
+        .checked_add(count)
+        .is_some_and(|end| end <= u64::from(object::arr::MAX_LENGTH));
+    (to <= u64::from(object::array_len(a)) && to < near && fits).then_some(src)
+}
+
+/// The words of a store that [`put_run`] reads: a view with no hole.
+impl Store {
+    /// The capacity of the cell (0 with no cell).
+    fn capacity(&self) -> u32 {
+        // SAFETY: `cell` is live (crate invariant).
+        match unsafe { self.cell.header() }.kind() {
+            k if k == kinds::ARRAY.get() => 0,
+            _ => object::rd_i32(self.cell, elems::CAPACITY) as u32,
+        }
+    }
+
+    /// The elements `from..` of at most `max` indices that come before the first hole (or the
+    /// end of the store).
+    fn run(&self, from: u64, max: u64) -> u32 {
+        let end = from.saturating_add(max).min(u64::from(self.end)) as u32;
+        let Some(n) = u32::try_from(from).ok().and_then(|f| end.checked_sub(f)) else {
+            return 0;
+        };
+        let words = self.words(from as u32, n);
+        let hole = if self.doubles { delems::HOLE } else { HOLE };
+        words.iter().take_while(|w| w.bits() != hole).count() as u32
+    }
+
+    /// The `n` words from element `from` on (`from + n` at most `end`): Values, or raw f64 bits.
+    #[inline(always)]
+    fn words<'a>(&self, from: u32, n: u32) -> &'a [Slot] {
+        assert!(from.checked_add(n).is_some_and(|end| end <= self.end));
+        const _: () = assert!(elems::DATA == delems::DATA);
+        // SAFETY: the cell is live (crate invariant) and the words are inside its capacity. A
+        // DOUBLE word is a plain u64 there: `Slot::bits` reads it and never makes a Value.
+        unsafe { self.cell.slots(elems::DATA + 8 * from as usize, n as usize) }
+    }
+
+    /// `have` made general enough for the `n` elements from `from` on, value by value.
+    fn kind_with(&self, from: u32, n: u32, have: u8) -> u8 {
+        let holey = have & elements::kind::HOLEY_BIT;
+        let base = have & !elements::kind::HOLEY_BIT;
+        if base == elements::kind::PACKED_ELEMENTS {
+            return have;
+        }
+        let words = self.words(from, n);
+        let need = if self.doubles {
+            let int = |w: &Slot| conv_is_int32(object::double_value(w.bits()));
+            if base == elements::kind::PACKED_DOUBLE || words.iter().all(int) {
+                base
+            } else {
+                elements::kind::PACKED_DOUBLE
+            }
+        } else {
+            let mut k = base;
+            for w in words {
+                k = elements::join(k, elements::value_kind(w.bits()));
+                if k == elements::kind::PACKED_ELEMENTS {
+                    break;
+                }
+            }
+            k
+        };
+        need | holey
+    }
+}
+
+fn conv_is_int32(v: u64) -> bool {
+    elements::value_kind(v) == elements::kind::PACKED_INT32
+}
+
+/// Defines a[to + i] = src[from + i] for each i below `n` (no hole among them), and `length`
+/// when the run ends past it. A new elements cell has room for `room` elements after `to`.
+/// GC point: `a` and the source cell live in Rust locals (CSS).
+fn put_run(rt: &Runtime, a: u64, to: u32, src: &Store, from: u32, n: u32, room: u64) {
+    let have = elements::kind_of(a);
+    let need = src.kind_with(from, n, have);
+    if need != have {
+        elements::transition(rt, a, need);
+    }
+    let end = to + n;
+    let old = Store::of(a).expect("a dense Array");
+    let doubles = elements::storage(need) == Some(elements::Storage::Doubles);
+    let at = |i: u32| elems::DATA + 8 * i as usize;
+    if end > old.capacity() {
+        let want = u64::from(to).saturating_add(room).max(u64::from(end));
+        let grown = if to == 0 {
+            0
+        } else {
+            2 * u64::from(old.capacity())
+        };
+        let cap = want.max(grown).min(u64::from(object::arr::MAX_LENGTH)) as u32;
+        let kept = to.min(old.capacity());
+        if doubles {
+            let c = elements::new_double_cell(rt, cap as usize);
+            // After the GC point: the two source cells lived in this frame.
+            let words = src.words(from, n);
+            for i in 0..kept {
+                object::raw_set(c, at(i), object::raw_get(old.cell, at(i)));
+            }
+            put_doubles(c, at(to), words, src.doubles);
+            object::wr(
+                &rt.heap,
+                object::cell(a),
+                obj::ELEMENTS,
+                c.to_value().to_bits(),
+            );
+        } else {
+            let c = rt.alloc(kinds::ELEMENTS, at(cap));
+            // No GC point from here to the store of `c` (E2). The two source cells lived in
+            // this frame.
+            let (put, words) = (InitStores::new(), src.words(from, n));
+            put.init(c, elems::CAPACITY, int32_bits(cap as i32));
+            for i in 0..kept {
+                put.init(c, at(i), object::rd(old.cell, at(i)));
+            }
+            for i in kept..to {
+                put.init(c, at(i), HOLE);
+            }
+            if src.doubles {
+                for (i, w) in words.iter().enumerate() {
+                    put.init(c, at(to) + 8 * i, object::double_value(w.bits()));
+                }
+            } else {
+                for (i, w) in words.iter().enumerate() {
+                    put.init(c, at(to) + 8 * i, w.bits());
+                }
+            }
+            for i in end..cap {
+                put.init(c, at(i), HOLE);
+            }
+            object::wr(
+                &rt.heap,
+                object::cell(a),
+                obj::ELEMENTS,
+                c.to_value().to_bits(),
+            );
+        }
+    } else if doubles {
+        put_doubles(old.cell, at(to), src.words(from, n), src.doubles);
+    } else {
+        for (i, w) in src.words(from, n).iter().enumerate() {
+            let v = if src.doubles {
+                object::double_value(w.bits())
+            } else {
+                w.bits()
+            };
+            object::wr(&rt.heap, old.cell, at(to) + 8 * i, v);
+        }
+    }
+    if end > object::array_len(a) {
+        object::set_array_len(rt, a, end);
+    }
+}
+
+/// The words of a run into the DOUBLE cell `c` from byte `off` on: the raw bits of a DOUBLE
+/// source, or the f64 of each number Value.
+fn put_doubles(c: CellPtr, off: usize, words: &[Slot], raw: bool) {
+    for (i, w) in words.iter().enumerate() {
+        let bits = if raw {
+            w.bits()
+        } else {
+            object::double_bits(w.bits())
+        };
+        object::raw_set(c, off + 8 * i, bits);
+    }
+}
+
+/// The copy of [`Cx::dense_copy`] on raw Values; `interp::slow::iter` calls it for `[...x]`.
+/// GC point: `a` and `o` live in Rust locals (CSS).
+pub(crate) fn copy_elements(
+    cx: &mut interp::Cx,
+    a: u64,
+    to: u64,
+    (o, from): (u64, u64),
+    count: u64,
+    room: u64,
+) -> JsResult<u64> {
+    let mut done = 0;
+    while done < count {
+        let left = count - done;
+        let Some(src) = copy_pair(cx.rt(), a, to + done, o, left) else {
+            break;
+        };
+        let chunk = free_units(cx).min(left);
+        let n = src.run(from + done, chunk);
+        if n > 0 {
+            // The room of what this source still has, and what the caller says comes after: a
+            // guess, so it counts only up to the elements that `a` has then. A wrong guess
+            // costs no more than the growth by doubling, and one that is left out one more
+            // copy of fewer elements than come after.
+            let here = left.min(u64::from(src.end).saturating_sub(from + done));
+            let have = (to + done).saturating_add(here);
+            let room = here.saturating_add(if room <= have { room } else { 0 });
+            put_run(
+                cx.rt(),
+                a,
+                (to + done) as u32,
+                &src,
+                (from + done) as u32,
+                n,
+                room,
+            );
+            cx.budget -= i64::from(n);
+            done += u64::from(n);
+            call::fast_hit!(32);
+        }
+        if u64::from(n) < chunk {
+            break; // a hole, or the end of the store
+        }
+        if done < count {
+            poll_before_unit(cx)?;
+        }
+    }
+    Ok(done)
+}
+
+impl<'s> Cx<'s> {
+    /// A prefix of the loop "for each i below `count`: if HasProperty(`o`, `from` + i), then
+    /// CreateDataPropertyOrThrow(`a`, `to` + i, Get(`o`, `from` + i))" (Array.prototype.slice
+    /// §23.1.3.28 step 12, concat §23.1.3.2 step 5.b.iv, splice §23.1.3.31 step 14) in blocks:
+    /// the number of indices it did, 0 if a guard fails (the section comment). The caller runs
+    /// the spec steps from that index on. `room`: how many more elements the caller expects to
+    /// add after these, for the size of a new store only (a guess above the elements that `a`
+    /// has after these is not used). One interrupt budget unit per index it did: `Err` if the
+    /// isolate must stop. Runs no JS. GC point.
+    pub fn dense_copy(
+        &mut self,
+        a: impl Into<Local<'s, JsObject>>,
+        to: u64,
+        o: impl Into<Local<'s, JsObject>>,
+        from: u64,
+        count: u64,
+        room: u64,
+    ) -> JsResult<u64> {
+        let (a, o) = (a.into().bits(), o.into().bits());
+        copy_elements(self.cx, a, to, (o, from), count, room)
+    }
+
+    /// How many elements a [`Cx::dense_copy`] from `v` can find: the end of the dense store of
+    /// an Array, 0 for any other Value. For the `room` of a copy. Not a GC point; runs no JS.
+    pub fn dense_count(&self, v: impl Into<Local<'s>>) -> u64 {
+        search_store(self.rt(), v.into().bits()).map_or(0, |s| u64::from(s.end))
+    }
+
+    /// A prefix of the loop of Array.prototype.reverse (§23.1.3.26 step 5) on `o` with the
+    /// length `len`: the number of passes it did (the `lower` to go on from), 0 if a guard
+    /// fails (those of [`Cx::dense_shift`], and `len` is `o`'s `length`). A pass whose two
+    /// indices hold elements swaps them; the loop stops before the first other pass. One
+    /// interrupt budget unit per pass: `Err` if the isolate must stop. Runs no JS; allocates
+    /// nothing.
+    pub fn dense_reverse(&mut self, o: impl Into<Local<'s, JsObject>>, len: u64) -> JsResult<u64> {
+        let a = o.into().bits();
+        let middle = len / 2;
+        let mut lower = 0;
+        while lower < middle {
+            let Some(store) = shift_store(self.rt(), a).filter(|s| u64::from(s.end) == len) else {
+                break;
+            };
+            let stop = middle.min(lower + self.free_units());
+            let first = lower;
+            while lower < stop {
+                let (i, j) = (lower as u32, (len - 1 - lower) as u32);
+                if store.at(i).is_none() || store.at(j).is_none() {
+                    break;
+                }
+                store.swap(self.rt(), i, j);
+                lower += 1;
+            }
+            if lower > first {
+                call::fast_hit!(32);
+                self.cx.budget -= (lower - first) as i64;
+            }
+            if lower < stop {
+                break; // a hole
+            }
+            if lower < middle {
+                self.poll_before_unit()?;
+            }
+        }
+        Ok(lower)
+    }
+
+    /// The `length` of `v` if it is an Array: LengthOfArrayLike (§7.3.18) with no property
+    /// read, since `length` is an own data property whose value is a Number from 0 to 2^32 - 1.
+    /// `None` for any other Value (a proxy too). Not a GC point; runs no JS.
+    #[inline]
+    pub fn array_length(&self, v: impl Into<Local<'s>>) -> Option<u64> {
+        let v = v.into().bits();
+        kinds::is_array(v).then(|| u64::from(object::array_len(v)))
+    }
+
+    /// True if Set(`v`, "length", 𝔽(`len`), true) changes nothing and cannot throw: `v` is an
+    /// Array with that `length`, and `length` is writable. Not a GC point; runs no JS.
+    #[inline]
+    pub fn array_length_is(&self, v: impl Into<Local<'s>>, len: u64) -> bool {
+        let v = v.into().bits();
+        kinds::is_array(v) && u64::from(object::array_len(v)) == len && elements::length_writable(v)
+    }
+
+    /// ArrayCreate(`length`) (§10.4.2.2) with %Array.prototype% of the current realm. GC point;
+    /// runs no JS.
+    pub fn new_array_of_length(&mut self, length: u32) -> Local<'s, JsArray> {
+        let rt = self.rt();
+        let a = object::new_array(rt, 0);
+        if length > 0 {
+            // GC point: `a` lives in a Rust local (CSS).
+            object::array_set_length(rt, a, length);
+        }
+        Self::local(a)
+    }
+
+    /// True if ArraySpeciesCreate(`o`, n) (§10.4.2.3) is ArrayCreate(n) with no JS run and
+    /// nothing else observable:
+    ///
+    /// - `o` is an Array whose `[[Prototype]]` is the current realm's %Array.prototype%, with
+    ///   no own `constructor` (step 3 reads the prototype's);
+    /// - %Array.prototype% has an own data property `constructor` whose value is the current
+    ///   realm's %Array%;
+    /// - %Array% has an own `@@species` accessor whose getter is the builtin `species` of this
+    ///   realm (`get Array [ @@species ]`, which returns its this value).
+    ///
+    /// Read at each call: no fuse keeps it (as [`Cx::promise_species_is_intrinsic`]). False with
+    /// the human fast paths off. Not a GC point; runs no JS.
+    pub fn array_species_is_intrinsic(&self, o: impl Into<Local<'s>>, species: BuiltinId) -> bool {
+        let (rt, o) = (self.rt(), o.into().bits());
+        if !call::human_fast_paths(rt) || !kinds::is_array(o) {
+            return false;
+        }
+        let proto = rt.root(Root::ArrayPrototype);
+        let ctor = builtins::intrinsic(rt, IntrinsicId::Array);
+        let s = shape::shape_of(o);
+        if shape::proto(s) != proto || !kinds::is_object(ctor) {
+            return false;
+        }
+        // Atoms and symbols compare by bits (`key::probe`).
+        let constructor = rt.atom(Atom::Constructor);
+        if (shape::is_dictionary(s) || shape::count(s) != 0)
+            && props::own_get_with(rt, o, constructor, Probe::Bits).is_some()
+        {
+            return false;
+        }
+        match props::own_get_with(rt, proto, constructor, Probe::Bits) {
+            Some((v, a)) if a & attr::ACCESSOR == 0 && v == ctor => {}
+            _ => return false,
+        }
+        let key = symbol::well_known(rt, symbol::WellKnownSymbol::Species);
+        matches!(
+            props::own_get_with(rt, ctor, key, Probe::Bits),
+            Some((pair, a)) if a & attr::ACCESSOR != 0
+                && builtins::existing_function(rt, species) == Some(accessor::getter(pair))
+        )
+    }
+}
+
+impl Store {
+    /// Swaps the elements `i` and `j`, which both hold one.
+    #[inline(always)]
+    fn swap(&self, rt: &Runtime, i: u32, j: u32) {
+        let at = |i: u32| elems::DATA + 8 * i as usize;
+        if self.doubles {
+            let (x, y) = (
+                object::raw_get(self.cell, at(i)),
+                object::raw_get(self.cell, at(j)),
+            );
+            object::raw_set(self.cell, at(i), y);
+            object::raw_set(self.cell, at(j), x);
+        } else {
+            let (x, y) = (object::rd(self.cell, at(i)), object::rd(self.cell, at(j)));
+            object::wr(&rt.heap, self.cell, at(i), y);
+            object::wr(&rt.heap, self.cell, at(j), x);
+        }
+    }
+}
+
+/// Makes room for `n` more elements after the last one of the dense Array `a`, which no script
+/// has seen (`Cx::push_substrings`), and gives its ELEMENTS cell: the kind becomes
+/// PACKED_ELEMENTS, and a store that is too small grows to twice its size. GC point: `a` lives in
+/// this frame.
+pub(crate) fn room_for(rt: &Runtime, a: u64, n: u32) -> CellPtr {
+    let kind = elements::join(elements::kind_of(a), elements::kind::PACKED_ELEMENTS);
+    if elements::kind_of(a) != kind {
+        elements::transition(rt, a, kind);
+    }
+    let old = Store::of(a).expect("a dense Array");
+    let len = object::array_len_dense(a);
+    let end = len + n;
+    if end <= old.capacity() {
+        return old.cell;
+    }
+    let cap = if len == 0 {
+        end
+    } else {
+        end.max(2 * old.capacity())
+            .min(object::arr::MAX_LENGTH.max(end))
+    };
+    let at = |i: u32| elems::DATA + 8 * i as usize;
+    let c = rt.alloc(kinds::ELEMENTS, at(cap));
+    // No GC point from here to the store of `c` (E2). The old cell lived in this frame.
+    let put = InitStores::new();
+    put.init(c, elems::CAPACITY, int32_bits(cap as i32));
+    for i in 0..len {
+        put.init(c, at(i), object::rd(old.cell, at(i)));
+    }
+    for i in len..cap {
+        put.init(c, at(i), HOLE);
+    }
+    object::wr(
+        &rt.heap,
+        object::cell(a),
+        obj::ELEMENTS,
+        c.to_value().to_bits(),
+    );
+    c
 }

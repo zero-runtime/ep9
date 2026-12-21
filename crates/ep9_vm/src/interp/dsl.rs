@@ -10,7 +10,7 @@
 //! | `expand_threaded!([return, "sib"])` | (b) `ep9h__sib__tail__<Name>` per opcode, `..._cold` per cold block, `TABLE` |
 //! | `expand_threaded!([become, "become"])` | (c) the same with `become` |
 //! | `expand_match!([])` | (a) `ep9loop__match__run`: one `loop { match }` |
-//! | `expand_scaled!([])` | `step::<S>`: one prefixed instruction, out of line; its cold blocks in `step_cold::<S>` |
+//! | `expand_scaled!([])` | `step::<S>`: one prefixed instruction, out of line, one function per opcode; its cold block in `step_cold::<S>` |
 //! | `handler!` | one handler fn with the handler ABI of the target (x86-64: `sysv64-unwind`; `sysv64` under `panic = "abort"`) |
 //!
 //! Handler classes (read by `cargo xtask disasm-check`): `tail` handlers leave only through
@@ -1247,22 +1247,26 @@ macro_rules! expand_scaled {
          flags: [$($flag:ident),*],
          operands: ($($oname:ident : $okind:ident $(($oparam:tt))?),*); )*
     ) => {
-        /// # Safety
-        /// `pc` points at a prefix byte of verified code in the live top frame `fp`.
-        #[inline(never)]
-        #[allow(unused_mut, unused_variables, unused_unsafe, unreachable_code)]
-        pub(crate) unsafe fn step<S: $crate::interp::dsl::Scale>(
-            cx: &mut Cx,
-            pc: *const u8,
-            fp: *mut u64,
-            acc: u64,
-        ) -> u64 {
-            #[cfg(test)]
-            $crate::interp::dsl::count_scaled(0);
-            // SAFETY: a verified prefix is followed by an opcode byte.
-            let op = unsafe { *pc.add(1) };
-            match op {
-                $( $code if const { ep9_bytecode::Opcode::$name.info().has_scalable_operands() } => {
+        /// A prefixed instruction out of line: `(cx, pc, fp, acc)`, `pc` at the prefix. Gives
+        /// the new accumulator, and the next state in `cx.out_fp` and `cx.out_pc`.
+        type Step = unsafe fn(&mut Cx, *const u8, *mut u64, u64) -> u64;
+
+        /// The step of each opcode with a scalable operand, one function per opcode, so that
+        /// each one saves only the registers that its own body needs.
+        #[allow(non_snake_case)]
+        mod whole {
+            use super::*;
+            $(
+                /// # Safety
+                /// As for [`super::step`], and the opcode after the prefix is this one.
+                #[inline(never)]
+                #[allow(unused_mut, unused_variables, unused_unsafe, unreachable_code)]
+                pub(super) unsafe fn $name<S: $crate::interp::dsl::Scale>(
+                    cx: &mut Cx,
+                    pc: *const u8,
+                    fp: *mut u64,
+                    acc: u64,
+                ) -> u64 {
                     // SAFETY: as in the threaded handlers, at scale `S`.
                     let (len, ($($oname,)*)) = unsafe {
                         $crate::interp::dsl::decode!(S, pc; $($oname: $okind),*)
@@ -1273,9 +1277,8 @@ macro_rules! expand_scaled {
                         match $crate::interp::ops::$name::fast(&mut st, $($oname),*) {
                             Flow::Next => Done::Next,
                             Flow::Jump(t) => Done::Jump(t),
-                            // Out of line in debug builds, as in the match loop: inline, the
-                            // record locals of every arm made this frame ~3x bigger. The
-                            // isolate's feedback mode is read here, on this rare path (prefixed
+                            // Out of line in debug builds, as in the match loop. The isolate's
+                            // feedback mode is read here, on this rare path (prefixed
                             // instructions), so every table shares this step.
                             f @ (Flow::Record(_)
                             | Flow::RecordPair(_)
@@ -1287,9 +1290,11 @@ macro_rules! expand_scaled {
                                 }
                             }
                             Flow::Cold => {
+                                #[cfg(test)]
+                                $crate::interp::dsl::count_scaled(1);
                                 let St { cx, fp, acc, .. } = st;
-                                // SAFETY: the cold step takes the same state as this arm.
-                                return unsafe { step_cold::<S>(cx, pc, fp, acc) };
+                                // SAFETY: the cold step takes the same state as this one.
+                                return unsafe { cold::$name::<S>(cx, pc, fp, acc) };
                             }
                         }
                     } else {
@@ -1303,27 +1308,108 @@ macro_rules! expand_scaled {
                     cx.out_fp = f;
                     cx.out_pc = next;
                     a
-                } )*
-                _ => {
-                    let r = $crate::interp::slow::bad_opcode(cx, fp, pc);
-                    cx.out_fp = fp;
-                    cx.out_pc = $crate::interp::EXIT_STUB.as_ptr();
-                    r
                 }
-            }
+            )*
         }
 
-        /// The cold blocks of `step::<S>`, out of line, so that the rare cold paths (runtime
-        /// calls, lookups, IC misses) do not shape the register use of the fast arms. Same
-        /// contract as `step::<S>`; called only after the opcode's fast body returned
-        /// `Flow::Cold`: here, or for `ops::prefix_set` in the `Wide`/`ExtraWide` fast body on
-        /// aarch64 or its cold block on x86-64 (`tails::wide`) (`St::scaled_cold`, M7-P4 TSPASS2).
+        /// The cold bodies of the opcodes with a scalable operand, out of line, so that the
+        /// rare cold paths (runtime calls, lookups, IC misses) do not shape the register use
+        /// of the fast bodies in [`whole`].
+        #[allow(non_snake_case)]
+        mod cold {
+            use super::*;
+            $( $crate::interp::ops::if_cold!($name {
+                /// # Safety
+                /// As for [`super::step_cold`], and the opcode after the prefix is this one.
+                #[inline(never)]
+                #[allow(unused_mut, unused_variables, unused_unsafe, unreachable_code)]
+                pub(super) unsafe fn $name<S: $crate::interp::dsl::Scale>(
+                    cx: &mut Cx,
+                    pc: *const u8,
+                    fp: *mut u64,
+                    acc: u64,
+                ) -> u64 {
+                    // SAFETY: as in `whole`.
+                    let (len, ($($oname,)*)) = unsafe {
+                        $crate::interp::dsl::decode!(S, pc; $($oname: $okind),*)
+                    };
+                    // SAFETY: as in `whole`.
+                    let mut st = unsafe { St::new(&mut *cx, pc, fp, acc, pc.add(len)) };
+                    let next = match $crate::interp::dsl::scaled_cold_body!($name, st $(, $oname)*) {
+                        Done::Next => st.next,
+                        Done::Jump(t) => t,
+                    };
+                    let (f, a) = (st.fp, st.acc);
+                    cx.out_fp = f;
+                    cx.out_pc = next;
+                    a
+                }
+            } else {}); )*
+        }
+
+        /// No opcode with a scalable operand after the prefix (or no cold body): a VM bug.
         ///
         /// # Safety
-        /// As for `step::<S>`.
+        /// As for [`step`].
         #[cold]
         #[inline(never)]
-        #[allow(unused_mut, unused_variables, unused_unsafe, unreachable_code)]
+        unsafe fn bad(cx: &mut Cx, pc: *const u8, fp: *mut u64, _acc: u64) -> u64 {
+            let r = $crate::interp::slow::bad_opcode(cx, fp, pc);
+            cx.out_fp = fp;
+            cx.out_pc = $crate::interp::EXIT_STUB.as_ptr();
+            r
+        }
+
+        /// The functions of scale `S` by the opcode byte after the prefix.
+        struct Tables<S>(core::marker::PhantomData<S>);
+
+        impl<S: $crate::interp::dsl::Scale> Tables<S> {
+            const WHOLE: &'static [Step; 256] = &{
+                let mut t = [bad as Step; 256];
+                $( if ep9_bytecode::Opcode::$name.info().has_scalable_operands() {
+                    t[$code] = whole::$name::<S> as Step;
+                } )*
+                t
+            };
+            const COLD: &'static [Step; 256] = &{
+                let mut t = [bad as Step; 256];
+                $( $crate::interp::ops::if_cold!($name {
+                    if ep9_bytecode::Opcode::$name.info().has_scalable_operands() {
+                        t[$code] = cold::$name::<S> as Step;
+                    }
+                } else {}); )*
+                t
+            };
+        }
+
+        /// One prefixed instruction, out of line (its function in [`whole`]). Not inline: the
+        /// handler makes one direct call, and the jump through the table is the last step here
+        /// (`cargo xtask disasm-check` allows no indirect call in a tail handler).
+        ///
+        /// # Safety
+        /// `pc` points at a prefix byte of verified code in the live top frame `fp`.
+        #[inline(never)]
+        pub(crate) unsafe fn step<S: $crate::interp::dsl::Scale>(
+            cx: &mut Cx,
+            pc: *const u8,
+            fp: *mut u64,
+            acc: u64,
+        ) -> u64 {
+            #[cfg(test)]
+            $crate::interp::dsl::count_scaled(0);
+            // SAFETY: a verified prefix is followed by an opcode byte, whose function takes this
+            // state.
+            unsafe { Tables::<S>::WHOLE[*pc.add(1) as usize](cx, pc, fp, acc) }
+        }
+
+        /// Only the cold body of a prefixed instruction ([`cold`]), after the opcode's fast body
+        /// returned `Flow::Cold`: for `ops::prefix_set` in the `Wide`/`ExtraWide` fast body on
+        /// aarch64 or its cold block on x86-64 (`tails::wide`) (`St::scaled_cold`, M7-P4
+        /// TSPASS2). [`whole`] calls [`cold`] itself.
+        ///
+        /// # Safety
+        /// As for [`step`].
+        #[inline(never)]
         pub(crate) unsafe fn step_cold<S: $crate::interp::dsl::Scale>(
             cx: &mut Cx,
             pc: *const u8,
@@ -1332,39 +1418,8 @@ macro_rules! expand_scaled {
         ) -> u64 {
             #[cfg(test)]
             $crate::interp::dsl::count_scaled(1);
-            // SAFETY: a verified prefix is followed by an opcode byte.
-            let op = unsafe { *pc.add(1) };
-            match op {
-                $( $code if const { ep9_bytecode::Opcode::$name.info().has_scalable_operands() } => {
-                    $crate::interp::ops::if_cold!($name {{
-                        // SAFETY: as in `step::<S>`.
-                        let (len, ($($oname,)*)) = unsafe {
-                            $crate::interp::dsl::decode!(S, pc; $($oname: $okind),*)
-                        };
-                        // SAFETY: as in `step::<S>`.
-                        let mut st = unsafe { St::new(&mut *cx, pc, fp, acc, pc.add(len)) };
-                        let next = match $crate::interp::dsl::scaled_cold_body!($name, st $(, $oname)*) {
-                            Done::Next => st.next,
-                            Done::Jump(t) => t,
-                        };
-                        let (f, a) = (st.fp, st.acc);
-                        cx.out_fp = f;
-                        cx.out_pc = next;
-                        a
-                    }} else {{
-                        let r = $crate::interp::slow::bad_opcode(cx, fp, pc);
-                        cx.out_fp = fp;
-                        cx.out_pc = $crate::interp::EXIT_STUB.as_ptr();
-                        r
-                    }})
-                } )*
-                _ => {
-                    let r = $crate::interp::slow::bad_opcode(cx, fp, pc);
-                    cx.out_fp = fp;
-                    cx.out_pc = $crate::interp::EXIT_STUB.as_ptr();
-                    r
-                }
-            }
+            // SAFETY: as in `step`.
+            unsafe { Tables::<S>::COLD[*pc.add(1) as usize](cx, pc, fp, acc) }
         }
     };
 }

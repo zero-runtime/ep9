@@ -506,6 +506,62 @@ const INVENTORY: &[FastPath] = &[
                and the element function of the call; off: PromiseResolve, an element function \
                with its 2 records, and then",
     },
+    // ---- ARRAY-DENSE-COPY (the switch) ----
+    FastPath {
+        id: "array-dense-copy",
+        site: "crates/ep9_vm/src/abi/dense.rs copy_elements, dense_reverse (from ep9_builtins \
+               array.rs slice, concat, splice, reverse; interp/slow/iter.rs copy_array)",
+        off: Off::Switch,
+        what: "the element loops of slice, concat, splice, reverse, [...x] and a spread \
+               argument on an Array with a dense store: the elements up to the next hole in \
+               one block; off: HasProperty, Get and CreateDataProperty per index",
+    },
+    // ---- FOR-IN-KEYS (the switch) ----
+    FastPath {
+        id: "for-in-keys",
+        site: "crates/ep9_vm/src/property.rs for_in_enumerate (from interp/slow/iter.rs \
+               for_in_enumerate; its cache type lets interp/ops.rs ForInNext skip the lookup)",
+        off: Off::Switch,
+        what: "the key array of an earlier for-in loop over an OBJECT of the same shape, while \
+               its prototypes have no enumerable key and no element; off: the key walk per loop \
+               and a lookup per key",
+    },
+    // ---- STRING-PIECES, REGEXP-DIRECT, REGEXP-BATCH (the switch) ----
+    FastPath {
+        id: "string-pieces",
+        site: "crates/ep9_vm/src/abi/strings.rs push_substrings and string_splice (from \
+               ep9_builtins string/pattern.rs and regexp/fast.rs)",
+        off: Off::Switch,
+        what: "split and @@match append up to 64 substrings in one call to an Array that no \
+               script has seen, and replace writes its parts into one new string; off: \
+               CreateDataPropertyOrThrow per piece, and a text buffer",
+    },
+    FastPath {
+        id: "regexp-direct",
+        site: "crates/ep9_builtins/src/regexp/fast.rs (from regexp/proto.rs, symbols.rs, \
+               iter.rs and string/pattern.rs; asks Cx::regexp_fast)",
+        off: Off::Switch,
+        what: "exec, test, match, matchAll, replace, search and split of an unmodified RegExp \
+               with no Get and no Call before the first user code; off: the steps of §22.2.6",
+    },
+    FastPath {
+        id: "regexp-batch",
+        site: "crates/ep9_builtins/src/regexp/fast.rs batch (Cx::regexp_exec_batch)",
+        off: Off::Switch,
+        what: "the matches of a global match or replace, up to 64 per call of the matcher; off: \
+               a RegExpExec with its lastIndex steps per match",
+    },
+    // ---- CALL-SPREAD (the switch) ----
+    FastPath {
+        id: "call-spread",
+        site: "crates/ep9_vm/src/interp/slow/iter.rs plain_array_iteration (from \
+               iterable_to_array), interp/slow/call.rs spread_entry",
+        off: Off::Switch,
+        what: "f(a, ...x) and [...x] of a plain Array: the @@iterator and next tests with no \
+               lookup walk, and the arguments from the registers and the list straight into \
+               the callee's frame; off: GetMethod, and a decoded call site with an argument \
+               buffer",
+    },
 ];
 
 /// Prints `typeof this`, the count and the joined arguments (the forwarded callee).
@@ -1000,6 +1056,25 @@ const CASES: &[Case] = &[
              print(a + b, a - b, a * b, a / b, a % b, a ** b, a | b, a & b, a ^ b, a << b, a >> b, a >>> b);\n\
              print(a < b, a <= b, a > b, a >= b, a.valueOf() === b.valueOf(), a == b, !a.valueOf(), -a, ~a);\n\
              var c = new Number(2147483647); print(c + 1, -c - 2, c * 2, 0 * -1, 1 / (0 * -1));",
+        ),
+    },
+    // A double below 2^63 takes one conversion in the fast body, the others go cold.
+    Case {
+        path: "t0-operators",
+        name: "the bit operators on doubles: ToInt32 of each range",
+        src: "var V = [0, -0, 1, -1, 31, 32, 33, 0.5, -0.5, 1.9, -1.9, 2147483647, 2147483648, -2147483648, -2147483649, 4294967295, 4294967296, 4294967297.5, -4294967295, 3345072188, 9007199254740991, 9007199254740992, -9007199254740993, 1125899906842624.5, 9223372036854774784, 9223372036854775808, -9223372036854775808, -9223372036854774784, 9223372036854777856, -9223372036854777856, 18446744073709551616, 1e19, 1e25, -1e25, 1.7976931348623157e308, 5e-324, NaN, Infinity, -Infinity];\n\
+              var out = [], h = 0; function m(v) { if (Object.is(v, -0) || v !== v) throw 1; h = (h * 31 + v) % 1000000007; return v; }\n\
+              for (var i = 0; i < V.length; i++) { var x = V[i], r = [];\n\
+              for (var j = 0; j < V.length; j++) { var y = V[j]; m(x & y); m(x | y); m(x ^ y); m(x << y); m(x >> y); m(x >>> y); }\n\
+              r.push(~x, x & 255, x | 1, x ^ -1, x << 3, x >> 2, x >>> 0, x >>> 1, x & 0xffffffff, x ^ 0xc761c23c); out.push(h + ':' + r.join()); }\n\
+              print(out.join('\\n'));",
+        spec: Some(
+            "var V = [0, -0, 1, -1, 31, 32, 33, 0.5, -0.5, 1.9, -1.9, 2147483647, 2147483648, -2147483648, -2147483649, 4294967295, 4294967296, 4294967297.5, -4294967295, 3345072188, 9007199254740991, 9007199254740992, -9007199254740993, 1125899906842624.5, 9223372036854774784, 9223372036854775808, -9223372036854775808, -9223372036854774784, 9223372036854777856, -9223372036854777856, 18446744073709551616, 1e19, 1e25, -1e25, 1.7976931348623157e308, 5e-324, NaN, Infinity, -Infinity];\n\
+              var out = [], h = 0; function m(v) { if (Object.is(v, -0) || v !== v) throw 1; h = (h * 31 + v) % 1000000007; return v; }\n\
+              for (var i = 0; i < V.length; i++) { var x = V[i], r = [];\n\
+              for (var j = 0; j < V.length; j++) { var y = V[j]; var X = Object(x), Y = Object(y); m(X & Y); m(X | Y); m(X ^ Y); m(X << Y); m(X >> Y); m(X >>> Y); }\n\
+              var X = Object(x); r.push(~X, X & 255, X | 1, X ^ -1, X << 3, X >> 2, X >>> 0, X >>> 1, X & 0xffffffff, X ^ 0xc761c23c); out.push(h + ':' + r.join()); }\n\
+              print(out.join('\\n'));",
         ),
     },
     Case {
@@ -2957,6 +3032,256 @@ const CASES: &[Case] = &[
               print(r.join.call === undefined, Array.prototype.join.call(r, ','), n);",
         spec: None,
     },
+    // ---- for-in-keys ----
+    Case {
+        path: "for-in-keys",
+        name: "loops over one shape: the keys, nested loops, and changes in the loop",
+        src: "var out = [];\n\
+              function P(a, b, c) { this.a = a; this.b = b; this.c = c; }\n\
+              function ks(o, f) { var r = []; for (var k in o) { r.push(k); if (f) f(o, k); } out.push(r.join()); }\n\
+              function go(f) { for (var i = 0; i < 3; i++) ks(new P(i, 2, 3), f); }\n\
+              go(); go(function (o, k) { if (k === 'a') delete o.b; }); go(function (o, k) { if (k === 'a') { delete o.b; o.b = 9; } });\n\
+              go(function (o, k) { if (k === 'a') o.d = 1; }); go(function (o, k) { if (k === 'a') o[0] = 1; }); go(function (o, k) { delete o[k]; });\n\
+              go(function (o, k) { if (k === 'b') Object.defineProperty(o, 'c', { enumerable: false }); }); go(function (o, k) { if (k === 'a') Object.freeze(o); });\n\
+              go(function (o, k) { if (k === 'a') Object.setPrototypeOf(o, { c: 1, z: 2 }); if (k === 'b') delete o.c; }); go(function (o) { ks(o); });\n\
+              go(function (o, k) { if (k === 'a') { for (var q in o) delete o[q]; } }); go();\n\
+              for (var i = 0; i < 3; i++) { ks({}); ks({ x: 1 }); ks(Object.defineProperty({ h: 1, v: 2 }, 'h', { enumerable: false })); ks({ get g() { return 1; }, [Symbol.iterator]: 1, m() {} }); }\n\
+              for (var i = 0; i < 3; i++) { var e = new P(1, 2, 3); if (i) e[i] = 1; e['-1'] = 2; ks(e); delete e[1]; delete e[2]; ks(e); ks(Object.create(e)); }\n\
+              var lit = []; for (var i = 0; i < 4; i++) { var t = { p: 1, q: 'x' }; for (var k in t) lit.push(k + t[k]); } out.push(lit.join());\n\
+              function* g(o) { for (var k in o) yield k; } var g1 = g(new P(1, 2, 3)), g2 = g(new P(1, 2, 3)); out.push(g1.next().value, g2.next().value, g1.next().value, [...g2].join(), [...g1].join());\n\
+              print(out.join('\\n'));",
+        spec: None,
+    },
+    Case {
+        path: "for-in-keys",
+        name: "a prototype that changes after the first loop",
+        src: "var out = [], O = Object.prototype;\n\
+              function ks(o) { var r = []; for (var k in o) r.push(k); out.push(r.join()); }\n\
+              function mk() { function C() { this.a = 1; this.b = 2; } var B = {}; C.prototype = Object.create(B); return { C: C, B: B }; }\n\
+              function run(change) { var m = mk(); ks(new m.C()); ks(new m.C()); change(m.C.prototype, m.B, new m.C()); ks(new m.C()); ks(new m.C()); }\n\
+              run(function (p) { p.x = 1; }); run(function (p, b) { b.y = 1; b.a = 2; }); run(function (p) { p[3] = 1; }); run(function (p, b) { b[1] = 1; });\n\
+              run(function (p) { Object.setPrototypeOf(p, { s: 1 }); }); run(function (p, b) { Object.setPrototypeOf(b, null); });\n\
+              run(function (p) { Object.defineProperty(p, 'h', { value: 1, configurable: true }); }); run(function (p, b) { Object.defineProperty(b, 'h', { value: 1, configurable: true }); Object.defineProperty(b, 'h', { enumerable: true }); });\n\
+              run(function (p) { Object.setPrototypeOf(p, new Proxy({ px: 1 }, {})); }); run(function (p) { Object.setPrototypeOf(p, ['e']); }); run(function (p, b, o) { ks(p); p.own = 1; ks(p); ks(o); });\n\
+              run(function () { O.top = 1; }); delete O.top; run(function () { O[7] = 1; }); delete O[7]; run(function () { Object.defineProperty(O, 'top', { value: 1, configurable: true }); }); delete O.top;\n\
+              run(function (p) { p.x = 1; ks(Object.create(p)); delete p.x; }); run(function (p) { p.constructor = 1; });\n\
+              class A { constructor() { this.m = 1; } f() {} } class D extends A { constructor() { super(); this.n = 2; } g() {} } for (var i = 0; i < 3; i++) ks(new D()); D.prototype.g = 1; ks(new D()); A.prototype.z = 1; ks(new D());\n\
+              for (var i = 0; i < 3; i++) { ks(Object.assign(Object.create(null), { n: 1 })); ks('ab'); ks([1, , 2]); ks(new String('xy')); ks(function () {}); ks(5); ks(null); }\n\
+              var many = []; for (var i = 0; i < 200; i++) { var w = {}; w['k' + i] = 1; w.z = 2; many.push(w); } for (var j = 0; j < 2; j++) { var n = 0; for (var i = 0; i < 200; i++) for (var k in many[i]) n += k.length; out.push(n); }\n\
+              print(out.join('\\n'));",
+        spec: None,
+    },
+    // ---- string-pieces ----
+    Case {
+        path: "string-pieces",
+        name: "split by a string, by the empty string, with limits, and more than 64 pieces",
+        src: r##"var out = [], w = '\u0100', B = 'ab,'.repeat(50) + 'z', W = B + w;
+              function show(a) { out.push(a.length, JSON.stringify(a.slice(0, 5)), JSON.stringify(a.slice(-3)), Object.keys(a).length); return a; }
+              var S = ['', 'a', 'ab', 'a,b,,c,', ',', 'x' + w + ',y' + w, B, W, 'pre,' + 'q'.repeat(30) + ',post'];
+              var P = [',', '', 'ab', w, ',,', 'nope', undefined, null, 'x'.repeat(40)];
+              var at = 0, STEP = 1; for (var s of S) for (var p of P) for (var l of [undefined, 0, 1, 3, 64, 65, -1, 4294967297, '2']) if (at++ % STEP === 0) show(s.split(p, l));
+              var a = show(B.split(',')); a.push(1.5, {}); a[1] = 7; a.length = 60; show(a); show(a.map(String)); show(a.concat(B.split('')));
+              var rope = ''; for (var i = 0; i < 70; i++) rope += i + ';'; show(rope.split(';')); show((rope + w).split(''));
+              Object.defineProperty(Array.prototype, 3, { set: function () { out.push('setter'); }, configurable: true }); show('a,b,c,d,e'.split(',')); delete Array.prototype[3];
+              var o = { toString: function () { out.push('sep'); return ','; } }; show('a,b'.split(o, { valueOf: function () { out.push('lim'); return 1; } }));
+              out.push(JSON.stringify([{ a: [1] }, { a: 2 }, { a: 3 }])); print(out.join('\n'));"##,
+        spec: None,
+    },
+    Case {
+        path: "string-pieces",
+        name: "replace and replaceAll with a string pattern",
+        src: r##"var out = [], w = '\u0100', S = ['', 'aXbXc', 'X', 'XXX', w + 'X' + w, 'aX'.repeat(70), 'abc'.repeat(8) + 'X' + 'def'.repeat(8), 'a' + w];
+              var R = ['', 'X', '-', w, '[$&]', '$$', "$`|$'", '$1$0$<x>$', undefined, null, 5, function (m, i, s) { return m + i + s.length; }, function () { return w; }, function () { return { toString: function () { return 'T'; } }; }];
+              var at = 0, STEP = 1; for (var s of S) for (var p of ['X', '', 'XX', 'aX', w, 'bc']) for (var r of R) if (at++ % STEP === 0) out.push(JSON.stringify(s.replace(p, r)), JSON.stringify(s.replaceAll(p, r)));
+              var log = []; function t(n, v) { return { toString: function () { log.push(n); return v; } }; }
+              out.push(String.prototype.replace.call(t('s', 'aXb'), t('p', 'X'), t('r', '$&$&')), String.prototype.replaceAll.call(t('s', 'aXbX'), t('p', 'X'), t('r', 'q')), log.join());
+              var rope = ''; for (var i = 0; i < 90; i++) rope += 'X' + i; out.push(rope.replaceAll('X', '..'), rope.replaceAll('X', function (m, i) { if (i === 70) rope = ''; return i + w; }), 'ab'.concat(1, null, 'cd'.repeat(9), w), ''.concat());
+              try { 'aXb'.replaceAll('X', function () { throw new Error('cb'); }); } catch (e) { out.push(e.message); }
+              print(out.join('\n'));"##,
+        spec: None,
+    },
+    // ---- regexp-direct ----
+    Case {
+        path: "regexp-direct",
+        name: "each operation on patterns, flags and subjects: the result, lastIndex, the static values",
+        src: r##"var out = [], w = '\u0100', P = ['a', '(a)(b)?', '', '(?:)', '$', '^', 'b*', '(?=b)', '(?<=a)', 'x|()', '(?<n>a)|(?<m>b)', '.', '\\b', '[^,]+', '(\\w)(\\d)?,', '\\ud83d'], F = ['', 'g', 'y', 'gy', 'u', 'gu', 'd', 'gdi', 'yu', 'gv'];
+              var S = ['', 'a', 'ab', 'xaab,b1,', 'bbb', 'A,' + w + 'a', '\ud83d\ude00a\ud83d\ude00', 'zz' + 'ab'.repeat(20)];
+              function st() { return [RegExp.input, RegExp.lastMatch, RegExp.lastParen, RegExp.leftContext, RegExp.rightContext, RegExp.$1, RegExp.$2].map(function (x) { return x.length > 9 ? x.length : x; }).join('~'); }
+              function v(x) { return x === undefined ? 'U' : Array.isArray(x) ? JSON.stringify(x) + (x.index === undefined ? '' : '@' + x.index + (x.input === undefined) + JSON.stringify(x.groups) + (x.indices ? JSON.stringify(x.indices) + JSON.stringify(x.indices.groups) : '')) + Object.keys(x).length : JSON.stringify(x); }
+              function cb() { return '<' + Array.prototype.map.call(arguments, function (x) { return x === undefined ? 'U' : typeof x === 'object' ? JSON.stringify(x) : String(x).length > 9 ? String(x).length : x; }).join('|') + '>'; }
+              var O = [function (r, s) { return r.exec(s); }, function (r, s) { return r.test(s); }, function (r, s) { return s.match(r); }, function (r, s) { return s.search(r); }, function (r, s) { return s.split(r); }, function (r, s) { return s.split(r, 2); },
+                function (r, s) { return s.replace(r, '#'); }, function (r, s) { return s.replace(r, "[$1$&$2$`$'$$$<n>]"); }, function (r, s) { return s.replace(r, cb); }, function (r, s) { return s.replaceAll(r, w); }, function (r, s) { var q = []; for (var m of s.matchAll(r)) q.push(v(m)); return q; },
+                function (r, s) { return r[Symbol.replace](s, '$2-'); }, function (r, s) { return r[Symbol.match](s); }, function (r, s) { return r[Symbol.split](s, 1); }, function (r, s) { return r[Symbol.search](s); }];
+              var at = 0, STEP = 17; for (var f of F) for (var p of P) { var r; try { r = new RegExp(p, f); } catch (e) { continue; } for (var s of S) { if (at++ % STEP) continue; var line = []; for (var li of [0, 1, 40]) for (var o of O) { r.lastIndex = li; /q(q)/.exec('qq'); var x; try { x = v(o(r, s)); } catch (e) { x = e.name + e.message; } line.push(x + '^' + r.lastIndex + st()); } out.push(line.join(' ')); } }
+              out.push(JSON.stringify([{ a: [1] }, { a: 2 }, { a: 3 }])); var h = 0, all = out.join('\n'); for (var i = 0; i < all.length; i++) h = (h * 31 + all.charCodeAt(i)) | 0; print(all.length, h, all.slice(0, 20000));"##,
+        spec: None,
+    },
+    Case {
+        path: "regexp-direct",
+        name: "user code that changes the RegExp or its prototype between the steps",
+        src: r##"var out = [], RP = RegExp.prototype, log = [];
+              function v(x) { return Array.isArray(x) ? JSON.stringify(x) + x.index : String(x); }
+              var at = 0, STEP = 1; function run(n, f) { if (at++ % STEP) return; log = []; var x; try { x = v(f()); } catch (e) { x = e.name + ': ' + e.message; } out.push(n + ' ' + x + ' ' + log.join()); }
+              function swap(o, k, d, f) { var old = Object.getOwnPropertyDescriptor(o, k); Object.defineProperty(o, k, d); try { f(); } finally { if (old) Object.defineProperty(o, k, old); else delete o[k]; } }
+              function ops(t, mk) { ['g', ''].forEach(function (fl) { var n = t + '/' + fl; run(n + ' exec', function () { return mk(fl).exec('xabab'); }); run(n + ' test', function () { return mk(fl).test('xabab'); }); run(n + ' match', function () { return 'xabab'.match(mk(fl)); }); run(n + ' search', function () { return 'xabab'.search(mk(fl)); });
+                run(n + ' split', function () { return 'xabab'.split(mk(fl)); }); run(n + ' replace', function () { return 'xabab'.replace(mk(fl), '<$1>'); }); run(n + ' fn', function () { return 'xabab'.replace(mk(fl), function (m, a, i) { return i; }); }); run(n + ' all', function () { return 'xabab'.replaceAll(mk(fl), 'q'); }); run(n + ' matchAll', function () { return Array.from('xabab'.matchAll(mk(fl)), v); }); }); }
+              function mk(f) { return new RegExp('(a)b', f); }
+              ops('plain', mk);
+              ops('own exec', function (f) { var r = mk(f); r.exec = function (s) { log.push('exec' + this.lastIndex); return RP.exec.call(this, s); }; return r; });
+              ops('own flags', function (f) { var r = mk(f); Object.defineProperty(r, 'flags', { get: function () { log.push('flags'); return f; } }); return r; });
+              ops('own prop', function (f) { var r = mk(f); r.foo = 1; return r; });
+              ops('own replace', function (f) { var r = mk(f); r[Symbol.replace] = function (s, x) { log.push('rep'); return s + x; }; r[Symbol.match] = undefined; return r; });
+              ops('frozen', function (f) { return Object.freeze(mk(f)); });
+              ops('read-only', function (f) { var r = mk(f); Object.defineProperty(r, 'lastIndex', { value: 1, writable: false }); return r; });
+              ops('object lastIndex', function (f) { var r = mk(f); r.lastIndex = { valueOf: function () { log.push('li'); return 2; } }; return r; });
+              ops('float lastIndex', function (f) { var r = mk(f); r.lastIndex = 1.5; return r; });
+              ops('negative lastIndex', function (f) { var r = mk(f); r.lastIndex = -3; return r; });
+              ops('null proto', function (f) { var r = mk(f); Object.setPrototypeOf(r, null); return r; });
+              class R extends RegExp { constructor(p, f) { super(p, f); log.push('new' + f); } exec(s) { log.push('sub'); return super.exec(s); } get flags() { log.push('fl'); return super.flags; } }
+              ops('subclass', function (f) { return new R('(a)b', f); });
+              ops('constructor', function (f) { var r = mk(f); r.constructor = { [Symbol.species]: R }; return r; });
+              swap(RP, 'constructor', { value: { [Symbol.species]: R } }, function () { ops('proto constructor', mk); });
+              swap(RegExp, Symbol.species, { get: function () { log.push('species'); return R; } }, function () { ops('species', mk); });
+              swap(RP, 'exec', { value: function (s) { log.push('pexec'); return log.length > 3 ? null : { 0: 'ab', index: 1, length: 2, 1: 'z' }; } }, function () { ops('proto exec', mk); });
+              swap(RP, 'exec', { value: 5 }, function () { ops('exec 5', mk); });
+              ['match', 'matchAll', 'replace', 'search', 'split'].forEach(function (k) { swap(RP, Symbol[k], { value: function (s, x) { log.push('S' + k); return 'r' + s; } }, function () { ops('proto ' + k, mk); }); swap(RP, Symbol[k], { get: function () { log.push('G' + k); return undefined; } }, function () { ops('get ' + k, mk); }); swap(RP, Symbol[k], { value: null }, function () { ops('null ' + k, mk); }); });
+              ['flags', 'global', 'unicode', 'sticky', 'ignoreCase', 'hasIndices'].forEach(function (k) { swap(RP, k, { get: function () { log.push(k); return k === 'flags' ? 'i' : false; } }, function () { ops('proto ' + k, mk); }); });
+              ops('after', mk);
+              function tv(r, f) { return { toString: function () { f(r); return '[$&$1]'; } }; }
+              function each(n, f) { ['g', '', 'y', 'gy'].forEach(function (fl) { run(n + '/' + fl, function () { var r = mk(fl); r.lastIndex = 1; var x = 'xabab'.replace(r, tv(r, f)); return x + r.lastIndex; }); run(n + ' cb/' + fl, function () { var r = mk(fl), k = 0; r.lastIndex = 1; var x = 'xabab'.replace(r, function (m, a, i) { log.push(RegExp.$1 + RegExp.leftContext); if (!k++) f(r); return m + i; }); return x + r.lastIndex; }); run(n + ' this/' + fl, function () { var r = mk(fl); r.lastIndex = 1; return String.prototype.replace.call({ toString: function () { f(r); return 'xabab'; } }, r, '-') + r.lastIndex; });
+                run(n + ' lim/' + fl, function () { var r = mk(fl); return 'xabab'.split(r, { valueOf: function () { f(r); return 3; } }); }); run(n + ' arg/' + fl, function () { var r = mk(fl); return v(r.exec(tv(r, f))) + r.test(tv(r, f)) + r.lastIndex; }); }); }
+              each('lastIndex', function (r) { r.lastIndex = 3; }); each('exec', function (r) { r.exec = function () { log.push('x'); return null; }; }); each('flags', function (r) { Object.defineProperty(r, 'flags', { value: '' }); });
+              each('compile', function (r) { r.compile('b', 'g'); }); each('replace', function (r) { r[Symbol.replace] = function () { return 'Z'; }; }); each('match it', function (r) { 'qab'.replace(/(q)(a)b/g, function () { return ''; }); r.test('ab'); }); each('proto', function (r) { Object.setPrototypeOf(r, {}); }); each('throw', function (r) { throw new RangeError('user'); });
+              run('uncompiled', function () { return 'ab'.split(/(b)/, 0); }); run('not a string', function () { return String.prototype.match.call(12321, /2/g); }); run('bad this', function () { return RP.exec.call({}, 'a'); }); run('no this', function () { return String.prototype.replace.call(null, /a/, ''); });
+              run('iterator', function () { var it = 'aab'.matchAll(/a/g), P = Object.getPrototypeOf(it), a = it.next().value.index; RP.exec = (function (o) { return function (s) { log.push('late' + this.lastIndex); return o.call(this, s); }; })(RP.exec); return a + JSON.stringify(it.next()) + JSON.stringify(it.next()) + JSON.stringify(it.next()); });
+              out.push(JSON.stringify([{ a: [1] }, { a: 2 }, { a: 3 }])); print(out.join('\n'));"##,
+        spec: None,
+    },
+    // ---- regexp-batch ----
+    Case {
+        path: "regexp-batch",
+        name: "63 to 129 matches: empty ones, code points, captures, templates, functions, names",
+        src: r##"var out = [], w = '\u0100', e = '\ud83d\ude00';
+              function h(x) { var s = typeof x === 'string' ? x : JSON.stringify(x), n = 0; for (var i = 0; i < s.length; i++) n = (n * 31 + s.charCodeAt(i)) | 0; return s.length + ':' + n + s.slice(-20); }
+              var at = 0, STEP = 3; for (var n of [63, 64, 65, 129]) for (var u of ['a1', 'ab,', e, w + 'a', 'a' + e]) { var s = u.repeat(n);
+                for (var r of [/a/g, /(a)(.)?/g, /(?:)/g, /(?:)/gu, /./g, /./gu, /b*/g, /[^,]+/g, /(?<k>a)(?<z>q)?/g, /a/gy, /(?=a)/g, /$/g, /\d/gu]) { if (at++ % STEP) continue; r.lastIndex = 7; var line = [r, n];
+                  line.push(h(s.match(r)), r.lastIndex, h(s.replace(r, '')), h(s.replace(r, 'xy')), h(s.replace(r, w)), h(s.replace(r, '<$1$&$2>')), h(s.replace(r, '$<k>$$')), r.lastIndex, RegExp.lastMatch, RegExp.rightContext.length);
+                  var k = 0; line.push(h(s.replace(r, function (m, a) { k++; return k + (a || '') + arguments.length; })), k, r.lastIndex, h(s.replaceAll(r, function () { return w; })), h(Array.from(s.matchAll(r), function (m) { return m.index + m[0]; })), h(s.split(r)), h(s.split(r, 65)), RegExp.lastMatch, RegExp.leftContext.length); out.push(line.join(' ')); } }
+              var t = 'ab'.repeat(25); out.push(h(t.replace(/a/g, function (m, i) { return i === 0 ? t.replace(/b/g, function () { return 'q'; }).length : t.match(/ab/g).length; }))); 
+              out.push(h(t.replace(/(a)(b)?(c)?(d)?(e)?(f)?(g)?(h)?(i)?(j)?(k)?/g, function () { return arguments.length + typeof arguments[11] + arguments[12]; })));
+              try { t.replace(/a/g, function (m, i) { if (i > 20) throw new Error('at ' + i); return ''; }); } catch (x) { out.push(x.message); }
+              out.push(JSON.stringify([{ a: [1] }, { a: 2 }, { a: 3 }])); print(out.join('\n'));"##,
+        spec: None,
+    },
+    // ---- array-dense-copy ----
+    Case {
+        path: "array-dense-copy",
+        name: "slice, concat, splice, reverse and spread on each kind, with later stores",
+        src: "var out = [], o = {}, L = {\n\
+                i: [1, 2, 3], d: [1.5, -0, NaN, 7], e: ['a', o, null, undefined, 4n], z: [], b: [true, 1, 2.5] };\n\
+              function t(v) { return Object.is(v, -0) ? '-0' : typeof v === 'bigint' ? v + 'n' : typeof v === 'object' ? (v === o ? 'o' : String(v)) : typeof v === 'string' ? '\"' + v + '\"' : String(v); }\n\
+              function s(a) { var r = []; for (var i = 0; i < a.length; i++) r.push(i in a ? t(a[i]) : '_'); return a.length + '[' + r.join(' ') + ']'; }\n\
+              for (var k in L) {\n\
+                var a = L[k]; out.push(k, s(a.slice()), s(a.slice(1)), s(a.slice(-2, -1)), s(a.slice(5)), s([...a]), s(Array.of(...a)));\n\
+                for (var m in L) { var c = a.concat(L[m]); out.push(s(c)); c.push(0.5); c[c.length] = 'p'; c[c.length + 1] = 1; out.push(s(c)); }\n\
+                out.push(s(a.concat(9, L.d, 'x', L.i)), s(a.slice().reverse()), s([].concat(a, a, a, a)));\n\
+                var p = a.slice(), q = p.splice(1, 2); q.push(1.25); out.push(s(p), s(q));\n\
+              }\n\
+              var x = [1, 2, 3].slice(); x[0] = 1.5; x.push('s'); out.push(s(x));\n\
+              var y = [1.5, 2.5].slice(0); y[1] = o; out.push(s(y)); var w = [2, 4].concat([1.5]); w[0] = 7; out.push(s(w), s(w.slice(0, 1).concat([3])));\n\
+              var big = []; for (var i = 0; i < 5000; i++) big.push(i % 7 ? i : i + 0.5);\n\
+              var g = big.concat(big, ['e'], big); out.push(g.length, g[4999], g[5000], g[10000], g[15000], big.slice().reverse()[1], [...big].length, Math.max(...big));\n\
+              print(out.join('\\n'));",
+        spec: None,
+    },
+    Case {
+        path: "array-dense-copy",
+        name: "holes, index keys on the prototypes, DICTIONARY, levels, proxies, array-likes",
+        src: "var out = [], h = [1, , 3, , , 'x', , 8], hd = [1.5, 2.5, 3.5, 4.5]; delete hd[1];\n\
+              function s(a) { var r = []; for (var i = 0; i < a.length; i++) r.push(Object.hasOwn(a, i) ? String(a[i]) : '_'); return a.length + '[' + r.join(' ') + ']'; }\n\
+              function all(a) { out.push(s(a.slice()), s(a.slice(1, 6)), s(a.concat(a, [2])), s([0].concat(a)), s([...a]), s(a.slice().reverse()), s(a.slice().splice(1, 4))); }\n\
+              all(h); all(hd); Array.prototype[1] = 'P'; Object.prototype[4] = 'Q'; all(h); all(hd); delete Array.prototype[1]; delete Object.prototype[4];\n\
+              var dic = [1, 2, 3]; dic[100000] = 4; out.push(dic.slice(0, 5).length, dic.slice(99999).length, dic.concat(1).length, [1].concat(dic)[100001], [].concat([7], dic).length);\n\
+              all(Object.freeze([1, 2])); all(Object.seal(['a', 'b'])); all(Object.preventExtensions([1.5, 2]));\n\
+              for (var f of [Object.freeze, Object.seal, Object.preventExtensions]) { var l = f([1, 2, 3]); try { l.reverse(); out.push(s(l)); } catch (e) { out.push(e.name, s(l)); } }\n\
+              var ro = [1, 2, 3]; Object.defineProperty(ro, 'length', { writable: false }); out.push(s(ro.slice(1)), s(ro.concat(4))); ro.reverse(); out.push(s(ro));\n\
+              var ac = [1, 2, 3]; Object.defineProperty(ac, 1, { get: function () { out.push('get'); ac.length = 1; return 'g'; }, configurable: true });\n\
+              out.push(s(ac.slice())); out.push(ac.length);\n\
+              var log = [], px = new Proxy([1, , 3], { has: function (t, k) { log.push('h' + String(k)); return k in t; }, get: function (t, k) { log.push('g' + String(k)); return t[k]; } });\n\
+              out.push(s([0].concat(px)), s(Array.prototype.slice.call(px, 1)), log.join());\n\
+              var al = { length: 3, 0: 'a', 2: 'c' }; out.push(s(Array.prototype.slice.call(al)), s([].concat(al)).length, s(Array.prototype.concat.call('ab', [1])).length);\n\
+              al[Symbol.isConcatSpreadable] = true; out.push(s([1].concat(al, [2])));\n\
+              var ns = [1, 2]; ns[Symbol.isConcatSpreadable] = false; out.push([0].concat(ns, [3]).length, [0].concat(ns)[1] === ns);\n\
+              print(out.join('\\n'));",
+        spec: None,
+    },
+    Case {
+        path: "array-dense-copy",
+        name: "species, a constructor of its own, and user code that changes the source",
+        src: "var out = [], log = [];\n\
+              class S extends Array { constructor(...a) { super(...a); log.push('new ' + a.join()); } }\n\
+              var s = S.of(1, 2, 3), r = s.slice(1); out.push(r instanceof S, r.join(), s.concat([4]).join(), s.splice(0, 2).length, log.join('|')); log = [];\n\
+              var a = [1, 2, 3]; a.constructor = { [Symbol.species]: function (n) { log.push('species ' + n); return this_; } };\n\
+              var this_ = [9, 9, 9, 9, 9]; out.push(a.slice(1).join(), this_.length, log.join()); this_ = { length: 0 }; var t = a.concat([4, 5]); out.push(t === this_, t.length, t[4]);\n\
+              this_ = Object.freeze([]); try { a.slice(0); } catch (e) { out.push(e.name); }\n\
+              this_ = a; a.constructor[Symbol.species] = function () { return a; }; out.push(a.slice(1).join(), a.join());\n\
+              var ad = Object.defineProperty([1, 2], 'constructor', { get: function () { log.push('ctor'); return undefined; } }); log = []; out.push(ad.slice().join(), log.join());\n\
+              var old = Array.prototype.constructor; Array.prototype.constructor = { [Symbol.species]: null }; out.push([1, 2].slice(1).join()); Array.prototype.constructor = old;\n\
+              var d = Object.getOwnPropertyDescriptor(Array, Symbol.species); Object.defineProperty(Array, Symbol.species, { get: function () { log.push('sp'); return S; }, configurable: true });\n\
+              out.push([1, 2].slice(1) instanceof S, [1].concat(2) instanceof S); Object.defineProperty(Array, Symbol.species, d); out.push(log.join());\n\
+              var c = [1, 2, 3, 4]; out.push(c.slice({ valueOf: function () { c.length = 2; return 0; } }).length, c.length);\n\
+              var e = [1, 2, 3]; Object.defineProperty(e, Symbol.isConcatSpreadable, { get: function () { e.push(4); return true; } }); out.push([0].concat(e, e).join());\n\
+              var f = [1, 2]; f.push(f); out.push(f.concat(f).length, f.slice(2)[0] === f); var self = [1, 2, 3]; out.push(self.concat(self, self).join());\n\
+              var P = [1, 2, 3], kid = Object.create(P); P.reverse(); out.push(kid[0], P.slice().join(), kid.length);\n\
+              var it = [1, 2, 3]; it[Symbol.iterator] = function* () { yield 7; }; out.push([...it].join(), Math.max(...it));\n\
+              var sub = Object.setPrototypeOf([1, , 2], Object.create(Array.prototype, { 1: { value: 'I' } })); out.push([...sub].join(), sub.slice().join(), sub.concat([]).join());\n\
+              try { Array.prototype.concat.call({ length: 2 ** 53 - 1, [Symbol.isConcatSpreadable]: true, get 0() { throw new RangeError('stop'); } }); } catch (x) { out.push(x.name); }\n\
+              print(out.join('\\n'));",
+        spec: None,
+    },
+    // ---- call-spread ----
+    Case {
+        path: "call-spread",
+        name: "receivers, callee kinds, argument counts and element kinds",
+        src: "var out = [], o = { n: 'o' }; function t(v) { return Object.is(v, -0) ? '-0' : v === globalThis ? 'G' : v === o ? 'o' : typeof v + ':' + String(v); }\n\
+              function sl() { return t(this) + arguments.length + '[' + Array.prototype.map.call(arguments, t).join(' ') + ']'; }\n\
+              var st = (function () { 'use strict'; return function (a, b = 'D', ...r) { return t(this) + t(a) + t(b) + r.length + '[' + r.map(t).join(' ') + ']'; }; })();\n\
+              var L = [[], [1], [1.5, -0, NaN], ['a', o, null, undefined, '4'], [, 1, , 2], [true, 1, 2.5, , ]], big = []; for (var i = 0; i < 700; i++) big.push(i);\n\
+              o.sl = sl; o.st = st; var bound = sl.bind(o, 'B'), px = new Proxy(st, {}), arrow = (...a) => a.length + ':' + a.map(t).join();\n\
+              class K { constructor() {} static s(...a) { return this === K && a.length; } #p(...a) { return a.length + t(a[0]); } go(x) { return this.#p(...x) + this.#p(0, ...x); } }\n\
+              class S extends K { go(x) { return super.go(...[x]) + 's'; } }\n\
+              for (var x of L) {\n\
+                out.push(sl(...x), st(...x), sl(7, ...x), st(7, 8, 9, ...x), sl(...x, 9), sl(...x, ...x), o.sl(...x), o.st(1, ...x), bound(...x), px(...x), arrow(...x), arrow(0, ...x));\n\
+                out.push(sl.call(...x), sl.apply(o, [...x]), 'p'.concat(...x), Math.max(...x), String.fromCharCode(65, ...x).length, [].concat(...x).length, K.s(...x), new K().go(x), new S().go(x), new Array(...x).length);\n\
+                String.prototype.q = sl; Number.prototype.q = st; out.push('p'.q(...x).slice(0, 9), (5).q(...x)); (function () { out.push(arguments.length + sl(...arguments)); })(...x);\n\
+              }\n\
+              out.push(sl(...big).length, Math.max(...big), arrow(...big, ...big).length, o.st(...big).length);\n\
+              function* g(...a) { yield* a; } out.push([...g(...L[3])].map(t).join(), (async (...a) => a)(...L[1]) instanceof Promise);\n\
+              for (var f of [K, 5, undefined, {}]) try { f(...L[1]); out.push('no'); } catch (e) { out.push(e.name + e.message); }\n\
+              function deep(n, ...r) { return n ? deep(n - 1, ...r, n) : r.length; } out.push(deep(12, 1, 2));\n\
+              var a = [1, 2]; function eat(x, y) { a.length = 0; return x + y + arguments.length; } out.push(eat(...a), a.length); a = [1, 2, 3]; out.push(Array.prototype.push.call(a, ...a), a.join());\n\
+              print(out.join('\\n'));",
+        spec: None,
+    },
+    Case {
+        path: "call-spread",
+        name: "a patched @@iterator or next, own properties, other prototypes and array-likes",
+        src: "var out = [], A = Array.prototype, V = A[Symbol.iterator], I = Object.getPrototypeOf([][Symbol.iterator]()), N = I.next, D = Object.getOwnPropertyDescriptor(A, Symbol.iterator);\n\
+              function f() { return arguments.length + '[' + A.join.call(arguments) + ']'; } function r(n, x) { try { out.push(n + f(...x) + f(0, ...x) + '|' + [...x].join() + '|' + Math.min(...x)); } catch (e) { out.push(n + e.name + ': ' + e.message); } }\n\
+              var a = [1, 2, 3]; r('plain', a);\n\
+              A[Symbol.iterator] = function () { out.push('it'); return V.call(this); }; r('wrap', a); A[Symbol.iterator] = V; r('back', a);\n\
+              Object.defineProperty(A, Symbol.iterator, { get: function () { out.push('get ' + (this === a)); return V; }, configurable: true }); r('getter', a); Object.defineProperty(A, Symbol.iterator, D);\n\
+              I.next = function () { var s = N.call(this); if (!s.done) s.value *= 2; return s; }; r('next', a); I.next = N;\n\
+              Object.defineProperty(I, 'next', { get: function () { out.push('gn'); return N; }, configurable: true }); r('getnext', a); Object.defineProperty(I, 'next', { value: N, writable: true, configurable: true }); r('again', a);\n\
+              delete I.next; r('nonext', a); I.next = N; delete A[Symbol.iterator]; r('noit', a); Object.defineProperty(A, Symbol.iterator, D);\n\
+              var own = [1, 2]; own[Symbol.iterator] = function* () { yield 7; yield 8; }; r('own', own); var x = [1, 2]; x.p = 1; r('named', x); x[Symbol.iterator] = undefined; r('undef', x);\n\
+              class S extends Array { *[Symbol.iterator]() { yield 's'; } } r('sub', S.of(1, 2)); class T extends Array {} r('sub2', T.of(1, 2)); r('null', Object.setPrototypeOf([1], null)); r('frozen', Object.freeze([4, 5]));\n\
+              r('str', 'a\\u{1F600}b'); r('set', new Set([3, 4])); r('args', (function () { return arguments; })(5, 6)); r('obj', { length: 1, 0: 1 }); r('num', 5); r('undefined', undefined); r('nullv', null);\n\
+              A[1] = 'P'; r('hole', [0, , 2]); delete A[1]; var g = [1, , 3]; Object.defineProperty(g, 1, { get: function () { g.push(9); return 'G'; }, configurable: true }); r('grow', g);\n\
+              var dic = [1, 2]; dic[3000] = 1; dic.length = 2; r('dict', dic); r('px', new Proxy([1, 2], {}));\n\
+              print(out.join('\\n'));",
+        spec: None,
+    },
     // ---- array-dense-set (R39 A-3 HH-10 B-1) ----
     Case {
         path: "array-dense-set",
@@ -3363,14 +3688,43 @@ fn hits_of(h: &Hits, id: &str) -> u64 {
 /// has a vector, the cold forward (the call that makes the vector, and `big` after its
 /// change: a double list), the host apply and its spec steps (a primitive `this`, and a hole
 /// that reads `Array.prototype` after the second change), and the forward of 40 arguments.
-const STRESS_FORMS: &[(&str, &[(&str, &str)])] = &[(
-    "the T0 forward: packed Arrays in a loop",
-    &[
-        ("i < 300", "i < 60"),
-        ("i == 150", "i == 30"),
-        ("i == 200", "i == 40"),
-    ],
-)];
+const STRESS_FORMS: &[(&str, &[(&str, &str)])] = &[
+    (
+        "the T0 forward: packed Arrays in a loop",
+        &[
+            ("i < 300", "i < 60"),
+            ("i == 150", "i == 30"),
+            ("i == 200", "i == 40"),
+        ],
+    ),
+    (
+        "split by a string, by the empty string, with limits, and more than 64 pieces",
+        &[("STEP = 1", "STEP = 41")],
+    ),
+    (
+        "replace and replaceAll with a string pattern",
+        &[("STEP = 1", "STEP = 41")],
+    ),
+    (
+        "each operation on patterns, flags and subjects: the result, lastIndex, the static values",
+        &[("STEP = 17", "STEP = 431")],
+    ),
+    (
+        "63 to 129 matches: empty ones, code points, captures, templates, functions, names",
+        &[("STEP = 3", "STEP = 67")],
+    ),
+    (
+        "user code that changes the RegExp or its prototype between the steps",
+        &[("STEP = 1", "STEP = 7")],
+    ),
+    (
+        "receivers, callee kinds, argument counts and element kinds",
+        &[
+            ("i < 700", "i < 80"),
+            ("(var x of L)", "(var x of [L[0], L[2], L[4]])"),
+        ],
+    ),
+];
 
 /// Whether case `c` of row `p` has a GC stress run: a Switch row's case, except a stack
 /// overflow case (it fills the VM stack, and each collection would scan it).

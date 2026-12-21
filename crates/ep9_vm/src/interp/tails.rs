@@ -236,10 +236,10 @@ mod tests {
         unit("", vec![s.finish(), b.finish().unwrap()])
     }
 
-    /// M8-P3 LEVER-6: the x86-64 `ForInPrepare` fast body leaves a key array whose length is
-    /// not an int32 (2^31 or more) to its cold body, which finishes it as the fast body does:
-    /// the same key count (the length as a wrapped int32, as before) and the same ForIn record.
-    /// A short array runs the fast body on every target.
+    /// M8-P3 LEVER-6: the `ForInPrepare` fast body leaves a key array whose length is not an
+    /// int32 (2^31 or more) to its cold body, which finishes it as the fast body does: the same
+    /// key count (the length as a wrapped int32, as before) and the same ForIn record. A short
+    /// array runs the fast body, except on x86-64, where the cold body does every array.
     #[test]
     fn a_long_for_in_key_array_finishes_in_the_cold_body() {
         for &d in Dispatch::ALL {

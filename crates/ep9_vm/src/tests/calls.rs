@@ -1982,9 +1982,9 @@ fn run_property(
 /// A host callee of `CallProperty0`, `CallProperty1` and `CallProperty2` with a receiver that
 /// is not a FUNCTION (a string, an int32, an object) takes `slow::call_property`: the same
 /// receiver, arguments and result as the general path (the fast paths off), and one hit per
-/// call. The calls it refuses take `slow::call` with the same result: a `Wide` call (an
-/// argument register above 127), a FUNCTION receiver (the forward test of `host_entry`, which
-/// counts it), and a bytecode callee (no host entry at all).
+/// call, also for a `Wide` call (an argument register above 127). The calls it refuses take
+/// `slow::call` with the same result: a FUNCTION receiver (the forward test of `host_entry`,
+/// which counts it), and a bytecode callee (no host entry at all).
 #[test]
 fn a_host_method_call_takes_the_fixed_property_path_in_each_arity() {
     fn make() -> VerifiedUnit {
@@ -2054,10 +2054,10 @@ fn a_host_method_call_takes_the_fixed_property_path_in_each_arity() {
             assert_eq!(on.1.len(), want.len() + 2, "{label}");
             assert_eq!(on.1[want.len() + 1], "9", "{label}");
             assert_eq!((&on.0, &on.1), (&off.0, &off.1), "{label}");
-            // On: 5 property calls take the path; host entries: those 5, the FUNCTION
+            // On: 6 property calls take the path; host entries: those 6, the FUNCTION
             // receiver call and 8 prints. Off: none.
-            assert_eq!((on.3, off.3), (5, 0), "{label}");
-            assert_eq!((on.2, off.2), (5 + 1 + 8, 0), "{label}");
+            assert_eq!((on.3, off.3), (6, 0), "{label}");
+            assert_eq!((on.2, off.2), (6 + 1 + 8, 0), "{label}");
         }
     }
 }
@@ -3030,10 +3030,10 @@ fn run_char_code(
 
 /// The arm tests the callee by its host function, not by its name: the builtin under the name
 /// `cc` takes the arm for a SEQ string (Latin-1 and UTF-16) and a flattened rope with an int32
-/// index in range, and gives the builtin's result. A rope that is not flattened yet, an index
-/// out of range, a negative index, a double index, a receiver that is not a string, a `Wide`
-/// call and another host function named `charCodeAt` take the base steps with the builtin's
-/// result. With the arm off (`call::CHAR_CODE_ARM_OFF`) and with the fast paths off, no call
+/// index in range, also in a `Wide` call, and gives the builtin's result. A rope that is not
+/// flattened yet, an index out of range, a negative index, a double index, a receiver that is
+/// not a string and another host function named `charCodeAt` take the base steps with the
+/// builtin's result. With the arm off (`call::CHAR_CODE_ARM_OFF`) and with the fast paths off, no call
 /// takes the arm, and the output is the same.
 #[test]
 fn the_char_code_arm_tests_the_builtin_not_its_name() {
@@ -3103,12 +3103,11 @@ fn the_char_code_arm_tests_the_builtin_not_its_name() {
             let s = run_char_code(make, d, stress, true, true, None);
             assert!(s.0.is_ok(), "{label}: {:?}", s.0);
             assert_eq!(s.1, want, "{label}");
-            // The arm: calls 1, 2 and 10. The base steps' host calls: 3-7 and 9 (8, the Wide
-            // call, takes `slow::call`); with the arm off also 1, 2 and 10; with the fast paths
-            // off none.
+            // The arm: calls 1, 2, 8 (the Wide call) and 10. The base steps' host calls: 3-7
+            // and 9; with the arm off all 10; with the fast paths off none.
             for (arm, on, hits) in [
-                (true, true, (3, 6)),
-                (false, true, (0, 9)),
+                (true, true, (4, 6)),
+                (false, true, (0, 10)),
                 (true, false, (0, 0)),
             ] {
                 let r = run_char_code(make, d, stress, on, arm, None);

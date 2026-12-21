@@ -34,7 +34,7 @@
 //! copy) and does not poll. A loop that allocates a JS string per pass (split, replaceAll) or
 //! that can run to 2^53 - 1 (String.raw) calls `Cx::poll_interrupt` once per pass
 //! (M2-P2-POLL). A search (StringIndexOf and the lastIndexOf scan) costs up to length ×
-//! search length, so it polls once per 256 code units compared (`SearchWork`), counting a
+//! search length, so it polls once per 256 code units compared (`Cx::string_index_of`), counting a
 //! candidate whose first unit differs as 1 unit.
 //!
 //! Owner of the templates: P3-BLTB (see `TEMPLATES.md`). Ids are append-only: definition `i`
@@ -341,99 +341,6 @@ fn clamp(n: f64, len: usize) -> usize {
     } else {
         n as usize
     }
-}
-
-/// Code units a search compares per interrupt budget unit (M2-P2-POLL).
-const SEARCH_POLL_UNITS: usize = 256;
-
-/// The work count of one string search: [`SearchWork::add`] takes one interrupt budget unit
-/// (`Cx::poll_interrupt`) per [`SEARCH_POLL_UNITS`] code units compared, so a search that
-/// costs length × length still stops when the isolate terminates.
-#[derive(Default)]
-struct SearchWork(usize);
-
-impl SearchWork {
-    /// Counts `units` code units compared (at most [`SEARCH_POLL_UNITS`]) and polls each
-    /// time the count reaches [`SEARCH_POLL_UNITS`].
-    fn add<'s>(&mut self, cx: &mut Cx<'s>, units: usize) -> JsResult<()> {
-        debug_assert!(units <= SEARCH_POLL_UNITS);
-        self.0 += units;
-        if self.0 >= SEARCH_POLL_UNITS {
-            self.0 -= SEARCH_POLL_UNITS;
-            cx.poll_interrupt()?;
-        }
-        Ok(())
-    }
-}
-
-/// Whether the substring of `string` from `at` to `at + search.len()` is `search` (it must
-/// fit) and its first code unit already matched. It is compared in chunks of
-/// [`SEARCH_POLL_UNITS`] code units, each counted in full in `work`.
-fn matches_at<'s>(
-    cx: &mut Cx<'s>,
-    string: &[u16],
-    search: &[u16],
-    at: usize,
-    work: &mut SearchWork,
-) -> JsResult<bool> {
-    for (k, chunk) in search.chunks(SEARCH_POLL_UNITS).enumerate() {
-        work.add(cx, chunk.len())?;
-        let start = at + k * SEARCH_POLL_UNITS;
-        if string[start..start + chunk.len()] != *chunk {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
-/// StringIndexOf ( string, searchValue, fromIndex ) (§6.1.4.1), on code units already
-/// copied out (split, replace, replaceAll). indexOf, includes and lastIndexOf search the
-/// strings' own code units with no copy (`Cx::string_index_of`, `Cx::string_last_index_of`:
-/// a SIMD first-unit scan, the same poll count), and `units` copies with one bulk copy
-/// (`Cx::push_code_units`; OXC-PERF wave 2). `None` for "not found" (the spec's -1). The candidates are found
-/// by a scan for the first code unit, at most [`SEARCH_POLL_UNITS`] positions per pass, each
-/// position counted as 1 unit; polls per [`SEARCH_POLL_UNITS`] code units ([`SearchWork`]);
-/// `Err` only when the isolate terminates.
-fn string_index_of<'s>(
-    cx: &mut Cx<'s>,
-    string: &[u16],
-    search: &[u16],
-    from: usize,
-) -> JsResult<Option<usize>> {
-    // 1. Let len be the length of string.
-    let len = string.len();
-    // 2. If searchValue is the empty String and fromIndex ≤ len, return fromIndex.
-    let Some(&first) = search.first() else {
-        return Ok((from <= len).then_some(from));
-    };
-    // 3. Let searchLen be the length of searchValue.
-    let search_len = search.len();
-    // 4. For each integer i such that fromIndex ≤ i ≤ len - searchLen, in ascending order, do
-    //    a. Let candidate be the substring of string from i to i + searchLen.
-    //    b. If candidate is searchValue, return i.
-    // 5. Return not-found.
-    if from >= len || search_len > len - from {
-        return Ok(None);
-    }
-    let mut work = SearchWork::default();
-    let (mut i, last) = (from, len - search_len);
-    while i <= last {
-        let end = (last + 1).min(i + SEARCH_POLL_UNITS);
-        let Some(d) = string[i..end].iter().position(|&u| u == first) else {
-            work.add(cx, end - i)?;
-            i = end;
-            continue;
-        };
-        if d > 0 {
-            work.add(cx, d)?;
-        }
-        i += d;
-        if matches_at(cx, string, search, i, &mut work)? {
-            return Ok(Some(i));
-        }
-        i += 1;
-    }
-    Ok(None)
 }
 
 /// The well-known symbol `Symbol.<name>`, read from `%Symbol%` (its own property is

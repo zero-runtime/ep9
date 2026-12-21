@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::run_both;
+use common::{on_big_stack, run, run_both};
 
 fn lines(v: &[&str]) -> Result<Vec<String>, String> {
     Ok(v.iter().map(|s| s.to_string()).collect())
@@ -998,4 +998,27 @@ fn termination_stops_the_dense_fast_paths() {
             "{call}: hits off"
         );
     }
+}
+
+/// A recursion through a spread call ends with the RangeError of a full stack (CALL-SPREAD: the
+/// frame push of a bytecode callee, and of a host callee that calls back).
+#[test]
+fn a_spread_recursion_ends_with_a_range_error() {
+    let started = std::time::Instant::now();
+    let src = "var n = 0; function f(...r) { n++; return f(...r); }\n\
+               function g(...r) { n++; return [1].map(() => g(...r)); }\n\
+               for (const h of [f, g, (...r) => Reflect.apply(...[f, null, r])]) {\n\
+                 n = 0; try { h(1, 2, 3); } catch (e) { print(e.name, n > 50); }\n\
+               }\n\
+               print(Math.max(...[1, 2]), f.length);";
+    assert_eq!(
+        on_big_stack(move || run(src, false)),
+        lines(&[
+            "RangeError true",
+            "RangeError true",
+            "RangeError true",
+            "2 0"
+        ])
+    );
+    assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
 }

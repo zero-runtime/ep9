@@ -8,8 +8,7 @@ use core::cmp::Ordering;
 use ep9_vm::{Args, Cx, JsResult, JsString, Local};
 
 use super::{
-    MAX_LENGTH, clamp, new_str, pattern::is_reg_exp, push_units, this_string, to_units, units,
-    units_range,
+    MAX_LENGTH, clamp, new_str, pattern::is_reg_exp, this_string, to_units, units, units_range,
 };
 
 /// String.prototype.at ( index ) (§22.1.3.1).
@@ -114,16 +113,16 @@ pub(super) fn concat<'s>(
     // 2. Let S be ? ToString(O).
     let s = this_string(cx, this, "concat")?;
     // 3. Let R be S.
-    let mut r = units(cx, s)?;
+    let mut r = s;
     // 4. For each element next of args, do
     for next in args.iter() {
         //    a. Let nextString be ? ToString(next).
-        let next_string = to_units(cx, next)?;
+        let next_string = cx.to_string(next)?;
         //    b. Set R to the string-concatenation of R and nextString.
-        push_units(cx, &mut r, &next_string)?;
+        r = cx.string_concat(r, next_string)?;
     }
     // 5. Return R.
-    new_str(cx, &r)
+    Ok(r.value())
 }
 
 /// Steps 3-4 of endsWith, includes and startsWith: ? IsRegExp(searchString), a TypeError if

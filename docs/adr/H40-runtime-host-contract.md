@@ -88,7 +88,7 @@ A cite with no mark is M (read in the file).
 |---|---|---|
 | [P07] | The loop phases and the job order | `docs/plan/07-runtime.md:18-19` |
 | [P07] | The host hooks the runtime needs, and which are built | `docs/plan/07-runtime.md:36-48` |
-| [H20] | `Local` is stack-only (R2); part 2 takes appends as a fill; `IsolateConfig` and its pub fields are in the core | `docs/adr/H20-builtin-abi.md:128`, `:89`, `:88` |
+| [H20] | `Local` is stack-only (R2); part 2 takes appends as a fill; `IsolateConfig` and its pub fields are in the core | `docs/adr/H20-builtin-abi.md:129`, `:89`, `:88` |
 | [H10] | `Global<T>` is the precise root of the embedder and the runtime | `docs/adr/H10-rooting.md:23`, `:32` |
 | [code] | The checkpoint runs promise jobs, ClearKeptObjects and FinalizationRegistry cleanup; a throwing job leaves the rest queued | `crates/ep9_vm/src/abi/jobs.rs:200`, `:210-211` |
 | [code] | `ep9_vm` exports no `Global` type; `ep9_heap` has the handle table | `crates/ep9_vm/src/lib.rs:147-173`; `crates/ep9_heap/src/heap.rs:1294` |
