@@ -25,11 +25,14 @@
 //! when the pattern is an Object (ecma262 PR 3009, test262 `cstm-*-on-*-primitive.js`); V8 in
 //! node 24 still reads it from a primitive's prototype. ep9 follows the spec.
 
-use ep9_vm::{Args, Cx, JsArray, JsObject, JsResult, Local, WellKnownSymbol};
+use ep9_vm::{
+    Args, Cx, JsObject, JsResult, JsStr, JsString, JsonText, Local, RegExpUse, WellKnownSymbol,
+};
 
-use super::{new_str, push_units, string_index_of, this_string, to_units, units};
-use crate::array::index_key;
+use super::{MAX_LENGTH, push_units, this_string, to_units, units};
+use crate::regexp::fast::{self, Pieces};
 pub(crate) use crate::regexp::is_reg_exp;
+use crate::regexp::{flag, match_all_string, push_flat_slice, replace_string};
 
 /// GetMethod ( V, P ) (§7.3.11) for an object `V` and the well-known symbol `w`
 /// (`Symbol.<name>`): `None` for undefined or null.
@@ -215,49 +218,44 @@ pub(crate) fn get_substitution<'s>(
     Ok(())
 }
 
-/// The replacement for a match at `position`: ToString(Call(replaceValue, undefined,
-/// «searchString, 𝔽(position), string»)) when it is a function, else GetSubstitution.
-/// Appended to `result`.
-struct Replacer<'s> {
-    /// The replace function, or `None` for a template.
-    function: Option<Local<'s>>,
-    /// The template (ToString(replaceValue)) when `function` is `None`.
-    template: Vec<u16>,
-    /// searchString and string as JS values, the function's arguments.
-    search_value: Local<'s>,
-    string_value: Local<'s>,
+/// The replaceValue of replace and replaceAll with a String pattern.
+enum Replacer<'s> {
+    /// A function: ToString(Call(replaceValue, undefined, «searchString, 𝔽(position),
+    /// string»)).
+    Function(Local<'s>),
+    /// ToString(replaceValue) with no "$": GetSubstitution gives it as it is.
+    Text(Local<'s, JsString>),
+    /// A template for GetSubstitution, and the code units of string.
+    Template(Vec<u16>, Vec<u16>),
 }
 
 impl<'s> Replacer<'s> {
-    fn append(
+    /// The replacement for the match of `search` at `position` in `string`.
+    fn text(
         &self,
         cx: &mut Cx<'s>,
-        search: &[u16],
-        string: &[u16],
+        string: Local<'s, JsString>,
+        search: Local<'s, JsString>,
         position: usize,
-        result: &mut Vec<u16>,
-    ) -> JsResult<()> {
-        match self.function {
-            Some(f) => {
+    ) -> JsResult<Local<'s, JsString>> {
+        match self {
+            Replacer::Function(f) => {
                 let args = [
-                    self.search_value,
+                    search.value(),
                     Local::int32(position as i32),
-                    self.string_value,
+                    string.value(),
                 ];
-                let r = cx.call(f, Local::undefined(), &args)?;
-                let replacement = to_units(cx, r)?;
-                push_units(cx, result, &replacement)
+                let r = cx.call(*f, Local::undefined(), &args)?;
+                cx.to_string(r)
             }
-            None => get_substitution(
-                cx,
-                search,
-                string,
-                position,
-                &[],
-                None,
-                &self.template,
-                result,
-            ),
+            Replacer::Text(t) => Ok(*t),
+            Replacer::Template(template, all) => {
+                let end = position + cx.string_len(search);
+                let mut out = Vec::new();
+                let matched = &all[position..end];
+                get_substitution(cx, matched, all, position, &[], None, template, &mut out)?;
+                cx.new_string_utf16(&out)
+            }
         }
     }
 }
@@ -270,26 +268,27 @@ fn prepare<'s>(
     search_value: Local<'s>,
     replace_value: Local<'s>,
     name: &str,
-) -> JsResult<(Vec<u16>, Vec<u16>, Replacer<'s>)> {
+) -> JsResult<(Local<'s, JsString>, Local<'s, JsString>, Replacer<'s>)> {
     // 3. Let string be ? ToString(O).
-    let string_value = this_string(cx, this, name)?;
+    let string = this_string(cx, this, name)?;
     // 4. Let searchString be ? ToString(searchValue).
-    let search_string = cx.to_string(search_value)?;
+    let search = cx.to_string(search_value)?;
     // 5. Let functionalReplace be IsCallable(replaceValue).
     // 6. If functionalReplace is false, then
     //    a. Set replaceValue to ? ToString(replaceValue).
-    let (function, template) = if cx.is_callable(replace_value) {
-        (Some(replace_value), Vec::new())
-    } else {
-        (None, to_units(cx, replace_value)?)
+    if cx.is_callable(replace_value) {
+        return Ok((string, search, Replacer::Function(replace_value)));
+    }
+    let text = cx.to_string(replace_value)?;
+    let flat = cx.flatten(text)?;
+    let dollar = match cx.json_units(flat) {
+        JsStr::Latin1(b) => b.contains(&b'$'),
+        JsStr::Utf16(u) => u.contains(&u16::from(b'$')),
     };
-    let string = units(cx, string_value)?;
-    let search = units(cx, search_string)?;
-    let replacer = Replacer {
-        function,
-        template,
-        search_value: search_string.value(),
-        string_value: string_value.value(),
+    let replacer = if dollar {
+        Replacer::Template(units(cx, text)?, units(cx, string)?)
+    } else {
+        Replacer::Text(text)
     };
     Ok((string, search, replacer))
 }
@@ -302,6 +301,11 @@ pub(super) fn replace<'s>(
     _new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let (search_value, replace_value) = (args.get(0), args.get(1));
+    // (@@replace of an unmodified RegExp with no property step: `regexp::fast`)
+    let direct = fast::ask_for_string(cx, this, search_value, RegExpUse::Replace);
+    if let Some((rx, s, f)) = direct {
+        return replace_string(cx, rx, s, replace_value, Some(f));
+    }
     // 1. Let O be ? RequireObjectCoercible(this value).
     require_object_coercible(cx, this, "replace")?;
     // 2. If searchValue is an Object, then
@@ -316,14 +320,13 @@ pub(super) fn replace<'s>(
     // 3-6. (prepare)
     let (string, search, replacer) = prepare(cx, this, search_value, replace_value, "replace")?;
     // 7. Let searchLength be the length of searchString.
-    let search_length = search.len();
+    let search_length = cx.string_len(search);
     // 8. Let position be StringIndexOf(string, searchString, 0).
     // 9. If position is not-found, return string.
-    let Some(position) = string_index_of(cx, &string, &search, 0)? else {
-        return Ok(replacer.string_value);
+    let Some(position) = cx.string_index_of(string, search, 0)? else {
+        return Ok(string.value());
     };
     // 10. Let preceding be the substring of string from 0 to position.
-    let mut result = string[..position].to_vec();
     // 11. Let following be the substring of string from position + searchLength.
     // 12. If functionalReplace is true, then
     //     a. Let replacement be ? ToString(? Call(replaceValue, undefined, « searchString,
@@ -333,11 +336,14 @@ pub(super) fn replace<'s>(
     //     b. Let captures be a new empty List.
     //     c. Let replacement be ! GetSubstitution(searchString, string, position, captures,
     //        undefined, replaceValue).
-    replacer.append(cx, &search, &string, position, &mut result)?;
+    let replacement = replacer.text(cx, string, search, position)?;
     // 14. Return the string-concatenation of preceding, replacement, and following.
-    push_units(cx, &mut result, &string[position + search_length..])?;
-    new_str(cx, &result)
+    let span = (position as u32, (position + search_length) as u32);
+    Ok(cx.string_splice(string, &[span], &[replacement])?.value())
 }
+
+/// The matches that replaceAll puts into its result in one step.
+const CHUNK: usize = 64;
 
 /// String.prototype.replaceAll ( searchValue, replaceValue ) (§22.1.3.20).
 pub(super) fn replace_all<'s>(
@@ -354,6 +360,15 @@ pub(super) fn replace_all<'s>(
         //    a. Let isRegExp be ? IsRegExp(searchValue).
         //    b. If isRegExp is true, then
         if is_reg_exp(cx, search_value)? {
+            // (an unmodified RegExp: steps i-iii read the flags with no property step, and
+            // step 2.c gives the builtin @@replace; `regexp::fast`)
+            let direct = fast::ask_for_string(cx, this, search_value, RegExpUse::Replace);
+            if let Some((rx, s, f)) = direct {
+                if f.flags() & flag::GLOBAL == 0 {
+                    return Err(cx.throw_type_error(REPLACE_ALL_NOT_GLOBAL));
+                }
+                return replace_string(cx, rx, s, replace_value, Some(f));
+            }
             //   i. Let flags be ? Get(searchValue, "flags").
             let flags = cx.get(o, "flags")?;
             //   ii. Perform ? RequireObjectCoercible(flags).
@@ -365,7 +380,7 @@ pub(super) fn replace_all<'s>(
             //   iii. If ? ToString(flags) does not contain "g", throw a TypeError exception.
             let flags = to_units(cx, flags)?;
             if !flags.contains(&u16::from(b'g')) {
-                return Err(cx.throw_type_error("replaceAll must be called with a global RegExp"));
+                return Err(cx.throw_type_error(REPLACE_ALL_NOT_GLOBAL));
             }
         }
         //    c. Let replacer be ? GetMethod(searchValue, @@replace).
@@ -378,7 +393,7 @@ pub(super) fn replace_all<'s>(
     // 3-6. (prepare)
     let (string, search, replacer) = prepare(cx, this, search_value, replace_value, "replaceAll")?;
     // 7. Let searchLength be the length of searchString.
-    let search_length = search.len();
+    let search_length = cx.string_len(search);
     // 8. Let advanceBy be max(1, searchLength).
     let advance_by = search_length.max(1);
     // 9. Let matchPositions be a new empty List.
@@ -388,39 +403,73 @@ pub(super) fn replace_all<'s>(
     //     b. Set position to StringIndexOf(string, searchString, position + advanceBy).
     // (the positions do not depend on the replacements, so each one is used as it is found)
     // 12. Let endOfLastMatch be 0.
-    let mut end_of_last_match = 0;
     // 13. Let result be the empty String.
-    let mut result = Vec::new();
-    // 14. For each element p of matchPositions, do
-    let mut next = string_index_of(cx, &string, &search, 0)?;
-    while let Some(p) = next {
-        // (one JS call or one string per pass, and no back edge)
-        cx.poll_interrupt()?;
-        //  a. Let preserved be the substring of string from endOfLastMatch to p.
-        push_units(cx, &mut result, &string[end_of_last_match..p])?;
-        //  b. If functionalReplace is true, then
-        //     i. Let replacement be ? ToString(? Call(replaceValue, undefined, « searchString,
-        //        𝔽(p), string »)).
-        //  c. Else,
-        //     i. Assert: replaceValue is a String.
-        //     ii. Let captures be a new empty List.
-        //     iii. Let replacement be ! GetSubstitution(searchString, string, p, captures,
-        //          undefined, replaceValue).
-        //  d. Set result to the string-concatenation of result, preserved, and replacement.
-        replacer.append(cx, &search, &string, p, &mut result)?;
-        //  e. Set endOfLastMatch to p + searchLength.
-        end_of_last_match = p + search_length;
-        next = string_index_of(cx, &string, &search, p + advance_by)?;
+    let mut next = cx.string_index_of(string, search, 0)?;
+    if next.is_none() {
+        return Ok(string.value());
     }
+    // 14. For each element p of matchPositions, do
+    //     a. Let preserved be the substring of string from endOfLastMatch to p.
+    //     b. If functionalReplace is true, then
+    //        i. Let replacement be ? ToString(? Call(replaceValue, undefined, « searchString,
+    //           𝔽(p), string »)).
+    //     c. Else,
+    //        i. Assert: replaceValue is a String.
+    //        ii. Let captures be a new empty List.
+    //        iii. Let replacement be ! GetSubstitution(searchString, string, p, captures,
+    //             undefined, replaceValue).
+    //     d. Set result to the string-concatenation of result, preserved, and replacement.
+    //     e. Set endOfLastMatch to p + searchLength.
     // 15. If endOfLastMatch < the length of string, then
     //     a. Set result to the string-concatenation of result and the substring of string from
     //        endOfLastMatch.
-    if end_of_last_match < string.len() {
-        push_units(cx, &mut result, &string[end_of_last_match..])?;
-    }
     // 16. Return result.
-    new_str(cx, &result)
+    // (the matches in chunks: a whole result of one chunk is made in one step)
+    let mut spans = [(0, 0); CHUNK];
+    let mut texts = [string; CHUNK]; // Locals on the native stack, which the collector scans
+    let mut result: Option<(JsonText, usize)> = None;
+    // The length of the result and the place in `string` after the last match found.
+    let (mut length, mut end) = (0, 0);
+    loop {
+        let mut n = 0;
+        while let Some(p) = next.filter(|_| n < CHUNK) {
+            // (one JS call or one string per pass, and no back edge)
+            cx.poll_interrupt()?;
+            texts[n] = replacer.text(cx, string, search, p)?;
+            // Step 14.d at this match: a result that is too long ends here, before the next
+            // call, and the texts of a chunk are never longer together than one string.
+            length += p - end + cx.string_len(texts[n]);
+            if length > MAX_LENGTH {
+                return Err(cx.throw_range_error("Invalid string length"));
+            }
+            end = p + search_length;
+            spans[n] = (p as u32, end as u32);
+            n += 1;
+            next = cx.string_index_of(string, search, p + advance_by)?;
+        }
+        let (spans, texts) = (&spans[..n], &texts[..n]);
+        if next.is_none() && result.is_none() {
+            return Ok(cx.string_splice(string, spans, texts)?.value());
+        }
+        let flat = cx.flatten(string)?;
+        let (out, end_of_last_match) = result.get_or_insert_with(|| (JsonText::new(), 0));
+        for (&(from, to), &text) in spans.iter().zip(texts) {
+            push_flat_slice(cx, out, flat, *end_of_last_match, from as usize)?;
+            let text = cx.flatten(text)?;
+            push_flat_slice(cx, out, text, 0, cx.string_len(text))?;
+            *end_of_last_match = to as usize;
+        }
+        if next.is_none() {
+            push_flat_slice(cx, out, flat, *end_of_last_match, cx.string_len(flat))?;
+            break;
+        }
+    }
+    let (result, _) = result.expect("more than one chunk");
+    Ok(cx.json_text_finish(result)?.value())
 }
+
+/// The error of step 2.b.iii of replaceAll.
+const REPLACE_ALL_NOT_GLOBAL: &str = "replaceAll must be called with a global RegExp";
 
 /// String.prototype.split ( separator, limit ) (§22.1.3.23).
 pub(super) fn split<'s>(
@@ -430,6 +479,12 @@ pub(super) fn split<'s>(
     _new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let (separator, limit) = (args.get(0), args.get(1));
+    // (@@split of an unmodified RegExp with no property step: `regexp::fast`)
+    if let Some((rx, s, f)) = fast::ask_for_string(cx, this, separator, RegExpUse::Split)
+        && let Some(r) = fast::split(cx, rx, s, limit, f)?
+    {
+        return Ok(r);
+    }
     // 1. Let O be ? RequireObjectCoercible(this value).
     require_object_coercible(cx, this, "split")?;
     // 2. If separator is an Object, then
@@ -448,84 +503,61 @@ pub(super) fn split<'s>(
         u32::MAX
     } else {
         cx.to_uint32(limit)?
-    } as usize;
+    };
     // 5. Let R be ? ToString(separator).
-    let r = to_units(cx, separator)?;
-    let array = cx.new_array();
+    let r = cx.to_string(separator)?;
     // 6. If lim = 0, then
     //    a. Return CreateArrayFromList(« »).
     if lim == 0 {
-        return Ok(array.value());
+        return Ok(cx.new_array().value());
     }
-    let mut count = 0u64;
+    let mut substrings = Pieces::new(cx, s, lim);
+    let size = cx.string_len(s);
     // 7. If separator is undefined, then
     //    a. Return CreateArrayFromList(« S »).
     if separator.is_undefined() {
-        let s = units(cx, s)?;
-        push(cx, array, &mut count, &s)?;
-        return Ok(array.value());
+        substrings.push(cx, Some((0, size)))?;
+        return substrings.finish(cx);
     }
     // 8. Let separatorLength be the length of R.
-    let separator_length = r.len();
-    let s = units(cx, s)?;
+    let separator_length = cx.string_len(r);
     // 9. If separatorLength = 0, then
     if separator_length == 0 {
         //    a. Let head be the substring of S from 0 to lim.
         //    b. Let codeUnits be a List consisting of the sequence of code units that are the
         //       elements of head.
         //    c. Return CreateArrayFromList(codeUnits).
-        for unit in s.iter().take(lim) {
-            push(cx, array, &mut count, core::slice::from_ref(unit))?;
+        for i in 0..size {
+            if substrings.push(cx, Some((i, i + 1)))? {
+                break;
+            }
         }
-        return Ok(array.value());
+        return substrings.finish(cx);
     }
     // 10. If S is the empty String, return CreateArrayFromList(« S »).
-    if s.is_empty() {
-        push(cx, array, &mut count, &s)?;
-        return Ok(array.value());
-    }
+    // (the loop below gives it: R is not empty, so it is not in S)
     // 11. Let substrings be a new empty List.
     // 12. Let i be 0.
     let mut i = 0;
     // 13. Let j be StringIndexOf(S, R, 0).
-    let mut j = string_index_of(cx, &s, &r, 0)?;
     // 14. Repeat, while j is not not-found,
-    while let Some(jj) = j {
+    while let Some(j) = cx.string_index_of(s, r, i)? {
         //  a. Let T be the substring of S from i to j.
         //  b. Append T to substrings.
-        push(cx, array, &mut count, &s[i..jj])?;
         //  c. If the number of elements in substrings is lim, return
         //     CreateArrayFromList(substrings).
-        if count == lim as u64 {
-            return Ok(array.value());
+        if substrings.push(cx, Some((i, j)))? {
+            return substrings.finish(cx);
         }
         //  d. Set i to j + separatorLength.
-        i = jj + separator_length;
+        i = j + separator_length;
         //  e. Set j to StringIndexOf(S, R, i).
-        j = string_index_of(cx, &s, &r, i)?;
     }
     // 15. Let T be the substring of S from i.
     // 16. Append T to substrings.
-    push(cx, array, &mut count, &s[i..])?;
+    substrings.push(cx, Some((i, size)))?;
     // 17. Return CreateArrayFromList(substrings).
-    Ok(array.value())
-}
-
-/// Appends a new string of `piece` at index `count` of the new array `array`
-/// (CreateDataPropertyOrThrow, as CreateArrayFromList does), and counts it.
-fn push<'s>(
-    cx: &mut Cx<'s>,
-    array: Local<'s, JsArray>,
-    count: &mut u64,
-    piece: &[u16],
-) -> JsResult<()> {
-    // (one string per pass, and no back edge)
-    cx.poll_interrupt()?;
-    let v = new_str(cx, piece)?;
-    let key = index_key(cx, *count);
-    cx.create_data_property_or_throw(array, key, v)?;
-    *count += 1;
-    Ok(())
+    substrings.finish(cx)
 }
 
 /// String.prototype.match ( regexp ) (§22.1.3.13).
@@ -535,6 +567,10 @@ pub(crate) fn match_<'s>(
     args: Args<'s>,
     _new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
+    // (@@match of an unmodified RegExp with no property step: `regexp::fast`)
+    if let Some((rx, s, f)) = fast::ask_for_string(cx, this, args.get(0), RegExpUse::Match) {
+        return fast::match_(cx, rx, s, f);
+    }
     matcher_call(cx, this, args.get(0), WellKnownSymbol::MATCH, "match")
 }
 
@@ -545,6 +581,10 @@ pub(crate) fn search<'s>(
     args: Args<'s>,
     _new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
+    // (@@search of an unmodified RegExp with no property step: `regexp::fast`)
+    if let Some((rx, s, _)) = fast::ask_for_string(cx, this, args.get(0), RegExpUse::Search) {
+        return fast::search(cx, rx, s);
+    }
     matcher_call(cx, this, args.get(0), WellKnownSymbol::SEARCH, "search")
 }
 
@@ -563,6 +603,15 @@ pub(crate) fn match_all<'s>(
         //  a. Let isRegExp be ? IsRegExp(regexp).
         //  b. If isRegExp is true, then
         if is_reg_exp(cx, regexp)? {
+            // (an unmodified RegExp: steps i-iii read the flags with no property step, and
+            // step 2.c gives the builtin @@matchAll; `regexp::fast`)
+            let direct = fast::ask_for_string(cx, this, regexp, RegExpUse::MatchAll);
+            if let Some((rx, s, f)) = direct {
+                if f.flags() & flag::GLOBAL == 0 {
+                    return Err(cx.throw_type_error(MATCH_ALL_NOT_GLOBAL));
+                }
+                return match_all_string(cx, rx, s, Some(f));
+            }
             //   i. Let flags be ? Get(regexp, "flags").
             let flags = cx.get(o, "flags")?;
             //   ii. Perform ? RequireObjectCoercible(flags).
@@ -574,9 +623,7 @@ pub(crate) fn match_all<'s>(
             //   iii. If ? ToString(flags) does not contain "g", throw a TypeError exception.
             let flags = to_units(cx, flags)?;
             if !flags.contains(&u16::from(b'g')) {
-                return Err(cx.throw_type_error(
-                    "String.prototype.matchAll called with a non-global RegExp argument",
-                ));
+                return Err(cx.throw_type_error(MATCH_ALL_NOT_GLOBAL));
             }
         }
         //  c. Let matcher be ? GetMethod(regexp, %Symbol.matchAll%).
@@ -595,6 +642,10 @@ pub(crate) fn match_all<'s>(
     let f = cx.get(rx, key)?;
     cx.call(f, rx, &[s.value()])
 }
+
+/// The error of step 2.b.iii of matchAll.
+const MATCH_ALL_NOT_GLOBAL: &str =
+    "String.prototype.matchAll called with a non-global RegExp argument";
 
 /// The steps of String.prototype.match and search (§22.1.3.13, §22.1.3.22; they differ only
 /// in the symbol `w`, `Symbol.<name>`).

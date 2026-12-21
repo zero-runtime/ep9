@@ -42,7 +42,8 @@ use crate::interp::{Done, Flow, St};
 use crate::runtime::{ErrorKind, Runtime};
 use crate::unit::FunctionInfo;
 use crate::{
-    construct_ic, feedback, ic, instance_ic, keyed_ic, kinds, literal_site, object, profile, regexp,
+    construct_ic, feedback, ic, instance_ic, keyed_ic, kinds, literal_site, object, profile,
+    property, regexp,
 };
 
 macro_rules! op {
@@ -139,8 +140,23 @@ pub(crate) fn fast_truthy(v: u64) -> Option<bool> {
     }
 }
 
-/// `l OP r` for numbers, or `None` for the cold path (other types, `**`, `%` and bitwise
-/// operators on doubles).
+/// ToInt32 (§7.1.6) of a number below 2^63 in magnitude: the low 32 bits of its integer part,
+/// with one conversion instruction. `None` (the cold path) for a larger one, an infinity and
+/// NaN. The bit operators of T0 read a double operand with it.
+#[inline(always)]
+fn low32(x: f64) -> Option<i32> {
+    const LIMIT: f64 = 9_223_372_036_854_775_808.0; // 2^63
+    if x.abs() < LIMIT {
+        // SAFETY: `x` is finite and its integer part is in the range of i64 (the test above; it
+        // is false for NaN). A checked cast (`as`) would test that range again.
+        Some(unsafe { x.to_int_unchecked::<i64>() } as i32)
+    } else {
+        None
+    }
+}
+
+/// `l OP r` for numbers, or `None` for the cold path (other types, `**`, `%` on doubles, and a
+/// bit operator with an operand that [`low32`] does not take).
 #[inline(always)]
 fn fast_binop(op: BinOp, l: u64, r: u64) -> Option<u64> {
     if is_i32(l) && is_i32(r) {
@@ -171,7 +187,16 @@ fn fast_binop(op: BinOp, l: u64, r: u64) -> Option<u64> {
         BinOp::Sub => Some(num(x - y)),
         BinOp::Mul => Some(num(x * y)),
         BinOp::Div => Some(num(x / y)),
-        _ => None,
+        // §6.1.6.1.9 to §6.1.6.1.19: ToInt32 of both (ToUint32 has the same 32 bits).
+        BinOp::BitOr => Some(int(low32(x)? | low32(y)?)),
+        BinOp::BitXor => Some(int(low32(x)? ^ low32(y)?)),
+        BinOp::BitAnd => Some(int(low32(x)? & low32(y)?)),
+        BinOp::Shl => Some(int(low32(x)?.wrapping_shl(low32(y)? as u32 & 31))),
+        BinOp::Sar => Some(int(low32(x)? >> (low32(y)? as u32 & 31))),
+        BinOp::Shr => Some(num(f64::from(
+            (low32(x)? as u32) >> (low32(y)? as u32 & 31),
+        ))),
+        BinOp::Mod | BinOp::Exp => None,
     }
 }
 
@@ -912,7 +937,7 @@ pub(crate) fn prefixed_fast<S: dsl::Scale, const RUN: bool>(st: &mut St<'_>, op:
 
 /// The cold block of `Wide` and `ExtraWide`: for [`prefix_runs_fast`] the cold body only (the
 /// fast body ran), for the rest of [`prefix_set`] `interp::tails::wide`, else the whole
-/// prefixed instruction (`interp::scaled::step`).
+/// prefixed instruction: its own function through the table of `interp::scaled::step`.
 #[inline(always)]
 fn scaled_cold<S: dsl::Scale>(st: &mut St<'_>) -> Done {
     // SAFETY: verified code: a prefix is followed by an opcode byte.
@@ -1379,7 +1404,13 @@ op!(BitwiseNot(st, s: FSlot) {
         st.acc = int(!i32_of(v));
         return Flow::Next;
     }
-    Flow::Cold
+    match number(v).and_then(low32) {
+        Some(x) => {
+            st.acc = int(!x);
+            Flow::Record(profile::Rec::new(s, profile::NUMBER_OPERAND))
+        }
+        None => Flow::Cold,
+    }
 } cold {
     profile::record_unary(st, s, st.acc);
     unary_cold(st, UnOp::BitNot)
@@ -1839,25 +1870,33 @@ op!(ForInEnumerate(st, receiver: R) { Flow::Cold } cold {
     let r = slow::for_in_enumerate(st.cx, st.fp, st.pc, o);
     st.result(r)
 });
-// v0: the key array is the cache type and the cache array (no enum caches yet).
+// The cache registers: the cache type (`property::for_in_type`: the receiver's shape if the key
+// array is a cached one, else the key array), the key array, the key count.
 op!(ForInPrepare(st, cache: R, s: FSlot) {
-    let keys = st.acc;
-    if !object::is_array(keys) {
+    // x86-64: the cold body ([`for_in_prepare_cold`]).
+    if cfg!(target_arch = "x86_64") || !for_in_prepare::<true>(st, cache) {
         return Flow::Cold;
     }
-    let Some(n) = for_in_len(keys) else { return Flow::Cold };
-    st.set_reg(cache, keys);
-    st.set_reg(cache.plus(1), keys);
-    st.set_reg(cache.plus(2), n);
-    Flow::Record(profile::Rec::new(s, profile::for_in_bits(keys)))
+    Flow::Record(profile::Rec::new(s, profile::for_in_bits(st.acc)))
 } cold {
     profile::record_for_in(st, s, st.acc);
     for_in_prepare_cold(st, cache)
 });
-op!(ForInNext(st, receiver: R, index: R, cache: R, s: FSlot) { Flow::Cold } cold {
+op!(ForInNext(st, receiver: R, index: R, cache: R, s: FSlot) {
+    let (ty, keys) = (st.reg(cache), st.reg(cache.plus(1)));
+    match property::for_in_next_cached(st.reg(receiver), ty, keys, st.reg(index)) {
+        // The first key took the cold body, which recorded this shape.
+        Some(k) => {
+            st.acc = k;
+            Flow::Next
+        }
+        None => Flow::Cold,
+    }
+} cold {
     profile::record_for_in_next(st, s, st.reg(receiver));
-    let (o, keys, i) = (st.reg(receiver), st.reg(cache.plus(1)), st.reg(index));
-    let r = slow::for_in_next(st.cx, st.fp, st.pc, o, keys, i);
+    let (o, ty, keys) = (st.reg(receiver), st.reg(cache), st.reg(cache.plus(1)));
+    let i = st.reg(index);
+    let r = slow::for_in_next(st.cx, st.fp, st.pc, o, (ty, keys), i);
     st.result(r)
 });
 op!(ForInStep(st, index: R) {
@@ -2667,8 +2706,8 @@ fn int32_mul(a: i32, b: i32) -> Option<i32> {
 //
 // - `LdaGlobalInsideTypeof` has the `LdaGlobal` form of M8-P1 X86-SHAPE2
 //   (`ic::load_global_fast`, `interp::tails::load_global`): 4 entry saves to 0.
-// - `ForInPrepare` leaves a key array with a long length to its cold body ([`for_in_len`],
-//   [`for_in_prepare_cold`]): 7 entry saves to 0.
+// - `ForInPrepare` leaves its work to its cold body ([`for_in_prepare_cold`]): 7 entry saves
+//   to 0.
 // - The x86-64 `call_fast` sets the accumulator to undefined first, not last. The `Call*`
 //   opcodes write it (`acc: Write`), and no `Call*` cold body reads it (`slow::call` reads
 //   its `acc` only as the `new.target` of a `Construct`, which does not use `call_fast`),
@@ -2678,40 +2717,40 @@ fn int32_mul(a: i32, b: i32) -> Option<i32> {
 //   `CallUndefinedReceiver2` 4 to 3; `CallProperty2` and `CallUndefinedReceiver` keep 6 and
 //   4).
 
-/// The key count of a `ForInPrepare` key array `keys` (an Array), as an int32 value. On
-/// x86-64 `None` for an array whose length is not an int32 (2^31 or more): the fast body
-/// sends it to its cold body, so it has no call of `object::array_len`'s cold part
-/// (`ForInPrepare` saved 7 registers on entry for that call). Other targets: always `Some`.
+/// The steps of `ForInPrepare` for the key array in the accumulator: the cache type
+/// (`property::for_in_type`), the key array and the key count as an int32 value go into the 3
+/// `cache` registers. False, with nothing changed, if the accumulator is no Array, or with `FAST`
+/// an Array whose length is not an int32 (2^31 or more; a call reads it).
 #[inline(always)]
-fn for_in_len(keys: u64) -> Option<u64> {
-    #[cfg(target_arch = "x86_64")]
-    {
-        let w = object::rd(object::cell(keys), object::arr::LENGTH);
-        is_i32(w).then(|| int(w as i32))
+fn for_in_prepare<const FAST: bool>(st: &mut St<'_>, cache: R) -> bool {
+    let keys = st.acc;
+    if !object::is_array(keys) {
+        return false;
     }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        Some(int(object::array_len(keys) as i32))
-    }
+    let n = if !FAST {
+        object::array_len(keys)
+    } else if is_i32(object::rd(object::cell(keys), object::arr::LENGTH)) {
+        object::array_len_dense(keys)
+    } else {
+        return false;
+    };
+    let (ty, n) = property::for_in_type(keys, n);
+    st.set_reg(cache, ty);
+    st.set_reg(cache.plus(1), keys);
+    st.set_reg(cache.plus(2), int(n as i32));
+    true
 }
 
-/// The cold body of `ForInPrepare` after its record. On x86-64 the fast body also leaves a
-/// key array with a long length here ([`for_in_len`]): this does what the fast body does
-/// (the record ran already: `profile::record_for_in` adds the bits of the fast record).
-/// Any other accumulator is a VM bug (the key array comes from `ForInEnumerate`).
+/// The cold body of `ForInPrepare` after its record. On x86-64 it does the whole work: the fast
+/// body goes there at once, one time per loop, as the steps of a cached key array need more
+/// registers than an x86-64 handler has free (the record ran already: `profile::record_for_in`
+/// adds the bits of the fast record). Other targets leave a long key array here. An accumulator
+/// that is no Array is a VM bug (the key array comes from `ForInEnumerate`).
 #[inline(always)]
 fn for_in_prepare_cold(st: &mut St<'_>, cache: R) -> Done {
-    #[cfg(target_arch = "x86_64")]
-    if object::is_array(st.acc) {
-        let keys = st.acc;
-        let n = int(object::array_len(keys) as i32);
-        st.set_reg(cache, keys);
-        st.set_reg(cache.plus(1), keys);
-        st.set_reg(cache.plus(2), n);
+    if for_in_prepare::<false>(st, cache) {
         return Done::Next;
     }
-    #[cfg(not(target_arch = "x86_64"))]
-    let _ = cache;
     throw_msg(
         st,
         ErrorKind::Error,

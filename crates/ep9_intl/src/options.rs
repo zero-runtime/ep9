@@ -180,8 +180,8 @@ pub fn get_locale_matcher<'s>(cx: &mut Cx<'s>, options: Local<'s, JsObject>) -> 
     Ok(())
 }
 
-/// Code units of work per interrupt budget unit: the string search rate (H23, the
-/// `SearchWork` of `ep9_builtins`).
+/// Code units of work per interrupt budget unit: the string search rate (H23,
+/// `POLL_UNITS` of `ep9_vm`'s string search).
 pub const POLL_UNITS: usize = 256;
 
 /// The code units of the string `s`, copied out (a view cannot live across a GC point). The

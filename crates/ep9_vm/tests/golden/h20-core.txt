@@ -1001,3 +1001,49 @@ embed (not core): pub const KIND_PROXY_CALLABLE: u8
 embed (not core): pub const KIND_SYMBOL: u8
 embed (not core): pub const MODULE_ENVIRONMENT: u32
 embed (not core): pub const MODULE_ENV_CELLS: u32
+abi: #[derive(Clone, Copy, Debug)] pub struct RegExpFast { .. }
+abi: #[derive(Clone, Copy, Debug)] pub struct RegExpIds { pub exec: BuiltinId, pub flags: [BuiltinId; 9], pub species: BuiltinId, pub match_: BuiltinId, pub match_all: BuiltinId, pub replace: BuiltinId, pub search: BuiltinId, pub split: BuiltinId }
+abi: #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum BatchEnd { Done, More(usize) }
+abi: #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum RegExpUse { Exec, Test, Match, MatchAll, Replace, Search, Split }
+abi: #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub struct LastMatch { pub start: u32, pub end: u32, pub groups: u32, pub named: bool }
+abi: #[derive(Clone, Debug, Default)] pub struct MatchBatch { .. }
+abi: impl MatchBatch :: pub const fn new() -> MatchBatch
+abi: impl MatchBatch :: pub fn get(&self, usize, usize) -> Option<(usize, usize)>
+abi: impl MatchBatch :: pub fn group_count(&self) -> usize
+abi: impl MatchBatch :: pub fn is_empty(&self) -> bool
+abi: impl MatchBatch :: pub fn len(&self) -> usize
+abi: impl MatchBatch :: pub fn named(&self) -> bool
+abi: impl MatchBatch :: pub fn whole(&self, usize) -> (usize, usize)
+abi: impl RegExpFast :: pub fn flags(self) -> u8
+abi: impl RegExpFast :: pub fn last_index(self) -> usize
+abi: impl<'s> Cx<'s> :: pub fn regexp_exec_batch(&mut self, impl Into<Local<'s>>, impl Into<Local<'s, JsString>>, usize, &mut MatchBatch) -> JsResult<BatchEnd>
+abi: impl<'s> Cx<'s> :: pub fn regexp_exec_last(&mut self, impl Into<Local<'s>>, impl Into<Local<'s, JsString>>, usize) -> JsResult<Option<LastMatch>>
+abi: impl<'s> Cx<'s> :: pub fn regexp_fast(&mut self, impl Into<Local<'s>>, &RegExpIds, RegExpUse) -> Option<RegExpFast>
+abi: impl<'s> Cx<'s> :: pub fn regexp_last_array(&mut self, impl Into<Local<'s, JsString>>) -> JsResult<Option<Local<'s, JsArray>>>
+abi: impl<'s> Cx<'s> :: pub fn regexp_last_span(&self, usize) -> Option<(usize, usize)>
+path: ep9_vm::BatchEnd = abi::BatchEnd
+path: ep9_vm::LastMatch = abi::LastMatch
+path: ep9_vm::MatchBatch = abi::MatchBatch
+path: ep9_vm::RegExpFast = abi::RegExpFast
+path: ep9_vm::RegExpIds = abi::RegExpIds
+path: ep9_vm::RegExpUse = abi::RegExpUse
+path: ep9_vm::abi::BatchEnd
+path: ep9_vm::abi::LastMatch
+path: ep9_vm::abi::MatchBatch
+path: ep9_vm::abi::RegExpFast
+path: ep9_vm::abi::RegExpIds
+path: ep9_vm::abi::RegExpUse
+abi: impl<'s> Cx<'s> :: pub fn array_length(&self, impl Into<Local<'s>>) -> Option<u64>
+abi: impl<'s> Cx<'s> :: pub fn array_length_is(&self, impl Into<Local<'s>>, u64) -> bool
+abi: impl<'s> Cx<'s> :: pub fn array_species_is_intrinsic(&self, impl Into<Local<'s>>, BuiltinId) -> bool
+abi: impl<'s> Cx<'s> :: pub fn dense_copy(&mut self, impl Into<Local<'s, JsObject>>, u64, impl Into<Local<'s, JsObject>>, u64, u64, u64) -> JsResult<u64>
+abi: impl<'s> Cx<'s> :: pub fn dense_count(&self, impl Into<Local<'s>>) -> u64
+abi: impl<'s> Cx<'s> :: pub fn dense_reverse(&mut self, impl Into<Local<'s, JsObject>>, u64) -> JsResult<u64>
+abi: impl<'s> Cx<'s> :: pub fn new_array_of_length(&mut self, u32) -> Local<'s, JsArray>
+abi: impl<'s> Cx<'s> :: pub fn push_substrings(&mut self, Local<'s, JsArray>, impl Into<Local<'s, JsString>>, &[(u32, u32)]) -> JsResult<()>
+abi: impl<'s> Cx<'s> :: pub fn string_concat(&mut self, impl Into<Local<'s, JsString>>, impl Into<Local<'s, JsString>>) -> JsResult<Local<'s, JsString>>
+abi: impl<'s> Cx<'s> :: pub fn string_splice(&mut self, impl Into<Local<'s, JsString>>, &[(u32, u32)], &[Local<'s, JsString>]) -> JsResult<Local<'s, JsString>>
+abi: pub const NO_SPAN: u32 = u32::MAX
+embed (not core): pub fn count_regexp_hit(bool)
+path: ep9_vm::NO_SPAN = abi::NO_SPAN
+path: ep9_vm::abi::NO_SPAN

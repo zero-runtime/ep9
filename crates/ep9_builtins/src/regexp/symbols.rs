@@ -17,8 +17,8 @@
 //! as a `MatchRecord` (a record: Rust memory), never as a `Local` in a Rust `Vec` (H20 R2).
 
 use ep9_vm::{
-    Args, Cx, FlatStr, IntrinsicId, JsObject, JsResult, JsStr, JsString, JsonText, Local,
-    MatchRecord, ObjectClass, ScratchList, WellKnownSymbol,
+    Args, Cx, FlatStr, IntrinsicId, JsObject, JsResult, JsStr, JsString, JsonText, LastMatch,
+    Local, MatchRecord, ObjectClass, RegExpFast, RegExpUse, ScratchList, WellKnownSymbol,
 };
 
 use super::def;
@@ -26,6 +26,7 @@ use super::exec::{
     self, Exec, advance_string_index, is_builtin_exec, is_regexp_object, number, set_last_index,
     slot, substring,
 };
+use super::fast::{self, Captures, Pieces};
 use crate::array::length_of_array_like;
 use crate::string::pattern::get_substitution;
 use crate::string::units;
@@ -45,7 +46,7 @@ fn this_object<'s>(cx: &mut Cx<'s>, this: Local<'s>, name: &str) -> JsResult<Loc
 /// The builtin getters of the `flags` fast path, in the order of
 /// `Cx::regexp_has_initial_flags`: `flags`, then the 8 flag accessors in the order of the
 /// `flags` getter (§22.2.6.4 steps 4-11).
-const FLAG_GETTERS: [ep9_vm::BuiltinId; 9] = [
+pub(super) const FLAG_GETTERS: [ep9_vm::BuiltinId; 9] = [
     super::MODULE.id(def::FLAGS),
     super::MODULE.id(def::HAS_INDICES),
     super::MODULE.id(def::GLOBAL),
@@ -112,6 +113,10 @@ pub(super) fn match_<'s>(
     let rx = this_object(cx, this, "match")?;
     // 3. Let S be ? ToString(string).
     let s = cx.to_string(args.get(0))?;
+    // (steps 4-6 with no property step: `fast`)
+    if let Some(f) = fast::ask(cx, rx, RegExpUse::Match) {
+        return fast::match_(cx, rx, s, f);
+    }
     // 4. Let flags be ? ToString(? Get(rx, "flags")).
     let flags = flags_of(cx, rx)?;
     // 5. If flags does not contain "g", then
@@ -193,12 +198,23 @@ pub(super) fn replace<'s>(
     args: Args<'s>,
     _new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let mut replace_value = args.get(1);
     // 1. Let rx be the this value.
     // 2. If rx is not an Object, throw a TypeError exception.
     let rx = this_object(cx, this, "replace")?;
     // 3. Let S be ? ToString(string).
     let s = cx.to_string(args.get(0))?;
+    replace_string(cx, rx, s, args.get(1), None)
+}
+
+/// Steps 4-17 of @@replace. `known`: what [`fast::ask`] said just before (the String methods
+/// ask it in place of GetMethod); no user code ran since.
+pub(crate) fn replace_string<'s>(
+    cx: &mut Cx<'s>,
+    rx: Local<'s, JsObject>,
+    s: Local<'s, JsString>,
+    mut replace_value: Local<'s>,
+    mut known: Option<RegExpFast>,
+) -> JsResult<Local<'s>> {
     // 4. Let lengthS be the length of S.
     let length_s = cx.string_len(s);
     // 5. Let functionalReplace be IsCallable(replaceValue).
@@ -206,12 +222,22 @@ pub(super) fn replace<'s>(
     // 6. If functionalReplace is false, then
     //    a. Set replaceValue to ? ToString(replaceValue).
     let template_str = if !functional_replace {
+        if replace_value.as_string().is_none() {
+            // (ToString can run user code)
+            known = None;
+        }
         let t = cx.to_string(replace_value)?;
         replace_value = t.value();
         Some(t)
     } else {
         None
     };
+    // (steps 7-17 with no property step: `fast`)
+    if let Some(f) = known.or_else(|| fast::ask(cx, rx, RegExpUse::Replace))
+        && let Some(r) = fast::replace(cx, rx, s, replace_value, f)?
+    {
+        return Ok(r);
+    }
     // 7. Let flags be ? ToString(? Get(rx, "flags")).
     let flags = flags_of(cx, rx)?;
     // 8. If flags contains "g", let global be true. Otherwise, let global be false.
@@ -656,6 +682,10 @@ pub(super) fn search<'s>(
     let rx = this_object(cx, this, "search")?;
     // 3. Let S be ? ToString(string).
     let s = cx.to_string(args.get(0))?;
+    // (steps 4-10 with no property step: `fast`)
+    if fast::ask(cx, rx, RegExpUse::Search).is_some() {
+        return fast::search(cx, rx, s);
+    }
     // 4. Let previousLastIndex be ? Get(rx, "lastIndex").
     let previous_last_index = exec::get_last_index(cx, rx)?;
     // 5. If SameValue(previousLastIndex, +0𝔽) is false, then
@@ -744,6 +774,12 @@ pub(super) fn split<'s>(
     let rx = this_object(cx, this, "split")?;
     // 3. Let S be ? ToString(string).
     let s = cx.to_string(args.get(0))?;
+    // (steps 4-22 with no property step: `fast`)
+    if let Some(f) = fast::ask(cx, rx, RegExpUse::Split)
+        && let Some(r) = fast::split(cx, rx, s, limit, f)?
+    {
+        return Ok(r);
+    }
     // 4. Let C be ? SpeciesConstructor(rx, %RegExp%).
     let c = species_constructor(cx, rx)?;
     // 5. Let flags be ? ToString(? Get(rx, "flags")).
@@ -951,6 +987,19 @@ fn try_split_direct<'s>(
     {
         return Ok(None);
     }
+    split_with(cx, rx, s, unicode_matching, limit)
+}
+
+/// Steps 11-22 of @@split with `rx` itself as the splitter (RX-SPLIT-DIRECT), after the checks
+/// of [`try_split_direct`] or of `fast::split`. `None` if ToUint32(limit) could run JS or
+/// step 10 could throw.
+pub(super) fn split_with<'s>(
+    cx: &mut Cx<'s>,
+    rx: Local<'s, JsObject>,
+    s: Local<'s, JsString>,
+    unicode_matching: bool,
+    limit: Local<'s>,
+) -> JsResult<Option<Local<'s>>> {
     let lim = if limit.is_undefined() {
         u64::from(u32::MAX)
     } else if limit.as_int32().is_some() || limit.as_number().is_some() {
@@ -994,49 +1043,84 @@ fn split_search_loop<'s>(
     lim: u64,
 ) -> JsResult<Local<'s>> {
     let size = cx.string_len(s);
-    let a = cx.new_array();
-    let mut length_a = 0u64;
+    let mut pieces = Pieces::new(cx, s, u32::try_from(lim).unwrap_or(u32::MAX));
     let (mut p, mut q) = (0usize, 0usize);
+    // Where the search for the last match of the spec loop began.
+    let mut noted = None;
     while q < size {
         cx.poll_interrupt()?;
-        // The first position ≥ q where the sticky exec would match, and its match.
-        let Some(m) = cx.regexp_exec(matcher, s, q)? else {
-            break;
+        // The first position ≥ q where the sticky exec would match, and its match. (Unicode
+        // mode starts a search inside a surrogate pair at the pair, and so does the sticky exec
+        // of the spec loop, whose q stays where it was: never move q back.)
+        //
+        // Each match of the spec loop updates the Annex B static values, but a match at the
+        // end of S is not one of them (q < size). So the first match is a record, noted when it
+        // counts; a later one is noted by its exec, and after one at the end of S the exec
+        // before it runs again.
+        let from = q;
+        let m = match noted {
+            None => match cx.regexp_exec(matcher, s, q)? {
+                Some(m) if m.start().max(q) < size => {
+                    cx.regexp_note_match(matcher, s, &m);
+                    q = m.start().max(q);
+                    Piece::Record(m)
+                }
+                _ => break,
+            },
+            Some(before) => match cx.regexp_exec_last(matcher, s, q)? {
+                Some(m) if (m.start as usize).max(q) < size => {
+                    q = (m.start as usize).max(q);
+                    Piece::Last(m)
+                }
+                Some(_) => {
+                    cx.regexp_exec_last(matcher, s, before)?;
+                    break;
+                }
+                None => break,
+            },
         };
-        // (Unicode mode starts a search inside a surrogate pair at the pair, and so does the
-        // sticky exec of the spec loop, whose q stays where it was: never move q back.)
-        q = m.start().max(q);
-        if q >= size {
-            break;
-        }
-        // (The spec's sticky exec succeeds here: its RegExpBuiltinExec updates the Annex B
-        // legacy static values.)
-        cx.regexp_note_match(matcher, s, &m);
-        let e = m.end().min(size);
+        noted = Some(from);
+        let (_, end) = m.span(cx, 0).expect("the span of the whole match");
+        let e = end.min(size);
         if e == p {
             q = advance_string_index(cx, s, q as u64, unicode_matching)? as usize;
             continue;
         }
-        let t = substring(cx, s, p, q)?;
-        if append(cx, a, &mut length_a, t, lim)? {
-            return Ok(a.value());
+        if pieces.push(cx, Some((p, q)))? {
+            return pieces.finish(cx);
         }
         p = e;
-        for i in 1..=m.group_count() {
-            cx.poll_interrupt()?;
-            let cap = match m.get(i) {
-                Some((from, to)) => substring(cx, s, from, to)?.value(),
-                None => Local::undefined(),
-            };
-            if append(cx, a, &mut length_a, cap, lim)? {
-                return Ok(a.value());
+        for i in 1..=m.groups() {
+            let span = m.span(cx, i);
+            if pieces.push(cx, span)? {
+                return pieces.finish(cx);
             }
         }
         q = p;
     }
-    let t = substring(cx, s, p, size)?;
-    append(cx, a, &mut length_a, t, lim)?;
-    Ok(a.value())
+    pieces.push(cx, Some((p, size)))?;
+    pieces.finish(cx)
+}
+
+/// A match of [`split_search_loop`].
+enum Piece {
+    Record(MatchRecord),
+    Last(LastMatch),
+}
+
+impl Captures for Piece {
+    fn groups(&self) -> usize {
+        match self {
+            Piece::Record(m) => m.groups(),
+            Piece::Last(m) => m.groups(),
+        }
+    }
+    fn span(&self, cx: &Cx<'_>, i: usize) -> Option<(usize, usize)> {
+        match self {
+            Piece::Record(m) => m.span(cx, i),
+            Piece::Last(m) => m.span(cx, i),
+        }
+    }
 }
 
 // ---- RX-REPLACE-TEMPLATE: pre-parsed `$` template and Latin-1-first buffer ------------------
@@ -1275,7 +1359,7 @@ impl<'s> NamedGroupIndex<'s> {
 /// pre-parsed once per `(capture_len, has_named)` for global replaces up to `MAX_PARSED_PARTS`
 /// (streaming directly for non-global or huge templates), and converted to `Vec<u16>` only if
 /// the fallback `results` list path needs `get_substitution`.
-struct ReplaceTemplate<'s> {
+pub(super) struct ReplaceTemplate<'s> {
     str: Option<Local<'s, JsString>>,
     length_s: usize,
     global: bool,
@@ -1289,7 +1373,7 @@ struct ReplaceTemplate<'s> {
 }
 
 impl<'s> ReplaceTemplate<'s> {
-    fn new(str: Option<Local<'s, JsString>>, length_s: usize, global: bool) -> Self {
+    pub(super) fn new(str: Option<Local<'s, JsString>>, length_s: usize, global: bool) -> Self {
         Self {
             str,
             length_s,
@@ -1306,7 +1390,7 @@ impl<'s> ReplaceTemplate<'s> {
 
     /// Flattens the template and checks for `$` once, returning the `GetSubstitution` upper
     /// bound for the current subject length.
-    fn ensure_bound(&mut self, cx: &mut Cx<'s>) -> JsResult<usize> {
+    pub(super) fn ensure_bound(&mut self, cx: &mut Cx<'s>) -> JsResult<usize> {
         if self.has_dollar.is_some() {
             return Ok(self.bound);
         }
@@ -1327,6 +1411,11 @@ impl<'s> ReplaceTemplate<'s> {
             len
         };
         Ok(self.bound)
+    }
+
+    /// Whether the template has a `$` ([`ReplaceTemplate::ensure_bound`] looked).
+    pub(super) fn dollar(&self) -> bool {
+        self.has_dollar == Some(true)
     }
 
     /// Prepares pre-parsed template parts for `(capture_len, has_named)` when `global` is true
@@ -1574,7 +1663,7 @@ fn emit_part<'s>(
     flat_s: Local<'s, FlatStr>,
     flat_t: Local<'s, FlatStr>,
     length_s: usize,
-    m: &MatchRecord,
+    m: &impl Captures,
     position: usize,
     end: usize,
     part: Part,
@@ -1591,12 +1680,15 @@ fn emit_part<'s>(
             push_flat_slice(cx, accumulated, flat_s, tail_pos, length_s)
         }
         Part::Capture(idx) => {
-            if let Some((from, to)) = m.get(idx) {
+            if let Some((from, to)) = m.span(cx, idx) {
                 push_flat_slice(cx, accumulated, flat_s, from, to)?;
             }
             Ok(())
         }
         Part::Named(name_from, name_to) => {
+            let m = m
+                .named()
+                .expect("the template has a name part only for names");
             if let Some((from, to)) =
                 find_named_capture(cx, rx, flat_t, name_from, name_to, m, named_index, match_id)?
             {
@@ -1612,17 +1704,17 @@ fn emit_part<'s>(
 /// subject and capture spans straight from `flat_s` with zero temporary JS strings or UTF-16
 /// copies.
 #[allow(clippy::too_many_arguments)]
-fn apply_record_template<'s>(
+pub(super) fn apply_record_template<'s>(
     cx: &mut Cx<'s>,
     rx: Local<'s, JsObject>,
     flat_s: Local<'s, FlatStr>,
     length_s: usize,
-    m: &MatchRecord,
+    m: &impl Captures,
     template: &mut ReplaceTemplate<'s>,
     accumulated: &mut JsonText,
     next_source_position: &mut usize,
 ) -> JsResult<()> {
-    let (position, end) = (m.start(), m.end());
+    let (position, end) = m.span(cx, 0).expect("the span of the whole match");
     if position < *next_source_position {
         return Ok(());
     }
@@ -1635,7 +1727,7 @@ fn apply_record_template<'s>(
         if t_len > 0 {
             push_flat_slice(cx, accumulated, flat_t, 0, t_len)?;
         }
-    } else if template.prepare_cached_parts(cx, flat_t, m.group_count(), m.has_group_names())? {
+    } else if template.prepare_cached_parts(cx, flat_t, m.groups(), m.named().is_some())? {
         let TemplateCache::Parsed { parts, .. } = &template.cache else {
             unreachable!("prepared parsed cache");
         };
@@ -1658,8 +1750,8 @@ fn apply_record_template<'s>(
         }
     } else {
         let t_len = cx.string_len(flat_t);
-        let capture_len = m.group_count();
-        let mut has_gt = m.has_group_names();
+        let capture_len = m.groups();
+        let mut has_gt = m.named().is_some();
         let mut i = 0usize;
         while i < t_len {
             cx.poll_interrupt()?;
@@ -1743,7 +1835,7 @@ fn js_str_eq_u16(s: JsStr<'_>, from: usize, to: usize, u: &[u16]) -> bool {
 /// Appends code units `from..to` of `flat` into `out` (Latin-1 stays 1-byte; widens only on a
 /// code unit above 0xFF); throws RangeError past `MAX_STRING_UNITS`. Copies larger than 1 MiB
 /// chunk and charge interrupt work so near-limit copies observe termination before finishing.
-fn push_flat_slice<'s>(
+pub(crate) fn push_flat_slice<'s>(
     cx: &mut Cx<'s>,
     out: &mut JsonText,
     flat: Local<'s, FlatStr>,

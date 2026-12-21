@@ -188,6 +188,15 @@ pub mod internals {
     pub fn take_fastdiff_hits() -> Vec<(&'static str, u64)> {
         crate::call::fast_hits::take()
     }
+    /// FASTDIFF: counts a hit of the row `regexp-batch` (`batch`) or `regexp-direct`, whose code
+    /// is in `ep9_builtins` (`regexp/fast.rs`). Nothing without the feature `fastdiff-hits`.
+    #[inline(always)]
+    pub fn count_regexp_hit(batch: bool) {
+        #[cfg(feature = "fastdiff-hits")]
+        crate::call::fast_hits::hit(35 + usize::from(batch));
+        #[cfg(not(feature = "fastdiff-hits"))]
+        let _ = batch;
+    }
     /// Opcodes with a cold block in the interpreter DSL.
     pub const COLD_OPCODES: usize = crate::interp::ops::COLD_COUNT;
     /// Per threaded expansion: 1 per opcode and cold block, `Exit`, `BadOpcode`, `ConstructReturn`,
@@ -197,8 +206,8 @@ pub mod internals {
     /// (`crates/ep9_vm/tests/golden/vm-builtin-ids.txt`) and table checks.
     pub static VM_BUILTINS: &crate::BuiltinTable = &crate::natives::VM_TABLE;
     /// The host function of `String.prototype.charCodeAt` (`BuiltinId` 6.2). The builtin
-    /// table of `ep9_builtins` names this const. It is the one use of `internals` in
-    /// `ep9_builtins/src`, for this reason: the arm of `CallProperty1` in the interpreter knows
+    /// table of `ep9_builtins` names this const. Its code uses `internals` here and for the
+    /// counter `count_regexp_hit` only. The reason here: the arm of `CallProperty1` knows
     /// the builtin by its function pointer (M15-P1 CHARCODE), so the body is in this crate
     /// (`abi::strings::char_code_at`, not public), and `abi` gets no new public name (H20
     /// "Public paths"). The table gets only the pointer: the builtin body reaches the VM only
@@ -225,3 +234,9 @@ pub mod tier;
 // Declared here, after the cited lines above, so their line numbers stay.
 #[cfg(all(feature = "rx1", not(feature = "rx0")))]
 mod regexp_rx1;
+
+// The RegExp matcher with one receiver check and one span buffer (H20 part 2,
+// `abi/regexp.rs`). Here, after the cited lines above, so their line numbers stay.
+pub use abi::{BatchEnd, LastMatch, MatchBatch, RegExpFast, RegExpIds, RegExpUse};
+// The span that stands for undefined in `Cx::push_substrings` (H20 part 2, `abi/strings.rs`).
+pub use abi::NO_SPAN;

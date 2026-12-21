@@ -17,9 +17,12 @@
 //! generator closure (CreateRegExpStringIterator); `next` is its GeneratorResume: a call while
 //! the closure runs (from a user `exec`) is a TypeError, as GeneratorValidate makes it.
 
-use ep9_vm::{Args, Cx, IntrinsicId, JsResult, Local, ObjectClass};
+use ep9_vm::{
+    Args, Cx, IntrinsicId, JsObject, JsResult, JsString, Local, ObjectClass, RegExpFast, RegExpUse,
+};
 
 use super::exec::{self, Exec, advance_string_index, set_last_index};
+use super::fast;
 use super::symbols::{flags_of, has, last_index, species_constructor};
 
 /// The slots of a RegExp String Iterator.
@@ -62,6 +65,30 @@ pub(super) fn match_all<'s>(
     };
     // 3. Let S be ? ToString(string).
     let s = cx.to_string(args.get(0))?;
+    match_all_string(cx, r, s, None)
+}
+
+/// Steps 4-13 of @@matchAll. `known`: what [`fast::ask`] said just before (as in
+/// `symbols::replace_string`).
+pub(crate) fn match_all_string<'s>(
+    cx: &mut Cx<'s>,
+    r: Local<'s, JsObject>,
+    s: Local<'s, JsString>,
+    known: Option<RegExpFast>,
+) -> JsResult<Local<'s>> {
+    // (steps 4-8 with no property step: `fast`)
+    if let Some(f) = known.or_else(|| fast::ask(cx, r, RegExpUse::MatchAll))
+        && let Some(matcher) = fast::matcher(cx, r, f)?
+    {
+        let mut bits = 0;
+        if f.flags() & exec::flag::GLOBAL != 0 {
+            bits |= state::GLOBAL;
+        }
+        if f.flags() & (exec::flag::UNICODE | exec::flag::UNICODE_SETS) != 0 {
+            bits |= state::UNICODE;
+        }
+        return create_iterator(cx, matcher, s, bits);
+    }
     // 4. Let C be ? SpeciesConstructor(R, %RegExp%).
     let c = species_constructor(cx, r)?;
     // 5. Let flags be ? ToString(? Get(R, "flags")).
@@ -84,6 +111,17 @@ pub(super) fn match_all<'s>(
         bits |= state::UNICODE;
     }
     // 13. Return CreateRegExpStringIterator(matcher, S, global, fullUnicode).
+    create_iterator(cx, matcher, s, bits)
+}
+
+/// CreateRegExpStringIterator ( R, S, global, fullUnicode ) (§22.2.9.1), with the last 2 as
+/// the state bits `bits`.
+fn create_iterator<'s>(
+    cx: &mut Cx<'s>,
+    matcher: Local<'s, JsObject>,
+    s: Local<'s, JsString>,
+    bits: i32,
+) -> JsResult<Local<'s>> {
     let proto = cx.intrinsic(IntrinsicId::RegExpStringIteratorPrototype);
     let it = cx.new_object_with_slots(proto, ObjectClass::RegExpStringIterator, slot::COUNT);
     cx.set_slot(it, ObjectClass::RegExpStringIterator, slot::REGEXP, matcher)?;
@@ -151,11 +189,22 @@ pub(super) fn next<'s>(
 /// non-global match).
 fn resume<'s>(
     cx: &mut Cx<'s>,
-    r: Local<'s, ep9_vm::JsObject>,
-    s: Local<'s, ep9_vm::JsString>,
+    r: Local<'s, JsObject>,
+    s: Local<'s, JsString>,
     bits: i32,
 ) -> JsResult<(Option<Local<'s>>, bool)> {
     // a. Repeat,
+    // (with no property step: `fast`)
+    if let Some(f) = fast::ask(cx, r, RegExpUse::Test) {
+        let Some((m, empty)) = fast::next_match(cx, r, s, f)? else {
+            return Ok((None, true));
+        };
+        let global = bits & state::GLOBAL != 0;
+        if global && empty {
+            step_past_empty(cx, r, s, bits)?;
+        }
+        return Ok((Some(m), !global));
+    }
     //    i. Let match be ? RegExpExec(R, S).
     let result = exec::regexp_exec(cx, r, s)?;
     //    ii. If match is null, then
@@ -183,10 +232,20 @@ fn resume<'s>(
         }
     };
     if empty {
-        let this_index = last_index(cx, r)?;
-        let next_index = advance_string_index(cx, s, this_index, bits & state::UNICODE != 0)?;
-        set_last_index(cx, r, next_index)?;
+        step_past_empty(cx, r, s, bits)?;
     }
     //    vi. Perform ? GeneratorYield(CreateIteratorResultObject(match, false)).
     Ok((Some(m), false))
+}
+
+/// Step v of the closure: `lastIndex` one step after an empty match.
+fn step_past_empty<'s>(
+    cx: &mut Cx<'s>,
+    r: Local<'s, JsObject>,
+    s: Local<'s, JsString>,
+    bits: i32,
+) -> JsResult<()> {
+    let this_index = last_index(cx, r)?;
+    let next_index = advance_string_index(cx, s, this_index, bits & state::UNICODE != 0)?;
+    set_last_index(cx, r, next_index)
 }

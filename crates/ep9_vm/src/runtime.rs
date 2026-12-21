@@ -299,6 +299,9 @@ pub(crate) struct Runtime {
     /// The shape lookup cache (`shape_cache.rs`, M14-P1 SHAPE-CACHE): (shape, key) -> the
     /// descriptor index or absent, flushed at every GC. Rust memory, no root slot.
     pub shape_cache: crate::shape_cache::ShapeCache,
+    /// The for-in key cache (`property.rs`, FOR-IN-KEYS): receiver shape -> key array, emptied at
+    /// every GC. Rust memory, no root slot.
+    pub(crate) for_in_cache: crate::property::ForInCache,
     /// The xorshift128+ state of `Math.random` (`Cx::math_random`; M4-P1 MATH1, V9-D16), seeded per
     /// isolate from the process hash key and [`Runtime::id`] ([`rng_seed`]). Never both words 0.
     pub rng: Cell<[u64; 2]>,
@@ -381,6 +384,7 @@ impl Runtime {
             jobs: crate::jobs::JobState::new(&heap),
             stub_cache: crate::stub_cache::StubCache::new(&heap),
             shape_cache: crate::shape_cache::ShapeCache::new(&heap),
+            for_in_cache: crate::property::ForInCache::new(&heap),
             rng: Cell::new(rng_seed(id)),
             kept_objects: crate::weakref::KeptObjects::new(&heap),
             regexp_programs: crate::regexp::ProgramTable::new(&heap),

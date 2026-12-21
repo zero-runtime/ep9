@@ -11,12 +11,14 @@
 //! | `last_index_is_read_and_written_in_place` | `Cx::regexp_last_index` and `Cx::regexp_set_last_index` on a fast shape and in dictionary mode, read-only (no store), on an object that is not a RegExp and with the fast paths off (the caller's spec steps) |
 //! | `a_match_result_has_the_spec_properties` | `Cx::regexp_match_array`: elements, `length`, the key order, `index`, `input`, `groups`, `indices`, the attributes, one shape for two results; a pattern with a named group and the fast paths off give `None` |
 //! | `spans_up_to_four_stay_in_place` | the spans of 0 to 5 groups (in place up to 4, then a `Vec`), the same record either way |
+//! | `the_last_match_agrees_with_the_record` | `Cx::regexp_exec_last`, `regexp_last_span` and `regexp_last_array` against `Cx::regexp_exec` on patterns with 0 to 12 groups, names, names twice; a miss keeps the last match |
+//! | `a_batch_is_the_global_loop` | `Cx::regexp_exec_batch` against a loop of `Cx::regexp_exec`: empty matches, surrogate pairs with `u`, sticky, more than 64 matches |
 
 use super::{config, isolate};
 use crate::abi::{MatchRecord, ObjectClass};
 use crate::regexp::{Spans, slot};
 use crate::runtime::Runtime;
-use crate::{Cx, Dispatch, Isolate, JsObject, Local, shape};
+use crate::{BatchEnd, Cx, Dispatch, Isolate, JsObject, Local, MatchBatch, shape};
 
 /// Runs `f` with a builtin-ABI context of a fresh isolate, then collects and verifies the
 /// heap. `stress`: a collection before every allocation, then the heap verifier.
@@ -482,4 +484,129 @@ fn spans_up_to_four_stay_in_place() {
     assert_eq!(&*Spans::of(&four), &four[..]);
     assert_eq!(&*Spans::of(&five), &five[..]);
     assert_eq!(&*Spans::default(), &[][..]);
+}
+
+#[test]
+fn the_last_match_agrees_with_the_record() {
+    for stress in [false, true] {
+        with_cx(stress, |cx, _rt| {
+            let proto = cx.new_object().value();
+            for (p, f, subject) in [
+                ("b", "", "abc"),
+                ("(b)(x)?(c)", "", "abcd"),
+                ("(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)(z)?", "i", "xABCDEFGHIJK"),
+                ("(?<y>\\d+)-(?<m>\\d+)(?<none>x)?", "", "on 2026-12"),
+                ("(?<a>x)|(?<a>y)", "", "-y"),
+                ("(?<a>x)|(?<a>y)", "", "-x"),
+                ("(?<__proto__>\u{e9})", "u", "\u{1f600}\u{e9}"),
+            ] {
+                let r = re(cx, proto, p, f);
+                let s = cx.new_string(subject).unwrap();
+                let m = cx.regexp_exec(r, s, 0).unwrap().unwrap();
+                let l = cx.regexp_exec_last(r, s, 0).unwrap().unwrap();
+                let whole = (l.start as usize, l.end as usize);
+                assert_eq!(whole, (m.start(), m.end()), "{p}");
+                assert_eq!(l.groups as usize, m.group_count(), "{p}");
+                assert_eq!(l.named, m.has_group_names(), "{p}");
+                // A miss changes nothing.
+                let miss = cx.new_string("").unwrap();
+                assert!(cx.regexp_exec_last(r, miss, 0).unwrap().is_none());
+                for i in 0..=m.group_count() + 2 {
+                    assert_eq!(cx.regexp_last_span(i), m.get(i), "{p} group {i}");
+                }
+                let a = cx.regexp_last_array(s).unwrap().unwrap();
+                assert_eq!(cx.get(a, "input").unwrap().bits(), s.bits());
+                let g = cx.get(a, "groups").unwrap();
+                assert_eq!(g.is_undefined(), !l.named, "{p}");
+                for i in 0..=m.group_count() {
+                    let v = cx.get_index(a, i as u64).unwrap();
+                    let want = m.get(i).map(|(a, b)| {
+                        let u: Vec<u16> = subject.encode_utf16().collect();
+                        String::from_utf16_lossy(&u[a..b])
+                    });
+                    let got = (!v.is_undefined()).then(|| text(cx, v));
+                    assert_eq!(got, want, "{p} group {i}");
+                    if let Some(name) = m.group_name(i) {
+                        let name = cx.new_string_utf16(name).unwrap();
+                        let o = g.as_object().unwrap();
+                        let d = cx.get_own_property(o, name).unwrap().unwrap();
+                        assert_eq!(d.enumerable, Some(true));
+                        // A name twice: the group that took part gives the value.
+                        if want.is_some() {
+                            let v = d.value.unwrap();
+                            assert_eq!(Some(text(cx, v)), want, "{p} group {i}");
+                        }
+                    }
+                }
+            }
+            // The d flag and the fast paths off: the caller's spec steps.
+            let s = cx.new_string("ab").unwrap();
+            let d = re(cx, proto, "b", "d");
+            assert!(cx.regexp_exec_last(d, s, 0).unwrap().is_some());
+            assert!(cx.regexp_last_array(s).unwrap().is_none());
+            let r = re(cx, proto, "b", "");
+            assert!(cx.regexp_exec_last(r, s, 0).unwrap().is_some());
+            cx.set_human_fast_paths(false);
+            assert!(cx.regexp_last_array(s).unwrap().is_none());
+            cx.set_human_fast_paths(true);
+            assert!(cx.regexp_last_array(s).unwrap().is_some());
+        });
+    }
+}
+
+#[test]
+fn a_batch_is_the_global_loop() {
+    with_cx(false, |cx, _rt| {
+        let proto = cx.new_object().value();
+        let long = "ab ".repeat(150);
+        for (p, f, subject) in [
+            ("a", "g", "banana"),
+            ("x", "g", "banana"),
+            ("", "g", "a\u{1f600}b"),
+            ("", "gu", "a\u{1f600}b"),
+            ("", "gv", "\u{1f600}"),
+            ("(a)|(b)?", "g", "xaby"),
+            ("a", "gy", "aabaa"),
+            ("a*", "gy", "aab"),
+            ("(a)(b)", "g", long.as_str()),
+            ("", "g", long.as_str()),
+        ] {
+            let r = re(cx, proto, p, f);
+            let s = cx.new_string(subject).unwrap();
+            let units: Vec<u16> = subject.encode_utf16().collect();
+            let wide = f.contains(['u', 'v']);
+            // The spec's loop.
+            let (mut want, mut at) = (Vec::new(), 0);
+            while let Some(m) = cx.regexp_exec(r, s, at).unwrap() {
+                want.push((0..=m.group_count()).map(|i| m.get(i)).collect::<Vec<_>>());
+                at = m.end();
+                if m.start() == m.end() {
+                    let pair = wide
+                        && at + 1 < units.len()
+                        && (0xD800..0xDC00).contains(&units[at])
+                        && (0xDC00..0xE000).contains(&units[at + 1]);
+                    at += 1 + usize::from(pair);
+                }
+            }
+            let mut got: Vec<Vec<_>> = Vec::new();
+            let mut at = 0;
+            let mut b = MatchBatch::new();
+            loop {
+                let end = cx.regexp_exec_batch(r, s, at, &mut b).unwrap();
+                assert!(b.len() <= 64);
+                for m in 0..b.len() {
+                    assert_eq!(b.get(m, 0), Some(b.whole(m)));
+                    got.push((0..=b.group_count()).map(|g| b.get(m, g)).collect());
+                }
+                match end {
+                    BatchEnd::Done => break,
+                    BatchEnd::More(next) => {
+                        assert_eq!(b.len(), 64);
+                        at = next;
+                    }
+                }
+            }
+            assert_eq!(got, want, "/{p}/{f}");
+        }
+    });
 }

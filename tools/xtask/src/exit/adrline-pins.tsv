@@ -643,7 +643,7 @@ history	H15-interpreter-dispatch.md	crates/ep9_vm/src/tests/interp.rs:27-30	| 20
 # through call::t0_pushes (ops.rs:441 changes in place: that test in place of the Interp kind test). H04 cites the
 # line as the slot test of the T0 call, which it still is (pin). Doc 13 cites it for the state of its time ("Today ... sends any non-Interp kind cold"), so it keeps
 # the line of that time (history).
-pin	H04-lazy-compile-contract.md	crates/ep9_vm/src/interp/ops.rs:441	crates/ep9_vm/src/interp/ops.rs	^    if !call::t0_pushes\(fi\) \|\| fi\.is_class_constructor\(\) \{$	0
+pin	H04-lazy-compile-contract.md	crates/ep9_vm/src/interp/ops.rs:466	crates/ep9_vm/src/interp/ops.rs	^    if !call::t0_pushes\(fi\) \|\| fi\.is_class_constructor\(\) \{$	0
 history	13-execution-modes.md	crates/ep9_vm/src/interp/ops.rs:441	Today the shipped call path cannot enter native code	4338b4f3	^    if fi\.slot\.kind_byte\(\) != DispatchKind::Interp as u8 \|\| fi\.is_class_constructor\(\) \{$
 # T1 CALL car (round-2 fix, H14-2): a dated note at the end of H14:69 (the dispatch slot form byte) changes that line in
 # place. H32 cites it as the H14 dispatch slots paragraph, which it still is (pin).
@@ -657,3 +657,9 @@ pin	H01-front-end-boundary.md	.github/workflows/ci.yml:1285-1286	.github/workflo
 pin	H19-strings.md	crates/ep9_vm/src/string.rs:73-76	crates/ep9_vm/src/string.rs	^pub\(crate\) mod strf \{$	0	^    pub const DATA: usize = 16;$	0
 # RX switch P5 (2026-12-18): CACHE_ENTRIES raised from 256 to 1024 (Cause D part 2, validatorjs), so regexp.rs:18 changes in place (doc 13:122 still names the per-isolate cache doc lines).
 pin	13-execution-modes.md	crates/ep9_vm/src/regexp.rs:18-19	crates/ep9_vm/src/regexp.rs	^//!   cache:   the last 1024 programs by \(source units, flag bits\), most recently used first$	0	^//!            \(Rc<Compiled> shared with the entries; no Value, no GC hook\)$	0
+# RegExp and text builtins (2026-12-21): the `ForInNext` fast body takes a cached key now, so the last line of the
+# record point table of profile.rs changed in place (doc 13:119 still names the table).
+pin	13-execution-modes.md	crates/ep9_vm/src/profile.rs:47-70	crates/ep9_vm/src/profile.rs	^//! \| Flow \| Fast bodies \| Record 	0	^//! \| \[`record_for_in_next`\] \| the `ForInNext` cold body 	0
+# The same change: H23 names the unit that `call_fast` takes by a line number that it had at 37b341278 too, for another
+# line (the pin names the line by the one 3 lines after it).
+pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/ops.rs:501	crates/ep9_vm/src/interp/ops.rs	^        uncount_call\(fi\);$	-3

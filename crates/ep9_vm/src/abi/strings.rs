@@ -5,6 +5,9 @@
 //! Cx::string_index_of       StringIndexOf (§6.1.4.1)            indexOf, includes
 //! Cx::string_last_index_of  the lastIndexOf scan (§22.1.3.11)   lastIndexOf
 //! Cx::push_code_units       one bulk copy of a range of units   the `units` helper
+//! Cx::push_substrings       pieces of one string into a new Array   split, match
+//! Cx::string_splice         one string with some spans replaced     replace
+//! Cx::string_concat         a + b for two strings                   concat
 //! ```
 //!
 //! The two searches flatten both strings (the only GC point before the search), then read the
@@ -13,11 +16,17 @@
 //! aarch64). That body is a human fast path (FASTDIFF row `unit-search`):
 //! `Cx::set_human_fast_paths(false)` makes the scan scalar. A search polls once per 256 code
 //! units of work, as [`Cx::poll_interrupt`] does, and takes its views again after each poll.
+//!
+//! `push_substrings` and `string_splice` are human fast paths too (FASTDIFF row
+//! `string-pieces`): off, the first runs CreateDataPropertyOrThrow per piece, and the second
+//! joins the parts in a buffer.
 
 use ep9_value::JsResult;
 
-use super::{Args, Cx, FlatStr, JsString, Local};
-use crate::string::{self, Dir, search};
+use super::{Args, Cx, FlatStr, JsArray, JsString, Local};
+use crate::frame::{UNDEFINED, int32_bits};
+use crate::object::{self, arr, elems};
+use crate::string::{self, Dir, JsStr, JsonText, MAX_STRING_LENGTH, search};
 
 impl<'s> Cx<'s> {
     /// StringIndexOf ( string, searchValue, fromIndex ) (§6.1.4.1) on UTF-16 code units: the
@@ -127,6 +136,173 @@ impl<'s> Cx<'s> {
                 search::Step::Poll => self.poll_interrupt()?,
             }
         }
+    }
+}
+
+/// The start of a span of [`Cx::push_substrings`] that stands for undefined.
+pub const NO_SPAN: u32 = u32::MAX;
+
+impl<'s> Cx<'s> {
+    /// CreateDataPropertyOrThrow(`a`, ! ToString(𝔽(n)), v) for each span of `spans`, in order,
+    /// where n is the length of `a` and v the substring of `s` from the first number of the span
+    /// to the second (UTF-16 code units), or undefined for a span that starts at [`NO_SPAN`]. `a`
+    /// is an Array that the caller made with [`Cx::new_array`] and gave to no script; the
+    /// elements it has came from this method. No JS and no poll: the caller polls. A GC point.
+    /// Panics on a span that is not inside `s`.
+    ///
+    /// ```
+    /// # use ep9_vm::{Isolate, IsolateConfig};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// let n = iso
+    ///     .with_cx(|cx| {
+    ///         let s = cx.new_string("ab,cd")?;
+    ///         let a = cx.new_array();
+    ///         cx.push_substrings(a, s, &[(0, 2), (3, 5)])?;
+    ///         let second = cx.get_index(a, 1)?;
+    ///         Ok((cx.array_length(a), cx.to_rust_string(second)?))
+    ///     })
+    ///     .unwrap();
+    /// assert_eq!(n, (Some(2), "cd".to_string()));
+    /// ```
+    pub fn push_substrings(
+        &mut self,
+        a: Local<'s, JsArray>,
+        s: impl Into<Local<'s, JsString>>,
+        spans: &[(u32, u32)],
+    ) -> JsResult<()> {
+        let s = s.into();
+        let (a_bits, s_bits) = (a.bits(), s.bits());
+        let piece = |rt: &_, (from, to): (u32, u32)| {
+            if from == NO_SPAN {
+                UNDEFINED
+            } else {
+                string::substring(rt, s_bits, from as usize, to as usize)
+            }
+        };
+        let at = object::array_len_dense(a_bits);
+        let end = at as usize + spans.len();
+        if !crate::call::human_fast_paths(self.rt()) || end > arr::MAX_LENGTH as usize {
+            for (i, &span) in spans.iter().enumerate() {
+                let v: Local<'s> = Self::local(piece(self.rt(), span));
+                self.create_data_property_index_or_throw(a, u64::from(at) + i as u64, v)?;
+            }
+            return Ok(());
+        }
+        if spans.is_empty() {
+            return Ok(());
+        }
+        crate::call::fast_hit!(34);
+        let rt = self.rt();
+        // GC points: `a`, `s` and the elements cell live in this frame. The elements past the
+        // length are not holes until the last store: no JS runs before it.
+        let e = super::room_for(rt, a_bits, spans.len() as u32);
+        for (i, &span) in spans.iter().enumerate() {
+            let v = piece(rt, span);
+            object::wr(&rt.heap, e, elems::DATA + 8 * (at as usize + i), v);
+        }
+        object::init(object::cell(a_bits), arr::LENGTH, int32_bits(end as i32));
+        Ok(())
+    }
+
+    /// `s` with each span of `spans` (UTF-16 code units; in order, none starts before the end of
+    /// the one before it) replaced by a string: `with[i]` for span `i`, or `with[0]` for all if
+    /// `with` has one string. RangeError "Invalid string length" past the length limit. One
+    /// poll unit per 512 code units of the result; no JS. A GC point. Panics on a span that is
+    /// not inside `s`.
+    ///
+    /// ```
+    /// # use ep9_vm::{Isolate, IsolateConfig};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// let r = iso
+    ///     .with_cx(|cx| {
+    ///         let (s, w) = (cx.new_string("a1b2")?, cx.new_string("--")?);
+    ///         let r = cx.string_splice(s, &[(1, 2), (3, 4)], &[w])?;
+    ///         cx.to_rust_string(r)
+    ///     })
+    ///     .unwrap();
+    /// assert_eq!(r, "a--b--");
+    /// ```
+    pub fn string_splice(
+        &mut self,
+        s: impl Into<Local<'s, JsString>>,
+        spans: &[(u32, u32)],
+        with: &[Local<'s, JsString>],
+    ) -> JsResult<Local<'s, JsString>> {
+        let s = s.into().bits();
+        if spans.is_empty() {
+            return Ok(Self::local(s));
+        }
+        assert!(with.len() == 1 || with.len() == spans.len());
+        let n = string::str_len(s);
+        let one = with.len() == 1;
+        let new_text = |i: usize| with[if one { 0 } else { i }].bits();
+        let (mut len, mut last) = (n as u64, 0);
+        for (i, &(from, to)) in spans.iter().enumerate() {
+            assert!(last <= from && from <= to && to as usize <= n);
+            last = to;
+            // `len` keeps every unit after this span, so this never goes below 0.
+            len = len - u64::from(to - from) + string::str_len(new_text(i)) as u64;
+        }
+        if len > MAX_STRING_LENGTH as u64 {
+            return Err(self.throw_range_error("Invalid string length"));
+        }
+        let len = len as usize;
+        for _ in 0..len >> 9 {
+            self.poll_interrupt()?;
+        }
+        // GC points: the strings live in this frame and in `with`; each holds its flat form.
+        let s = string::flatten(self.cx, s);
+        let mut latin1 = matches!(string::view(self.cx, s), JsStr::Latin1(_));
+        for w in with {
+            let w = string::flatten(self.cx, w.bits());
+            latin1 &= matches!(string::view(self.cx, w), JsStr::Latin1(_));
+        }
+        let rt = self.rt();
+        if latin1 && len != 0 && crate::call::human_fast_paths(rt) {
+            crate::call::fast_hit!(34);
+            let bytes = |b: u64| match string::view(self.cx, b) {
+                JsStr::Latin1(b) => b,
+                JsStr::Utf16(_) => unreachable!("checked above"),
+            };
+            let made = string::new_latin1_with(rt, len, |mut out| {
+                let mut put = |b: &[u8]| {
+                    let (head, rest) = core::mem::take(&mut out).split_at_mut(b.len());
+                    head.copy_from_slice(b);
+                    out = rest;
+                };
+                let (text, mut last) = (bytes(s), 0);
+                for (i, &(from, to)) in spans.iter().enumerate() {
+                    put(&text[last..from as usize]);
+                    put(bytes(new_text(i)));
+                    last = to as usize;
+                }
+                put(&text[last..]);
+            });
+            return Ok(Self::local(made));
+        }
+        let mut out = JsonText::new();
+        let mut put = |b: u64, from: usize, to: usize| match string::view(self.cx, b) {
+            JsStr::Latin1(b) => out.push_ascii(&b[from..to]),
+            JsStr::Utf16(u) => out.push_units(&u[from..to]),
+        };
+        let mut last = 0;
+        for (i, &(from, to)) in spans.iter().enumerate() {
+            put(s, last, from as usize);
+            put(new_text(i), 0, string::str_len(new_text(i)));
+            last = to as usize;
+        }
+        put(s, last, n);
+        self.json_text_finish(out)
+    }
+
+    /// The string-concatenation of `a` and `b`, as `a + b` makes it (a long result is a rope).
+    /// RangeError "Invalid string length" past the length limit. A GC point; no JS.
+    pub fn string_concat(
+        &mut self,
+        a: impl Into<Local<'s, JsString>>,
+        b: impl Into<Local<'s, JsString>>,
+    ) -> JsResult<Local<'s, JsString>> {
+        self.concat(a.into(), b.into())
     }
 }
 

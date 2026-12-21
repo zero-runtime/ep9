@@ -39,6 +39,7 @@
 
 mod annex_b;
 mod exec;
+pub(crate) mod fast;
 mod iter;
 mod proto;
 mod symbols;
@@ -298,6 +299,10 @@ pub const MODULE: BuiltinModule = BuiltinModule {
     props: PROPS,
 };
 
+pub(crate) use exec::flag;
+pub(crate) use iter::match_all_string;
+pub(crate) use symbols::{push_flat_slice, replace_string};
+
 /// IsRegExp ( argument ) (§7.2.8).
 pub(crate) fn is_reg_exp<'s>(cx: &mut Cx<'s>, argument: Local<'s>) -> JsResult<bool> {
     // 1. If argument is not an Object, return false.
@@ -305,8 +310,13 @@ pub(crate) fn is_reg_exp<'s>(cx: &mut Cx<'s>, argument: Local<'s>) -> JsResult<b
         return Ok(false);
     };
     // 2. Let matcher be ? Get(argument, %Symbol.match%).
-    let sym = cx.well_known_symbol(WellKnownSymbol::MATCH);
-    let matcher = cx.get(o, sym)?;
+    let matcher = match cx.regexp_symbol_method(o, WellKnownSymbol::MATCH) {
+        Some(v) => v,
+        None => {
+            let sym = cx.well_known_symbol(WellKnownSymbol::MATCH);
+            cx.get(o, sym)?
+        }
+    };
     // 3. If matcher is not undefined, return ToBoolean(matcher).
     if !matcher.is_undefined() {
         return Ok(cx.to_boolean(matcher));

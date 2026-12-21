@@ -1,9 +1,10 @@
 //! `%RegExp.prototype%` methods and accessors (§22.2.6): exec, test, toString, flags, source
 //! and the eight flag accessors (RegExpHasFlag, §22.2.6.4.1).
 
-use ep9_vm::{Args, Cx, IntrinsicId, JsObject, JsResult, Local, ObjectClass};
+use ep9_vm::{Args, Cx, IntrinsicId, JsObject, JsResult, Local, ObjectClass, RegExpUse};
 
 use super::exec::{self, flag, is_regexp_object, slot};
+use super::fast;
 
 /// The this value as an Object, else a TypeError naming `what` (V8's text).
 fn this_object<'s>(cx: &mut Cx<'s>, this: Local<'s>, what: &str) -> JsResult<Local<'s, JsObject>> {
@@ -24,6 +25,10 @@ pub(super) fn exec<'s>(
     args: Args<'s>,
     _new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
+    // (ToString of a String runs no JS, and the receiver check is part of `fast::ask`)
+    if let Some((r, s, f)) = fast::ask_for_string(cx, args.get(0), this, RegExpUse::Exec) {
+        return fast::exec(cx, r, s, f);
+    }
     // 1. Let R be the this value.
     // 2. Perform ? RequireInternalSlot(R, [[RegExpMatcher]]).
     let r = match this.as_object() {
@@ -53,6 +58,9 @@ pub(super) fn test<'s>(
     args: Args<'s>,
     _new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
+    if let Some((r, s, f)) = fast::ask_for_string(cx, args.get(0), this, RegExpUse::Test) {
+        return Ok(Local::boolean(fast::test(cx, r, s, f)?));
+    }
     // 1. Let R be the this value.
     // 2. If R is not an Object, throw a TypeError exception.
     let r = this_object(cx, this, "RegExp.prototype.test")?;

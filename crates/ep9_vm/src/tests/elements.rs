@@ -2319,3 +2319,42 @@ fn refused_entries_are_found_by_equality_in_turn() {
         }
     });
 }
+
+/// ARRAY-DENSE-COPY: `room` is a guess (concat adds up its Array arguments, and one with
+/// `Symbol.isConcatSpreadable` false adds one element only), so it never makes the store of the
+/// target larger than two times the elements that the target has; a guess in that bound gives
+/// one store for the whole result.
+#[test]
+fn a_guess_of_room_at_most_doubles_the_store() {
+    each(|cx, rt| {
+        use crate::abi::copy_elements;
+        let small = dense(rt, &[1, 2, 3], None);
+        let doubles = dense(rt, &[1, 2, 3], Some(0.5));
+        for src in [small, doubles] {
+            for (room, want) in [
+                (0, 3),
+                (2, 5),
+                (3, 6),
+                (4, 3),
+                (2_000_000, 3),
+                (u64::MAX, 3),
+            ] {
+                let a = object::new_array(rt, 0);
+                assert_eq!(copy_elements(cx, a, 0, (src, 0), 3, room).unwrap(), 3);
+                assert_eq!(capacity(a), want, "room {room}");
+                // The elements that do come after: in the store, or in one that grows for them.
+                assert_eq!(copy_elements(cx, a, 3, (src, 0), 3, room).unwrap(), 3);
+                assert!(
+                    (6..=12).contains(&capacity(a)),
+                    "room {room}: {}",
+                    capacity(a)
+                );
+                assert_eq!(object::array_len(a), 6);
+                for i in 0..6 {
+                    assert_eq!(object::array_get(a, i), object::array_get(src, i % 3));
+                }
+                checked(rt, a);
+            }
+        }
+    });
+}

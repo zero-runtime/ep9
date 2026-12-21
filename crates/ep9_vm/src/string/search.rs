@@ -50,7 +50,7 @@ use ep9_platform::simd;
 /// The bodies of the first-unit scan: the SEARCH table of `ep9_platform::simd`.
 pub(crate) use ep9_platform::simd::SearchBody as Path;
 
-/// Code units of work per poll (M2-P2-POLL; the `SearchWork` count of ep9_builtins).
+/// Code units of work per poll (M2-P2-POLL; H23 "Interrupt poll").
 pub(crate) const POLL_UNITS: usize = 256;
 
 /// One code unit of a flat payload: a Latin-1 byte or a UTF-16 code unit.

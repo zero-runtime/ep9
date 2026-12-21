@@ -741,6 +741,9 @@ const FIXED_LAST: u8 = ep9_bytecode::Opcode::CallUndefinedReceiver2 as u8;
 /// `Construct`, the one construct opcode of [`host_entry`]: at single scale each of its 4
 /// operands is one byte too (callee, list, count, feedback slot; checked below).
 const CONSTRUCT: u8 = ep9_bytecode::Opcode::Construct as u8;
+/// `CallWithSpread` ([`spread_entry`]): 4 operands of one byte too (callee, list, count,
+/// feedback slot; checked below).
+const CALL_WITH_SPREAD: u8 = ep9_bytecode::Opcode::CallWithSpread as u8;
 const _: () = {
     use ep9_bytecode::{Opcode as O, OperandScale};
     let ops = [
@@ -770,8 +773,12 @@ const _: () = {
     let construct = O::Construct.info();
     assert!(construct.operands.len() == 4);
     assert!(construct.size(OperandScale::Single) == 1 + construct.operands.len());
-    // Outside the 9, so the range test of `host_entry` keeps it apart.
+    let spread = O::CallWithSpread.info();
+    assert!(spread.operands.len() == 4);
+    assert!(spread.size(OperandScale::Single) == 1 + spread.operands.len());
+    // Outside the 9, so the range test of `host_entry` keeps them apart.
     assert!(CONSTRUCT < FIXED_FIRST || CONSTRUCT > FIXED_LAST);
+    assert!(CALL_WITH_SPREAD < FIXED_FIRST || CALL_WITH_SPREAD > FIXED_LAST);
 };
 
 /// A call of one of the 9 fixed-operand opcodes, read at the fixed places: the receiver, the
@@ -819,9 +826,11 @@ impl Fixed {
 /// bytecode caller), with the receiver, arguments, return pc and result that `do_call` gives
 /// them, and the realm switch of `call_host`.
 ///
+/// `CallWithSpread` goes to [`spread_entry`], for a bytecode callee too.
+///
 /// Everything else returns `None` with no state changed, and takes `decode_call` and
-/// `do_call`: a `Wide`/`ExtraWide` call (`pc` is at the prefix byte), `CallWithSpread`,
-/// `ConstructWithSpread`, any callee that is not a host FUNCTION (bytecode, bound, proxy, not
+/// `do_call`: a `Wide`/`ExtraWide` call (`pc` is at the prefix byte), `ConstructWithSpread`,
+/// any callee that is not a host FUNCTION (bytecode, bound, proxy, not
 /// callable), a `Construct` of a host function that is not a constructor (`do_call` throws
 /// its TypeError), and every call while the human fast paths are off.
 ///
@@ -837,11 +846,12 @@ unsafe fn host_entry(cx: &mut Cx, fp: *mut u64, pc: *const u8, acc: u64) -> Opti
     let op = unsafe { *pc };
     if !(FIXED_FIRST..=FIXED_LAST).contains(&op) {
         // Off the path of the 9: the `Construct` arm reads its own operands.
-        return if op == CONSTRUCT {
+        return match op {
             // SAFETY: caller contract, and `pc` is a `Construct`.
-            unsafe { host_construct(cx, fp, pc, acc) }
-        } else {
-            None
+            CONSTRUCT => unsafe { host_construct(cx, fp, pc, acc) },
+            // SAFETY: caller contract, and `pc` is a `CallWithSpread`.
+            CALL_WITH_SPREAD => unsafe { spread_entry(cx, fp, pc) },
+            _ => None,
         };
     }
     // SAFETY: operand `i` of one of the 9 call opcodes (checked above); the verifier checked
@@ -1060,6 +1070,72 @@ fn push_forwarded(
     Ok(UNDEFINED)
 }
 
+/// The `CallWithSpread` arm of [`host_entry`] (CALL-SPREAD): `f(a, ...x)` with no
+/// `decode_call` and no `ArgBuf`. The arguments are the list registers between the receiver and
+/// the last one, then the elements of the last one, which is an Array that bytecode made (the
+/// spread operand, see `do_call`): each argument is read once, into the callee's frame, by the
+/// frame push, before any JS runs. A bytecode callee gets its frame from [`push_forwarded`], a
+/// host callee runs through `call::call_host_from_bytecode`, as `do_call` makes both.
+///
+/// Anything else returns `None` with no state changed, and takes `decode_call` and `do_call`:
+/// a callee that is not a FUNCTION, a bytecode callee of another realm, a class constructor or
+/// one with no T0 code (`call::forward_target`), a primitive receiver of a sloppy callee (its
+/// wrap), a last operand that is not an Array, and every call while the human fast paths are
+/// off.
+///
+/// # Safety
+/// As [`host_entry`], and `pc` is a `CallWithSpread` instruction.
+#[inline(never)]
+unsafe fn spread_entry(cx: &mut Cx, fp: *mut u64, pc: *const u8) -> Option<Res<u64>> {
+    use crate::interp::dsl::R;
+    use ep9_bytecode::{Opcode as O, OperandScale};
+
+    // SAFETY: operand `i` of the `CallWithSpread` at `pc` (caller contract; every operand is one
+    // byte at single scale, checked at compile time above); the verifier checked that the whole
+    // instruction lies in the code.
+    let byte = |i: usize| unsafe { *pc.add(1 + i) };
+    // SAFETY: the callee register, or a list register below the count, of this verified
+    // instruction, in the live frame `fp`.
+    let rd = |s: isize| unsafe { *fp.offset(s) };
+    let callee = rd(R::from_operand(i32::from(byte(0) as i8)).0);
+    // A register list holds locals only, so the list operand is the slot offset itself. The
+    // list: the receiver, `fixed` arguments, the spread operand.
+    let first = isize::from(byte(1) as i8);
+    let fixed = u32::from(byte(2)).checked_sub(2)?;
+    if !object::is_function(callee) || !call::human_fast_paths(cx.rt()) {
+        return None;
+    }
+    let (this, list) = (rd(first), rd(first + 1 + fixed as isize));
+    if !is_array(list) {
+        return None;
+    }
+    let argc = object::array_len(list).checked_add(fixed)?;
+    let next = pc.wrapping_add(O::CallWithSpread.info().size(OperandScale::Single));
+    let arg = move |i: u32| {
+        if i < fixed {
+            rd(first + 1 + i as isize)
+        } else {
+            object::array_get(list, i - fixed).unwrap_or(UNDEFINED)
+        }
+    };
+    let fi = object::function_info(callee);
+    let r = if let Some(h) = fi.host {
+        let r =
+            call::call_host_from_bytecode(cx, callee, fi, h, this, argc, arg, UNDEFINED, fp, next);
+        if r.is_ok() {
+            cx.out_fp = fp;
+            cx.out_pc = next;
+        }
+        r
+    } else {
+        let fi = call::forward_target(cx, callee)?;
+        let this = call::try_bind_this(fi, this, cx.rt().global())?;
+        push_forwarded(cx, fp, next, callee, fi, this, argc, arg)
+    };
+    call::fast_hit!(37);
+    Some(r)
+}
+
 /// The `Construct` arm of [`host_entry`] (M8-P2 TS-HOSTCALL): an unprefixed `Construct`
 /// (`pc`; `acc` its new.target operand) whose callee is a host FUNCTION that is a
 /// constructor. `new F(...args)` as the host arm of `do_call`'s construct path makes it, with
@@ -1253,7 +1329,7 @@ fn construct_native_cold(
 //
 // ```text
 // <op>_cold --N known--> call_property::<N>
-//   unprefixed, budget > 0, host FUNCTION callee, receiver not a FUNCTION, fast paths on
+//   not ExtraWide, budget > 0, host FUNCTION callee, receiver not a FUNCTION, fast paths on
 //     --> enter, call::call_host_from_bytecode (argc N, operands at fixed places), out_fp/out_pc
 //   anything else --> call (as before: the poll, the forward, decode_call, do_call)
 // ```
@@ -1265,11 +1341,11 @@ fn construct_native_cold(
 // `host_entry`, and `error::unwind` at the call on a throw. It differs only in what it does
 // not decode: the opcode and `N` are constants, so there is no opcode match, no `Fixed`, no
 // `Option` result, and the argument copy of the frame push is unrolled. The poll
-// (`budget <= 0`), the forward of `apply` and `call` (a FUNCTION receiver), a `Wide` or
-// `ExtraWide` call and the fast paths off take `call`. On x86-64 (not spike-native) a
+// (`budget <= 0`), the forward of `apply` and `call` (a FUNCTION receiver), an `ExtraWide` call
+// and the fast paths off take `call`. A `Wide` call runs the same steps at its scale. On x86-64 (not spike-native) a
 // FUNCTION receiver does not get here: the cold body tests the receiver first.
 
-/// The call at `pc` of an unprefixed `CallProperty0`, `CallProperty1` or `CallProperty2`
+/// The call at `pc` of an unprefixed or `Wide` `CallProperty0`, `CallProperty1` or `CallProperty2`
 /// (`N` its argument count) from the cold body of its handler: a host callee runs as
 /// [`host_entry`] runs it (for `N` = 1, a call of the builtin `charCodeAt` meets its arm first:
 /// the block comment at the file end); every other call takes [`call()`], with `acc` (the
@@ -1280,7 +1356,7 @@ fn construct_native_cold(
 /// # Safety
 /// `pc` is the `CallProperty<N>` instruction (or its `Wide`/`ExtraWide` prefix) of verified
 /// code in the live top frame `fp`, and no scratch Values lie above that frame (as [`call()`]);
-/// for an unprefixed `pc`, `this` is the value of the register of operand 1. On x86-64 (not
+/// `this` is the value of the register of operand 1. On x86-64 (not
 /// spike-native), `this` is not a FUNCTION: the cold body tests it (a debug test here).
 #[inline(never)]
 pub(crate) unsafe fn call_property<const N: u32>(
@@ -1290,24 +1366,70 @@ pub(crate) unsafe fn call_property<const N: u32>(
     this: u64,
     acc: u64,
 ) -> u64 {
-    use crate::interp::dsl::R;
-    use ep9_bytecode::{Opcode as O, OperandScale};
+    use ep9_bytecode::Opcode as O;
 
     const { assert!(N <= 2) };
-    // The opcode: CallProperty0 + N (checked below), operand `i` at `pc + 1 + i`.
-    let op = O::CallProperty0 as u8 + N as u8;
     // SAFETY: caller contract: `pc` is a byte of verified code.
-    if unsafe { *pc } != op || cx.budget <= 0 {
+    let first = unsafe { *pc };
+    // The opcode CallProperty0 + N (checked below).
+    if first != O::CallProperty0 as u8 + N as u8 || cx.budget <= 0 {
         #[cfg(feature = "ic-stats")]
         if N == 1 {
             // SAFETY: caller contract.
             unsafe { char_code_poll_count(fp, pc) };
         }
+        if first == O::Wide as u8 && cx.budget > 0 {
+            // SAFETY: caller contract, and the tests above.
+            return unsafe { call_property_wide::<N>(cx, fp, pc, this, acc) };
+        }
         return call(cx, fp, pc, acc);
     }
-    // SAFETY: operand `i` of the unprefixed instruction (`i` < 3 + N); the verifier checked
-    // that the whole instruction lies in the code.
-    let reg = |i: usize| R::from_operand(i32::from(unsafe { *pc.add(1 + i) } as i8)).0;
+    // SAFETY: caller contract, and the tests above.
+    unsafe { call_property_at::<N, crate::interp::dsl::S1>(cx, fp, pc, this, acc) }
+}
+
+/// [`call_property`] of a `Wide` call: the same steps with operands of 2 bytes (a function with
+/// more than 255 feedback slots has its later calls in this form).
+///
+/// # Safety
+/// As [`call_property`], `pc` is the `Wide` prefix and no poll is due.
+#[inline(never)]
+unsafe fn call_property_wide<const N: u32>(
+    cx: &mut Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    this: u64,
+    acc: u64,
+) -> u64 {
+    // The x86-64 cold body tests a FUNCTION receiver before it looks at the prefix, so the debug
+    // test of `call_property_at` holds here too.
+    // SAFETY: caller contract.
+    unsafe { call_property_at::<N, crate::interp::dsl::S2>(cx, fp, pc, this, acc) }
+}
+
+/// The body of [`call_property`] for a call at operand scale `S`, with no poll due.
+///
+/// # Safety
+/// As [`call_property`]; `pc` is the call at scale `S` (its prefix, if `S` has one), and
+/// `cx.budget` is above 0.
+#[inline(always)]
+unsafe fn call_property_at<const N: u32, S: crate::interp::dsl::Scale>(
+    cx: &mut Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    this: u64,
+    acc: u64,
+) -> u64 {
+    use crate::interp::dsl::{Operand, kind};
+    use ep9_bytecode::Opcode as O;
+
+    // SAFETY: caller contract.
+    debug_assert!(unsafe { *pc.add(S::PREFIX) } == O::CallProperty0 as u8 + N as u8);
+    // SAFETY: operand `i` of the instruction (`i` < 3 + N, each one of `S::SCALE.bytes()`
+    // bytes: checked below); the verifier checked that the whole instruction lies in the code.
+    let reg = |i: usize| unsafe {
+        <kind::Reg as Operand>::read::<S>(pc.add(S::PREFIX + 1 + i * S::SCALE.bytes())).0
+    };
     // SAFETY: slots named by register operands of this verified instruction, which lie in the
     // live frame `fp`.
     let rd = move |s: isize| unsafe { *fp.offset(s) };
@@ -1319,13 +1441,14 @@ pub(crate) unsafe fn call_property<const N: u32>(
     let Some(h) = fi.host else {
         return call(cx, fp, pc, acc);
     };
+    let next =
+        pc.wrapping_add(O::CallProperty0.info().size(S::SCALE) + N as usize * S::SCALE.bytes());
     // The `charCodeAt` arm (M15-P1 CHARCODE; SET-16 car 2 C', the block comment at the file
     // end): after the host test (seam rule R-A). Another host callee pays one compare of `h`;
     // only a call of the builtin runs the arm. A decline changes no state.
     if N == 1 && is_char_code_at(h) && char_code_arm_on() {
-        // SAFETY: caller contract with `N` = 1, and the tests above held: `pc` is an unprefixed
-        // `CallProperty1` with no poll due, and `fi` is the FunctionInfo of its callee.
-        let arm = unsafe { char_code_arm(cx, fp, pc, this, fi) };
+        // Tests 1 and 2 of the arm held, and operand 2 is the argument register.
+        let arm = char_code_arm(cx, fp, next, this, fi, rd(reg(2)));
         if let Some(v) = arm {
             return v;
         }
@@ -1359,7 +1482,6 @@ pub(crate) unsafe fn call_property<const N: u32>(
         if N > 0 { reg(2) } else { 0 },
         if N > 1 { reg(3) } else { 0 },
     );
-    let next = pc.wrapping_add(O::CallProperty0.info().size(OperandScale::Single) + N as usize);
     let arg = move |i: u32| rd(if i == 0 { a } else { b });
     match call::call_host_from_bytecode(cx, callee, fi, h, this, N, arg, UNDEFINED, fp, next) {
         Ok(v) => {
@@ -1373,7 +1495,7 @@ pub(crate) unsafe fn call_property<const N: u32>(
 
 /// The opcodes and operands that [`call_property`] reads: `CallProperty<N>` is
 /// `CallProperty0 + N`, with the callee, the receiver, `N` argument registers and the Call
-/// slot, one byte each at single scale.
+/// slot, one byte each at single scale and two after `Wide`.
 const _: () = {
     use ep9_bytecode::{OperandKind, OperandScale};
     let ops = [
@@ -1387,6 +1509,7 @@ const _: () = {
         assert!(ops[n] as u8 == ops[0] as u8 + n as u8);
         assert!(info.operands.len() == 3 + n);
         assert!(info.size(OperandScale::Single) == 1 + info.operands.len());
+        assert!(info.size(OperandScale::Wide) == 2 + 2 * info.operands.len());
         let mut i = 0;
         while i < 2 + n {
             assert!(info.operands[i].kind as u8 == OperandKind::Reg as u8);
@@ -1405,7 +1528,7 @@ const _: () = {
 //
 // ```text
 // call_property::<1>
-//   1 unprefixed CallProperty1, budget > 0                     else --> call (base)
+//   1 CallProperty1 (also Wide), budget > 0                    else --> call (base)
 //   2 the callee is a FUNCTION with a host function h            else --> call (base)
 //   ── the seam: h is abi::strings::char_code_at (the builtin itself, under any name; not its
 //      name); a test can turn the arm off on its thread (char_code_arm_on)
@@ -1435,20 +1558,19 @@ const _: () = {
 /// The `charCodeAt` arm (the block comment above): tests 3 to 7, then the code unit. `None`
 /// when a test fails: the caller runs the base steps, with no state changed.
 ///
-/// # Safety
-/// As `call_property` with `N` = 1, and tests 1 and 2 hold: `pc` is an unprefixed
-/// `CallProperty1` with no poll due (`cx.budget` > 0), and `fi` is the FunctionInfo of its
-/// callee, which holds [`crate::abi::strings::char_code_at`].
+/// Tests 1 and 2 hold: the call is a `CallProperty1` of the live top frame `fp` with no poll due
+/// (`cx.budget` > 0), `next` is the instruction after it, `a0` its argument, and `fi` is the
+/// FunctionInfo of its callee, which holds [`crate::abi::strings::char_code_at`].
 #[inline(always)]
-unsafe fn char_code_arm(
+fn char_code_arm(
     cx: &mut Cx,
     fp: *mut u64,
-    pc: *const u8,
+    next: *const u8,
     this: u64,
     fi: &FunctionInfo,
+    a0: u64,
 ) -> Option<u64> {
     use crate::frame::int32_of;
-    use crate::interp::dsl::R;
     use crate::string::{self, SeqRead};
     use ep9_value::encoding::NUMBER_TAG;
 
@@ -1459,9 +1581,6 @@ unsafe fn char_code_arm(
     }
     // Test 4: an int32 index. As a u32, a negative index is at or above 2^31, which is above
     // every length (`MAX_STRING_LENGTH` < 2^29), so test 6 is one unsigned compare.
-    // SAFETY: operand 2 (the argument register) of the unprefixed instruction, a register of
-    // the live frame `fp` (caller contract).
-    let a0 = unsafe { *fp.offset(R::from_operand(i32::from(*pc.add(3) as i8)).0) };
     if a0 & NUMBER_TAG != NUMBER_TAG {
         crate::abi::strings::char_code_count!(Index);
         return None;
@@ -1498,19 +1617,18 @@ unsafe fn char_code_arm(
         crate::abi::strings::char_code_count!(Stack);
         return None;
     }
-    Some(char_code_taken(cx, fp, pc, unit))
+    Some(char_code_taken(cx, fp, next, unit))
 }
 
 /// The end of a call that the arm took: the counters, then the result and the next pc.
 #[inline(always)]
-fn char_code_taken(cx: &mut Cx, fp: *mut u64, pc: *const u8, unit: u16) -> u64 {
-    use ep9_bytecode::{Opcode as O, OperandScale};
+fn char_code_taken(cx: &mut Cx, fp: *mut u64, next: *const u8, unit: u16) -> u64 {
     #[cfg(test)]
     call::CHAR_CODE_ARM_HITS.with(|h| h.set(h.get() + 1));
     call::fast_hit!(9);
     crate::abi::strings::char_code_count!(Arm);
     cx.out_fp = fp;
-    cx.out_pc = pc.wrapping_add(O::CallProperty0.info().size(OperandScale::Single) + 1);
+    cx.out_pc = next;
     crate::frame::int32_bits(i32::from(unit))
 }
 

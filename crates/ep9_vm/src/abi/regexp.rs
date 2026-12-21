@@ -18,6 +18,7 @@
 //! | `is_builtin(f, id)` (M4-P3 REGEXP1) | whether `f` is the current realm's function object of builtin `id`: the "still the intrinsic?" test of a fast path (the RegExp builtins take theirs only while `%RegExp.prototype%.exec` is the builtin `exec`, the exec fuse of H31) | none (no allocation, no JS) |
 //! | `regexp_has_initial_flags(rx, getters)` (M5-P3 RX0b) | whether `? ToString(? Get(rx, "flags"))` (§22.2.6.4) is the text of `rx`'s flags with nothing observable: `rx` has the initial RegExp shape and the current realm's `%RegExp.prototype%`, whose 9 flag accessors are the builtins `getters` (checked once, then kept by a kind-1 fuse of H31) | none (false when it does not hold; no JS) |
 //! | `regexp_push_units(s, from, to, out)` (M5-P3 RX0b) | the code units `from..to` of `s` (a substring of S) appended to a Rust buffer, read in place: @@replace keeps no copy of S | none (no JS; a panic for a range past the end) |
+//! | `regexp_fast`, `regexp_exec_last`, `regexp_last_span`, `regexp_last_array`, `regexp_exec_batch` | the matcher with one receiver check and one span buffer (the section at the end of the file) | as `regexp_exec` |
 //!
 //! Each method is a part-2 addition: an `h20-core.txt` line (EP9_BLESS) and an H20 Change-log
 //! row (V9-A1, V9-A14).
@@ -313,5 +314,245 @@ impl<'s> Cx<'s> {
         let s = s.into().bits();
         let indices = indices.map(|v| v.bits());
         Ok(regexp::match_array(self.rt(), s, &m.captures, indices).map(Self::local))
+    }
+}
+
+// ---- the last match: one receiver check, one span buffer -----------------------------------------
+//
+// ```text
+// regexp_fast(rx, ids, use) -> Some(flags, lastIndex)   no property step of `use` runs JS
+//   regexp_exec_last(rx, s, i) -> LastMatch             the spans stay in the VM
+//     regexp_last_span(k), regexp_last_array(s)         read them (until the next exec or JS)
+//   regexp_exec_batch(rx, s, i, out) -> Done | More(j)  up to 64 matches of a global loop
+// regexp_fast -> None                                   the builtin runs the spec steps
+// ```
+
+/// The builtin ids that [`Cx::regexp_fast`] compares with (ep9_vm does not know them).
+#[derive(Clone, Copy, Debug)]
+pub struct RegExpIds {
+    /// `RegExp.prototype.exec`.
+    pub exec: BuiltinId,
+    /// The getters `flags`, `hasIndices`, `global`, `ignoreCase`, `multiline`, `dotAll`,
+    /// `unicode`, `unicodeSets` and `sticky` of %RegExp.prototype%, in this order (as
+    /// [`Cx::regexp_has_initial_flags`]).
+    pub flags: [BuiltinId; 9],
+    /// The getter `RegExp[Symbol.species]`.
+    pub species: BuiltinId,
+    /// `RegExp.prototype[Symbol.match]`.
+    pub match_: BuiltinId,
+    /// `RegExp.prototype[Symbol.matchAll]`.
+    pub match_all: BuiltinId,
+    /// `RegExp.prototype[Symbol.replace]`.
+    pub replace: BuiltinId,
+    /// `RegExp.prototype[Symbol.search]`.
+    pub search: BuiltinId,
+    /// `RegExp.prototype[Symbol.split]`.
+    pub split: BuiltinId,
+}
+
+/// The operation that asks [`Cx::regexp_fast`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegExpUse {
+    /// RegExpBuiltinExec: `RegExp.prototype.exec` itself.
+    Exec,
+    /// `RegExp.prototype.test`: RegExpExec.
+    Test,
+    /// @@match, from `String.prototype.match` or itself.
+    Match,
+    /// @@matchAll.
+    MatchAll,
+    /// @@replace.
+    Replace,
+    /// @@search.
+    Search,
+    /// @@split.
+    Split,
+}
+
+/// What [`Cx::regexp_fast`] read: the flags and `lastIndex` of the RegExp.
+#[derive(Clone, Copy, Debug)]
+pub struct RegExpFast {
+    flags: u8,
+    last_index: u32,
+}
+
+impl RegExpFast {
+    /// The flag bits (d = bit 0, g, i, m, s, u, v, y = bit 7; the bits of `[[RegExpRecord]]`).
+    pub fn flags(self) -> u8 {
+        self.flags
+    }
+
+    /// The value of `lastIndex` (an int32, not negative).
+    pub fn last_index(self) -> usize {
+        self.last_index as usize
+    }
+}
+
+/// A match of [`Cx::regexp_exec_last`]: the span of the whole match in UTF-16 code units; the
+/// spans of the groups are in the VM ([`Cx::regexp_last_span`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LastMatch {
+    /// The first code unit.
+    pub start: u32,
+    /// One past the last code unit.
+    pub end: u32,
+    /// The number of capture groups of the pattern (not counting the whole match).
+    pub groups: u32,
+    /// True if a group of the pattern has a name.
+    pub named: bool,
+}
+
+/// The matches of one [`Cx::regexp_exec_batch`], in order: Rust memory, no Value. Reuse one
+/// value for all batches of a loop.
+#[derive(Clone, Debug, Default)]
+pub struct MatchBatch {
+    /// `width` words per match: start and end of the whole match, then of each group;
+    /// `u32::MAX` for a group that took no part.
+    spans: Vec<u32>,
+    width: usize,
+    named: bool,
+}
+
+impl MatchBatch {
+    /// An empty batch.
+    pub const fn new() -> MatchBatch {
+        MatchBatch {
+            spans: Vec::new(),
+            width: 2,
+            named: false,
+        }
+    }
+
+    /// The number of matches.
+    pub fn len(&self) -> usize {
+        self.spans.len() / self.width.max(2)
+    }
+
+    /// True if there is no match.
+    pub fn is_empty(&self) -> bool {
+        self.spans.is_empty()
+    }
+
+    /// The number of capture groups of the pattern (0 for an empty batch).
+    pub fn group_count(&self) -> usize {
+        self.width.max(2) / 2 - 1
+    }
+
+    /// True if a group of the pattern has a name (false for an empty batch).
+    pub fn named(&self) -> bool {
+        self.named
+    }
+
+    /// The span of the whole match `m`. Panics if `m` >= [`MatchBatch::len`].
+    pub fn whole(&self, m: usize) -> (usize, usize) {
+        let at = m * self.width;
+        (self.spans[at] as usize, self.spans[at + 1] as usize)
+    }
+
+    /// The span of group `g` of match `m` (0 = the whole match), or `None` if it took no part
+    /// or `g` > [`MatchBatch::group_count`]. Panics if `m` >= [`MatchBatch::len`].
+    pub fn get(&self, m: usize, g: usize) -> Option<(usize, usize)> {
+        let one = &self.spans[m * self.width..(m + 1) * self.width];
+        let (s, e) = (*one.get(2 * g)?, *one.get(2 * g + 1)?);
+        (s != u32::MAX && e != u32::MAX).then_some((s as usize, e as usize))
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.spans.clear();
+        self.width = 2;
+        self.named = false;
+    }
+
+    pub(crate) fn push(&mut self, caps: &[Option<(usize, usize)>], named: bool) {
+        self.width = 2 * caps.len();
+        self.named = named;
+        for c in caps {
+            let (s, e) = c.map_or((u32::MAX, u32::MAX), |(s, e)| (s as u32, e as u32));
+            self.spans.extend([s, e]);
+        }
+    }
+}
+
+/// How a [`Cx::regexp_exec_batch`] ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BatchEnd {
+    /// There is no further match.
+    Done,
+    /// The batch is full: the next one starts at this code unit (it can be past the end).
+    More(usize),
+}
+
+impl<'s> Cx<'s> {
+    /// Whether a RegExp builtin may skip every property step of the operation `u` on `rx`, and
+    /// then the flags and `lastIndex` of `rx`. `Some` only if no step that reads a property can
+    /// run JS or give another value:
+    ///
+    /// - always: `rx` is a RegExp object with the initial shape of the current realm (its one
+    ///   own property is a writable `lastIndex`, its `[[Prototype]]` is `%RegExp.prototype%`)
+    ///   and `lastIndex` is an int32 >= 0;
+    /// - [`RegExpUse::Test`]: `exec` of the prototype is the builtin;
+    /// - `Match`, `Replace`, `Search`: also the symbol method and the 9 flag getters;
+    /// - `Split`, `MatchAll`: also `constructor` is `%RegExp%` with the builtin @@species getter.
+    ///
+    /// `None` also with the human fast paths off: the caller runs the spec steps. A later JS
+    /// call can change each of these, so ask again after one. A GC point; no JS.
+    pub fn regexp_fast(
+        &mut self,
+        rx: impl Into<Local<'s>>,
+        ids: &RegExpIds,
+        u: RegExpUse,
+    ) -> Option<RegExpFast> {
+        let rx = rx.into().bits();
+        let (flags, last_index) = regexp::fast_receiver(self.rt(), rx, ids, u)?;
+        Some(RegExpFast { flags, last_index })
+    }
+
+    /// [`Cx::regexp_exec`] with the spans kept in the VM, and the legacy step of
+    /// [`Cx::regexp_note_match`] done: on a hit the static values of `%RegExp%` are written
+    /// once. No read or write of `lastIndex`. The spans stay valid until the next exec or the
+    /// next JS call. A GC point; the errors of `regexp_exec`.
+    pub fn regexp_exec_last(
+        &mut self,
+        re: impl Into<Local<'s>>,
+        s: impl Into<Local<'s, JsString>>,
+        index: usize,
+    ) -> JsResult<Option<LastMatch>> {
+        let (re, s) = (re.into().bits(), s.into().bits());
+        regexp::exec_last(self.inner(), re, s, index)
+    }
+
+    /// Span `i` of the last match of [`Cx::regexp_exec_last`] (0 = the whole match), or `None`
+    /// if the group took no part or `i` > [`LastMatch::groups`]. No allocation, no JS.
+    pub fn regexp_last_span(&self, i: usize) -> Option<(usize, usize)> {
+        regexp::last_span(self.rt(), i)
+    }
+
+    /// The result array of RegExpBuiltinExec (§22.2.7.2 steps 20-34) for the last match of
+    /// [`Cx::regexp_exec_last`], whose subject was `s`, with the `groups` object of a pattern
+    /// with names. `None`, with nothing made, for a pattern with the `d` flag or with the human
+    /// fast paths off: the caller runs [`Cx::regexp_exec`] at the same index (the same match)
+    /// and the spec steps. A GC point; no JS.
+    pub fn regexp_last_array(
+        &mut self,
+        s: impl Into<Local<'s, JsString>>,
+    ) -> JsResult<Option<Local<'s, JsArray>>> {
+        Ok(regexp::last_array(self.rt(), s.into().bits()).map(Self::local))
+    }
+
+    /// The matches of `re` in `s` from code unit `index` on, at most 64, for the global loops
+    /// of @@match and @@replace: `out` is cleared, then holds the matches in order. After an
+    /// empty match the next try is one unit later, with `u` or `v` one code point later
+    /// (AdvanceStringIndex). A sticky pattern stops at its first miss. The legacy static values
+    /// are those of the last match found. No read or write of `lastIndex`. On an error the
+    /// matches found before it are in `out`. A GC point; the errors of [`Cx::regexp_exec`].
+    pub fn regexp_exec_batch(
+        &mut self,
+        re: impl Into<Local<'s>>,
+        s: impl Into<Local<'s, JsString>>,
+        index: usize,
+        out: &mut MatchBatch,
+    ) -> JsResult<BatchEnd> {
+        let (re, s) = (re.into().bits(), s.into().bits());
+        regexp::exec_batch(self.inner(), re, s, index, out)
     }
 }

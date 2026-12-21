@@ -9,7 +9,7 @@
 use super::{config, isolate};
 use crate::runtime::Runtime;
 use crate::{Args, Cx, Dispatch, HostFn, Isolate, JsObject, JsResult, Local, PropertyDescriptor};
-use crate::{object, property, proxy, string};
+use crate::{object, property, proxy, shape, string};
 
 /// Runs `f` with a builtin-ABI context of a fresh isolate, with and without GC stress (a
 /// collection before every allocation, then the heap verifier).
@@ -264,4 +264,93 @@ fn a_seen_key_stays_hidden_after_a_trap_deletes_it_and_collects() {
         assert!(cx.set_prototype_of(o, p).unwrap());
         assert_eq!(keys(cx, o), "b");
     });
+}
+
+/// `property::for_in_enumerate` of `o`: the array and its keys (without the cache type).
+fn enumerate<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> (u64, String) {
+    let a = property::for_in_enumerate(cx.inner(), o.bits()).unwrap();
+    let (ty, n) = property::for_in_type(a, object::array_len(a));
+    assert!(ty == a || ty == shape::shape_of(o.bits()));
+    let keys = (0..n).map(|i| string::to_rust_string(object::array_get(a, i).unwrap()));
+    (a, keys.collect::<Vec<_>>().join(","))
+}
+
+/// FOR-IN-KEYS: two objects of one shape get one key array, whose type is that shape. An object
+/// with an element, a prototype, a dictionary object, an Array, and an object under a prototype
+/// with an enumerable key or an element get an array of their own with no type. A change of a
+/// prototype and a collection end the entry; the array of a loop that runs lives on.
+#[test]
+fn the_key_cache_gives_one_array_per_shape_until_the_chain_changes() {
+    let mut iso = isolate(config(Dispatch::DEFAULT, false));
+    let iso: &mut Isolate = &mut iso;
+    let mut cx = Cx::new(&mut iso.cx);
+    let (cx, rt) = (&mut cx, &iso.rt);
+    let cached = |a: u64| property::for_in_type(a, object::array_len(a)).0 != a;
+    let proto = cx.new_object().bits();
+    let make = |cx: &mut Cx<'_>| {
+        let p: Local<'_, JsObject> = Local::from_bits(proto);
+        let o = cx.new_object_with_proto(p);
+        put(cx, Local::from_bits(o.bits()), &["a", "b"]);
+        o.bits()
+    };
+    let (x, y) = (make(cx), make(cx));
+    assert_eq!(shape::shape_of(x), shape::shape_of(y));
+    let list = |cx: &mut Cx<'_>, o: u64| enumerate(cx, Local::from_bits(o));
+    let (first, k) = list(cx, x);
+    assert!(cached(first) && k == "a,b");
+    assert_eq!(list(cx, y), (first, "a,b".into()));
+    assert_eq!(rt.for_in_cache.len(), 1);
+    // An element of the receiver.
+    let y_obj: Local<'_, JsObject> = Local::from_bits(y);
+    cx.set_index(y_obj, 3, Local::int32(1), true).unwrap();
+    let (a, k) = list(cx, y);
+    assert!(!cached(a) && k == "3,a,b");
+    // A prototype that gets a key that is not enumerable: a new array, then one that is, then an
+    // element.
+    let proto_obj: Local<'_, JsObject> = Local::from_bits(proto);
+    hide(cx, proto_obj, "h");
+    let (second, k) = list(cx, x);
+    assert!(cached(second) && second != first && k == "a,b");
+    put(cx, proto_obj, &["p"]);
+    let (a, k) = list(cx, x);
+    assert!(!cached(a) && k == "a,b,p");
+    assert!(cx.delete(proto_obj, "p").unwrap());
+    let (third, _) = list(cx, x);
+    assert!(cached(third) && third != second);
+    cx.set_index(proto_obj, 0, Local::int32(1), true).unwrap();
+    let (a, k) = list(cx, x);
+    assert!(!cached(a) && k == "a,b,0");
+    // A prototype, an Array and a dictionary object have none.
+    let arr = cx.new_array();
+    assert!(!cached(list(cx, arr.bits()).0) && !cached(list(cx, proto).0));
+    let d = cx.new_object();
+    put(cx, d, &["a", "b", "c"]);
+    assert!(cached(list(cx, d.bits()).0));
+    assert!(cx.delete(d, "a").unwrap());
+    let dictionary = shape::is_dictionary(shape::shape_of(d.bits()));
+    let (a, k) = list(cx, d.bits());
+    assert!(cached(a) != dictionary && k == "b,c");
+    // A collection empties the table; the array of a loop that runs stays whole.
+    let e = cx.new_object();
+    put(cx, e, &["q", "r"]);
+    let (a, _) = list(cx, e.bits());
+    assert!(cached(a) && rt.for_in_cache.len() > 0);
+    rt.heap.collect();
+    assert_eq!(rt.for_in_cache.len(), 0);
+    let ty = shape::shape_of(e.bits());
+    assert_eq!(property::for_in_type(a, object::array_len(a)), (ty, 2));
+    let key = property::for_in_next_cached(e.bits(), ty, a, Local::int32(1).bits());
+    assert_eq!(string::to_rust_string(key.unwrap()), "r");
+    // No key: index 0 (the cold body records the shape), the type itself, past the end, an
+    // index that is no int32, another type, another receiver.
+    let next = property::for_in_next_cached;
+    let int = |i: i32| Local::int32(i).bits();
+    for i in [0, 2, 3, -1, i32::MAX, i32::MIN] {
+        assert_eq!(next(e.bits(), ty, a, int(i)), None, "{i}");
+    }
+    assert_eq!(next(e.bits(), ty, a, crate::frame::UNDEFINED), None);
+    assert_eq!(next(e.bits(), a, a, int(1)), None);
+    assert_eq!(next(x, ty, a, int(1)), None);
+    assert_eq!(next(int(5), ty, a, int(1)), None);
+    assert_eq!(next(e.bits(), ty, e.bits(), int(1)), None);
 }

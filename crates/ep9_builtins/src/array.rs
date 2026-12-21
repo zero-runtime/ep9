@@ -17,6 +17,7 @@
 //! | `map`, `filter`, `slice`, `splice`, `concat`, `flat`, `flatMap` | 6 | ArraySpeciesCreate (`array_species_create`): `@@species` read through `%Symbol%` |
 //! | `sort`, `toSorted` | 6 | SortIndexedProperties: the values in a `ScratchList`, a stable merge sort of indices (`merge_sort`) |
 //! | `shift`, `indexOf`, `lastIndexOf`, `includes` | 6 | ARRAY-DENSE-FAST: on an Array with a dense store, the VM's fast path first (`Cx::dense_shift`; the loops `Cx::dense_index_of`, `dense_last_index_of`, `dense_includes`, which stop at a hole); the spec steps for the rest. The fast paths take one budget unit per index, as the spec loop (M2-P2-POLL) |
+//! | `slice`, `concat`, `splice`, `reverse` | 6 | ARRAY-DENSE-COPY: the elements up to the next hole in one block (`Cx::dense_copy`, `Cx::dense_reverse`), then the spec steps; one budget unit per index |
 //! | `get Array[@@species]` | 5 | a getter with a symbol key |
 //!
 //! Owner of the templates: P3-BLTA (see `TEMPLATES.md`). Ids are append-only: definition `i`
@@ -224,7 +225,10 @@ pub(crate) fn index_key<'s>(cx: &mut Cx<'s>, i: u64) -> Local<'s, JsKey> {
 
 /// LengthOfArrayLike ( obj ) (§7.3.18).
 pub(crate) fn length_of_array_like<'s>(cx: &mut Cx<'s>, obj: Local<'s, JsObject>) -> JsResult<u64> {
-    // 1. Return ℝ(? ToLength(? Get(obj, "length"))).
+    // 1. Return ℝ(? ToLength(? Get(obj, "length"))). (The own `length` of an Array needs no Get.)
+    if let Some(len) = cx.array_length(obj) {
+        return Ok(len);
+    }
     let len = cx.get(obj, "length")?;
     cx.to_length(len)
 }
@@ -285,6 +289,10 @@ fn create_index<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>, k: u64, v: Local<'s
 
 /// Set(O, "length", 𝔽(len), true) (§7.3.4).
 fn set_length<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>, len: u64) -> JsResult<()> {
+    // The Set of the value that a writable `length` has changes nothing.
+    if cx.array_length_is(o, len) {
+        return Ok(());
+    }
     cx.set(o, "length", number(len), true).map(|_| ())
 }
 
@@ -320,13 +328,8 @@ fn array_create<'s>(cx: &mut Cx<'s>, length: u64) -> JsResult<Local<'s, JsObject
     if length > MAX_ARRAY_LENGTH {
         return Err(cx.throw_range_error("Invalid array length"));
     }
-    // 2-7. A new Array exotic object with "length" length. (v0: past the dense limit the
-    //      length store throws the RangeError, H18.)
-    let a: Local<'s, JsObject> = cx.new_array().into();
-    if length > 0 {
-        set_length(cx, a, length)?;
-    }
-    Ok(a)
+    // 2-7. A new Array exotic object with "length" length.
+    Ok(cx.new_array_of_length(length as u32).into())
 }
 
 /// ArraySpeciesCreate ( originalArray, length ) (§10.4.2.3).
@@ -335,6 +338,10 @@ fn array_species_create<'s>(
     original: Local<'s, JsObject>,
     length: u64,
 ) -> JsResult<Local<'s, JsObject>> {
+    // ARRAY-DENSE-COPY: the steps read `constructor` and `@@species` and give %Array%.
+    if cx.array_species_is_intrinsic(original, MODULE.id(def::SPECIES)) {
+        return array_create(cx, length);
+    }
     // 1. Let isArray be ? IsArray(originalArray).
     // 2. If isArray is false, return ? ArrayCreate(length).
     if !cx.is_array_or_throw(original)? {
@@ -1097,10 +1104,17 @@ fn concat<'s>(
     let a = array_species_create(cx, o, 0)?;
     // 3. Let n be 0.
     let mut n: u64 = 0;
+    // `room`: a guess of what the items after E add (one that does not spread adds 1 element).
+    let mut room: u64 = (0..args.len())
+        .map(|j| cx.dense_count(args.get(j)).max(1))
+        .sum();
     // 4. Prepend O to items.
     // 5. For each element E of items, do
     for i in 0..=args.len() {
         let e = if i == 0 { o.value() } else { args.get(i - 1) };
+        if i > 0 {
+            room = room.saturating_sub(cx.dense_count(e).max(1));
+        }
         // a. Let spreadable be ? IsConcatSpreadable(E).
         // b. If spreadable is true, then
         if let Some(e) = is_concat_spreadable(cx, e)? {
@@ -1111,21 +1125,35 @@ fn concat<'s>(
                 return Err(cx.throw_type_error("Array.prototype.concat: the result is too long"));
             }
             // iii. Let k be 0.
+            let mut k = 0;
             // iv. Repeat, while k < len,
-            for k in 0..len {
+            let mut block = true;
+            while k < len {
+                // ARRAY-DENSE-COPY: at the start and after a hole, the elements up to the next
+                // hole go over in one block.
+                if block {
+                    let done = cx.dense_copy(a, n, e, k, len - k, room)?;
+                    (k, n) = (k + done, n + done);
+                    if k >= len {
+                        break;
+                    }
+                }
                 cx.poll_interrupt()?;
                 // 1. Let Pk be ! ToString(𝔽(k)).
                 // 2. Let exists be ? HasProperty(E, Pk).
+                let exists = cx.has_index(e, k)?;
                 // 3. If exists is true, then
-                if cx.has_index(e, k)? {
+                if exists {
                     // a. Let subElement be ? Get(E, Pk).
                     let sub_element = cx.get_index(e, k)?;
                     // b. Perform ? CreateDataPropertyOrThrow(A, ! ToString(𝔽(n)), subElement).
                     create_index(cx, a, n, sub_element)?;
                 }
+                block = !exists;
                 // 4. Set n to n + 1.
                 n += 1;
                 // 5. Set k to k + 1.
+                k += 1;
             }
         } else {
             // c. Else,
@@ -1702,7 +1730,8 @@ fn reverse<'s>(
     let middle = len / 2;
     // 4. Let lower be 0.
     // 5. Repeat, while lower ≠ middle,
-    for lower in 0..middle {
+    // (ARRAY-DENSE-COPY: up to the first hole, the passes are swaps in the dense store.)
+    for lower in cx.dense_reverse(o, len)?..middle {
         cx.poll_interrupt()?;
         // a. Let upper be len - lower - 1.
         let upper = len - lower - 1;
@@ -1836,17 +1865,29 @@ fn slice<'s>(
     // 11. Let n be 0.
     let mut n = 0;
     // 12. Repeat, while k < final,
+    let mut block = true;
     while k < final_ {
+        // ARRAY-DENSE-COPY: at the start and after a hole, the elements up to the next hole go
+        // over in one block.
+        if block {
+            let done = cx.dense_copy(a, n, o, k, final_ - k, 0)?;
+            (k, n) = (k + done, n + done);
+            if k >= final_ {
+                break;
+            }
+        }
         cx.poll_interrupt()?;
         // a. Let Pk be ! ToString(𝔽(k)).
         // b. Let kPresent be ? HasProperty(O, Pk).
+        let present = cx.has_index(o, k)?;
         // c. If kPresent is true, then
-        if cx.has_index(o, k)? {
+        if present {
             // i. Let kValue be ? Get(O, Pk).
             let k_value = cx.get_index(o, k)?;
             // ii. Perform ? CreateDataPropertyOrThrow(A, ! ToString(𝔽(n)), kValue).
             create_index(cx, a, n, k_value)?;
         }
+        block = !present;
         // d. Set k to k + 1.
         k += 1;
         // e. Set n to n + 1.
@@ -1957,7 +1998,9 @@ fn splice<'s>(
     let a = array_species_create(cx, o, actual_delete_count)?;
     // 13. Let k be 0.
     // 14. Repeat, while k < actualDeleteCount,
-    for k in 0..actual_delete_count {
+    // (ARRAY-DENSE-COPY: the elements up to the first hole in one block.)
+    let done = cx.dense_copy(a, 0, o, actual_start, actual_delete_count, 0)?;
+    for k in done..actual_delete_count {
         cx.poll_interrupt()?;
         // a. Let from be ! ToString(𝔽(actualStart + k)).
         let from = actual_start + k;

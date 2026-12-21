@@ -1635,3 +1635,13 @@ fn short_substring(rt: &Runtime, f: u64, from: usize, to: usize) -> u64 {
         JsStr::Utf16(x) => new_string_utf16(rt, &x[from..to]),
     }
 }
+
+/// A new SEQ_LATIN1 string of `len` bytes, all written by `fill` (`len <= MAX_STRING_LENGTH`).
+/// GC point before `fill`, none in it: `fill` may read views of live strings.
+pub(crate) fn new_latin1_with(rt: &Runtime, len: usize, fill: impl FnOnce(&mut [u8])) -> u64 {
+    let c = alloc_string(rt, len, false);
+    // SAFETY: the new cell has room for `len` bytes at +16 (alloc_string), the heap fills new
+    // memory, and no other reference to the cell exists yet.
+    fill(unsafe { core::slice::from_raw_parts_mut(c.field::<u8>(strf::DATA), len) });
+    c.to_value().to_bits()
+}

@@ -82,7 +82,7 @@ use ep9_heap::Heap;
 use ep9_regexp::{Backend, ExecResult, Flags, Input, Span};
 use ep9_value::Throw;
 
-use crate::abi::ObjectClass;
+use crate::abi::{BatchEnd, LastMatch, MatchBatch, ObjectClass, RegExpIds, RegExpUse};
 use crate::accessor;
 use crate::atoms;
 use crate::builtins::{self, BuiltinId, IntrinsicId};
@@ -167,6 +167,8 @@ struct Programs {
     /// Value. An exec takes it out and puts it back, so a nested exec (JS at an interrupt
     /// poll) gets an empty one.
     spans: Vec<Option<Span>>,
+    /// The match of the last [`exec_last`] (Rust memory, no Value).
+    last: Last,
 }
 
 impl Programs {
@@ -1795,6 +1797,213 @@ impl ProgramTable {
             .filter(|p| p.source != 0 && p.compiled.is_some())
             .count()
     }
+}
+
+// ---- the last match (H20 part 2: `Cx::regexp_fast` ... `Cx::regexp_exec_batch`) -----------------
+//
+//   fast_receiver   may a builtin skip the property steps? (no JS, nothing observable)
+//   exec_last       the matcher; on a hit the spans go to `Programs::last` and the legacy step
+//                   runs; the caller gets a small Copy value
+//   last_span, last_array   read `Programs::last`
+//   exec_batch      up to BATCH matches, for the global loops
+
+/// The most matches of one [`exec_batch`].
+const BATCH: usize = 64;
+
+/// The match of the last [`exec_last`].
+#[derive(Default)]
+struct Last {
+    spans: Spans,
+    names: Names,
+    /// The pattern has the `d` flag.
+    indices: bool,
+}
+
+/// `Cx::regexp_fast` (the rules are there): the flag bits and `lastIndex` of `rx`, if no step
+/// of the use `u` that reads a property can run JS or give another value. GC point (the first
+/// use of a key in a GC epoch); no JS.
+pub(crate) fn fast_receiver(
+    rt: &Runtime,
+    rx: u64,
+    ids: &RegExpIds,
+    u: RegExpUse,
+) -> Option<(u8, u32)> {
+    if !crate::call::human_fast_paths(rt) || !is_regexp(rx) || object::slot_count(rx) != slot::COUNT
+    {
+        return None;
+    }
+    let s = shape::shape_of(rx);
+    if shape::is_dictionary(s) || shape::count(s) != 1 || !is_last_index(rt, shape::key_at(s, 0)) {
+        return None;
+    }
+    let d = shape::details_at(s, 0);
+    let proto = builtins::intrinsic(rt, IntrinsicId::RegExpPrototype);
+    if d.attrs() != attr::WRITABLE || !kinds::is_object(proto) || shape::proto(s) != proto {
+        return None;
+    }
+    let li = props::field_get(rx, s, usize::from(d.field()));
+    if !val(li).is_int32() {
+        return None;
+    }
+    let li = u32::try_from(int32_of(li)).ok()?;
+    let flags = int32_of(object::slot_get(rx, slot::RECORD)) as u8;
+    if u == RegExpUse::Exec {
+        return Some((flags, li));
+    }
+    if !exec_is_builtin(rt, rx, ids.exec) {
+        return None;
+    }
+    use crate::symbol::WellKnownSymbol as W;
+    let (w, id) = match u {
+        RegExpUse::Exec | RegExpUse::Test => return Some((flags, li)),
+        RegExpUse::Match => (W::Match, ids.match_),
+        RegExpUse::MatchAll => (W::MatchAll, ids.match_all),
+        RegExpUse::Replace => (W::Replace, ids.replace),
+        RegExpUse::Search => (W::Search, ids.search),
+        RegExpUse::Split => (W::Split, ids.split),
+    };
+    let method = proto_value(rt, rx, crate::symbol::well_known(rt, w))?;
+    if builtins::existing_function(rt, id) != Some(method) || !has_initial_flags(rt, rx, &ids.flags)
+    {
+        return None;
+    }
+    if matches!(u, RegExpUse::Split | RegExpUse::MatchAll) && !species_is_regexp(rt, rx, ids) {
+        return None;
+    }
+    Some((flags, li))
+}
+
+/// Whether SpeciesConstructor(rx, %RegExp%) (§7.3.22) is %RegExp% with no JS run, for a RegExp
+/// `rx` that [`fast_receiver`] checked: `constructor` of its prototype is %RegExp%, whose own
+/// @@species is an accessor with the builtin getter. GC point (the key).
+fn species_is_regexp(rt: &Runtime, rx: u64, ids: &RegExpIds) -> bool {
+    let key = atoms::intern_str(rt, "constructor");
+    let ctor = builtins::intrinsic(rt, IntrinsicId::RegExp);
+    if !kinds::is_object(ctor) || proto_value(rt, rx, key) != Some(ctor) {
+        return false;
+    }
+    let species = crate::symbol::well_known(rt, crate::symbol::WellKnownSymbol::Species);
+    props::own_get_with(rt, ctor, species, crate::key::Probe::Bits).is_some_and(|(v, a)| {
+        a & attr::ACCESSOR != 0
+            && builtins::existing_function(rt, ids.species) == Some(accessor::getter(v))
+    })
+}
+
+/// [`exec`], then on a hit the legacy step ([`note_match`]) and the spans to
+/// [`Programs::last`]. A miss and an error change neither. GC point.
+pub(crate) fn exec_last(cx: &mut Cx, re: u64, s: u64, index: usize) -> Res<Option<LastMatch>> {
+    let Some((spans, names)) = exec(cx, re, s, index)? else {
+        return Ok(None);
+    };
+    let rt = cx.rt();
+    note_match(rt, re, s, &spans);
+    let (start, end) = spans[0].expect("the span of the whole match");
+    let m = LastMatch {
+        start: start as u32,
+        end: end as u32,
+        groups: spans.len() as u32 - 1,
+        named: !names.is_empty(),
+    };
+    let flags = Flags::from_bits(int32_of(object::slot_get(re, slot::RECORD)) as u8);
+    rt.regexp_programs.inner.borrow_mut().last = Last {
+        spans,
+        names,
+        indices: flags.contains(Flags::HAS_INDICES),
+    };
+    Ok(Some(m))
+}
+
+/// Span `i` of the last match of [`exec_last`]. Not a GC point.
+pub(crate) fn last_span(rt: &Runtime, i: usize) -> Option<Span> {
+    let t = rt.regexp_programs.inner.borrow();
+    t.last.spans.get(i).copied().flatten()
+}
+
+/// The result array (§22.2.7.2 steps 20-34) of the last match of [`exec_last`] in its subject
+/// `s`. `None`, with nothing made, for a pattern with the `d` flag, with the human fast paths
+/// off, or if no fast shape fits. No JS. GC point: `s` lives in this frame.
+pub(crate) fn last_array(rt: &Runtime, s: u64) -> Option<u64> {
+    let (spans, names) = {
+        let t = rt.regexp_programs.inner.borrow();
+        if t.last.indices {
+            return None;
+        }
+        (t.last.spans.clone(), Rc::clone(&t.last.names))
+    };
+    let a = match_array(rt, s, &spans, None)?;
+    if !names.is_empty() {
+        // The `groups` field of the new array: the array lives in this frame.
+        let g = groups_object(rt, a, &spans, &names);
+        let key = key(rt, Key::Groups);
+        object::own_define(rt, a, key, g, attr::DEFAULT);
+    }
+    Some(a)
+}
+
+/// The `groups` object of a match (§22.2.7.2 steps 29 and 32.f) with the spans `caps` and the
+/// group names `names`; `a` is the result array, which holds each captured string: a null
+/// prototype, one {w, e, c} property per name in the order of the groups. With a name twice,
+/// the value of the group that took part. GC point: `a` lives in this frame.
+fn groups_object(rt: &Runtime, a: u64, caps: &[Option<Span>], names: &Names) -> u64 {
+    let g = object::new_object(rt, crate::frame::NULL);
+    for (i, name) in names.iter().enumerate() {
+        let Some(name) = name else { continue };
+        // A group of the same name that took part, before this one, keeps its value.
+        let matched = |j: usize| caps.get(j + 1).copied().flatten().is_some();
+        if (0..i).any(|j| names[j].as_deref() == Some(&**name) && matched(j)) {
+            continue;
+        }
+        let key = atoms::intern_utf16(rt, name);
+        // Read again after the GC point: the elements cell of `a` holds the string.
+        let e = object::rd(object::cell(a), object::obj::ELEMENTS);
+        object::own_define(rt, g, key, object::list_get(e, i + 1), attr::DEFAULT);
+    }
+    core::hint::black_box(&a);
+    g
+}
+
+/// The matches of the RegExp object `re` in `s` from code unit `index` on, at most [`BATCH`],
+/// as RegExpExec in a global loop gives them (@@match and @@replace): after an empty match the
+/// next start is one unit later, with `u` or `v` one code point (AdvanceStringIndex, §22.2.7.3);
+/// a sticky pattern stops at the first miss. `out` is cleared first; an error leaves the
+/// matches found before it there. The legacy step runs for each match. GC point.
+pub(crate) fn exec_batch(
+    cx: &mut Cx,
+    re: u64,
+    s: u64,
+    index: usize,
+    out: &mut MatchBatch,
+) -> Res<BatchEnd> {
+    out.clear();
+    let mut index = index;
+    for _ in 0..BATCH {
+        let Some((spans, names)) = exec(cx, re, s, index)? else {
+            return Ok(BatchEnd::Done);
+        };
+        note_match(cx.rt(), re, s, &spans);
+        out.push(&spans, !names.is_empty());
+        let (start, end) = spans[0].expect("the span of the whole match");
+        index = end;
+        if start == end {
+            let flags = Flags::from_bits(int32_of(object::slot_get(re, slot::RECORD)) as u8);
+            index += step_past_empty(s, end, flags);
+        }
+    }
+    Ok(BatchEnd::More(index))
+}
+
+/// The code units that AdvanceStringIndex (§22.2.7.3) steps over at `at` in `s`: 2 for a
+/// surrogate pair with `u` or `v`, else 1. Not a GC point.
+fn step_past_empty(s: u64, at: usize, flags: Flags) -> usize {
+    if !(flags.contains(Flags::UNICODE) || flags.contains(Flags::UNICODE_SETS)) {
+        return 1;
+    }
+    let pair = string::with_text(s, |t| {
+        at + 1 < t.len()
+            && (0xD800..0xDC00).contains(&t.at(at))
+            && (0xDC00..0xE000).contains(&t.at(at + 1))
+    });
+    1 + usize::from(pair)
 }
 
 #[cfg(test)]

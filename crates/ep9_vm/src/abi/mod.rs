@@ -1804,6 +1804,11 @@ mod json;
 // `lastIndexOf` and `includes`.
 mod dense;
 pub use self::dense::{DenseFind, DenseShift};
+pub(crate) use self::dense::{copy_elements, room_for};
 // JSON-PARSE-FAST (H20 part 2): the JSON.parse text, keys and strings on the string payload,
 // and the member add through the shape tree.
 mod json_parse;
+// The matcher with one receiver check and one span buffer (H20 part 2, `regexp.rs`).
+pub use self::regexp::{BatchEnd, LastMatch, MatchBatch, RegExpFast, RegExpIds, RegExpUse};
+// STRING-PIECES (H20 part 2, `strings.rs`): the span of an undefined piece.
+pub use self::strings::NO_SPAN;
