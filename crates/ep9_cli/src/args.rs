@@ -62,6 +62,8 @@ pub struct Options {
     pub stack_mib: usize,
     /// `--lazy-eval`: the lazy compiler hooks of the isolate (`lazy.rs`).
     pub lazy_eval: LazyEval,
+    /// `--eval-recognizer`: `ep9_frontend::set_eval_recognizer`.
+    pub eval_recognizer: bool,
     pub unit: units::Flags, // `--unit`, `--unit-strict`, `--load-stats`
 }
 
@@ -116,6 +118,7 @@ fn parse_script(argv: &[String]) -> Result<Command, String> {
         gc_stats: GcStatsMode::Off,
         stack_mib: 64,
         lazy_eval: LazyEval::DEFAULT,
+        eval_recognizer: true,
         unit: units::Flags::default(),
     };
     let mut tier = Tier::default();
@@ -159,6 +162,10 @@ fn parse_script(argv: &[String]) -> Result<Command, String> {
             "--lazy-eval" => {
                 opts.lazy_eval = lazy_eval(it.next().ok_or("--lazy-eval needs a value")?)?;
             }
+            "--eval-recognizer" => {
+                let v = it.next().ok_or("--eval-recognizer needs a value")?;
+                opts.eval_recognizer = eval_recognizer(v)?;
+            }
             "--feedback-threshold" => {
                 let v = it.next().ok_or("--feedback-threshold needs a value")?;
                 opts.feedback_threshold = feedback_threshold(v)?;
@@ -190,6 +197,9 @@ fn parse_script(argv: &[String]) -> Result<Command, String> {
             }
             a if a.starts_with("--lazy-eval=") => {
                 opts.lazy_eval = lazy_eval(&a["--lazy-eval=".len()..])?;
+            }
+            a if a.starts_with("--eval-recognizer=") => {
+                opts.eval_recognizer = eval_recognizer(&a["--eval-recognizer=".len()..])?;
             }
             a if a.starts_with("--facts-out=") => {
                 opts.facts_out = Some(facts_out(&a["--facts-out=".len()..])?);
@@ -243,13 +253,25 @@ fn lazy_eval(v: &str) -> Result<LazyEval, String> {
         .ok_or_else(|| format!("bad --lazy-eval value {v:?} (one of: off, on, force)"))
 }
 
-/// The usage text: [`USAGE`] with the lines of `--lazy-eval` before those of `--reprl`. They
-/// name the default from [`LazyEval::DEFAULT`], never by hand.
+fn eval_recognizer(v: &str) -> Result<bool, String> {
+    match v {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        _ => Err(format!(
+            "bad --eval-recognizer value {v:?} (one of: off, on)"
+        )),
+    }
+}
+
+/// The usage text: [`USAGE`] with the lines of `--lazy-eval` and `--eval-recognizer` before those
+/// of `--reprl`. They name the default from [`LazyEval::DEFAULT`], never by hand.
 pub fn usage_text() -> String {
     let lazy = format!(
         "  --lazy-eval <mode>   eval code compiles its inner functions at their first call: off, on
                        (eval code of {} KiB or more whose top level makes no call) or force
                        (all eval code and Function() bodies); default: {}
+  --eval-recognizer <on|off>  a lazy eval text whose functions one fast pass proves valid is
+                       parsed without their bodies; default: on
 ",
         LazyEval::MIN_TEXT / 1024,
         LazyEval::DEFAULT.name()
@@ -423,6 +445,13 @@ mod tests {
             let o = run(&["--lazy-eval", l.name(), "x.js"]).unwrap();
             assert_eq!(o.lazy_eval, l);
         }
+        assert!(run(&["x.js"]).unwrap().eval_recognizer);
+        for (v, on) in [("on", true), ("off", false)] {
+            let joined = format!("--eval-recognizer={v}");
+            assert_eq!(run(&[&joined, "x.js"]).unwrap().eval_recognizer, on);
+            let o = run(&["--eval-recognizer", v, "x.js"]).unwrap();
+            assert_eq!(o.eval_recognizer, on);
+        }
     }
 
     #[test]
@@ -442,6 +471,8 @@ mod tests {
         assert!(run(&["--lazy-eval", "yes", "a.js"]).is_err());
         assert!(run(&["--lazy-eval=", "a.js"]).is_err());
         assert!(run(&["a.js", "--lazy-eval"]).is_err());
+        assert!(run(&["--eval-recognizer=yes", "a.js"]).is_err());
+        assert!(run(&["a.js", "--eval-recognizer"]).is_err());
         for bad in [
             &["--unit"][..],
             &["--unit=", "a.js"],
@@ -508,7 +539,11 @@ mod tests {
     fn the_usage_text_names_the_lazy_eval_default() {
         let t = usage_text();
         assert_eq!(t.matches("  --lazy-eval <mode>").count(), 1, "{t}");
-        let default = format!("bodies); default: {}\n  --reprl ", LazyEval::DEFAULT.name());
+        let default = format!(
+            "bodies); default: {}\n  --eval-recognizer ",
+            LazyEval::DEFAULT.name()
+        );
+        assert!(t.contains("default: on\n  --reprl "), "{t}");
         assert!(t.contains(&default), "{t}");
     }
 

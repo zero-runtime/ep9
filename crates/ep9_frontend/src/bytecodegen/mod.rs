@@ -575,18 +575,7 @@ fn nameless_meta(cx: &UnitCtx<'_>, job: &Job<'_>) -> FunctionMeta {
         Job::Arrow { node, id, .. } => {
             function_meta(cx, sa.function(*id), Some(&node.params), None)
         }
-        Job::DefaultConstructor { class, id, .. } => {
-            let info = sa.function(*id);
-            let mut meta = function_meta(cx, info, None, None);
-            if matches!(
-                info.kind,
-                FunctionKind::DefaultConstructor | FunctionKind::DefaultDerivedConstructor
-            ) {
-                // G12: the default constructor's [[SourceText]] is its class.
-                (meta.source_start, meta.source_end) = (class.span.start, class.span.end);
-            }
-            meta
-        }
+        Job::DefaultConstructor { id, .. } => function_meta(cx, sa.function(*id), None, None),
     }
 }
 
@@ -642,7 +631,15 @@ pub(crate) fn function_meta(
     if info.simple_params {
         flags = flags | FunctionFlags::SIMPLE_PARAMETERS;
     }
-    let source = cx.source_texts.of_function(info);
+    let source = match (info.kind, info.outer_scope) {
+        // G12: the default constructor's [[SourceText]] is its class. The span of the function is
+        // the class body, and the closure is made in the class scope.
+        (
+            FunctionKind::DefaultConstructor | FunctionKind::DefaultDerivedConstructor,
+            Some(class),
+        ) => cx.sa.scope(class).span,
+        _ => cx.source_texts.of_function(info),
+    };
     let (parameter_count, length) = match params {
         Some(p) => {
             let count = u32::try_from(p.items.len()).unwrap_or(u32::MAX);

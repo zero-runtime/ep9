@@ -27,6 +27,7 @@ use super::{
     FunctionInfo, FunctionKind, ImplicitRef, NONE, NameId, Names, Param, PerIteration, PrivateKind,
     RefId, RefKind, Reference, Resolution, ScopeAnalysis, ScopeId, ScopeInfo, ScopeKind,
 };
+use crate::recognize::{self, Skipped};
 use crate::{ByteSpan, FrontEnd, Goal};
 
 /// A direct `eval(...)` call.
@@ -145,6 +146,8 @@ pub(super) struct Builder<'a> {
     strict: bool,
     exporting: bool,
     pattern_expressions: bool,
+    /// The facts of the blank function bodies of a skeleton text ([`Builder::skipped_body`]).
+    skipped: Option<&'a Skipped<'a>>,
     depth: u32,
     cap: u32,
     /// Where the walk stopped, and why: true = the layer-1 backstop (StackLimit), false = the cap.
@@ -152,7 +155,7 @@ pub(super) struct Builder<'a> {
 }
 
 impl<'a> Builder<'a> {
-    pub(super) fn new(fe: &FrontEnd<'a>, cap: u32) -> Self {
+    pub(super) fn new(fe: &FrontEnd<'a>, cap: u32, skipped: Option<&'a Skipped<'a>>) -> Self {
         let scoping = fe.semantic.scoping();
         let mut builder = Self {
             scoping,
@@ -193,6 +196,7 @@ impl<'a> Builder<'a> {
             strict: false,
             exporting: false,
             pattern_expressions: false,
+            skipped,
             depth: 0,
             cap,
             too_deep: None,
@@ -825,9 +829,34 @@ impl<'a> Builder<'a> {
         self.params(&it.params, body_span);
         if let Some(body) = &it.body {
             self.visit_statements(&body.statements);
+            if let Some(skipped) = self.skipped {
+                self.skipped_body(skipped, body.span);
+            }
         }
         self.finish_function(fid);
         self.restore(saved);
+    }
+
+    /// The references of a blank body to what is around it, in the scope of the body (H04, a
+    /// skeleton unit). Each one is there once, as a read: only that the name is used from this
+    /// function counts for a binding outside it (register or context slot, hole checks), and
+    /// only the use of the home object for the code that makes the closure.
+    fn skipped_body(&mut self, skipped: &'a Skipped<'a>, body: Span) {
+        let Some(facts) = skipped.take(body.start) else {
+            return;
+        };
+        let at = Span::new(body.start, body.start + 1);
+        let read = RefKind::Identifier {
+            read: true,
+            write: false,
+        };
+        for name in skipped.free(facts) {
+            let name = self.name(name);
+            self.push_reference(name, read, at);
+        }
+        if facts.uses & recognize::HOME_OBJECT != 0 {
+            self.push_reference(self.n_home_object, RefKind::HomeObject, at);
+        }
     }
 
     /// A synthetic class function (default constructor, member initializers).

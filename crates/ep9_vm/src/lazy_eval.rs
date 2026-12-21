@@ -21,7 +21,7 @@
 //! resolve(f) (GC point)
 //!   failed?        a new error of the kept failure (every call)
 //!   not resolved   E = eval_cache::get(key) or the eager hook; a failure is kept
-//!                  E's scopes == U's scopes, or Internal (kept)
+//!                  E's scopes == U's scopes, or the pairs of function ids (Z7)
 //!                  LoadedUnit::load(E): U's file, receiver flags, private names, referrer
 //!                  push; keep the key (a miss); resolved = E's index
 //!   the meta of f's function in U == in E, or Internal (kept)
@@ -36,10 +36,11 @@
 //! | Z4 | A failure of the eager compile throws at each call, the same error | `LazyRecord::failed`; no second compile |
 //! | Z5 | `resolve` is a GC point: the callee, the receiver and the arguments are rooted (caller registers in slow::call, before a construct's receiver exists; the scratch area copy in call_bytecode) | The two resolve sites (picture above) |
 //! | Z6 | The eval code's own contexts are U's and E's | `LoadedUnit::same_code` in the private-name walks |
+//! | Z7 | U can lack functions and scopes of E: those inside a function body that the front end did not parse (a skeleton unit, `ep9_frontend` `recognize`). [`Fit`] pairs the functions that function 0 makes, in their order; at the resolve of one its meta and the 2 chains of outer scopes are compared, each scope once per U | Only U's function 0 runs from U, so no closure of another function of U exists. A context of U that E's code can reach belongs to a scope on the outer chain of a closure that function 0 made. Once per U: else N first calls under N captured names cost N x N |
 
-use core::cell::{Cell, RefCell};
+use core::cell::{Cell, OnceCell, RefCell};
 
-use ep9_bytecode::{CompiledUnit, EvalContext, FunctionCtorKind};
+use ep9_bytecode::{CompiledUnit, EvalContext, FunctionCtorKind, FunctionId, ScopeId, StringId};
 
 use crate::compiler::CompileFailure;
 use crate::conv::Res;
@@ -83,6 +84,8 @@ pub(crate) struct LazyRecord {
     pub script: u32,
     /// The index of E in `Runtime::units`, once loaded.
     pub resolved: Cell<Option<u32>>,
+    /// The pairs of U and E, when their tables differ (Z7). Set before `resolved`.
+    pub fit: OnceCell<Fit>,
     /// The failure of the eager compile, or of a check (Z4).
     pub failed: RefCell<Option<CompileFailure>>,
 }
@@ -94,6 +97,7 @@ impl LazyRecord {
             realm,
             script,
             resolved: Cell::new(None),
+            fit: OnceCell::new(),
             failed: RefCell::new(None),
         }
     }
@@ -138,11 +142,13 @@ fn resolve_in<'a>(cx: &mut Cx, f: u64) -> Res<&'a FunctionInfo> {
     let info: *const FunctionInfo = {
         let units = rt.units.borrow();
         let e = &units[index as usize];
-        if let Err(m) = same_meta(&u.unit, &e.unit, fi.function_id as usize) {
-            drop(units);
-            return Err(keep_failure(cx, rec, m));
+        match same_meta(&u.unit, &e.unit, fi.function_id as usize, rec.fit.get()) {
+            Ok(id) => &e.infos[id],
+            Err(m) => {
+                drop(units);
+                return Err(keep_failure(cx, rec, m));
+            }
         }
-        &e.infos[fi.function_id as usize]
     };
     object::set_function_info(f, info);
     // SAFETY: a LoadedUnit lives in its Box until the isolate drops (`Runtime::units` only
@@ -205,9 +211,10 @@ fn load_eager(cx: &mut Cx, u: &LoadedUnit, rec: &LazyRecord) -> Result<u32, Comp
     } else {
         (compile()?, None)
     };
-    same_scopes(&u.unit, &unit)?;
-    if unit.functions.len() != u.unit.functions.len() {
-        return Err(internal("the eager unit has another function count"));
+    if !same_tables(&u.unit, &unit) {
+        // An earlier try can have set it (its failure is kept, so none is left): the same pairs.
+        let fit = Fit::new(&u.unit, &unit)?;
+        rec.fit.get_or_init(|| fit);
     }
     let index = u32::try_from(rt.units.borrow().len()).expect("fewer than 2^32 units");
     // GC point (the unit's strings and constants); `u` is in its Box (it does not move).
@@ -246,41 +253,148 @@ fn throw_failure(cx: &mut Cx, f: CompileFailure) -> ep9_value::Throw {
     }
 }
 
-/// U's and E's scope tables are the same (Z2): the same scopes, and the same text at each slot
-/// name.
-fn same_scopes(u: &CompiledUnit, e: &CompiledUnit) -> Result<(), CompileFailure> {
-    let names_equal = || {
-        u.scopes.iter().flat_map(|s| &s.slots).all(|slot| {
-            u.strings.get(slot.name.index()).is_some()
-                && u.strings.get(slot.name.index()) == e.strings.get(slot.name.index())
+/// U and E have the same scopes, with the same text at each slot name, and as many functions
+/// (Z2): then a function has one id in both.
+fn same_tables(u: &CompiledUnit, e: &CompiledUnit) -> bool {
+    u.functions.len() == e.functions.len()
+        && u.scopes == e.scopes
+        && u.scopes
+            .iter()
+            .flat_map(|s| &s.slots)
+            .all(|slot| same_name(u, slot.name, e, slot.name))
+}
+
+fn same_name(u: &CompiledUnit, a: StringId, e: &CompiledUnit, b: StringId) -> bool {
+    let a = u.strings.get(a.index());
+    a.is_some() && a == e.strings.get(b.index())
+}
+
+/// The pairs of a skeleton unit U with its eager unit E (Z7).
+#[derive(Debug)]
+pub(crate) struct Fit {
+    /// E's id of function 0 and of each function that function 0 makes, by U's id; [`NONE`] for
+    /// the others.
+    functions: Box<[u32]>,
+    /// E's id of each scope of U that a resolve compared, by U's id; [`NONE`] before.
+    scopes: Box<[Cell<u32>]>,
+}
+
+/// No id: a unit has fewer than 2^32 - 1 functions, and scopes.
+const NONE: u32 = u32::MAX;
+
+#[cfg(test)]
+std::thread_local! {
+    /// The scopes that [`Fit::same_chain`] compared on this thread.
+    pub(crate) static SCOPES_COMPARED: Cell<usize> = const { Cell::new(0) };
+}
+
+impl Fit {
+    /// Both tables are in preorder, and U lacks only functions inside skipped bodies. Function 0
+    /// makes none of these, so the n-th function that it makes is the same one in both; the
+    /// resolve of a function compares its source range and the rest of its meta.
+    pub(crate) fn new(u: &CompiledUnit, e: &CompiledUnit) -> Result<Fit, CompileFailure> {
+        let mut functions = vec![NONE; u.functions.len()].into_boxed_slice();
+        let (mut us, mut es) = (made_by_function_0(u), made_by_function_0(e));
+        loop {
+            match (us.next(), es.next()) {
+                (Some(a), Some(b)) => functions[a as usize] = b,
+                (None, None) => break,
+                _ => return Err(internal("the eager unit lacks a function of the lazy unit")),
+            }
+        }
+        if let Some(program) = functions.first_mut() {
+            *program = 0;
+        }
+        Ok(Fit {
+            functions,
+            scopes: vec![Cell::new(NONE); u.scopes.len()].into_boxed_slice(),
         })
-    };
-    if u.scopes == e.scopes && names_equal() {
-        Ok(())
-    } else {
-        Err(internal("the eager unit has another scope table"))
+    }
+
+    /// E's id of function `id` of U.
+    fn function(&self, id: usize) -> Option<usize> {
+        let j = *self.functions.get(id)?;
+        (j != NONE).then_some(j as usize)
+    }
+
+    /// The outer scopes from `us` in U and from `es` in E are alike, scope by scope, up to the
+    /// root: a context that U's function 0 made fits the code of E. It stops at a pair that an
+    /// earlier walk compared. A walk that finds a difference leaves its pairs here too: the
+    /// caller keeps that failure for all of U (Z4), so no later walk reads them.
+    pub(crate) fn same_chain(
+        &self,
+        u: &CompiledUnit,
+        mut us: Option<ScopeId>,
+        e: &CompiledUnit,
+        mut es: Option<ScopeId>,
+    ) -> bool {
+        while let (Some(x), Some(y)) = (us, es) {
+            let (Some(a), Some(b), Some(seen)) = (
+                u.scopes.get(x.index()),
+                e.scopes.get(y.index()),
+                self.scopes.get(x.index()),
+            ) else {
+                return false;
+            };
+            if seen.replace(y.0) == y.0 {
+                return true;
+            }
+            #[cfg(test)]
+            SCOPES_COMPARED.set(SCOPES_COMPARED.get() + 1);
+            let same = a.kind == b.kind
+                && a.flags == b.flags
+                && a.slots.len() == b.slots.len()
+                && a.slots
+                    .iter()
+                    .zip(&b.slots)
+                    .all(|(x, y)| x.mode == y.mode && same_name(u, x.name, e, y.name));
+            if !same {
+                return false;
+            }
+            // An outer scope has a smaller id, so both walks end.
+            (us, es) = (a.outer, b.outer);
+        }
+        us.is_none() && es.is_none()
     }
 }
 
-/// The meta of function `id` is the same in U and E (Z2), with the same name text.
-fn same_meta(u: &CompiledUnit, e: &CompiledUnit, id: usize) -> Result<(), CompileFailure> {
-    let (Some(a), Some(b)) = (u.functions.get(id), e.functions.get(id)) else {
+/// The ids of the functions that function 0 makes, in their order.
+fn made_by_function_0(unit: &CompiledUnit) -> impl Iterator<Item = u32> + '_ {
+    let functions = unit.functions.iter().zip(0u32..);
+    functions.filter_map(|(f, id)| (f.parent == Some(FunctionId(0))).then_some(id))
+}
+
+/// The meta of function `id` of U is the same in E (Z2), with the same name text; its id in E.
+/// `fit`: U is a skeleton unit (Z7), so ids differ and the scopes are compared here.
+fn same_meta(
+    u: &CompiledUnit,
+    e: &CompiledUnit,
+    id: usize,
+    fit: Option<&Fit>,
+) -> Result<usize, CompileFailure> {
+    let in_e = |id: usize| fit.map_or(Some(id), |f| f.function(id));
+    let pair = in_e(id).and_then(|j| Some((j, u.functions.get(id)?, e.functions.get(j)?)));
+    let Some((j, a, b)) = pair else {
         return Err(internal(&format!("no function {id} in the eager unit")));
     };
     let name = |unit: &CompiledUnit, f: &ep9_bytecode::Function| {
         f.name.map(|n| unit.strings.get(n.index()).cloned())
     };
+    let outer = match fit {
+        None => a.outer_scope == b.outer_scope,
+        Some(fit) => fit.same_chain(u, a.outer_scope, e, b.outer_scope),
+    };
     let same = a.kind == b.kind
         && a.flags == b.flags
-        && a.parent == b.parent
-        && a.outer_scope == b.outer_scope
+        && a.parent.and_then(|p| in_e(p.index())) == b.parent.map(FunctionId::index)
+        && outer
         && a.source_start == b.source_start
         && a.source_end == b.source_end
         && a.parameter_count == b.parameter_count
         && a.length == b.length
         && name(u, a) == name(e, b);
     if same {
-        Ok(())
+        Ok(j)
     } else {
         Err(internal(&format!(
             "function {id} has another meta in the eager unit"

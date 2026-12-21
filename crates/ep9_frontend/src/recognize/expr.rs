@@ -1,0 +1,699 @@
+//! The expression rules of the recognizer.
+//!
+//! An expression gives a small set of flags ([`Ex`]) in place of a tree: what the tokens after it
+//! may still make of it. `{a = 1}` and `[x, {y}]` are literals until an `=` (or a for-in / of
+//! head) makes them patterns, so a literal says if it can be a pattern and if it must be one.
+//!
+//! Arrow functions are known before their parameters are read (`lex.rs` `ArrowScan`), so names
+//! in them are parameters from the start.
+
+use super::lex::{PREC, T, TemplatePart};
+use super::names::{ARGUMENTS as ARGUMENTS_NAME, EVAL};
+use super::stmt::{Accessor, Shape};
+use super::{Context, Gram, HOME_OBJECT, NEW_TARGET, NameId, Parser, Reason, SUPER_CALL, THIS};
+
+/// What an expression can still become.
+pub(super) type Ex = u8;
+/// A name that can be assigned to, also in parentheses.
+const NAME: Ex = 1 << 0;
+/// A member access: a target too.
+const MEMBER: Ex = 1 << 1;
+/// An array or object literal, not in parentheses, that is also a pattern.
+const PATTERN: Ex = 1 << 2;
+/// `target = value`, not in parentheses: a pattern element with its default value.
+const ASSIGNED: Ex = 1 << 3;
+/// It holds `{a = 1}`: an error unless it becomes a pattern.
+const MUST_BE_PATTERN: Ex = 1 << 4;
+/// An operand with a unary operator in front: no `**` may follow.
+const UNARY: Ex = 1 << 5;
+/// Any name, also `eval` and `arguments`: strict code must not `delete` it.
+const REFERENCE: Ex = 1 << 6;
+
+/// A plain target.
+const TARGET: Ex = NAME | MEMBER;
+
+impl Parser<'_> {
+    /// Expression: assignment expressions with commas between them.
+    pub(super) fn expression(&mut self, no_in: bool) -> Gram {
+        loop {
+            self.assign(no_in)?;
+            if self.lx.kind != T::Comma {
+                return Ok(());
+            }
+            self.lx.next();
+        }
+    }
+
+    /// AssignmentExpression, as a value.
+    #[inline]
+    pub(super) fn assign(&mut self, no_in: bool) -> Gram<Ex> {
+        let e = self.assign_or_pattern(no_in)?;
+        self.value(e)?;
+        Ok(e)
+    }
+
+    /// `e` is a value: it holds nothing that only a pattern may hold.
+    #[inline(always)]
+    pub(super) fn value(&mut self, e: Ex) -> Gram {
+        if e & MUST_BE_PATTERN != 0 {
+            return self.fail(Reason::CoverInit);
+        }
+        Ok(())
+    }
+
+    /// The left side of a for-in / of head, before the `in` or `of`. The expression is a plain
+    /// value when the bool is false.
+    pub(super) fn for_head_expression(&mut self) -> Gram<bool> {
+        let e = self.assign_or_pattern(true)?;
+        let names_a_target = e & (TARGET | PATTERN) != 0;
+        let of = self.lx.kind == T::Ident && self.lx.text() == b"of";
+        if names_a_target && (of || self.lx.kind == T::In) {
+            return Ok(true);
+        }
+        self.value(e)?;
+        if self.lx.kind == T::Comma {
+            self.lx.next();
+            self.expression(true)?;
+        }
+        Ok(false)
+    }
+
+    /// AssignmentExpression, or a literal that must become a pattern (the caller looks).
+    fn assign_or_pattern(&mut self, no_in: bool) -> Gram<Ex> {
+        let around = self.enter()?;
+        let e = self.assign_step(no_in)?;
+        self.leave(around)?;
+        Ok(e)
+    }
+
+    #[inline(always)]
+    fn assign_step(&mut self, no_in: bool) -> Gram<Ex> {
+        match self.lx.kind {
+            T::Ident if self.lx.arrow_follows() => return self.arrow_of_one(no_in),
+            T::LParen if self.arrows.is_head(&self.lx) => return self.arrow_of_list(no_in),
+            T::Yield if self.cx.generator => return self.yield_expression(no_in),
+            _ => {}
+        }
+        let mut left = self.unary()?;
+        if PREC[self.lx.kind as usize] != 0 {
+            left = self.binary(left, 0, no_in)?;
+        }
+        match self.lx.kind {
+            T::Assign => {
+                if left & (TARGET | PATTERN) == 0 {
+                    return self.fail(Reason::Target);
+                }
+                self.lx.next();
+                self.assign(no_in)?;
+                self.height += 1;
+                Ok(ASSIGNED)
+            }
+            T::Question => {
+                self.value(left)?;
+                self.lx.next();
+                self.assign(false)?;
+                self.expect(T::Colon)?;
+                self.assign(no_in)?;
+                self.height += 1;
+                Ok(0)
+            }
+            T::OpAssign | T::SlashAssign => {
+                if left & TARGET == 0 {
+                    return self.fail(Reason::Target);
+                }
+                self.lx.next();
+                self.assign(no_in)?;
+                self.height += 1;
+                Ok(0)
+            }
+            _ => Ok(left),
+        }
+    }
+
+    /// The binary operators of a precedence over `min` after the operand `left`.
+    fn binary(&mut self, mut left: Ex, min: u8, no_in: bool) -> Gram<Ex> {
+        loop {
+            let op = self.lx.kind;
+            let prec = PREC[op as usize];
+            if prec <= min || (op == T::In && no_in) {
+                return Ok(left);
+            }
+            self.value(left)?;
+            // `**` binds to the right, and nothing binds stronger: its right side goes on with
+            // the next `**` at once.
+            let mut stop = prec;
+            if op == T::Power {
+                if left & UNARY != 0 {
+                    return self.fail(Reason::UnaryPower);
+                }
+                stop -= 1;
+            }
+            self.lx.next();
+            let mut right = self.unary()?;
+            if PREC[self.lx.kind as usize] > stop {
+                let around = self.enter()?;
+                right = self.binary(right, stop, no_in)?;
+                self.leave(around)?;
+            }
+            self.value(right)?;
+            self.height += 1;
+            left = 0;
+        }
+    }
+
+    fn unary(&mut self) -> Gram<Ex> {
+        match self.lx.kind {
+            T::Not | T::Tilde | T::Plus | T::Minus | T::Typeof | T::Void | T::Delete => {
+                let deletes = self.lx.kind == T::Delete;
+                let around = self.enter()?;
+                self.lx.next();
+                let e = self.unary()?;
+                self.value(e)?;
+                if deletes && e & REFERENCE != 0 {
+                    return self.fail(Reason::DeleteName);
+                }
+                self.leave(around)?;
+                Ok(UNARY)
+            }
+            T::PlusPlus | T::MinusMinus => {
+                let around = self.enter()?;
+                self.lx.next();
+                let e = self.unary()?;
+                if e & TARGET == 0 {
+                    return self.fail(Reason::Target);
+                }
+                self.leave(around)?;
+                Ok(0)
+            }
+            _ => {
+                let e = self.call_or_member()?;
+                if matches!(self.lx.kind, T::PlusPlus | T::MinusMinus) && !self.lx.nl {
+                    if e & TARGET == 0 {
+                        return self.fail(Reason::Target);
+                    }
+                    self.lx.next();
+                    self.height += 1;
+                    return Ok(0);
+                }
+                Ok(e)
+            }
+        }
+    }
+
+    /// LeftHandSideExpression: a primary expression, then members, calls and templates.
+    pub(super) fn call_or_member(&mut self) -> Gram<Ex> {
+        let mut e = match self.lx.kind {
+            T::Ident => self.name()?,
+            T::New => self.new_expression()?,
+            T::Super => self.super_expression(true)?,
+            _ => self.primary()?,
+        };
+        loop {
+            let now = match self.lx.kind {
+                T::Dot | T::LBracket => {
+                    self.value(e)?;
+                    self.member()?;
+                    MEMBER
+                }
+                T::LParen => {
+                    self.value(e)?;
+                    self.call()?;
+                    self.arguments()?;
+                    0
+                }
+                T::Template => {
+                    self.value(e)?;
+                    self.call()?;
+                    self.template()?;
+                    0
+                }
+                _ => return Ok(e),
+            };
+            e = now;
+            self.height += 1;
+        }
+    }
+
+    /// `.name` or `[expression]`.
+    #[inline(always)]
+    fn member(&mut self) -> Gram {
+        if self.lx.kind == T::Dot {
+            self.lx.next_name();
+            if self.lx.kind != T::Ident {
+                return self.unexpected();
+            }
+            self.lx.next();
+            return Ok(());
+        }
+        self.lx.next();
+        self.expression(false)?;
+        self.expect(T::RBracket)
+    }
+
+    /// The code calls here (H-CALL).
+    #[inline(always)]
+    pub(super) fn call(&mut self) -> Gram {
+        if self.cx.stop_at_call {
+            return self.fail(Reason::Call);
+        }
+        Ok(())
+    }
+
+    /// `( .. )` of a call.
+    fn arguments(&mut self) -> Gram {
+        self.lx.next();
+        while self.lx.kind != T::RParen {
+            if self.lx.kind == T::Ellipsis {
+                self.lx.next();
+            }
+            self.assign(false)?;
+            if self.lx.kind != T::Comma {
+                break;
+            }
+            self.lx.next();
+        }
+        self.expect(T::RParen)
+    }
+
+    /// `new.target`, or `new` with its member expression and arguments.
+    fn new_expression(&mut self) -> Gram<Ex> {
+        let around = self.enter()?;
+        self.lx.next();
+        if self.lx.kind == T::Dot {
+            self.lx.next();
+            if self.lx.kind != T::Ident || self.lx.text() != b"target" {
+                return self.unexpected();
+            }
+            if !self.cx.new_target {
+                return self.fail(Reason::NewTarget);
+            }
+            self.cx.uses |= NEW_TARGET;
+            self.lx.next();
+            self.leave(around)?;
+            return Ok(0);
+        }
+        self.call()?;
+        let e = match self.lx.kind {
+            T::Ident => self.name()?,
+            T::New => self.new_expression()?,
+            T::Super => self.super_expression(false)?,
+            _ => self.primary()?,
+        };
+        self.value(e)?;
+        loop {
+            match self.lx.kind {
+                T::Dot | T::LBracket => self.member()?,
+                T::Template => self.template()?,
+                T::LParen => {
+                    self.arguments()?;
+                    break;
+                }
+                _ => break,
+            }
+            self.height += 1;
+        }
+        self.leave(around)?;
+        Ok(0)
+    }
+
+    /// `super.x`, `super[x]`, or (`may_call`) `super(..)`.
+    fn super_expression(&mut self, may_call: bool) -> Gram<Ex> {
+        self.lx.next();
+        match self.lx.kind {
+            T::Dot | T::LBracket if self.cx.super_property => {
+                self.cx.uses |= HOME_OBJECT | THIS;
+                self.member()?;
+                Ok(MEMBER)
+            }
+            T::LParen if may_call && self.cx.super_call => {
+                self.cx.uses |= SUPER_CALL | NEW_TARGET | THIS;
+                self.call()?;
+                self.arguments()?;
+                Ok(0)
+            }
+            _ => self.fail(Reason::Super),
+        }
+    }
+
+    /// The id of the current token, a name.
+    #[inline(always)]
+    pub(super) fn intern(&mut self) -> Gram<NameId> {
+        let r = self.names.intern(self.lx.start, self.lx.end());
+        self.named(r)
+    }
+
+    /// An identifier reference.
+    #[inline(always)]
+    fn name(&mut self) -> Gram<Ex> {
+        let start = self.lx.start;
+        let id = self.intern()?;
+        self.names.reference(id);
+        self.lx.next();
+        if id <= ARGUMENTS_NAME {
+            return self.eval_or_arguments(id, start);
+        }
+        Ok(NAME | REFERENCE)
+    }
+
+    /// A reference to `eval` or `arguments`: no target, and `eval` is not called. `(eval)(x)` is
+    /// a direct eval too, so no `)` may follow.
+    #[cold]
+    fn eval_or_arguments(&mut self, id: NameId, start: u32) -> Gram<Ex> {
+        self.names.found_at(id, start);
+        if id == EVAL && matches!(self.lx.kind, T::LParen | T::RParen) {
+            return self.fail(Reason::DirectEval);
+        }
+        Ok(REFERENCE)
+    }
+
+    fn primary(&mut self) -> Gram<Ex> {
+        match self.lx.kind {
+            T::Number | T::Str | T::Null | T::True | T::False => self.lx.next(),
+            T::This => {
+                self.cx.uses |= THIS;
+                self.lx.next();
+            }
+            T::LParen => return self.parentheses(),
+            T::LBrace => return self.object(),
+            T::LBracket => return self.array(),
+            T::Function => self.function_expression()?,
+            T::Class => self.class(false)?,
+            T::Slash | T::SlashAssign => self.regex()?,
+            T::Template => self.template()?,
+            _ => return self.unexpected(),
+        }
+        Ok(0)
+    }
+
+    /// `( expression )`: no arrow parameters (see [`Parser::assign_step`]).
+    fn parentheses(&mut self) -> Gram<Ex> {
+        self.lx.next();
+        let mut e = self.assign(false)?;
+        if self.lx.kind == T::Comma {
+            self.lx.next();
+            self.expression(false)?;
+            e = 0;
+        }
+        self.expect(T::RParen)?;
+        Ok(e & (TARGET | REFERENCE))
+    }
+
+    /// The parts of a template literal, holes and all.
+    fn template(&mut self) -> Gram {
+        loop {
+            match self.lx.template_part() {
+                TemplatePart::Tail => break,
+                TemplatePart::Hole => {
+                    self.lx.next();
+                    self.expression(false)?;
+                    // Nothing after the `}` is read yet: the characters go on there.
+                    if self.lx.kind != T::RBrace {
+                        return self.unexpected();
+                    }
+                }
+                TemplatePart::Bad => return self.unexpected(),
+            }
+        }
+        self.lx.next();
+        Ok(())
+    }
+
+    fn regex(&mut self) -> Gram {
+        if !self.lx.regex() {
+            return self.unexpected();
+        }
+        let arena = self.arena.get_or_insert_default();
+        self.regexes += 1;
+        if self.regexes.is_multiple_of(64) {
+            arena.reset();
+        }
+        if !crate::regex_check::check_one(arena, self.text, self.lx.start, self.lx.end()) {
+            return self.fail(Reason::Regex);
+        }
+        self.lx.next();
+        Ok(())
+    }
+
+    fn array(&mut self) -> Gram<Ex> {
+        self.lx.next();
+        let (mut pattern, mut must) = (true, 0);
+        loop {
+            match self.lx.kind {
+                T::RBracket => break,
+                T::Comma => {
+                    self.lx.next();
+                    continue;
+                }
+                T::Ellipsis => {
+                    self.lx.next();
+                    let e = self.assign_or_pattern(false)?;
+                    must |= e & MUST_BE_PATTERN;
+                    // A rest element has no default value and is the last one.
+                    pattern &= e & (TARGET | PATTERN) != 0 && self.lx.kind == T::RBracket;
+                }
+                _ => {
+                    let e = self.assign_or_pattern(false)?;
+                    must |= e & MUST_BE_PATTERN;
+                    pattern &= e & (TARGET | PATTERN | ASSIGNED) != 0;
+                }
+            }
+            if self.lx.kind != T::Comma {
+                break;
+            }
+            self.lx.next();
+        }
+        self.expect(T::RBracket)?;
+        self.literal(pattern, must)
+    }
+
+    fn literal(&mut self, pattern: bool, must: Ex) -> Gram<Ex> {
+        if pattern {
+            return Ok(PATTERN | must);
+        }
+        self.value(must)?;
+        Ok(0)
+    }
+
+    fn object(&mut self) -> Gram<Ex> {
+        self.lx.next();
+        let (mut pattern, mut must, mut proto) = (true, 0, false);
+        while self.lx.kind != T::RBrace {
+            match self.lx.kind {
+                T::Ellipsis => {
+                    self.lx.next();
+                    let e = self.assign_or_pattern(false)?;
+                    must |= e & MUST_BE_PATTERN;
+                    pattern &= e & TARGET != 0 && self.lx.kind == T::RBrace;
+                }
+                T::Star => {
+                    self.lx.next();
+                    self.property_key()?;
+                    self.method(true, Accessor::No)?;
+                    pattern = false;
+                }
+                _ => {
+                    let e = self.property(&mut proto)?;
+                    must |= e & MUST_BE_PATTERN;
+                    pattern &= e & PATTERN != 0;
+                }
+            }
+            if self.lx.kind != T::Comma {
+                break;
+            }
+            self.lx.next();
+        }
+        self.expect(T::RBrace)?;
+        self.literal(pattern, must)
+    }
+
+    /// `name`, `name = value`, `key: value`, a method or an accessor. [`PATTERN`]: also a
+    /// property of a pattern.
+    fn property(&mut self, proto: &mut bool) -> Gram<Ex> {
+        let (kind, start, end) = (self.lx.kind, self.lx.start, self.lx.end());
+        if kind == T::Ident && matches!(self.lx.text(), b"get" | b"set") {
+            let accessor = if self.lx.text() == b"get" {
+                Accessor::Get
+            } else {
+                Accessor::Set
+            };
+            self.lx.next();
+            if !matches!(
+                self.lx.kind,
+                T::Comma | T::RBrace | T::Colon | T::LParen | T::Assign
+            ) {
+                self.property_key()?;
+                self.method(false, accessor)?;
+                return Ok(0);
+            }
+        } else {
+            if kind == T::Async {
+                // `async: 1` and `async() {}` are plain; anything else is an async method.
+                self.lx.next();
+                if !matches!(self.lx.kind, T::Colon | T::LParen) {
+                    return self.fail(Reason::Async);
+                }
+            } else {
+                let is_proto = self.property_key()?;
+                if is_proto && self.lx.kind == T::Colon && core::mem::replace(proto, true) {
+                    return self.fail(Reason::DuplicateProto);
+                }
+            }
+        }
+        match self.lx.kind {
+            T::Colon => {
+                self.lx.next();
+                let e = self.assign_or_pattern(false)?;
+                let pattern = e & (TARGET | PATTERN | ASSIGNED) != 0;
+                Ok(e & MUST_BE_PATTERN | if pattern { PATTERN } else { 0 })
+            }
+            T::LParen => {
+                self.method(false, Accessor::No)?;
+                Ok(0)
+            }
+            T::Comma | T::RBrace | T::Assign if kind == T::Ident => {
+                let r = self.names.intern(start, end);
+                let id = self.named(r)?;
+                self.names.reference(id);
+                let mut e = PATTERN;
+                if id <= ARGUMENTS_NAME {
+                    self.names.found_at(id, start);
+                    e = 0;
+                }
+                if self.lx.kind == T::Assign {
+                    self.lx.next();
+                    self.assign(false)?;
+                    e |= MUST_BE_PATTERN;
+                }
+                Ok(e)
+            }
+            _ => self.unexpected(),
+        }
+    }
+
+    /// A property name, computed or not. True: it can be `__proto__`.
+    pub(super) fn property_key(&mut self) -> Gram<bool> {
+        let mut proto = false;
+        match self.lx.kind {
+            T::LBracket => {
+                self.lx.next();
+                self.assign(false)?;
+                if self.lx.kind != T::RBracket {
+                    return self.unexpected();
+                }
+            }
+            T::Str => {
+                let raw = self.lx.text();
+                // An escape can spell any name.
+                proto = raw.contains(&b'\\') || raw[1..raw.len() - 1] == *b"__proto__";
+            }
+            T::Number => {}
+            kind if kind.is_word() => proto = self.lx.text() == b"__proto__",
+            _ => return self.unexpected(),
+        }
+        self.lx.next();
+        Ok(proto)
+    }
+
+    /// The parameters and the body of a method of an object literal.
+    fn method(&mut self, generator: bool, accessor: Accessor) -> Gram {
+        self.function(Shape {
+            generator,
+            accessor,
+            method: true,
+            derived_constructor: false,
+            own_name: None,
+        })
+    }
+
+    fn yield_expression(&mut self, no_in: bool) -> Gram<Ex> {
+        self.lx.next();
+        if self.lx.nl
+            || matches!(
+                self.lx.kind,
+                T::RParen
+                    | T::RBracket
+                    | T::RBrace
+                    | T::Comma
+                    | T::Semi
+                    | T::Colon
+                    | T::In
+                    | T::End
+            )
+        {
+            return Ok(0);
+        }
+        if self.lx.kind == T::Star {
+            self.lx.next();
+        }
+        self.assign(no_in)?;
+        Ok(0)
+    }
+
+    /// `x => ..`.
+    fn arrow_of_one(&mut self, no_in: bool) -> Gram<Ex> {
+        let around = self.cx;
+        let f = self.names.open_function(None);
+        self.arrow_context();
+        let id = self.intern()?;
+        if id <= ARGUMENTS_NAME {
+            return self.fail(Reason::EvalOrArguments);
+        }
+        self.names.declare_parameter(id);
+        self.lx.next();
+        self.arrow_body(around, f, true, no_in)
+    }
+
+    /// `(..) => ..`.
+    fn arrow_of_list(&mut self, no_in: bool) -> Gram<Ex> {
+        let around = self.cx;
+        let f = self.names.open_function(None);
+        self.arrow_context();
+        let list = self.parameters()?;
+        if list.repeats {
+            return self.fail(Reason::Parameters);
+        }
+        self.arrow_body(around, f, list.simple, no_in)
+    }
+
+    /// An arrow function keeps `this`, `super`, `new.target` and `arguments` of the function
+    /// around it.
+    fn arrow_context(&mut self) {
+        self.cx = Context {
+            generator: false,
+            returns: true,
+            in_loop: false,
+            in_switch: false,
+            stop_at_call: false,
+            labels: self.labels.len() as u32,
+            ..self.cx
+        };
+    }
+
+    fn arrow_body(
+        &mut self,
+        around: Context,
+        f: super::names::Function,
+        simple: bool,
+        no_in: bool,
+    ) -> Gram<Ex> {
+        if self.lx.kind != T::Arrow || self.lx.nl {
+            return self.unexpected();
+        }
+        self.lx.next();
+        self.names.open_body();
+        if self.lx.kind == T::LBrace {
+            self.lx.next();
+            self.function_statements(simple, false)?;
+            self.lx.next();
+        } else {
+            self.assign(no_in)?;
+        }
+        let closed = self.names.close_function(f, true, None);
+        self.named(closed)?;
+        self.cx = Context {
+            uses: self.cx.uses,
+            ..around
+        };
+        Ok(0)
+    }
+}

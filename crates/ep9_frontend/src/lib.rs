@@ -640,6 +640,9 @@ pub use function_ctor::compile_function_ctor_lazy;
 // A2 PREPARSE: the kept parse state of the newest lazy eval text.
 mod keep;
 pub use keep::{KeepCounts, keep_counts, release_kept};
+// H04, the pre-parser: the recognizer of eval texts, and the skeleton text that oxc parses.
+mod recognize;
+pub use recognize::set_eval_recognizer;
 #[cfg(test)]
 mod probe;
 #[cfg(test)]

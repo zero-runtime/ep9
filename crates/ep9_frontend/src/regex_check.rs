@@ -199,6 +199,13 @@ pub(crate) fn check(
     Ok(())
 }
 
+/// [`check`] of the one regex literal at `source[start..end]`, for the recognizer: true when it has
+/// no error and its nesting fits the stack. The caller resets `arena`.
+pub(crate) fn check_one(arena: &Allocator, source: &str, start: u32, end: u32) -> bool {
+    crate::l1::regex_fits(nesting(&source[start as usize..end as usize]))
+        && check_literal(arena, source, start, end).is_none()
+}
+
 /// The deepest group and class nesting of the regex literal `/pattern/flags`: the levels that
 /// oxc_regular_expression recurses (the count of the pre-scan's regex scan, `prescan.rs`).
 /// Without the `v` flag a class is 1 level; with it every unescaped `[` opens a class.

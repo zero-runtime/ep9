@@ -911,14 +911,15 @@ mod tests {
 
     /// Idle POLL waits release any kept lazy-eval parse state immediately via `VmHost::on_idle`
     /// (0 ms, without waiting for the worker's 2 s timeout), whereas non-blocking `setImmediate`
-    /// keeps the parse state so the first call resumes from it.
+    /// keeps the parse state so the first call resumes from it. (`g`: the recognizer takes no text
+    /// with a direct eval in a function, and only the full path keeps a parse state.)
     #[test]
     fn blocking_poll_releases_kept_parse_state_while_immediate_keeps_it() {
         use ep9_frontend::LazyEval;
 
         // Blocking wait (TestClock advances 10 ms immediately without sleeping, proving `on_idle`
         // — not the 2 s worker timeout — dropped the kept state).
-        let timer_code = "(0, eval)('function f() { return 42 }' + ' '.repeat(32768)); \
+        let timer_code = "(0, eval)('function f() { return 42 } function g() { eval() }' + ' '.repeat(32768)); \
              setTimeout(() => print(f()), 10);";
         let (status, out, counts) = on_thread(move || {
             let before = ep9_frontend::keep_counts();
@@ -944,7 +945,7 @@ mod tests {
 
         // Non-blocking poll (setImmediate -> timeout == 0): `on_idle` does not run, so the
         // immediate callback resumes from the kept parse state.
-        let imm_code = "(0, eval)('function f() { return 42 }' + ' '.repeat(32768)); \
+        let imm_code = "(0, eval)('function f() { return 42 } function g() { eval() }' + ' '.repeat(32768)); \
              setImmediate(() => print(f()));";
         let (status, out, counts) = on_thread(move || {
             let before = ep9_frontend::keep_counts();

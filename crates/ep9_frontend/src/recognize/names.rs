@@ -1,0 +1,529 @@
+//! The names of the recognizer: scopes, declarations and references, with no tree.
+//!
+//! ```text
+//! reference `x`            push x on `refs` (once per name and scope)
+//! declaration of `x`       bind[x] = serial of the open scope; the old value goes on `undo`
+//! end of a block scope     drop each of its refs with bind >= its serial; undo
+//! end of a function        declare the `var` names, drop the refs that the function binds; what
+//!                          is left is free in it
+//! ```
+//!
+//! A serial grows with each scope, and the scopes inside a closed one are undone, so `bind[x] >=
+//! serial of s` means: `s` (or a scope of the same function that opened with it) declares `x`. A
+//! reference is resolved at the end of the scope only: a `var` or `let` can come after it.
+//!
+//! The scopes are those of `scope/collect.rs`, but the parameters and the body of a function
+//! are always 2 scopes here. That changes no free name.
+
+use super::Reason;
+
+/// A name: its index in [`Names::records`].
+pub(super) type NameId = u32;
+
+pub(super) const EVAL: NameId = 0;
+pub(super) const ARGUMENTS: NameId = 1;
+
+const NONE: u32 = u32::MAX;
+
+/// On an entry of [`Names::vars`]: the name is of a function declaration.
+const FUNCTION: u32 = 1 << 31;
+
+/// The most slots that a lookup reads. A program can make names of one hash: then the text takes
+/// the full path.
+const MAX_PROBE: usize = 64;
+
+#[derive(Clone, Copy)]
+struct Record {
+    /// The first 8 bytes, with zeros after a short name.
+    head: u64,
+    start: u32,
+    len: u32,
+    /// The serial of the innermost open scope that declares the name; 0: none.
+    bind: u32,
+    /// Where the last reference to it went in [`Names::refs`]. That entry can be gone.
+    last: u32,
+    /// The last function whose free names hold it ([`Names::close_function`]).
+    free_in: u32,
+    /// The serial of the last body with a function declaration of the name at its top.
+    function_in: u32,
+}
+
+/// An open scope, or what [`Names::open`] gives back to restore the scope around it.
+#[derive(Clone, Copy)]
+pub(super) struct Scope {
+    serial: u32,
+    /// A lexical declaration here must not name what this scope declares: the parameters for a
+    /// function body, the catch parameter for the block of a `catch`. 0: none.
+    forbid: u32,
+    refs: u32,
+    undo: u32,
+    vars: u32,
+}
+
+/// What [`Names::open_function`] gives to [`Names::close_function`].
+#[derive(Clone, Copy)]
+pub(super) struct Function {
+    around: Scope,
+    /// The serial of the function's own name (a function expression); the parameters are at +1.
+    first: u32,
+    refs: u32,
+    undo: u32,
+}
+
+pub(super) struct Names<'s> {
+    src: &'s [u8],
+    /// Open addressing: a name id, or [`NONE`]. The length is a power of 2.
+    table: Vec<u32>,
+    records: Vec<Record>,
+    refs: Vec<NameId>,
+    undo: Vec<(NameId, u32)>,
+    /// The names of [`Names::declare_var`] and, with [`FUNCTION`], of
+    /// [`Names::declare_function`], in the order of the text.
+    vars: Vec<u32>,
+    scope: Scope,
+    /// The next serial.
+    next: u32,
+    /// References read at the ends of scopes. The bound keeps the pass linear.
+    visits: usize,
+}
+
+impl<'s> Names<'s> {
+    /// The names of `text`, with the scope of the program open.
+    pub(super) fn new(text: &'s str) -> Self {
+        let mut names = Self {
+            src: text.as_bytes(),
+            table: vec![NONE; 1 << 10],
+            records: Vec::with_capacity(1 << 9),
+            refs: Vec::new(),
+            undo: Vec::new(),
+            vars: Vec::new(),
+            scope: Scope {
+                serial: 1,
+                forbid: 0,
+                refs: 0,
+                undo: 0,
+                vars: 0,
+            },
+            next: 3,
+            visits: 0,
+        };
+        for (id, name) in [(EVAL, "eval"), (ARGUMENTS, "arguments")] {
+            // Not in the text: `start` is the end of it, and `is` compares by `head` only for
+            // a name of up to 8 bytes. `arguments` has 9: see `same`.
+            let made = names.add(head_of(name.as_bytes()), NONE, name.len() as u32);
+            debug_assert_eq!(made, id);
+            let slot = names.free_slot(hash(name.as_bytes(), head_of(name.as_bytes())));
+            names.table[slot] = id;
+        }
+        names
+    }
+
+    fn add(&mut self, head: u64, start: u32, len: u32) -> NameId {
+        let id = self.records.len() as u32;
+        self.records.push(Record {
+            head,
+            start,
+            len,
+            bind: 0,
+            last: NONE,
+            free_in: 0,
+            function_in: 0,
+        });
+        id
+    }
+
+    /// Gives one of the 2 fixed names its place in the text.
+    pub(super) fn found_at(&mut self, id: NameId, start: u32) {
+        self.records[id as usize].start = start;
+    }
+
+    /// The text range of a name, from one place where the text has it.
+    pub(super) fn range(&self, id: NameId) -> (u32, u32) {
+        let r = &self.records[id as usize];
+        (r.start, r.len)
+    }
+
+    /// The first empty slot for the hash `h` (the table is never full).
+    fn free_slot(&self, h: u64) -> usize {
+        let mask = self.table.len() - 1;
+        let mut i = h as usize & mask;
+        while self.table[i] != NONE {
+            i = (i + 1) & mask;
+        }
+        i
+    }
+
+    fn same(&self, r: &Record, text: &[u8]) -> bool {
+        if r.len as usize != text.len() {
+            return false;
+        }
+        if r.start == NONE {
+            return text == b"eval" || text == b"arguments";
+        }
+        let start = r.start as usize;
+        text.len() <= 8 || self.src[start..start + text.len()] == *text
+    }
+
+    /// The id of the name `start..end` of the text.
+    pub(super) fn intern(&mut self, start: u32, end: u32) -> Result<NameId, Reason> {
+        let src = self.src;
+        let text = &src[start as usize..end as usize];
+        let head = match src.get(start as usize..start as usize + 8) {
+            Some(eight) => {
+                let all = u64::from_le_bytes(eight.try_into().expect("8 bytes"));
+                let unused = 8 - text.len().min(8);
+                // `unused` is at most 7: a name has a byte.
+                all & (u64::MAX >> (8 * unused))
+            }
+            None => head_of(text),
+        };
+        let h = hash(text, head);
+        let mask = self.table.len() - 1;
+        let mut i = h as usize & mask;
+        for _ in 0..MAX_PROBE {
+            let id = self.table[i];
+            if id == NONE {
+                let id = self.add(head, start, end - start);
+                self.table[i] = id;
+                if self.records.len() * 2 > self.table.len() {
+                    self.grow();
+                }
+                return Ok(id);
+            }
+            let r = &self.records[id as usize];
+            if r.head == head && self.same(r, text) {
+                return Ok(id);
+            }
+            i = (i + 1) & mask;
+        }
+        Err(Reason::HashProbe)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn grow(&mut self) {
+        let len = self.table.len() * 4;
+        self.table.clear();
+        self.table.resize(len, NONE);
+        for id in 0..self.records.len() {
+            let r = self.records[id];
+            let h = if r.start == NONE {
+                let name: &[u8] = if id as u32 == EVAL {
+                    b"eval"
+                } else {
+                    b"arguments"
+                };
+                hash(name, r.head)
+            } else {
+                hash(
+                    &self.src[r.start as usize..(r.start + r.len) as usize],
+                    r.head,
+                )
+            };
+            let slot = self.free_slot(h);
+            self.table[slot] = id as u32;
+        }
+    }
+
+    /// A reference to `name` from the open scope.
+    #[inline]
+    pub(super) fn reference(&mut self, name: NameId) {
+        let r = &mut self.records[name as usize];
+        // Once per scope is enough: the scope resolves each of its references to a name alike.
+        if r.last >= self.scope.refs && self.refs.get(r.last as usize) == Some(&name) {
+            return;
+        }
+        r.last = self.refs.len() as u32;
+        self.refs.push(name);
+    }
+
+    /// Opens a block scope. Give the result to [`Names::close`].
+    #[inline]
+    pub(super) fn open(&mut self) -> Scope {
+        self.open_with(0)
+    }
+
+    /// Opens the block of a `catch`: its lexical names must not be names of the scope around it.
+    pub(super) fn open_catch_block(&mut self) -> Scope {
+        self.open_with(self.scope.serial)
+    }
+
+    #[inline]
+    fn open_with(&mut self, forbid: u32) -> Scope {
+        let around = self.scope;
+        self.scope = Scope {
+            serial: self.next,
+            forbid,
+            refs: self.refs.len() as u32,
+            undo: self.undo.len() as u32,
+            vars: self.vars.len() as u32,
+        };
+        self.next += 1;
+        around
+    }
+
+    /// Closes the block scope that [`Names::open`] opened.
+    ///
+    /// # Errors
+    ///
+    /// A `var` declaration in it names a lexical one of it.
+    #[inline]
+    pub(super) fn close(&mut self, around: Scope) -> Result<(), Reason> {
+        let s = self.scope;
+        self.scope = around;
+        if self.undo.len() as u32 == s.undo {
+            return Ok(());
+        }
+        self.close_declared(s, around)
+    }
+
+    fn close_declared(&mut self, s: Scope, around: Scope) -> Result<(), Reason> {
+        let vars = &self.vars[s.vars as usize..];
+        self.visits += vars.len();
+        for &v in vars {
+            debug_assert_eq!(v & FUNCTION, 0, "a function of a block is lexical");
+            if self.records[v as usize].bind == s.serial {
+                return Err(Reason::Redeclare);
+            }
+        }
+        self.resolve(s.refs, s.serial, around.refs)?;
+        self.undo_to(s.undo);
+        Ok(())
+    }
+
+    /// Drops each reference from `from` on that a scope of serial `serial` or more binds, and
+    /// each one that the scope around (its references start at `floor`) already holds.
+    fn resolve(&mut self, from: u32, serial: u32, floor: u32) -> Result<(), Reason> {
+        let from = from as usize;
+        self.count(self.refs.len() - from)?;
+        let mut to = from;
+        for i in from..self.refs.len() {
+            let name = self.refs[i];
+            let r = &mut self.records[name as usize];
+            if r.bind >= serial {
+                continue;
+            }
+            let last = r.last as usize;
+            if last < to && r.last >= floor && self.refs[last] == name {
+                continue;
+            }
+            r.last = to as u32;
+            self.refs[to] = name;
+            to += 1;
+        }
+        self.refs.truncate(to);
+        Ok(())
+    }
+
+    fn count(&mut self, visits: usize) -> Result<(), Reason> {
+        self.visits += visits;
+        if self.visits > 4 * self.src.len() + 1_000_000 {
+            return Err(Reason::Work);
+        }
+        Ok(())
+    }
+
+    fn undo_to(&mut self, mark: u32) {
+        for &(name, old) in self.undo[mark as usize..].iter().rev() {
+            self.records[name as usize].bind = old;
+        }
+        self.undo.truncate(mark as usize);
+    }
+
+    fn bind(&mut self, name: NameId, serial: u32) {
+        let r = &mut self.records[name as usize];
+        self.undo.push((name, r.bind));
+        r.bind = serial;
+    }
+
+    /// `let`, `const`, `class`, a function of a block, or a catch parameter in the open scope.
+    pub(super) fn declare(&mut self, name: NameId) -> Result<(), Reason> {
+        let old = self.records[name as usize].bind;
+        let s = &self.scope;
+        if old == s.serial || (old == s.forbid && old != 0) {
+            return Err(Reason::Redeclare);
+        }
+        self.bind(name, self.scope.serial);
+        Ok(())
+    }
+
+    /// `var`.
+    #[inline]
+    pub(super) fn declare_var(&mut self, name: NameId) {
+        self.vars.push(name);
+    }
+
+    /// A function declaration at the top of a function body or of the program.
+    #[inline]
+    pub(super) fn declare_function(&mut self, name: NameId) {
+        self.vars.push(name | FUNCTION);
+    }
+
+    /// Opens a function, at its parameters. `own` is the name of a function expression.
+    pub(super) fn open_function(&mut self, own: Option<NameId>) -> Function {
+        let first = self.next;
+        self.next += 1;
+        let (refs, undo) = (self.refs.len() as u32, self.undo.len() as u32);
+        if let Some(name) = own {
+            self.bind(name, first);
+        }
+        let around = self.open_with(0);
+        Function {
+            around,
+            first,
+            refs,
+            undo,
+        }
+    }
+
+    /// A parameter. False: a second one of this name.
+    pub(super) fn declare_parameter(&mut self, name: NameId) -> bool {
+        if self.records[name as usize].bind == self.scope.serial {
+            return false;
+        }
+        self.bind(name, self.scope.serial);
+        true
+    }
+
+    /// The body starts, after the parameters.
+    pub(super) fn open_body(&mut self) {
+        // The parameter scope stays bound: `forbid` is its serial. `next` + 1 is for the `var`
+        // names ([`Names::close_function`]).
+        let parameters = self.open_with(self.scope.serial);
+        debug_assert_eq!(self.scope.forbid, parameters.serial);
+        self.next += 1;
+    }
+
+    /// Closes the function `f`, whose body ends here. `arrow`: `arguments` is a name of the
+    /// scope around. With `free`: the names that the body leaves free go there, each one once.
+    /// The bool: the body reads the function's own `arguments` (never for an arrow).
+    pub(super) fn close_function(
+        &mut self,
+        f: Function,
+        arrow: bool,
+        free: Option<&mut Vec<NameId>>,
+    ) -> Result<bool, Reason> {
+        let body = self.scope;
+        self.declare_vars(body)?;
+        let mut arguments = false;
+        let from = body.refs as usize;
+        self.count(self.refs.len() - from)?;
+        // The references of the body, in place. With no reference in the parameter list and no
+        // free list to fill (nearly every function) this is the only pass.
+        let one_pass = free.is_none() && body.refs == f.refs;
+        let floor = f.around.refs;
+        let mut to = from;
+        for i in from..self.refs.len() {
+            let name = self.refs[i];
+            let r = &mut self.records[name as usize];
+            if r.bind >= f.first {
+                continue;
+            }
+            if name == ARGUMENTS && !arrow {
+                arguments = true;
+                continue;
+            }
+            if one_pass {
+                let last = r.last as usize;
+                if last < to && r.last >= floor && self.refs[last] == name {
+                    continue;
+                }
+                r.last = to as u32;
+            }
+            self.refs[to] = name;
+            to += 1;
+        }
+        self.refs.truncate(to);
+        if one_pass {
+            self.undo_to(f.undo);
+            self.scope = f.around;
+            return Ok(arguments);
+        }
+        if let Some(free) = free {
+            for &name in &self.refs[from..] {
+                let r = &mut self.records[name as usize];
+                if r.free_in != body.serial {
+                    r.free_in = body.serial;
+                    free.push(name);
+                }
+            }
+        }
+        self.undo_to(body.undo);
+        if body.refs > f.refs {
+            // The references of the parameter list see no declaration of the body.
+            self.count(from - f.refs as usize)?;
+            let mut to = f.refs as usize;
+            for i in f.refs as usize..self.refs.len() {
+                let name = self.refs[i];
+                let bound = i < from
+                    && (self.records[name as usize].bind >= f.first
+                        || (name == ARGUMENTS && !arrow));
+                if !bound {
+                    self.refs[to] = name;
+                    to += 1;
+                }
+            }
+            self.refs.truncate(to);
+        }
+        self.undo_to(f.undo);
+        self.scope = f.around;
+        // What is left are references of the scope around, once each.
+        self.resolve(f.refs, NONE, f.around.refs)?;
+        Ok(arguments)
+    }
+
+    /// The `var` names of the body `s` are bound in all of it.
+    ///
+    /// A `var` after a function of its name is valid, but it is refused: when the `var` stands in
+    /// a block (`function i() {} for (var i;;) {}`), oxc 0.163.0 reports a redeclaration that is
+    /// none, so the full path would fail at the first call and not at the eval.
+    fn declare_vars(&mut self, s: Scope) -> Result<(), Reason> {
+        let from = s.vars as usize;
+        self.count(self.vars.len() - from)?;
+        for i in from..self.vars.len() {
+            let name = self.vars[i] & !FUNCTION;
+            let r = &mut self.records[name as usize];
+            let bind = r.bind;
+            if bind == s.serial {
+                return Err(Reason::Redeclare);
+            }
+            if self.vars[i] != name {
+                r.function_in = s.serial;
+            } else if r.function_in == s.serial {
+                return Err(Reason::VarAfterFunction);
+            }
+            if bind != s.serial + 1 {
+                self.bind(name, s.serial + 1);
+            }
+        }
+        self.vars.truncate(from);
+        Ok(())
+    }
+
+    /// The end of the program: its `var` names against its lexical ones.
+    pub(super) fn close_program(&mut self) -> Result<(), Reason> {
+        self.declare_vars(self.scope)
+    }
+}
+
+fn head_of(text: &[u8]) -> u64 {
+    let mut eight = [0; 8];
+    let n = text.len().min(8);
+    eight[..n].copy_from_slice(&text[..n]);
+    u64::from_le_bytes(eight)
+}
+
+/// The hash of a name: its first 8 bytes, its last 8 and its length.
+#[inline(always)]
+fn hash(text: &[u8], head: u64) -> u64 {
+    const K: u64 = 0x9e37_79b9_7f4a_7c15;
+    let tail = if text.len() > 8 {
+        let last = &text[text.len() - 8..];
+        u64::from_le_bytes(last.try_into().expect("8 bytes"))
+    } else {
+        0
+    };
+    // Both halves of the product: the last bytes of a name decide the low bits too.
+    let h = u128::from(head ^ tail.rotate_left(29) ^ text.len() as u64) * u128::from(K);
+    h as u64 ^ (h >> 64) as u64
+}

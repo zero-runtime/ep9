@@ -44,7 +44,7 @@
 
 use std::fmt;
 
-use crate::{ByteSpan, CompileError, DepthLayer, FrontEnd, RangeError};
+use crate::{ByteSpan, CompileError, DepthLayer, FrontEnd, RangeError, recognize::Skipped};
 
 mod collect;
 mod resolve;
@@ -944,30 +944,33 @@ pub(crate) fn analyze(fe: &FrontEnd<'_>) -> Result<ScopeAnalysis, CompileError> 
 }
 
 /// [`analyze`] for eval code (a Script-goal `fe`): the root becomes a [`ScopeKind::Eval`]
-/// scope after collection, and resolution and allocation follow the module doc table.
+/// scope after collection, and resolution and allocation follow the module doc table. `skipped`:
+/// `fe` is of a skeleton text, and these are the facts of its blank bodies (`recognize`).
 ///
 /// # Errors
 ///
 /// As [`analyze`].
-pub(crate) fn analyze_eval(
-    fe: &FrontEnd<'_>,
+pub(crate) fn analyze_eval<'a>(
+    fe: &FrontEnd<'a>,
     kind: EvalKind,
+    skipped: Option<&'a Skipped<'a>>,
 ) -> Result<ScopeAnalysis, CompileError> {
-    analyze_full(fe, crate::AST_CAP, Some(kind))
+    analyze_full(fe, crate::AST_CAP, Some(kind), skipped)
 }
 
 /// [`analyze`] with a given depth cap (tests use a small one to reach layer 3).
 pub(crate) fn analyze_with_cap(fe: &FrontEnd<'_>, cap: u32) -> Result<ScopeAnalysis, CompileError> {
-    analyze_full(fe, cap, None)
+    analyze_full(fe, cap, None, None)
 }
 
 /// The scope pass for a script or module (`eval` = `None`) or for eval code.
-fn analyze_full(
-    fe: &FrontEnd<'_>,
+fn analyze_full<'a>(
+    fe: &FrontEnd<'a>,
     cap: u32,
     eval: Option<EvalKind>,
+    skipped: Option<&'a Skipped<'a>>,
 ) -> Result<ScopeAnalysis, CompileError> {
-    let mut builder = collect::Builder::new(fe, cap);
+    let mut builder = collect::Builder::new(fe, cap, skipped);
     builder.collect(fe.program);
     if let Some((at, stack_limit)) = builder.too_deep {
         // Review R2 F1: a stop of the layer-1 backstop is StackLimit, as in layer 2 and

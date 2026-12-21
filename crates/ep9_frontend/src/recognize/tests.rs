@@ -1,0 +1,1102 @@
+//! Tests of the recognizer. The rule of all of them: a text that it accepts is accepted by the
+//! full path, with the same facts (`oracle.rs`).
+//!
+//! ```text
+//! tables        one row per rule: accepted (with its free names), or refused for this reason
+//! corpus        every test262 and benchmark file, as it is and in 5 wrappers    (ignored)
+//! mutations     accepted corpus texts with 1 to 3 changed tokens                (ignored)
+//! speed         MB/s on the JetStream code-load texts                           (ignored)
+//! ```
+//!
+//! ```text
+//! cargo test -p ep9_frontend --release --locked --lib recognize:: -- --ignored --nocapture
+//! ```
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use super::lex::{Lexer, T};
+use super::*;
+use crate::bytecodegen::{CompileOptions, LazyMode};
+
+fn on_worker<R: Send + 'static>(job: impl FnOnce() -> R + Send + 'static) -> R {
+    crate::l1::run(crate::l1::WORKER, job).expect("a worker")
+}
+
+enum Verdict {
+    Refused(NotSure),
+    /// With this many skipped bodies, and the skipped bytes.
+    Accepted(usize, usize),
+    Wrong(String),
+}
+
+/// Recognizer against the full path.
+fn compare(text: &str) -> Verdict {
+    let text = text.to_owned();
+    on_worker(move || {
+        let r = match recognize(&text, LazyMode::Force) {
+            Ok(r) => r,
+            Err(refused) => return Verdict::Refused(refused),
+        };
+        match crate::eval::analyzed(&text, |parsed, sa| {
+            oracle::check(&text, &r, parsed.program, sa)
+        }) {
+            Err(e) => Verdict::Wrong(format!("the full path fails: {e:?}")),
+            Ok(Err(difference)) => Verdict::Wrong(difference),
+            Ok(Ok(())) => Verdict::Accepted(
+                r.functions.len(),
+                r.functions
+                    .iter()
+                    .map(|f| (f.body_close - f.keep_to) as usize)
+                    .sum(),
+            ),
+        }
+    })
+}
+
+fn full_path_accepts(text: &str) -> bool {
+    let text = text.to_owned();
+    on_worker(move || crate::eval::analyzed(&text, |_, _| ()).is_ok())
+}
+
+/// The free names of each skipped body, `a b` for one body and `|` between bodies.
+fn free_names(text: &str) -> String {
+    let text = text.to_owned();
+    on_worker(move || {
+        let r = recognize(&text, LazyMode::Force).expect("accepted");
+        let lists = r.functions.iter().map(|f| {
+            let mut names: Vec<_> = r.free(&text, f).collect();
+            names.sort_unstable();
+            names.join(" ")
+        });
+        lists.collect::<Vec<_>>().join("|")
+    })
+}
+
+#[track_caller]
+fn accepts(text: &str) {
+    match compare(text) {
+        Verdict::Accepted(..) => {}
+        Verdict::Refused(r) => panic!("refused {r:?}: {text}"),
+        Verdict::Wrong(w) => panic!("{w}: {text}"),
+    }
+}
+
+#[track_caller]
+fn refuses(text: &str, why: Reason) {
+    match compare(text) {
+        Verdict::Refused(r) => assert_eq!(r.why, why, "{text}"),
+        Verdict::Accepted(..) => panic!("accepted: {text}"),
+        Verdict::Wrong(w) => panic!("{w}: {text}"),
+    }
+}
+
+/// Statements that are valid in a function body, sloppy and strict.
+const GOOD: &[&str] = &[
+    "function f() { for (var a = 1; a; ) {} function a() {} }",
+    "function f() { function a() { for (var a = 1; a; ) {} } } function g() { { var a } }",
+    ";",
+    "{}",
+    "a; b\nc",
+    "var a, b = 1, [c, , d = 2, ...e] = f, { g, h: i, [j]: k = 3, 'l': m, 4: n, ...o } = p;",
+    "let a, b = 1; const c = 2, { d } = e;",
+    "if (a) b; else if (c) d; else { e }",
+    "if (a) ; else ;",
+    "for (;;) break;",
+    "for (var i = 0, n = 9; i < n; i++) continue;",
+    "for (let i = 0; i < 9; i++) { let i; }",
+    "for (var k in o) f(k); for (let k in o); for (const k in o);",
+    "for (k in o); for (o.k in o); for (o[k] in o); for ([k] in o); for ({ k } in o);",
+    "for (var x of y); for (let [x] of y); for (const { x = 1 } of y); for (x of y);",
+    "for ({ x = 1 } of y); for ([x = 1, ...z] of y); for (o.x of y); for (var of of y);",
+    "for (a = b, c; ;) break; for (a in b, c); for (a ? b : c; ;) break;",
+    "while (a) { if (b) continue; break }",
+    "do a; while (b) c",
+    "do { } while (b); c",
+    "l: for (;;) { m: for (;;) { continue l; break m; } }",
+    "l: { break l }",
+    "l: m: while (1) { continue l; continue m }",
+    "l: ; l: ;",
+    "switch (a) { case 1: case b: c; break; default: let d; }",
+    "switch (a) { }",
+    "try { a } catch { b }",
+    "try { a } catch (e) { let f; e } finally { c }",
+    "try { a } catch ({ e, f: [g] }) { } ",
+    "try { a } finally { b }",
+    "throw a",
+    "debugger",
+    "return",
+    "return a, b",
+    "return\na",
+    "a = b = c; a += 1; a.b -= 1; a[b] *= 2; a /= 3; a %= 4; a <<= 1; a >>= 1; a >>>= 1",
+    "a &= 1; a |= 1; a ^= 1; a **= 2; (a) = 1; (a.b) = 1; ((a)) += 1",
+    "[a, b.c, d[0], ...e] = f; [, , ] = f; [[a] = 1, { b }] = c; [a = 1, ] = c",
+    "({ a, b: c, d: e.f, 'g': h = 1, 5: i, [j]: k, ...l } = m)",
+    "({ a = 1, b: { c = 2 } } = m); [{ a = 1 }] = m;",
+    "a ? b : c ? d : e; a ? b = 1 : c = 2",
+    "a || b && c | d ^ e & f == g != h === i !== j < k > l <= m >= n",
+    "a instanceof b; a in b; a << 1 >> 2 >>> 3 + 4 - 5 * 6 / 7 % 8 ** 9 ** 10",
+    "(-a) ** 2; a ** -b; (a, b); a++ ** 2; ++a ** 2",
+    "!a; ~a; +a; -a; typeof a; void a; delete a.b; delete a[b]; delete a.b.c; delete (a.b)",
+    "while (a-->0); a --> b; a /* */ --> b",
+    "++a; --a.b; a++; a[b]--; ++(a); a\n++b",
+    "a.b.c[d](e)(f, ...g, h, ).i; a.if.class.new.eval.arguments",
+    "new A; new A(); new A.b.c(1, 2); new new A()(); new (a())(); new A().b; new A`x`",
+    "new (class {}); new function () {}; new.target; new.target.name",
+    "`a`; `a${b}c${d}`; `${`${a}`}`; a`b${c}`; `\\n\\x41\\u0041\\u{41}\\0`; `$`; `$$${a}$`; `a\nb`",
+    "/a/; /a/g.test(b); a / b / c; (a) / b; [/[/]/]; a = /=/; /\\//.x; /(?<n>a)\\k<n>/u",
+    "'a'; \"b\"; 'a\\'b'; 'a\\\nb'; '\\0'; '\\x41\\u0041\\u{1F600}\\q'; 'é'",
+    "0; 1.5; .5; 5.; 1e3; 1E-3; 0x1F; 0b11; 0O17; 1..a; 1.5.a; 0.0",
+    "[]; [,]; [a, , b]; [...a, b]; [...a, ]; ({}); ({ a }); ({ a, })",
+    "({ a: 1, 'b': 2, 3: 4, [c]: 5, d() {}, get e() {}, set e(v) {}, *f() {}, ...g })",
+    "({ get: 1, set: 2 }); ({ get, set }); ({ get() {}, set() {} }); ({ if: 1, class: 2 })",
+    "({ get if() {}, set class(v) {}, get 'x'() {}, set 1(v) {}, get [y]() {}, *[z]() {} })",
+    "({ async: 1, await: 2, static: 3, let: 4 }); ({ async() {} }); ({ __proto__: a, __proto__ })",
+    "(function () {}); (function f(a, b = a, ...c) {}); (function* () { yield; yield a; yield* b })",
+    "(function* g() { a = yield; [yield, yield a]; f(yield b, yield); (yield) ? yield : yield })",
+    "(function ({ a, b }, [c, d] = e) {}); (function (a, ) {}); (function f() { f })",
+    "a => b; (a) => b; (a, b) => { c }; () => {}; ({ a, b = 1 }, [c], ...d) => a; (a, ) => b",
+    "a = b => c => d; f(a => b, (c) => d); (a => b)(c); a ? (b) : (c) => d; a ? b => c : d => e",
+    "(a, b); (a)(b); (a) + b; ((a) => b); (a = (b, c) => d) => e; (/\\)/) + a; (a /* ) */) => b",
+    "(a = '(', b = `)${(x) => y}`, c = /[)]/) => d; ((a, b) => { (c) => d; (e); })",
+    "x => { }\n(y)",
+    "var f = function () { return arguments.length + this.a }; () => arguments; eval; typeof eval",
+    "class A {} class B extends A { constructor() { super(); super.a; super.b() } }",
+    "class A { a() {} static b() {} get c() {} set c(v) {} *d() {} static *e() {} [f]() {} ; }",
+    "class A { static() {} get() {} set() {} async() {} static static() {} static get get() {} }",
+    "class A { 'a'() {} 1() {} static get 'b'() {} if() {} get constructor2() {} }",
+    "class A { static constructor() {} static get constructor() {} 'constructor'() {} }",
+    "(class {}); (class A extends (b, c) { m() { return A } }); (class extends f() {})",
+    "(class extends null { constructor() { () => super() } m() { return () => super.m } })",
+    "({ m() { return super.m() } , get a() { return super[b] } })",
+    "'use strict'; function f() { 'use strict'; }",
+    "function f() {} function* g() {} function f() {}",
+    "{ let a; { let a } } { const a = 1 }",
+    "/* a */ b // c",
+    "of; get; set; target; as; from; of = 1; get(set)",
+    "a = { b: function () { return { c: () => ({ d: [function () { return e }] }) } } }",
+];
+
+/// Statements that the recognizer refuses in a sloppy function body.
+const REFUSED: &[(&str, Reason)] = &[
+    ("a b", Reason::Syntax),
+    ("a +", Reason::Syntax),
+    ("(a", Reason::Syntax),
+    ("[a", Reason::Syntax),
+    ("if a", Reason::Syntax),
+    ("for (var a = 1 of b);", Reason::Syntax),
+    ("for (var a = 1 in b);", Reason::Syntax),
+    ("for (let a, b of c);", Reason::Syntax),
+    ("for (a, b of c);", Reason::Syntax),
+    ("for (var a of b, c);", Reason::Syntax),
+    ("for (a = 1 of b);", Reason::Syntax),
+    ("for (f() of b);", Reason::Syntax),
+    ("for (async of b);", Reason::Async),
+    ("for (let of b);", Reason::Syntax),
+    ("try { }", Reason::Syntax),
+    ("throw\na", Reason::Syntax),
+    ("switch (a) { default: default: }", Reason::Syntax),
+    ("switch (a) { b }", Reason::Syntax),
+    ("const a;", Reason::Syntax),
+    ("let [a];", Reason::Syntax),
+    ("var { a };", Reason::Syntax),
+    ("if (a) let b;", Reason::ReservedName),
+    ("if (a) class B {}", Reason::Syntax),
+    ("while (a) const b = 1;", Reason::Syntax),
+    ("l: let a;", Reason::ReservedName),
+    ("a => {} + 1", Reason::Syntax),
+    ("a => {}()", Reason::Syntax),
+    ("(a)\n=> b", Reason::Syntax),
+    ("a || b => c", Reason::Syntax),
+    ("(a, b) + () => c", Reason::Syntax),
+    ("(a + b) => c", Reason::Syntax),
+    ("(a.b) => c", Reason::Syntax),
+    ("((a)) => c", Reason::Syntax),
+    ("([a.b]) => c", Reason::Syntax),
+    ("(...a, b) => c", Reason::Syntax),
+    ("()", Reason::Syntax),
+    ("(a, )", Reason::Syntax),
+    ("(...a)", Reason::Syntax),
+    ("new a.b => c", Reason::Syntax),
+    ("var if = 1", Reason::Syntax),
+    ("a.#b", Reason::PrivateName),
+    ("function f( {}", Reason::Syntax),
+    ("function () {}", Reason::Syntax),
+    ("function f(...a, b) {}", Reason::Syntax),
+    ("function f(...a = 1) {}", Reason::Syntax),
+    ("class { }", Reason::Syntax),
+    ("class A { a }", Reason::ClassField),
+    ("class A { a = 1 }", Reason::ClassField),
+    ("class A { static a }", Reason::ClassField),
+    ("class A { get\na = 1 }", Reason::ClassField),
+    ("class A { get }", Reason::ClassField),
+    ("class A { static { } }", Reason::StaticBlock),
+    ("class A { #a() {} }", Reason::PrivateName),
+    ("class A { async a() {} }", Reason::Async),
+    (
+        "class A { constructor() {} constructor() {} }",
+        Reason::ClassElement,
+    ),
+    (
+        "class A { constructor() {} 'constructor'() {} }",
+        Reason::ClassElement,
+    ),
+    ("class A { get constructor() {} }", Reason::ClassElement),
+    ("class A { *constructor() {} }", Reason::ClassElement),
+    ("class A { static prototype() {} }", Reason::ClassElement),
+    (
+        "class A { static get 'prototype'() {} }",
+        Reason::ClassElement,
+    ),
+    ("class A { 'con\\x73tructor'() {} }", Reason::ClassElement),
+    ("class A { constructor() { super() } }", Reason::Super),
+    ("class A extends B { m() { super() } }", Reason::Super),
+    (
+        "class A extends B { constructor() { function f() { super() } } }",
+        Reason::Super,
+    ),
+    ("super.a", Reason::Super),
+    ("(function () { super.a })", Reason::Super),
+    ("({ a: function () { super.b } })", Reason::Super),
+    ("({ a() { super } })", Reason::Super),
+    ("with (a) b", Reason::With),
+    ("eval('a')", Reason::DirectEval),
+    ("(eval)('a')", Reason::DirectEval),
+    ("{ function f() {} }", Reason::SloppyBlockFunction),
+    ("if (a) function f() {}", Reason::SloppyBlockFunction),
+    (
+        "switch (a) { case 1: function f() {} }",
+        Reason::SloppyBlockFunction,
+    ),
+    ("l: function f() {}", Reason::SloppyBlockFunction),
+    ("async function f() {}", Reason::Async),
+    ("async () => a", Reason::Async),
+    ("({ async a() {} })", Reason::Async),
+    ("await a", Reason::Await),
+    ("yield", Reason::Yield),
+    ("yield = 1", Reason::Yield),
+    ("(function* () { function f() { yield } })", Reason::Yield),
+    ("(function* (a = yield) {})", Reason::Yield),
+    ("(function* () { (a = yield) => b })", Reason::Yield),
+    ("var let = 1", Reason::ReservedName),
+    ("static", Reason::ReservedName),
+    ("public = 1", Reason::ReservedName),
+    ("a = enum", Reason::ReservedName),
+    ("({ let })", Reason::Syntax),
+    ("({ if })", Reason::Syntax),
+    ("({ 'a' })", Reason::Syntax),
+    ("var eval", Reason::EvalOrArguments),
+    ("function arguments() {}", Reason::EvalOrArguments),
+    ("(function eval() {})", Reason::EvalOrArguments),
+    ("eval => 1", Reason::EvalOrArguments),
+    ("(arguments) => 1", Reason::EvalOrArguments),
+    ("eval = 1", Reason::Target),
+    ("arguments++", Reason::Target),
+    ("[arguments] = a", Reason::Target),
+    ("({ eval } = a)", Reason::Target),
+    ("({ eval = 1 } = a)", Reason::CoverInit),
+    ("a() = 1", Reason::Target),
+    ("a + b = 1", Reason::Target),
+    ("(a = 1) = 2", Reason::Target),
+    ("({ a }) = 1", Reason::Target),
+    ("([a]) = 1", Reason::Target),
+    ("[(a = 1)] = 1", Reason::Target),
+    ("[([a])] = 1", Reason::Target),
+    ("[...a, ] = 1", Reason::Target),
+    ("[...a, b] = 1", Reason::Target),
+    ("[...a = 1] = 1", Reason::Target),
+    ("({ ...{ a } } = 1)", Reason::Target),
+    ("({ ...a, b } = 1)", Reason::Target),
+    ("({ a() {} } = 1)", Reason::Target),
+    ("({ a: 1 } = 1)", Reason::Target),
+    ("[a] += 1", Reason::Target),
+    ("1++", Reason::Target),
+    ("++a++", Reason::Target),
+    ("new.target = 1", Reason::Target),
+    ("a => b = 1; (a => b) = 1", Reason::Target),
+    ("({ a = 1 })", Reason::CoverInit),
+    ("({ a = 1 }).b", Reason::CoverInit),
+    ("[{ a = 1 }].b = c", Reason::CoverInit),
+    ("f({ a = 1 })", Reason::CoverInit),
+    ("[{ a = 1 }]", Reason::CoverInit),
+    ("({ a = 1 }, b)", Reason::CoverInit),
+    ("a = { b = 1 }", Reason::CoverInit),
+    ("({ a: { b = 1 } })", Reason::CoverInit),
+    ("({ a: { b = 1 }.c } = d)", Reason::CoverInit),
+    ("({ a = 1 } + b)", Reason::CoverInit),
+    ("({ __proto__: a, '__proto__': b })", Reason::DuplicateProto),
+    (
+        "({ '__pr\\x6fto__': a, __proto__: b })",
+        Reason::DuplicateProto,
+    ),
+    ("delete a", Reason::DeleteName),
+    ("delete ((a))", Reason::DeleteName),
+    ("-a ** 2", Reason::UnaryPower),
+    ("typeof a ** 2", Reason::UnaryPower),
+    ("function f(a, a) { 'use strict' }", Reason::Parameters),
+    ("function f(a = 1) { 'use strict' }", Reason::Parameters),
+    ("function f(a, [a]) {}", Reason::Parameters),
+    ("function f(a, a = 1) {}", Reason::Parameters),
+    ("(a, a) => 1", Reason::Parameters),
+    ("({ m(a, a) {} })", Reason::Parameters),
+    ("({ get a(b) {} })", Reason::Parameters),
+    ("({ set a() {} })", Reason::Parameters),
+    ("({ set a(b, c) {} })", Reason::Parameters),
+    ("({ set a(...b) {} })", Reason::Parameters),
+    ("let a; let a", Reason::Redeclare),
+    ("let a; var a", Reason::Redeclare),
+    ("var a; let a", Reason::Redeclare),
+    ("let a; { var a }", Reason::Redeclare),
+    ("{ var a; } const a = 1", Reason::Redeclare),
+    ("{ let a; { var a } }", Reason::Redeclare),
+    ("let a; function a() {}", Reason::Redeclare),
+    ("function f(a) { let a }", Reason::Redeclare),
+    ("(a) => { const a = 1 }", Reason::Redeclare),
+    ("try { } catch (a) { let a }", Reason::Redeclare),
+    ("try { } catch (a) { var a }", Reason::Redeclare),
+    ("try { } catch ([a, a]) { }", Reason::Redeclare),
+    ("for (let a of b) { var a }", Reason::Redeclare),
+    (
+        "switch (a) { case 1: let b; case 2: let b }",
+        Reason::Redeclare,
+    ),
+    ("class A {} class A {}", Reason::Redeclare),
+    (
+        "function f() { function a() {} for (var a = 1; a; ) {} }",
+        Reason::VarAfterFunction,
+    ),
+    (
+        "'use strict'; function a() {} { var a }",
+        Reason::VarAfterFunction,
+    ),
+    ("function a() {} var a", Reason::VarAfterFunction),
+    ("l: l: ;", Reason::Label),
+    ("l: { l: ; }", Reason::Label),
+    ("break", Reason::Jump),
+    ("continue", Reason::Jump),
+    ("break l", Reason::Jump),
+    ("l: { continue l }", Reason::Jump),
+    ("switch (a) { case 1: continue }", Reason::Jump),
+    ("for (;;) { (function f() { break }) }", Reason::Jump),
+    ("while (1) { (function () { break }) }", Reason::Jump),
+    ("while (1) { () => { break } }", Reason::Jump),
+    ("l: for (;;) { () => { break l } }", Reason::Jump),
+    ("/a", Reason::Lex),
+    ("/a\n/", Reason::Lex),
+    ("/(/", Reason::Regex),
+    ("/a/gg", Reason::Regex),
+    ("/a/x", Reason::Regex),
+    ("/[b-a]/", Reason::Regex),
+    ("'a", Reason::Lex),
+    ("'a\nb'", Reason::Lex),
+    ("'\\u{110000}'", Reason::Lex),
+    ("'\\x4'", Reason::Lex),
+    ("`a", Reason::Lex),
+    ("`${a`", Reason::Lex),
+    ("`\\x4`", Reason::TemplateEscape),
+    ("a`\\u`", Reason::TemplateEscape),
+    ("`\\01`", Reason::LegacyOctal),
+    ("'\\01'", Reason::LegacyOctal),
+    ("'\\8'", Reason::LegacyOctal),
+    ("010", Reason::LegacyOctal),
+    ("09", Reason::LegacyOctal),
+    ("1_000", Reason::Separator),
+    ("1n", Reason::BigInt),
+    ("3in []", Reason::Lex),
+    ("0x", Reason::Lex),
+    ("1e", Reason::Lex),
+    ("/* a", Reason::Lex),
+    ("a <!-- b", Reason::HtmlComment),
+    ("a\n--> b", Reason::HtmlComment),
+    ("a /*\n*/ --> b", Reason::HtmlComment),
+    ("a?.b", Reason::OptionalChain),
+    ("a ?? b", Reason::Nullish),
+    ("a ??= b", Reason::LogicalAssign),
+    ("a ||= b", Reason::LogicalAssign),
+    ("a &&= b", Reason::LogicalAssign),
+    ("var \\u0061", Reason::IdentifierEscape),
+    ("var é", Reason::NonAscii),
+    ("aé", Reason::NonAscii),
+    ("a\u{2028}b", Reason::NonAscii),
+    ("// a\u{2028}b", Reason::NonAscii),
+    ("import('a')", Reason::ModuleSyntax),
+    ("import.meta", Reason::ModuleSyntax),
+    ("export var a", Reason::ModuleSyntax),
+    ("@a", Reason::Lex),
+];
+
+/// The first difference of these 2 lists is the reason in the row.
+#[test]
+fn each_rule_accepts_or_refuses_by_its_row() {
+    let mut wrong = Vec::new();
+    for text in GOOD {
+        for text in [
+            format!("function w() {{ {text}\n}}"),
+            format!("function w() {{ 'use strict'; {text}\n}}"),
+            format!("({{ m() {{ {text}\n}} }})"),
+            format!("(() => {{ {text}\n}})"),
+        ] {
+            match compare(&text) {
+                Verdict::Accepted(..) => {}
+                // Level 0 has no `new.target`.
+                Verdict::Refused(r) if r.why == Reason::NewTarget && text.starts_with("(()") => {}
+                Verdict::Refused(r) => {
+                    let at = &text.as_bytes()[r.at as usize..];
+                    let at = String::from_utf8_lossy(&at[..at.len().min(20)]);
+                    wrong.push(format!("refused {:?} at {at:?}: {text}", r.why));
+                }
+                Verdict::Wrong(w) => wrong.push(format!("{w}: {text}")),
+            }
+        }
+    }
+    for &(text, why) in REFUSED {
+        let text = format!("function w() {{ {text}\n}}");
+        match compare(&text) {
+            Verdict::Refused(r) if r.why == why => {}
+            Verdict::Refused(r) => wrong.push(format!("{:?}, not {why:?}: {text}", r.why)),
+            Verdict::Accepted(..) => wrong.push(format!("accepted, not {why:?}: {text}")),
+            Verdict::Wrong(w) => wrong.push(format!("accepted, not {why:?} ({w}): {text}")),
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The parts of the grammar that are the program's own, and the 2 strict-only rows.
+#[test]
+fn the_top_level_has_its_own_rules() {
+    refuses("return 1", Reason::Jump);
+    refuses("() => new.target", Reason::NewTarget);
+    refuses("new.target", Reason::NewTarget);
+    refuses("super.a", Reason::Super);
+    refuses("#!a", Reason::Hashbang);
+    refuses(" --> a", Reason::HtmlComment);
+    refuses("let a; var a", Reason::Redeclare);
+    refuses("a }", Reason::Syntax);
+    accepts("");
+    accepts("a; this; arguments; let b; class C {} function f() {}");
+    accepts("'use strict'; { function f() {} } switch (1) { case 1: function f() {} }");
+    refuses(
+        "'use strict'; { function f() {} function f() {} }",
+        Reason::Redeclare,
+    );
+    refuses(
+        "'use strict'; if (a) function f() {}",
+        Reason::SloppyBlockFunction,
+    );
+    accepts("function f() { 'a'; 'use strict'; { function g() {} } }");
+    refuses(
+        "function f() { ('use strict'); { function g() {} } }",
+        Reason::SloppyBlockFunction,
+    );
+    refuses(
+        "function f() { 'use strict'.x; { function g() {} } }",
+        Reason::SloppyBlockFunction,
+    );
+    refuses(
+        "function f() { 'use\\x20strict'; { function g() {} } }",
+        Reason::SloppyBlockFunction,
+    );
+    accepts("function f(a, a) {}");
+    refuses("'use strict'; function f(a, a) {}", Reason::Parameters);
+    refuses("function f(a, a) { 'use strict' }", Reason::Parameters);
+    refuses("(a = 1) => { 'use strict' }", Reason::Parameters);
+}
+
+/// The switch of the hosts. (A test that needs it off sets `OFF_HERE`: other tests run beside.)
+#[test]
+fn it_is_on_from_the_start() {
+    assert!(is_on());
+    set_eval_recognizer(true);
+    OFF_HERE.set(true);
+    assert!(!is_on());
+    OFF_HERE.set(false);
+    assert!(is_on());
+}
+
+/// A call at the top level ends the pass in `Auto` mode only.
+#[test]
+fn a_call_at_the_top_level_stops_it_in_auto_mode() {
+    let why = |text: &'static str| {
+        on_worker(move || recognize(text, LazyMode::Auto).err().map(|r| r.why))
+    };
+    let call = Some(Reason::Call);
+    for text in [
+        "f()",
+        "new F",
+        "f`a`",
+        "for (a of b);",
+        "a.b()",
+        "(function () {})()",
+    ] {
+        assert_eq!(why(text), call, "{text}");
+    }
+    for text in [
+        "function g() { f(); new F }",
+        "() => f()",
+        "a.b",
+        "class A { m() { f() } }",
+    ] {
+        assert_eq!(why(text), None, "{text}");
+    }
+}
+
+#[test]
+fn the_free_names_are_exact() {
+    for (text, free) in [
+        ("function f(a) { var b; let c; a; b; c; d; f }", "d f"),
+        ("function f() { x; { let x; x } }", "x"),
+        ("function f() { { let x; x } }", ""),
+        ("function f() { x; var x }", ""),
+        ("function f() { { var x } x }", ""),
+        ("function f() { g; function g() {} }", ""),
+        ("(function f() { f })", ""),
+        ("(function f() { let f; f })", ""),
+        // The parameters are not the body.
+        ("function f(a = b) { a }", ""),
+        ("function f(a = b) { b }", "b"),
+        ("function f(a = b) { var b }", ""),
+        ("function f(a = function () { b; c }) { var b }", "b c|"),
+        ("function f(a = () => b) { b }", "b"),
+        // Nested functions hand their free names on.
+        (
+            "function f(a) { return function (b) { return a + b + c } }",
+            "c",
+        ),
+        ("function f() { return () => { var a; return a + b } }", "b"),
+        ("function f() { function g(h = i) { var i; j } }", "i j"),
+        ("function f() { try { } catch (e) { e; g } e }", "e g"),
+        ("function f() { for (let i of i); }", ""),
+        ("function f() { for (let i = 0; i; ) i; i }", "i"),
+        (
+            "function f() { class A extends B { [A]() { A; C } } }",
+            "B C",
+        ),
+        ("function f() { (class A { m() { A } }); A }", "A"),
+        ("function f() { switch (a) { case b: let b, a } }", "a"),
+        (
+            "function f() { l: for (;;) break l; o.p; ({ q: 1, r, s() {} }) }",
+            "o r",
+        ),
+        (
+            "function f() { ({ a, b: c, [d]: e.f = g } = h) }",
+            "a c d e g h",
+        ),
+        ("function f() { arguments; () => arguments; eval }", "eval"),
+        // Bodies outside other bodies.
+        ("() => { function f() { a } } ", "a"),
+        ("class A { m() { a } get b() { c } }", "a|c"),
+        ("({ a: function () { b }, c() { d } })", "b|d"),
+        ("let a; function f() { a } a = function () { a }", "a|a"),
+    ] {
+        accepts(text);
+        assert_eq!(free_names(text), free, "{text}");
+    }
+}
+
+#[test]
+fn what_a_body_uses_of_its_function() {
+    for (text, uses) in [
+        ("function f() { }", 0),
+        ("function f() { this }", THIS),
+        ("function f() { () => this }", THIS),
+        (
+            "function f() { function g() { this; arguments; new.target } }",
+            0,
+        ),
+        ("function f(a = this) { }", 0),
+        ("function f(a = arguments) { }", 0),
+        ("function f() { arguments }", ARGUMENTS),
+        ("function f() { () => () => arguments }", ARGUMENTS),
+        ("function f() { new.target }", NEW_TARGET),
+        ("({ m() { super.a } })", HOME_OBJECT | THIS),
+        ("({ m() { () => super.a } })", HOME_OBJECT | THIS),
+        ("({ m(a = super.b) { } })", 0),
+        ("({ m() { ({ n() { super.a } }) } })", 0),
+        (
+            "class A extends B { constructor() { super() } }",
+            SUPER_CALL | NEW_TARGET | THIS,
+        ),
+        (
+            "class A { m() { class B { [super.a]() { } } } }",
+            HOME_OBJECT | THIS,
+        ),
+    ] {
+        accepts(text);
+        let r = on_worker(move || recognize(text, LazyMode::Force)).expect(text);
+        assert_eq!(r.functions[0].uses, uses, "{text}");
+    }
+}
+
+/// The skeleton keeps every byte outside the bodies, and the directives of a strict body.
+#[test]
+fn the_skeleton_keeps_all_but_the_bodies() {
+    let build = |text: &'static str| {
+        on_worker(move || {
+            let r = recognize(text, LazyMode::Force).expect(text);
+            skeleton::build(text, &r)
+        })
+    };
+    for (text, skeleton) in [
+        ("a", "a"),
+        ("function f(a) { b\n'é' } c", "function f(a) {        } c"),
+        (
+            "function f() { 'a'; 'use strict'; b } () => { c; ({ d() { e } }) }",
+            "function f() { 'a'; 'use strict';   } () => { c; ({ d() {   } }) }",
+        ),
+        (
+            "function f() { 'a'; b } class A { m(a = function () { c }) { d } }",
+            "function f() {        } class A { m(a = function () {   }) {   } }",
+        ),
+    ] {
+        assert_eq!(build(text), skeleton);
+        assert_eq!(skeleton.len(), text.len());
+    }
+    for n in [40, 63, 64, 65, 5_000, 20_000] {
+        let text = format!("function f() {{{}}} f", ";".repeat(n));
+        let skeleton = {
+            let text = text.clone();
+            on_worker(move || skeleton::build(&text, &recognize(&text, LazyMode::Force).unwrap()))
+        };
+        assert_eq!(skeleton.len(), text.len());
+        let blank = skeleton["function f() {".len()..]
+            .strip_suffix("} f")
+            .unwrap();
+        let comment = blank.starts_with("/*") && blank.ends_with("*/");
+        assert_eq!(comment, n >= 64, "{n}");
+        assert!(blank.trim_matches(['/', '*']).bytes().all(|b| b == b' '));
+    }
+}
+
+/// A name hash of one slot chain, and one name table over its first size.
+#[test]
+fn many_names_and_deep_texts_have_bounds() {
+    let many: String = (0..5_000)
+        .map(|i| format!("var name_{i} = name_{i};"))
+        .collect();
+    accepts(&format!("function f() {{ {many} other }}"));
+    assert_eq!(
+        free_names(&format!("function f() {{ {many} other }}")),
+        "other"
+    );
+    let nested = |n: usize| {
+        let (open, close) = ("function f() { a; ".repeat(n), "}".repeat(n));
+        format!("{open}{close}")
+    };
+    accepts(&nested(150));
+    refuses(&nested(250), Reason::Depth);
+    refuses(
+        &format!("function f() {{ {}0 }}", "1 + ".repeat(3_000)),
+        Reason::Depth,
+    );
+}
+
+/// T4: each nesting form at growing sizes. Accepted means that the full path accepts it too (the
+/// depth caps at the first call of a lazy function are the same ones).
+#[test]
+fn no_nesting_form_passes_the_depth_caps_of_the_full_path() {
+    let start = Instant::now();
+    for form in crate::forms::FORMS {
+        let mut accepted = 0;
+        for n in [1, 10, 40, 100, 190, 260, 900, 2_500, 6_000] {
+            let inner = (form.build)(n);
+            for text in [inner.clone(), format!("function w() {{ {inner}\n}}")] {
+                match compare(&text) {
+                    Verdict::Accepted(..) => accepted = n,
+                    Verdict::Refused(_) => {}
+                    Verdict::Wrong(w) => panic!("{} at {n}: {w}", form.name),
+                }
+            }
+        }
+        // The nesting in a regex literal has its own check (`regex_check::check_one`).
+        let in_regex = form.name.starts_with("regex");
+        assert!(
+            accepted < 2_500 || in_regex,
+            "{} accepted at {accepted}",
+            form.name
+        );
+        assert!(start.elapsed() < Duration::from_mins(5));
+    }
+}
+
+/// R6: bodies that layer 0 counts as deep and that are not, statements side by side and one regex
+/// literal. The recognizer takes them, so the compile of the whole text at the first call must
+/// take them too, and gives the unit that fits. Without the recognizer layer 0 stops them.
+#[test]
+fn an_accepted_text_passes_layer_0_at_the_first_call() {
+    let start = Instant::now();
+    let n = crate::PRESCAN_CAP as usize + 100;
+    let groups = crate::PRESCAN_CAP as usize / 4 + 100;
+    for (body, repeat) in [
+        ("if (a) return\n", n),
+        ("do a\nwhile (b)\n", n),
+        ("a = yield\n", n),
+        ("r = /REGEX/", 1),
+    ] {
+        let body = body.replace(
+            "REGEX",
+            &format!("{}a{}", "(".repeat(groups), ")".repeat(groups)),
+        );
+        let text = format!(
+            "function g() {{ return 2; }} function* w(a, b, r) {{ {} }}",
+            body.repeat(repeat)
+        );
+        let name = shorten(&body[..body.len().min(20)]);
+        let estimate = crate::prescan::estimate(text.as_bytes(), false).depth;
+        assert!(estimate > crate::PRESCAN_CAP, "{name}: {estimate}");
+        let (context, options) = (
+            ep9_bytecode::EvalContext::default(),
+            CompileOptions::default(),
+        );
+        let lazy = crate::compile_eval_lazy(&text, &context, options, LazyMode::Force);
+        let lazy = lazy.unwrap_or_else(|e| panic!("{name}: {e}"));
+        let eager = crate::compile_eval(&text, &context, options);
+        let eager = eager.unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(lazy.lazy, "{name}");
+        assert_eq!(crate::lazy_unit_matches(&lazy.unit, &eager), Ok(()));
+        OFF_HERE.set(true);
+        let off = crate::compile_eval(&text, &context, options);
+        OFF_HERE.set(false);
+        let off = off.expect_err("layer 0").to_string();
+        assert!(off.contains("nesting depth limit"), "{name}: {off}");
+        assert!(start.elapsed() < Duration::from_mins(3), "{name}");
+    }
+    // Real nesting stays an error of layer 0, with the recognizer too.
+    let deep = format!("function w() {{ {}1{} }}", "[".repeat(n), "]".repeat(n));
+    let options = CompileOptions::default();
+    let deep = crate::compile_eval(&deep, &ep9_bytecode::EvalContext::default(), options);
+    assert!(deep.is_err());
+}
+
+/// Changed tokens in a text (T3). A few rounds over the tables here, the corpus in the ignored
+/// test.
+#[test]
+fn changed_tokens_never_make_a_wrong_accept() {
+    let mut random = Random(0x9e37_79b9);
+    let mut counts = [0usize; 2];
+    let rounds = env_count("EP9_RECOGNIZE_MUTATIONS", 4);
+    for text in GOOD {
+        let text = format!("function w(a, b) {{ {text}\n}} () => {{ {text}\n}}");
+        let bad = mutate(&text, rounds, &mut random, &mut counts);
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+    println!("{} accepted, {} refused", counts[0], counts[1]);
+    assert!(counts[0] > 20 && counts[1] > 20);
+}
+
+fn env_count(name: &str, default: usize) -> usize {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
+}
+
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % n as u64) as usize
+    }
+}
+
+/// Tokens to put in. Names of the tables and of real code are among them, so that a change can
+/// also make a clash of names.
+const POOL: &str = "a b c d e f x y arguments eval of get set static async await yield let const \
+    var function class extends super this new typeof void delete in instanceof return break \
+    continue if else for while do switch case default try catch finally throw debugger with null \
+    true import export enum target constructor __proto__ ( ) { } [ ] ; , . ... ? : => = += /= ! ~ \
+    ++ -- + - * / % ** < > <= << >>> == === && || & | ^ ?? ?. 0 1 .5 010 1n 'a' 'use strict' \"b\" \
+    `c` `d${ }e` /r/ /s/g # \\ // /* */ <!-- -->";
+
+/// The start of each token of an accepted text, and its end.
+fn tokens(text: &str) -> Vec<(usize, usize)> {
+    // A plain scan is enough here: words, numbers, strings with no escape, single other bytes.
+    let mut lx = Lexer::new(text);
+    let mut out = Vec::new();
+    loop {
+        lx.next();
+        match lx.kind {
+            T::End | T::Bad => return out,
+            _ => out.push((lx.start as usize, lx.end() as usize)),
+        }
+    }
+}
+
+/// `rounds` changed copies of `text`, each one compared with the full path. `counts`: accepted
+/// and refused ones.
+fn mutate(text: &str, rounds: usize, random: &mut Random, counts: &mut [usize; 2]) -> Vec<String> {
+    let pool: Vec<&str> = POOL.split_whitespace().collect();
+    let tokens = tokens(text);
+    let mut bad = Vec::new();
+    if tokens.len() < 4 {
+        return bad;
+    }
+    for _ in 0..rounds {
+        let mut changed = text.to_owned();
+        // From the back, so the offsets before stay right.
+        let mut places: Vec<usize> = (0..=random.below(3))
+            .map(|_| random.below(tokens.len() - 1))
+            .collect();
+        places.sort_unstable();
+        places.dedup();
+        for &i in places.iter().rev() {
+            let (from, to) = tokens[i];
+            let (next_from, next_to) = tokens[i + 1];
+            let word = pool[random.below(pool.len())];
+            let other = tokens[random.below(tokens.len())];
+            match random.below(7) {
+                0 => changed.replace_range(from..to, " "),
+                1 => changed.insert_str(to, &format!(" {}", &text[from..to])),
+                2 if next_to <= changed.len() && places.binary_search(&(i + 1)).is_err() => {
+                    let swapped = format!(
+                        "{}{}{}",
+                        &text[next_from..next_to],
+                        &text[to..next_from],
+                        &text[from..to]
+                    );
+                    changed.replace_range(from..next_to, &swapped);
+                }
+                3 => changed.insert_str(to, &format!(" {word} ")),
+                4 => changed.insert(to, '\n'),
+                5 => changed.replace_range(from..to, &format!(" {} ", &text[other.0..other.1])),
+                _ => changed.replace_range(from..to, &format!(" {word} ")),
+            }
+        }
+        match compare(&changed) {
+            Verdict::Accepted(..) => counts[0] += 1,
+            Verdict::Refused(_) => counts[1] += 1,
+            Verdict::Wrong(w) => bad.push(format!("{w}\n    {}", shorten(&changed))),
+        }
+    }
+    bad
+}
+
+fn shorten(text: &str) -> String {
+    text.chars().take(1_500).collect()
+}
+
+/// Runs `job` for each file on all cores.
+fn for_each_file(files: &[PathBuf], job: impl Fn(&Path, &str) + Sync) {
+    let next = AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    std::thread::scope(|s| {
+        for _ in 0..threads {
+            s.spawn(|| {
+                while let Some(path) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    if let Ok(text) = std::fs::read_to_string(path) {
+                        job(path, &text);
+                    }
+                }
+            });
+        }
+    });
+}
+
+fn corpus() -> Vec<PathBuf> {
+    crate::bytecodegen::corpus::corpus_files()
+        .into_iter()
+        .map(|(path, ..)| path)
+        .collect()
+}
+
+/// The texts that hold `text` as a function body, one per kind of function.
+fn wrapped(text: &str) -> [String; 6] {
+    [
+        text.to_owned(),
+        format!("function w(){{ {text}\n}}"),
+        format!("function w(){{ \"use strict\"; {text}\n}}"),
+        format!("function* w(){{ {text}\n}}"),
+        format!("class C {{ m(){{ {text}\n}} }}"),
+        format!("var o = {{ get p(){{ {text}\n}} }}"),
+    ]
+}
+
+#[derive(Default)]
+struct Counts {
+    texts: usize,
+    accepted: usize,
+    bodies: usize,
+    /// Of the texts as they are: valid, accepted, and their bytes.
+    valid: [usize; 2],
+    taken: [usize; 2],
+    /// The bytes in their skipped bodies.
+    skipped: usize,
+    why: BTreeMap<Reason, usize>,
+    wrong: Vec<String>,
+}
+
+/// T2 (a, b): every text of the corpus, as it is and in 5 wrappers.
+pub(crate) fn check_corpus(files: &[PathBuf]) {
+    let all = Mutex::new(Counts::default());
+    for_each_file(files, |path, text| {
+        for (i, wrapped) in wrapped(text).iter().enumerate() {
+            let verdict = compare(wrapped);
+            // The refused ones: which are valid texts?
+            let valid = i == 0
+                && match verdict {
+                    Verdict::Refused(_) => full_path_accepts(wrapped),
+                    _ => true,
+                };
+            let mut c = all.lock().unwrap();
+            c.texts += 1;
+            if valid {
+                c.valid[0] += 1;
+                c.valid[1] += text.len();
+            }
+            match verdict {
+                Verdict::Accepted(bodies, skipped) => {
+                    c.accepted += 1;
+                    c.bodies += bodies;
+                    if i == 0 {
+                        c.skipped += skipped;
+                        c.taken[0] += 1;
+                        c.taken[1] += text.len();
+                    }
+                }
+                Verdict::Refused(r) if valid => *c.why.entry(r.why).or_default() += 1,
+                Verdict::Refused(_) => {}
+                Verdict::Wrong(w) => {
+                    c.wrong.push(format!("{} form {i}: {w}", path.display()));
+                }
+            }
+        }
+    });
+    let c = all.into_inner().unwrap();
+    println!(
+        "recognizer: {} texts, {} accepted, {} skipped bodies, {} wrong",
+        c.texts,
+        c.accepted,
+        c.bodies,
+        c.wrong.len()
+    );
+    println!(
+        "recognizer: of the {} valid files as they are, {} accepted ({:.1}%); of their bytes {:.1}%, \
+         {:.1}% in skipped bodies",
+        c.valid[0],
+        c.taken[0],
+        100.0 * c.taken[0] as f64 / c.valid[0] as f64,
+        100.0 * c.taken[1] as f64 / c.valid[1] as f64,
+        100.0 * c.skipped as f64 / c.valid[1] as f64
+    );
+    let mut why: Vec<_> = c.why.into_iter().collect();
+    why.sort_by_key(|&(_, n)| std::cmp::Reverse(n));
+    println!("recognizer: valid files refused for: {why:?}");
+    for w in c.wrong.iter().take(40) {
+        println!("  WRONG {w}");
+    }
+    assert!(c.wrong.is_empty(), "{} wrong accepts", c.wrong.len());
+    assert!(c.texts >= 6 * files.len() * 9 / 10, "{} texts", c.texts);
+    assert!(c.accepted > files.len(), "{} accepted", c.accepted);
+}
+
+#[test]
+#[ignore = "corpus run: needs third_party/test262 and the benchmarks, release"]
+fn corpus_against_the_full_path() {
+    check_corpus(&corpus());
+}
+
+/// T3 over the accepted corpus texts under 64 KiB.
+#[test]
+#[ignore = "corpus run: needs third_party/test262 and the benchmarks, release"]
+fn corpus_mutations_against_the_full_path() {
+    let rounds = env_count("EP9_RECOGNIZE_MUTATIONS", 4);
+    let limit = Duration::from_secs(env_count("EP9_RECOGNIZE_SECONDS", 600) as u64);
+    let start = Instant::now();
+    let all = Mutex::new(([0usize; 2], Vec::<String>::new(), 0usize));
+    for_each_file(&corpus(), |path, text| {
+        if text.len() > 64 << 10 || start.elapsed() > limit {
+            return;
+        }
+        // The seed is the path, so one file gives one result.
+        let name = path.to_string_lossy();
+        let name = name.rsplit("third_party").next().unwrap_or_default();
+        let seed = name.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
+        });
+        let mut random = Random(seed | 1);
+        let form = random.below(6);
+        let text = &wrapped(text)[form];
+        if !matches!(compare(text), Verdict::Accepted(..)) {
+            return;
+        }
+        let mut counts = [0; 2];
+        let bad = mutate(text, rounds, &mut random, &mut counts);
+        let mut all = all.lock().unwrap();
+        all.0[0] += counts[0];
+        all.0[1] += counts[1];
+        all.2 += 1;
+        all.1
+            .extend(bad.into_iter().map(|b| format!("{name} form {form}: {b}")));
+    });
+    let (counts, bad, texts) = all.into_inner().unwrap();
+    println!(
+        "mutations: {texts} texts x {rounds}: {} accepted, {} refused, {} wrong, {:.0?}",
+        counts[0],
+        counts[1],
+        bad.len(),
+        start.elapsed()
+    );
+    for b in bad.iter().take(30) {
+        println!("  WRONG {b}");
+    }
+    assert!(bad.is_empty());
+    assert!(counts[0] > 1_000 && counts[1] > 1_000, "{counts:?}");
+}
+
+/// The speed on the texts of the JetStream code-load rows, and what is left of them.
+#[test]
+#[ignore = "timing: needs third_party/bench-jetstream, release"]
+fn speed_on_the_code_load_texts() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../third_party/bench-jetstream");
+    let mut found = 0;
+    for file in [
+        "code-load/inspector-payload-minified.js",
+        "code-load/inspector-payload.js",
+        "Octane/code-first-load.js",
+        "TypeScript/dist/bundle.js",
+        "babylonjs/dist/bundle.es5.min.js",
+        "threejs/three.js",
+        "Octane/typescript-compiler.js",
+    ] {
+        let Ok(text) = std::fs::read_to_string(root.join(file)) else {
+            println!("speed: no {file}");
+            continue;
+        };
+        let text = format!("function test0() {{ let top = 0.5; {text}\n}}");
+        let (len, bare) = (text.len(), text.clone());
+        let row = on_worker(move || {
+            let mut times = Vec::new();
+            let mut last = None;
+            for _ in 0..30 {
+                let start = Instant::now();
+                last = Some(recognize(&bare, LazyMode::Force));
+                times.push(start.elapsed().as_secs_f64());
+            }
+            times.sort_by(f64::total_cmp);
+            let result = match last.expect("30 runs") {
+                Ok(r) => format!("{} bodies", r.functions.len()),
+                Err(e) => {
+                    let at = &bare.as_bytes()[e.at as usize..];
+                    let at = String::from_utf8_lossy(&at[..at.len().min(40)]);
+                    format!("REFUSED {:?} at {}: {at:?}", e.why, e.at)
+                }
+            };
+            (times[0], times[times.len() / 2], result)
+        });
+        let speed = |s: f64| len as f64 / s / 1e6;
+        println!(
+            "speed: {file} {len} bytes: median {:.0} MB/s ({:.2} ms), best {:.0} MB/s; {}",
+            speed(row.1),
+            row.1 * 1e3,
+            speed(row.0),
+            row.2
+        );
+        found += 1;
+    }
+    assert!(found > 0);
+}
