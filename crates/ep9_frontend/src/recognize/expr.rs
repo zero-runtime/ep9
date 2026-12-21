@@ -427,7 +427,8 @@ impl Parser<'_> {
         if self.regexes.is_multiple_of(64) {
             arena.reset();
         }
-        if !crate::regex_check::check_one(arena, self.text, self.lx.start, self.lx.end()) {
+        let (start, end) = (self.lx.start, self.lx.end());
+        if !crate::regex_check::check_one(arena, self.text, start, end, super::MAX_NEST) {
             return self.fail(Reason::Regex);
         }
         self.lx.next();

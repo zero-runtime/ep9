@@ -710,40 +710,24 @@ fn no_nesting_form_passes_the_depth_caps_of_the_full_path() {
                 }
             }
         }
-        // The nesting in a regex literal has its own check (`regex_check::check_one`).
-        let in_regex = form.name.starts_with("regex");
-        assert!(
-            accepted < 2_500 || in_regex,
-            "{} accepted at {accepted}",
-            form.name
-        );
+        assert!(accepted < 2_500, "{} accepted at {accepted}", form.name);
         assert!(start.elapsed() < Duration::from_mins(5));
     }
 }
 
-/// R6: bodies that layer 0 counts as deep and that are not, statements side by side and one regex
-/// literal. The recognizer takes them, so the compile of the whole text at the first call must
-/// take them too, and gives the unit that fits. Without the recognizer layer 0 stops them.
+/// R6: bodies that layer 0 counts as deep and that are not, statements side by side. The
+/// recognizer takes them, so the compile of the whole text at the first call must take them too,
+/// and gives the unit that fits. Without the recognizer layer 0 stops them.
 #[test]
 fn an_accepted_text_passes_layer_0_at_the_first_call() {
     let start = Instant::now();
     let n = crate::PRESCAN_CAP as usize + 100;
-    let groups = crate::PRESCAN_CAP as usize / 4 + 100;
-    for (body, repeat) in [
-        ("if (a) return\n", n),
-        ("do a\nwhile (b)\n", n),
-        ("a = yield\n", n),
-        ("r = /REGEX/", 1),
-    ] {
-        let body = body.replace(
-            "REGEX",
-            &format!("{}a{}", "(".repeat(groups), ")".repeat(groups)),
-        );
+    for body in ["if (a) return\n", "do a\nwhile (b)\n", "a = yield\n"] {
         let text = format!(
             "function g() {{ return 2; }} function* w(a, b, r) {{ {} }}",
-            body.repeat(repeat)
+            body.repeat(n)
         );
-        let name = shorten(&body[..body.len().min(20)]);
+        let name = shorten(body);
         let estimate = crate::prescan::estimate(text.as_bytes(), false).depth;
         assert!(estimate > crate::PRESCAN_CAP, "{name}: {estimate}");
         let (context, options) = (
@@ -763,11 +747,36 @@ fn an_accepted_text_passes_layer_0_at_the_first_call() {
         assert!(off.contains("nesting depth limit"), "{name}: {off}");
         assert!(start.elapsed() < Duration::from_mins(3), "{name}");
     }
-    // Real nesting stays an error of layer 0, with the recognizer too.
-    let deep = format!("function w() {{ {}1{} }}", "[".repeat(n), "]".repeat(n));
-    let options = CompileOptions::default();
-    let deep = crate::compile_eval(&deep, &ep9_bytecode::EvalContext::default(), options);
-    assert!(deep.is_err());
+    // Real nesting stays an error of layer 0, with the recognizer too, also in a regex literal.
+    let groups = crate::PRESCAN_CAP as usize / 4 + 100;
+    for (open, close) in [
+        ("[".repeat(n), "]".repeat(n)),
+        (
+            format!("/{}", "(".repeat(groups)),
+            format!("{}/", ")".repeat(groups)),
+        ),
+    ] {
+        let deep = format!("function w() {{ {open}1{close} }}");
+        let (context, options) = (
+            ep9_bytecode::EvalContext::default(),
+            CompileOptions::default(),
+        );
+        let lazy = crate::compile_eval_lazy(&deep, &context, options, LazyMode::Force);
+        assert!(lazy.is_err(), "{}", &open[..1]);
+        assert!(crate::compile_eval(&deep, &context, options).is_err());
+    }
+}
+
+/// R6: the limit of the nesting in a regex literal is a count, so the eval and the first call give
+/// the same answer on each stack.
+#[test]
+fn a_regex_literal_has_a_count_of_nested_groups() {
+    let text = |n: usize| {
+        let (open, close) = ("(".repeat(n), ")".repeat(n));
+        format!("function f() {{ return /{open}a{close}/; }}")
+    };
+    accepts(&text(super::MAX_NEST as usize));
+    refuses(&text(super::MAX_NEST as usize + 1), Reason::Regex);
 }
 
 /// Changed tokens in a text (T3). A few rounds over the tables here, the corpus in the ignored

@@ -25,7 +25,7 @@
 //! | R3 | The free names of a body are exact, not a superset | A name too many gives function 0 another context layout than the eager unit has (H04-Q2) |
 //! | R4 | oxc still checks all that is outside the skipped bodies | It parses the skeleton |
 //! | R5 | Linear time: a hash probe bound, a bound on the reference visits, one scan for arrow heads | The text is input of a program |
-//! | R6 | Recursion of at most [`MAX_NEST`] levels, and an upper bound of the AST height of at most [`MAX_HEIGHT`] | An accepted text must pass the depth caps of the full path at the first call. `AST_CAP` holds by the bound. Layer 0 can count such a text as too deep (statements side by side, a regex literal), so there the recognizer decides (`eval.rs` `recognized`) |
+//! | R6 | Recursion of at most [`MAX_NEST`] levels, as many nested groups and classes in a regex literal, and an upper bound of the AST height of at most [`MAX_HEIGHT`] | An accepted text must pass the depth caps of the full path at the first call. `AST_CAP` holds by the bound. Layer 0 can count such a text as too deep (statements side by side), so there the recognizer decides (`eval.rs` `recognized`) |
 //!
 //! `lex.rs` tokens, `expr.rs` and `stmt.rs` the grammar, `names.rs` scopes and references,
 //! `skeleton.rs` the text for oxc, `oracle.rs` the same facts from the full analysis.
@@ -73,7 +73,8 @@ std::thread_local! {
 }
 
 /// The most recursion steps of the parser: statements, assignment expressions, unary operands,
-/// patterns, classes. A text of real code has about 60.
+/// patterns, classes. A text of real code has about 60. Also the most nested groups and classes of
+/// a regex literal; real code has about 14.
 const MAX_NEST: u32 = 200;
 
 /// The highest bound of the AST height that is accepted. Each recursion step counts

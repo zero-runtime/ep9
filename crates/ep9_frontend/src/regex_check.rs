@@ -200,9 +200,19 @@ pub(crate) fn check(
 }
 
 /// [`check`] of the one regex literal at `source[start..end]`, for the recognizer: true when it has
-/// no error and its nesting fits the stack. The caller resets `arena`.
-pub(crate) fn check_one(arena: &Allocator, source: &str, start: u32, end: u32) -> bool {
-    crate::l1::regex_fits(nesting(&source[start as usize..end as usize]))
+/// no error and at most `max_nest` nested groups and classes. The count is the same on each
+/// stack; `regex_fits` alone is not, so the eval could pass and the first call fail. The caller
+/// resets `arena`.
+pub(crate) fn check_one(
+    arena: &Allocator,
+    source: &str,
+    start: u32,
+    end: u32,
+    max_nest: u32,
+) -> bool {
+    let nest = nesting(&source[start as usize..end as usize]);
+    nest <= max_nest
+        && crate::l1::regex_fits(nest)
         && check_literal(arena, source, start, end).is_none()
 }
 
