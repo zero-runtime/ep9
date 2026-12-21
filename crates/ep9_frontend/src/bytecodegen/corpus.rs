@@ -464,6 +464,8 @@ fn corpus_verifier_clean_and_deterministic() {
         let paths: Vec<&Path> = files.iter().map(|(p, _, _)| p.as_path()).collect();
         crate::prescan::tests::check_corpus(&paths);
         super::lazy_unit::tests::check_corpus(paths);
+        let paths: Vec<PathBuf> = files.iter().map(|(p, _, _)| p.clone()).collect();
+        crate::recognize::tests::check_corpus(&paths);
     }
 }
 

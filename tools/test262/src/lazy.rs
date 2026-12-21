@@ -67,10 +67,12 @@ mod tests {
     use super::*;
 
     /// `release` is set in both tables, and it drops the parse state that a lazy compile kept for
-    /// the first call (A2 PREPARSE).
+    /// the first call (A2 PREPARSE). The direct eval keeps the text from the recognizer, whose
+    /// texts have no such state.
     #[test]
     fn release_drops_the_kept_parse_state() {
-        let text = format!("function f() {{}}{}", " ".repeat(LazyEval::MIN_TEXT));
+        let blanks = " ".repeat(LazyEval::MIN_TEXT);
+        let text = format!("function f() {{ eval('') }}{blanks}");
         for l in [LazyEval::On, LazyEval::Force] {
             let h = hooks(l).expect("lazy hooks");
             let before = ep9_frontend::keep_counts();

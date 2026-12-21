@@ -226,6 +226,13 @@ fn is(byte: u8, class: u8) -> bool {
     CLASS[usize::from(byte)] & class != 0
 }
 
+/// The number of spaces at the start of `rest`, but for the last ones of the run (up to 7): 8
+/// bytes a step. For the blanks of a skeleton text (`recognize/skeleton.rs`), which are long.
+fn space_words(rest: &[u8]) -> usize {
+    let (words, _) = rest.as_chunks::<8>();
+    8 * words.iter().take_while(|&w| *w == [b' '; 8]).count()
+}
+
 /// The number of bytes at the start of `rest` up to the first one for which `stop` holds.
 fn run_of(rest: &[u8], stop: impl Fn(u8) -> bool) -> usize {
     rest.iter().position(|&b| stop(b)).unwrap_or(rest.len())
@@ -1121,6 +1128,7 @@ impl<'s> Scanner<'s> {
                             0xE2 if self.is_ls_ps(self.i) => self.line_break(3),
                             _ => {
                                 self.i += 1;
+                                self.i += space_words(&self.src[self.i..]);
                                 self.i += run_of(&self.src[self.i..], |b| is(b, BLOCK_STOP));
                             }
                         }

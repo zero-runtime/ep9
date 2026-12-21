@@ -37,6 +37,7 @@
 //! | E8 | (M7-P2 FE-SHIM; H05-Q3) `source` is shim text: the VM writes a lone surrogate of the JS string as U+FDD0 and 4 hex digits, and U+FDD0 as U+FDD0 U+FDD0 (`eval_source_text`). This function decodes it (surrogate.rs): oxc parses the text with U+FFFD for each lone surrogate, regex literals with one are checked again with escapes, and string, template and regex values get the real code units. Before M7-P2 the VM threw a not-implemented Error for such text. [2026-12-13, SHIM-TOSTRING:] [`compile_shim_script_with_completion`] (the test262 runner's `$262.evalScript` of a text with a lone surrogate) decodes its shim text the same way and compiles it as `compile_script_with_completion` does (`script_completion_job`) | The hook type stays `fn(&str, ..)` (the H20 core golden); 07-runtime.md §7 |
 //! | E9 | (M3-P4) A `#x` that only the caller's class declares (`EvalContext::private_names`) resolves `Dynamic` in the scope pass; BytecodeGen compiles it by its kind from the `EvalContext` lists (`ScopeAnalysis::caller_private`; bytecodegen/private.rs `caller_private`): a field by `LdaLookupSlot "#x"` (the key), a method or accessor by the slots of the `#x` class context (`ResolveLookupSlot` once, then `LoadLookupSlotResolved` of `#x`, the brand and `#.set-x`). Before M3-P4 it was Unsupported | No new id or opcode (ABI 5). The kind is not in the unit's slot modes (all `const`), so the scope pass adds kind marker slots to a class whose body holds a direct eval (scope/collect.rs `private_kind_markers`), and the VM reads them (ep9_bytecode `eval_context.rs`) |
 //! | E10 | (A2 PREPARSE) `on_worker` does not run 3 walks whose result it knows: the allowed set when the caller permits nothing (W1), the second layer-2 check when the bound of the new depth passes it (W2, `rewritten_depth`), the post-checks when no check can fail (W3). The job of a lazy text also parks with its parse state for the first call (keep.rs) | Speed only: the units, the errors and their order are the same. A build with debug assertions, and each test build of this crate (the corpus run of CI is one, in release), runs each walk and asserts the known result (`check_skip`) |
+//! | E11 | (H04-Q2) The lazy unit of an indirect eval text comes from its skeleton when `recognize` proves every function body of its top level valid: oxc, the scope pass and BytecodeGen then see blanks for the bodies, and the scope pass gets the names that the bodies use. Direct eval, a `Function()` text, a text with no such body, and every text that the recognizer does not take run the full path. The recognizer never reports an error. This job keeps no parse state (E10): the first call compiles the whole text, and layer 0 lets a text pass that the recognizer takes (`recognized`) | A bundle of 2 MB runs few of its functions, and its parse is the largest part of the eval. The checks: `recognize/tests.rs` (corpus and mutations against the full path); a test or debug build compiles each such text on the full path too (`check_skeleton_unit`) |
 
 use std::borrow::Cow;
 
@@ -59,6 +60,7 @@ use oxc_span::{GetSpan, SPAN, SourceType, Span};
 
 use crate::bytecodegen::{self, CodegenError, CompileOptions, EVAL_RESULT, LazyEval, LazyMode};
 use crate::keep;
+use crate::recognize::{self, Skipped};
 use crate::scope::{self, EvalKind, PrivateKind};
 use crate::surrogate::Shim;
 use crate::{
@@ -123,8 +125,26 @@ pub(crate) fn compile_lazy_at(
         let long = len >= LazyEval::MIN_TEXT || mode == LazyMode::Force;
         long && options.embed_source && plain
     });
+    // E11: an indirect eval text whose functions are all valid by the recognizer. A `Function()`
+    // text compiles inside a job.
+    let mut source = source;
+    if let Some(mode) = lazy
+        && !ctx.direct
+        && recognize::is_on()
+        && !crate::worker::on_worker()
+    {
+        let text = source.into_owned();
+        match crate::l1::run(stack, move || (skeleton_unit(&text, options, mode), text)) {
+            Ok((Some(unit), _)) => return Ok((unit, true)),
+            Ok((None, text)) => source = Cow::Owned(text),
+            Err(spawn) => return Err(no_worker(spawn)),
+        }
+    }
     let estimate = crate::prescan::estimate(source.as_bytes(), false);
-    if estimate.depth > PRESCAN_CAP && !crate::depth::layer0_off() {
+    if estimate.depth > PRESCAN_CAP
+        && !crate::depth::layer0_off()
+        && (ctx.direct || !recognized(&source, stack))
+    {
         return Err(too_deep(DepthLayer::PreScan, &source, estimate.at));
     }
     let owned = source.into_owned();
@@ -137,22 +157,112 @@ pub(crate) fn compile_lazy_at(
             keep::run_lazy(bytes, key, job)
         }
         _ => crate::l1::run(stack, move || {
-            let (unit, stubs) = on_worker(&owned, &allow, &mut shim, |parsed, analysis, _| {
-                bytecodegen::lazy_unit::generate_lazy(parsed, analysis, options, lazy)
-            })?;
+            let (unit, stubs) =
+                on_worker(&owned, None, &allow, &mut shim, |parsed, analysis, _| {
+                    bytecodegen::lazy_unit::generate_lazy(parsed, analysis, options, lazy)
+                })?;
             Ok((shim.finish(unit)?, stubs))
         }),
     };
     match ran {
         Ok(result) => result,
-        Err(spawn) => Err(CompileError::Range(RangeError {
-            kind: RangeErrorKind::StackUnavailable,
-            message: spawn.message,
-            span: None,
-            position: None,
-        })
-        .into()),
+        Err(spawn) => Err(no_worker(spawn)),
     }
+}
+
+fn no_worker(spawn: crate::worker::SpawnError) -> CodegenError {
+    CodegenError::Compile(CompileError::Range(RangeError {
+        kind: RangeErrorKind::StackUnavailable,
+        message: spawn.message,
+        span: None,
+        position: None,
+    }))
+}
+
+/// Whether the recognizer takes the indirect eval text `text`, so that its nesting is far below
+/// the depth caps (`recognize`, R6). The caller asks it only when layer 0 finds the text too deep:
+/// layer 0 counts some statements that stand side by side as nested, for example 25,000 times
+/// `if (a) return` with a line break and no `;`. A skeleton unit has no such count for the bodies
+/// that it skips, so without this question the eval passes and each first call fails.
+#[cold]
+fn recognized(text: &str, stack: crate::l1::Stack) -> bool {
+    if !recognize::is_on() || crate::worker::on_worker() {
+        return false;
+    }
+    let text = text.to_owned();
+    let job = move || recognize::recognize(&text, LazyMode::Force).is_ok();
+    crate::l1::run(stack, job).unwrap_or(false)
+}
+
+/// The lazy unit of an indirect eval text from its skeleton (H04; `recognize`): the parser, the
+/// checks, the scope pass and function 0's codegen see the text with blank function bodies, and
+/// the scope pass gets what the bodies use. Function 0 is the eager unit's, byte for byte; the
+/// functions inside the blank bodies are in no table of the unit.
+///
+/// ```text
+/// text --recognize--> NotSure --------------------------------------+
+///            |                                                      v
+///            +--> skeleton --> prescan, parse, scope, codegen --> None: the full path
+///                                                 |               (nothing was reported)
+///                                                 +--> Some: the lazy unit
+/// ```
+///
+/// `None`: the text takes the full path, which gives the unit or the error. On the worker.
+fn skeleton_unit(text: &str, options: CompileOptions, mode: LazyMode) -> Option<VerifiedUnit> {
+    let facts = recognize::recognize(text, mode).ok()?;
+    if facts.functions.is_empty() {
+        // The skeleton is the text.
+        return None;
+    }
+    let skeleton = recognize::skeleton::build(text, &facts);
+    let estimate = crate::prescan::estimate(skeleton.as_bytes(), false);
+    if estimate.depth > PRESCAN_CAP {
+        return None;
+    }
+    let allow = Allow::from_context(&EvalContext::default());
+    let skipped = Skipped::new(text, &facts);
+    let made = on_worker(
+        &skeleton,
+        Some(&skipped),
+        &allow,
+        &mut Shim::default(),
+        |parsed, analysis, _| {
+            bytecodegen::lazy_unit::generate_lazy(parsed, analysis, options, Some(mode))
+        },
+    );
+    // Not lazy (H-CALL): that unit is of the skeleton, so it is no eager unit of the text.
+    let unit = made.ok().filter(|&(_, stubs)| stubs)?.0;
+    check_skeleton_unit(text, options, &facts, &unit);
+    Some(unit)
+}
+
+/// The check of [`skeleton_unit`] in test and debug builds: the full path accepts the text, gives
+/// the same facts, and its unit fits.
+fn check_skeleton_unit(
+    text: &str,
+    options: CompileOptions,
+    facts: &recognize::Recognized,
+    unit: &VerifiedUnit,
+) {
+    #[cfg(any(test, debug_assertions))]
+    {
+        let checked = analyzed(text, |parsed, analysis| {
+            recognize::oracle::check(text, facts, parsed.program, analysis)?;
+            match bytecodegen::lazy_unit::generate_lazy(parsed, analysis, options, None) {
+                Ok((eager, _)) => bytecodegen::lazy_unit::lazy_unit_matches(unit, &eager),
+                // The first call of a lazy function reports it (R2 of `compile_eval_lazy`).
+                Err(CodegenError::Unsupported(_) | CodegenError::Limit(_)) => Ok(()),
+                Err(e) => Err(format!("{e}")),
+            }
+        });
+        match checked {
+            Ok(Ok(())) => {}
+            Ok(Err(difference)) => panic!("the skeleton unit is wrong: {difference}"),
+            Err(e) => panic!("the recognizer accepted a text with an error: {e}"),
+        }
+    }
+    #[cfg(not(any(test, debug_assertions)))]
+    let _ = (text, options, facts, unit);
 }
 
 /// The job of a lazy eval text with no U+FDD0 (an empty shim), for [`keep::run_lazy`]: a unit with
@@ -168,6 +278,7 @@ fn kept_job(
     move |desk| {
         on_worker(
             desk.text(),
+            None,
             &allow,
             &mut Shim::default(),
             |parsed, analysis, arena| {
@@ -292,9 +403,11 @@ impl Allow {
 }
 
 /// Everything after the pre-scan, on the front-end worker: the checks and the scope pass,
-/// then `codegen`, which also gets the arena of the AST.
+/// then `codegen`, which also gets the arena of the AST. With `skipped`, `source` is a skeleton
+/// text and the unit is of `skipped.text`; an error is then no error of the text.
 fn on_worker<R>(
     source: &str,
+    skipped: Option<&Skipped<'_>>,
     allow: &Allow,
     shim: &mut Shim,
     codegen: impl FnOnce(
@@ -403,14 +516,19 @@ fn on_worker<R>(
             semantic: &built.semantic,
         };
         debug_assert_eq!(fe.opts.goal(), Goal::Script);
-        scope::analyze_eval(&fe, kind)?
+        scope::analyze_eval(&fe, kind, skipped)?
     };
+    if skipped.is_some_and(|s| !s.all_taken()) {
+        return Err(CodegenError::Internal(
+            "a skipped body with no function in the skeleton".into(),
+        ));
+    }
     // `oxc_semantic` (~10-15 MiB on a 1 MB bundle) is read only by the scope pass.
     // Drop it before codegen and before `desk.park` to cut peak RSS and kept memory.
     drop(built);
     analysis.set_caller_private(allow.caller_private());
     let parsed = bytecodegen::Parsed {
-        source,
+        source: skipped.map_or(source, |s| s.text),
         opts,
         program: &program,
     };
@@ -1211,6 +1329,29 @@ fn is_function_like(e: &Expression<'_>) -> bool {
     }
 }
 
+/// The full path of the plain indirect eval text `source` up to codegen, for the check of the
+/// recognizer (`recognize/oracle.rs`): `f` gets the AST and the scope analysis. On a front-end
+/// worker. As in [`compile_lazy_at`], layer 0 does not stop a text that the recognizer takes.
+#[cfg(any(test, debug_assertions))]
+pub(crate) fn analyzed<R>(
+    source: &str,
+    f: impl FnOnce(bytecodegen::Parsed<'_>, &scope::ScopeAnalysis) -> R,
+) -> Result<R, CodegenError> {
+    let estimate = crate::prescan::estimate(source.as_bytes(), false);
+    let takes = || recognize::recognize(source, LazyMode::Force).is_ok();
+    if estimate.depth > PRESCAN_CAP && !takes() {
+        return Err(too_deep(DepthLayer::PreScan, source, estimate.at));
+    }
+    let allow = Allow::from_context(&EvalContext::default());
+    on_worker(
+        source,
+        None,
+        &allow,
+        &mut Shim::default(),
+        |parsed, sa, _| Ok(f(parsed, sa)),
+    )
+}
+
 /// Test only, the T-PASS columns of `probe::measure_forms`: the 4 walks of the eval path after
 /// layer 2 on the shim text `source`, in the order of `on_worker` (`Allowed::collect`,
 /// `Shim::patch`, `rewrite_completion`, `post_checks`), each one run by `measure`, which gives
@@ -1285,7 +1426,7 @@ mod tests {
         let allow = Allow::from_context(ctx);
         let owned = src.to_owned();
         let r = crate::worker::run(crate::stack::WORKER_STACK_BYTES, move || {
-            on_worker(&owned, &allow, &mut Shim::default(), |_, _, _| Ok(()))
+            on_worker(&owned, None, &allow, &mut Shim::default(), |_, _, _| Ok(()))
         })
         .expect("a worker");
         match r {

@@ -302,6 +302,8 @@ mod tests {
     ) -> R {
         let (done, wait) = mpsc::channel();
         let run = move || {
+            // A skeleton unit (`recognize`) has no kept state: these tests are of the full path.
+            crate::recognize::OFF_HERE.set(true);
             let r = f();
             let _ = done.send(());
             r

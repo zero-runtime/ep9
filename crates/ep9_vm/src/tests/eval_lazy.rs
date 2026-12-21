@@ -10,6 +10,8 @@
 //! | two calls, two evals of one text | one eager compile (Z3; the second eval is an eval-cache hit on U, its resolve a hit on E) |
 //! | a failing eager compile | each call throws the same error; one eager compile (Z4) |
 //! | another meta in E | the internal error (Z2) |
+//! | U lacks functions and scopes of E | the closure runs its own function of E; a missing function, another source range or another outer scope is the internal error (Z7) |
+//! | many functions of U under many captured names | their first calls compare each scope once (Z7) |
 //! | `Function()` with a lazy `compile_function` | the closure runs E's function |
 //! | the slot kind | LAZY before the first call, Interp after |
 
@@ -17,12 +19,14 @@ use std::cell::Cell;
 
 use ep9_bytecode::{
     CodeKind, EvalContext, FunctionBuilder, FunctionCtorKind, FunctionId, FunctionMeta,
-    HandlerKind, UnitBuilder, UnitOptions, VerifiedUnit,
+    HandlerKind, ScopeFlags, ScopeId, ScopeKind, UnitBuilder, UnitOptions, VariableMode,
+    VerifiedUnit,
 };
 
 use super::{Asm, Run, config, isolate, meta, on_big_stack, opts, take_output, unit};
 use crate::abi::Local;
 use crate::frame::UNDEFINED;
+use crate::lazy_eval::{Fit, SCOPES_COMPARED};
 use crate::{
     CompileFailure, CompileResult, CompilerHooks, Dispatch, IsolateConfig, LazyCompileResult,
     LazyEvalHooks, LazyUnit,
@@ -87,8 +91,128 @@ fn eager_unit_with_string(src: &str, m: FunctionMeta, extra: &str) -> VerifiedUn
     eval_unit_of(src, f.finish())
 }
 
+/// The text of the skeleton units: `f` at 0..7, `g` at 8..15, by their numbers in U.
+const SKELETON: &str = "f{(h)} g{ x + } ";
+
+/// How E differs from the unit that fits the skeleton unit U.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Forged {
+    No,
+    /// E has no `g`: its function 0 returns `f`.
+    LacksG,
+    /// `g` has another source range.
+    OtherRange,
+    /// The slot of the block around `g` has another name.
+    OtherSlot,
+    /// `g` stands outside the block.
+    OtherChain,
+}
+
+/// The two units of [`SKELETON`]: function 0 makes a block context with `x = 40`, then `f` and
+/// `g` in it, and returns `g`, or `f` for the source with a `!` at the end.
+///
+/// ```text
+/// U (eager false)   0 eval   1 f stub              2 g stub      scopes: 0 the block (x)
+/// E                 0 eval   1 f   2 h, inside f   3 g: x + a    scopes: 0 of f (y), 1 the block
+/// ```
+fn skeleton_unit(src: &str, eager: bool, forged: Forged) -> VerifiedUnit {
+    let mut u = UnitBuilder::new(
+        src,
+        UnitOptions {
+            code_kind: CodeKind::Eval,
+            ..opts()
+        },
+    );
+    let flags = ScopeFlags::NEEDS_CONTEXT;
+    if eager {
+        let y = vec![("y".into(), VariableMode::Let)];
+        u.add_scope(ScopeKind::Function, flags, None, y);
+    }
+    let x = if forged == Forged::OtherSlot {
+        "z"
+    } else {
+        "x"
+    };
+    let x = vec![(x.into(), VariableMode::Let)];
+    let block = u.add_scope(ScopeKind::Block, flags, None, x);
+    let ids = if eager { [1, 3] } else { [1, 2] };
+    let outer = |scope| FunctionMeta {
+        outer_scope: scope,
+        ..meta("f", 0, 0, 0, 7)
+    };
+    let g_meta = FunctionMeta {
+        outer_scope: (forged != Forged::OtherChain).then_some(block),
+        ..meta("g", 1, 0, 8, 15)
+    };
+
+    let mut s = Asm::new(FunctionMeta::entry(CodeKind::Eval, false, src.len() as u32));
+    let (save, g) = (s.b.new_register(), s.b.new_register());
+    let kb = s.b.scope_constant(block);
+    s.b.create_block_context(kb).push_context(save);
+    s.b.lda_smi(40).sta_current_context_slot(0);
+    let lacks_g = forged == Forged::LacksG;
+    let made = usize::from(!src.ends_with('!') && !lacks_g);
+    let k = s.b.function_constant(FunctionId(ids[made]));
+    s.b.create_closure(k, s.closure, 0).star(g);
+    s.b.pop_context(save);
+    s.b.ldar(g).return_();
+    u.set_function(FunctionId(0), s.finish());
+
+    if !eager {
+        for (id, m) in ids.into_iter().zip([outer(Some(block)), g_meta]) {
+            let mut b = FunctionBuilder::new(m);
+            b.lda_undefined();
+            b.throw();
+            u.set_function(FunctionId(id), b.finish().unwrap());
+        }
+        return u.finish().unwrap();
+    }
+    let mut f = Asm::new(outer(Some(block)));
+    f.b.lda_smi(7).return_();
+    u.set_function(FunctionId(1), f.finish());
+    let mut h = Asm::new(FunctionMeta {
+        outer_scope: Some(ScopeId(0)),
+        ..meta("h", 0, 1, 2, 5)
+    });
+    h.b.lda_smi(-1).return_();
+    u.set_function(FunctionId(2), h.finish());
+    if lacks_g {
+        return u.finish().unwrap();
+    }
+    let mut g = Asm::new(match forged {
+        Forged::OtherRange => FunctionMeta {
+            source_end: 14,
+            ..g_meta
+        },
+        _ => g_meta,
+    });
+    if forged == Forged::OtherChain {
+        g.b.lda_smi(0).return_();
+    } else {
+        let (a, bin) = (g.b.parameter(0), g.bin);
+        g.b.lda_current_context_slot(0).add(a, bin).return_();
+    }
+    u.set_function(FunctionId(3), g.finish());
+    u.finish().unwrap()
+}
+
+/// [`SKELETON`] with a mark at its end that names the case.
+fn forged_of(source: &str) -> Option<Forged> {
+    Some(match source.strip_prefix(SKELETON)? {
+        "" | "!" => Forged::No,
+        "1" => Forged::LacksG,
+        "2" => Forged::OtherSlot,
+        "3" => Forged::OtherChain,
+        "4" => Forged::OtherRange,
+        _ => return None,
+    })
+}
+
 fn hook_eval(source: &str, _ctx: &EvalContext) -> CompileResult {
     EAGER.set(EAGER.get() + 1);
+    if let Some(forged) = forged_of(source) {
+        return Ok(skeleton_unit(source, true, forged));
+    }
     match source {
         "lazy" => Ok(eager_unit(source, meta_f(source, 1))),
         "lazy_gc" => Ok(eager_unit_with_string(
@@ -120,6 +244,12 @@ fn hook_script(_source: &str) -> CompileResult {
 
 fn lazy_eval(source: &str, _ctx: &EvalContext) -> LazyCompileResult {
     LAZY.set(LAZY.get() + 1);
+    if forged_of(source).is_some() {
+        return Ok(LazyUnit {
+            unit: skeleton_unit(source, false, Forged::No),
+            lazy: true,
+        });
+    }
     match source {
         "lazy" | "lazy_meta" | "lazy_bad" | "lazy_gc" => Ok(LazyUnit {
             unit: lazy_unit(source, meta_f(source, 1)),
@@ -495,6 +625,111 @@ fn another_meta_is_an_internal_error() {
     let e = "Error: ep9 internal error: lazy eval: function 1 has another meta in the eager unit";
     assert_eq!(run.output, [e, e]);
     assert_eq!(eager, 1);
+}
+
+/// U lacks functions and scopes of E (Z7): a closure of U runs the function of E with its source
+/// range, in the context that U's function 0 made. `f` is function 1 in both, `g` is 2 and 3.
+#[test]
+fn a_skeleton_unit_finds_its_functions_in_the_eager_unit() {
+    fn make() -> VerifiedUnit {
+        let mut s = Asm::script(0);
+        eval_to(&mut s, SKELETON, "g");
+        eval_to(&mut s, &format!("{SKELETON}!"), "f");
+        for name in ["g", "g", "f"] {
+            s.lda_global(name);
+            let (f, a) = (s.f, s.a.get(0));
+            s.b.star(f).lda_smi(2).star(a);
+            s.b.call_undefined_receiver1(f, a, s.call);
+            s.print_acc();
+        }
+        s.b.lda_undefined().return_();
+        unit("", vec![s.finish()])
+    }
+    fn after(cx: &mut crate::Cx<'_>) -> Vec<String> {
+        vec![kind_of(cx, "f").to_string(), kind_of(cx, "g").to_string()]
+    }
+    let (run, lines, eager, lazy) = run_lazy(make, after);
+    assert_eq!(run.output, ["42", "42", "7"]);
+    assert!(!lines.contains(&crate::dispatch::LAZY.to_string()));
+    assert_eq!((eager, lazy), (2, 2));
+}
+
+/// A function of U that E does not have, and one whose outer scopes or source range differ in E:
+/// the internal error, kept (Z7).
+#[test]
+fn a_skeleton_unit_that_does_not_fit_is_an_internal_error() {
+    fn make() -> VerifiedUnit {
+        let mut s = Asm::script(0);
+        let o = s.b.new_register();
+        for case in ["1", "2", "3", "4"] {
+            eval_to(&mut s, &format!("{SKELETON}{case}"), "g");
+            object_with_x(&mut s, o, 1);
+            try_print(&mut s, |s| print_call_x(s, "g", o));
+            try_print(&mut s, |s| print_call_x(s, "g", o));
+        }
+        s.b.lda_undefined().return_();
+        unit("", vec![s.finish()])
+    }
+    let (run, _, eager, _) = run_lazy(make, nothing);
+    let e = |m| format!("Error: ep9 internal error: lazy eval: {m}");
+    let lacks = e("the eager unit lacks a function of the lazy unit");
+    let meta = e("function 2 has another meta in the eager unit");
+    let (lacks, meta) = (lacks.as_str(), meta.as_str());
+    assert_eq!(
+        run.output,
+        [lacks, lacks, meta, meta, meta, meta, meta, meta]
+    );
+    assert_eq!(eager, 4);
+}
+
+/// The first calls of the functions of one unit compare each scope of it once, not once per call
+/// (Z7): N functions in blocks of their own under N captured names cost N, not N x N. A wrong
+/// scope is still seen at the first walk that meets it.
+#[test]
+fn each_scope_is_compared_once_for_a_unit() {
+    const N: u32 = 300;
+    // Scopes: 0 of `top` and in E one more, then the root with N names, then N blocks in it.
+    let unit_of = |eager: bool, last: &str| {
+        let mut u = UnitBuilder::new("", opts());
+        let flags = ScopeFlags::NEEDS_CONTEXT;
+        let name = |n: String| (n.as_str().into(), VariableMode::Let);
+        if eager {
+            u.add_scope(ScopeKind::Function, flags, None, vec![name("in_f".into())]);
+        }
+        let names = (0..N).map(|i| name(format!("c{i}"))).collect();
+        let root = u.add_scope(ScopeKind::Block, flags, None, names);
+        for i in 0..N {
+            let own = if i + 1 == N { last } else { "own" };
+            let own = vec![name(own.into())];
+            u.add_scope(ScopeKind::Block, flags, Some(root), own);
+        }
+        let mut s = Asm::script(0);
+        s.b.lda_undefined().return_();
+        u.set_function(FunctionId(0), s.finish());
+        u.finish().unwrap()
+    };
+    let (u, e) = (unit_of(false, "own"), unit_of(true, "own"));
+    let walk = |fit: &Fit, e: &VerifiedUnit, i: u32| {
+        fit.same_chain(&u, Some(ScopeId(1 + i)), e, Some(ScopeId(2 + i)))
+    };
+    let compared = |fit: &Fit| {
+        SCOPES_COMPARED.set(0);
+        for i in 0..N {
+            assert!(walk(fit, &e, i));
+        }
+        SCOPES_COMPARED.get()
+    };
+    let fit = Fit::new(&u, &e).unwrap();
+    assert_eq!(compared(&fit), N as usize + 1);
+    assert_eq!(compared(&fit), 0, "all were compared");
+    let other = unit_of(true, "other");
+    let fit = Fit::new(&u, &other).unwrap();
+    assert!((0..N - 1).all(|i| walk(&fit, &other, i)));
+    assert!(!walk(&fit, &other, N - 1));
+    // A shorter chain, and a pair of scopes that do not belong together.
+    let fit = Fit::new(&u, &e).unwrap();
+    assert!(!fit.same_chain(&u, Some(ScopeId(1)), &e, Some(ScopeId(1))));
+    assert!(!fit.same_chain(&u, Some(ScopeId(0)), &e, None));
 }
 
 /// `Function("a", "return a")` with a lazy `compile_function`: the closure runs E's function

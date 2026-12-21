@@ -872,6 +872,9 @@ print(Reflect.construct(RC, [o(1), o(2), o(3), o(4), o(5), o(6)]).s);
 }
 
 // ---- the parse state that the first call uses (A2 PREPARSE) ---------------------------------
+// Only the full path keeps one. An indirect eval text whose functions the recognizer takes
+// (`ep9_frontend`, `recognize`) has none to keep, so the texts here have a direct eval in a
+// function (`full`), which it does not take. A direct eval text is never one of its texts.
 
 /// Runs `src` with on and force (no GC stress) and checks the lines against off; gives the front
 /// end's counts (parked, resumed, dropped), which must be equal in both modes. The run's isolate
@@ -904,7 +907,7 @@ fn kept(src: &'static str, want: &[&str]) -> (u64, u64, u64) {
 /// function. A text with a lone surrogate is never lazy, so it keeps nothing.
 #[test]
 fn the_first_call_uses_the_kept_parse_state() {
-    let one = r#"(0, eval)("function t() { return 1 } function u() { return 2 }"); print(t(), u(), t());"#;
+    let one = r#"(0, eval)("function t() { return 1 } function u() { return 2 } function full() { eval('') }"); print(t(), u(), t());"#;
     assert_eq!(kept(one, &["1 2 1"]), (1, 1, 0));
     let direct = r#"
 function f(a) { eval("var g = function () { return a + new.target }"); return g() }
@@ -913,7 +916,7 @@ print(f("x"));
     assert_eq!(kept(direct, &["xundefined"]), (1, 1, 0));
     let realm = r#"
 var r = createRealm();
-r.eval("function t() { return this === globalThis }");
+r.eval("function t() { return this === globalThis } function full() { eval('') }");
 print(Reflect.apply(r.t, undefined, []));
 "#;
     assert_eq!(kept(realm, &["true"]), (1, 1, 0));
@@ -929,19 +932,19 @@ print(t());
 #[test]
 fn only_the_newest_eval_text_keeps_its_parse_state() {
     let newest_first = r#"
-(0, eval)("function a() { return 'a' }");
-(0, eval)("function b() { return 'b' }");
+(0, eval)("function a() { return 'a' } function full() { eval('') }");
+(0, eval)("function b() { return 'b' } function full() { eval('') }");
 print(b(), a());
 "#;
     assert_eq!(kept(newest_first, &["b a"]), (2, 1, 1));
     let oldest_first = r#"
-(0, eval)("function a() { return 'a' }");
-(0, eval)("function b() { return 'b' }");
+(0, eval)("function a() { return 'a' } function full() { eval('') }");
+(0, eval)("function b() { return 'b' } function full() { eval('') }");
 print(a(), b());
 "#;
     assert_eq!(kept(oldest_first, &["a b"]), (2, 0, 2));
     let many = r#"
-for (var i = 0; i < 100; i++) (0, eval)("function f" + i + "() { return " + i + " }");
+for (var i = 0; i < 100; i++) (0, eval)("function f" + i + "() { return " + i + " } function full() { eval('') }");
 var sum = 0;
 for (var i = 99; i >= 0; i--) sum += globalThis["f" + i]();
 print(sum);
@@ -953,18 +956,19 @@ print(sum);
 #[test]
 fn a_collection_drops_the_kept_parse_state() {
     let gc = r#"
-(0, eval)("function t() { return 1 }");
+(0, eval)("function t() { return 1 } function full() { eval('') }");
 gc();
 print(t());
 "#;
     assert_eq!(kept(gc, &["1"]), (1, 0, 1));
     let function = r#"
-(0, eval)("function t() { return 1 }");
+(0, eval)("function t() { return 1 } function full() { eval('') }");
 var f = Function("return 2");
 print(t(), f());
 "#;
     assert_eq!(kept(function, &["1 2"]), (1, 0, 1));
-    let never = r#"(0, eval)("function t() { return 1 }"); print(typeof t);"#;
+    let never =
+        r#"(0, eval)("function t() { return 1 } function full() { eval('') }"); print(typeof t);"#;
     assert_eq!(kept(never, &["function"]), (1, 0, 1));
 }
 
@@ -972,7 +976,7 @@ print(t(), f());
 /// call compiles anew. (The other tests of this file compare the lines of these runs.)
 #[test]
 fn gc_stress_keeps_no_parse_state() {
-    let src = r#"(0, eval)("function t() { return { v: 1 } }"); print(t().v);"#;
+    let src = r#"(0, eval)("function t() { return { v: 1 } } function full() { eval('') }"); print(t().v);"#;
     for mode in [Mode::On, Mode::Force] {
         common::on_big_stack(move || {
             let o = run(src, mode, true);
@@ -980,5 +984,116 @@ fn gc_stress_keeps_no_parse_state() {
             let c = ep9_frontend::keep_counts();
             assert_eq!((c.parked, c.resumed, c.dropped), (1, 0, 1), "{mode:?}");
         });
+    }
+}
+
+// ---- skeleton units (H04, `ep9_frontend` `recognize`) --------------------------------------
+
+/// The unit of an indirect eval text whose function bodies the front end did not parse: the text
+/// is lazy and keeps no parse state (that is how the test knows it). Its functions are found in
+/// the eager unit at the first call: a getter, a static method, `super()`, a generator, a
+/// function in a default value and one in an arrow function of the top level, the second one of
+/// 2 equal texts, and captures of a `let`, a class name, a loop variable and a catch parameter.
+#[test]
+fn a_text_with_unparsed_bodies_runs_as_the_eager_one() {
+    let src = r#"
+(0, eval)(`
+function early() { return late }
+var twice = [function () { return late }, function () { return late }];
+var tdz; try { early() } catch (e) { tdz = e.name + ": " + e.message }
+let late = 1;
+class A { constructor(x) { this.x = x } get g() { return this.x } static s() { return A.name } }
+class B extends A { constructor(x) { super(x + 1); this.y = late } m() { return super.g + (() => super.g)() } }
+var made = [B, A];
+var gen = function* (n = (function () { return 2 })()) { while (n) yield n-- };
+var outer = (a) => { let b = a + 1; return { inner() { return [a, b, late++].join() } } };
+var inner = outer(1).inner;
+var each = []; for (let i of [7, 8]) each.push(function () { return i++ });
+var caught; try { null.x } catch (e) { caught = function () { return e.name } }
+var own = function self(n) { return n ? self(n - 1) + 1 : typeof self };
+var literal = { a: 1, f() { return super.toString === Object.prototype.toString }, ["c" + 1]: function () { return "c" } };
+`);
+print(tdz);
+var before = [early, twice[1], inner, own, made[0]].map(String);
+print(early(), twice[0](), twice[1](), twice[0] === twice[1]);
+var b = new made[0](4);
+print(b.x, b.y, b.g, b.m(), made[1].s(), b instanceof made[1]);
+print([...gen()].join(), [...gen(3)].join(), inner(), inner(), inner());
+print(each[0](), each[0](), each[1](), caught(), own(2));
+print(literal.f(), literal.c1(), literal.c1.name);
+gc();
+print(before.join() === [early, twice[1], inner, own, made[0]].map(String).join(), before[1], inner.name);
+"#;
+    let src: &'static str = src;
+    let want = [
+        "ReferenceError: Cannot access 'late' before initialization",
+        "1 1 1 false",
+        "5 1 5 10 A true",
+        "2,1 3,2,1 1,2,1 1,2,2 1,2,3",
+        "7 8 8 TypeError function11",
+        "true c c1",
+        "true function () { return late } inner",
+    ];
+    check(src, &want);
+    let force = common::on_big_stack(move || {
+        let before = ep9_frontend::keep_counts().parked;
+        let o = run(src, Mode::Force, false);
+        (o.lazy, o.eager, ep9_frontend::keep_counts().parked - before)
+    });
+    assert_eq!(force, (vec![true], 1, 0), "lazy, 1 eager compile, no state");
+}
+
+/// Classes with no constructor that stand outside the unparsed bodies and that function 0 does not
+/// make itself: in an arrow function (also the module table of a bundle), in a default value and
+/// as a parent class. The other functions of the text have inner functions, so the tables of the
+/// lazy and the eager unit differ. Each function runs, and a class gives its own text.
+#[test]
+fn classes_outside_the_unparsed_bodies_have_no_constructor() {
+    let src = r#"
+(0, eval)(`
+function one() { return (() => 1)() }
+var make = () => { class Item { list() { return [1, 2].map(x => x + 1) } } return Item };
+var modules = {
+  1: (module, exports) => { class View { render() { return [1].map(x => x * 2) } } module.exports = View },
+  2: function (module) { module.exports = function () { return 3 } } };
+var mixin = B => class extends B { hi() { return [1].map(v => v + super.list().length) } };
+var byDefault = function (Base = class {}) { return class extends Base { go() { return () => 5 } } };
+class Child extends (class { up() { return (() => 6)() } }) { own() { return () => super.up() } }
+var child = Child;
+`);
+print(one(), new (make())().list().join(), String(make()));
+var m = {}; modules[1](m); print(new m.exports().render()); modules[2](m); print(m.exports());
+print(new (mixin(make()))().hi(), new (byDefault())().go()(), new child().own()(), one());
+"#;
+    let want = [
+        "1 2,3 class Item { list() { return [1, 2].map(x => x + 1) } }",
+        "2",
+        "3",
+        "3 5 6 1",
+    ];
+    for (lazy, eager) in &counts(src, &want)[2..] {
+        assert_eq!((lazy.as_slice(), *eager), (&[true][..], 1));
+    }
+}
+
+/// The same skeleton text 2 times: the second one is a hit of the eval cache, and the 2 lazy
+/// units share 1 eager unit. In another realm: a unit of its own.
+#[test]
+fn a_repeated_text_with_unparsed_bodies() {
+    let src = r#"
+var text = "var last = function () { return [typeof Array, this === globalThis].join() }";
+(0, eval)(text); var one = last;
+(0, eval)(text); var two = last;
+print(one === two, one(), two());
+var r = createRealm();
+r.eval(text);
+print(r.last(), r.last instanceof Function, Reflect.apply(r.last, undefined, []));
+"#;
+    let want = [
+        "false function,true function,true",
+        "function,true false function,true",
+    ];
+    for (_, eager) in &counts(src, &want)[1..] {
+        assert_eq!(*eager, 2, "1 for each realm");
     }
 }
