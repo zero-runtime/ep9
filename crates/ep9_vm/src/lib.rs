@@ -206,8 +206,8 @@ pub mod internals {
     /// (`crates/ep9_vm/tests/golden/vm-builtin-ids.txt`) and table checks.
     pub static VM_BUILTINS: &crate::BuiltinTable = &crate::natives::VM_TABLE;
     /// The host function of `String.prototype.charCodeAt` (`BuiltinId` 6.2). The builtin
-    /// table of `ep9_builtins` names this const. It is the one use of `internals` in
-    /// `ep9_builtins/src`, for this reason: the arm of `CallProperty1` in the interpreter knows
+    /// table of `ep9_builtins` names this const. Its code uses `internals` here and for the
+    /// counter `count_regexp_hit` only. The reason here: the arm of `CallProperty1` knows
     /// the builtin by its function pointer (M15-P1 CHARCODE), so the body is in this crate
     /// (`abi::strings::char_code_at`, not public), and `abi` gets no new public name (H20
     /// "Public paths"). The table gets only the pointer: the builtin body reaches the VM only
