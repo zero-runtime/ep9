@@ -10,15 +10,15 @@ use oxc_ast::ast::{
     ChainExpression, ComputedMemberExpression, ConditionalExpression, Expression,
     LogicalExpression, LogicalOperator, MemberExpression, NewExpression, ObjectExpression,
     ObjectMethodKind, ObjectMethodProperty, ObjectProperty, ObjectPropertyKind, PropertyKey,
-    SimpleAssignmentTarget, StaticMemberExpression, TaggedTemplateExpression, TemplateLiteral,
-    UnaryExpression, UnaryOperator, UpdateExpression, UpdateOperator,
+    SimpleAssignmentTarget, StaticMemberExpression, StringLiteral, TaggedTemplateExpression,
+    TemplateLiteral, UnaryExpression, UnaryOperator, UpdateExpression, UpdateOperator,
 };
 use oxc_ast::match_expression;
 use oxc_span::{GetSpan, Span};
 
 use super::func::{FnGen, Gen};
 use super::key_once;
-use super::literal::{self, PropertyName, SeenKeys};
+use super::literal::{self, Name, SeenKeys};
 use super::lookup::runs_no_code;
 use crate::scope::{BindingLocation, ImplicitRef, NameId, Reference, Resolution};
 
@@ -161,7 +161,7 @@ impl<'a, 's> FnGen<'a, 's> {
     }
 
     /// NamedEvaluation: an anonymous function or class gets `name`.
-    pub(crate) fn named_value(&mut self, e: &'a Expression<'a>, name: Option<UnitString>) -> Gen {
+    pub(crate) fn named_value(&mut self, e: &'a Expression<'a>, name: Option<Name<'a>>) -> Gen {
         self.enter(e.span())?;
         let result = self.expr_inner(e, name);
         self.leave();
@@ -268,7 +268,7 @@ impl<'a, 's> FnGen<'a, 's> {
         self.expr_to_temp(e)
     }
 
-    fn expr_inner(&mut self, e: &'a Expression<'a>, name: Option<UnitString>) -> Gen {
+    fn expr_inner(&mut self, e: &'a Expression<'a>, name: Option<Name<'a>>) -> Gen {
         match e {
             Expression::BooleanLiteral(b) => {
                 if b.value {
@@ -302,9 +302,7 @@ impl<'a, 's> FnGen<'a, 's> {
                 Ok(())
             }
             Expression::StringLiteral(s) => {
-                let k = self
-                    .b
-                    .string_constant(literal::js_text(s.value.as_str(), s.value.encode_utf16()));
+                let k = self.string_literal(s);
                 self.b.lda_constant(k);
                 Ok(())
             }
@@ -333,7 +331,7 @@ impl<'a, 's> FnGen<'a, 's> {
             Expression::ClassExpression(c) => {
                 let name =
                     c.id.as_ref()
-                        .map(|id| UnitString::new(id.name.as_str()))
+                        .map(|id| Name::Text(id.name.as_str()))
                         .or(name);
                 self.class(c, name, None)
             }
@@ -341,7 +339,7 @@ impl<'a, 's> FnGen<'a, 's> {
             Expression::FunctionExpression(f) => {
                 let name =
                     f.id.as_ref()
-                        .map(|id| UnitString::new(id.name.as_str()))
+                        .map(|id| Name::Text(id.name.as_str()))
                         .or(name);
                 let id = self.closure(f, name)?;
                 self.create_closure(id);
@@ -415,24 +413,31 @@ impl<'a, 's> FnGen<'a, 's> {
         }
     }
 
+    fn string_literal(&mut self, s: &StringLiteral<'_>) -> ConstIndex {
+        let id = literal::js_text_id(&mut self.b, s.value.as_str(), s.value.encode_utf16());
+        self.b.id_constant(id)
+    }
+
     fn template(&mut self, t: &'a TemplateLiteral<'a>) -> Gen {
-        let cooked = |i: usize| -> UnitString {
-            t.quasis[i].value.cooked.map_or_else(
-                || UnitString::new(""),
-                |c| literal::js_text(c.as_str(), c.encode_utf16()),
-            )
+        // `None`: no text.
+        let cooked = |g: &mut Self, i: usize| {
+            let c = t.quasis[i].value.cooked?;
+            let id = literal::js_text_id(&mut g.b, c.as_str(), c.encode_utf16());
+            (!g.b.text(id).is_empty()).then_some(id)
         };
         if t.expressions.is_empty() {
-            let k = self.b.string_constant(cooked(0));
+            let k = match cooked(self, 0) {
+                Some(id) => self.b.id_constant(id),
+                None => self.str_const(""),
+            };
             self.b.lda_constant(k);
             return Ok(());
         }
         let m = self.mark();
         let acc = self.temp();
         let mut have = false;
-        let first = cooked(0);
-        if !first.is_empty() {
-            let k = self.b.string_constant(first);
+        if let Some(first) = cooked(self, 0) {
+            let k = self.b.id_constant(first);
             self.b.lda_constant(k).star(acc);
             have = true;
         }
@@ -445,10 +450,9 @@ impl<'a, 's> FnGen<'a, 's> {
                 self.b.add(acc, s);
             }
             have = true;
-            let q = cooked(i + 1);
-            if !q.is_empty() {
+            if let Some(q) = cooked(self, i + 1) {
                 self.b.star(acc);
-                let k = self.b.string_constant(q);
+                let k = self.b.id_constant(q);
                 let s = self.slot(FeedbackSlotKind::BinaryOp);
                 self.b.lda_constant(k).add(acc, s);
             }
@@ -497,10 +501,7 @@ impl<'a, 's> FnGen<'a, 's> {
     fn boilerplate_value(&mut self, e: &'a Expression<'a>, depth: u32) -> Option<ConstIndex> {
         match e {
             Expression::NumericLiteral(n) => Some(self.b.number_constant(n.value)),
-            Expression::StringLiteral(s) => Some(
-                self.b
-                    .string_constant(literal::js_text(s.value.as_str(), s.value.encode_utf16())),
-            ),
+            Expression::StringLiteral(s) => Some(self.string_literal(s)),
             Expression::BooleanLiteral(b) => Some(self.b.oddball_constant(if b.value {
                 Oddball::True
             } else {
@@ -545,14 +546,15 @@ impl<'a, 's> FnGen<'a, 's> {
                     if p.key.is_computed() {
                         return None;
                     }
-                    let key = literal::property_name(&p.key)?;
-                    let PropertyName::Static(key) = key;
-                    if literal::is_proto_key(&key) || !seen.insert(&key) {
+                    let key = literal::property_name(&p.key, &mut self.b)?;
+                    if literal::is_proto_key(self.b.text(key))
+                        || !seen.insert(key, self.b.known_constant(key), &props)
+                    {
                         return None;
                     }
                     let v = self.boilerplate_value(&p.value, depth + 1)?;
                     // After the constants of the value: the order of the constant pool.
-                    let k = self.b.string_constant(key);
+                    let k = self.b.id_constant(key);
                     props.push((k, Some(v)));
                 }
                 Some(self.b.object_boilerplate(props))
@@ -680,7 +682,7 @@ impl<'a, 's> FnGen<'a, 's> {
         // The boilerplate: a prefix of plain properties and methods with distinct static keys
         // (a method is a deferred entry: its closure is made after the literal).
         let mut entries: Vec<(ConstIndex, Option<ConstIndex>)> = Vec::with_capacity(props.len());
-        let mut deferred: Vec<(usize, UnitString)> = Vec::new();
+        let mut deferred = 0;
         let mut seen = SeenKeys::new(props.len());
         let mut nested = false;
         let mut i = 0;
@@ -696,10 +698,12 @@ impl<'a, 's> FnGen<'a, 's> {
             if key.is_computed() {
                 break;
             }
-            let Some(PropertyName::Static(key)) = literal::property_name(key) else {
+            let Some(key) = literal::property_name(key, &mut self.b) else {
                 break;
             };
-            if literal::is_proto_key(&key) || !seen.insert(&key) {
+            if literal::is_proto_key(self.b.text(key))
+                || !seen.insert(key, self.b.known_constant(key), &entries)
+            {
                 break;
             }
             let v = value.and_then(|value| self.boilerplate_value(value, 0));
@@ -708,14 +712,12 @@ impl<'a, 's> FnGen<'a, 's> {
                     value,
                     Some(Expression::ArrayExpression(_) | Expression::ObjectExpression(_))
                 );
-            if v.is_none() {
-                deferred.push((i, key.clone()));
-            }
+            deferred += usize::from(v.is_none());
             // After the constants of the value: the order of the constant pool.
-            entries.push((self.b.string_constant(key), v));
+            entries.push((self.b.id_constant(key), v));
             i += 1;
         }
-        if !entries.is_empty() && deferred.is_empty() && i == props.len() {
+        if !entries.is_empty() && deferred == 0 && i == props.len() {
             let k = self.b.object_boilerplate(entries);
             let s = self.slot(FeedbackSlotKind::Literal);
             self.expr_pos(o.span.start);
@@ -725,6 +727,8 @@ impl<'a, 's> FnGen<'a, 's> {
         let m = self.mark();
         let obj = self.temp();
         self.expr_pos(o.span.start);
+        let plain = entries.len();
+        let mut boilerplate = None;
         if entries.is_empty() {
             if let ObjectPropertyKind::SpreadProperty(sp) = &props[0] {
                 let src = self.expr_to_temp(&sp.argument)?;
@@ -741,20 +745,29 @@ impl<'a, 's> FnGen<'a, 's> {
             self.b
                 .create_object_literal(k, s, u8::from(!nested))
                 .star(obj);
+            boilerplate = Some(k);
         }
-        for (j, key) in deferred {
-            match &props[j] {
+        // The deferred entries, in order: those with no value in the boilerplate.
+        for (j, prop) in props[..plain].iter().enumerate() {
+            if deferred == 0 {
+                break;
+            }
+            let Some(key) = boilerplate.and_then(|k| self.b.computed_property(k, j)) else {
+                continue;
+            };
+            deferred -= 1;
+            match prop {
                 ObjectPropertyKind::ObjectProperty(p) => {
-                    self.named_value(&p.value, Some(key.clone()))?
+                    self.named_value(&p.value, Some(Name::Id(key)))?
                 }
                 ObjectPropertyKind::MethodProperty(m) => {
-                    self.method_value(m, obj, Some(key.clone()))?
+                    self.method_value(m, obj, Some(Name::Id(key)))?
                 }
                 ObjectPropertyKind::SpreadProperty(_) => {
                     unreachable!("deferred entries are properties and methods")
                 }
             }
-            let k = self.b.string_constant(key);
+            let k = self.b.id_constant(key);
             let s = self.slot(FeedbackSlotKind::DefineNamedOwn);
             self.b.define_named_own_property(obj, k, s);
         }
@@ -782,7 +795,7 @@ impl<'a, 's> FnGen<'a, 's> {
         &mut self,
         m: &'a ObjectMethodProperty<'a>,
         obj: Register,
-        name: Option<UnitString>,
+        name: Option<Name<'a>>,
     ) -> Gen {
         let id = self.closure(&m.value, name)?;
         self.create_closure(id);
@@ -799,11 +812,11 @@ impl<'a, 's> FnGen<'a, 's> {
 
     fn object_property(&mut self, p: &'a ObjectProperty<'a>, obj: Register) -> Gen {
         let m = self.mark();
-        let name = literal::property_name(&p.key);
+        let name = literal::property_name(&p.key, &mut self.b);
         // `__proto__: v` sets the prototype.
         if !p.key.is_computed()
             && !p.shorthand
-            && matches!(&name, Some(PropertyName::Static(k)) if literal::is_proto_key(k))
+            && name.is_some_and(|k| literal::is_proto_key(self.b.text(k)))
         {
             let v = self.expr_to_temp(&p.value)?;
             self.runtime_with(RuntimeId::SetPrototypeInLiteral, &[obj, v]);
@@ -811,9 +824,9 @@ impl<'a, 's> FnGen<'a, 's> {
             return Ok(());
         }
         match name {
-            Some(PropertyName::Static(key)) => {
-                self.named_value(&p.value, Some(key.clone()))?;
-                let k = self.b.string_constant(key);
+            Some(key) => {
+                self.named_value(&p.value, Some(Name::Id(key)))?;
+                let k = self.b.id_constant(key);
                 let s = self.slot(FeedbackSlotKind::DefineNamedOwn);
                 self.b.define_named_own_property(obj, k, s);
             }
@@ -832,12 +845,12 @@ impl<'a, 's> FnGen<'a, 's> {
     /// A method, getter or setter of an object literal.
     fn object_method(&mut self, p: &'a ObjectMethodProperty<'a>, obj: Register) -> Gen {
         let m = self.mark();
-        let name = literal::property_name(&p.key);
+        let name = literal::property_name(&p.key, &mut self.b);
         match p.kind {
             ObjectMethodKind::Method => match name {
-                Some(PropertyName::Static(key)) => {
-                    self.method_value(p, obj, Some(key.clone()))?;
-                    let k = self.b.string_constant(key);
+                Some(key) => {
+                    self.method_value(p, obj, Some(Name::Id(key)))?;
+                    let k = self.b.id_constant(key);
                     let s = self.slot(FeedbackSlotKind::DefineNamedOwn);
                     self.b.define_named_own_property(obj, k, s);
                 }
@@ -851,16 +864,17 @@ impl<'a, 's> FnGen<'a, 's> {
             ObjectMethodKind::Get | ObjectMethodKind::Set => {
                 let args = self.temps(4);
                 self.b.mov(obj, args.get(0));
-                let fn_name = match &name {
-                    Some(PropertyName::Static(key)) => {
-                        let k = self.b.string_constant(key.clone());
+                let fn_name = match name {
+                    Some(key) => {
+                        let k = self.b.id_constant(key);
                         self.b.lda_constant(k).star(args.get(1));
                         let prefix = if p.kind == ObjectMethodKind::Get {
                             "get "
                         } else {
                             "set "
                         };
-                        Some(literal::prefixed(prefix, key))
+                        let name = literal::prefixed(prefix, self.b.text(key));
+                        Some(Name::Id(self.b.string_id(name)))
                     }
                     None => {
                         self.property_key_into(&p.key, args.get(1))?;
@@ -889,9 +903,9 @@ impl<'a, 's> FnGen<'a, 's> {
     }
 
     pub(crate) fn property_key_into(&mut self, key: &'a PropertyKey<'a>, r: Register) -> Gen {
-        match literal::property_name(key) {
-            Some(PropertyName::Static(name)) => {
-                let k = self.b.string_constant(name);
+        match literal::property_name(key, &mut self.b) {
+            Some(name) => {
+                let k = self.b.id_constant(name);
                 self.b.lda_constant(k).star(r);
             }
             None => {
@@ -2366,9 +2380,7 @@ impl<'a, 's> FnGen<'a, 's> {
         let m = self.mark();
         let at = a.left.span().start;
         let name = match &a.left {
-            AssignmentTarget::AssignmentTargetIdentifier(id) => {
-                Some(UnitString::new(id.name.as_str()))
-            }
+            AssignmentTarget::AssignmentTargetIdentifier(id) => Some(Name::Text(id.name.as_str())),
             _ => None,
         };
         let key = a

@@ -3115,7 +3115,7 @@ type StarBody = fn(&mut super::regopt::Emitter);
 fn star_bodies() -> Vec<(&'static str, StarBody)> {
     use ep9_bytecode::{FeedbackSlotKind, HandlerKind, Register};
     fn load(e: &mut super::regopt::Emitter) {
-        let k = e.string_constant("b");
+        let k = e.text_constant("b");
         let s = e.feedback_slot(FeedbackSlotKind::LoadNamed);
         e.get_named_property(Register::RECEIVER, k, s);
     }

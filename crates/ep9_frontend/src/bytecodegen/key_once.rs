@@ -42,6 +42,7 @@
 use std::collections::HashSet;
 
 use ep9_bytecode::Register;
+use ep9_bytecode::intern::HashKeys;
 use oxc_ast::ast::{
     ArrowFunctionExpression, AssignmentExpression, AssignmentOperator, AssignmentTarget,
     BinaryOperator, BindingPattern, CatchParameter, Class, Expression, ForInStatement,
@@ -234,14 +235,14 @@ impl<'a> FnGen<'a, '_> {
 pub(crate) struct ObjectNames<'a> {
     /// No AST to scan: every name.
     all: bool,
-    names: HashSet<&'a str>,
+    names: HashSet<&'a str, HashKeys>,
 }
 
 impl<'a> ObjectNames<'a> {
     fn scan(root: KeyRoot<'a>) -> Self {
         let mut s = Self {
             all: false,
-            names: HashSet::new(),
+            names: HashSet::default(),
         };
         match root {
             KeyRoot::None => s.all = true,
@@ -356,7 +357,7 @@ impl<'a> ObjectNames<'a> {
 
 /// Collects every identifier of a pattern or target, read or bound (a default value's names
 /// too: more names, never fewer).
-struct NamesIn<'a, 'n>(&'n mut HashSet<&'a str>);
+struct NamesIn<'a, 'n>(&'n mut HashSet<&'a str, HashKeys>);
 
 impl<'a> Visit<'a> for NamesIn<'a, '_> {
     fn visit_binding_identifier(&mut self, it: &oxc_ast::ast::BindingIdentifier<'a>) {

@@ -233,6 +233,29 @@ fn line_start_after(bytes: &[u8], i: usize) -> Option<usize> {
     }
 }
 
+/// The first place from `i` on with a byte that can begin a line terminator (LF, CR or E2), or
+/// the end.
+fn next_mark(bytes: &[u8], mut i: usize) -> usize {
+    const ONES: u64 = u64::MAX / 0xFF;
+    const HIGH: u64 = ONES << 7;
+    // The high bit of each zero byte. Above the first zero byte it can also be set for a 1.
+    let zero = |x: u64| x.wrapping_sub(ONES) & !x & HIGH;
+    while let Some(eight) = bytes.get(i..).and_then(|b| b.first_chunk()) {
+        let x = u64::from_le_bytes(*eight);
+        let hits = zero(x ^ (ONES * u64::from(b'\n')))
+            | zero(x ^ (ONES * u64::from(b'\r')))
+            | zero(x ^ (ONES * 0xE2));
+        if hits != 0 {
+            return i + hits.trailing_zeros() as usize / 8;
+        }
+        i += 8;
+    }
+    while i < bytes.len() && !matches!(bytes[i], b'\n' | b'\r' | 0xE2) {
+        i += 1;
+    }
+    i
+}
+
 impl LineTable {
     /// Scans `source` once: its line terminators, then (for a text that is not all ASCII) the
     /// UTF-16 units of each `COLUMN_BLOCK` bytes.
@@ -241,7 +264,11 @@ impl LineTable {
         let mut marks = vec![LineMark { start: 0, line: 1 }];
         let (mut line, mut last) = (1u32, 0usize);
         let mut i = 0;
-        while i < bytes.len() {
+        loop {
+            i = next_mark(bytes, i);
+            if i == bytes.len() {
+                break;
+            }
             let Some(start) = line_start_after(bytes, i) else {
                 i += 1;
                 continue;

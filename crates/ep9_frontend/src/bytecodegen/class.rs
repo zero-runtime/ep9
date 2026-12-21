@@ -24,13 +24,13 @@
 //!
 //! Unsupported: `accessor` (auto-accessors) and decorators.
 
-use ep9_bytecode::{Register, RuntimeId, UnitString};
+use ep9_bytecode::{Register, RuntimeId};
 use oxc_ast::ast::{Class, ClassElement, MethodDefinitionKind, MethodDefinitionType, PropertyKey};
 use oxc_span::GetSpan;
 
 use super::Job;
 use super::func::{FnGen, Gen};
-use super::literal::{self, PropertyName};
+use super::literal::{self, Name};
 use crate::scope::ScopeId;
 
 impl<'a> FnGen<'a, '_> {
@@ -41,7 +41,7 @@ impl<'a> FnGen<'a, '_> {
     pub(crate) fn class(
         &mut self,
         c: &'a Class<'a>,
-        name: Option<UnitString>,
+        name: Option<Name<'a>>,
         name_key: Option<Register>,
     ) -> Gen {
         let constructor = self.class_constructor(c)?;
@@ -57,7 +57,7 @@ impl<'a> FnGen<'a, '_> {
         let heritage = self.temp();
         let proto = self.temp();
         let pushed = self.enter_scope(scope);
-        self.create_private_names(c, scope, name.as_ref())?;
+        self.create_private_names(c, scope, name)?;
         match &c.heritage {
             Some(h) => {
                 // (CX2-E9-1) The heritage scope, if the class has one: its context (the
@@ -77,16 +77,13 @@ impl<'a> FnGen<'a, '_> {
         }
         self.b.star(heritage);
         let id = match constructor {
-            Some(m) => self.closure(&m.value, name.clone())?,
+            Some(m) => self.closure(&m.value, name)?,
             None => {
                 let Some(id) = info.default_constructor else {
                     return Err(super::internal("class without a constructor function"));
                 };
-                self.jobs.push(Job::DefaultConstructor {
-                    class: c,
-                    id,
-                    name: name.clone(),
-                });
+                self.jobs
+                    .push(Job::DefaultConstructor { class: c, id, name });
                 id
             }
         };
@@ -167,17 +164,23 @@ impl<'a> FnGen<'a, '_> {
             let static_name = if md.key.is_computed() {
                 None
             } else {
-                literal::property_name(&md.key)
+                literal::property_name(&md.key, &mut self.b)
             };
             let fn_name = match static_name {
-                Some(PropertyName::Static(key)) => {
-                    let k = self.b.string_constant(key.clone());
+                Some(key) => {
+                    let k = self.b.id_constant(key);
                     self.b.lda_constant(k).star(args.get(1));
-                    Some(match md.kind {
-                        MethodDefinitionKind::Get => literal::prefixed("get ", &key),
-                        MethodDefinitionKind::Set => literal::prefixed("set ", &key),
-                        _ => key,
-                    })
+                    let prefix = match md.kind {
+                        MethodDefinitionKind::Get => "get ",
+                        MethodDefinitionKind::Set => "set ",
+                        _ => "",
+                    };
+                    Some(Name::Id(if prefix.is_empty() {
+                        key
+                    } else {
+                        let name = literal::prefixed(prefix, self.b.text(key));
+                        self.b.string_id(name)
+                    }))
                 }
                 None => {
                     self.property_key_into(&md.key, args.get(1))?;

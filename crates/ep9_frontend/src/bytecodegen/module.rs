@@ -82,7 +82,7 @@ use oxc_semantic::ScopeFlags;
 use super::async_fn::FOR_AWAIT_SUSPENDS;
 use super::func::{FnGen, Gen};
 use super::generator::{GenKind, GenState};
-use super::literal::js_string;
+use super::literal::{Name, js_string};
 use crate::scope::{BindingId, BindingKind, BindingLocation, ScopeAnalysis, ScopeId};
 
 /// The local name of an anonymous default export (§16.2.3.7).
@@ -241,7 +241,7 @@ impl<'a> FnGen<'a, '_> {
                     return self.unsupported("export default form", e.span);
                 };
                 self.stmt_pos(e.span);
-                self.named_value(expr, Some(UnitString::new("default")))?;
+                self.named_value(expr, Some(Name::Text("default")))?;
                 let b = self.default_binding()?;
                 self.store_binding_init(b);
                 Ok(())

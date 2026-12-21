@@ -161,7 +161,7 @@ fn captured_bindings_go_to_context_slots() {
         }
     );
     assert!(a.scope(scope).needs_context);
-    assert_eq!(a.scope(scope).context_slots, vec![a.id_of("x")]);
+    assert_eq!(a.scope(scope).context_slots[..], [a.id_of("x")]);
 }
 
 #[test]
@@ -1481,10 +1481,8 @@ fn class_slot_is_the_old_find() {
     let (mut found, mut absent) = (0, 0);
     for src in sources {
         let a = script(src);
-        let mut names: Vec<&str> = a
-            .names
-            .iter()
-            .map(|n| &**n)
+        let mut names: Vec<&str> = (0..a.names.ends.len())
+            .map(|i| a.name(NameId::of(i)))
             .filter(|n| n.starts_with(SYNTHETIC))
             .collect();
         names.extend([
@@ -1514,4 +1512,61 @@ fn class_slot_is_the_old_find() {
         assert_eq!(a.class_slot(ScopeId(0), "#.brand"), None, "{src}");
     }
     assert!(found > 100 && absent > 50, "{found} {absent}");
+}
+
+/// A scope finds each of its names with a walk (few names) or a table (many): a function with
+/// 0 to 60 names, each read in it and in an inner function, some declared twice.
+#[test]
+fn a_scope_finds_its_names_at_every_size() {
+    use std::fmt::Write as _;
+    for n in 0..60 {
+        let mut src = String::from("function f() {");
+        for i in 0..n {
+            let _ = write!(src, "var v{i};");
+            if i % 7 == 3 {
+                let _ = write!(src, "var v{};", i / 2);
+            }
+        }
+        for from in ["", "return function g() {"] {
+            src.push_str(from);
+            for i in 0..=n {
+                let _ = write!(src, "v{i};");
+            }
+        }
+        src.push_str("}}");
+        let a = script(&src);
+        let f = a.func(1);
+        assert_eq!(a.scope(f.scope).bindings.len(), n);
+        for (i, &b) in a.scope(f.scope).bindings.iter().enumerate() {
+            assert_eq!(a.name(a.binding(b).name), format!("v{i}"));
+        }
+        let mut seen = 0;
+        for r in a.references() {
+            let i: usize = a.name(r.name)[1..].parse().expect("a name v<i>");
+            match r.resolution {
+                Resolution::Binding { binding, .. } => {
+                    assert_eq!(binding, a.scope(f.scope).bindings[i], "{n} names, v{i}");
+                }
+                other => assert_eq!((i, other), (n, Resolution::Global)),
+            }
+            seen += 1;
+        }
+        assert_eq!(seen, 2 * (n + 1));
+    }
+}
+
+#[test]
+fn binding_list_is_a_slice() {
+    let mut list = BindingList::new();
+    let mut want = Vec::new();
+    for i in 0..20 {
+        list.push(BindingId(i));
+        want.push(BindingId(i));
+        assert_eq!(list[..], want[..]);
+        list.last_to_front();
+        want.rotate_right(1);
+        assert_eq!(list[..], want[..]);
+        assert!((&list).into_iter().eq(&want));
+    }
+    assert!(size_of::<BindingList>() <= 32);
 }

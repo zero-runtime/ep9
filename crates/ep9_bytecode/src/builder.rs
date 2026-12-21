@@ -17,6 +17,17 @@
 //! let verified = unit.finish()?;                  // interns strings, verifies
 //! ```
 //!
+//! One pass: [`FunctionBuilder::emit`] encodes the instruction at the smallest scale that its
+//! operands need. The distance of a jump is not known then, so a jump counts as short:
+//!
+//! ```text
+//! emit    code:  ... [Jump 00] ... [GetNamedProperty r0, k1, s2] ...
+//!         jumps: (offset of the jump, label)     labels, positions: code offsets
+//! finish  every distance fits its operand -> write the distances                (most functions)
+//!         else -> grow jumps to a fixpoint, copy the code around the longer jumps, and move the
+//!                 labels and positions after them
+//! ```
+//!
 //! Determinism: output order is insertion order everywhere. Hash maps only answer "seen
 //! before?"; the builder never iterates one. The unit string table order is fixed at
 //! [`UnitBuilder::finish`]: scopes in id order, then functions in id order, then the module
@@ -25,8 +36,12 @@
 
 use std::collections::HashMap;
 
+use crate::decode::{instruction_size, operand_at, read_operand};
 use crate::feedback::{FeedbackSlotKind, RuntimeId, TypeOfLiteral};
-use crate::opcodes::{MAX_OPERANDS, Opcode, OpcodeFlags};
+use crate::intern::{IdMap, StringPool};
+use crate::opcodes::{
+    MAX_INSTRUCTION_SIZE, MAX_OPERANDS, OPCODE_COUNT, OPCODES, Opcode, OpcodeFlags,
+};
 use crate::operand::{
     ConstIndex, FeedbackSlot, FunctionId, OperandKind, OperandScale, Register, RegisterList,
     ScopeId, StringId,
@@ -38,11 +53,18 @@ use crate::unit::{
     HandlerKind, MappedParameters, ModuleRecords, NumberBits, Oddball, PositionEntry, Scope,
     ScopeFlags, ScopeKind, ScopeSlot, TsFlags, UnitHeader, VariableMode, VerifiedUnit,
 };
-use crate::verify::{MAX_REGISTERS, VerifyError, verify};
+use crate::verify::{MAX_REGISTERS, VerifyError, verify_built};
 
 /// A jump target inside one [`FunctionBuilder`]. Bind it with [`FunctionBuilder::bind`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Label(u32);
+
+impl Label {
+    /// The index of the label in its builder: 0, 1, ... in the order of the calls that make them.
+    pub const fn index(self) -> usize {
+        self.0 as usize
+    }
+}
 
 /// A saved register allocation state; see [`FunctionBuilder::release_registers`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,10 +161,11 @@ impl FunctionMeta {
     }
 }
 
+/// An operand before its instruction is encoded. A value is the 32 bits of its `u32` or `i32`.
 #[derive(Clone, Copy, Debug)]
 enum Pending {
-    Value(i64),
-    List { first: i64, len: u32 },
+    Value(u32),
+    List { first: u32, len: u32 },
     Label(Label),
 }
 
@@ -170,21 +193,21 @@ macro_rules! into_value {
 }
 
 into_value! {
-    Register => |r| i64::from(r.to_operand());
-    u32 => |v| i64::from(v);
-    i32 => |v| i64::from(v);
-    u8 => |v| i64::from(v);
-    u16 => |v| i64::from(v);
-    ConstIndex => |k| i64::from(k.0);
-    FeedbackSlot => |s| i64::from(s.0);
-    RuntimeId => |id| id as i64;
-    TypeOfLiteral => |t| t as i64;
+    Register => |r| r.to_operand() as u32;
+    u32 => |v| v;
+    i32 => |v| v as u32;
+    u8 => |v| u32::from(v);
+    u16 => |v| u32::from(v);
+    ConstIndex => |k| k.0;
+    FeedbackSlot => |s| s.0;
+    RuntimeId => |id| id as u32;
+    TypeOfLiteral => |t| t as u32;
 }
 
 impl IntoOperand for RegisterList {
     fn into_pending(self) -> PendingOperand {
         PendingOperand(Pending::List {
-            first: i64::from(self.first().to_operand()),
+            first: self.first().to_operand() as u32,
             len: self.len(),
         })
     }
@@ -263,25 +286,33 @@ macro_rules! operand_type {
     };
 }
 
-#[derive(Clone, Debug)]
-struct PendingInsn {
+/// An encoded instruction.
+#[derive(Clone, Copy, Debug)]
+struct Insn {
     opcode: Opcode,
-    operands: [Pending; MAX_OPERANDS],
+    /// The smallest scale that holds every operand but a jump distance.
+    scale: OperandScale,
+    /// Offset of its first byte in the code of `emit`.
+    at: u32,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-enum PendingConst {
-    Number(NumberBits),
-    String(UnitString),
-    BigInt(BigIntConst),
-    Function(FunctionId),
-    Scope(ScopeId),
-    Oddball(Oddball),
-    JumpTable(Vec<Label>),
-    ArrayBoilerplate(Vec<Option<ConstIndex>>),
-    ObjectBoilerplate(Vec<(ConstIndex, Option<ConstIndex>)>),
-    TemplateObject(Vec<(UnitString, Option<UnitString>)>),
+/// A jump whose distance `finish` writes. Its label is operand 0 (`decode.rs` `jump_target`).
+#[derive(Clone, Copy, Debug)]
+struct PendingJump {
+    insn: Insn,
+    /// Its index in the function.
+    index: u32,
+    label: Label,
+    /// `relax`: the scale so far, and how many jumps start before its target.
+    grown: OperandScale,
+    before_target: u32,
 }
+
+/// A label that is not bound.
+const UNBOUND: u32 = u32::MAX;
+
+/// The largest code size.
+const MAX_CODE: usize = (u32::MAX / 2) as usize;
 
 #[derive(Clone, Copy, Debug)]
 struct PendingHandler {
@@ -292,45 +323,143 @@ struct PendingHandler {
     kind: HandlerKind,
 }
 
+/// The buffers of a [`FunctionBuilder`]. The functions of a unit can use the same ones, one
+/// after the other ([`FunctionBuilder::with_scratch`]): they grow a few times per unit, not per
+/// function.
+#[derive(Clone, Debug, Default)]
+pub struct BuilderScratch {
+    /// The code; each jump has the scale of its other operands and no distance yet.
+    code: Vec<u8>,
+    /// Per label: the code offset it is bound to, or [`UNBOUND`].
+    labels: Vec<u32>,
+    jumps: Vec<PendingJump>,
+    /// The instructions with a jump table: (instruction, its index in the function, constant).
+    switches: Vec<(Insn, u32, u32)>,
+    feedback: Vec<FeedbackSlotKind>,
+    handlers: Vec<PendingHandler>,
+    positions: Vec<PositionEntry>,
+    /// The constant pool. A string is its pool id, and a jump table is empty (`tables`).
+    constants: Vec<Constant>,
+    /// (constant, its first label in `table_labels`), in order.
+    tables: Vec<(u32, u32)>,
+    table_labels: Vec<Label>,
+    /// The strings of the functions so far, and per string: (function number, its constant).
+    pool: StringPool,
+    string_consts: Vec<(u32, u32)>,
+    /// The number of this function; 0 is no function.
+    function: u32,
+    /// [`const_key`] -> constant.
+    const_index: IdMap,
+    /// The BigInts of the functions so far, with (function number, its constant) as for the
+    /// strings. It is not cleared per function: a clear costs the size of the table, so one
+    /// function with many BigInts would make each later one slow.
+    bigints: HashMap<BigIntConst, (u32, u32)>,
+    /// `relax`: the new code, and per jump how much the jumps before it grow (one more entry:
+    /// all of them).
+    relaxed: Vec<u8>,
+    growth: Vec<u64>,
+}
+
+impl BuilderScratch {
+    fn clear(&mut self) {
+        self.code.clear();
+        self.labels.clear();
+        self.jumps.clear();
+        self.switches.clear();
+        self.feedback.clear();
+        self.handlers.clear();
+        self.positions.clear();
+        self.constants.clear();
+        self.tables.clear();
+        self.table_labels.clear();
+        self.const_index.clear();
+        self.function = self.function.wrapping_add(1);
+        if self.function == 0 {
+            self.function = 1;
+            self.string_consts.clear();
+            self.bigints.clear();
+        }
+    }
+}
+
+/// A string of the unit under construction: its place among the strings that the functions of
+/// the unit share ([`BuilderScratch`]). One text has one id. A string that no function uses does
+/// not get into the unit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TextId(u32);
+
+impl TextId {
+    /// The id as a number.
+    pub fn number(self) -> u32 {
+        self.0
+    }
+}
+
+impl BuilderScratch {
+    /// The string `id`.
+    pub fn text(&self, id: TextId) -> &UnitString {
+        self.pool.get(id.0)
+    }
+}
+
+/// The key of a constant that is not a string or a BigInt: the bits of a number, else a NaN that
+/// is not canonical (no number has it) with a tag and the id.
+fn const_key(c: &Constant) -> Option<u64> {
+    let tagged = |tag: u64, id: u32| Some(0xffff_0000_0000_0000 | tag << 32 | u64::from(id));
+    match c {
+        Constant::Number(n) => Some(n.bits()),
+        Constant::Function(id) => tagged(1, id.0),
+        Constant::Scope(id) => tagged(2, id.0),
+        Constant::Oddball(o) => tagged(3, *o as u32),
+        _ => None,
+    }
+}
+
 /// Builds the bytecode and side tables of one function.
 #[derive(Clone, Debug)]
 pub struct FunctionBuilder {
     meta: FunctionMeta,
-    insns: Vec<PendingInsn>,
-    labels: Vec<Option<u32>>,
-    constants: Vec<PendingConst>,
-    const_index: HashMap<PendingConst, u32>,
-    feedback: Vec<FeedbackSlotKind>,
-    handlers: Vec<PendingHandler>,
-    positions: Vec<(u32, u32, bool)>,
+    s: Box<BuilderScratch>,
+    /// Instructions so far.
+    count: u32,
+    /// The last instruction (rule O13 B1).
+    last: Option<Insn>,
+    /// A label is bound after the last instruction (rule O13 B2).
+    bound_here: bool,
     pending_position: Option<(u32, bool)>,
     throw_position: Option<u32>,
     next_register: u32,
     max_registers: u32,
     mapped_parameters: Option<MappedParameters>,
+    name: Option<TextId>,
     error: Option<BuildError>,
-    last_bind: Option<u32>, // rule O13 B2: the instruction index of the last `bind`
 }
 
 impl FunctionBuilder {
     /// A builder for a function with this metadata.
     pub fn new(meta: FunctionMeta) -> Self {
+        Self::with_scratch(meta, Box::default())
+    }
+
+    /// [`FunctionBuilder::new`] with the buffers of an earlier builder
+    /// ([`FunctionBuilder::finish_scratch`]). The output does not depend on them. For a unit,
+    /// start with the buffers of its [`UnitBuilder::take_scratch`]: the functions then share
+    /// its strings.
+    pub fn with_scratch(meta: FunctionMeta, mut scratch: Box<BuilderScratch>) -> Self {
+        scratch.clear();
         Self {
             meta,
-            insns: Vec::new(),
-            labels: Vec::new(),
-            constants: Vec::new(),
-            const_index: HashMap::new(),
-            feedback: Vec::new(),
-            handlers: Vec::new(),
-            positions: Vec::new(),
+            s: scratch,
+            count: 0,
+            last: None,
+            bound_here: false,
             pending_position: None,
             throw_position: None,
             next_register: 0,
             max_registers: 0,
             mapped_parameters: None,
+            name: None,
             error: None,
-            last_bind: None,
         }
     }
 
@@ -403,51 +532,116 @@ impl FunctionBuilder {
 
     // ---- Constants ----
 
-    fn add_const(&mut self, c: PendingConst, dedup: bool) -> ConstIndex {
-        if dedup && let Some(&i) = self.const_index.get(&c) {
+    fn push_const(&mut self, c: Constant) -> ConstIndex {
+        self.s.constants.push(c);
+        ConstIndex(self.s.constants.len() as u32 - 1)
+    }
+
+    /// The constant `c`; one entry per value.
+    fn add_const(&mut self, c: Constant) -> ConstIndex {
+        let key = const_key(&c).expect("a constant with a key");
+        if let Some(i) = self.s.const_index.get(key) {
             return ConstIndex(i);
         }
-        let i = self.constants.len() as u32;
-        if dedup {
-            self.const_index.insert(c.clone(), i);
+        let k = self.push_const(c);
+        self.s.const_index.insert(key, k.0);
+        k
+    }
+
+    fn pool_constant(&mut self, id: u32) -> ConstIndex {
+        let s = &mut *self.s;
+        let i = id as usize;
+        if i >= s.string_consts.len() {
+            s.string_consts.resize(s.pool.len(), (0, 0));
         }
-        self.constants.push(c);
-        ConstIndex(i)
+        if let (function, k) = s.string_consts[i]
+            && function == s.function
+        {
+            return ConstIndex(k);
+        }
+        s.string_consts[i] = (s.function, s.constants.len() as u32);
+        self.push_const(Constant::String(StringId(id)))
     }
 
     /// A Number constant. Any NaN becomes the canonical NaN.
     pub fn number_constant(&mut self, v: f64) -> ConstIndex {
-        self.add_const(PendingConst::Number(NumberBits::from_f64(v)), true)
+        self.add_const(Constant::Number(NumberBits::from_f64(v)))
     }
 
     /// A String constant.
     pub fn string_constant(&mut self, s: impl Into<UnitString>) -> ConstIndex {
-        self.add_const(PendingConst::String(s.into()), true)
+        let id = self.string_id(s.into());
+        self.id_constant(id)
+    }
+
+    /// A String constant. It allocates only when the unit does not have the string yet.
+    pub fn text_constant(&mut self, s: &str) -> ConstIndex {
+        let id = self.text_id(s);
+        self.id_constant(id)
+    }
+
+    /// The id of a string. Not a constant yet.
+    pub fn string_id(&mut self, s: UnitString) -> TextId {
+        TextId(self.s.pool.intern(s))
+    }
+
+    /// The id of a text. It allocates only when the unit does not have the string yet.
+    pub fn text_id(&mut self, s: &str) -> TextId {
+        TextId(self.s.pool.intern_text(s))
+    }
+
+    /// The string `id`.
+    pub fn text(&self, id: TextId) -> &UnitString {
+        self.s.text(id)
+    }
+
+    /// The String constant of `id`.
+    pub fn id_constant(&mut self, id: TextId) -> ConstIndex {
+        self.pool_constant(id.0)
+    }
+
+    /// The String constant of `id`, if this function has it already.
+    pub fn known_constant(&self, id: TextId) -> Option<ConstIndex> {
+        let &(function, k) = self.s.string_consts.get(id.0 as usize)?;
+        (function == self.s.function).then_some(ConstIndex(k))
+    }
+
+    /// The function name, in place of [`FunctionMeta::name`].
+    pub fn set_name(&mut self, id: TextId) {
+        self.name = Some(id);
     }
 
     /// A BigInt constant.
     pub fn bigint_constant(&mut self, v: BigIntConst) -> ConstIndex {
-        self.add_const(PendingConst::BigInt(v), true)
+        let s = &mut *self.s;
+        if let Some(&(function, k)) = s.bigints.get(&v)
+            && function == s.function
+        {
+            return ConstIndex(k);
+        }
+        let new = (s.function, s.constants.len() as u32);
+        s.bigints.insert(v.clone(), new);
+        self.push_const(Constant::BigInt(v))
     }
 
     /// A nested-function constant for `CreateClosure`. `id` must be a direct child.
     pub fn function_constant(&mut self, id: FunctionId) -> ConstIndex {
-        self.add_const(PendingConst::Function(id), true)
+        self.add_const(Constant::Function(id))
     }
 
     /// A scope constant for context creation.
     pub fn scope_constant(&mut self, id: ScopeId) -> ConstIndex {
-        self.add_const(PendingConst::Scope(id), true)
+        self.add_const(Constant::Scope(id))
     }
 
     /// An oddball constant (boilerplate values only).
     pub fn oddball_constant(&mut self, v: Oddball) -> ConstIndex {
-        self.add_const(PendingConst::Oddball(v), true)
+        self.add_const(Constant::Oddball(v))
     }
 
     /// An array literal boilerplate. Elements refer to earlier constants; `None` = computed.
     pub fn array_boilerplate(&mut self, elements: Vec<Option<ConstIndex>>) -> ConstIndex {
-        self.add_const(PendingConst::ArrayBoilerplate(elements), false)
+        self.push_const(Constant::ArrayBoilerplate(elements.into()))
     }
 
     /// An object literal boilerplate: (key, value) with earlier constants; `None` = computed.
@@ -455,7 +649,22 @@ impl FunctionBuilder {
         &mut self,
         properties: Vec<(ConstIndex, Option<ConstIndex>)>,
     ) -> ConstIndex {
-        self.add_const(PendingConst::ObjectBoilerplate(properties), false)
+        self.push_const(Constant::ObjectBoilerplate(properties.into()))
+    }
+
+    /// The key of property `i` of the object boilerplate `k`, if its value is computed.
+    pub fn computed_property(&self, k: ConstIndex, i: usize) -> Option<TextId> {
+        let constants = &self.s.constants;
+        let Constant::ObjectBoilerplate(properties) = constants.get(k.0 as usize)? else {
+            return None;
+        };
+        match properties.get(i)? {
+            (key, None) => match constants[key.0 as usize] {
+                Constant::String(id) => Some(TextId(id.0)),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     /// A tagged-template description: (raw, cooked) per string; `None` cooked = undefined.
@@ -463,14 +672,21 @@ impl FunctionBuilder {
         &mut self,
         strings: Vec<(UnitString, Option<UnitString>)>,
     ) -> ConstIndex {
-        self.add_const(PendingConst::TemplateObject(strings), false)
+        let mut id = |s| StringId(self.s.pool.intern(s));
+        let ids = strings
+            .into_iter()
+            .map(|(raw, cooked)| (id(raw), cooked.map(&mut id)))
+            .collect();
+        self.push_const(Constant::TemplateObject(ids))
     }
 
     /// A jump table with `len` entries for one `SwitchOnSmi` (or, later,
     /// `SwitchOnGeneratorState`). Bind each returned label to its case.
     pub fn jump_table(&mut self, len: u32) -> (ConstIndex, Vec<Label>) {
         let labels: Vec<Label> = (0..len).map(|_| self.new_label()).collect();
-        let k = self.add_const(PendingConst::JumpTable(labels.clone()), false);
+        let k = self.push_const(Constant::JumpTable(Box::default()));
+        self.s.tables.push((k.0, self.s.table_labels.len() as u32));
+        self.s.table_labels.extend_from_slice(&labels);
         (k, labels)
     }
 
@@ -478,26 +694,33 @@ impl FunctionBuilder {
 
     /// Adds a feedback slot of `kind`.
     pub fn feedback_slot(&mut self, kind: FeedbackSlotKind) -> FeedbackSlot {
-        self.feedback.push(kind);
-        FeedbackSlot(self.feedback.len() as u32 - 1)
+        self.s.feedback.push(kind);
+        FeedbackSlot(self.s.feedback.len() as u32 - 1)
     }
 
     // ---- Labels, handlers, positions ----
 
     /// A new, unbound label.
     pub fn new_label(&mut self) -> Label {
-        self.labels.push(None);
-        Label(self.labels.len() as u32 - 1)
+        self.s.labels.push(UNBOUND);
+        Label(self.s.labels.len() as u32 - 1)
     }
 
     /// Binds `label` to the next instruction emitted (or to the end of the code).
     pub fn bind(&mut self, label: Label) {
-        let at = self.insns.len() as u32;
-        self.last_bind = Some(at);
-        match &mut self.labels[label.0 as usize] {
-            slot @ None => *slot = Some(at),
-            Some(_) => self.fail(BuildError::LabelBoundTwice(label)),
+        let at = self.s.code.len() as u32;
+        self.bound_here = true;
+        match &mut self.s.labels[label.index()] {
+            slot @ &mut UNBOUND => *slot = at,
+            _ => self.fail(BuildError::LabelBoundTwice(label)),
         }
+    }
+
+    /// Where `label` is bound: a number that grows with each instruction emitted before it. Two
+    /// labels with no instruction between them give the same number. `None`: not bound.
+    pub fn label_position(&self, label: Label) -> Option<u32> {
+        let at = self.s.labels.get(label.index()).copied();
+        at.filter(|&at| at != UNBOUND)
     }
 
     /// A new label bound to the next instruction (a loop header for `JumpLoop`).
@@ -519,7 +742,7 @@ impl FunctionBuilder {
         context: Register,
         kind: HandlerKind,
     ) {
-        self.handlers.push(PendingHandler {
+        self.s.handlers.push(PendingHandler {
             start,
             end,
             target,
@@ -551,20 +774,7 @@ impl FunctionBuilder {
 
     /// Number of instructions emitted so far.
     pub fn instruction_count(&self) -> u32 {
-        self.insns.len() as u32
-    }
-
-    /// Reserves room for `insns` more instructions and `positions` more position entries
-    /// (a capacity hint: the output does not change). BytecodeGen passes the instruction
-    /// count it recorded before the replay.
-    pub fn reserve(&mut self, insns: usize, positions: usize) {
-        self.insns.reserve(insns);
-        self.positions.reserve(positions);
-    }
-
-    /// The number of instructions the builder holds without a new allocation.
-    pub fn instruction_capacity(&self) -> usize {
-        self.insns.capacity()
+        self.count
     }
 
     // ---- Emit ----
@@ -584,255 +794,462 @@ impl FunctionBuilder {
             });
             return self;
         }
-        let mut ops = [Pending::Value(0); MAX_OPERANDS];
+        let mut words = [0; MAX_OPERANDS];
         for (k, (o, spec)) in operands.iter().zip(info.operands).enumerate() {
-            let ok = match (spec.kind, o.0) {
-                (OperandKind::RegList | OperandKind::RegOutList, Pending::List { len, .. }) => {
-                    matches!(operands.get(k + 1), Some(PendingOperand(Pending::Value(n))) if *n == i64::from(len))
+            let word = match (spec.kind, o.0) {
+                (OperandKind::RegList | OperandKind::RegOutList, Pending::List { first, len }) => {
+                    let count = operands.get(k + 1);
+                    matches!(count, Some(PendingOperand(Pending::Value(n))) if *n == len)
+                        .then_some(first)
                 }
-                (OperandKind::RegPair | OperandKind::RegOutPair, Pending::List { len, .. }) => {
-                    len == 2
+                (OperandKind::RegPair | OperandKind::RegOutPair, Pending::List { first, len }) => {
+                    (len == 2).then_some(first)
                 }
-                (OperandKind::RegOutTriple, Pending::List { len, .. }) => len == 3,
-                (OperandKind::JumpFwd | OperandKind::JumpBack, Pending::Label(_)) => true,
-                (_, Pending::Value(v)) => {
-                    !matches!(
-                        spec.kind,
-                        OperandKind::RegList
-                            | OperandKind::RegOutList
-                            | OperandKind::RegPair
-                            | OperandKind::RegOutPair
-                            | OperandKind::RegOutTriple
-                            | OperandKind::JumpFwd
-                            | OperandKind::JumpBack
-                    ) && (i32::try_from(v).is_ok() || u32::try_from(v).is_ok())
+                (OperandKind::RegOutTriple, Pending::List { first, len }) => {
+                    (len == 3).then_some(first)
                 }
-                _ => false,
+                (OperandKind::JumpFwd | OperandKind::JumpBack, Pending::Label(l)) => Some(l.0),
+                (
+                    OperandKind::RegList
+                    | OperandKind::RegOutList
+                    | OperandKind::RegPair
+                    | OperandKind::RegOutPair
+                    | OperandKind::RegOutTriple
+                    | OperandKind::JumpFwd
+                    | OperandKind::JumpBack,
+                    Pending::Value(_),
+                ) => None,
+                (_, Pending::Value(v)) => Some(v),
+                _ => None,
             };
-            if !ok {
+            let Some(word) = word else {
                 self.fail(BuildError::Operand { opcode, operand: k });
                 return self;
-            }
-            ops[k] = o.0;
+            };
+            words[k] = word;
         }
+        self.emit_words(opcode, &words);
+        self
+    }
+
+    /// [`emit`](Self::emit) for an opcode with a typed emitter and operands that have the right
+    /// types: the caller made them from typed values. A word is the encoded value; for a list,
+    /// a pair or a triple its first register; for a jump the [`Label::index`]. The words after
+    /// the last operand are not used.
+    #[doc(hidden)]
+    pub fn emit_words(&mut self, opcode: Opcode, words: &[u32; MAX_OPERANDS]) {
+        let form = &FORMS[opcode as usize];
+        debug_assert!(!form.flags.contains(OpcodeFlags::RESERVED));
+        debug_assert!(!form.flags.contains(OpcodeFlags::PREFIX));
+        // The bits that the scalable operands need. One operand after the other: the caller has
+        // just written the words, and a wider load would wait for those stores.
+        let mut need = 0;
+        for (bits, &w) in form.bits[..usize::from(form.count)].iter().zip(words) {
+            need |= bits.of(w);
+        }
+        if self.s.code.len() > MAX_CODE {
+            self.fail(CODE_LIMIT);
+            return;
+        }
+        let s = &mut *self.s;
+        let insn = Insn {
+            opcode,
+            scale: OperandScale::for_unsigned(need),
+            at: s.code.len() as u32,
+        };
         let position = self.pending_position.take().or_else(|| {
-            info.flags
+            form.flags
                 .contains(OpcodeFlags::THROWS)
                 .then_some(self.throw_position)
                 .flatten()
                 .map(|src| (src, false))
         });
         if let Some((src, stmt)) = position {
-            self.positions.push((self.insns.len() as u32, src, stmt));
+            s.positions.push(PositionEntry {
+                bytecode_offset: insn.at,
+                source_offset: src,
+                is_statement: stmt,
+            });
         }
-        self.insns.push(PendingInsn {
-            opcode,
-            operands: ops,
-        });
-        self
+        if form.jump {
+            s.jumps.push(PendingJump {
+                insn,
+                index: self.count,
+                label: Label(words[0]),
+                grown: insn.scale,
+                before_target: 0,
+            });
+        } else if form.flags.contains(OpcodeFlags::SWITCH) {
+            for (spec, &v) in opcode.info().operands.iter().zip(words) {
+                if spec.kind == OperandKind::Const {
+                    s.switches.push((insn, self.count, v));
+                }
+            }
+        }
+        encode(&mut s.code, opcode, insn.scale, words);
+        self.count += 1;
+        self.last = Some(insn);
+        self.bound_here = false;
     }
 
     // ---- Finish ----
 
-    fn label_index(&self, l: Label) -> Result<u32, BuildError> {
-        self.labels[l.0 as usize].ok_or(BuildError::UnboundLabel(l))
+    /// Resolves labels, picks the smallest jump scales (jump relaxation) and builds the side
+    /// tables.
+    pub fn finish(self) -> Result<FunctionCode, BuildError> {
+        let (code, scratch) = self.finish_scratch();
+        code.map(|code| code.with_strings(scratch))
     }
 
-    /// Resolves labels, picks the smallest operand scales (jump relaxation), encodes the
-    /// bytecode and builds the side tables.
-    pub fn finish(self) -> Result<FunctionCode, BuildError> {
-        if let Some(e) = self.error {
-            return Err(e);
+    /// [`FunctionBuilder::finish`] with the buffers, for the next function. They hold the strings
+    /// of the code: the unit of the code must get them ([`UnitBuilder::give_scratch`]).
+    pub fn finish_scratch(self) -> (Result<FunctionCode, BuildError>, Box<BuilderScratch>) {
+        let mut s = self.s;
+        let tables = match self.error {
+            Some(e) => Err(e),
+            None => s.finish_tables(),
+        };
+        let code = tables.map(|t| FunctionCode {
+            meta: self.meta,
+            name: self.name,
+            register_count: self.max_registers,
+            bytecode: t.bytecode,
+            constants: t.constants,
+            strings: None,
+            feedback_slots: t.feedback_slots,
+            handlers: t.handlers,
+            positions: t.positions,
+            mapped_parameters: self.mapped_parameters,
+        });
+        (code, s)
+    }
+}
+
+/// What the buffers give to a [`FunctionCode`].
+struct Tables {
+    bytecode: Vec<u8>,
+    constants: Vec<Constant>,
+    feedback_slots: Vec<FeedbackSlotKind>,
+    handlers: Vec<Handler>,
+    positions: Vec<PositionEntry>,
+}
+
+impl BuilderScratch {
+    fn finish_tables(&mut self) -> Result<Tables, BuildError> {
+        let s = self;
+        let relax = s.write_short_jumps()?;
+        // Jump tables: exactly one switch each; entries are later instructions.
+        let mut table_user: Vec<Option<(Insn, u32)>> = Vec::new();
+        if !s.switches.is_empty() {
+            table_user.resize(s.constants.len(), None);
+            for &(insn, index, c) in &s.switches {
+                // The verifier reports a bad index.
+                if let Some(user) = table_user.get_mut(c as usize)
+                    && user.replace((insn, index)).is_some()
+                {
+                    return Err(BuildError::JumpTableUse(ConstIndex(c)));
+                }
+            }
         }
-        let n = self.insns.len();
-        // Jump targets as instruction indices; check directions.
-        let mut targets: Vec<Option<u32>> = vec![None; n];
-        for (i, insn) in self.insns.iter().enumerate() {
-            let info = insn.opcode.info();
-            for (k, spec) in info.operands.iter().enumerate() {
-                let Pending::Label(l) = insn.operands[k] else {
-                    continue;
-                };
-                let t = self.label_index(l)?;
-                let ok = match spec.kind {
-                    OperandKind::JumpFwd => (t as usize) > i && (t as usize) < n,
-                    _ => (t as usize) <= i,
-                };
-                if !ok {
+        for (i, &(c, _)) in s.tables.iter().enumerate() {
+            let Some((user, index)) = table_user.get(c as usize).copied().flatten() else {
+                return Err(BuildError::JumpTableUse(ConstIndex(c)));
+            };
+            for &l in s.table_labels(i) {
+                let t = s.bound(l)?;
+                if t <= user.at || t as usize >= s.code.len() {
                     return Err(BuildError::JumpDirection {
-                        opcode: insn.opcode,
-                        instruction: i as u32,
+                        opcode: user.opcode,
+                        instruction: index,
                     });
                 }
-                targets[i] = Some(t);
             }
         }
-        // Jump tables: exactly one switch each; entries are later instructions.
-        let mut table_user: Vec<Option<u32>> = vec![None; self.constants.len()];
-        for (i, insn) in self.insns.iter().enumerate() {
-            if !insn.opcode.info().flags.contains(OpcodeFlags::SWITCH) {
-                continue;
+        if relax {
+            s.relax()?;
+        }
+        // Jump tables become offsets from their switch instruction.
+        for i in 0..s.tables.len() {
+            let c = s.tables[i].0 as usize;
+            let (user, _) = table_user[c].expect("checked above");
+            let base = s.final_offset(user.at, relax);
+            let mut t = Vec::with_capacity(s.table_labels(i).len());
+            for &l in s.table_labels(i) {
+                t.push(s.final_offset(s.bound(l)?, relax) - base);
             }
-            for (k, spec) in insn.opcode.info().operands.iter().enumerate() {
-                if spec.kind != OperandKind::Const {
-                    continue;
-                }
-                let Pending::Value(c) = insn.operands[k] else {
-                    unreachable!()
-                };
-                let Some(user) = usize::try_from(c).ok().and_then(|c| table_user.get_mut(c)) else {
-                    continue; // the verifier reports the bad index
-                };
-                if user.replace(i as u32).is_some() {
-                    return Err(BuildError::JumpTableUse(ConstIndex(c as u32)));
-                }
+            s.constants[c] = Constant::JumpTable(t.into());
+        }
+        let mut constants = Vec::with_capacity(s.constants.len());
+        constants.append(&mut s.constants);
+        // Handlers, sorted (start asc, end desc); stable for equal ranges.
+        let mut handlers = Vec::with_capacity(s.handlers.len());
+        for h in &s.handlers {
+            handlers.push(Handler {
+                start: s.final_offset(s.bound(h.start)?, relax),
+                end: s.final_offset(s.bound(h.end)?, relax),
+                target: s.final_offset(s.bound(h.target)?, relax),
+                context: h.context,
+                kind: h.kind,
+            });
+        }
+        handlers.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
+        Ok(Tables {
+            bytecode: s.code.to_vec(),
+            constants,
+            feedback_slots: s.feedback.to_vec(),
+            handlers,
+            positions: s.positions.to_vec(),
+        })
+    }
+}
+
+const CODE_LIMIT: BuildError = BuildError::Limit("bytecode larger than 2 GiB");
+
+/// The bits of an operand that its scale must hold, as an unsigned value: the scale of an
+/// instruction is [`OperandScale::for_unsigned`] of the bits of all its operands together. For a
+/// signed value `v`: `2 * v`, or `2 * !v` if it is negative (127 and -128 give 254, 128 and -129
+/// give 256). 0 for an operand of a fixed size.
+#[derive(Clone, Copy)]
+struct Bits {
+    /// All ones for a signed operand.
+    signed: u32,
+    /// All ones for a scalable operand.
+    scalable: u32,
+}
+
+impl Bits {
+    const NONE: Self = Self {
+        signed: 0,
+        scalable: 0,
+    };
+
+    const fn new(kind: OperandKind) -> Self {
+        Self {
+            signed: if kind.is_signed() { u32::MAX } else { 0 },
+            scalable: if kind.is_scalable() { u32::MAX } else { 0 },
+        }
+    }
+
+    #[inline(always)]
+    const fn of(self, value: u32) -> u32 {
+        let sign = ((value as i32) >> 31) as u32 & self.signed;
+        ((value ^ sign) << (self.signed & 1)) & self.scalable
+    }
+}
+
+/// What [`FunctionBuilder::emit_words`] needs to know of an opcode.
+#[derive(Clone, Copy)]
+struct Form {
+    flags: OpcodeFlags,
+    /// Operand 0 is a jump distance. `finish` writes it: its word is a label, and its bits are
+    /// [`Bits::NONE`].
+    jump: bool,
+    /// The number of operands.
+    count: u8,
+    bits: [Bits; MAX_OPERANDS],
+}
+
+/// [`Form`] of every opcode, computed from the opcode table at compile time.
+static FORMS: [Form; OPCODE_COUNT] = {
+    let mut t = [Form {
+        flags: OPCODES[0].flags,
+        jump: false,
+        count: 0,
+        bits: [Bits::NONE; MAX_OPERANDS],
+    }; OPCODE_COUNT];
+    let mut op = 0;
+    while op < OPCODE_COUNT {
+        let info = &OPCODES[op];
+        t[op].flags = info.flags;
+        t[op].count = info.operands.len() as u8;
+        let mut k = 0;
+        while k < info.operands.len() {
+            let kind = info.operands[k].kind;
+            if matches!(kind, OperandKind::JumpFwd | OperandKind::JumpBack) {
+                assert!(k == 0);
+                t[op].jump = true;
+            } else {
+                t[op].bits[k] = Bits::new(kind);
+            }
+            k += 1;
+        }
+        op += 1;
+    }
+    t
+};
+
+/// Appends one instruction.
+fn encode(code: &mut Vec<u8>, opcode: Opcode, scale: OperandScale, values: &[u32; MAX_OPERANDS]) {
+    // Four bytes at the place of each operand: the next operand, or the cut at the end, takes
+    // back the bytes that this one does not have. The place of an operand that the opcode does
+    // not have is the end. The bytes go straight to their place: a copy from a buffer would wait
+    // for the small stores into it.
+    const ROOM: usize = 32;
+    const _: () = assert!(MAX_INSTRUCTION_SIZE + 4 <= ROOM);
+    let start = code.len();
+    code.extend_from_slice(&[0; ROOM]);
+    let bytes = &mut code[start..start + ROOM];
+    match Opcode::prefix_for(scale) {
+        Some(p) => {
+            bytes[0] = p as u8;
+            bytes[1] = opcode as u8;
+        }
+        None => bytes[0] = opcode as u8,
+    }
+    for (k, v) in values.iter().enumerate() {
+        let at = operand_at(opcode, scale, k);
+        bytes[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    code.truncate(start + instruction_size(opcode, scale));
+}
+
+impl BuilderScratch {
+    /// The labels of jump table `i`.
+    fn table_labels(&self, i: usize) -> &[Label] {
+        let from = self.tables[i].1 as usize;
+        match self.tables.get(i + 1) {
+            Some(next) => &self.table_labels[from..next.1 as usize],
+            None => &self.table_labels[from..],
+        }
+    }
+
+    /// The code offset of `l`, as `emit` saw it.
+    fn bound(&self, l: Label) -> Result<u32, BuildError> {
+        match self.labels[l.index()] {
+            UNBOUND => Err(BuildError::UnboundLabel(l)),
+            at => Ok(at),
+        }
+    }
+
+    /// Checks the jump directions and writes each distance that fits the scale of its
+    /// instruction. True if one does not fit: then `relax` writes them all.
+    fn write_short_jumps(&mut self) -> Result<bool, BuildError> {
+        let mut relax = false;
+        for i in 0..self.jumps.len() {
+            let PendingJump {
+                insn, index, label, ..
+            } = self.jumps[i];
+            let t = self.bound(label)?;
+            let ok = match insn.opcode.info().operands[0].kind {
+                OperandKind::JumpFwd => t > insn.at && (t as usize) < self.code.len(),
+                _ => t <= insn.at,
+            };
+            if !ok {
+                return Err(BuildError::JumpDirection {
+                    opcode: insn.opcode,
+                    instruction: index,
+                });
+            }
+            let distance = t.abs_diff(insn.at);
+            if OperandScale::for_unsigned(distance) > insn.scale {
+                relax = true;
+            } else {
+                write_distance(&mut self.code, insn, distance);
             }
         }
-        for (c, entry) in self.constants.iter().enumerate() {
-            if let PendingConst::JumpTable(labels) = entry {
-                let Some(user) = table_user[c] else {
-                    return Err(BuildError::JumpTableUse(ConstIndex(c as u32)));
-                };
-                for &l in labels {
-                    let t = self.label_index(l)?;
-                    if t <= user || t as usize >= n {
-                        return Err(BuildError::JumpDirection {
-                            opcode: self.insns[user as usize].opcode,
-                            instruction: user,
-                        });
-                    }
-                }
-            }
+        Ok(relax)
+    }
+
+    /// Grows jumps to a fixpoint. Sizes only grow, so distances only grow, so the loop ends and
+    /// every scale is minimal. Then it moves the code and the positions, and writes every
+    /// distance.
+    fn relax(&mut self) -> Result<(), BuildError> {
+        let grows = |j: &PendingJump| {
+            let op = j.insn.opcode;
+            (instruction_size(op, j.grown) - instruction_size(op, j.insn.scale)) as u64
+        };
+        for i in 0..self.jumps.len() {
+            let t = self.bound(self.jumps[i].label)?;
+            let before = self.jumps.partition_point(|j| j.insn.at < t);
+            self.jumps[i].before_target = before as u32;
         }
-        // Scales: start from what the non-jump operands need, then grow jumps to a fixpoint.
-        // Sizes only grow, so distances only grow, so the loop ends and every scale is minimal.
-        let mut scales: Vec<OperandScale> = self
-            .insns
-            .iter()
-            .map(|insn| {
-                let mut s = OperandScale::Single;
-                for (k, spec) in insn.opcode.info().operands.iter().enumerate() {
-                    if let (true, Some(v)) = (spec.kind.is_scalable(), value_of(insn.operands[k])) {
-                        let need = if spec.kind.is_signed() {
-                            OperandScale::for_signed(v as i32)
-                        } else {
-                            OperandScale::for_unsigned(v as u32)
-                        };
-                        s = s.max(need);
-                    }
-                }
-                s
-            })
-            .collect();
-        let mut offsets = vec![0u64; n + 1];
         loop {
-            for i in 0..n {
-                offsets[i + 1] = offsets[i] + self.insns[i].opcode.info().size(scales[i]) as u64;
+            self.growth.clear();
+            let mut sum = 0;
+            for j in &self.jumps {
+                self.growth.push(sum);
+                sum += grows(j);
             }
+            self.growth.push(sum);
             let mut changed = false;
-            for i in 0..n {
-                if let Some(t) = targets[i] {
-                    let d = offsets[i].abs_diff(offsets[t as usize]);
-                    let need = OperandScale::for_unsigned(u32::try_from(d).unwrap_or(u32::MAX));
-                    if need > scales[i] {
-                        scales[i] = need;
-                        changed = true;
-                    }
+            for (j, before) in self.jumps.iter_mut().zip(&self.growth) {
+                let t = self.labels[j.label.index()];
+                let to = u64::from(t) + self.growth[j.before_target as usize];
+                let d = to.abs_diff(u64::from(j.insn.at) + before);
+                let need = OperandScale::for_unsigned(u32::try_from(d).unwrap_or(u32::MAX));
+                if need > j.grown {
+                    j.grown = need;
+                    changed = true;
                 }
             }
             if !changed {
                 break;
             }
         }
-        let code_len = offsets[n];
-        if code_len > u64::from(u32::MAX) / 2 {
-            return Err(BuildError::Limit("bytecode larger than 2 GiB"));
+        let sum = self.growth[self.jumps.len()];
+        if self.code.len() as u64 + sum > MAX_CODE as u64 {
+            return Err(CODE_LIMIT);
         }
-        // Encode.
-        let mut code = Vec::with_capacity(code_len as usize);
-        for (i, insn) in self.insns.iter().enumerate() {
-            let scale = scales[i];
-            if let Some(p) = Opcode::prefix_for(scale) {
-                code.push(p as u8);
+        // The code: a jump that grew is encoded again, the bytes between two of them are copied.
+        self.relaxed.clear();
+        self.relaxed.reserve(self.code.len() + sum as usize + 32);
+        let mut from = 0;
+        for j in self.jumps.iter().filter(|j| j.grown > j.insn.scale) {
+            let at = j.insn.at as usize;
+            self.relaxed.extend_from_slice(&self.code[from..at]);
+            let values = values_at(&self.code, j.insn);
+            encode(&mut self.relaxed, j.insn.opcode, j.grown, &values);
+            from = at + instruction_size(j.insn.opcode, j.insn.scale);
+        }
+        self.relaxed.extend_from_slice(&self.code[from..]);
+        std::mem::swap(&mut self.code, &mut self.relaxed);
+        for (j, before) in self.jumps.iter().zip(&self.growth) {
+            let t = self.labels[j.label.index()];
+            let to = u64::from(t) + self.growth[j.before_target as usize];
+            let at = u64::from(j.insn.at) + before;
+            let insn = Insn {
+                opcode: j.insn.opcode,
+                scale: j.grown,
+                at: at as u32,
+            };
+            write_distance(&mut self.code, insn, to.abs_diff(at) as u32);
+        }
+        // The positions are in code order, as the jumps.
+        let mut i = 0;
+        for p in &mut self.positions {
+            while i < self.jumps.len() && self.jumps[i].insn.at < p.bytecode_offset {
+                i += 1;
             }
-            code.push(insn.opcode as u8);
-            for (k, spec) in insn.opcode.info().operands.iter().enumerate() {
-                let v = match insn.operands[k] {
-                    Pending::Value(v) => v,
-                    Pending::List { first, .. } => first,
-                    Pending::Label(_) => {
-                        let t = targets[i].expect("resolved above") as usize;
-                        offsets[i].abs_diff(offsets[t]) as i64
-                    }
-                };
-                let size = spec.kind.size(scale);
-                code.extend_from_slice(&(v as u32).to_le_bytes()[..size]);
-            }
-            debug_assert_eq!(code.len() as u64, offsets[i + 1]);
+            p.bytecode_offset += self.growth[i] as u32;
         }
-        let label_offsets: Vec<Option<u32>> = self
-            .labels
-            .iter()
-            .map(|b| b.map(|i| offsets[i as usize] as u32))
-            .collect();
-        let off = |l: Label| -> Result<u32, BuildError> {
-            label_offsets[l.0 as usize].ok_or(BuildError::UnboundLabel(l))
-        };
-        // Constants: jump tables become offsets from their switch instruction.
-        let mut constants = Vec::with_capacity(self.constants.len());
-        for (c, entry) in self.constants.into_iter().enumerate() {
-            constants.push(match entry {
-                PendingConst::JumpTable(labels) => {
-                    let base = offsets[table_user[c].expect("checked above") as usize] as u32;
-                    let mut t = Vec::with_capacity(labels.len());
-                    for l in labels {
-                        t.push(off(l)? - base);
-                    }
-                    FunctionConst::JumpTable(t.into())
-                }
-                other => FunctionConst::Other(other),
-            });
+        Ok(())
+    }
+
+    /// Where the instruction at `at` in the code of `emit` is in the final code (`relaxed`: after
+    /// `relax`).
+    fn final_offset(&self, at: u32, relaxed: bool) -> u32 {
+        if !relaxed {
+            return at;
         }
-        // Handlers, sorted (start asc, end desc); stable for equal ranges.
-        let mut handlers = Vec::with_capacity(self.handlers.len());
-        for h in &self.handlers {
-            handlers.push(Handler {
-                start: off(h.start)?,
-                end: off(h.end)?,
-                target: off(h.target)?,
-                context: h.context,
-                kind: h.kind,
-            });
-        }
-        handlers.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
-        let positions = self
-            .positions
-            .iter()
-            .map(|&(i, src, stmt)| PositionEntry {
-                bytecode_offset: offsets[i as usize] as u32,
-                source_offset: src,
-                is_statement: stmt,
-            })
-            .collect();
-        Ok(FunctionCode {
-            meta: self.meta,
-            register_count: self.max_registers,
-            bytecode: code,
-            constants,
-            feedback_slots: self.feedback,
-            handlers,
-            positions,
-            mapped_parameters: self.mapped_parameters,
-        })
+        at + self.growth[self.jumps.partition_point(|j| j.insn.at < at)] as u32
     }
 }
 
-fn value_of(p: Pending) -> Option<i64> {
-    match p {
-        Pending::Value(v) => Some(v),
-        Pending::List { first, .. } => Some(first),
-        Pending::Label(_) => None,
+/// Writes the distance operand of the jump `insn`.
+fn write_distance(code: &mut [u8], insn: Insn, distance: u32) {
+    let at = insn.at as usize + operand_at(insn.opcode, insn.scale, 0);
+    let n = insn.scale.bytes();
+    code[at..at + n].copy_from_slice(&distance.to_le_bytes()[..n]);
+}
+
+/// The operands of `insn` in `code`.
+fn values_at(code: &[u8], insn: Insn) -> [u32; MAX_OPERANDS] {
+    let mut values = [0; MAX_OPERANDS];
+    for (k, spec) in insn.opcode.info().operands.iter().enumerate() {
+        let at = insn.at as usize + operand_at(insn.opcode, insn.scale, k);
+        values[k] = read_operand(&code[at..], spec.kind, insn.scale) as u32;
     }
+    values
 }
 
 /// Only emittable opcodes get a typed emitter: tt-munch the flags for `Prefix`/`Reserved`.
@@ -867,19 +1284,17 @@ macro_rules! define_emitters {
 
 crate::for_each_opcode!(define_emitters []);
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum FunctionConst {
-    JumpTable(Box<[u32]>),
-    Other(PendingConst),
-}
-
 /// A finished function, ready for [`UnitBuilder::set_function`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FunctionCode {
     meta: FunctionMeta,
+    /// The name, in place of the one in `meta`; an id as in `constants`.
+    name: Option<TextId>,
     register_count: u32,
     bytecode: Vec<u8>,
-    constants: Vec<FunctionConst>,
+    /// The strings are ids of `strings`, or of the pool that `finish_scratch` gave back.
+    constants: Vec<Constant>,
+    strings: Option<StringPool>,
     feedback_slots: Vec<FeedbackSlotKind>,
     handlers: Vec<Handler>,
     positions: Vec<PositionEntry>,
@@ -887,6 +1302,15 @@ pub struct FunctionCode {
 }
 
 impl FunctionCode {
+    /// The code with the strings of its buffers ([`FunctionBuilder::finish_scratch`]), for a unit
+    /// that does not get the buffers.
+    pub fn with_strings(self, scratch: Box<BuilderScratch>) -> Self {
+        Self {
+            strings: Some(scratch.pool),
+            ..self
+        }
+    }
+
     /// The encoded bytecode.
     pub fn bytecode(&self) -> &[u8] {
         &self.bytecode
@@ -918,14 +1342,6 @@ pub struct UnitOptions {
     pub embed_source: bool,
 }
 
-#[derive(Clone, Debug)]
-struct PendingScope {
-    kind: ScopeKind,
-    flags: ScopeFlags,
-    outer: Option<ScopeId>,
-    slots: Vec<(UnitString, VariableMode)>,
-}
-
 /// Builds a [`CompiledUnit`] from finished functions.
 #[derive(Clone, Debug)]
 pub struct UnitBuilder {
@@ -933,7 +1349,10 @@ pub struct UnitBuilder {
     source_hash: [u8; 32],
     source_len: u32,
     source: Option<String>,
-    scopes: Vec<PendingScope>,
+    /// The slot names are ids of the pool in `scratch`.
+    scopes: Vec<Scope>,
+    /// `None` from `take_scratch` to `give_scratch`.
+    scratch: Option<Box<BuilderScratch>>,
     functions: Vec<Option<FunctionCode>>,
     hints: Option<Vec<u8>>,
     module_records: Option<ModuleRecords<UnitString>>,
@@ -950,6 +1369,7 @@ impl UnitBuilder {
             source_len: source_len.unwrap_or(0),
             source: opts.embed_source.then(|| source.to_owned()),
             scopes: Vec::new(),
+            scratch: Some(Box::default()),
             functions: Vec::new(),
             hints: None,
             module_records: None,
@@ -974,6 +1394,10 @@ impl UnitBuilder {
     }
 
     /// Adds a scope descriptor. `outer` must be an earlier scope.
+    ///
+    /// # Panics
+    ///
+    /// Panics between [`UnitBuilder::take_scratch`] and [`UnitBuilder::give_scratch`].
     pub fn add_scope(
         &mut self,
         kind: ScopeKind,
@@ -981,13 +1405,63 @@ impl UnitBuilder {
         outer: Option<ScopeId>,
         slots: Vec<(UnitString, VariableMode)>,
     ) -> ScopeId {
-        self.scopes.push(PendingScope {
+        self.push_scope(kind, flags, outer, slots, |pool, name| pool.intern(name))
+    }
+
+    /// [`UnitBuilder::add_scope`] with the slot names as texts.
+    ///
+    /// # Panics
+    ///
+    /// As [`UnitBuilder::add_scope`].
+    pub fn add_scope_texts<'t>(
+        &mut self,
+        kind: ScopeKind,
+        flags: ScopeFlags,
+        outer: Option<ScopeId>,
+        slots: impl IntoIterator<Item = (&'t str, VariableMode)>,
+    ) -> ScopeId {
+        self.push_scope(kind, flags, outer, slots, StringPool::intern_text)
+    }
+
+    fn push_scope<N>(
+        &mut self,
+        kind: ScopeKind,
+        flags: ScopeFlags,
+        outer: Option<ScopeId>,
+        slots: impl IntoIterator<Item = (N, VariableMode)>,
+        intern: impl Fn(&mut StringPool, N) -> u32,
+    ) -> ScopeId {
+        let scratch = self.scratch.as_mut().expect("the unit has its buffers");
+        let slots = slots
+            .into_iter()
+            .map(|(name, mode)| ScopeSlot {
+                name: StringId(intern(&mut scratch.pool, name)),
+                mode,
+            })
+            .collect();
+        self.scopes.push(Scope {
             kind,
             flags,
             outer,
             slots,
         });
         ScopeId(self.scopes.len() as u32 - 1)
+    }
+
+    /// The buffers for the builders of the functions of this unit, with its strings
+    /// ([`FunctionBuilder::with_scratch`], then [`FunctionBuilder::finish_scratch`]). Add every
+    /// scope before this call, and give the buffers back before `finish`.
+    ///
+    /// # Panics
+    ///
+    /// Panics at a second call without [`UnitBuilder::give_scratch`].
+    pub fn take_scratch(&mut self) -> Box<BuilderScratch> {
+        self.scratch.take().expect("the unit has its buffers")
+    }
+
+    /// Gives the buffers back after the last function.
+    pub fn give_scratch(&mut self, scratch: Box<BuilderScratch>) {
+        self.scratch = Some(scratch);
     }
 
     /// Sets the code of function `id` (its preorder index).
@@ -1021,55 +1495,56 @@ impl UnitBuilder {
         if let Some(e) = self.error {
             return Err(e);
         }
-        let mut strings = StringTable::default();
-        let scopes: Vec<Scope> = self
-            .scopes
-            .into_iter()
-            .map(|s| Scope {
-                kind: s.kind,
-                flags: s.flags,
-                outer: s.outer,
-                slots: s
-                    .slots
-                    .into_iter()
-                    .map(|(name, mode)| ScopeSlot {
-                        name: strings.intern(name),
-                        mode,
-                    })
-                    .collect(),
-            })
-            .collect();
+        let Some(scratch) = self.scratch else {
+            return Err(BuildError::Limit("the buffers of the unit are not back"));
+        };
+        let mut strings = UnitStrings::new(scratch.pool);
+        let mut scopes = self.scopes;
+        for slot in scopes.iter_mut().flat_map(|s| &mut s.slots) {
+            slot.name = strings.place(slot.name.0);
+        }
         let mut functions = Vec::with_capacity(self.functions.len());
         for (i, f) in self.functions.into_iter().enumerate() {
             let Some(f) = f else {
                 return Err(BuildError::MissingFunction(FunctionId(i as u32)));
             };
-            let name = f.meta.name.map(|n| strings.intern(n));
-            let constants = f
-                .constants
-                .into_iter()
-                .map(|c| match c {
-                    FunctionConst::JumpTable(t) => Constant::JumpTable(t),
-                    FunctionConst::Other(p) => match p {
-                        PendingConst::Number(n) => Constant::Number(n),
-                        PendingConst::String(s) => Constant::String(strings.intern(s)),
-                        PendingConst::BigInt(b) => Constant::BigInt(b),
-                        PendingConst::Function(id) => Constant::Function(id),
-                        PendingConst::Scope(id) => Constant::Scope(id),
-                        PendingConst::Oddball(o) => Constant::Oddball(o),
-                        PendingConst::ArrayBoilerplate(e) => Constant::ArrayBoilerplate(e.into()),
-                        PendingConst::ObjectBoilerplate(p) => Constant::ObjectBoilerplate(p.into()),
-                        PendingConst::TemplateObject(t) => Constant::TemplateObject(
-                            t.into_iter()
-                                .map(|(raw, cooked)| {
-                                    (strings.intern(raw), cooked.map(|c| strings.intern(c)))
-                                })
-                                .collect(),
-                        ),
-                        PendingConst::JumpTable(_) => unreachable!("resolved in finish"),
-                    },
-                })
-                .collect();
+            // The ids of a function with a pool of its own, as ids of the unit pool.
+            let own: Option<Vec<u32>> = f.strings.map(|p| {
+                let own = p.into_strings().into_iter();
+                own.map(|s| strings.pool.intern(s)).collect()
+            });
+            let mut place = |s: &mut StringId| {
+                let id = own.as_ref().map_or(s.0, |own| own[s.index()]);
+                *s = strings.place(id);
+            };
+            let name = match (f.name, f.meta.name) {
+                (Some(id), _) => {
+                    let mut name = StringId(id.0);
+                    place(&mut name);
+                    Some(name)
+                }
+                (None, Some(name)) => Some(strings.intern(name)),
+                (None, None) => None,
+            };
+            let mut place = |s: &mut StringId| {
+                let id = own.as_ref().map_or(s.0, |own| own[s.index()]);
+                *s = strings.place(id);
+            };
+            let mut constants = f.constants;
+            for c in &mut constants {
+                match c {
+                    Constant::String(s) => place(s),
+                    Constant::TemplateObject(t) => {
+                        for (raw, cooked) in t.iter_mut() {
+                            place(raw);
+                            if let Some(cooked) = cooked {
+                                place(cooked);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
             functions.push(Function {
                 kind: f.meta.kind,
                 flags: f.meta.flags,
@@ -1103,32 +1578,61 @@ impl UnitBuilder {
                 source_hash: self.source_hash,
                 source_len: self.source_len,
             },
-            strings: strings.list,
+            strings: strings.finish(),
             scopes,
             functions,
             source: self.source,
             hints: self.hints,
             module_records,
         };
-        verify(unit).map_err(BuildError::Verify)
+        verify_built(unit, &self.source_hash).map_err(BuildError::Verify)
     }
 }
 
-#[derive(Default)]
-struct StringTable {
-    list: Vec<UnitString>,
-    index: HashMap<UnitString, StringId>,
+/// The string table of the unit: the strings of the pool that the unit uses, in the order of
+/// their first use ([`UnitBuilder::finish`]).
+struct UnitStrings {
+    pool: StringPool,
+    /// Per pool id: the id in the unit, or [`UNPLACED`].
+    placed: Vec<u32>,
+    /// The pool ids in unit order.
+    order: Vec<u32>,
 }
 
-impl StringTable {
-    fn intern(&mut self, s: UnitString) -> StringId {
-        if let Some(&id) = self.index.get(&s) {
-            return id;
+const UNPLACED: u32 = u32::MAX;
+
+impl UnitStrings {
+    fn new(pool: StringPool) -> Self {
+        Self {
+            placed: vec![UNPLACED; pool.len()],
+            order: Vec::with_capacity(pool.len()),
+            pool,
         }
-        let id = StringId(self.list.len() as u32);
-        self.index.insert(s.clone(), id);
-        self.list.push(s);
-        id
+    }
+
+    fn intern(&mut self, s: UnitString) -> StringId {
+        let id = self.pool.intern(s);
+        self.place(id)
+    }
+
+    /// The unit id of string `id` of the pool.
+    fn place(&mut self, id: u32) -> StringId {
+        let i = id as usize;
+        if i >= self.placed.len() {
+            self.placed.resize(self.pool.len(), UNPLACED);
+        }
+        if self.placed[i] == UNPLACED {
+            self.placed[i] = self.order.len() as u32;
+            self.order.push(id);
+        }
+        StringId(self.placed[i])
+    }
+
+    fn finish(self) -> Vec<UnitString> {
+        let mut pool = self.pool.into_strings();
+        let empty = || UnitString::Latin1(Box::default());
+        let take = |&id: &u32| std::mem::replace(&mut pool[id as usize], empty());
+        self.order.iter().map(take).collect()
     }
 }
 
@@ -1158,7 +1662,7 @@ impl FunctionBuilder {
     /// output can be wrong; production code calls `fuse_star`.
     #[doc(hidden)]
     pub fn fuse_star_relaxed(&mut self, dst: Register, family: u8, skip: u8) -> bool {
-        let Some(last) = self.insns.last() else {
+        let Some(last) = self.last else {
             return false;
         };
         let twin = match (last.opcode, family) {
@@ -1167,35 +1671,36 @@ impl FunctionBuilder {
             (Opcode::LdaContextSlot, 2) => Opcode::LdaContextSlotStar,
             _ => return false,
         };
-        let n = self.insns.len() as u32;
-        if skip & 1 == 0 && self.last_bind == Some(n) {
+        if skip & 1 == 0 && self.bound_here {
             return false;
         }
         if skip & 2 == 0 && self.pending_position.is_some() {
             return false;
         }
-        let info = last.opcode.info();
-        let single = |kind: OperandKind, v: i64| {
-            !kind.is_scalable()
-                || if kind.is_signed() {
-                    OperandScale::for_signed(v as i32) == OperandScale::Single
-                } else {
-                    OperandScale::for_unsigned(v as u32) == OperandScale::Single
-                }
-        };
-        let fits = info
-            .operands
-            .iter()
-            .zip(&last.operands)
-            .all(|(spec, &p)| value_of(p).is_some_and(|v| single(spec.kind, v)))
-            && single(OperandKind::RegOut, i64::from(dst.to_operand()));
-        if skip & 4 == 0 && !fits {
+        let dst = dst.to_operand() as u32;
+        let bits = Bits::new(OperandKind::RegOut).of(dst);
+        let scale = last.scale.max(OperandScale::for_unsigned(bits));
+        if skip & 4 == 0 && scale != OperandScale::Single {
             return false;
         }
-        let k = info.operands.len();
-        let insn = self.insns.last_mut().expect("tested above");
-        insn.opcode = twin;
-        insn.operands[k] = Pending::Value(i64::from(dst.to_operand()));
+        let code = &mut self.s.code;
+        let end = code.len() as u32;
+        let mut values = values_at(code, last);
+        values[last.opcode.info().operands.len()] = dst;
+        code.truncate(last.at as usize);
+        encode(code, twin, scale, &values);
+        if self.bound_here {
+            // Only without B2: the label stays on the next instruction.
+            let new_end = code.len() as u32;
+            for l in self.s.labels.iter_mut().filter(|l| **l == end) {
+                *l = new_end;
+            }
+        }
+        self.last = Some(Insn {
+            opcode: twin,
+            scale,
+            at: last.at,
+        });
         true
     }
 }
@@ -1316,6 +1821,114 @@ mod tests {
         assert_eq!(jl.jump_target(), Some(insns[152].offset));
     }
 
+    /// Random code with many jumps near the 255 and 65,535 byte limits, against the plain
+    /// algorithm: every size again after each jump that grows. Labels, positions and handlers
+    /// move with the code. The buffers go from one function to the next.
+    #[test]
+    fn jump_relaxation_equals_the_plain_fixpoint() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut random = move |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        let mut scratch = Box::default();
+        let (mut wide, mut extra_wide) = (0, 0);
+        for round in 0..300 {
+            let n = [40, 200, 600, if round < 40 { 40_000 } else { 600 }][round % 4];
+            let mut b = FunctionBuilder::with_scratch(
+                FunctionMeta::entry(CodeKind::Script, false, 1 << 20),
+                std::mem::take(&mut scratch),
+            );
+            let slot = b.feedback_slot(FeedbackSlotKind::JumpLoop);
+            let ctx = b.new_register();
+            // Per instruction: its label, its size without a jump, the target of its jump.
+            let labels: Vec<Label> = (0..=n).map(|_| b.new_label()).collect();
+            let mut insns: Vec<(Opcode, usize, Option<usize>)> = Vec::new();
+            for i in 0..n {
+                b.bind(labels[i]);
+                b.set_statement_position(i as u32);
+                let reach = if random(8) == 0 { n as u64 } else { 130 };
+                let near = 1 + random(reach) as usize;
+                match random(4) {
+                    0 if i + 2 < n => {
+                        let to = (i + near).min(n - 1);
+                        b.jump_if_true(labels[to]);
+                        insns.push((Opcode::JumpIfTrue, 2, Some(to)));
+                    }
+                    1 => {
+                        let to = i.saturating_sub(near - 1);
+                        b.jump_loop(labels[to], 0, slot);
+                        insns.push((Opcode::JumpLoop, 4, Some(to)));
+                    }
+                    k => {
+                        let v = [1, 300, 70_000][random(3) as usize * usize::from(k == 2)];
+                        b.lda_smi(v);
+                        let size = [2, 4, 6][usize::from(v > 127) + usize::from(v > 32_767)];
+                        insns.push((Opcode::LdaSmi, size, None));
+                    }
+                }
+            }
+            b.bind(labels[n]);
+            b.return_();
+            insns.push((Opcode::Return, 1, None));
+            let ends = [random(n as u64) as usize, n];
+            b.add_handler(
+                labels[0],
+                labels[ends[0].max(1)],
+                labels[n],
+                ctx,
+                HandlerKind::Caught,
+            );
+            let (code, buffers) = b.finish_scratch();
+            scratch = buffers;
+            let code = code.unwrap();
+
+            let mut size: Vec<usize> = insns.iter().map(|i| i.1).collect();
+            let mut at = vec![0; insns.len() + 1];
+            loop {
+                for i in 0..insns.len() {
+                    at[i + 1] = at[i] + size[i];
+                }
+                let before = size.clone();
+                for (i, &(op, _, to)) in insns.iter().enumerate() {
+                    if let Some(to) = to {
+                        let scale = OperandScale::for_unsigned(at[i].abs_diff(at[to]) as u32);
+                        size[i] = size[i].max(op.info().size(scale));
+                    }
+                }
+                if size == before {
+                    break;
+                }
+            }
+            let decoded: Vec<_> = Instructions::new(&code.bytecode)
+                .map(|i| i.unwrap())
+                .collect();
+            assert_eq!(decoded.len(), insns.len());
+            assert_eq!(code.bytecode.len(), at[insns.len()]);
+            for (i, d) in decoded.iter().enumerate() {
+                assert_eq!((d.opcode, d.offset as usize), (insns[i].0, at[i]));
+                assert_eq!(d.jump_target(), insns[i].2.map(|to| at[to] as u32));
+                wide += usize::from(d.scale == OperandScale::Wide && insns[i].2.is_some());
+                extra_wide +=
+                    usize::from(d.scale == OperandScale::ExtraWide && insns[i].2.is_some());
+            }
+            let positions: Vec<usize> = code
+                .positions
+                .iter()
+                .map(|p| p.bytecode_offset as usize)
+                .collect();
+            assert_eq!(positions, at[..n]);
+            let h = code.handlers[0];
+            assert_eq!(
+                (h.end as usize, h.target as usize),
+                (at[ends[0].max(1)], at[n])
+            );
+        }
+        assert!(wide > 1000 && extra_wide > 100, "{wide} {extra_wide}");
+    }
+
     #[test]
     fn build_errors() {
         // Unbound label.
@@ -1368,6 +1981,39 @@ mod tests {
         assert_eq!((a, n, a2), (ConstIndex(0), ConstIndex(1), ConstIndex(0)));
         assert_eq!(nan1, nan2);
         assert_ne!(z, mz);
+    }
+
+    /// The functions of a unit share the table of BigInts: a function gets the constants that it
+    /// gets alone, and the start of a function does not clear the table (one function with n
+    /// BigInts and n small functions took n * n steps).
+    #[test]
+    fn functions_share_the_bigint_table() {
+        let add = |b: &mut FunctionBuilder, values: &[u64]| -> Vec<u32> {
+            b.string_constant("first");
+            let one = |&v: &u64| {
+                b.bigint_constant(BigIntConst::new(v % 2 == 1, &[v, v / 7]))
+                    .0
+            };
+            values.iter().map(one).collect()
+        };
+        let many: Vec<u64> = (0..1000).collect();
+        let functions: [&[u64]; 6] = [&many, &[1], &[], &[999, 1, 999, 2000], &[1, 1], &many];
+        let mut scratch: Box<BuilderScratch> = Box::default();
+        // The function numbers start again on the way.
+        scratch.function = u32::MAX - 3;
+        for (i, values) in functions.into_iter().enumerate() {
+            let meta = FunctionMeta::entry(CodeKind::Script, false, 0);
+            let mut b = FunctionBuilder::with_scratch(meta, scratch);
+            let mut alone = entry(0);
+            assert_eq!(add(&mut b, values), add(&mut alone, values), "function {i}");
+            assert_eq!(b.s.constants, alone.s.constants, "function {i}");
+            b.lda_undefined().return_();
+            let (code, s) = b.finish_scratch();
+            code.unwrap();
+            scratch = s;
+            let kept = [1000, 1000, 1000, 3, 3, 1001][i];
+            assert_eq!(scratch.bigints.len(), kept, "function {i}");
+        }
     }
 
     #[test]

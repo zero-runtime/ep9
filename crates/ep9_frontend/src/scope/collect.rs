@@ -4,6 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use ep9_bytecode::intern::{HashKeys, IdMap};
 use oxc_ast::ast::BlockStatement;
 use oxc_ast::ast::{
     ArrayPatternElement, ArrowFunctionExpression, AssignmentTarget, BindingIdentifier,
@@ -22,9 +23,9 @@ use oxc_semantic::{ScopeFlags, Scoping};
 use oxc_span::{GetSpan, Span};
 
 use super::{
-    Binding, BindingId, BindingKind, BindingLocation, ClassInfo, FunctionId, FunctionInfo,
-    FunctionKind, ImplicitRef, NONE, NameId, Param, PerIteration, PrivateKind, RefId, RefKind,
-    Reference, Resolution, ScopeAnalysis, ScopeId, ScopeInfo, ScopeKind,
+    Binding, BindingId, BindingKind, BindingList, BindingLocation, ClassInfo, FunctionId,
+    FunctionInfo, FunctionKind, ImplicitRef, NONE, NameId, Names, Param, PerIteration, PrivateKind,
+    RefId, RefKind, Reference, Resolution, ScopeAnalysis, ScopeId, ScopeInfo, ScopeKind,
 };
 use crate::{ByteSpan, FrontEnd, Goal};
 
@@ -42,8 +43,6 @@ pub(super) struct EvalSite {
 /// Build-time data per scope.
 #[derive(Default)]
 pub(super) struct ScopeExtra {
-    /// Name lookup. Never iterated, so the hash order cannot reach the output (H2).
-    pub(super) names: HashMap<NameId, BindingId>,
     /// A catch scope with a destructuring parameter (Annex B.3.4 does not apply).
     pub(super) catch_pattern: bool,
 }
@@ -53,8 +52,8 @@ pub(super) struct ScopeExtra {
 pub(super) struct FunctionExtra {
     /// Sloppy plain function declarations in blocks: Annex B.3.2 candidates.
     pub(super) block_functions: Vec<BindingId>,
-    /// Parameter bindings and the end of their `FormalParameter` (TDZ for non-simple lists).
-    pub(super) param_ends: Vec<(BindingId, u32)>,
+    /// The first entry of the function in [`Builder::param_ends`].
+    pub(super) param_base: usize,
     /// ECMA-262 FunctionDeclarationInstantiation `argumentsObjectNeeded`, before use.
     pub(super) arguments_needed: bool,
     /// A `var arguments` in the function scope: it holds the arguments object.
@@ -73,6 +72,14 @@ enum Decl {
     Catch,
 }
 
+/// Up to this many bindings a scope finds a name by a look at each of them.
+const FEW_NAMES: usize = 8;
+
+/// The key of a name of a scope in [`Builder::declared`].
+fn declared_key(scope: ScopeId, name: NameId) -> u64 {
+    u64::from(scope.0) << 32 | u64::from(name.0)
+}
+
 /// Walk state saved around a function.
 struct Saved {
     scope: ScopeId,
@@ -84,14 +91,24 @@ struct Saved {
 pub(super) struct Builder<'a> {
     scoping: &'a Scoping,
     module: bool,
-    pub(super) names: Vec<Box<str>>,
-    name_ids: HashMap<&'a str, NameId>,
-    private_ids: HashMap<&'a str, NameId>,
+    pub(super) names: Names,
+    /// Never iterated (H2). The keys are texts of the source, so the hash is keyed.
+    name_ids: HashMap<&'a str, NameId, HashKeys>,
+    private_ids: HashMap<&'a str, NameId, HashKeys>,
     pub(super) functions: Vec<FunctionInfo>,
     pub(super) fn_extra: Vec<FunctionExtra>,
     pub(super) scopes: Vec<ScopeInfo>,
     pub(super) scope_extra: Vec<ScopeExtra>,
     pub(super) bindings: Vec<Binding>,
+    /// Per binding: its name again, next to each other for [`Builder::own`].
+    binding_names: Vec<NameId>,
+    /// The first binding of each name, for the scopes with more than [`FEW_NAMES`] bindings
+    /// ([`declared_key`]).
+    declared: IdMap,
+    /// The parameter bindings of the functions that the walk is in, with the end of their
+    /// `FormalParameter` (TDZ for non-simple lists). A function takes its own away when the walk
+    /// leaves it (`finish_function`).
+    pub(super) param_ends: Vec<(BindingId, u32)>,
     /// Number of declarations per binding (sloppy duplicates share one binding).
     pub(super) decls: Vec<u32>,
     pub(super) references: Vec<Reference>,
@@ -140,14 +157,17 @@ impl<'a> Builder<'a> {
         let mut builder = Self {
             scoping,
             module: fe.opts.goal() == Goal::Module,
-            names: Vec::new(),
-            name_ids: HashMap::new(),
-            private_ids: HashMap::new(),
+            names: Names::default(),
+            name_ids: HashMap::default(),
+            private_ids: HashMap::default(),
             functions: Vec::new(),
             fn_extra: Vec::new(),
             scopes: Vec::with_capacity(scoping.scopes_len()),
             scope_extra: Vec::with_capacity(scoping.scopes_len()),
             bindings: Vec::with_capacity(scoping.symbols_len()),
+            binding_names: Vec::with_capacity(scoping.symbols_len()),
+            declared: IdMap::default(),
+            param_ends: Vec::new(),
             decls: Vec::with_capacity(scoping.symbols_len()),
             references: Vec::with_capacity(scoping.references_len()),
             eval_sites: Vec::new(),
@@ -218,8 +238,7 @@ impl<'a> Builder<'a> {
         if let Some(&id) = self.name_ids.get(text) {
             return id;
         }
-        let id = NameId::of(self.names.len());
-        self.names.push(text.into());
+        let id = self.names.add("", text);
         self.name_ids.insert(text, id);
         id
     }
@@ -238,7 +257,7 @@ impl<'a> Builder<'a> {
             let BindingKind::PrivateName { kind, is_static } = binding.kind else {
                 continue;
             };
-            let name = &self.names[binding.name.index()];
+            let name = self.names.get(binding.name);
             if name.starts_with("#.") {
                 continue;
             }
@@ -250,11 +269,10 @@ impl<'a> Builder<'a> {
                 }
                 _ => continue,
             };
-            markers.push((format!("{prefix}{}", &name[1..]), is_static));
+            markers.push((prefix, name[1..].to_owned(), is_static));
         }
-        for (text, is_static) in markers {
-            let id = NameId::of(self.names.len());
-            self.names.push(text.into_boxed_str());
+        for (prefix, text, is_static) in markers {
+            let id = self.names.add(prefix, &text);
             self.declare(
                 class_scope,
                 id,
@@ -298,8 +316,7 @@ impl<'a> Builder<'a> {
         if let Some(&id) = self.private_ids.get(text) {
             return id;
         }
-        let id = NameId::of(self.names.len());
-        self.names.push(format!("#{text}").into());
+        let id = self.names.add("#", text);
         self.private_ids.insert(text, id);
         id
     }
@@ -342,8 +359,8 @@ impl<'a> Builder<'a> {
             function,
             span: ByteSpan::of(span),
             strict,
-            bindings: Vec::new(),
-            context_slots: Vec::new(),
+            bindings: BindingList::new(),
+            context_slots: BindingList::new(),
             needs_context: false,
             sloppy_eval: false,
             parameter_env: false,
@@ -402,7 +419,38 @@ impl<'a> Builder<'a> {
             calls_sloppy_eval: false,
             register_count: 0,
         });
-        self.fn_extra.push(FunctionExtra::default());
+        self.fn_extra.push(FunctionExtra {
+            param_base: self.param_ends.len(),
+            ..FunctionExtra::default()
+        });
+    }
+
+    /// The binding that `scope` itself declares for `name`.
+    #[inline]
+    pub(super) fn own(&self, scope: ScopeId, name: NameId) -> Option<BindingId> {
+        let list = &self.scopes[scope.index()].bindings;
+        if list.len() <= FEW_NAMES {
+            let has_name = |b: &BindingId| self.binding_names[b.index()] == name;
+            list.iter().copied().find(has_name)
+        } else {
+            self.declared.get(declared_key(scope, name)).map(BindingId)
+        }
+    }
+
+    /// The last binding of `scope` is new. [`Self::own`] finds the first one of a name.
+    fn index_last_binding(&mut self, scope: ScopeId) {
+        let list = &self.scopes[scope.index()].bindings;
+        let new = match list.len() {
+            0..=FEW_NAMES => return,
+            n if n == FEW_NAMES + 1 => 0,
+            n => n - 1,
+        };
+        for b in &list[new..] {
+            let key = declared_key(scope, self.binding_names[b.index()]);
+            if self.declared.get(key).is_none() {
+                self.declared.insert(key, b.0);
+            }
+        }
     }
 
     /// Declare `name` in `scope`. Var-like redeclarations share one binding.
@@ -425,7 +473,7 @@ impl<'a> Builder<'a> {
         record_site: bool,
     ) -> BindingId {
         use BindingKind as K;
-        if let Some(&existing) = self.scope_extra[scope.index()].names.get(&name) {
+        if let Some(existing) = self.own(scope, name) {
             let old = self.bindings[existing.index()].kind;
             let merged = match (old, kind) {
                 (K::Var | K::Function | K::Parameter | K::Arguments, K::Var)
@@ -473,12 +521,10 @@ impl<'a> Builder<'a> {
             annex_b_var: None,
             init_from: None,
         });
+        self.binding_names.push(name);
         self.decls.push(1);
         self.scopes[scope.index()].bindings.push(id);
-        self.scope_extra[scope.index()]
-            .names
-            .entry(name)
-            .or_insert(id);
+        self.index_last_binding(scope);
         if let (Some(span), true) = (span, record_site) {
             self.declared_at.push((span.start, id));
         }
@@ -559,7 +605,7 @@ impl<'a> Builder<'a> {
             }
             Decl::Param { end } => {
                 let b = self.declare(self.cur_scope, name, BindingKind::Parameter, Some(id.span));
-                self.fn_extra[self.cur_fn.index()].param_ends.push((b, end));
+                self.param_ends.push((b, end));
                 b
             }
             Decl::Catch => self.declare(
@@ -1399,11 +1445,6 @@ impl<'a> Visit<'a> for Builder<'a> {
         //   #.method-x, #.static-method-x, #.static-accessor-x
         //                    kind markers, only with a direct eval in the class
         //                    (`private_kind_markers`, after the body)
-        fn synthetic_name(names: &mut Vec<Box<str>>, text: String) -> NameId {
-            let id = NameId::of(names.len());
-            names.push(text.into_boxed_str());
-            id
-        }
         let private_method = |e: &ClassElement<'a>, want_static: bool| {
             matches!(e, ClassElement::MethodDefinition(m)
                 if m.r#static == want_static && matches!(m.key, PropertyKey::PrivateIdentifier(_)))
@@ -1435,8 +1476,8 @@ impl<'a> Visit<'a> for Builder<'a> {
             })
             .collect();
         for (accessor, is_static) in accessors {
-            let text = format!("#.set-{}", &self.names[accessor.index()][1..]);
-            let name = synthetic_name(&mut self.names, text);
+            let text = self.names.get(accessor)[1..].to_owned();
+            let name = self.names.add("#.set-", &text);
             self.declare(
                 class_scope,
                 name,
@@ -1456,7 +1497,7 @@ impl<'a> Visit<'a> for Builder<'a> {
             .enumerate()
             .collect::<Vec<_>>();
         for (n, is_static) in computed_fields {
-            let name = synthetic_name(&mut self.names, format!("#.class-field-{n}"));
+            let name = self.names.add("#.class-field-", &n.to_string());
             self.declare(
                 class_scope,
                 name,

@@ -11,18 +11,17 @@
 //!                     d >  k -> LdaContextSlot contexts[0].saved (or entry_ctx), slot, d-k
 //! ```
 
-use std::collections::HashMap;
-
 use ep9_bytecode::{
     ConstIndex, FeedbackSlot, FeedbackSlotKind, FunctionCode, FunctionMeta, HandlerKind, Label,
-    Register, RegisterList, RuntimeId, UnitString,
+    Register, RegisterList, RuntimeId, intern::IdMap,
 };
 use oxc_ast::ast::{
     ArrowFunctionExpression, BindingPattern, Class, FormalParameters, Function, Program, Statement,
 };
 use oxc_span::{GetSpan, Span};
 
-use super::regopt::{Emitter, Mark};
+use super::literal::Name;
+use super::regopt::{Emitter, GenScratch, Mark};
 use super::{CodegenError, Job, UnitCtx, new_builder};
 use crate::scope::{
     Binding, BindingId, BindingKind, BindingLocation, FrameSlot, FunctionInfo, FunctionKind,
@@ -98,7 +97,8 @@ pub(crate) struct FnGen<'a, 's> {
     pub(crate) chain_end: Option<Label>,
     /// Labels that wrap the next loop statement.
     pub(crate) pending_labels: Vec<&'a str>,
-    global_slots: HashMap<(FeedbackSlotKind, u32), FeedbackSlot>,
+    /// (slot kind, name constant) -> slot ([`FnGen::global_slot`]).
+    global_slots: IdMap,
     depth: u32,
     /// Start offsets of the statements and expressions being generated (innermost last): the
     /// default position of a throwing instruction (G10).
@@ -121,8 +121,25 @@ pub(crate) struct FnGen<'a, 's> {
 }
 
 impl<'a, 's> FnGen<'a, 's> {
-    pub(crate) fn new(cx: &'s UnitCtx<'s>, info: &'s FunctionInfo, meta: FunctionMeta) -> Self {
-        let mut b = new_builder(info, meta, cx.regopt);
+    pub(crate) fn new(
+        cx: &'s UnitCtx<'s>,
+        info: &'s FunctionInfo,
+        meta: FunctionMeta,
+        name: Option<Name<'a>>,
+    ) -> Self {
+        let mut b = new_builder(cx, info, meta);
+        if let Some(name) = name {
+            let id = match name {
+                Name::Text(t) => b.text_id(t),
+                Name::Id(id) => id,
+            };
+            b.set_name(id);
+        }
+        let GenScratch {
+            contexts,
+            spans,
+            global_slots,
+        } = b.take_generator();
         // Prologue code (context set-up, frame bindings) reports the function start.
         b.set_throw_position(Some(info.span.start));
         let entry_ctx = cx.needs_entry_ctx[info.id.index()].then(|| {
@@ -137,15 +154,15 @@ impl<'a, 's> FnGen<'a, 's> {
             b,
             jobs: Vec::new(),
             scope: info.outer_scope.unwrap_or(info.scope),
-            contexts: Vec::new(),
+            contexts,
             entry_ctx,
             control: Vec::new(),
             loop_depth: 0,
             chain_end: None,
             pending_labels: Vec::new(),
-            global_slots: HashMap::new(),
+            global_slots,
             depth: 0,
-            spans: Vec::new(),
+            spans,
             generator: None,
             last_stmt: u32::MAX,
             eval_annex_b: Vec::new(),
@@ -155,9 +172,15 @@ impl<'a, 's> FnGen<'a, 's> {
         }
     }
 
-    pub(crate) fn finish(self) -> Gen<(FunctionCode, Vec<Job<'a>>)> {
-        let code = self.b.finish().map_err(Box::new)?;
-        Ok((code, self.jobs))
+    pub(crate) fn finish(mut self) -> Gen<(FunctionCode, Vec<Job<'a>>)> {
+        self.b.give_generator(GenScratch {
+            contexts: self.contexts,
+            spans: self.spans,
+            global_slots: self.global_slots,
+        });
+        let (code, scratch) = self.b.finish_scratch();
+        self.cx.scratch.set(Some(scratch));
+        Ok((code.map_err(Box::new)?, self.jobs))
     }
 
     // ---- Errors, depth, positions ----
@@ -223,12 +246,19 @@ impl<'a, 's> FnGen<'a, 's> {
     // ---- Constants and slots ----
 
     pub(crate) fn str_const(&mut self, s: &str) -> ConstIndex {
-        self.b.string_constant(UnitString::new(s))
+        self.b.text_constant(s)
     }
 
     pub(crate) fn name_const(&mut self, n: NameId) -> ConstIndex {
-        let text = self.sa.name(n);
-        self.b.string_constant(UnitString::new(text))
+        self.b.text_constant(self.sa.name(n))
+    }
+
+    /// The constant of a function or class name.
+    pub(crate) fn fn_name_const(&mut self, name: Name<'_>) -> ConstIndex {
+        match name {
+            Name::Text(t) => self.b.text_constant(t),
+            Name::Id(id) => self.b.id_constant(id),
+        }
     }
 
     pub(crate) fn slot(&mut self, kind: FeedbackSlotKind) -> FeedbackSlot {
@@ -237,11 +267,12 @@ impl<'a, 's> FnGen<'a, 's> {
 
     /// One slot per (kind, name) for global loads and stores (V8 shares them per function).
     pub(crate) fn global_slot(&mut self, kind: FeedbackSlotKind, name: ConstIndex) -> FeedbackSlot {
-        if let Some(&s) = self.global_slots.get(&(kind, name.0)) {
-            return s;
+        let key = u64::from(kind as u8) << 32 | u64::from(name.0);
+        if let Some(s) = self.global_slots.get(key) {
+            return FeedbackSlot(s);
         }
         let s = self.b.feedback_slot(kind);
-        self.global_slots.insert((kind, name.0), s);
+        self.global_slots.insert(key, s.0);
         s
     }
 
@@ -1262,7 +1293,7 @@ impl<'a, 's> FnGen<'a, 's> {
     pub(crate) fn closure(
         &mut self,
         node: &'a Function<'a>,
-        name: Option<UnitString>,
+        name: Option<Name<'a>>,
     ) -> Gen<crate::scope::FunctionId> {
         if node.generator {
             self.check_generator(node.r#async, node.span)?;
@@ -1282,9 +1313,9 @@ impl<'a, 's> FnGen<'a, 's> {
 }
 
 /// The name a binding pattern gives to an anonymous function default value.
-pub(crate) fn pattern_name(p: &BindingPattern<'_>) -> Option<UnitString> {
+pub(crate) fn pattern_name<'a>(p: &BindingPattern<'a>) -> Option<Name<'a>> {
     match p {
-        BindingPattern::BindingIdentifier(id) => Some(UnitString::new(id.name.as_str())),
+        BindingPattern::BindingIdentifier(id) => Some(Name::Text(id.name.as_str())),
         _ => None,
     }
 }
