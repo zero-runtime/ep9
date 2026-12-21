@@ -7,12 +7,10 @@
 //! names of direct eval code are Dynamic, and its `this`, `new.target`, home object and callee
 //! are the caller's, looked up by name.
 
-use std::collections::HashMap;
-
 use super::collect::{Builder, EvalSite};
 use super::{
     BindingId, BindingKind, BindingLocation, ContextReason, EvalKind, FrameSlot, FunctionId,
-    ImplicitRef, NameId, RefId, RefKind, Resolution, ScopeId, ScopeKind,
+    ImplicitRef, NONE, NameId, RefId, RefKind, Resolution, ScopeId, ScopeKind,
 };
 use crate::bytecodegen::EVAL_RESULT;
 
@@ -30,17 +28,19 @@ impl Builder<'_> {
 
         // 1. A non-simple parameter list initializes its bindings left to right, so a default
         //    value that reads a later parameter throws (ECMA-262 IteratorBindingInitialization).
+        let base = self.fn_extra[f.index()].param_base;
         if !simple {
-            for &(b, end) in &self.fn_extra[f.index()].param_ends {
+            for &(b, end) in &self.param_ends[base..] {
                 let binding = &mut self.bindings[b.index()];
                 binding.tdz = true;
                 binding.init_pos = end;
             }
         }
+        self.param_ends.truncate(base);
 
         // 2. argumentsObjectNeeded (ECMA-262 FunctionDeclarationInstantiation steps 15-18).
         let mut needed = kind.may_have_arguments();
-        if needed && let Some(&b) = self.scope_extra[scope.index()].names.get(&self.n_arguments) {
+        if needed && let Some(b) = self.own(scope, self.n_arguments) {
             match self.bindings[b.index()].kind {
                 BindingKind::Parameter => needed = false,
                 // `var arguments` shares the binding with the arguments object.
@@ -61,7 +61,7 @@ impl Builder<'_> {
                     continue;
                 }
                 let name = self.bindings[b.index()].name;
-                if let Some(&p) = self.scope_extra[scope.index()].names.get(&name) {
+                if let Some(p) = self.own(scope, name) {
                     if self.bindings[p.index()].kind == BindingKind::Parameter {
                         self.bindings[b.index()].init_from = Some(p);
                     }
@@ -92,7 +92,7 @@ impl Builder<'_> {
         let name = self.bindings[b.index()].name;
         let info = &self.functions[f.index()];
         let (top, var_scope) = (info.scope, info.body_scope);
-        if let Some(&p) = self.scope_extra[top.index()].names.get(&name)
+        if let Some(p) = self.own(top, name)
             && self.bindings[p.index()].kind == BindingKind::Parameter
         {
             return;
@@ -104,7 +104,7 @@ impl Builder<'_> {
             .parent
             .expect("a block has a parent");
         loop {
-            if let Some(&other) = self.scope_extra[s.index()].names.get(&name) {
+            if let Some(other) = self.own(s, name) {
                 let conflict = match self.bindings[other.index()].kind {
                     BindingKind::Let
                     | BindingKind::Const
@@ -126,8 +126,8 @@ impl Builder<'_> {
                 .parent
                 .expect("the var scope is an ancestor");
         }
-        let var = match self.scope_extra[var_scope.index()].names.get(&name) {
-            Some(&v) => v,
+        let var = match self.own(var_scope, name) {
+            Some(v) => v,
             None => {
                 // Not a declaration site of its own: `declared_at` keeps the block binding.
                 let span = self.bindings[b.index()]
@@ -166,7 +166,7 @@ impl Builder<'_> {
     /// `.result` or one of its backups: the names that the completion-value rewrite (`eval.rs`,
     /// eval code and a completion Script) writes. No JS identifier can spell them.
     fn is_completion_name(&self, name: NameId) -> bool {
-        self.names[name.index()].starts_with(EVAL_RESULT)
+        self.names.get(name).starts_with(EVAL_RESULT)
     }
 
     /// A root binding for each completion name. Mutable, no TDZ, never an eval or global var.
@@ -176,7 +176,7 @@ impl Builder<'_> {
             let name = self.references[r].name;
             if !matches!(self.references[r].kind, RefKind::Identifier { .. })
                 || !self.is_completion_name(name)
-                || self.scope_extra[root.index()].names.contains_key(&name)
+                || self.own(root, name).is_some()
             {
                 continue;
             }
@@ -194,17 +194,14 @@ impl Builder<'_> {
         if matches!(
             self.scopes[scope.index()].kind,
             ScopeKind::Script | ScopeKind::Eval
-        ) || self.scope_extra[scope.index()]
-            .names
-            .contains_key(&self.n_eval_ext)
+        ) || self.own(scope, self.n_eval_ext).is_some()
         {
             return;
         }
         let b = self.declare(scope, self.n_eval_ext, BindingKind::EvalExt, None);
         let list = &mut self.scopes[scope.index()].bindings;
         debug_assert_eq!(list.last(), Some(&b), "declare appends the new binding");
-        list.pop();
-        list.insert(0, b);
+        list.last_to_front();
         self.bindings[b.index()].referenced = true;
     }
 
@@ -264,7 +261,7 @@ impl Builder<'_> {
         let mut s = from;
         let mut dynamic = false;
         loop {
-            if let Some(&b) = self.scope_extra[s.index()].names.get(&name)
+            if let Some(b) = self.own(s, name)
                 && !self.is_eval_var(b)
             {
                 return (Some(b), dynamic);
@@ -309,7 +306,7 @@ impl Builder<'_> {
         let mut s = from;
         loop {
             if !skip.contains(&s)
-                && let Some(&b) = self.scope_extra[s.index()].names.get(&name)
+                && let Some(b) = self.own(s, name)
             {
                 return (Some(b), false);
             }
@@ -478,12 +475,13 @@ impl Builder<'_> {
             info.arguments = used;
             info.mapped_arguments = used.is_some() && !info.strict && info.simple_params;
         }
-        let mut param_slot: HashMap<BindingId, u32> = HashMap::new();
+        // Per binding: its place in a simple parameter list, or NONE.
+        let mut param_slot = vec![NONE; self.bindings.len()];
         for info in &self.functions {
             if info.simple_params {
                 for (i, p) in info.params.iter().enumerate() {
                     if let Some(b) = p.binding {
-                        param_slot.insert(b, u32::try_from(i).expect("few parameters"));
+                        param_slot[b.index()] = u32::try_from(i).expect("few parameters");
                     }
                 }
             }
@@ -522,7 +520,7 @@ impl Builder<'_> {
     fn place(
         &mut self,
         b: BindingId,
-        param_slot: &HashMap<BindingId, u32>,
+        param_slot: &[u32],
     ) -> (BindingLocation, Option<ContextReason>) {
         use BindingKind as K;
         if self.is_eval_var(b) {
@@ -583,9 +581,9 @@ impl Builder<'_> {
             return (BindingLocation::Context { scope: s, slot }, reason);
         }
         let location = match kind {
-            K::Parameter if simple => match param_slot.get(&b) {
-                Some(&i) => BindingLocation::Parameter(i),
-                None => self.register(fid),
+            K::Parameter if simple => match param_slot[b.index()] {
+                NONE => self.register(fid),
+                i => BindingLocation::Parameter(i),
             },
             K::This if !derived => BindingLocation::Frame(FrameSlot::Receiver),
             K::NewTarget => BindingLocation::Frame(FrameSlot::NewTarget),

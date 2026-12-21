@@ -1296,13 +1296,13 @@ ep9_vm::PropertyDescriptor :: impl<'s> core::default::Default for PropertyDescri
 ep9_vm::PropertyDescriptor :: impl<'s> core::fmt::Debug for PropertyDescriptor<'s>
 ep9_vm::PropertyDescriptor :: impl<'s> core::marker::Copy for PropertyDescriptor<'s>
 ep9_vm::PropertyDescriptor :: struct PropertyDescriptor<'s> {}
+ep9_vm::RangeRegistry :: impl !core::marker::Sync for RangeRegistry (auto)
 ep9_vm::RangeRegistry :: impl CodeRegistry for RangeRegistry
 ep9_vm::RangeRegistry :: impl RangeRegistry
 ep9_vm::RangeRegistry :: impl RangeRegistry :: fn new() -> RangeRegistry
 ep9_vm::RangeRegistry :: impl core::default::Default for RangeRegistry
 ep9_vm::RangeRegistry :: impl core::fmt::Debug for RangeRegistry
 ep9_vm::RangeRegistry :: impl core::marker::Send for RangeRegistry (auto)
-ep9_vm::RangeRegistry :: impl core::marker::Sync for RangeRegistry (auto)
 ep9_vm::RangeRegistry :: struct RangeRegistry { .. }
 ep9_vm::RegistryError :: enum RegistryError
 ep9_vm::RegistryError :: impl core::clone::Clone for RegistryError

@@ -2,8 +2,8 @@
 //!
 //! ```text
 //! VerifiedUnit --load--> LoadedUnit (boxed, never freed while the isolate lives)
-//!                          strings:  [Slot]       unit string table as atoms         (root range)
-//!                          consts:   [[Slot]]     constant pool per function          (root ranges)
+//!                          slots:    [Slot]       unit string table as atoms, then the
+//!                                                 constant pool of each function     (root range)
 //!                          infos:    [FunctionInfo] { dispatch slot, code, counts, consts, unit }
 //!                          feedback: UnitFeedback  per-function feedback (H16, lazy)
 //!                          context_scopes: [ContextScope] { unit, scope } per unit scope (C5)
@@ -19,11 +19,11 @@
 use core::{cell::OnceCell, ptr::NonNull};
 
 use ep9_bytecode::{Constant, EvalContext, LineTable, Oddball, Scope, VerifiedUnit};
-use ep9_heap::{RootId, RootStrength, Slot};
+use ep9_heap::{RootStrength, Slot};
 use ep9_value::Value;
 
 use crate::atoms;
-use crate::dispatch::{CodeEntry, CodeRegistry, DispatchKind};
+use crate::dispatch::{CodeEntry, DispatchKind};
 use crate::feedback::UnitFeedback;
 use crate::frame::{FALSE, HOLE, NULL, TRUE, UNDEFINED, int32_bits};
 use crate::runtime::{Runtime, val};
@@ -113,9 +113,9 @@ pub(crate) struct LoadedUnit {
     pub script_or_module: Option<crate::module::EvalReferrer>,
     /// Lone surrogates of the source ([`LoneUnit`] names the units); set after the push.
     pub lone: OnceCell<std::rc::Rc<[LoneUnit]>>,
-    strings: Box<[Slot]>,
-    consts: Box<[Box<[Slot]>]>,
-    roots: Vec<RootId>,
+    /// The unit strings, then the constant pool of each function, in function id order: one
+    /// strong root range.
+    slots: Box<[Slot]>,
     lines: OnceCell<LineTable>,
     /// (A1 EVAL-LAZY) The record of a lazy eval unit (its functions other than 0
     /// are stubs with the `LAZY` slot kind, `lazy_eval.rs`); set once, at the load.
@@ -129,19 +129,20 @@ pub(crate) struct LoadedUnit {
 impl LoadedUnit {
     /// Loads `unit`: materializes strings and constants (GC points; everything is rooted
     /// before the first allocation), builds function infos and registers bytecode ranges.
+    ///
+    /// ```text
+    /// slots   string 0 .. string s-1 | constants of function 0 | of function 1 | ...
+    ///                                  ^ FunctionInfo::consts    ^
+    /// ```
     pub fn load(rt: &Runtime, unit: VerifiedUnit, file: String, index: u32) -> Box<LoadedUnit> {
-        let undefined = || Slot::new(Value::UNDEFINED);
+        let constants: usize = unit.functions.iter().map(|f| f.constants.len()).sum();
         let feedback = UnitFeedback::new(rt, unit.functions.len());
         let mut lu = Box::new(LoadedUnit {
             index,
             file,
-            strings: (0..unit.strings.len()).map(|_| undefined()).collect(),
-            consts: unit
-                .functions
-                .iter()
-                .map(|f| (0..f.constants.len()).map(|_| undefined()).collect())
+            slots: (0..unit.strings.len() + constants)
+                .map(|_| Slot::new(Value::UNDEFINED))
                 .collect(),
-            roots: Vec::with_capacity(1 + unit.functions.len()),
             unit,
             infos: Box::new([]),
             context_scopes: Box::new([]),
@@ -155,22 +156,14 @@ impl LoadedUnit {
             lazy: OnceCell::new(),
             lazy_twin: None,
         });
-        // SAFETY: the slices live in boxes that the LoadedUnit owns. LoadedUnit has no Drop and
-        // nothing removes these ranges (`roots` only records the ids). The Runtime keeps every
-        // LoadedUnit until it drops (`Runtime::units` only grows), and it declares `heap`
-        // before `units`, so the heap and its range table drop before the boxes. The slices
-        // hold `undefined` now and Value bits later (never 0).
+        // SAFETY: the slice lives in a box that the LoadedUnit owns. LoadedUnit has no Drop and
+        // nothing removes this range or replaces the box. The Runtime keeps every LoadedUnit
+        // until it drops (`Runtime::units` only grows), and it declares `heap` before `units`,
+        // so the heap and its range table drop before the box. The slice holds `undefined` now
+        // and Value bits later (never 0).
         unsafe {
-            let id = rt
-                .heap
-                .add_root_range(NonNull::from(&lu.strings[..]), RootStrength::Strong);
-            lu.roots.push(id);
-            for c in lu.consts.iter() {
-                let id = rt
-                    .heap
-                    .add_root_range(NonNull::from(&c[..]), RootStrength::Strong);
-                lu.roots.push(id);
-            }
+            rt.heap
+                .add_root_range(NonNull::from(&lu.slots[..]), RootStrength::Strong);
         }
         // Every unit string is an atom (H19): one cell per text in the isolate, so a name
         // from two units, or from a unit and ToPropertyKey, is one key (bits compare).
@@ -179,17 +172,18 @@ impl LoadedUnit {
                 ep9_bytecode::UnitString::Latin1(b) => atoms::intern_latin1(rt, b),
                 ep9_bytecode::UnitString::Utf16(u) => atoms::intern_utf16(rt, u),
             };
-            lu.strings[i].init(val(b));
+            lu.slots[i].init(val(b));
         }
-        for (fi, f) in lu.unit.functions.iter().enumerate() {
+        let mut pool = lu.unit.strings.len();
+        for f in &lu.unit.functions {
             for (k, c) in f.constants.iter().enumerate() {
                 let b = match c {
                     Constant::Number(n) => Value::number(n.value()).to_bits(),
-                    Constant::String(id) => lu.strings[id.index()].bits(),
+                    Constant::String(id) => lu.string(id.index()),
                     // A literal: no size check (`load` cannot throw). A literal above MAX_BITS
                     // loads; a result above MAX_BITS throws (`bigint::from_result`). GC
-                    // point: every const slot is a strong root range and holds undefined or a
-                    // Value before the first allocation (above).
+                    // point: every const slot is in a strong root range and holds undefined or
+                    // a Value before the first allocation (above).
                     Constant::BigInt(c) => crate::bigint::alloc_literal(rt, c.negative, &c.limbs),
                     Constant::Oddball(o) => match o {
                         Oddball::Undefined => UNDEFINED,
@@ -200,14 +194,16 @@ impl LoadedUnit {
                     },
                     _ => int32_bits(k as i32),
                 };
-                lu.consts[fi][k].init(val(b));
+                lu.slots[pool + k].init(val(b));
             }
+            pool += f.constants.len();
         }
         // A raw pointer straight from the box (`&raw const`, no shared reborrow): the writes to
         // `lu.infos` and `lu.context_scopes` below go through the box, and a `&*lu` pointer would
         // be frozen and lose its permission at the first one (Miri, Tree Borrows).
         // `object::context_scope` later makes a `&LoadedUnit` from it.
         let unit_ptr: *const LoadedUnit = &raw const *lu;
+        let mut pool = lu.unit.strings.len();
         let infos: Box<[FunctionInfo]> = lu
             .unit
             .functions
@@ -217,13 +213,16 @@ impl LoadedUnit {
                 let name = f
                     .name
                     .map(|id| match &lu.unit.strings[id.index()] {
-                        ep9_bytecode::UnitString::Latin1(b) => {
-                            b.iter().map(|&c| char::from(c)).collect()
-                        }
+                        ep9_bytecode::UnitString::Latin1(b) => match core::str::from_utf8(b) {
+                            Ok(s) if b.is_ascii() => s.to_owned(),
+                            _ => b.iter().map(|&c| char::from(c)).collect(),
+                        },
                         ep9_bytecode::UnitString::Utf16(u) => String::from_utf16_lossy(u),
                     })
                     .unwrap_or_default();
-                FunctionInfo::bytecode(f, i as u32, lu.consts[i].as_ptr(), unit_ptr, name)
+                let consts = &lu.slots[pool..pool + f.constants.len()];
+                pool += consts.len();
+                FunctionInfo::bytecode(f, i as u32, consts.as_ptr(), unit_ptr, name)
             })
             .collect();
         lu.infos = infos;
@@ -239,22 +238,20 @@ impl LoadedUnit {
             })
             .collect();
         lu.context_scopes = scopes;
-        let mut reg = rt.registry.borrow_mut();
-        for info in lu.infos.iter() {
-            // Empty bytecode never verifies, so len >= 1.
-            let _ = reg.register(CodeEntry {
-                kind: DispatchKind::Interp,
-                start: info.code.addr(),
-                len: info.code_len as usize,
-                function: core::ptr::from_ref(info).addr(),
-            });
-        }
+        let entries = lu.infos.iter().map(|info| CodeEntry {
+            kind: DispatchKind::Interp,
+            start: info.code.addr(),
+            // Empty bytecode never verifies, so this is 1 or more.
+            len: info.code_len as usize,
+            function: core::ptr::from_ref(info).addr(),
+        });
+        rt.registry.borrow_mut().register_unit(entries);
         lu
     }
 
     /// The heap string for unit string `id`.
     pub fn string(&self, id: usize) -> u64 {
-        self.strings[id].bits()
+        self.slots[..self.unit.strings.len()][id].bits()
     }
 
     /// 1-based line and UTF-16 column of a UTF-8 source offset, if the unit embeds source.

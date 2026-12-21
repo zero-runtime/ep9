@@ -25,6 +25,7 @@ mod decode;
 mod disasm;
 mod eval_context;
 mod feedback;
+pub mod intern;
 mod opcodes;
 mod operand;
 mod positions;
@@ -35,8 +36,8 @@ mod unit;
 mod verify;
 
 pub use builder::{
-    BuildError, FunctionBuilder, FunctionCode, FunctionMeta, IntoOperand, Label, PendingOperand,
-    RegisterMark, UnitBuilder, UnitOptions,
+    BuildError, BuilderScratch, FunctionBuilder, FunctionCode, FunctionMeta, IntoOperand, Label,
+    PendingOperand, RegisterMark, TextId, UnitBuilder, UnitOptions,
 };
 pub use decode::{DecodeError, Instruction, Instructions, decode_at, read_operand};
 pub use disasm::{disassemble, disassemble_function, instruction_text};

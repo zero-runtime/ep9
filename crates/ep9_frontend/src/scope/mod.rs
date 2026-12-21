@@ -97,6 +97,103 @@ define_id!(
     NameId
 );
 
+/// The texts of the names, one after the other in one string.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Names {
+    text: String,
+    /// Per name: the end of its text.
+    ends: Vec<u32>,
+}
+
+impl Names {
+    /// A new name. The text is `prefix`, then `text`.
+    fn add(&mut self, prefix: &str, text: &str) -> NameId {
+        let id = NameId::of(self.ends.len());
+        self.text.push_str(prefix);
+        self.text.push_str(text);
+        let end = u32::try_from(self.text.len()).expect("less than 4 GiB of names");
+        self.ends.push(end);
+        id
+    }
+
+    fn get(&self, id: NameId) -> &str {
+        let i = id.index();
+        let start = if i == 0 { 0 } else { self.ends[i - 1] };
+        &self.text[start as usize..self.ends[i] as usize]
+    }
+}
+
+/// The bindings of a scope, a slice. Most scopes have a few: those need no allocation.
+#[derive(Clone, Debug)]
+pub struct BindingList(List);
+
+#[derive(Clone, Debug)]
+enum List {
+    Few(u8, [BindingId; BindingList::FEW]),
+    Many(Vec<BindingId>),
+}
+
+impl BindingList {
+    /// With 5 the list is as large as a `Vec` and one word.
+    const FEW: usize = 5;
+
+    const fn new() -> Self {
+        Self(List::Few(0, [BindingId(0); Self::FEW]))
+    }
+
+    fn push(&mut self, b: BindingId) {
+        match &mut self.0 {
+            List::Few(n, few) if usize::from(*n) < Self::FEW => {
+                few[usize::from(*n)] = b;
+                *n += 1;
+            }
+            List::Few(_, few) => {
+                let mut many = Vec::with_capacity(4 * Self::FEW);
+                many.extend_from_slice(few);
+                many.push(b);
+                self.0 = List::Many(many);
+            }
+            List::Many(many) => many.push(b),
+        }
+    }
+
+    /// Moves the last binding to the front.
+    fn last_to_front(&mut self) {
+        match &mut self.0 {
+            List::Few(n, few) => few[..usize::from(*n)].rotate_right(1),
+            List::Many(many) => many.rotate_right(1),
+        }
+    }
+}
+
+impl std::ops::Deref for BindingList {
+    type Target = [BindingId];
+
+    fn deref(&self) -> &[BindingId] {
+        match &self.0 {
+            List::Few(n, few) => &few[..usize::from(*n)],
+            List::Many(many) => many,
+        }
+    }
+}
+
+impl<'a> IntoIterator for &'a BindingList {
+    type Item = &'a BindingId;
+    type IntoIter = std::slice::Iter<'a, BindingId>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl PartialEq for BindingList {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+impl Eq for BindingList {}
+
 /// What kind of code a function is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FunctionKind {
@@ -350,9 +447,9 @@ pub struct ScopeInfo {
     /// Strict mode.
     pub strict: bool,
     /// Bindings in declaration order.
-    pub bindings: Vec<BindingId>,
+    pub bindings: BindingList,
     /// Context slot `i` holds `context_slots[i]`.
-    pub context_slots: Vec<BindingId>,
+    pub context_slots: BindingList,
     /// BytecodeGen pushes a context when it enters this scope.
     pub needs_context: bool,
     /// A sloppy direct eval can add `var` bindings to this scope at run time. In a function
@@ -642,7 +739,7 @@ pub(crate) enum ImplicitRef {
 /// All ids index the vectors. The same source and options always give an equal value (H2).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScopeAnalysis {
-    names: Vec<Box<str>>,
+    names: Names,
     functions: Vec<FunctionInfo>,
     scopes: Vec<ScopeInfo>,
     bindings: Vec<Binding>,
@@ -745,7 +842,7 @@ impl ScopeAnalysis {
     /// The text of a name.
     #[must_use]
     pub fn name(&self, id: NameId) -> &str {
-        &self.names[id.index()]
+        self.names.get(id)
     }
 
     /// One function.

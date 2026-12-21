@@ -33,7 +33,7 @@
 //! Callers: `class.rs` (definition, element checks), `func.rs` (`gen_function`,
 //! `gen_default_constructor`) and `expr.rs` (`super_call`).
 
-use ep9_bytecode::{FeedbackSlotKind, Register, RuntimeId, UnitString};
+use ep9_bytecode::{FeedbackSlotKind, Register, RuntimeId};
 use oxc_ast::ast::{
     AccessorProperty, Class, ClassElement, MethodDefinition, MethodDefinitionKind,
     MethodDefinitionType, PrivateIdentifier, PropertyDefinition, PropertyDefinitionType,
@@ -43,7 +43,7 @@ use oxc_span::GetSpan;
 
 use super::Job;
 use super::func::{FnGen, Gen};
-use super::literal::{self, PropertyName};
+use super::literal::{self, Name};
 use crate::scope::{
     BindingId, BindingKind, ClassInfo, FunctionId, FunctionKind, PrivateKind, Reference,
     Resolution, SYNTHETIC, ScopeId,
@@ -154,7 +154,7 @@ impl<'a> FnGen<'a, '_> {
         &mut self,
         c: &'a Class<'a>,
         scope: ScopeId,
-        class_name: Option<&UnitString>,
+        class_name: Option<Name<'a>>,
     ) -> Gen {
         for &b in &self.sa.scope(scope).bindings {
             let binding = self.binding(b);
@@ -174,8 +174,7 @@ impl<'a> FnGen<'a, '_> {
             let m = self.mark();
             let r = self.temp();
             let k = if name.starts_with(SYNTHETIC) {
-                let description = class_name.cloned().unwrap_or_else(|| UnitString::new(""));
-                self.b.string_constant(description)
+                self.fn_name_const(class_name.unwrap_or(Name::Text("")))
             } else {
                 self.str_const(name)
             };
@@ -202,7 +201,8 @@ impl<'a> FnGen<'a, '_> {
             MethodDefinitionKind::Set => (format!("set {key}"), self.setter_binding(b)?),
             _ => (key, b),
         };
-        let fid = self.closure(&md.value, Some(UnitString::new(&name)))?;
+        let name = self.b.text_id(&name);
+        let fid = self.closure(&md.value, Some(Name::Id(name)))?;
         self.create_closure(fid);
         self.set_home_object(fid, home);
         self.store_binding_init(slot);
@@ -216,9 +216,9 @@ impl<'a> FnGen<'a, '_> {
         p: &'a PropertyDefinition<'a>,
         b: BindingId,
     ) -> Gen {
-        match literal::property_name(&p.key) {
-            Some(PropertyName::Static(name)) => {
-                let k = self.b.string_constant(name);
+        match literal::property_name(&p.key, &mut self.b) {
+            Some(name) => {
+                let k = self.b.id_constant(name);
                 self.b.lda_constant(k);
             }
             None => self.key_to_name(&p.key)?,
@@ -442,7 +442,7 @@ impl<'a> FnGen<'a, '_> {
     ) -> Gen {
         let m = self.mark();
         let at = p.key.span().start;
-        let value = |g: &mut Self, name: Option<UnitString>| -> Gen {
+        let value = |g: &mut Self, name: Option<Name<'a>>| -> Gen {
             match &p.value {
                 Some(v) => g.named_value(v, name),
                 None => {
@@ -456,16 +456,18 @@ impl<'a> FnGen<'a, '_> {
             let key = self.temp();
             self.load_binding_here(b, false);
             self.b.star(key);
-            value(self, Some(UnitString::new(&format!("#{}", id.name))))?;
+            let name = self.b.text_id(&format!("#{}", id.name));
+            value(self, Some(Name::Id(name)))?;
             let s = self.slot(FeedbackSlotKind::DefineKeyedOwn);
             self.expr_pos(at);
             self.b
                 .define_keyed_own_property(this, key, DEFINE_PRIVATE, s);
-        } else if let (false, Some(PropertyName::Static(name))) =
-            (p.key.is_computed(), literal::property_name(&p.key))
-        {
-            value(self, Some(name.clone()))?;
-            let k = self.b.string_constant(name);
+        } else if let (false, Some(name)) = (
+            p.key.is_computed(),
+            literal::property_name(&p.key, &mut self.b),
+        ) {
+            value(self, Some(Name::Id(name)))?;
+            let k = self.b.id_constant(name);
             let s = self.slot(FeedbackSlotKind::DefineNamedOwn);
             self.expr_pos(at);
             self.b.define_named_own_property(this, k, s);

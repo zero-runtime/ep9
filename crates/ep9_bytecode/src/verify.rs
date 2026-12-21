@@ -27,9 +27,9 @@
 //! context chain (only a unit-wide bound is checked), module cell indices (only "not 0" is
 //! checked), register initialization.
 
-use crate::decode::{DecodeError, Instruction, Instructions};
+use crate::decode::{DecodeError, decode_at};
 use crate::feedback::{RuntimeId, TypeOfLiteral};
-use crate::opcodes::{Opcode, OpcodeFlags};
+use crate::opcodes::{MAX_OPERANDS, OPCODE_COUNT, OPCODES, Opcode, OpcodeFlags};
 use crate::operand::{ConstOperand, OperandKind, OperandParam, OperandScale, Register};
 use crate::sha256::sha256;
 use crate::unit::{
@@ -157,6 +157,21 @@ pub fn verify(unit: CompiledUnit) -> Result<VerifiedUnit, VerifyError> {
 
 /// Verifies `unit` in place.
 pub fn verify_ref(unit: &CompiledUnit) -> Result<(), VerifyError> {
+    verify_unit(unit, None)
+}
+
+/// [`verify`] for the unit builder: `source_hash` is the SHA-256 that the builder took of the
+/// text that it put into `unit`, so the text is not hashed again. Every check is the same.
+pub(crate) fn verify_built(
+    unit: CompiledUnit,
+    source_hash: &[u8; 32],
+) -> Result<VerifiedUnit, VerifyError> {
+    verify_unit(&unit, Some(source_hash))?;
+    Ok(VerifiedUnit(unit))
+}
+
+/// `source_hash`: the hash of `unit.source`, if the caller has it.
+fn verify_unit(unit: &CompiledUnit, source_hash: Option<&[u8; 32]>) -> Result<(), VerifyError> {
     let h = &unit.header;
     if unit.functions.is_empty() {
         return unit_err(VerifyErrorKind::NoFunctions);
@@ -165,7 +180,8 @@ pub fn verify_ref(unit: &CompiledUnit) -> Result<(), VerifyError> {
         return unit_err(VerifyErrorKind::Strictness);
     }
     if let Some(src) = &unit.source
-        && (src.len() != h.source_len as usize || sha256(src.as_bytes()) != h.source_hash)
+        && (src.len() != h.source_len as usize
+            || source_hash.map_or_else(|| sha256(src.as_bytes()), |known| *known) != h.source_hash)
     {
         return unit_err(VerifyErrorKind::Source);
     }
@@ -244,8 +260,9 @@ pub fn verify_ref(unit: &CompiledUnit) -> Result<(), VerifyError> {
         }
     }
     // Function bodies, after the whole tree is known to be valid.
+    let mut scan = Scan::default();
     for (i, f) in unit.functions.iter().enumerate() {
-        verify_function(unit, i as u32, f, max_ctx_slots)?;
+        verify_function(unit, i as u32, f, max_ctx_slots, &mut scan)?;
     }
     verify_module_records(unit)
 }
@@ -360,11 +377,291 @@ impl Ctx<'_> {
     }
 }
 
+/// The checks of one operand, from the opcode table ([`CHECKS`]).
+#[derive(Clone, Copy)]
+struct Check {
+    kind: OperandKind,
+    param: OperandParam,
+    signed: bool,
+    /// Per scale: how to read it.
+    read: [Read; 3],
+}
+
+/// Reads an operand of 1, 2 or 4 bytes as the low bytes of a word.
+#[derive(Clone, Copy)]
+struct Read {
+    /// Its place from the first byte of the instruction.
+    at: u8,
+    /// The bits of the word above it.
+    shift: u8,
+}
+
+/// One opcode.
+#[derive(Clone, Copy)]
+struct Checks {
+    opcode: Opcode,
+    flags: OpcodeFlags,
+    /// The size with no prefix; 0 for a prefix.
+    size: u8,
+    count: u8,
+    /// The opcode uses the arguments or `new.target` of the frame.
+    frame: bool,
+    /// [`Operands::check_rule`] has a rule for the opcode.
+    rule: bool,
+    operands: [Check; MAX_OPERANDS],
+}
+
+/// Per opcode, next to each other: the scan of a function reads no other part of the opcode
+/// table.
+static CHECKS: [Checks; OPCODE_COUNT] = {
+    const NONE: Check = Check {
+        kind: OperandKind::Imm,
+        param: OperandParam::None,
+        signed: false,
+        read: [Read { at: 0, shift: 0 }; 3],
+    };
+    let scales = [
+        OperandScale::Single,
+        OperandScale::Wide,
+        OperandScale::ExtraWide,
+    ];
+    let mut t = [Checks {
+        opcode: OPCODES[0].opcode,
+        flags: OPCODES[0].flags,
+        size: 0,
+        count: 0,
+        frame: false,
+        rule: false,
+        operands: [NONE; MAX_OPERANDS],
+    }; OPCODE_COUNT];
+    let mut op = 0;
+    while op < OPCODE_COUNT {
+        let info = &OPCODES[op];
+        let c = &mut t[op];
+        c.opcode = info.opcode;
+        c.flags = info.flags;
+        c.frame = matches!(
+            info.opcode,
+            Opcode::CreateMappedArguments
+                | Opcode::CreateUnmappedArguments
+                | Opcode::CreateRestParameter
+                | Opcode::LdaNewTarget
+        );
+        c.rule = matches!(
+            info.opcode,
+            Opcode::CreateFunctionContext
+                | Opcode::CreateEvalContext
+                | Opcode::CreateMappedArguments
+                | Opcode::JumpLoop
+        );
+        if info.opcode.prefix_scale().is_none() {
+            let size = info.size(OperandScale::Single);
+            assert!(size < 256);
+            c.size = size as u8;
+        }
+        c.count = info.operands.len() as u8;
+        let mut k = 0;
+        while k < info.operands.len() {
+            let kind = info.operands[k].kind;
+            c.operands[k].kind = kind;
+            c.operands[k].param = info.operands[k].param;
+            c.operands[k].signed = kind.is_signed();
+            let mut i = 0;
+            while i < 3 {
+                let prefix = if i == 0 { 0 } else { 1 };
+                let at = prefix + info.operand_offset(k, scales[i]);
+                assert!(at < 256);
+                c.operands[k].read[i] = Read {
+                    at: at as u8,
+                    shift: 32 - 8 * kind.size(scales[i]) as u8,
+                };
+                i += 1;
+            }
+            k += 1;
+        }
+        op += 1;
+    }
+    t
+};
+
+/// An instruction of the scan: it decodes.
+#[derive(Clone, Copy)]
+struct Scanned<'a> {
+    code: &'a [u8],
+    at: u32,
+    scale: OperandScale,
+    checks: &'static Checks,
+}
+
+impl<'a> Scanned<'a> {
+    /// The instruction at `at`, which is in the code, and its size. The usual one has no prefix;
+    /// [`decode_at`] has the rules for the others and the errors.
+    #[inline(always)]
+    fn decode(code: &'a [u8], at: u32) -> Result<(Self, u32), DecodeError> {
+        let start = at as usize;
+        if let Some(checks) = CHECKS.get(usize::from(code[start]))
+            && checks.size != 0
+            && start + usize::from(checks.size) <= code.len()
+        {
+            let scale = OperandScale::Single;
+            let insn = Self {
+                code,
+                at,
+                scale,
+                checks,
+            };
+            return Ok((insn, u32::from(checks.size)));
+        }
+        let insn = decode_at(code, at)?;
+        let scanned = Self {
+            code,
+            at,
+            scale: insn.scale,
+            checks: &CHECKS[insn.opcode as usize],
+        };
+        Ok((scanned, insn.size()))
+    }
+
+    /// The value of operand `k`, as [`Instruction::operand`](crate::Instruction::operand) gives.
+    #[inline(always)]
+    fn operand(&self, k: usize) -> i64 {
+        self.read(&self.checks.operands[k])
+    }
+
+    #[inline(always)]
+    fn read(&self, op: &Check) -> i64 {
+        let Read { at, shift } = op.read[self.scale.index()];
+        let at = self.at as usize + usize::from(at);
+        let word = match self.code.get(at..at + 4) {
+            Some(b) => u32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+            None => self.last_word(at),
+        };
+        let top = word << shift;
+        if op.signed {
+            i64::from(top as i32 >> shift)
+        } else {
+            i64::from(top >> shift)
+        }
+    }
+
+    /// The word at `at` in the last bytes of the code.
+    #[cold]
+    fn last_word(&self, at: usize) -> u32 {
+        let bytes = self.code[at..].iter().rev();
+        bytes.fold(0, |w, &b| w << 8 | u32::from(b))
+    }
+
+    /// The smallest scale that its operands fit in.
+    #[cold]
+    fn required_scale(&self) -> OperandScale {
+        let mut s = OperandScale::Single;
+        let count = usize::from(self.checks.count);
+        for op in &self.checks.operands[..count] {
+            if !op.kind.is_scalable() {
+                continue;
+            }
+            let v = self.read(op);
+            let need = if op.signed {
+                OperandScale::for_signed(v as i32)
+            } else {
+                OperandScale::for_unsigned(v as u32)
+            };
+            s = s.max(need);
+        }
+        s
+    }
+}
+
+/// What the scan of a function collects. The functions of a unit use the same buffers.
+#[derive(Default)]
+struct Scan {
+    starts: Starts,
+    /// The jump targets, in code order. Which offsets are instruction starts is known at the end
+    /// of the scan.
+    targets: Vec<Target>,
+}
+
+/// The offsets at which an instruction starts: one bit per byte of code.
+#[derive(Default)]
+struct Starts {
+    bits: Vec<u64>,
+    len: usize,
+}
+
+impl Starts {
+    fn reset(&mut self, len: usize) {
+        self.bits.clear();
+        self.bits.resize(len.div_ceil(64), 0);
+        self.len = len;
+    }
+
+    #[inline]
+    fn mark(&mut self, at: u32) {
+        self.bits[at as usize / 64] |= 1 << (at % 64);
+    }
+
+    #[inline]
+    fn has(&self, at: i64) -> bool {
+        // A negative offset is above every length.
+        let at = at as u64;
+        at < self.len as u64 && self.bits[at as usize / 64] >> (at % 64) & 1 != 0
+    }
+}
+
+/// Where the instruction at `at` goes.
+struct Target {
+    at: u32,
+    to: To,
+}
+
+enum To {
+    /// Operand `operand` is a jump to this offset.
+    Offset { to: i64, operand: usize },
+    /// Every entry of the jump table at this constant.
+    Table { constant: usize },
+}
+
+impl Target {
+    /// Its place is an instruction start (each place of a table: a later one).
+    fn check(&self, f: &Function, starts: &Starts) -> Result<(), VerifyErrorKind> {
+        match self.to {
+            To::Offset { to, operand } => {
+                if !starts.has(to) {
+                    return Err(VerifyErrorKind::Jump(operand));
+                }
+            }
+            To::Table { constant } => {
+                let Constant::JumpTable(t) = &f.constants[constant] else {
+                    unreachable!("checked by the scan")
+                };
+                let bad = |&e: &u32| e == 0 || !starts.has(i64::from(self.at) + i64::from(e));
+                if let Some(j) = t.iter().position(bad) {
+                    return Err(VerifyErrorKind::JumpTable(j));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The checks of one function, in the order of their errors:
+///
+/// ```text
+/// 1. the metadata, the constants
+/// 2. every instruction: it decodes, it may be here, its scale is minimal
+/// 3. the last instruction does not fall through
+/// 4. every instruction: its operands
+/// 5. the handlers, the positions, the mapped parameters
+/// ```
+///
+/// One scan does 2 and 4. An error of 4 waits until 2 and 3 are done, and until the jump targets
+/// before it are checked: the error is the same as with one pass per line.
 fn verify_function(
     unit: &CompiledUnit,
     id: u32,
     f: &Function,
     max_ctx_slots: u64,
+    scan: &mut Scan,
 ) -> Result<(), VerifyError> {
     let cx = Ctx { unit, func: f, id };
     // Metadata.
@@ -398,72 +695,115 @@ fn verify_function(
     }
     verify_constants(&cx)?;
 
-    // Pass 1: decode, mark instruction starts, check prefixes and opcodes.
     let len = f.bytecode.len();
-    let mut starts = vec![false; len];
-    // A capacity hint (about 2-3 bytes per instruction), capped so that a unit that fails
-    // to decode early cannot make a large reservation first.
-    let mut insns: Vec<Instruction<'_>> = Vec::with_capacity((len / 2 + 1).min(1 << 16));
-    for r in Instructions::new(&f.bytecode) {
-        let insn = match r {
+    let Scan { starts, targets } = scan;
+    starts.reset(len);
+    targets.clear();
+    let mut operands = Operands {
+        cx: &cx,
+        max_ctx_slots,
+        max_ctx_depth: unit.scopes.len() as u64,
+        targets,
+        mapped_scope: f.mapped_parameters.as_ref().map(|m| m.scope),
+        mapped_ok: false,
+        has_mapped_args: false,
+    };
+    // H02 F10: generator opcodes only in generator and async functions.
+    let resumable =
+        f.flags.contains(FunctionFlags::GENERATOR) || f.flags.contains(FunctionFlags::ASYNC);
+    let special = OpcodeFlags::RESERVED.0 | OpcodeFlags::GENERATOR.0;
+    let mut last = (0, OpcodeFlags::default());
+    let mut operand_error = None;
+    let code = &f.bytecode[..];
+    let mut at = 0;
+    while (at as usize) < len {
+        let (insn, size) = match Scanned::decode(code, at) {
             Ok(i) => i,
-            Err((at, e)) => return cx.err(Some(at), VerifyErrorKind::Decode(e)),
+            Err(e) => return cx.err(Some(at), VerifyErrorKind::Decode(e)),
         };
-        let info = insn.opcode.info();
-        if info.flags.contains(OpcodeFlags::RESERVED) {
-            return cx.err(
-                Some(insn.offset),
-                VerifyErrorKind::ReservedOpcode(insn.opcode),
-            );
+        let &Checks { opcode, flags, .. } = insn.checks;
+        if flags.0 & special != 0 {
+            if flags.contains(OpcodeFlags::RESERVED) {
+                return cx.err(Some(at), VerifyErrorKind::ReservedOpcode(opcode));
+            }
+            if !resumable {
+                return cx.err(Some(at), VerifyErrorKind::GeneratorOpcode(opcode));
+            }
         }
-        // H02 F10: generator opcodes only in generator and async functions.
-        if info.flags.contains(OpcodeFlags::GENERATOR)
-            && !f.flags.contains(FunctionFlags::GENERATOR)
-            && !f.flags.contains(FunctionFlags::ASYNC)
-        {
-            return cx.err(
-                Some(insn.offset),
-                VerifyErrorKind::GeneratorOpcode(insn.opcode),
-            );
+        if insn.scale != OperandScale::Single && insn.required_scale() < insn.scale {
+            return cx.err(Some(at), VerifyErrorKind::NonMinimalScale);
         }
-        if insn.scale != OperandScale::Single && required_scale(&insn) < insn.scale {
-            return cx.err(Some(insn.offset), VerifyErrorKind::NonMinimalScale);
-        }
-        if id == 0
-            && matches!(
-                insn.opcode,
-                Opcode::CreateMappedArguments
-                    | Opcode::CreateUnmappedArguments
-                    | Opcode::CreateRestParameter
-                    | Opcode::LdaNewTarget
-            )
-        {
+        if id == 0 && insn.checks.frame {
             return cx.err(
-                Some(insn.offset),
+                Some(at),
                 VerifyErrorKind::EntryFrame("entry function uses its arguments or new.target"),
             );
         }
-        starts[insn.offset as usize] = true;
-        insns.push(insn);
+        starts.mark(at);
+        last = (at, flags);
+        if operand_error.is_none()
+            && let Err(kind) = operands.check(&insn)
+        {
+            operand_error = Some((at, kind));
+        }
+        at += size;
     }
-    let last = insns
-        .last()
-        .expect("non-empty bytecode decodes to an instruction");
-    if !last.opcode.info().flags.contains(OpcodeFlags::TERMINATOR) {
-        return cx.err(Some(last.offset), VerifyErrorKind::FallsOffEnd);
+    let Operands {
+        mapped_ok,
+        has_mapped_args,
+        ..
+    } = operands;
+    if !last.1.contains(OpcodeFlags::TERMINATOR) {
+        return cx.err(Some(last.0), VerifyErrorKind::FallsOffEnd);
     }
-    let is_start = |t: i64| t >= 0 && (t as usize) < len && starts[t as usize];
+    for t in targets.iter() {
+        if let Err(kind) = t.check(f, starts) {
+            return cx.err(Some(t.at), kind);
+        }
+    }
+    if let Some((at, kind)) = operand_error {
+        return cx.err(Some(at), kind);
+    }
+    verify_handlers(&cx, starts)?;
+    verify_positions(&cx, starts)?;
+    if let Some(m) = &f.mapped_parameters {
+        verify_mapped_parameters(&cx, m, mapped_ok, has_mapped_args)?;
+    } else if has_mapped_args && f.parameter_count > 0 {
+        // The consumer of `CreateMappedArguments` maps each formal parameter through the list;
+        // only a function with no formal parameter has none.
+        return cx.err(
+            None,
+            VerifyErrorKind::MappedParameters("CreateMappedArguments without a list"),
+        );
+    }
+    Ok(())
+}
 
-    // Pass 2: operands. `mapped_ok`: the function makes a context of the mapped-parameter
-    // list's scope (ABI 5); `has_mapped_args`: it has `CreateMappedArguments`.
-    let mapped_scope = f.mapped_parameters.as_ref().map(|m| m.scope);
-    let mut mapped_ok = false;
-    let mut has_mapped_args = false;
-    for insn in &insns {
-        let at = Some(insn.offset);
-        let info = insn.opcode.info();
-        for (k, op) in info.operands.iter().enumerate() {
-            let v = insn.operand(k);
+/// The operand checks of one function.
+struct Operands<'a> {
+    cx: &'a Ctx<'a>,
+    max_ctx_slots: u64,
+    max_ctx_depth: u64,
+    targets: &'a mut Vec<Target>,
+    mapped_scope: Option<crate::ScopeId>,
+    /// The function makes a context of the mapped-parameter list's scope (ABI 5).
+    mapped_ok: bool,
+    /// The function has `CreateMappedArguments`.
+    has_mapped_args: bool,
+}
+
+impl Operands<'_> {
+    /// Checks the operands of `insn`; its jump targets go to `targets`.
+    #[inline(always)]
+    fn check(&mut self, insn: &Scanned<'_>) -> Result<(), VerifyErrorKind> {
+        let cx = self.cx;
+        let f = cx.func;
+        let checks = insn.checks;
+        for (k, op) in checks.operands[..usize::from(checks.count)]
+            .iter()
+            .enumerate()
+        {
+            let v = insn.read(op);
             let ok = match op.kind {
                 OperandKind::Reg | OperandKind::RegOut | OperandKind::RegInOut => {
                     cx.register_ok(Register::from_operand(v as i32))
@@ -481,17 +821,14 @@ fn verify_function(
                         unreachable!("opcode table: Const without parameter")
                     };
                     if !const_matches(f, v, want) {
-                        return cx.err(at, VerifyErrorKind::ConstantOperand(k));
+                        return Err(VerifyErrorKind::ConstantOperand(k));
                     }
                     if want == ConstOperand::JumpTable {
-                        let Constant::JumpTable(t) = &f.constants[v as usize] else {
-                            unreachable!()
-                        };
-                        for (j, &e) in t.iter().enumerate() {
-                            if e == 0 || !is_start(i64::from(insn.offset) + i64::from(e)) {
-                                return cx.err(at, VerifyErrorKind::JumpTable(j));
-                            }
-                        }
+                        let constant = v as usize;
+                        self.targets.push(Target {
+                            at: insn.at,
+                            to: To::Table { constant },
+                        });
                     }
                     true
                 }
@@ -500,32 +837,32 @@ fn verify_function(
                         unreachable!("opcode table: Slot without parameter")
                     };
                     if f.feedback_slots.get(v as usize) != Some(&want) {
-                        return cx.err(at, VerifyErrorKind::FeedbackSlot(k));
+                        return Err(VerifyErrorKind::FeedbackSlot(k));
                     }
                     true
                 }
                 OperandKind::CtxSlot => {
-                    if (v as u64) >= max_ctx_slots {
-                        return cx.err(at, VerifyErrorKind::Context(k));
+                    if (v as u64) >= self.max_ctx_slots {
+                        return Err(VerifyErrorKind::Context(k));
                     }
                     true
                 }
                 OperandKind::CtxDepth => {
-                    if (v as u64) > unit.scopes.len() as u64 {
-                        return cx.err(at, VerifyErrorKind::Context(k));
+                    if (v as u64) > self.max_ctx_depth {
+                        return Err(VerifyErrorKind::Context(k));
                     }
                     true
                 }
-                OperandKind::JumpFwd => {
-                    if v <= 0 || !is_start(i64::from(insn.offset) + v) {
-                        return cx.err(at, VerifyErrorKind::Jump(k));
+                OperandKind::JumpFwd | OperandKind::JumpBack => {
+                    let forward = op.kind == OperandKind::JumpFwd;
+                    if forward && v <= 0 {
+                        return Err(VerifyErrorKind::Jump(k));
                     }
-                    true
-                }
-                OperandKind::JumpBack => {
-                    if !is_start(i64::from(insn.offset) - v) {
-                        return cx.err(at, VerifyErrorKind::Jump(k));
-                    }
+                    let to = i64::from(insn.at) + if forward { v } else { -v };
+                    self.targets.push(Target {
+                        at: insn.at,
+                        to: To::Offset { to, operand: k },
+                    });
                     true
                 }
                 OperandKind::Flag8 | OperandKind::Flag16 => {
@@ -533,71 +870,68 @@ fn verify_function(
                         unreachable!("opcode table: flag without mask")
                     };
                     if v as u64 & !u64::from(mask) != 0 {
-                        return cx.err(at, VerifyErrorKind::FlagValue(k));
+                        return Err(VerifyErrorKind::FlagValue(k));
                     }
                     true
                 }
                 OperandKind::Runtime => {
                     let Some(id) = RuntimeId::from_u16(v as u16) else {
-                        return cx.err(at, VerifyErrorKind::FlagValue(k));
+                        return Err(VerifyErrorKind::FlagValue(k));
                     };
                     // CallRuntime(id, args, argc) and CallRuntimeForPair(id, args, argc, out):
                     // argc is operand k + 2.
                     if let Some(arity) = id.info().arity
                         && insn.operand(k + 2) != i64::from(arity)
                     {
-                        return cx.err(at, VerifyErrorKind::RuntimeArity);
+                        return Err(VerifyErrorKind::RuntimeArity);
                     }
-                    if id.info().returns_pair != (insn.opcode == Opcode::CallRuntimeForPair) {
-                        return cx.err(at, VerifyErrorKind::RuntimePair);
+                    if id.info().returns_pair != (checks.opcode == Opcode::CallRuntimeForPair) {
+                        return Err(VerifyErrorKind::RuntimePair);
                     }
                     true
                 }
                 OperandKind::TypeOfLiteral => TypeOfLiteral::from_u8(v as u8).is_some(),
             };
             if !ok {
-                let kind = if op.kind.is_register() {
+                return Err(if op.kind.is_register() {
                     VerifyErrorKind::Register(k)
                 } else {
                     VerifyErrorKind::FlagValue(k)
-                };
-                return cx.err(at, kind);
+                });
             }
         }
-        // Opcode-specific rules.
-        match insn.opcode {
+        if checks.rule {
+            return self.check_rule(insn);
+        }
+        Ok(())
+    }
+
+    /// Opcode-specific rules.
+    #[inline(never)]
+    fn check_rule(&mut self, insn: &Scanned<'_>) -> Result<(), VerifyErrorKind> {
+        let cx = self.cx;
+        let opcode = insn.checks.opcode;
+        match opcode {
             Opcode::CreateFunctionContext | Opcode::CreateEvalContext => {
-                let Constant::Scope(s) = f.constants[insn.operand(0) as usize] else {
+                let Constant::Scope(s) = cx.func.constants[insn.operand(0) as usize] else {
                     unreachable!("checked above")
                 };
-                let slots = unit.scopes[s.index()].slots.len() as i64;
+                let slots = cx.unit.scopes[s.index()].slots.len() as i64;
                 if insn.operand(1) != slots {
-                    return cx.err(at, VerifyErrorKind::Context(1));
+                    return Err(VerifyErrorKind::Context(1));
                 }
-                if insn.opcode == Opcode::CreateFunctionContext && mapped_scope == Some(s) {
-                    mapped_ok = true;
+                if opcode == Opcode::CreateFunctionContext && self.mapped_scope == Some(s) {
+                    self.mapped_ok = true;
                 }
             }
-            Opcode::CreateMappedArguments => has_mapped_args = true,
+            Opcode::CreateMappedArguments => self.has_mapped_args = true,
             Opcode::JumpLoop if insn.operand(1) < 0 => {
-                return cx.err(at, VerifyErrorKind::FlagValue(1));
+                return Err(VerifyErrorKind::FlagValue(1));
             }
             _ => {}
         }
+        Ok(())
     }
-    verify_handlers(&cx, &starts)?;
-    verify_positions(&cx, &starts)?;
-    if let Some(m) = &f.mapped_parameters {
-        verify_mapped_parameters(&cx, m, mapped_ok, has_mapped_args)?;
-    } else if has_mapped_args && f.parameter_count > 0 {
-        // The consumer of `CreateMappedArguments` maps each formal parameter through the list;
-        // only a function with no formal parameter has none.
-        return cx.err(
-            None,
-            VerifyErrorKind::MappedParameters("CreateMappedArguments without a list"),
-        );
-    }
-    Ok(())
 }
 
 /// ABI 5: the mapped-parameter list (P0-D16). The VM-ARGS role reads it at
@@ -639,24 +973,7 @@ fn verify_mapped_parameters(
     Ok(())
 }
 
-/// The smallest scale that holds every scalable operand of `insn`.
-fn required_scale(insn: &Instruction<'_>) -> OperandScale {
-    let mut s = OperandScale::Single;
-    for (k, op) in insn.opcode.info().operands.iter().enumerate() {
-        if !op.kind.is_scalable() {
-            continue;
-        }
-        let v = insn.operand(k);
-        let need = if op.kind.is_signed() {
-            OperandScale::for_signed(v as i32)
-        } else {
-            OperandScale::for_unsigned(v as u32)
-        };
-        s = s.max(need);
-    }
-    s
-}
-
+#[inline]
 fn const_matches(f: &Function, index: i64, want: ConstOperand) -> bool {
     let Some(c) = usize::try_from(index).ok().and_then(|i| f.constants.get(i)) else {
         return false;
@@ -752,10 +1069,10 @@ fn verify_constants(cx: &Ctx<'_>) -> Result<(), VerifyError> {
     Ok(())
 }
 
-fn verify_handlers(cx: &Ctx<'_>, starts: &[bool]) -> Result<(), VerifyError> {
+fn verify_handlers(cx: &Ctx<'_>, starts: &Starts) -> Result<(), VerifyError> {
     let f = cx.func;
-    let len = starts.len() as u32;
-    let start_or_end = |o: u32| o == len || (o < len && starts[o as usize]);
+    let len = starts.len as u32;
+    let start_or_end = |o: u32| o == len || starts.has(i64::from(o));
     let mut open: Vec<(u32, u32)> = Vec::new();
     let mut prev: Option<(u32, u32)> = None;
     for (j, h) in f.handlers.iter().enumerate() {
@@ -763,7 +1080,7 @@ fn verify_handlers(cx: &Ctx<'_>, starts: &[bool]) -> Result<(), VerifyError> {
         if h.start >= h.end || !start_or_end(h.start) || h.start == len || !start_or_end(h.end) {
             return bad("range");
         }
-        if h.target >= len || !starts[h.target as usize] {
+        if !starts.has(i64::from(h.target)) {
             return bad("target");
         }
         // A throw goes forward, as every jump but `JumpLoop` does (H02 F6). A target before
@@ -798,7 +1115,7 @@ fn verify_handlers(cx: &Ctx<'_>, starts: &[bool]) -> Result<(), VerifyError> {
     Ok(())
 }
 
-fn verify_positions(cx: &Ctx<'_>, starts: &[bool]) -> Result<(), VerifyError> {
+fn verify_positions(cx: &Ctx<'_>, starts: &Starts) -> Result<(), VerifyError> {
     let mut prev: Option<u32> = None;
     for (j, p) in cx.func.positions.iter().enumerate() {
         let bad = |what| cx.err(None, VerifyErrorKind::Position(j as u32, what));
@@ -806,7 +1123,7 @@ fn verify_positions(cx: &Ctx<'_>, starts: &[bool]) -> Result<(), VerifyError> {
             return bad("offsets not increasing");
         }
         prev = Some(p.bytecode_offset);
-        if (p.bytecode_offset as usize) >= starts.len() || !starts[p.bytecode_offset as usize] {
+        if !starts.has(i64::from(p.bytecode_offset)) {
             return bad("not an instruction start");
         }
         if p.source_offset > cx.unit.header.source_len {
@@ -814,4 +1131,52 @@ fn verify_positions(cx: &Ctx<'_>, starts: &[bool]) -> Result<(), VerifyError> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The scan reads every operand of every opcode at every scale as the decoder does, also in
+    /// the last bytes of the code, and finds the same instructions and errors.
+    #[test]
+    fn the_scan_decodes_as_the_decoder() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut random = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as u8
+        };
+        let (mut good, mut bad) = (0, 0);
+        for first in 0..=255u8 {
+            for second in 0..=255u8 {
+                let mut code = vec![first, second];
+                code.extend((0..30).map(|_| random()));
+                let want = decode_at(&code, 0);
+                // As the last instruction, one byte too short, and with more code after it.
+                let size = want.as_ref().map_or(3, |i| i.bytes.len());
+                for len in [size, size - 1, size + 1, code.len()] {
+                    let code = &code[..len.max(1)];
+                    match (decode_at(code, 0), Scanned::decode(code, 0)) {
+                        (Ok(want), Ok((got, size))) => {
+                            assert_eq!(got.checks.opcode, want.opcode);
+                            assert_eq!((got.scale, size), (want.scale, want.size()));
+                            assert_eq!(usize::from(got.checks.count), want.operand_count());
+                            for k in 0..want.operand_count() {
+                                assert_eq!(got.operand(k), want.operand(k), "{want:?} {k}");
+                            }
+                            good += 1;
+                        }
+                        (Err(want), Err(got)) => {
+                            assert_eq!(got, want);
+                            bad += 1;
+                        }
+                        (want, got) => panic!("{want:?}, but {:?}", got.map(|g| g.1)),
+                    }
+                }
+            }
+        }
+        assert!(good > 10_000 && bad > 10_000, "{good} {bad}");
+    }
 }

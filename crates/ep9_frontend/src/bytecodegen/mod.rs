@@ -47,6 +47,7 @@ use oxc_ast::ast::{
 };
 use oxc_ast_visit::{Visit, walk};
 
+use self::literal::Name;
 use crate::scope::{
     BindingId, BindingKind, BindingLocation, FunctionId, FunctionInfo, FunctionKind, Resolution,
     ScopeAnalysis, ScopeId, ScopeKind,
@@ -256,21 +257,32 @@ pub(crate) enum Job<'a> {
     Function {
         node: &'a Function<'a>,
         id: FunctionId,
-        name: Option<UnitString>,
+        name: Option<Name<'a>>,
     },
     /// An arrow function.
     Arrow {
         node: &'a ArrowFunctionExpression<'a>,
         id: FunctionId,
-        name: Option<UnitString>,
+        name: Option<Name<'a>>,
     },
     /// The synthetic default constructor of a class, or its instance or static members
     /// initializer (P2-CLS-CG, D1): `gen_default_constructor` dispatches on the function kind.
     DefaultConstructor {
         class: &'a Class<'a>,
         id: FunctionId,
-        name: Option<UnitString>,
+        name: Option<Name<'a>>,
     },
+}
+
+impl<'a> Job<'a> {
+    fn name(&self) -> Option<Name<'a>> {
+        match self {
+            Job::Program => None,
+            Job::Function { name, .. }
+            | Job::Arrow { name, .. }
+            | Job::DefaultConstructor { name, .. } => *name,
+        }
+    }
 }
 
 /// Unit-wide data shared by every function generator.
@@ -296,6 +308,9 @@ pub(crate) struct UnitCtx<'s> {
     /// The register optimizer mode (`regopt.rs`; on, except in the tests that compare with the
     /// plain output).
     pub(crate) regopt: regopt::Mode,
+    /// The buffers of the function generators. A function takes them at its start and gives them
+    /// back at its end ([`FnGen::finish`]), so the next one needs no new buffers.
+    pub(crate) scratch: std::cell::Cell<Option<Box<regopt::Scratch>>>,
 }
 
 impl UnitCtx<'_> {
@@ -419,6 +434,7 @@ pub(crate) fn generate_unit(
         lines: std::cell::OnceCell::new(),
         source_texts: SourceTexts::of(parsed, sa),
         regopt,
+        scratch: std::cell::Cell::new(None),
     };
     let mut cx = cx;
     cx.needs_entry_ctx = entry_contexts(sa, &cx.depth);
@@ -434,6 +450,7 @@ pub(crate) fn generate_unit(
         },
     );
     cx.script_ctx_scope = add_scopes(&mut unit, sa, code);
+    cx.scratch.set(Some(regopt::Scratch::of_unit(&mut unit)));
 
     let mut done = vec![false; sa.functions().len()];
     let mut queue: VecDeque<Job<'_>> = VecDeque::new();
@@ -460,6 +477,9 @@ pub(crate) fn generate_unit(
             f.kind, f.span.start
         )));
     }
+    if let Some(scratch) = cx.scratch.take() {
+        scratch.give_back(&mut unit);
+    }
     // ABI 5 section 5 (module.rs).
     if module {
         unit.set_module_records(
@@ -475,11 +495,11 @@ fn gen_job<'a>(
     job: Job<'a>,
 ) -> func::Gen<(FunctionId, ep9_bytecode::FunctionCode, Vec<Job<'a>>)> {
     let sa = cx.sa;
-    let meta = job_meta(cx, &job);
+    let (meta, name) = (nameless_meta(cx, &job), job.name());
     match job {
         Job::Program => {
             let info = &sa.functions()[0];
-            let mut g = FnGen::new(cx, info, meta);
+            let mut g = FnGen::new(cx, info, meta, name);
             g.key_root = key_once::KeyRoot::Program(parsed.program);
             match cx.code {
                 CodeKind::Eval => g.gen_eval_program(parsed.program)?,
@@ -491,7 +511,7 @@ fn gen_job<'a>(
         }
         Job::Function { node, id, .. } => {
             let info = sa.function(id);
-            let mut g = FnGen::new(cx, info, meta);
+            let mut g = FnGen::new(cx, info, meta, name);
             g.key_root = key_once::KeyRoot::Function(node);
             g.gen_function(node)?;
             let (code, jobs) = g.finish()?;
@@ -499,7 +519,7 @@ fn gen_job<'a>(
         }
         Job::Arrow { node, id, .. } => {
             let info = sa.function(id);
-            let mut g = FnGen::new(cx, info, meta);
+            let mut g = FnGen::new(cx, info, meta, name);
             g.key_root = key_once::KeyRoot::Arrow(node);
             g.gen_arrow(node)?;
             let (code, jobs) = g.finish()?;
@@ -507,7 +527,7 @@ fn gen_job<'a>(
         }
         Job::DefaultConstructor { class, id, .. } => {
             let info = sa.function(id);
-            let mut g = FnGen::new(cx, info, meta);
+            let mut g = FnGen::new(cx, info, meta, name);
             g.key_root = key_once::KeyRoot::Class(class);
             g.gen_default_constructor(class)?;
             let (code, jobs) = g.finish()?;
@@ -519,6 +539,21 @@ fn gen_job<'a>(
 /// The metadata of `job`, as [`gen_job`] gives it to the function (A1 EVAL-LAZY: the stubs of
 /// `lazy_unit.rs` get the same).
 pub(crate) fn job_meta(cx: &UnitCtx<'_>, job: &Job<'_>) -> FunctionMeta {
+    let mut meta = nameless_meta(cx, job);
+    meta.name = job.name().and_then(|name| match name {
+        Name::Text(t) => Some(UnitString::new(t)),
+        Name::Id(id) => {
+            let scratch = cx.scratch.take();
+            let name = scratch.as_ref().and_then(|s| s.text(id).cloned());
+            cx.scratch.set(scratch);
+            name
+        }
+    });
+    meta
+}
+
+/// [`job_meta`] without the name.
+fn nameless_meta(cx: &UnitCtx<'_>, job: &Job<'_>) -> FunctionMeta {
     let sa = cx.sa;
     match job {
         Job::Program => {
@@ -534,15 +569,15 @@ pub(crate) fn job_meta(cx: &UnitCtx<'_>, job: &Job<'_>) -> FunctionMeta {
             }
             meta
         }
-        Job::Function { node, id, name } => {
-            function_meta(cx, sa.function(*id), Some(&node.params), name.clone())
+        Job::Function { node, id, .. } => {
+            function_meta(cx, sa.function(*id), Some(&node.params), None)
         }
-        Job::Arrow { node, id, name } => {
-            function_meta(cx, sa.function(*id), Some(&node.params), name.clone())
+        Job::Arrow { node, id, .. } => {
+            function_meta(cx, sa.function(*id), Some(&node.params), None)
         }
-        Job::DefaultConstructor { class, id, name } => {
+        Job::DefaultConstructor { class, id, .. } => {
             let info = sa.function(*id);
-            let mut meta = function_meta(cx, info, None, name.clone());
+            let mut meta = function_meta(cx, info, None, None);
             if matches!(
                 info.kind,
                 FunctionKind::DefaultConstructor | FunctionKind::DefaultDerivedConstructor
@@ -902,7 +937,10 @@ fn add_scopes(
     sa: &ScopeAnalysis,
     code: CodeKind,
 ) -> Option<ep9_bytecode::ScopeId> {
-    let name = |b: BindingId| UnitString::new(sa.name(sa.binding(b).name));
+    let slot = |&b: &BindingId| {
+        let b = sa.binding(b);
+        (sa.name(b.name), variable_mode(b.kind))
+    };
     let root = &sa.scopes()[0];
     let script = code == CodeKind::Script;
     let script_ctx = (script && root.needs_context).then_some(ep9_bytecode::ScopeId(1));
@@ -929,45 +967,34 @@ fn add_scopes(
         if s.needs_context && !script_top {
             flags = flags | ScopeFlags::NEEDS_CONTEXT;
         }
-        let slots: Vec<(UnitString, VariableMode)> = if script_top {
-            // GlobalDeclarationInstantiation reads the declarations from scope 0.
-            s.bindings
-                .iter()
-                .filter(|&&b| {
-                    matches!(
-                        sa.binding(b).location,
-                        BindingLocation::Global | BindingLocation::GlobalLexical
-                    )
-                })
-                .map(|&b| (name(b), variable_mode(sa.binding(b).kind)))
-                .collect()
-        } else {
-            s.context_slots
-                .iter()
-                .map(|&b| (name(b), variable_mode(sa.binding(b).kind)))
-                .collect()
-        };
         let parent = s.parent.map(|p| match script_ctx {
             Some(ctx) if p.0 == 0 => ctx,
             _ => unit_scope_id(p, shifted),
         });
-        let id = unit.add_scope(unit_scope_kind(s.kind), flags, parent, slots);
+        let kind = unit_scope_kind(s.kind);
+        let id = if script_top {
+            // GlobalDeclarationInstantiation reads the declarations from scope 0.
+            let globals = s.bindings.iter().filter(|&&b| {
+                matches!(
+                    sa.binding(b).location,
+                    BindingLocation::Global | BindingLocation::GlobalLexical
+                )
+            });
+            unit.add_scope_texts(kind, flags, parent, globals.map(slot))
+        } else {
+            unit.add_scope_texts(kind, flags, parent, s.context_slots.iter().map(slot))
+        };
         debug_assert_eq!(id, unit_scope_id(s.id, shifted));
         if script_top && let Some(ctx) = script_ctx {
-            let slots = s
-                .context_slots
-                .iter()
-                .map(|&b| (name(b), variable_mode(sa.binding(b).kind)))
-                .collect();
             let mut flags = ScopeFlags::NEEDS_CONTEXT;
             if s.strict {
                 flags = flags | ScopeFlags::STRICT;
             }
-            let id = unit.add_scope(
+            let id = unit.add_scope_texts(
                 ep9_bytecode::ScopeKind::Function,
                 flags,
                 Some(ep9_bytecode::ScopeId(0)),
-                slots,
+                s.context_slots.iter().map(slot),
             );
             debug_assert_eq!(id, ctx);
         }
@@ -993,13 +1020,14 @@ pub(crate) mod lazy_unit;
 pub(crate) use lazy_unit::{LazyEval, LazyMode};
 
 /// A fresh function builder with the named locals reserved, through the register optimizer
-/// unless `mode` is [`regopt::Mode::Plain`] (`regopt.rs`).
+/// unless the mode of the unit is [`regopt::Mode::Plain`] (`regopt.rs`).
 pub(crate) fn new_builder(
+    cx: &UnitCtx<'_>,
     info: &FunctionInfo,
     meta: FunctionMeta,
-    mode: regopt::Mode,
 ) -> regopt::Emitter {
-    regopt::Emitter::new(meta, info.register_count, mode)
+    let scratch = cx.scratch.take().unwrap_or_default();
+    regopt::Emitter::with_scratch(meta, info.register_count, cx.regopt, scratch)
 }
 
 /// Test only (LDAR-ELIDE): compile `source` once per mode from one scope analysis, and give the

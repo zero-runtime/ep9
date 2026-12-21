@@ -14,8 +14,8 @@ use crate::operand::{OperandKind, OperandScale, Register};
 
 /// The operand places of one opcode at one scale ([`PLACES`]): the byte offset of each operand
 /// from the first byte of the instruction (its prefix included) and the instruction size
-/// (prefix included). 0 for an opcode with no scalable operand at a prefixed scale (no such
-/// instruction decodes).
+/// (prefix included). An operand that the opcode does not have is at the end. 0 for an opcode
+/// with no scalable operand at a prefixed scale (no such instruction decodes).
 #[derive(Clone, Copy)]
 struct Places {
     at: [u8; MAX_OPERANDS],
@@ -54,6 +54,10 @@ static PLACES: [[Places; 3]; OPCODE_COUNT] = {
                 let size = info.size(scale);
                 assert!(size < 256);
                 t[op][k].size = size as u8;
+                while i < MAX_OPERANDS {
+                    t[op][k].at[i] = size as u8;
+                    i += 1;
+                }
             }
             k += 1;
         }
@@ -66,6 +70,18 @@ static PLACES: [[Places; 3]; OPCODE_COUNT] = {
 #[inline(always)]
 fn places(op: Opcode, scale: OperandScale) -> &'static Places {
     &PLACES[op as usize][scale.index()]
+}
+
+/// The offset of operand `k` from the first byte of `op` at `scale` (its prefix included).
+#[inline(always)]
+pub(crate) fn operand_at(op: Opcode, scale: OperandScale, k: usize) -> usize {
+    usize::from(places(op, scale).at[k])
+}
+
+/// The size of `op` at `scale`, prefix included. `scale` is `Single` if no operand is scalable.
+#[inline(always)]
+pub(crate) fn instruction_size(op: Opcode, scale: OperandScale) -> usize {
+    usize::from(places(op, scale).size)
 }
 
 /// Why bytes do not decode as an instruction.

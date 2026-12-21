@@ -20,7 +20,7 @@
 //! declares is resolved there (lookup.rs `resolve_unresolvable`: if it is unresolvable then,
 //! the store throws a ReferenceError).
 
-use ep9_bytecode::{FeedbackSlotKind, Label, Register, RegisterList, RuntimeId, UnitString};
+use ep9_bytecode::{FeedbackSlotKind, Label, Register, RegisterList, RuntimeId, TextId};
 use oxc_ast::ast::{
     ArrayAssignmentTarget, ArrayPattern, AssignmentTarget, AssignmentTargetMaybeDefault,
     AssignmentTargetPattern, AssignmentTargetProperty, BindingPattern, Expression,
@@ -30,7 +30,7 @@ use oxc_span::{GetSpan, Span};
 
 use super::expr::Prepared;
 use super::func::{FnGen, Gen};
-use super::literal::{self, PropertyName};
+use super::literal::{self, Name};
 use crate::scope::{ImplicitRef, Resolution};
 
 /// How a binding pattern stores its values.
@@ -51,13 +51,13 @@ enum Target<'a> {
 
 impl<'a> Target<'a> {
     /// The name for NamedEvaluation of an anonymous function default value.
-    fn name(self) -> Option<UnitString> {
+    fn name(self) -> Option<Name<'a>> {
         match self {
             Target::Bind(BindingPattern::BindingIdentifier(id), _) => {
-                Some(UnitString::new(id.name.as_str()))
+                Some(Name::Text(id.name.as_str()))
             }
             Target::Assign(AssignmentTarget::AssignmentTargetIdentifier(id)) => {
-                Some(UnitString::new(id.name.as_str()))
+                Some(Name::Text(id.name.as_str()))
             }
             _ => None,
         }
@@ -199,7 +199,7 @@ impl<'a, 's> FnGen<'a, 's> {
 
     /// The key of one object pattern property: a constant name, or a computed key register.
     fn pattern_key(&mut self, key: &'a PropertyKey<'a>, computed: bool) -> Gen<PatternKey> {
-        if !computed && let Some(PropertyName::Static(name)) = literal::property_name(key) {
+        if !computed && let Some(name) = literal::property_name(key, &mut self.b) {
             return Ok(PatternKey::Named(name));
         }
         Ok(PatternKey::Keyed(self.property_key_to_reg(key)?))
@@ -210,7 +210,7 @@ impl<'a, 's> FnGen<'a, 's> {
         self.expr_pos(at);
         match key {
             PatternKey::Named(name) => {
-                let k = self.b.string_constant(name.clone());
+                let k = self.b.id_constant(*name);
                 let s = self.slot(FeedbackSlotKind::LoadNamed);
                 self.b.get_named_property(value, k, s);
             }
@@ -225,7 +225,7 @@ impl<'a, 's> FnGen<'a, 's> {
     fn exclude_key(&mut self, key: &PatternKey, into: Register) {
         match key {
             PatternKey::Named(name) => {
-                let k = self.b.string_constant(name.clone());
+                let k = self.b.id_constant(*name);
                 self.b.lda_constant(k).star(into);
             }
             PatternKey::Keyed(r) => {
@@ -288,7 +288,7 @@ impl<'a, 's> FnGen<'a, 's> {
             let im = self.mark();
             match p {
                 AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(id) => {
-                    let key = PatternKey::Named(UnitString::new(id.binding.name.as_str()));
+                    let key = PatternKey::Named(self.b.text_id(id.binding.name.as_str()));
                     if let Some(list) = list {
                         self.exclude_key(&key, list.get(1 + i as u32));
                     }
@@ -300,7 +300,7 @@ impl<'a, 's> FnGen<'a, 's> {
                     if let Some(init) = &id.init {
                         let have = self.b.new_label();
                         self.b.jump_if_not_undefined(have);
-                        self.named_value(init, Some(UnitString::new(id.binding.name.as_str())))?;
+                        self.named_value(init, Some(Name::Text(id.binding.name.as_str())))?;
                         self.b.bind(have);
                     }
                     self.put_prepared(&target, id.span.start, false)?;
@@ -461,6 +461,6 @@ impl<'a, 's> FnGen<'a, 's> {
 
 /// An object pattern key.
 enum PatternKey {
-    Named(UnitString),
+    Named(TextId),
     Keyed(Register),
 }
