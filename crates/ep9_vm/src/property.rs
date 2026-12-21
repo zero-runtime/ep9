@@ -1613,11 +1613,11 @@ fn for_in_key(keys: u64, i: u32) -> Option<u64> {
     if elements::kind_of(keys) != elements::kind::PACKED_ELEMENTS {
         return None;
     }
+    // The elements are always a cell. `?` leaves no panic path here: its call makes a stack frame
+    // for each run of the handler on Windows (the frame check of `disasm-check`).
     let e = object::rd(object::cell(keys), object::obj::ELEMENTS);
-    Some(object::rd(
-        object::cell(e),
-        object::elems::DATA + 8 * i as usize,
-    ))
+    let e = ep9_heap::CellPtr::from_value(val(e))?;
+    Some(object::rd(e, object::elems::DATA + 8 * i as usize))
 }
 
 /// `ForInNext` with no lookup: key `index` of the key array `keys`, if the receiver `o` has the
