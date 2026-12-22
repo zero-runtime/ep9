@@ -35,17 +35,24 @@
 
 use ep9_value::{JsResult, Throw};
 
+use ep9_bytecode::Constant;
+use ep9_heap::{CellPtr, Slot};
+
 use crate::abi::{Args, Cx as HostCx, Local};
+use crate::arguments::InitStores;
 use crate::builtins::IntrinsicId;
 use crate::call;
 use crate::conv::{self, Res};
-use crate::error::throw_error;
-use crate::frame::{UNDEFINED, int32_bits};
+use crate::dispatch::DispatchKind;
+use crate::error::{FrameRef, throw_error};
+use crate::frame::{UNDEFINED, int32_bits, slot};
 use crate::function_info::fi_flags;
-use crate::interp::Cx;
+use crate::interp::dsl::{Count, K, R, RList};
+use crate::interp::{self, Cx, EXIT_STUB, Flow, St};
 use crate::kinds;
-use crate::object::{self, genf};
-use crate::runtime::{Atom, ErrorKind, Runtime};
+use crate::object::{self, elems, genf};
+use crate::property;
+use crate::runtime::{Atom, ErrorKind, Runtime, frame_top, val};
 use crate::unit::FunctionInfo;
 
 /// What the lazy `prototype` of a function is made from (`exotic::function_prototype`).
@@ -107,8 +114,31 @@ fn iter_result(rt: &Runtime, value: u64, done: bool) -> u64 {
 /// `{value, done: true}`, a throw propagates). A suspended-start generator resumed with
 /// return or throw is completed first and runs no frame (§27.5.3.4 step 2,
 /// M2-P1-X3-DEFER). An error before the frame runs (a full stack) leaves the generator
-/// suspended.
+/// suspended. [`run_direct`] runs the frame of the usual case, [`resume_checked`] has the rest.
 pub(crate) fn resume(cx: &mut Cx, g: u64, mode: i32, v: u64, method: &str) -> Res<u64> {
+    resume_inline(cx, g, mode, v, method)
+}
+
+/// [`resume`], inline in the 3 natives: a `next` makes no other Rust call before its frame runs.
+#[inline(always)]
+fn resume_inline(cx: &mut Cx, g: u64, mode: i32, v: u64, method: &str) -> Res<u64> {
+    // A return or a throw at the start runs no frame (step 2 below); id 0 is the start.
+    let first = i32::from(mode != genf::RESUME_NEXT);
+    match run_direct(cx, g, genf::MODE_SYNC, first, mode, v) {
+        // Suspended again: the iterator result the bytecode built (or `yield*`'s inner one).
+        Some(acc) if acc != 0 && object::gen_get_i32(g, genf::STATE) >= 0 => Ok(acc),
+        Some(acc) => {
+            let r = if acc == 0 { Err(Throw) } else { Ok(acc) };
+            finish(cx.rt(), g, r)
+        }
+        None => resume_checked(cx, g, mode, v, method),
+    }
+}
+
+/// [`resume`] with every check and every error, for what [`run_direct`] does not take.
+#[cold]
+#[inline(never)]
+fn resume_checked(cx: &mut Cx, g: u64, mode: i32, v: u64, method: &str) -> Res<u64> {
     // GeneratorValidate (§27.5.3.2): a sync GENERATOR (brand empty).
     if !is_generator(g) || object::gen_get_i32(g, genf::MODE) != genf::MODE_SYNC {
         let msg = format!(
@@ -144,9 +174,16 @@ pub(crate) fn resume(cx: &mut Cx, g: u64, mode: i32, v: u64, method: &str) -> Re
         };
     }
     let r = resume_frame::<false>(cx, g, mode, v);
+    finish(rt, g, r)
+}
+
+/// What the call that resumed the generator `g` gives for the result `r` of its frame run
+/// (§27.5.3.3 steps 9-11). GC point.
+#[inline(never)]
+fn finish(rt: &Runtime, g: u64, r: Res<u64>) -> Res<u64> {
     let state = object::gen_get_i32(g, genf::STATE);
     match r {
-        // Suspended again: the iterator result the bytecode built (or `yield*`'s inner one).
+        // Suspended again.
         Ok(acc) if state >= 0 => Ok(acc),
         // Returned (executing, or closed by `GeneratorClose`): §27.5.3.3 step 9 via
         // GeneratorStart step 4.g-j.
@@ -161,6 +198,93 @@ pub(crate) fn resume(cx: &mut Cx, g: u64, mode: i32, v: u64, method: &str) -> Re
             }
             Err(Throw)
         }
+    }
+}
+
+/// The usual case of [`resume_frame`], with no other Rust call before the dispatch run: `g` is in
+/// mode `want` (`genf::MODE_*`) and suspended at an id of at least `first`, its function runs T0
+/// bytecode of the current realm, no poll is due, and both stacks have room (H14 Calls table: a
+/// resumed frame with the `Exit` stub as its return pc, one dispatch run, checked). Gives the
+/// accumulator of the `SuspendGenerator` or `Return` that left the frame, 0 for a throw. `None`:
+/// one of these does not hold, and nothing changed. GC point; runs JS.
+#[inline(always)]
+fn run_direct(cx: &mut Cx, g: u64, want: i32, first: i32, mode: i32, v: u64) -> Option<u64> {
+    if !is_generator(g)
+        || object::gen_get_i32(g, genf::MODE) != want
+        || object::gen_get_i32(g, genf::STATE) < first
+    {
+        return None;
+    }
+    let rt = cx.rt();
+    let (f, regs) = (
+        object::gen_get(g, genf::FUNCTION),
+        object::gen_get(g, genf::REGS),
+    );
+    if regs == UNDEFINED || !kinds::is_function(f) {
+        return None;
+    }
+    let fi = object::function_info(f);
+    let params = fi.parameter_count;
+    let caller = rt.stack().fp();
+    if fi.slot.kind_byte() != DispatchKind::Interp as u8
+        || params as usize >= object::list_len(regs)
+        || object::function_realm(f) != cx.realm
+        || cx.budget <= 0
+        || !rt.stack().scratch_top().is_null()
+        || !rt.native_stack_ok()
+    {
+        return None;
+    }
+    debug_assert!(fi.is_bytecode(), "the function of a generator object ran");
+    let base = if caller.is_null() {
+        rt.stack().base()
+    } else {
+        frame_top(caller)
+    };
+    let regs = object::cell(regs);
+    // SAFETY: `base` is the first free slot above the top frame (there is no scratch area), the
+    // limit is the stack end, and slot `1 + i` of the REGS cell is a Value (`params < len`).
+    let fp = unsafe {
+        call::push_resume_frame(
+            base,
+            cx.stack_limit,
+            fi,
+            f,
+            object::gen_get(g, genf::RECEIVER),
+            params,
+            |i| object::rd(regs, elems::DATA + 8 * (1 + i as usize)),
+            caller,
+            EXIT_STUB.as_ptr(),
+            object::gen_get(g, genf::CONTEXT),
+            g,
+        )
+    }?;
+    note_hot(Hot::Direct);
+    // The frame is there, so the body runs. No GC point since the checks.
+    object::wr(&rt.heap, regs, elems::DATA + 8 * genf::REGS_INPUT, v);
+    object::gen_set(rt, g, genf::RESUME_MODE, int32_bits(mode));
+    rt.stack().set_fp(fp);
+    cx.budget -= 1;
+    // SAFETY: `fp` is a frame for `fi` that `push_resume_frame` just wrote; its code is verified,
+    // and its dispatch slot is T0 (tested above, no GC point and no JS since).
+    let r = unsafe { interp::run(cx, fi.code, fp) };
+    rt.stack().set_fp(caller);
+    rt.stack().clear_scratch();
+    if r == 0 {
+        drop_input(rt, g);
+    }
+    Some(r)
+}
+
+/// After a throw of the frame of `g`: a frame that ended before `SwitchOnGeneratorState` left `g`
+/// suspended, so its input goes away ([`resume_frame`]).
+#[cold]
+#[inline(never)]
+fn drop_input(rt: &Runtime, g: u64) {
+    if object::gen_get_i32(g, genf::STATE) >= 0
+        && let Some(regs) = object::gen_regs(g)
+    {
+        regs.set(rt, genf::REGS_INPUT, UNDEFINED);
     }
 }
 
@@ -208,12 +332,9 @@ fn resume_frame<const ASYNC: bool>(cx: &mut Cx, g: u64, mode: i32, v: u64) -> Re
         context,
         g,
     );
-    if r.is_err()
-        && object::gen_get_i32(g, genf::STATE) >= 0
-        && let Some(regs) = object::gen_regs(g)
-    {
-        // The frame never ran: still suspended; drop the input.
-        regs.set(rt, genf::REGS_INPUT, UNDEFINED);
+    if r.is_err() {
+        // A frame that never ran left `g` suspended.
+        drop_input(rt, g);
     }
     r
 }
@@ -234,7 +355,13 @@ pub(crate) fn resume_async_function(cx: &mut Cx, g: u64, mode: i32, v: u64) -> R
             "ep9 internal error: an async function resumed while it is not suspended",
         ));
     }
-    resume_frame::<true>(cx, g, mode, v)?;
+    match run_direct(cx, g, genf::MODE_ASYNC_FUNCTION, 0, mode, v) {
+        Some(0) => return Err(Throw),
+        Some(_) => {}
+        None => {
+            resume_frame::<true>(cx, g, mode, v)?;
+        }
+    }
     if object::gen_get_i32(g, genf::STATE) == genf::STATE_EXECUTING {
         // The frame left without settling the promise (a BytecodeGen bug).
         return Err(throw_error(
@@ -261,6 +388,7 @@ pub(crate) fn await_object(v: u64) -> Option<u64> {
 }
 
 /// The host side of `next`/`return`/`throw`.
+#[inline(always)]
 fn resume_native<'s>(
     cx: &mut HostCx<'s>,
     this: Local<'s>,
@@ -269,7 +397,7 @@ fn resume_native<'s>(
     method: &str,
 ) -> JsResult<Local<'s>> {
     let v = args.get(0).bits();
-    resume(cx.inner(), this.bits(), mode, v, method).map(Local::from_bits)
+    resume_inline(cx.inner(), this.bits(), mode, v, method).map(Local::from_bits)
 }
 
 /// `GeneratorFunction(...params, body)` (§27.3.1.1): CreateDynamicFunction with kind
@@ -1179,4 +1307,328 @@ pub(crate) fn async_from_sync_throw<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     async_from_sync_method(cx, this, args, genf::RESUME_THROW)
+}
+
+// ---- the hot bodies of the generator opcodes (T0) --------------------------------------------
+//
+// The 3 opcodes of a resume and a suspend, and 3 runtime functions of a generator body, take
+// these bodies first. Each one tests what it needs and changes nothing before the last test:
+//
+// ```text
+// opcode                              hot when                                    else
+// SwitchOnGeneratorState g, table     g undefined (the first call), or suspended  slow/generator.rs
+// ResumeGenerator g, regs, n          g is the generator of the running closure   slow/generator.rs
+// SuspendGenerator g, regs, n, id     the same, it runs, and no store needs the   slow/generator.rs
+//                                     barrier's slow path (x86-64: tested in the
+//                                     cold block)
+// CallRuntime GeneratorGetResumeMode  g is a GENERATOR                            slow/runtime.rs
+// CallRuntime CreateIterResultObject  2 arguments ([`yield_result`], a call)      slow/runtime.rs
+// CallRuntime CreateGeneratorObject   2 arguments ([`create`], a call)            slow/runtime.rs
+// ```
+//
+// The slow functions have every check and the internal errors. The first 4 are no GC point, call
+// nothing and throw nothing, so they publish no frame (`Runtime::enter`).
+
+const _: () = assert!(genf::REGS_INPUT == 0, "`fast_resume` takes the first slot");
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: the runs of the direct ways on this thread, in the order of [`Hot`].
+    pub(crate) static HOT_RUNS: [core::cell::Cell<u32>; 5] = const { [const { core::cell::Cell::new(0) }; 5] };
+}
+
+/// The direct ways that the tests count (`HOT_RUNS`).
+#[derive(Clone, Copy)]
+enum Hot {
+    /// [`fast_switch`] of a resumed frame.
+    Switch,
+    /// [`fast_resume`].
+    Resume,
+    /// [`fast_suspend`].
+    Suspend,
+    /// [`fast_resume_mode`].
+    Mode,
+    /// [`run_direct`].
+    Direct,
+}
+
+/// Counts a run of `_way` in a test build.
+#[inline(always)]
+fn note_hot(_way: Hot) {
+    #[cfg(test)]
+    HOT_RUNS.with(|h| h[_way as usize].set(h[_way as usize].get() + 1));
+}
+
+/// Stores `v` in the Value slot `off` of the live cell `c` with no barrier: `v` is not a cell
+/// (E1), or the caller made the test of `ep9_heap::Slot::set` for `c` and there was no GC point
+/// since.
+#[inline(always)]
+fn put(c: CellPtr, off: usize, v: u64) {
+    // SAFETY: `c` is live and `off` is the offset of a Value slot of its layout (callers).
+    unsafe { c.slot(off) }.init(val(v));
+}
+
+/// `SwitchOnGeneratorState(generator, table)`: `slow::switch_on_generator_state`. A state below 0
+/// (executing, closed) is past the end of every table. `inline(always)`: a handler body.
+#[inline(always)]
+pub(crate) fn fast_switch(st: &mut St<'_>, generator: R, table: K) -> Flow {
+    let g = st.reg(generator);
+    if g == UNDEFINED {
+        return Flow::Next;
+    }
+    if !is_generator(g) {
+        return Flow::Cold;
+    }
+    // The state is read after the table is found: one value less to keep (x86-64 has 5 registers
+    // for a handler with no save on entry).
+    let Some(table) = jump_table(st.info(), table) else {
+        return Flow::Cold;
+    };
+    let state = object::gen_get_i32(g, genf::STATE) as u32;
+    let Some(&off) = table.get(state as usize) else {
+        return Flow::Cold;
+    };
+    note_hot(Hot::Switch);
+    let running = int32_bits(genf::STATE_EXECUTING);
+    put(object::cell(g), genf::STATE, running);
+    Flow::Jump(st.pc.wrapping_add(off as usize))
+}
+
+/// The jump table that constant `k` of `fi` is, if it is one.
+#[inline(always)]
+fn jump_table(fi: &FunctionInfo, k: K) -> Option<&[u32]> {
+    let functions = &fi.loaded_unit()?.unit.functions;
+    let f = functions.get(fi.function_id as usize)?;
+    match f.constants.get(k.0 as usize)? {
+        Constant::JumpTable(t) => Some(t),
+        _ => None,
+    }
+}
+
+/// The REGS cell of the generator `g` of the running frame, if `g` is a generator of the frame's
+/// closure that has one. The maker of `g` ([`create_object`], `slow::async_fn`, `slow::async_gen`,
+/// `module.rs`) sized the cell for the function of `g`: the input, each parameter, each register.
+/// So it has room for the parameters and for every register list of the function (the verifier
+/// checked that a list lies in the registers), and the bodies below test no length.
+/// (`slow/generator.rs` `frame_generator` tests it, and it takes a generator of another closure of
+/// the same function too.)
+#[inline(always)]
+fn own_regs(st: &St<'_>, g: u64) -> Option<CellPtr> {
+    if !is_generator(g) || object::gen_get(g, genf::FUNCTION) != st.hdr(slot::CALLEE) {
+        return None;
+    }
+    // Undefined once it was released.
+    let regs = CellPtr::from_value(val(object::gen_get(g, genf::REGS)))?;
+    debug_assert!({
+        let fi = st.info();
+        let n = 1 + fi.parameter_count as usize + fi.register_count as usize;
+        object::list_len(regs.to_value().to_bits()) == n
+    });
+    Some(regs)
+}
+
+/// The first slot (the input) of the REGS cell `regs`, for the copy loops of the 2 bodies below.
+/// They move one word per turn up to an end pointer, so LLVM makes no unrolled or vector copy of
+/// them (`call::write_call_args` has the same reason): that code needs saved registers, and most
+/// generators save a few words.
+#[inline(always)]
+fn first_slot(regs: CellPtr) -> *const Slot {
+    regs.as_ptr()
+        .cast::<u8>()
+        .wrapping_add(elems::DATA)
+        .cast::<Slot>()
+}
+
+/// `ResumeGenerator(generator, registers, count)`: `slow::resume_generator`. `inline(always)`: a
+/// handler body.
+#[inline(always)]
+pub(crate) fn fast_resume(st: &mut St<'_>, generator: R, registers: RList, count: Count) -> Flow {
+    let g = st.reg(generator);
+    let Some(regs) = own_regs(st, g) else {
+        return Flow::Cold;
+    };
+    note_hot(Hot::Resume);
+    let params = st.info().parameter_count as usize;
+    // SAFETY: the REGS cell has the input, `params` and `count` slots, and the register list lies
+    // in the frame ([`own_regs`]). Undefined is no cell (E1).
+    unsafe {
+        let mut p = first_slot(regs);
+        let mid = p.wrapping_add(1 + params);
+        st.acc = (*p).bits();
+        // The input and the parameters.
+        while p < mid {
+            (*p).init(val(UNDEFINED));
+            p = p.wrapping_add(1);
+        }
+        // From `p`, not `mid`: one register less on x86-64.
+        let end = p.wrapping_add(count.0 as usize);
+        let mut to = st.fp.wrapping_offset(registers.0);
+        while p < end {
+            to.write_volatile((*p).bits());
+            (*p).init(val(UNDEFINED));
+            (p, to) = (p.wrapping_add(1), to.wrapping_add(1));
+        }
+    }
+    Flow::Next
+}
+
+/// The work of `SuspendGenerator(generator, registers, count, id)` before its `Return`:
+/// `slow::suspend_generator`. False: nothing changed, the slow path does it. A cell that the
+/// barrier would log (an old one with no log entry since the last GC) goes there, and that logs
+/// it, so the next suspends come here again. `inline(always)`: a handler body, on x86-64 the cold
+/// one (it needs more registers than a handler with no save on entry has).
+#[inline(always)]
+pub(crate) fn fast_suspend(
+    st: &mut St<'_>,
+    generator: R,
+    registers: RList,
+    count: Count,
+    id: u32,
+) -> bool {
+    let g = st.reg(generator);
+    let Some(regs) = own_regs(st, g) else {
+        return false;
+    };
+    let c = object::cell(g);
+    let limit = st.rt().heap.barrier().threshold();
+    // SAFETY: both cells are live: a register holds `g`, and `g` holds its REGS cell.
+    let logged = unsafe { c.header().gc_state() <= limit || regs.header().gc_state() <= limit };
+    let running = object::gen_get_i32(g, genf::STATE) == genf::STATE_EXECUTING;
+    if logged || !running || id > i32::MAX as u32 {
+        return false;
+    }
+    note_hot(Hot::Suspend);
+    // No GC point below, so the test above holds for each store.
+    put(c, genf::STATE, int32_bits(id as i32));
+    put(c, genf::CONTEXT, st.hdr(slot::CONTEXT));
+    if object::gen_get_i32(g, genf::MODE) == genf::MODE_ASYNC_FUNCTION {
+        // The caller gets the promise (`slow::suspend_generator`).
+        st.acc = object::gen_get(g, genf::ASYNC);
+    }
+    let params = st.info().parameter_count as usize;
+    // SAFETY: the REGS cell has the input, `params` and `count` slots, and the register list lies
+    // in the frame ([`own_regs`]); a frame has at least `parameter_count` argument slots, downward
+    // from `PARAM0` (`call::push_frame`).
+    unsafe {
+        let mut p = first_slot(regs).wrapping_add(1);
+        let mid = p.wrapping_add(params);
+        let mut from = st.fp.wrapping_offset(slot::PARAM0);
+        while p < mid {
+            (*p).init(val(from.read_volatile()));
+            (p, from) = (p.wrapping_add(1), from.wrapping_sub(1));
+        }
+        let end = p.wrapping_add(count.0 as usize);
+        let mut from = st.fp.wrapping_offset(registers.0);
+        while p < end {
+            (*p).init(val(from.read_volatile()));
+            (p, from) = (p.wrapping_add(1), from.wrapping_add(1));
+        }
+    }
+    true
+}
+
+/// `CallRuntime GeneratorGetResumeMode(g)`: the mode of the resume, a field of `g`.
+/// `inline(always)`: a handler body.
+#[inline(always)]
+pub(crate) fn fast_resume_mode(st: &mut St<'_>, args: RList, argc: Count) -> Flow {
+    if argc.0 == 0 {
+        return Flow::Cold;
+    }
+    let g = st.list(args, 0);
+    if !is_generator(g) {
+        return Flow::Cold;
+    }
+    note_hot(Hot::Mode);
+    st.acc = object::gen_get(g, genf::RESUME_MODE);
+    Flow::Next
+}
+
+/// `CallRuntime CreateIterResultObject(value, done)` with its 2 arguments at `fp + first`: the
+/// result of a `yield`. The arm of `slow/runtime.rs` with no call of the runtime table. GC point.
+#[inline(never)]
+pub(crate) fn yield_result(cx: &Cx, fp: *mut u64, pc: *const u8, first: isize) -> u64 {
+    let rt = cx.rt();
+    rt.enter(fp, pc);
+    // SAFETY: the verifier checked that the 2 argument registers lie in the frame `fp`.
+    let (value, done) = unsafe { (*fp.offset(first), *fp.offset(first + 1)) };
+    iter_result(rt, value, conv::to_boolean(done))
+}
+
+/// `CallRuntime CreateGeneratorObject(function, receiver)` with its 2 arguments at `fp + first`.
+/// The arm of `slow/runtime.rs` with no call of the runtime table. 0: an exception is pending. GC
+/// point.
+#[inline(never)]
+pub(crate) fn create(cx: &mut Cx, fp: *mut u64, pc: *const u8, first: isize) -> u64 {
+    cx.rt().enter(fp, pc);
+    // SAFETY: the verifier checked that the 2 argument registers lie in the frame `fp`.
+    let (function, receiver) = unsafe { (*fp.offset(first), *fp.offset(first + 1)) };
+    create_object(cx, fp, function, receiver).unwrap_or(0)
+}
+
+/// `CreateGeneratorObject(function, receiver)` (runtime id 19): the generator object of the
+/// running generator function `function` in frame `fp`, with `receiver` as its `this`
+/// (§15.5.2 EvaluateGeneratorBody steps 2-4: OrdinaryCreateFromConstructor(functionObject,
+/// "%GeneratorPrototype%")). Its REGS cell has room for the input, the parameters and every
+/// register of the frame; the context is the frame's current one. The new generator is
+/// executing until the first `SuspendGenerator`. GC point.
+#[inline]
+pub(crate) fn create_object(cx: &mut Cx, fp: *mut u64, function: u64, receiver: u64) -> Res<u64> {
+    let fi = FrameRef(fp).info();
+    if !fi.is_generator()
+        || !kinds::is_function(function)
+        || !core::ptr::eq(object::function_info(function), fi)
+    {
+        return Err(throw_error(
+            cx,
+            ErrorKind::Error,
+            "ep9 internal error: CreateGeneratorObject outside its generator function",
+        ));
+    }
+    let rt = cx.rt();
+    // §10.1.14 GetPrototypeFromConstructor: `prototype` is a data property of a generator
+    // function ({w}, made lazily), so this runs no JS. The storage has it after the first read;
+    // before, the general Get makes it (GC point).
+    let key = rt.atom(Atom::Prototype);
+    let p = match property::stored_get(rt, function, key) {
+        Some((p, a)) if a & object::attr::ACCESSOR == 0 => p,
+        _ => property::get(cx, function, key)?,
+    };
+    let proto = if kinds::is_object(p) {
+        p
+    } else {
+        crate::builtins::intrinsic(rt, IntrinsicId::GeneratorPrototype)
+    };
+    let n = 1 + fi.parameter_count as usize + fi.register_count as usize;
+    // SAFETY: header slot of the live frame `fp`.
+    let context = unsafe { *fp.offset(slot::CONTEXT) };
+    Ok(new_sync(rt, proto, function, receiver, context, n))
+}
+
+/// A new sync generator (`object::new_generator` in mode `genf::MODE_SYNC`) with the prototype
+/// `proto`. The REGS cell gets no fill: a new cell holds undefined, and a suspend writes the slots
+/// that its resume reads. GC point.
+#[inline(always)]
+fn new_sync(
+    rt: &Runtime,
+    proto: u64,
+    function: u64,
+    receiver: u64,
+    context: u64,
+    regs: usize,
+) -> u64 {
+    // GC points: the shape, the REGS cell, then the object; the values live in Rust locals (CSS).
+    let shape = crate::shape::initial_shape(rt, proto, kinds::GENERATOR, 0);
+    let r = rt.alloc(kinds::ELEMENTS, elems::DATA + 8 * regs);
+    InitStores::new().init(r, elems::CAPACITY, int32_bits(regs as i32));
+    let g = object::alloc_from_shape(rt, kinds::GENERATOR, shape);
+    let to = InitStores::new();
+    to.init(g, genf::STATE, int32_bits(genf::STATE_EXECUTING));
+    to.init(g, genf::MODE, int32_bits(genf::MODE_SYNC));
+    to.init(g, genf::FUNCTION, function);
+    to.init(g, genf::RECEIVER, receiver);
+    to.init(g, genf::CONTEXT, context);
+    to.init(g, genf::REGS, r.to_value().to_bits());
+    to.init(g, genf::RESUME_MODE, int32_bits(genf::RESUME_NEXT));
+    // `genf::ASYNC` stays undefined.
+    g.to_value().to_bits()
 }

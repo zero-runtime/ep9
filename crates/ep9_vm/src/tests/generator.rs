@@ -1171,3 +1171,273 @@ fn the_copies_of_a_suspend_and_a_resume_keep_the_slots() {
         .unwrap();
     });
 }
+
+// ---- the direct ways of T0 (generator.rs) and each way out of them ------------------------------
+
+/// The counts of the direct ways that `f` takes on this thread: `SwitchOnGeneratorState` of a
+/// resumed frame, `ResumeGenerator`, `SuspendGenerator`, `GeneratorGetResumeMode`, a frame run.
+fn hot_runs<R>(f: impl FnOnce() -> R) -> ([u32; 5], R) {
+    let read = || crate::generator::HOT_RUNS.with(|h| h.each_ref().map(|c| c.get()));
+    let old = read();
+    let r = f();
+    let new = read();
+    (core::array::from_fn(|i| new[i] - old[i]), r)
+}
+
+/// The usual generator takes the direct way at each step: 3 resumes, 3 suspends (the first is
+/// the one of the prologue). The `next`, `return` and `throw` of the finished generator run no
+/// frame.
+#[test]
+fn a_usual_generator_takes_the_direct_ways() {
+    for &d in Dispatch::ALL {
+        let (n, r) =
+            on_big_stack(move || hot_runs(|| super::run_in(config(d, false), basic_unit())));
+        ok(&r);
+        assert_eq!(r.output, BASIC_OUT, "{}", d.name());
+        assert_eq!(n, [3; 5], "{}", d.name());
+    }
+}
+
+/// `SuspendGenerator` into old cells: the slow path logs both (also a REGS cell that gets only
+/// numbers), then the next suspends are direct until the next GC cycle.
+#[test]
+fn a_suspend_into_old_cells_logs_them_once() {
+    use ep9_heap::barrier::{gc_state, threshold};
+    fn make() -> VerifiedUnit {
+        // function* g() { let n = 7; yield 1; yield 2; yield 3; yield n; }: from the first
+        // `yield` on only `n` is saved.
+        let mut g = Gen::new(gen_meta("g", 0), 4, 1);
+        let n = g.r[0];
+        g.s.b.lda_smi(7).star(n);
+        g.save = RegisterList::new(n.local_index().unwrap(), 1);
+        for k in 1..4 {
+            g.s.b.lda_smi(k as i32);
+            g.yield_(k);
+        }
+        g.s.b.ldar(n);
+        g.yield_(4);
+        g.s.b.lda_undefined().return_();
+        let mut s = Asm::script(0);
+        define(&mut s, 1, "g");
+        call_global(&mut s, "g", &[], "it");
+        s.b.lda_undefined().return_();
+        unit("", vec![s.finish(), g.finish()])
+    }
+    for &d in Dispatch::ALL {
+        on_big_stack(move || {
+            let mut iso = isolate(config(d, false));
+            iso.with_cx_checkpoint(|cx| cx.run_script(make(), "old.js").map(|_| ()))
+                .unwrap();
+            let it = iso.global_raw("it").unwrap();
+            let next = next_of(&mut iso, it);
+            let step = |iso: &mut crate::Isolate| {
+                let (n, r) = hot_runs(|| iso.call_raw(next, it, &[]).unwrap());
+                let cx = &mut *iso.cx;
+                let v = property::get(cx, r.to_bits(), cx.rt().atom(Atom::ValueKey)).unwrap();
+                (n[2], int32_of(v))
+            };
+            let regs = object::gen_get(it.to_bits(), genf::REGS);
+            // SAFETY: `it` holds its REGS cell, and `it` is a global.
+            let state = |c: u64| unsafe { cell(c).header() }.gc_state();
+            assert_eq!(step(&mut iso), (1, 1), "{}", d.name());
+            iso.collect_garbage();
+            let old = iso.rt.heap.barrier().threshold();
+            iso.rt.heap.barrier().set_threshold(threshold::GEN);
+            assert_eq!(state(regs), gc_state::BLACK);
+            assert_eq!(state(it.to_bits()), gc_state::BLACK);
+            assert_eq!(step(&mut iso), (0, 2), "{}", d.name());
+            assert_eq!(state(regs), gc_state::GREY);
+            assert_eq!(state(it.to_bits()), gc_state::GREY);
+            assert_eq!(object::gen_regs(it.to_bits()).unwrap().get(0), UNDEFINED);
+            assert_eq!(step(&mut iso), (1, 3), "{}", d.name());
+            // While the GC marks, each store takes the barrier's slow path.
+            iso.rt.heap.barrier().set_threshold(threshold::MARKING);
+            assert_eq!(step(&mut iso), (0, 7), "{}", d.name());
+            iso.rt.heap.barrier().set_threshold(old);
+            iso.collect_garbage();
+            iso.verify_heap().unwrap();
+        });
+    }
+}
+
+/// The ways out of the 3 opcodes: a generator that is closed, that does not run, and one of
+/// another closure of the same function. Each gives what the checks of the slow path give.
+#[test]
+fn the_opcodes_leave_an_unusual_generator_to_the_checks() {
+    fn make() -> VerifiedUnit {
+        // function* h(k) { k = 1: SuspendGenerator(other); 2: ResumeGenerator(other), return
+        // the input; 3: SwitchOnGeneratorState(other); else yield 5 }
+        let mut h = Gen::new(gen_meta("h", 1), 1, 1);
+        let (k, o) = (h.s.b.parameter(0), h.r[0]);
+        let save = h.save;
+        h.s.lda_global("other");
+        h.s.b.star(o).ldar(k);
+        let (table, l) = h.s.b.jump_table(3);
+        h.s.b.switch_on_smi(table, 1);
+        h.s.b.lda_smi(5);
+        h.yield_(1);
+        h.s.b.lda_undefined().return_();
+        h.s.b.bind(l[0]);
+        h.s.b.suspend_generator(o, save, save.len(), 1);
+        h.s.b.bind(l[1]);
+        // One register, which the rest does not read.
+        let one = RegisterList::new(h.v.local_index().unwrap(), 1);
+        h.s.b.resume_generator(o, one, 1);
+        h.s.b.return_();
+        h.s.b.bind(l[2]);
+        let (states, s0) = h.s.b.jump_table(1);
+        h.s.b.switch_on_generator_state(o, states);
+        h.s.b.bind(s0[0]);
+        h.s.b.lda_smi(6).return_();
+        let mut s = Asm::script(0);
+        let c = Calls::new(&mut s);
+        define(&mut s, 1, "h");
+        define(&mut s, 1, "h2");
+        // `other` is suspended (at the start, then at its `yield`), of the same closure.
+        call_global(&mut s, "h", &[0.0], "other");
+        call_global(&mut s, "h", &[1.0], "it");
+        c.try_print(&mut s, |s| c.call(s, "it", "next", None));
+        c.step(&mut s, "other", "next", None);
+        call_global(&mut s, "h", &[3.0], "it");
+        c.try_print(&mut s, |s| c.call(s, "it", "next", None));
+        // Of another closure of the function: it has the saved values for this frame.
+        call_global(&mut s, "h2", &[2.0], "it");
+        c.step(&mut s, "it", "next", None);
+        // Closed: no saved values.
+        c.call(&mut s, "other", "return", None);
+        for k in [1.0, 2.0, 3.0] {
+            call_global(&mut s, "h", &[k], "it");
+            c.try_print(&mut s, |s| c.call(s, "it", "next", None));
+        }
+        s.b.lda_undefined().return_();
+        unit("", vec![s.finish(), h.finish()])
+    }
+    let r = run_all(make);
+    ok(&r);
+    assert_eq!(
+        r.output,
+        [
+            "ep9 internal error: SuspendGenerator of a generator that is not running",
+            "5",
+            "false",
+            "ep9 internal error: a generator resumed in a state with no entry",
+            "undefined",
+            "true",
+            "ep9 internal error: the generator has no saved registers",
+            "ep9 internal error: the generator has no saved registers",
+            "ep9 internal error: a generator resumed in a state with no entry",
+        ]
+    );
+}
+
+/// A `next` with no room for the frame throws a RangeError and leaves the generator as it was: a
+/// later `next` with room runs the body, and the sent value of the failed one is gone.
+#[test]
+fn a_next_with_no_room_leaves_the_generator_suspended() {
+    fn make() -> VerifiedUnit {
+        // function* big() { <600 registers>; const x = yield 1; yield x; }
+        let mut g = Gen::new(gen_meta("big", 0), 2, 600);
+        g.s.b.lda_smi(1);
+        g.yield_(1);
+        g.yield_(2);
+        g.s.b.lda_undefined().return_();
+        // function deep() { <500 registers>; try { it.next(8) } catch (e) { print(e.message) } }
+        let mut d = Asm::new(meta("deep", 0, 0, 0, 0));
+        for _ in 0..500 {
+            d.b.new_register();
+        }
+        let c = Calls::new(&mut d);
+        c.try_print(&mut d, |s| c.call(s, "it", "next", Some(8.0)));
+        d.b.lda_undefined().return_();
+        let mut s = Asm::script(0);
+        let c = Calls::new(&mut s);
+        define(&mut s, 1, "big");
+        define(&mut s, 2, "deep");
+        call_global(&mut s, "big", &[], "it");
+        call_global(&mut s, "deep", &[], "r");
+        c.step(&mut s, "it", "next", None);
+        call_global(&mut s, "deep", &[], "r");
+        c.step(&mut s, "it", "next", None);
+        c.step(&mut s, "it", "next", None);
+        s.b.lda_undefined().return_();
+        unit("", vec![s.finish(), g.finish(), d.finish()])
+    }
+    for &d in Dispatch::ALL {
+        for stress in [false, true] {
+            let cfg = crate::IsolateConfig {
+                vm_stack_slots: 1024,
+                ..config(d, stress)
+            };
+            let (n, r) = on_big_stack(move || hot_runs(|| super::run_in(cfg, make())));
+            ok(&r);
+            let full = "Maximum call stack size exceeded";
+            let want = [
+                full,
+                "1",
+                "false",
+                full,
+                "undefined",
+                "false",
+                "undefined",
+                "true",
+            ];
+            assert_eq!(r.output, want, "{} stress={stress}", d.name());
+            assert_eq!(n[4], 3, "{} stress={stress}: the runs", d.name());
+        }
+    }
+}
+
+/// A termination in a generator body leaves `next` as an exception that no JS catches, the
+/// generator is finished, and the isolate works on.
+#[test]
+fn a_termination_in_a_body_finishes_the_generator() {
+    fn make() -> VerifiedUnit {
+        // function* g() { yield 1; for (;;) {} }
+        let mut g = Gen::new(gen_meta("g", 0), 1, 0);
+        g.s.b.lda_smi(1);
+        g.yield_(1);
+        let head = g.s.b.bound_label();
+        let slot = g.s.loop_;
+        g.s.b.lda_zero().jump_loop(head, 0, slot);
+        let mut s = Asm::script(0);
+        let c = Calls::new(&mut s);
+        define(&mut s, 1, "g");
+        call_global(&mut s, "g", &[], "it");
+        c.step(&mut s, "it", "next", None);
+        c.try_print(&mut s, |s| c.call(s, "it", "next", None));
+        s.b.lda_undefined().return_();
+        unit("", vec![s.finish(), g.finish()])
+    }
+    // As `exceptions::terminate_from_another_thread`: a debug build has no tail calls.
+    let dispatches: &[Dispatch] = if cfg!(debug_assertions) {
+        &[Dispatch::Match]
+    } else {
+        Dispatch::ALL
+    };
+    for &d in dispatches {
+        on_big_stack(move || {
+            let mut iso = isolate(config(d, false));
+            let h = iso.terminate_handle();
+            let killer = std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                h.terminate();
+            });
+            take_output();
+            let r = iso.with_cx_checkpoint(|cx| cx.run_script(make(), "loop.js").map(|_| ()));
+            killer.join().unwrap();
+            assert!(r.unwrap_err().terminated, "{}", d.name());
+            assert_eq!(take_output(), ["1", "false"], "{}: a catch ran", d.name());
+            let it = iso.global_raw("it").unwrap();
+            assert_eq!(
+                object::gen_get_i32(it.to_bits(), genf::STATE),
+                genf::STATE_CLOSED
+            );
+            assert!(object::gen_regs(it.to_bits()).is_none());
+            let next = next_of(&mut iso, it);
+            let (n, r) = hot_runs(|| iso.call_raw(next, it, &[]).unwrap());
+            let cx = &mut *iso.cx;
+            let done = property::get(cx, r.to_bits(), cx.rt().atom(Atom::Done)).unwrap();
+            assert_eq!((done, n), (crate::conv::boolean(true), [0; 5]));
+        });
+    }
+}

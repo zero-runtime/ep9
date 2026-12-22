@@ -26,7 +26,7 @@
 //!   module docs of `profile.rs` and each stub module.
 #![allow(clippy::needless_return)]
 
-use ep9_bytecode::TypeOfLiteral;
+use ep9_bytecode::{RuntimeId, TypeOfLiteral};
 use ep9_value::Value;
 
 use crate::call;
@@ -42,8 +42,8 @@ use crate::interp::{Done, Flow, St};
 use crate::runtime::{ErrorKind, Runtime};
 use crate::unit::FunctionInfo;
 use crate::{
-    construct_ic, feedback, ic, instance_ic, keyed_ic, kinds, literal_site, object, profile,
-    property, regexp,
+    construct_ic, feedback, generator, ic, instance_ic, keyed_ic, kinds, literal_site, object,
+    profile, property, regexp,
 };
 
 macro_rules! op {
@@ -1774,8 +1774,21 @@ op!(CallWithSpread(st, callee: R, _args: RList, _argc: Count, s: FSlot) { Flow::
     let v = unsafe { slow::call_spread(st.cx, st.fp, st.pc) };
     st.switch(v)
 });
-op!(CallRuntime(st, id: RtId, args: RList, argc: Count) { Flow::Cold } cold {
-    let r = slow::call_runtime(st.cx, st.fp, st.pc, id.0, args.0, argc.0);
+// A generator body asks for its resume mode after each `ResumeGenerator`: one field read. The 2
+// objects of a generator, itself and the result of a `yield`, have direct calls (generator.rs).
+op!(CallRuntime(st, id: RtId, args: RList, argc: Count) {
+    if id.0 == RuntimeId::GeneratorGetResumeMode as u16 {
+        return generator::fast_resume_mode(st, args, argc);
+    }
+    Flow::Cold
+} cold {
+    let r = if id.0 == RuntimeId::CreateIterResultObject as u16 && argc.0 == 2 {
+        generator::yield_result(st.cx, st.fp, st.pc, args.0)
+    } else if id.0 == RuntimeId::CreateGeneratorObject as u16 && argc.0 == 2 {
+        generator::create(st.cx, st.fp, st.pc, args.0)
+    } else {
+        slow::call_runtime(st.cx, st.fp, st.pc, id.0, args.0, argc.0)
+    };
     st.result(r)
 });
 // The accumulator holds `new.target`.
@@ -2042,20 +2055,42 @@ op!(GetSuperConstructor(st, dst: R) {
 });
 
 // ---- generators: slow/generator.rs (P1-GEN-VM), frame-switch protocol ----------------------
+// The fast bodies are in generator.rs ("the hot bodies of the generator opcodes").
 
-op!(SwitchOnGeneratorState(st, generator: R, table: K) { Flow::Cold } cold {
+op!(SwitchOnGeneratorState(st, generator: R, table: K) {
+    generator::fast_switch(st, generator, table)
+} cold {
     let (acc, next) = (st.acc, st.next);
     let r = slow::switch_on_generator_state(st.cx, st.fp, st.pc, next, acc, generator.0, table.0);
     st.switch(r)
 });
-op!(SuspendGenerator(st, generator: R, registers: RList, count: Count, id: u32) { Flow::Cold } cold {
-    let (acc, next) = (st.acc, st.next);
-    let r = slow::suspend_generator(
-        st.cx, st.fp, st.pc, next, acc, generator.0, registers.0, count.0, id,
-    );
-    st.switch(r)
+op!(SuspendGenerator(st, generator: R, registers: RList, count: Count, id: u32) {
+    // x86-64: the cold block (as `ForInPrepare`).
+    if cfg!(target_arch = "x86_64")
+        || !generator::fast_suspend(st, generator, registers, count, id)
+    {
+        return Flow::Cold;
+    }
+    match Return::fast(st) {
+        Done::Jump(ret) => Flow::Jump(ret),
+        Done::Next => Flow::Next,
+    }
+} cold {
+    if cfg!(target_arch = "x86_64")
+        && generator::fast_suspend(st, generator, registers, count, id)
+    {
+        Return::fast(st)
+    } else {
+        let (acc, next) = (st.acc, st.next);
+        let r = slow::suspend_generator(
+            st.cx, st.fp, st.pc, next, acc, generator.0, registers.0, count.0, id,
+        );
+        st.switch(r)
+    }
 });
-op!(ResumeGenerator(st, generator: R, registers: RList, count: Count) { Flow::Cold } cold {
+op!(ResumeGenerator(st, generator: R, registers: RList, count: Count) {
+    generator::fast_resume(st, generator, registers, count)
+} cold {
     let r = slow::resume_generator(st.cx, st.fp, st.pc, st.next, generator.0, registers.0, count.0);
     st.switch(r)
 });

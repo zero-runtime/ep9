@@ -177,9 +177,7 @@ pub(crate) fn call_runtime(
         }
         // ---- ABI 3 ----
         // slow/generator.rs (P1-GEN-VM).
-        Some(Id::CreateGeneratorObject) => {
-            super::generator::create_generator_object(cx, fp, a(0), a(1))
-        }
+        Some(Id::CreateGeneratorObject) => crate::generator::create_object(cx, fp, a(0), a(1)),
         Some(Id::GeneratorGetResumeMode) => super::generator::generator_get_resume_mode(cx, a(0)),
         Some(Id::GeneratorClose) => super::generator::generator_close(cx, a(0)),
         Some(Id::ThrowThrowMethodMissing) => super::generator::throw_throw_method_missing(cx),
