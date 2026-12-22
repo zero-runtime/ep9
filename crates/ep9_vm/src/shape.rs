@@ -2499,3 +2499,15 @@ thread_local! {
 pub(crate) fn proto_known(s: CellPtr) -> u64 {
     rd(s, shf::PROTO)
 }
+
+// ---- the shape of a new Array (REST-DIRECT) ----------------------------------------------------
+
+/// The shape of a new Array of the current realm with the elements kind `ek` (0 to 5): the root
+/// (ARRAY, no in-object slot, `ek`) of %Array.prototype%, which `object::new_array` starts from
+/// (kind 0) and a kind transition of a plain Array gives. GC point.
+#[inline]
+pub(crate) fn new_array_shape(rt: &Runtime, ek: u8) -> u64 {
+    debug_assert!(ek < crate::elements::kind::DICTIONARY);
+    let info = proto_info_for(rt, rt.root(Root::ArrayPrototype));
+    root_shape_for_kind(rt, info, kind::ARRAY, 0, ek)
+}

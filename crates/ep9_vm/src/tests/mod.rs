@@ -109,6 +109,8 @@ mod to_bool;
 mod eval_lazy;
 // Its stage 2, the functions that compile alone.
 mod eval_fragments;
+// The direct paths of spread calls, constructs, rest arrays and closures.
+mod spread;
 
 #[path = "../../../ep9_bytecode/tests/common/mod.rs"]
 pub(crate) mod common;

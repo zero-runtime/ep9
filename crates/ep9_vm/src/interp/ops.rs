@@ -756,6 +756,17 @@ fn call_cold(st: &mut St<'_>) -> Done {
     st.switch(v)
 }
 
+/// The cold path of `Construct` (`SPREAD` false) and `ConstructWithSpread` (true): the direct
+/// frames of `slow::construct`, else `slow::call`.
+#[inline(always)]
+fn construct_cold<const SPREAD: bool>(st: &mut St<'_>) -> Done {
+    // SAFETY: the cold handler's state: `fp` is the live top frame (bytecode runs with no scratch
+    // area) and `pc` its current instruction (or its prefix) of verified code, the opcode of
+    // `SPREAD`.
+    let v = unsafe { slow::construct::<SPREAD>(st.cx, st.fp, st.pc, st.acc) };
+    st.switch(v)
+}
+
 /// Register `r` of a call operand, read at this point of the handler. On x86-64 the read is
 /// volatile: LLVM then does not sink it into the block after the first callee test, where the
 /// decoded operands (2-3 registers each) would stay live across that test; read here, each
@@ -1756,7 +1767,12 @@ op!(CallUndefinedReceiver2(st, callee: R, a0: R, a1: R, s: FSlot) {
     call_record_cold(st, callee, s)
 });
 op!(CallWithSpread(st, callee: R, _args: RList, _argc: Count, s: FSlot) { Flow::Cold } cold {
-    call_record_cold(st, callee, s)
+    let f = st.reg(callee);
+    profile::record_call(st, s, f);
+    // SAFETY: the cold handler's state: `fp` is the live top frame (bytecode runs with no scratch
+    // area) and `pc` its current `CallWithSpread` (or its prefix) of verified code.
+    let v = unsafe { slow::call_spread(st.cx, st.fp, st.pc) };
+    st.switch(v)
 });
 op!(CallRuntime(st, id: RtId, args: RList, argc: Count) { Flow::Cold } cold {
     let r = slow::call_runtime(st.cx, st.fp, st.pc, id.0, args.0, argc.0);
@@ -1766,12 +1782,12 @@ op!(CallRuntime(st, id: RtId, args: RList, argc: Count) { Flow::Cold } cold {
 op!(Construct(st, ctor: R, args: RList, argc: Count, s: FSlot) {
     construct_ic::fast::<false>(st, ctor, args, argc, s)
 } cold {
-    call_cold(st)
+    construct_cold::<false>(st)
 });
 op!(ConstructWithSpread(st, ctor: R, args: RList, argc: Count, s: FSlot) {
     construct_ic::fast::<true>(st, ctor, args, argc, s)
 } cold {
-    call_cold(st)
+    construct_cold::<true>(st)
 });
 // Reserved (D7): the verifier rejects it.
 op!(TailCall(st, _callee: R, _args: RList, _argc: Count, _s: FSlot) { Flow::Cold } cold {
@@ -2573,9 +2589,10 @@ unsafe fn record_call_out(cx: &mut crate::interp::Cx, pc: *const u8, fp: *mut u6
 /// forwarded `apply` or `call`; then the call takes its budget unit (after the push, as
 /// `slow::call`'s `forward`) and the dispatch goes on at the callee's first instruction. Every
 /// forward that `forward_frame` refuses takes `slow::call` after the record (a list form with
-/// no receiver: [`record_call_out`]). Same VM state as the cold path: `slow::call` takes no step
-/// before its `forward` in these cases (its poll runs only at a budget of 0 or below, which
-/// `forward_frame` refuses).
+/// no receiver: [`record_call_out`]), and a `CallProperty0`-`2` whose callee is not `apply` or
+/// `call` takes `slow::call_property` (RESOLVE-RECEIVER). Same VM state as the cold path:
+/// `slow::call` takes no step before its `forward` in these cases (its poll runs only at a
+/// budget of 0 or below, which `forward_frame` refuses).
 ///
 /// Out of line, with the state of the cold handler and the callee as arguments (4, all in
 /// registers): only `cx` lives across the call in the cold handler, as across `slow::call`.
@@ -2644,7 +2661,21 @@ unsafe fn forward_or_call(cx: &mut crate::interp::Cx, pc: *const u8, fp: *mut u6
     // SAFETY: the contract of this function.
     let (nfp, code) = unsafe { call::forward_frame(cx, fp, next, f, this, argc, arg) };
     if nfp.is_null() {
-        return slow::call(cx, fp, pc, acc);
+        // RESOLVE-RECEIVER: a host callee that cannot forward to its FUNCTION receiver
+        // (`Promise.resolve(x)`) takes the short host call.
+        if call::may_forward(cx, f) {
+            return slow::call(cx, fp, pc, acc);
+        }
+        // SAFETY: the contract of this function: `pc` is the `CallProperty<N>` of its arm, with
+        // no prefix, `this` its receiver, and its callee no `may_forward`.
+        return unsafe {
+            match op {
+                CALL_PROPERTY0 => slow::call_property::<0>(cx, fp, pc, this, acc),
+                CALL_PROPERTY1 => slow::call_property::<1>(cx, fp, pc, this, acc),
+                CALL_PROPERTY2 => slow::call_property::<2>(cx, fp, pc, this, acc),
+                _ => slow::call(cx, fp, pc, acc),
+            }
+        };
     }
     cx.budget -= 1;
     cx.out_fp = nfp;
