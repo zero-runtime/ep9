@@ -1146,19 +1146,21 @@ impl JobState {
         &self.roots.promise_cache
     }
 
-    /// The realm of the derived promises ([`Derived`]): the first realm that made one, or
-    /// undefined before. `then` makes them only in the realm of the tables' functions
+    /// The realm of the derived promises ([`Derived`]): the first realm of the isolate, or
+    /// undefined before it made one. `then` makes them only in the realm of the tables' functions
     /// (`Cx::promise_species_is_intrinsic`), so one realm is enough, and a derived promise needs
-    /// no slot for it. An embedder's call in another realm takes a reaction cell.
+    /// no slot for it. An embedder's call in another realm takes a reaction cell: this root must
+    /// not keep a realm that can be collected.
     pub fn home_realm(&self) -> u64 {
         self.roots.home_realm.get()
     }
 
-    /// True if `realm`, the current realm, is the home realm. The first call makes it so.
+    /// True if `realm`, the current realm, is the home realm. The first call in the realm that
+    /// `is_first` takes makes it so.
     #[inline]
-    pub fn is_home_realm(&self, realm: u64) -> bool {
+    pub fn is_home_realm(&self, realm: u64, is_first: impl FnOnce() -> bool) -> bool {
         let home = &self.roots.home_realm;
-        if home.get() == UNDEFINED {
+        if home.get() == UNDEFINED && is_first() {
             home.set(realm);
         }
         home.get() == realm

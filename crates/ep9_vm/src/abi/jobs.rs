@@ -1350,7 +1350,10 @@ impl<'s> Cx<'s> {
         debug_assert!(self.is_promise(p));
         let (f, r) = (or_empty(on_fulfilled.into()), or_empty(on_rejected.into()));
         let (rt, home) = (self.rt(), self.cx.realm);
-        if !rt.jobs.is_home_realm(home) {
+        if !rt
+            .jobs
+            .is_home_realm(home, || builtins::is_first_realm(rt, home))
+        {
             // The realm record stands in for both functions: a reaction job tells it from a
             // function (`realm::is_realm`) and runs `settle_derived`. It never reaches JS.
             let d = self.new_intrinsic_promise();

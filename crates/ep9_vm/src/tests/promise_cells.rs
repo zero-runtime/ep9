@@ -357,9 +357,9 @@ fn an_embedder_resolves_a_derived_promise_that_waits() {
     });
 }
 
-/// Derived promises are of one realm, the first one that makes one. In another realm the new
-/// promise has 3 slots and its reaction is a cell. With the home realm in the second realm, a
-/// thenable job that runs in the first one takes a cell too: the promise settles in its own realm.
+/// Derived promises are of one realm, the first of the isolate. In another realm the new promise
+/// has 3 slots and its reaction is a cell, also when no realm made a derived promise before: the
+/// root of the home realm must not keep a realm that can be collected.
 #[test]
 fn another_realm_takes_a_reaction_cell() {
     each(|iso, label| {
@@ -392,12 +392,18 @@ fn another_realm_takes_a_reaction_cell() {
             let d = cx.with_realm(g, |cx| {
                 Ok(cx.perform_promise_then_derived(p, give, Local::undefined()))
             })?;
-            assert_eq!(slot(cx, p, promise::REACTIONS), d.bits(), "{label}: home");
+            let r = slot(cx, p, promise::REACTIONS);
+            assert_eq!(cell_kind(r), kinds::ELEMENTS.get(), "{label}: a cell");
+            let home = |cx: &mut Cx<'_>| cx.inner().rt().jobs.home_realm();
+            assert_eq!(home(cx), UNDEFINED, "{label}: no home realm yet");
+            let e = cx.perform_promise_then_derived(p, Local::undefined(), Local::undefined());
+            assert_eq!(slot(cx, p, promise::REACTIONS), e.bits(), "{label}: home");
+            assert_eq!(home(cx), cx.inner().realm, "{label}: the first realm");
             cx.fulfill_promise(p, Local::int32(3));
             cx.perform_microtask_checkpoint()?;
             let r = slot(cx, gift, promise::REACTIONS);
             assert_eq!(cell_kind(r), kinds::ELEMENTS.get(), "{label}: a cell");
-            assert_free(cx, d, label);
+            assert_free(cx, e, label);
             cx.fulfill_promise(gift, Local::int32(4));
             cx.perform_microtask_checkpoint()?;
             assert_eq!(cx.promise_result(d)?.as_int32(), Some(4), "{label}");
