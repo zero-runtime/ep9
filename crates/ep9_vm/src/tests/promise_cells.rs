@@ -1,4 +1,4 @@
-//! SELF-REACTION (`jobs::Derived`): a promise that `then` made is its own reaction, its own jobs
+//! SELF-REACTION (`jobs::Derived`): a promise that `then` made is its own reaction
 //! and its own reaction on a thenable. These tests look at the cells: which entry stands in a list
 //! or in the queue, what an embedder's write of a slot can do, and what a promise keeps alive. The
 //! order of the jobs, against node, is tested in `ep9_builtins` (`tests/promise_cells.rs`, group
@@ -9,7 +9,7 @@ use super::jobs::{PROMISE_TABLE, below_a_pad, cell_alive, collect};
 use super::{config, isolate, on_big_stack, take_output};
 use crate::abi::PromiseState;
 use crate::frame::{UNDEFINED, int32_bits};
-use crate::jobs::{promise, reaction};
+use crate::jobs::{JobKind, promise, reaction};
 use crate::kinds::{self, cell_kind};
 use crate::{
     Args, Cx, Dispatch, IntrinsicId, Isolate, IsolateConfig, JsObject, JsResult, Local, ObjectClass,
@@ -79,7 +79,15 @@ fn role<'s>(cx: &mut Cx<'s>, d: Local<'s, JsObject>) -> i32 {
     flags.expect("flags") & promise::ROLE_MASK
 }
 
-/// Asserts that `d` is in no list and in no queue, and holds no handler and no neighbour.
+/// The kind, the first operand and the marks (reject, own) of each queued job.
+fn queued(cx: &mut Cx<'_>) -> Vec<(JobKind, u64, bool, bool)> {
+    let jobs = cx.inner().rt().jobs.queued();
+    jobs.iter()
+        .map(|j| (j.kind, j.a, j.reject, j.own))
+        .collect()
+}
+
+/// Asserts that `d` is in no list, and holds no handler and no neighbour.
 fn assert_free<'s>(cx: &mut Cx<'s>, d: Local<'s, JsObject>, label: &str) {
     assert_eq!(role(cx, d), promise::NONE, "{label}");
     for i in [promise::NEXT, promise::HANDLER, promise::ARGUMENT] {
@@ -88,9 +96,9 @@ fn assert_free<'s>(cx: &mut Cx<'s>, d: Local<'s, JsObject>, label: &str) {
 }
 
 /// `look()`: a job that stands behind the job of the global `d`, 2 times. The handler of `d` gave
-/// the pending promise `gift`. At the first call `d` is its own thenable job, the only one in the
-/// queue; at the second it is its own reaction on `gift`, which `look` fulfills: then `d` is a
-/// reaction job.
+/// the pending promise `gift`. At the first call the thenable job of `d` is the only one in the
+/// queue; at the second `d` is its own reaction on `gift`, which `look` fulfills: then the queue has
+/// the job that settles `d`.
 fn look<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
@@ -99,31 +107,26 @@ fn look<'s>(
 ) -> JsResult<Local<'s>> {
     let d = global(cx, "d")?.as_object().expect("d");
     let gift = global(cx, "gift")?.as_object().expect("gift");
-    let rt = cx.inner().rt();
     if args.get(0).as_int32() == Some(1) {
-        assert_eq!(
-            (rt.jobs.queue_head(), rt.jobs.queue_tail()),
-            (d.bits(), d.bits())
-        );
-        assert_eq!(role(cx, d), promise::THENABLE);
-        assert_eq!(slot(cx, d, promise::HANDLER), gift.bits());
+        assert_eq!(queued(cx), [(JobKind::Thenable, d.bits(), false, true)]);
+        assert_free(cx, d, "a thenable job");
+        assert_eq!(cx.inner().rt().jobs.queued()[0].b, gift.bits());
         assert_eq!(slot(cx, gift, promise::REACTIONS), UNDEFINED);
         cx.enqueue_job(args.callee(), Local::int32(2))?;
     } else {
-        assert_eq!(rt.jobs.queue_head(), UNDEFINED);
+        assert_eq!(queued(cx), []);
         assert_eq!(role(cx, d), promise::WAIT);
         assert_eq!(slot(cx, gift, promise::REACTIONS), d.bits());
         cx.fulfill_promise(gift, Local::int32(42));
-        assert_eq!(rt.jobs.queue_head(), d.bits());
-        assert_eq!(role(cx, d), promise::FULFILL);
-        assert_eq!(slot(cx, d, promise::HANDLER), UNDEFINED);
-        assert_eq!(slot(cx, d, promise::ARGUMENT), int32_bits(42));
+        assert_eq!(queued(cx), [(JobKind::Settle, d.bits(), false, true)]);
+        assert_eq!(cx.inner().rt().jobs.queued()[0].b, int32_bits(42));
+        assert_free(cx, d, "a settle job");
     }
     Ok(Local::undefined())
 }
 
-/// The life of `d = p.then(give)`: `d` stands in the list of p, in the queue, in the queue again as
-/// the thenable job, in the list of the gift and in the queue a third time. Then it is settled and
+/// The life of `d = p.then(give)`: `d` stands in the list of p, then its reaction job and its thenable
+/// job are queued, it stands in the list of the gift, and its last job settles it. Then it
 /// holds nothing. The list of p runs from the newest entry to the oldest, a cell between 2 derived
 /// promises, and the jobs run in the order of the calls.
 #[test]
@@ -147,13 +150,17 @@ fn a_derived_promise_stands_in_each_list_itself() {
             let last = crate::object::list_get(cell, reaction::NEXT);
             assert_eq!(last, d.bits(), "{label}: then the oldest");
             cx.fulfill_promise(p, Local::int32(7));
-            let rt = cx.inner().rt();
             assert_eq!(slot(cx, p, promise::REACTIONS), UNDEFINED, "{label}");
-            assert_eq!(rt.jobs.queue_head(), d.bits(), "{label}: oldest first");
-            assert_eq!(slot(cx, d, promise::NEXT), cell, "{label}");
+            let jobs = [
+                (JobKind::Reaction, d.bits(), false, true),
+                (JobKind::Cell, cell, false, false),
+                (JobKind::Reaction, e.bits(), false, true),
+            ];
+            assert_eq!(queued(cx), jobs, "{label}: oldest first");
             let next = crate::object::list_get(cell, reaction::NEXT);
-            assert_eq!((next, rt.jobs.queue_tail()), (e.bits(), e.bits()));
-            assert_eq!(slot(cx, e, promise::NEXT), UNDEFINED, "{label}: the tail");
+            assert_eq!(next, UNDEFINED, "{label}: no neighbour");
+            assert_free(cx, d, label);
+            assert_free(cx, e, label);
             // The handler of d is called with 7 and gives `gift`; `look` runs behind e.
             let look = global(cx, "look")?;
             cx.enqueue_job(look, Local::int32(1))?;
@@ -217,8 +224,9 @@ fn panic_of(f: impl FnOnce(&mut Cx<'_>) -> JsResult<()> + Send + 'static) -> Opt
 }
 
 /// An embedder can write each slot of a derived promise (`Cx::set_slot`). A value that would lead
-/// the VM to a cell of another form panics in every build, at the first use of the slot: in the
-/// list of a pending promise ("wait"), or in the queue ("queue").
+/// the VM to a cell of another form panics in every build, at the first use of the slot, in the
+/// list of a pending promise ("wait"). While a job for the promise is queued ("queue") nothing
+/// reads its NEXT, HANDLER and ARGUMENT, so the write changes no job.
 #[test]
 fn a_forged_slot_of_a_derived_promise_panics() {
     const LIST: &str = "a forged promise reaction";
@@ -230,13 +238,12 @@ fn a_forged_slot_of_a_derived_promise_panics() {
         ("wait", promise::NEXT, "an object", LIST),
         ("wait", promise::NEXT, "a plain promise", LIST),
         ("wait", promise::NEXT, "itself", LIST),
-        ("queue", promise::NEXT, "7", LIST),
-        ("queue", promise::NEXT, "an object", LIST),
-        ("queue", promise::NEXT, "a plain promise", LIST),
-        ("queue", promise::NEXT, "itself", "job role 0"),
-        ("queue", promise::NEXT, "a pending reaction", "job kind"),
-        ("queue", promise::FLAGS, "0", "job role 0"),
-        ("queue", promise::FLAGS, "null", "job role 0"),
+        ("queue", promise::NEXT, "7", ""),
+        ("queue", promise::NEXT, "an object", ""),
+        ("queue", promise::NEXT, "itself", ""),
+        ("queue", promise::HANDLER, "a pending reaction", ""),
+        ("queue", promise::ARGUMENT, "a plain promise", ""),
+        ("queue", promise::FLAGS, "0", ""),
         ("wait", promise::FLAGS, "3", "a forged promise state"),
     ];
     for (place, i, what, want) in cases {
@@ -270,10 +277,11 @@ fn a_forged_slot_of_a_derived_promise_panics() {
             }
             cx.perform_microtask_checkpoint()
         });
-        assert!(
-            text.as_deref().is_some_and(|t| t.contains(want)),
-            "{place}, slot {i}, {what}: {text:?}"
-        );
+        let ok = match want {
+            "" => text.is_none(),
+            _ => text.as_deref().is_some_and(|t| t.contains(want)),
+        };
+        assert!(ok, "{place}, slot {i}, {what}: {text:?}");
     }
     // The list slot of a promise takes a derived promise only while that one waits.
     for settled in [false, true] {
@@ -330,7 +338,8 @@ fn a_forged_handler_of_a_derived_promise_is_a_type_error() {
 }
 
 /// An embedder can make the resolving functions of a derived promise that still waits. Their
-/// thenable job is a cell of its own: the promise stays in the list where it is.
+/// thenable job does not own the promise: it stays in the list where it is, and the reaction on the
+/// thenable is a cell.
 #[test]
 fn an_embedder_resolves_a_derived_promise_that_waits() {
     each(|iso, label| {
@@ -339,12 +348,11 @@ fn an_embedder_resolves_a_derived_promise_that_waits() {
             let d = cx.perform_promise_then_derived(p, Local::undefined(), Local::undefined());
             let (resolve, _) = cx.create_resolving_functions(d);
             cx.call(resolve, Local::undefined(), &[t.into()])?;
-            let head = cx.inner().rt().jobs.queue_head();
-            assert_eq!(cell_kind(head), kinds::ELEMENTS.get(), "{label}: a cell");
+            assert_eq!(queued(cx), [(JobKind::Thenable, d.bits(), false, false)]);
             assert_eq!(role(cx, d), promise::WAIT, "{label}");
             cx.perform_microtask_checkpoint()?;
-            // JOB-CELL-REUSE: the cell of the job is the reaction on t now.
-            assert_eq!(slot(cx, t, promise::REACTIONS), head, "{label}");
+            let r = slot(cx, t, promise::REACTIONS);
+            assert_eq!(cell_kind(r), kinds::ELEMENTS.get(), "{label}: a cell");
             assert_eq!(slot(cx, p, promise::REACTIONS), d.bits(), "{label}");
             cx.fulfill_promise(t, Local::int32(9));
             cx.perform_microtask_checkpoint()?;
@@ -458,7 +466,7 @@ fn a_settled_derived_promise_lets_go_of_its_handler() {
     }
 }
 
-/// A termination drops the queue. A derived promise that JS holds and that stood in it does not
+/// A termination drops the queue. A derived promise that JS holds and that had a job in it does not
 /// keep the jobs behind it alive.
 #[test]
 fn a_dropped_queue_keeps_no_job_alive() {
@@ -473,7 +481,6 @@ fn a_dropped_queue_keeps_no_job_alive() {
                 cx.fulfill_promise(p, Local::int32(1));
                 let rt = cx.inner().rt();
                 assert_eq!(rt.jobs.queue_head(), d.bits());
-                assert_eq!(slot(cx, d, promise::NEXT), e.bits());
                 Ok(rt.heap.new_weak(crate::runtime::val(e.bits())))
             })
             .unwrap()

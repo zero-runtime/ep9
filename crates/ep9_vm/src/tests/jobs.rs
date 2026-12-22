@@ -10,10 +10,11 @@ use ep9_bytecode::VerifiedUnit;
 use super::{Asm, config, isolate, on_big_stack, take_output, unit};
 use crate::abi::{PromiseRejectionOperation, PromiseState};
 use crate::frame::UNDEFINED;
+use crate::jobs::{Job, JobKind};
 use crate::{
     Args, Atom, BuiltinDef, BuiltinModule, BuiltinTable, Cx, Dispatch, IntrinsicDef, IntrinsicId,
     IntrinsicValue, Isolate, IsolateConfig, JsObject, JsResult, Local, ObjectProps, PropAttrs,
-    PropDef, PropKey, WellKnownSymbol,
+    PropDef, PropKey, PropertyDescriptor, WellKnownSymbol,
 };
 
 /// Runs `f` with a fresh isolate (with `print`, `queue` and `nested`) under every dispatch,
@@ -452,29 +453,34 @@ pub(super) fn below_a_pad<R>(made: impl FnOnce() -> R) -> R {
     r
 }
 
-/// Queues `print("a")`, `print("b")`, `print("c")` below a pad and gives a weak handle on
-/// each job record, in queue order (the walk from the queue head, which must end after 3).
+/// Queues 3 calls of `print`, each with a new text that only the job holds, below a pad: a weak
+/// handle on the text of each job, in queue order.
 #[inline(never)]
-fn queued_job_records(iso: &mut Isolate) -> [ep9_heap::WeakHandle; 3] {
+fn queued_job_arguments(iso: &mut Isolate) -> [ep9_heap::WeakHandle; 3] {
     below_a_pad(|| {
-        iso.with_cx(|cx| queue_prints(cx, &["a", "b", "c"]))
-            .unwrap();
-        let mut found = Vec::new();
-        let mut j = iso.rt.jobs.queue_head();
-        while j != UNDEFINED && found.len() < 4 {
-            found.push(iso.rt.heap.new_weak(crate::runtime::val(j)));
-            j = crate::object::list_get(j, crate::jobs::job::NEXT);
-        }
-        assert_eq!(found.len(), 3, "the queue holds the 3 jobs");
-        [found[0], found[1], found[2]]
+        iso.with_cx(|cx| {
+            let print = cx.global_binding("print")?.expect("print");
+            ["a", "b", "c"].iter().try_for_each(|n| {
+                // No atom: only the queue holds the text.
+                let text = cx.new_string(&format!("{n}{}", "-".repeat(40)))?;
+                cx.enqueue_job(print, text)
+            })
+        })
+        .unwrap();
+        let jobs = iso.rt.jobs.queued();
+        assert_eq!(jobs.len(), 3, "the queue holds the 3 jobs");
+        [0, 1, 2].map(|i| {
+            assert_eq!(jobs[i].kind, JobKind::Callback);
+            iso.rt.heap.new_weak(crate::runtime::val(jobs[i].b))
+        })
     })
 }
 
-/// True for each record of `jobs` that is alive. Read below a pad. A weak handle reads the
+/// True for each cell of `cells` that is alive. Read below a pad. A weak handle reads the
 /// handle table only (the GC clears an entry whose cell died), never a freed cell.
 #[inline(never)]
-fn job_records_alive(iso: &Isolate, jobs: [ep9_heap::WeakHandle; 3]) -> [bool; 3] {
-    below_a_pad(|| jobs.map(|h| std::hint::black_box(iso.rt.heap.weak(h)).is_some()))
+fn all_alive(iso: &Isolate, cells: [ep9_heap::WeakHandle; 3]) -> [bool; 3] {
+    below_a_pad(|| cells.map(|h| std::hint::black_box(iso.rt.heap.weak(h)).is_some()))
 }
 
 /// A full collection after a stack scrub (rule 35: the scrub runs in the test's own frame,
@@ -496,7 +502,7 @@ fn gc_now(iso: &Isolate) {
 }
 
 /// Sets `NEGATIVE_CONTROL_UNTRACED_QUEUE` while it lives. Its drop (on a panic too) first
-/// empties the queue, whose head and tail may then name freed cells, and then turns the flag
+/// empties the queue, whose jobs may then name freed cells, and then turns the flag
 /// off, so no later collection or job reads those cells.
 struct UntracedQueue<'a>(&'a Isolate);
 
@@ -515,16 +521,16 @@ impl Drop for UntracedQueue<'_> {
 }
 
 /// Negative control for the GC rule (plan rule 8): with the job roots untraced, a full
-/// collection frees the queued job records; with them traced, the same records live and
-/// the jobs run in order under GC stress. Weak handles on the records show which (the
+/// collection frees what only the queued jobs hold; with them traced, the same cells live and
+/// the jobs run in order under GC stress. Weak handles on the cells show which (the
 /// pattern of `tests/weakref.rs`): the untraced half never runs a job or reads a freed cell.
-/// It reads both states in one isolate: the records live after a collection with the flag
+/// It reads both states in one isolate: the cells live after a collection with the flag
 /// off, and die at the next collection with the flag on, so the flag is the only difference.
 /// The untraced half empties the queue before the flag goes off (`UntracedQueue`).
 ///
-/// The old form ran the checkpoint on the freed records (M7-P3 JOBS-NEGCTL, probe run
-/// 42503259470, windows-x64 release): a NEXT chain with a cycle ran `print` without end, and
-/// the output buffer's 24 GiB allocation aborted the test binary. It runs in S0 and in S1.
+/// The old form ran the checkpoint on freed job records (M7-P3 JOBS-NEGCTL, probe run
+/// 42503259470, windows-x64 release): `print` ran without end, and the output buffer's 24 GiB
+/// allocation aborted the test binary. It runs in S0 and in S1.
 #[test]
 fn untraced_job_roots_die_at_a_full_collection() {
     for generational in [false, true] {
@@ -533,19 +539,16 @@ fn untraced_job_roots_die_at_a_full_collection() {
             c.heap.generational = generational;
             let mut iso = isolate(c);
             take_output();
-            let jobs = queued_job_records(&mut iso);
+            let jobs = queued_job_arguments(&mut iso);
             collect(&iso);
             assert_eq!(
-                job_records_alive(&iso, jobs),
+                all_alive(&iso, jobs),
                 [true; 3],
                 "traced: the queue keeps its jobs (generational={generational})"
             );
             iso.perform_microtask_checkpoint().unwrap();
-            assert_eq!(
-                take_output(),
-                ["a", "b", "c"],
-                "generational={generational}"
-            );
+            let texts = ["a", "b", "c"].map(|n| format!("{n}{}", "-".repeat(40)));
+            assert_eq!(take_output(), texts, "generational={generational}");
             iso.collect_garbage();
             iso.verify_heap().unwrap();
         });
@@ -554,21 +557,21 @@ fn untraced_job_roots_die_at_a_full_collection() {
             c.heap.generational = generational;
             let mut iso = isolate(c);
             take_output();
-            let jobs = queued_job_records(&mut iso);
+            let jobs = queued_job_arguments(&mut iso);
             collect(&iso);
             assert_eq!(
-                job_records_alive(&iso, jobs),
+                all_alive(&iso, jobs),
                 [true; 3],
-                "traced first: the records live (generational={generational})"
+                "traced first: the cells live (generational={generational})"
             );
             let live = {
                 let _untraced = UntracedQueue::on(&iso);
                 collect(&iso);
-                job_records_alive(&iso, jobs)
+                all_alive(&iso, jobs)
             };
             assert_eq!(
                 live, [false; 3],
-                "untraced: the job records must die (generational={generational})"
+                "untraced: the cells must die (generational={generational})"
             );
             assert!(take_output().is_empty(), "no job ran");
             iso.collect_garbage();
@@ -762,7 +765,7 @@ fn a_terminated_run_or_call_drops_its_queued_jobs() {
                 UNDEFINED,
                 "run_script: queue dropped"
             );
-            assert_eq!(iso.rt.jobs.queue_tail(), UNDEFINED);
+            assert_eq!(iso.rt.jobs.queue_len(), 0);
             let v = iso
                 .with_cx_checkpoint(|cx| cx.run_script(print_next(), "b.js").map(|v| cx.display(v)))
                 .unwrap();
@@ -1065,22 +1068,22 @@ const FORGED: [&str; 7] = [
     "an int32",
     "null",
     "an object",
-    "a job of the queue",
+    "a shorter list",
     "a list of another length",
     "a list with no tag",
-    "a reaction that is a job now",
+    "a reaction that left its list",
 ];
 
 /// The value `what` of [`FORGED`].
 fn forged<'s>(cx: &mut Cx<'s>, what: &str) -> Local<'s> {
-    use crate::jobs::{job, reaction};
+    use crate::jobs::reaction;
     let rt = cx.inner().rt();
     let list = |n| Local::from_bits(crate::object::new_list(rt, n, UNDEFINED));
     match what {
         "an int32" => Local::int32(7),
         "null" => Local::null(),
         "an object" => Local::from_bits(crate::object::new_object(rt, crate::frame::NULL)),
-        "a job of the queue" => list(job::COUNT),
+        "a shorter list" => list(reaction::COUNT - 2),
         "a list of another length" => {
             let l = crate::object::new_list(rt, reaction::COUNT + 1, UNDEFINED);
             let tag = crate::frame::int32_bits(reaction::PENDING);
@@ -1088,7 +1091,7 @@ fn forged<'s>(cx: &mut Cx<'s>, what: &str) -> Local<'s> {
             Local::from_bits(l)
         }
         "a list with no tag" => list(reaction::COUNT),
-        "a reaction that is a job now" => {
+        "a reaction that left its list" => {
             let p = cx.new_promise(Local::null());
             cx.perform_promise_then(p, Local::undefined(), Local::undefined(), None);
             let first = crate::jobs::promise::REACTIONS;
@@ -1103,8 +1106,8 @@ fn forged<'s>(cx: &mut Cx<'s>, what: &str) -> Local<'s> {
 /// REACTION-ONE-CELL: an embedder can store any value into the list slot of a pending promise
 /// (`Cx::set_slot`). Every value that is not undefined and not a reaction panics in every build at
 /// the first use of the slot: `settle` and a `then` read the newest reaction. So no word of
-/// another cell is taken for a field of a reaction, and no cell goes into the queue 2 times
-/// (REACTION-IS-JOB: a reaction loses its tag when it becomes a job). The slots of a derived
+/// another cell is taken for a field of a reaction, and no reaction gives 2 jobs (it loses its tag
+/// when it leaves its list). The slots of a derived
 /// promise: `tests::promise_cells`.
 #[test]
 fn a_forged_reaction_slot_panics() {
@@ -1285,6 +1288,59 @@ fn each_promise_guard_fills_the_cache() {
     }
 }
 
+/// GUARD-CACHE: the species guard compares the accessor pair of `@@species`, which never changes. A
+/// pair with another getter makes the guard false. A new pair with the first getter is looked up
+/// once, and the cache has it then. The cached pair is a root: no new pair takes its address.
+#[test]
+fn a_new_species_pair_is_looked_up() {
+    for stress in [false, true] {
+        on_big_stack(move || {
+            let mut iso = isolate(IsolateConfig {
+                builtins: Some(&PROMISE_TABLE),
+                ..config(Dispatch::DEFAULT, stress)
+            });
+            iso.with_cx(|cx| {
+                let rt = cx.inner().rt();
+                let cache = rt.jobs.promise_cache();
+                let (species, _) = crate::builtins::promise_ids(rt).expect("both keys");
+                let ctor = cx.intrinsic(IntrinsicId::Promise).as_object();
+                let ctor = ctor.expect("a function");
+                let proto = cx.intrinsic(IntrinsicId::PromisePrototype);
+                let print = cx.global_binding("print")?.expect("print");
+                let p = cx.new_promise(proto);
+                let key = cx.well_known_symbol(WellKnownSymbol::SPECIES);
+                let first = cx.get_own_property(ctor, key)?.expect("the accessor");
+                let getter = first.get.expect("a getter");
+                assert!(cx.promise_species_is_intrinsic(p, species));
+                assert!(cache.species_holds(species), "stress {stress}");
+                for i in 0..20 {
+                    let pair = |get, set| PropertyDescriptor {
+                        get: Some(get),
+                        set: Some(set),
+                        ..Default::default()
+                    };
+                    cx.define_property_or_throw(ctor, key, pair(print, Local::undefined()))?;
+                    assert!(!cache.species_holds(species), "stress {stress}: {i}");
+                    assert!(!cx.promise_species_is_intrinsic(p, species), "{i}");
+                    let set = if i % 2 == 0 {
+                        print
+                    } else {
+                        Local::undefined()
+                    };
+                    cx.define_property_or_throw(ctor, key, pair(getter, set))?;
+                    assert!(!cache.species_holds(species), "stress {stress}: {i}");
+                    assert!(cx.promise_species_is_intrinsic(p, species), "{i}");
+                    assert!(cache.species_holds(species), "stress {stress}: {i}");
+                }
+                Ok(())
+            })
+            .unwrap();
+            iso.collect_garbage();
+            iso.verify_heap().unwrap();
+        });
+    }
+}
+
 /// GUARD-CACHE: what the promise cache holds (`jobs::PromiseCache`) is a root, so no new cell
 /// takes the address of a shape or an object that a hit compares with. Nothing else holds the
 /// prototype here: it lives over a full collection, and after the realm switch's step
@@ -1348,45 +1404,114 @@ fn the_promise_cache_is_a_root_until_it_is_emptied() {
     }
 }
 
-/// A job that ran holds neither the next job nor (a reaction) its argument: its cell can be old,
-/// and a minor GC keeps what a dead old cell that it remembers holds. A wrong link of the queue
-/// can be an endless loop, so the runs have a time guard.
+/// The jobs of a list with several entries stand in the queue in the order of the `then` calls, and
+/// each entry gives its neighbour away when it leaves the list: it can be an old dead cell soon, and
+/// a minor GC keeps what an old cell that it remembers holds. A job that ran is in the queue no
+/// more, so nothing keeps its operands. A wrong queue can be an endless loop, so the runs have a
+/// time guard.
 #[test]
-fn a_job_that_ran_lets_go_of_the_queue() {
+fn the_entries_of_a_list_become_jobs_in_order() {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        each(the_jobs_that_ran_are_empty);
+        each(the_jobs_of_a_list);
         let _ = tx.send(());
     });
     rx.recv_timeout(std::time::Duration::from_secs(300))
         .expect("an answer in 300 s (if a run panicked, its message is above)");
 }
 
-/// The body of [`a_job_that_ran_lets_go_of_the_queue`].
-fn the_jobs_that_ran_are_empty(iso: &mut Isolate, label: &str) {
-    use crate::jobs::{job, reaction};
+/// The body of [`the_entries_of_a_list_become_jobs_in_order`].
+fn the_jobs_of_a_list(iso: &mut Isolate, label: &str) {
+    use crate::jobs::{promise, reaction};
     iso.with_cx(|cx| {
         let print = cx.global_binding("print")?.expect("print");
         let proto = cx.new_object();
-        let p = cx.new_promise(proto);
-        cx.perform_promise_then(p, print, Local::undefined(), None);
-        cx.fulfill_promise(p, Local::int32(1));
-        queue_prints(cx, &["2", "3"])?;
-        let first = cx.inner().rt().jobs.queue_head();
-        let second = crate::object::list_get(first, job::NEXT);
-        let held = |j: u64, i: usize| crate::object::list_get(j, i);
-        assert_ne!(held(second, job::NEXT), UNDEFINED);
-        assert_ne!(held(first, reaction::ARGUMENT), UNDEFINED);
-        cx.perform_microtask_checkpoint()?;
-        assert_eq!(take_output(), ["1", "2", "3"], "{label}");
-        for (j, i) in [
-            (first, job::NEXT),
-            (first, reaction::ARGUMENT),
-            (second, job::NEXT),
-        ] {
-            assert_eq!(held(j, i), UNDEFINED, "{label}: entry {i}");
+        for n in 1..6usize {
+            let p = cx.new_promise(proto);
+            let mut cells = Vec::new();
+            for i in 0..n {
+                // A handler that is not callable is empty: its job calls nothing.
+                let f = if i == 1 { Local::null() } else { print };
+                cx.perform_promise_then(p, f, Local::undefined(), None);
+                cells.push(
+                    cx.slot(p, crate::ObjectClass::Promise, promise::REACTIONS)?
+                        .bits(),
+                );
+            }
+            queue_prints(cx, &["before"])?;
+            cx.fulfill_promise(p, Local::int32(n as i32));
+            queue_prints(cx, &["behind"])?;
+            let jobs = cx.inner().rt().jobs.queued();
+            assert_eq!(jobs.len(), n + 2, "{label}");
+            for (j, cell) in jobs[1..=n].iter().zip(&cells) {
+                assert_eq!((j.kind, j.a, j.reject), (JobKind::Cell, *cell, false));
+                assert_eq!(j.c, crate::frame::int32_bits(n as i32), "{label}");
+                let next = crate::object::list_get(*cell, reaction::NEXT);
+                assert_eq!(next, UNDEFINED, "{label}: no neighbour");
+            }
+            cx.perform_microtask_checkpoint()?;
+            assert_eq!(cx.inner().rt().jobs.queue_len(), 0, "{label}");
+            let mut want = vec![n.to_string(); if n > 1 { n - 1 } else { 1 }];
+            want.insert(0, "before".into());
+            want.push("behind".into());
+            assert_eq!(take_output(), want, "{label}");
         }
         Ok(())
     })
     .unwrap();
+}
+
+/// The queue grows with its jobs, keeps their order over the end of its ring, and gives a long
+/// ring back at the end of the checkpoint.
+#[test]
+fn a_long_queue_keeps_the_order_and_gives_its_memory_back() {
+    let heap = ep9_heap::Heap::new(ep9_heap::HeapConfig::default()).unwrap();
+    let jobs = crate::jobs::JobState::new(&heap);
+    let cell = |i: u64| i << 4 | 1 << 32;
+    let job = |i: u64| Job::new(JobKind::Callback, cell(i), UNDEFINED, UNDEFINED);
+    let (mut put, mut got) = (0, 0);
+    for round in 0..40_000u64 {
+        for _ in 0..=round % 3 {
+            jobs.push(&heap, job(put));
+            put += 1;
+        }
+        assert_eq!(jobs.queue_head(), cell(got));
+        assert_eq!(jobs.pop().expect("a job").a, cell(got));
+        got += 1;
+    }
+    assert_eq!(jobs.queue_len() as u64, put - got);
+    jobs.trim_queue();
+    assert!(jobs.queue_capacity() as u64 >= put - got, "it is in use");
+    while let Some(j) = jobs.pop() {
+        assert_eq!(j.a, cell(got));
+        got += 1;
+    }
+    assert_eq!((got, jobs.queue_head()), (put, UNDEFINED));
+    jobs.trim_queue();
+    assert!(jobs.queue_capacity() < 40_000, "{}", jobs.queue_capacity());
+    jobs.push(&heap, job(1));
+    jobs.clear_queue();
+    assert!(jobs.pop().is_none());
+}
+
+/// An endless loop that queues one function again and again makes no cell, so the ring itself ends
+/// it at the heap limit of the embedder, as a full heap does.
+#[test]
+fn a_ring_past_the_heap_limit_is_the_fatal_heap_limit_panic() {
+    let config = ep9_heap::HeapConfig {
+        max_heap_bytes: 64 << 20,
+        ..Default::default()
+    };
+    let heap = ep9_heap::Heap::new(config).unwrap();
+    let jobs = crate::jobs::JobState::new(&heap);
+    let job = Job::new(JobKind::Callback, 1 << 32, UNDEFINED, UNDEFINED);
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        (0..4 << 20).for_each(|_| jobs.push(&heap, job));
+    }));
+    let e = r.expect_err("the limit must stop the loop");
+    let text = e.downcast_ref::<&str>().copied();
+    assert_eq!(text, Some("ep9: heap limit reached"));
+    // 64 MiB of places of 32 bytes each.
+    assert_eq!(jobs.queue_len(), 2 << 20);
+    jobs.clear_queue();
 }

@@ -1116,3 +1116,4 @@ path: ep9_vm::abi::Callback
 path: ep9_vm::abi::OwnKind
 path: ep9_vm::abi::Walk
 path: ep9_vm::abi::WalkIds
+abi: impl<'s> Cx<'s> :: pub fn new_promise_list(&mut self, &IteratorRecord<'s>, impl Into<Local<'s>>) -> (Local<'s, JsObject>, u32, Local<'s, JsObject>)

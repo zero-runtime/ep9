@@ -73,6 +73,19 @@ struct Case {
     spec: Option<&'static str>,
 }
 
+/// The 2 forms of an `iter-direct` case: with the built-in `next` of the array iterators, and with a
+/// function around it, so that each step is a call and a result object.
+macro_rules! iter_direct {
+    ($path:literal, $name:literal, $body:literal) => {
+        Case {
+            path: $path,
+            name: $name,
+            src: concat!("var WRAP = false;\n", $body),
+            spec: Some(concat!("var WRAP = true;\n", $body)),
+        }
+    };
+}
+
 const INVENTORY: &[FastPath] = &[
     // ---- M7-P0 CALLHOST (the switch) ----
     FastPath {
@@ -500,12 +513,12 @@ const INVENTORY: &[FastPath] = &[
     // ---- PROMISE-ALL-FAST (the switch) ----
     FastPath {
         id: "promise-all-element",
-        site: "crates/ep9_vm/src/abi/jobs.rs promise_then_element, promise_reaction_job (from \
-               ep9_builtins promise.rs perform_list)",
+        site: "crates/ep9_vm/src/abi/jobs.rs promise_then_element, element_job (from ep9_builtins \
+               promise.rs perform_list)",
         off: Off::Switch,
         what: "an element of Promise.all that is a plain promise: one reaction with the index \
-               and the element function of the call; off: PromiseResolve, an element function \
-               with its 2 records, and then",
+               and the record of the call, whose job stores the value itself; off: \
+               PromiseResolve, an element function with its 2 records, and then",
     },
     // ---- ARRAY-DENSE-COPY (the switch) ----
     FastPath {
@@ -564,6 +577,15 @@ const INVENTORY: &[FastPath] = &[
                reads it, and the arguments from the registers and the list straight into the \
                callee's frame; off: GetMethod, a new list, and a decoded call site with an \
                argument buffer",
+    },
+    FastPath {
+        id: "iter-direct",
+        site: "crates/ep9_vm/src/abi/iter.rs get_iterator_from_method, iterator_step_value \
+               (direct_step), iterator_rest (the size of the list of Promise.all)",
+        off: Off::Guard,
+        what: "a built-in that iterates (new Set, new Map, Promise.all, Array.from): %Array.prototype.\
+               values% and the next of an array iterator run in place while no JS can run in the \
+               step: an element of an Array that is there, or the end. It reads the switch too",
     },
     // ---- the builtins lane: ASCII text and Number arguments (guard forms) ----
     FastPath {
@@ -3438,6 +3460,80 @@ const CASES: &[Case] = &[
               print(out.join('\\n'));",
         spec: None,
     },
+    // ---- iter-direct ----
+    iter_direct!(
+        "iter-direct",
+        "each kind of elements, holes, sparse arrays, other iterators, other objects, used and \
+         finished iterators",
+        "var out = [], A = Array.prototype, V = A[Symbol.iterator], I = Object.getPrototypeOf([][Symbol.iterator]()), N = I.next;\n\
+         if (WRAP) I.next = function () { return N.call(this); };\n\
+         function t(v) { return Object.is(v, -0) ? '-0' : Array.isArray(v) ? '[' + A.map.call(v, t).join(' ') + ']' + v.length : typeof v + ':' + String(v); }\n\
+         function used(a, n) { var it = a.values(); while (n--) N.call(it); return it; }\n\
+         class S extends Array {} var sparse = [1, 2]; sparse[9000] = 3; sparse.length = 4; A[1] = 'P';\n\
+         var L = { ints: [1, 2, 3], doubles: [1.5, -0, NaN], texts: ['a', null, undefined, true], none: [], hole: [0, , 2], end: [1, , ], size: new Array(3), sparse: sparse, frozen: Object.freeze([4, 5]), sub: S.of(6, 7),\n\
+                   used: used([1, 2, 3], 1), done: used([1], 2), keys: [7, 8].keys(), entries: [7, 8].entries(), like: V.call({ length: 2, 0: 'x', 1: 'y' }), typed: new Uint8Array([1, 2]), tvalues: new Float64Array([1.5]).values(),\n\
+                   text: 'h\\u{1F600}', set: new Set([1, 2]), args: (function () { return arguments; })(1, 2) };\n\
+         for (var k in L) { var x = L[k]; out.push(k + ' ' + (k === 'used' || k === 'done' || k === 'keys' || k === 'entries' || k === 'like' || k === 'tvalues' ? t(Array.from(x)) : t(Array.from(x)) + t(Array.from(new Set(x))))); }\n\
+         out.push(t(Array.from(new Map([[1, 'a'], [2, 'b'], [1, 'c']]))), t(Array.from(new Map([5, 6].entries()))));\n\
+         try { new Map([1]); } catch (e) { out.push(e.name); } try { new Set({}); } catch (e) { out.push(e.name + e.message); } try { new Set(5); } catch (e) { out.push(e.name + e.message); }\n\
+         var it = [1, 2].values(); new Set(it); out.push(JSON.stringify(N.call(it))); it = [1, 2, 3].values(); N.call(it); new Set(it); out.push(JSON.stringify(N.call(it)));\n\
+         print(out.join('\\n'));"
+    ),
+    iter_direct!(
+        "iter-direct",
+        "user code between the steps and in a step: the array grows and shrinks, the iterator \
+         moves, getters of elements, an adder that throws, return",
+        "var out = [], A = Array.prototype, I = Object.getPrototypeOf([][Symbol.iterator]()), N = I.next, add = Set.prototype.add, set = Map.prototype.set;\n\
+         if (WRAP) I.next = function () { return N.call(this); };\n\
+         function run(n, x, f) { Set.prototype.add = function (v) { out.push(n + ' ' + String(v)); f(v, x); return add.call(this, v); }; try { out.push(Array.from(new Set(x)).length); } catch (e) { out.push('threw ' + e); } finally { Set.prototype.add = add; } }\n\
+         run('grow', [1, 2], function (v, a) { if (a.length < 5) a.push(a.length * 10); });\n\
+         run('shrink', [1, 2, 3, 4], function (v, a) { if (v === 2) a.length = 2; }); run('empty', [1, 2, 3], function (v, a) { a.length = 0; });\n\
+         run('hole', [1, 2, 3], function (v, a) { delete a[1]; }); run('sparse', [1, 2, 3], function (v, a) { if (v === 1) { a[7000] = 1; a.length = 3; } });\n\
+         run('kind', [1, 2, 3], function (v, a) { a[1] = 1.5; a[2] = 'x'; }); run('moved', [1, 2, 3, 4, 5].values(), function (v, it) { N.call(it); });\n\
+         run('getter', Object.defineProperty([1, 2, 3], 1, { get: function () { out.push('get'); this.push('new'); return 'G'; }, configurable: true }), function () {});\n\
+         run('getter throws', Object.defineProperty([1, 2, 3], 1, { get: function () { throw 'T'; } }), function () {});\n\
+         Object.defineProperty(A, 1, { get: function () { out.push('proto get ' + this.length); return 'H'; }, configurable: true }); run('proto', [1, , 3], function () {}); delete A[1];\n\
+         I['return'] = function () { out.push('return ' + JSON.stringify(N.call(this))); return {}; };\n\
+         run('throws', [1, 2, 3], function (v) { if (v === 2) throw 'E'; }); try { new Map([[1, 2], 3, [4, 5]]); } catch (e) { out.push(e.name); } run('ends', [1], function () {});\n\
+         I['return'] = function () { return 1; }; run('bad return', [1, 2], function () { throw 'F'; }); delete I['return'];\n\
+         print(out.join('\\n'));"
+    ),
+    iter_direct!(
+        "iter-direct",
+        "a changed @@iterator, next or values is seen, on the prototypes and on the array",
+        "var out = [], A = Array.prototype, V = A[Symbol.iterator], I = Object.getPrototypeOf([][Symbol.iterator]()), N = I.next, W = function () { return N.call(this); };\n\
+         if (WRAP) I.next = W; var own = I.next, a = [1, 2, 3];\n\
+         function r(n, x) { try { out.push(n + ' ' + Array.from(new Set(x)).join() + ' ' + Array.from(x).join()); } catch (e) { out.push(n + ' ' + e.name + ': ' + e.message); } }\n\
+         r('plain', a); A[Symbol.iterator] = function () { out.push('it'); return V.call(this); }; r('wrapped', a); A[Symbol.iterator] = V;\n\
+         I.next = function () { var s = N.call(this); if (!s.done) s.value *= 2; return s; }; r('next', a); I.next = own; r('back', a);\n\
+         Object.defineProperty(I, 'next', { get: function () { out.push('get next'); return own; }, configurable: true }); r('getter', a); Object.defineProperty(I, 'next', { value: own, writable: true, configurable: true });\n\
+         delete I.next; r('no next', a); I.next = own; a[Symbol.iterator] = function () { return [9].values(); }; r('own', a); delete a[Symbol.iterator];\n\
+         var b = [4, 5]; b.values = 1; r('values', b); b[Symbol.iterator] = undefined; r('undefined', b); b[Symbol.iterator] = V; r('same', b);\n\
+         var it = [1, 2].values(); it.next = function () { return { done: this.n, value: this.n = 7 }; }; r('own next', { [Symbol.iterator]: function () { it.n = 0; return it; } });\n\
+         r('other', { [Symbol.iterator]: V, length: 2, 0: 'x', 1: 'y' }); r('text next', { [Symbol.iterator]: function () { return { next: own }; } });\n\
+         print(out.join('\\n'));"
+    ),
+    iter_direct!(
+        "iter-direct",
+        "Promise.all, allSettled, any and race: the list has a place for each value, no more and \
+         no less, when the array changes",
+        "var out = [], P = Promise, I = Object.getPrototypeOf([][Symbol.iterator]()), N = I.next;\n\
+         if (WRAP) I.next = function () { return N.call(this); };\n\
+         function s(v) { return v instanceof AggregateError ? 'AE' + s(v.errors) : Array.isArray(v) ? '[' + Object.keys(v).join('') + '|' + v.length + '|' + v.map(s).join(' ') + ']' : v && typeof v === 'object' ? v.status[0] + s('value' in v ? v.value : v.reason) : String(v); }\n\
+         function go(n, make) { ['all', 'allSettled', 'any', 'race'].forEach(function (k) { P[k](make()).then(function (v) { out.push(n + ' ' + k + ' ' + s(v)); }, function (e) { out.push(n + ' ' + k + '! ' + s(e)); }); }); }\n\
+         function thenable(f) { return { then: function (r, j) { f(r, j); } }; }\n\
+         go('plain', function () { return [P.resolve(1), P.resolve(2), P.resolve(3)]; }); go('values', function () { return [1, 'b', undefined, null]; }); go('none', function () { return []; });\n\
+         go('rejects', function () { return [P.reject(1), P.resolve(2), P.reject(3)]; }); go('all reject', function () { return [P.reject(1), P.reject(2)]; });\n\
+         go('holes', function () { return [P.resolve(1), , 3, , ]; }); go('size', function () { return new Array(3); });\n\
+         go('at once', function () { return [thenable(function (r) { r('x'); }), P.resolve(2), thenable(function (r, j) { j('y'); })]; });\n\
+         var res = P.resolve;\n\
+         function changes(n, f) { ['all', 'allSettled', 'any'].forEach(function (k) { var a = [P.resolve(1), thenable(function (r) { r('t'); }), P.resolve(3), 4], c = 0;\n\
+           class C extends P { static resolve(v) { if (c++ === 1) f(a); return res.call(P, v); } }\n\
+           P[k].call(C, a).then(function (v) { out.push(n + ' ' + k + ' ' + s(v)); }, function (e) { out.push(n + ' ' + k + '! ' + s(e)); }); }); }\n\
+         changes('grows', function (a) { a.push(5, P.resolve(6)); }); changes('shrinks', function (a) { a.length = 2; }); changes('hole', function (a) { delete a[2]; }); changes('same', function () {});\n\
+         var it = [P.resolve(1), P.resolve(2), P.resolve(3)].values(); N.call(it); go('used', function () { return it; });\n\
+         var end = P.resolve(); for (var i = 0; i < 40; i++) end = end.then(function () {}); end.then(function () { print(out.join('\\n')); });"
+    ),
     // ---- array-dense-set (R39 A-3 HH-10 B-1) ----
     Case {
         path: "array-dense-set",
