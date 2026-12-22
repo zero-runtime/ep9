@@ -86,3 +86,8 @@ b2fae264a28a630c7328152b45fc387f0c2cfc7f none F5-GC-PHASE-STATS
 # parse the block as trailers. No history rewrite: the VM runs and the batch manifest name this
 # sha. The commit adds 2 FASTDIFF counter names under a test feature; its ADR line says none.
 c16abc587bc615d3098a4cf248ef439934e7df9d none STEP6-BATCH1
+#
+# MERGE-NO-TEXT: the squash merges of #185 and #186 lost their message (a wrong path of the message
+# file). No history rewrite: the messages of the pull requests said `ADR: none` for both.
+1b54416935bac61e7acf8594df5e0774c24f1d55 none MERGE-NO-TEXT
+b7b2ae18f48afff85e6ea0bf300b4f1cbc5a8cde none MERGE-NO-TEXT
