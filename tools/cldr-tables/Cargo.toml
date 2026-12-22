@@ -11,7 +11,7 @@ publish = false
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 # The `collator-search` mode (feature `datagen`; INTL-V2-D17 Form A, INTL-W4-CLDR): the ICU4X
 # source provider of the same release reads the search collations from the ICU export data that
 # icuexport.pin names. Optional, so the CI form (`--check`, `cargo test`) does not build them.

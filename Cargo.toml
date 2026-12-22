@@ -40,7 +40,7 @@ oxc_span = "=0.163.0"
 regress = "=0.12.0"
 # BigInt digits (plan 06 §4-§5: dashu first, the V8 `src/bigint` port at M8), exact pin. Only
 # ep9_bigint imports it, and only ep9_vm depends on ep9_bigint (dep-guards check 17).
-dashu-int = { version = "=0.6.2", default-features = false }
+dashu-int = { version = "=0.6.4", default-features = false }
 # Temporal (plan Q2; design SPEC-T-D12, D13, D19), exact pins. Only ep9_temporal imports them
 # (dep-guards checks 18-20). No `sys`, `sys-local` or `compiled_data` (= the `tzif` provider,
 # wrong offsets at 0.2.6, temporal_rs issue 759): the clock and the host zone come through Cx,

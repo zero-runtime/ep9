@@ -24,7 +24,7 @@ ep9_rt = { path = "../ep9_rt", default-features = false }
 ep9_tier = { path = "../ep9_tier", default-features = false }
 ep9_unit = { path = "../ep9_unit" }
 ep9_vm = { path = "../ep9_vm" }
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 
 # build_host_units.rs compiles the JS files of ep9_rt with the front end of this tree. The crate is in
 # [dependencies] too, so Cargo.lock does not change.

@@ -1,5 +1,5 @@
 //! Resolution (lane L5 design RT-D9, rules R2, R3 and R5-R11 of 7.2): the trait [`Resolve`] and
-//! its stage 2 form [`NodeResolver`] on `oxc_resolver` 11.24.3 (plan 07:20), with one option set
+//! its stage 2 form [`NodeResolver`] on `oxc_resolver` 11.25.0 (plan 07:20), with one option set
 //! for `import` and one for `require`. The built-in ids (R1) are the loader's (`builtin.rs`);
 //! the `package.json` type and the node error codes are in `package.rs`.
 //!
