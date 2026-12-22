@@ -119,7 +119,8 @@ pub fn main(argv: &[String]) -> ExitCode {
         tier.flags,
         opts.dispatch,
     ) {
-        Ok(exec) => exec,
+        // The runtime has no flag that writes facts.
+        Ok(exec) => crate::needed_feedback(exec, tier.flags.on()),
         Err(msg) => {
             eprintln!("{}: {msg}", front.program);
             return ExitCode::from(EXIT_USAGE);
