@@ -332,13 +332,16 @@ pub(crate) struct Emitter {
     number: u32,
     /// The throw default of the next instruction, or [`NO_THROW`].
     throw: u32,
+    /// Added to each source offset ([`Emitter::set_base`]).
+    base: u32,
     instructions: u32,
     /// Locals allocated now.
     top: u32,
 }
 
 /// The buffers of the emitter and its replay. The functions of a unit use the same ones, one
-/// after the other (`UnitCtx::scratch`), so a function allocates none of them.
+/// after the other (`UnitCtx::scratch`), so a function allocates none of them. The fragment units
+/// of a thread do the same (`one.rs`).
 #[derive(Debug, Default)]
 pub(crate) struct Scratch {
     /// `None` while a function builder has it.
@@ -351,15 +354,28 @@ pub(crate) struct Scratch {
 impl Scratch {
     /// The buffers for the functions of `unit`: they share its strings.
     pub(crate) fn of_unit(unit: &mut UnitBuilder) -> Box<Self> {
-        Box::new(Self {
-            builder: Some(unit.take_scratch()),
-            ..Self::default()
-        })
+        Box::<Self>::default().for_unit(unit)
+    }
+
+    /// [`Scratch::of_unit`] in the buffers of another unit.
+    pub(crate) fn for_unit(mut self: Box<Self>, unit: &mut UnitBuilder) -> Box<Self> {
+        self.builder = Some(unit.take_scratch());
+        self
+    }
+
+    /// The buffers for a new unit builder.
+    pub(crate) fn take_builder(&mut self) -> Box<BuilderScratch> {
+        self.builder.take().unwrap_or_default()
+    }
+
+    /// Keeps the buffers of a finished unit.
+    pub(crate) fn keep_builder(&mut self, builder: Option<Box<BuilderScratch>>) {
+        self.builder = builder;
     }
 
     /// After the last function: the unit gets its strings.
-    pub(crate) fn give_back(self, unit: &mut UnitBuilder) {
-        unit.give_scratch(self.builder.unwrap_or_default());
+    pub(crate) fn give_back(&mut self, unit: &mut UnitBuilder) {
+        unit.give_scratch(self.take_builder());
     }
 
     /// The string `id` of the unit.
@@ -434,6 +450,7 @@ impl Emitter {
             s,
             number: 0,
             throw: NO_THROW,
+            base: 0,
             instructions: 0,
             top: 0,
         };
@@ -441,6 +458,11 @@ impl Emitter {
             e.new_register_list(named);
         }
         e
+    }
+
+    /// The offsets of the three position calls count from `base` (`UnitCtx::base`).
+    pub(crate) fn set_base(&mut self, base: u32) {
+        self.base = base;
     }
 
     /// The buffers for the generator of this function, empty.
@@ -644,16 +666,16 @@ impl Emitter {
     }
 
     pub(crate) fn set_statement_position(&mut self, offset: u32) {
-        self.event(Ev::Stmt(offset));
+        self.event(Ev::Stmt(offset.wrapping_add(self.base)));
     }
 
     pub(crate) fn set_expression_position(&mut self, offset: u32) {
-        self.event(Ev::Expr(offset));
+        self.event(Ev::Expr(offset.wrapping_add(self.base)));
     }
 
     pub(crate) fn set_throw_position(&mut self, offset: Option<u32>) {
         self.number += 1;
-        self.throw = offset.unwrap_or(NO_THROW);
+        self.throw = offset.map_or(NO_THROW, |at| at.wrapping_add(self.base));
     }
 
     /// Instructions recorded so far (before the optimizer).

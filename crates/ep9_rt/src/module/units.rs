@@ -320,7 +320,7 @@ pub(crate) fn unit_bytes(unit: &VerifiedUnit) -> usize {
                 .map_or(0, |m| slice::<Option<u32>>(m.slots.len()));
         n += f.constants.iter().map(constant_bytes).sum::<usize>();
     }
-    n += u.source.as_ref().map_or(0, String::len);
+    n += u.source.as_ref().map_or(0, |s| s.len());
     n += u.hints.as_ref().map_or(0, Vec::len);
     if let Some(m) = &u.module_records {
         n += slice::<ep9_bytecode::ModuleRequest>(m.requested_modules.len())

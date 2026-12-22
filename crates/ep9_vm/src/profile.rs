@@ -795,7 +795,9 @@ fn record_call_in(rt: &Runtime, v: u64, s: FSlot, callee: u64) {
     let k = key(v, s.0);
     if k != HOLE {
         let t = target_key(callee);
-        if k != t {
+        // The first call of a stub (A1 EVAL-LAZY, `lazy_eval.rs`) names no target: the calls after
+        // it go to the compiled function, so the site would look as if it had two.
+        if k != t && !(kinds::is_function(callee) && object::function_info(callee).slot.is_lazy()) {
             let new = if k == UNDEFINED { t } else { HOLE };
             // SAFETY: `new` is the hole or a native word (a FunctionInfo address plus the
             // double offset, `frame::native`): valid Value bits that are not a cell.

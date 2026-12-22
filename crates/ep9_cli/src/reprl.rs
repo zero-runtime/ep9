@@ -281,12 +281,16 @@ mod unix {
         static ON: LazyEvalHooks = LazyEvalHooks {
             compile_eval: lazy_eval_auto,
             compile_function: None,
+            compile_one: Some(lazy::one_function),
             release: Some(ep9_frontend::release_kept),
+            thread_stack: Some(ep9_frontend::run_small_jobs_here),
         };
         static FORCE: LazyEvalHooks = LazyEvalHooks {
             compile_eval: lazy_eval_force,
             compile_function: Some(lazy_function_force),
+            compile_one: Some(lazy::one_function),
             release: Some(ep9_frontend::release_kept),
+            thread_stack: Some(ep9_frontend::run_small_jobs_here),
         };
         match l {
             LazyEval::Off => None,

@@ -1055,7 +1055,7 @@ pub fn decode_unit(bytes: &[u8]) -> Result<CompiledUnit, LoadError> {
         {
             return Err(LoadError::SourceMismatch);
         }
-        Some(text.to_owned())
+        Some(text.into())
     } else {
         if !source_bytes.is_empty() {
             return Err(LoadError::Malformed {

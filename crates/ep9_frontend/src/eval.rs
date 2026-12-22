@@ -37,7 +37,7 @@
 //! | E8 | (M7-P2 FE-SHIM; H05-Q3) `source` is shim text: the VM writes a lone surrogate of the JS string as U+FDD0 and 4 hex digits, and U+FDD0 as U+FDD0 U+FDD0 (`eval_source_text`). This function decodes it (surrogate.rs): oxc parses the text with U+FFFD for each lone surrogate, regex literals with one are checked again with escapes, and string, template and regex values get the real code units. Before M7-P2 the VM threw a not-implemented Error for such text. [2026-12-13, SHIM-TOSTRING:] [`compile_shim_script_with_completion`] (the test262 runner's `$262.evalScript` of a text with a lone surrogate) decodes its shim text the same way and compiles it as `compile_script_with_completion` does (`script_completion_job`) | The hook type stays `fn(&str, ..)` (the H20 core golden); 07-runtime.md §7 |
 //! | E9 | (M3-P4) A `#x` that only the caller's class declares (`EvalContext::private_names`) resolves `Dynamic` in the scope pass; BytecodeGen compiles it by its kind from the `EvalContext` lists (`ScopeAnalysis::caller_private`; bytecodegen/private.rs `caller_private`): a field by `LdaLookupSlot "#x"` (the key), a method or accessor by the slots of the `#x` class context (`ResolveLookupSlot` once, then `LoadLookupSlotResolved` of `#x`, the brand and `#.set-x`). Before M3-P4 it was Unsupported | No new id or opcode (ABI 5). The kind is not in the unit's slot modes (all `const`), so the scope pass adds kind marker slots to a class whose body holds a direct eval (scope/collect.rs `private_kind_markers`), and the VM reads them (ep9_bytecode `eval_context.rs`) |
 //! | E10 | (A2 PREPARSE) `on_worker` does not run 3 walks whose result it knows: the allowed set when the caller permits nothing (W1), the second layer-2 check when the bound of the new depth passes it (W2, `rewritten_depth`), the post-checks when no check can fail (W3). The job of a lazy text also parks with its parse state for the first call (keep.rs) | Speed only: the units, the errors and their order are the same. A build with debug assertions, and each test build of this crate (the corpus run of CI is one, in release), runs each walk and asserts the known result (`check_skip`) |
-//! | E11 | (H04-Q2) The lazy unit of an indirect eval text comes from its skeleton when `recognize` proves every function body of its top level valid: oxc, the scope pass and BytecodeGen then see blanks for the bodies, and the scope pass gets the names that the bodies use. Direct eval, a `Function()` text, a text with no such body, and every text that the recognizer does not take run the full path. The recognizer never reports an error. This job keeps no parse state (E10): the first call compiles the whole text, and layer 0 lets a text pass that the recognizer takes (`recognized`) | A bundle of 2 MB runs few of its functions, and its parse is the largest part of the eval. The checks: `recognize/tests.rs` (corpus and mutations against the full path); a test or debug build compiles each such text on the full path too (`check_skeleton_unit`) |
+//! | E11 | (H04-Q2) The lazy unit of an indirect eval text comes from its skeleton when `recognize` proves every function body of its top level valid: oxc, the scope pass and BytecodeGen then see blanks for the bodies, and the scope pass gets the names that the bodies use. Direct eval, a `Function()` text, a text with no such body, and every text that the recognizer does not take run the full path. The recognizer never reports an error. This job keeps no parse state (E10): a first call compiles its function alone (`one.rs`), or the whole text, and layer 0 lets a text pass that the recognizer takes (`recognized`) | A bundle of 2 MB runs few of its functions, and its parse is the largest part of the eval. The checks: `recognize/tests.rs` (corpus and mutations against the full path); a test or debug build compiles each such text on the full path too (`check_skeleton_unit`) |
 
 use std::borrow::Cow;
 
@@ -58,7 +58,9 @@ use oxc_parser::{Kind, Token};
 use oxc_semantic::{ScopeFlags, SemanticBuilder};
 use oxc_span::{GetSpan, SPAN, SourceType, Span};
 
-use crate::bytecodegen::{self, CodegenError, CompileOptions, EVAL_RESULT, LazyEval, LazyMode};
+use crate::bytecodegen::{
+    self, CodegenError, CompileOptions, EVAL_RESULT, Lazy, LazyEval, LazyMode,
+};
 use crate::keep;
 use crate::recognize::{self, Skipped};
 use crate::scope::{self, EvalKind, PrivateKind};
@@ -102,7 +104,7 @@ pub(crate) fn compile_eval_at(
 /// (`bytecodegen/lazy_unit.rs`). Every step before it is the same, so every early error is
 /// reported here as in the eager entry. A text with U+FDD0 (its shim form) or without its
 /// embedded source is never lazy: the shim swap and the VM's second compile need the plain
-/// text. The bool: the unit's functions other than 0 are stubs.
+/// text. The bool: the unit has stubs.
 pub(crate) fn compile_lazy_at(
     source: &str,
     ctx: &EvalContext,
@@ -133,11 +135,21 @@ pub(crate) fn compile_lazy_at(
         && recognize::is_on()
         && !crate::worker::on_worker()
     {
-        let text = source.into_owned();
-        match crate::l1::run(stack, move || (skeleton_unit(&text, options, mode), text)) {
-            Ok((Some(unit), _)) => return Ok((unit, true)),
-            Ok((None, text)) => source = Cow::Owned(text),
-            Err(spawn) => return Err(no_worker(spawn)),
+        if let Some(_limit) = crate::l1::LimitScope::small_here() {
+            if let Some(unit) = skeleton_unit(&source, options, mode) {
+                return Ok((unit, true));
+            }
+        } else {
+            let text = source.into_owned();
+            let job = move || {
+                let _limit = crate::l1::LimitScope::small();
+                (skeleton_unit(&text, options, mode), text)
+            };
+            match crate::l1::run(stack, job) {
+                Ok((Some(unit), _)) => return Ok((unit, true)),
+                Ok((None, text)) => source = Cow::Owned(text),
+                Err(spawn) => return Err(no_worker(spawn)),
+            }
         }
     }
     let estimate = crate::prescan::estimate(source.as_bytes(), false);
@@ -157,6 +169,7 @@ pub(crate) fn compile_lazy_at(
             keep::run_lazy(bytes, key, job)
         }
         _ => crate::l1::run(stack, move || {
+            let lazy = lazy.map(|mode| Lazy { mode, eager: &[] });
             let (unit, stubs) =
                 on_worker(&owned, None, &allow, &mut shim, |parsed, analysis, _| {
                     bytecodegen::lazy_unit::generate_lazy(parsed, analysis, options, lazy)
@@ -190,9 +203,13 @@ fn recognized(text: &str, stack: crate::l1::Stack) -> bool {
         return false;
     }
     let text = text.to_owned();
-    let job = move || recognize::recognize(&text, LazyMode::Force).is_ok();
+    let job = move || recognize::recognize(&text).is_ok();
     crate::l1::run(stack, job).unwrap_or(false)
 }
+
+/// So many functions of one text compile alone, then `ep9_vm` compiles the whole text
+/// (`lazy_eval.rs`, `MAX_FUNCTIONS`).
+const MANY: usize = 256;
 
 /// The lazy unit of an indirect eval text from its skeleton (H04; `recognize`): the parser, the
 /// checks, the scope pass and function 0's codegen see the text with blank function bodies, and
@@ -202,23 +219,34 @@ fn recognized(text: &str, stack: crate::l1::Stack) -> bool {
 /// ```text
 /// text --recognize--> NotSure --------------------------------------+
 ///            |                                                      v
-///            +--> skeleton --> prescan, parse, scope, codegen --> None: the full path
+///            +--> skeleton --> parse, scope, codegen ---------> None: the full path
 ///                                                 |               (nothing was reported)
 ///                                                 +--> Some: the lazy unit
 /// ```
 ///
-/// `None`: the text takes the full path, which gives the unit or the error. On the worker.
+/// `None`: the text takes the full path, which gives the unit or the error. With a stack limit
+/// ([`crate::l1::LimitScope::small`]).
+///
+/// In [`LazyMode::Auto`] a text of more than [`MANY`] functions must have at least half of its
+/// bytes in their bodies. The skeleton of a text of tiny functions costs nearly as much as the
+/// text. If they all run, the text then compiles almost twice; if none runs, little is saved.
 fn skeleton_unit(text: &str, options: CompileOptions, mode: LazyMode) -> Option<VerifiedUnit> {
-    let facts = recognize::recognize(text, mode).ok()?;
+    let facts = recognize::recognize(text).ok()?;
     if facts.functions.is_empty() {
         // The skeleton is the text.
         return None;
     }
-    let skeleton = recognize::skeleton::build(text, &facts);
-    let estimate = crate::prescan::estimate(skeleton.as_bytes(), false);
-    if estimate.depth > PRESCAN_CAP {
-        return None;
+    if mode == LazyMode::Auto && facts.functions.len() > MANY {
+        let bodies = facts.functions.iter();
+        let blank: usize = bodies.map(|f| (f.body_close - f.keep_to) as usize).sum();
+        if blank < text.len() / 2 {
+            return None;
+        }
     }
+    // R6: the recognizer bounds the real nesting, so no pre-scan. Layer 0 can count statements
+    // side by side as nested; for a text that the recognizer takes it does not decide
+    // (`recognized`).
+    let skeleton = recognize::skeleton::build(text, &facts);
     let allow = Allow::from_context(&EvalContext::default());
     let skipped = Skipped::new(text, &facts);
     let made = on_worker(
@@ -227,10 +255,15 @@ fn skeleton_unit(text: &str, options: CompileOptions, mode: LazyMode) -> Option<
         &allow,
         &mut Shim::default(),
         |parsed, analysis, _| {
-            bytecodegen::lazy_unit::generate_lazy(parsed, analysis, options, Some(mode))
+            let lazy = Lazy {
+                // No H-CALL: a function that function 0 calls compiles alone, or with it (L7).
+                mode: LazyMode::Force,
+                eager: &facts.eager,
+            };
+            bytecodegen::lazy_unit::generate_lazy(parsed, analysis, options, Some(lazy))
         },
     );
-    // Not lazy (H-CALL): that unit is of the skeleton, so it is no eager unit of the text.
+    // One function: that unit is of the skeleton, so it is no eager unit of the text.
     let unit = made.ok().filter(|&(_, stubs)| stubs)?.0;
     check_skeleton_unit(text, options, &facts, &unit);
     Some(unit)
@@ -246,16 +279,18 @@ fn check_skeleton_unit(
 ) {
     #[cfg(any(test, debug_assertions))]
     {
-        let checked = analyzed(text, |parsed, analysis| {
-            recognize::oracle::check(text, facts, parsed.program, analysis)?;
-            match bytecodegen::lazy_unit::generate_lazy(parsed, analysis, options, None) {
-                Ok((eager, _)) => bytecodegen::lazy_unit::lazy_unit_matches(unit, &eager),
-                // The first call of a lazy function reports it (R2 of `compile_eval_lazy`).
-                Err(CodegenError::Unsupported(_) | CodegenError::Limit(_)) => Ok(()),
-                Err(e) => Err(format!("{e}")),
-            }
-        });
-        match checked {
+        let check = || {
+            analyzed(text, |parsed, analysis| {
+                recognize::oracle::check(text, facts, parsed.program, analysis)?;
+                match bytecodegen::lazy_unit::generate_lazy(parsed, analysis, options, None) {
+                    Ok((eager, _)) => bytecodegen::lazy_unit::lazy_unit_matches(unit, &eager),
+                    // The first call of a lazy function reports it (R2 of `compile_eval_lazy`).
+                    Err(CodegenError::Unsupported(_) | CodegenError::Limit(_)) => Ok(()),
+                    Err(e) => Err(format!("{e}")),
+                }
+            })
+        };
+        match on_big_stack(check) {
             Ok(Ok(())) => {}
             Ok(Err(difference)) => panic!("the skeleton unit is wrong: {difference}"),
             Err(e) => panic!("the recognizer accepted a text with an error: {e}"),
@@ -263,6 +298,23 @@ fn check_skeleton_unit(
     }
     #[cfg(not(any(test, debug_assertions)))]
     let _ = (text, options, facts, unit);
+}
+
+/// Runs `check` on a new thread with the stack of a worker: this one has the limit of a small job.
+#[cfg(any(test, debug_assertions))]
+fn on_big_stack<R: Send>(check: impl FnOnce() -> R + Send) -> R {
+    let bytes = crate::stack::WORKER_STACK_BYTES;
+    std::thread::scope(|threads| {
+        let thread = std::thread::Builder::new().stack_size(bytes);
+        let job = || {
+            crate::l1::start_thread(bytes);
+            check()
+        };
+        let thread = thread.spawn_scoped(threads, job).expect("a thread");
+        thread
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
 }
 
 /// The job of a lazy eval text with no U+FDD0 (an empty shim), for [`keep::run_lazy`]: a unit with
@@ -275,6 +327,7 @@ fn kept_job(
 ) -> impl FnOnce(&keep::Desk<'_>) -> Result<Option<(VerifiedUnit, bool)>, CodegenError> + Send + 'static
 {
     let generate = bytecodegen::lazy_unit::generate_lazy;
+    let lazy = lazy.map(|mode| Lazy { mode, eager: &[] });
     move |desk| {
         on_worker(
             desk.text(),
@@ -296,20 +349,22 @@ fn kept_job(
 }
 
 /// A unit from a lazy entry ([`compile_eval_lazy`], [`crate::compile_function_ctor_lazy`]):
-/// `lazy` says whether its functions other than 0 are stubs.
+/// `lazy` says whether it has stubs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LazyCompiled {
     /// The unit: the lazy unit U when `lazy`, else the eager unit.
     pub unit: VerifiedUnit,
-    /// The functions other than 0 are stubs (`LdaUndefined; Throw`, the exact meta).
+    /// The functions other than 0 are stubs (`ep9_bytecode::is_stub`, the exact meta), but for
+    /// those that run at once with the code around them.
     pub lazy: bool,
 }
 
-/// [`compile_eval`] with the lazy unit of `mode`: function 0 as the eager unit has it, every
-/// other function a stub (`bytecodegen/lazy_unit.rs`, A1 EVAL-LAZY). Every early error is
-/// reported here as in the eager entry. Eager (`lazy` false): one function, `Auto` with a call in
-/// function 0 (H-CALL) or with a text under [`LazyEval::MIN_TEXT`], a text with U+FDD0,
-/// `embed_source` off.
+/// [`compile_eval`] with the lazy unit of `mode`: function 0 as the eager unit has it, and so the
+/// functions that run at once with it; every other function a stub (`bytecodegen/lazy_unit.rs`, A1
+/// EVAL-LAZY; `ep9_bytecode::is_stub`). Every early error is reported here as in the eager entry.
+/// Eager (`lazy` false): one function, a text with U+FDD0, `embed_source` off, and in `Auto` a
+/// text under [`LazyEval::MIN_TEXT`], or one with a call in function 0 (H-CALL) that the
+/// recognizer does not take.
 ///
 /// # Errors
 ///
@@ -431,7 +486,7 @@ fn on_worker<R>(
     }
     // Layer 2 before any walk of the AST (the walks below recurse), and the run-time budget
     // check of layer 1 (the oxc walks below have no backstop).
-    let depth = match crate::check_depth_of(&parsed.program, source) {
+    let depth = match known_depth(&parsed.program, source, skipped.is_some()) {
         Ok(depth) => depth,
         Err(_) if has_parse_errors => return Err(syntax(source, parsed.diagnostics.errors())),
         Err(range) => return Err(CompileError::Range(range).into()),
@@ -533,6 +588,17 @@ fn on_worker<R>(
         program: &program,
     };
     codegen(parsed, &analysis, &allocator)
+}
+
+/// The depth of the AST, or an upper bound of it: the recognizer gives the bound of a skeleton
+/// text (`recognize` R6), and no walk is needed.
+fn known_depth(program: &Program<'_>, source: &str, skeleton: bool) -> Result<u32, RangeError> {
+    let bound = recognize::MAX_HEIGHT;
+    if !skeleton || !crate::l1::passes_fit(bound) {
+        return crate::check_depth_of(program, source);
+    }
+    debug_assert!(crate::check_depth_of(program, source).is_ok_and(|depth| depth <= bound));
+    Ok(bound)
 }
 
 /// Layer 1: the backstop of `rewrite_completion` stopped the walk.
@@ -1338,7 +1404,7 @@ pub(crate) fn analyzed<R>(
     f: impl FnOnce(bytecodegen::Parsed<'_>, &scope::ScopeAnalysis) -> R,
 ) -> Result<R, CodegenError> {
     let estimate = crate::prescan::estimate(source.as_bytes(), false);
-    let takes = || recognize::recognize(source, LazyMode::Force).is_ok();
+    let takes = || recognize::recognize(source).is_ok();
     if estimate.depth > PRESCAN_CAP && !takes() {
         return Err(too_deep(DepthLayer::PreScan, source, estimate.at));
     }

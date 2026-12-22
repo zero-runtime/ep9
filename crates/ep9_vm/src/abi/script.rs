@@ -26,6 +26,8 @@
 //! Every unit made here stays loaded until the isolate drops (`Runtime::units` only grows):
 //! each eval or `Function()` call costs its unit (P3-EVAL-VM task 8), a hit of the eval cache too.
 
+use std::rc::Rc;
+
 use ep9_bytecode::{CodeKind, EvalContext, FunctionCtorKind, VerifiedUnit};
 use ep9_value::{JsResult, Throw};
 
@@ -133,7 +135,7 @@ impl<'s> Cx<'s> {
         if lu.unit.header.code_kind == CodeKind::Eval {
             // The ScriptOrModule of the code that runs eval or `Function()` now: `import()`
             // in the new code and in its functions resolves from there (M3-P3).
-            lu.script_or_module = Some(crate::module::eval_referrer(rt, context));
+            lu.script_or_module = Some(Rc::new(crate::module::eval_referrer(rt, context)));
         }
         let entry: *const FunctionInfo = &lu.infos[0];
         rt.units.borrow_mut().push(lu);
@@ -389,40 +391,39 @@ impl<'s> Cx<'s> {
             };
             let (realm, script) = (rt.root(Root::Realm), script());
             let key = Key::new(form, text, realm, script, hook);
-            if let Some((unit, lone, was_lazy)) = eval_cache::get(rt, &key) {
-                hit = Some(lone);
-                if was_lazy {
+            if let Some(found) = eval_cache::get(rt, &key) {
+                if found.reuse.is_some() {
                     lazy_at = Some((realm, script));
                 }
-                return Ok(unit);
+                hit = Some((found.lone, found.reuse));
+                return Ok(found.unit);
             }
             let unit = run(&mut lazy_at, (realm, script))?;
             keep = Some(key);
             Ok(unit)
         })?;
-        let lone = match hit {
-            Some(lone) => lone,
-            None => lone_units(unit.source.as_deref(), pieces),
+        let (lone, reuse) = match hit {
+            Some(hit) => hit,
+            None => (lone_units(unit.source.as_deref(), pieces), None),
         };
-        let lazy = lazy_at.map(|(realm, script)| {
-            let input = match form {
+        let lazy = lazy_at.map(|key| {
+            let (input, ctx) = match form {
                 Form::Direct {
                     ctx,
                     function,
                     position,
-                } => LazyInput::Direct {
-                    ctx: ctx.clone(),
-                    function,
-                    position,
-                },
-                Form::Indirect => LazyInput::Indirect,
-                Form::Function { kind, params } => LazyInput::Function {
-                    kind,
-                    params: params.into(),
-                    body: text.into(),
-                },
+                } => (LazyInput::Direct { function, position }, ctx.clone()),
+                Form::Indirect => (LazyInput::Indirect, EvalContext::default()),
+                Form::Function { kind, params } => (
+                    LazyInput::Function {
+                        kind,
+                        params: params.into(),
+                        body: text.into(),
+                    },
+                    EvalContext::default(),
+                ),
             };
-            LazyRecord::new(input, realm, script)
+            LazyRecord::new(input, ctx, key, unit.functions.len(), reuse)
         });
         Ok(Compiled {
             unit,
@@ -454,9 +455,7 @@ impl<'s> Cx<'s> {
             // A1 EVAL-LAZY: a lazy unit's stubs get the LAZY kind before function 0 runs, so
             // before any closure of them exists (`lazy_eval.rs` Z1).
             if let Some(rec) = compiled.lazy {
-                for info in &u.infos[1..] {
-                    info.slot.mark_lazy();
-                }
+                crate::lazy_eval::mark_stubs(u, 1);
                 let _ = u.lazy.set(Box::new(rec));
             }
             if let Some(key) = compiled.keep {

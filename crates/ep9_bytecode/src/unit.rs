@@ -17,6 +17,8 @@
 //!              import entries, local / indirect / star export entries, has-TLA
 //! ```
 
+use std::sync::Arc;
+
 use crate::feedback::FeedbackSlotKind;
 use crate::operand::{ConstIndex, FunctionId, Register, ScopeId, StringId};
 use crate::sha256::Digest;
@@ -896,8 +898,9 @@ pub struct CompiledUnit {
     pub scopes: Vec<Scope>,
     /// Functions; index = stable function id (preorder). Function 0 is the entry function.
     pub functions: Vec<Function>,
-    /// Decoded source text, if embedded.
-    pub source: Option<String>,
+    /// Decoded source text, if embedded. Shared: a copy of the unit, and a fragment unit of one
+    /// of its functions (`function_request.rs`), have the same text without a copy of it.
+    pub source: Option<Arc<str>>,
     /// Hint section bytes, if present (format owned by `ep9_facts`).
     pub hints: Option<Vec<u8>>,
     /// (ABI 5.) The module records: `Some` exactly for a module unit (the verifier checks it).

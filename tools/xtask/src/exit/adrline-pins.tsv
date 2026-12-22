@@ -264,7 +264,7 @@ history	13-execution-modes.md	spikes/spike-c/src/vm_layout.rs:460-463	**The set 
 # F-R7 pin of facts_export.rs:86-100 is gone: the doc now cites 96-110 (its FIX value). H20:66 names
 # builtins.rs:1024 by its full path (the bare `:1024` was an older H20 token of abi/mod.rs).
 pin	H20-builtin-abi.md	crates/ep9_vm/src/builtins.rs:1199	crates/ep9_vm/src/builtins.rs	^pub struct BuiltinDef \{	0
-pin	H22-isolates-and-realms.md	crates/ep9_vm/src/runtime.rs:184	crates/ep9_vm/src/runtime.rs	^pub\(crate\) struct Shared \{	0
+pin	H22-isolates-and-realms.md	crates/ep9_vm/src/runtime.rs:185	crates/ep9_vm/src/runtime.rs	^pub\(crate\) struct Shared \{	0
 pin	13-execution-modes.md	crates/ep9_vm/src/ic.rs:606	crates/ep9_vm/src/ic.rs	if rd\_i32\(hcell\, hc\:\:KIND\) \!\= hk\:\:ADD	0
 # spec-int merge (spec-temporal on m1m6/p5, 2026-11-05): dated record and Change-log rows keep the line of the
 # commit they name (M3-P1-REVIEWROW-REFS); the BigInt and Temporal code moved those lines.
@@ -389,7 +389,7 @@ history	H30-ir-fact-model.md	crates/ep9_vm/src/bigint.rs:222	| 1 Reviewer (spec-
 history	H30-ir-fact-model.md	crates/ep9_vm/src/bigint.rs:222	| 4 Data (spec-int amendment: the 2026-11-06 rewrite row, PROVEN bitwise facts for Number operands (Frozen Model))	c69556aee	\/\/\/ \`a OP b\` on two BigInts \(§6\.1\.6\.2\)\. \`\>\>\>\` is a TypeError\. GC point \(the result\)\.
 history	H30-ir-fact-model.md	crates/ep9_vm/src/bigint.rs:241	| 1 Reviewer (spec-int amendment: the 2026-11-06 rewrite row, PROVEN bitwise facts for Number operands (Frozen Model)) | spec-int Claude reviewer,	c69556aee	\"BigInts have no unsigned right shift\, use \>\> instead\"\,
 history	H30-ir-fact-model.md	crates/ep9_vm/src/bigint.rs:241	| 1b Second reviewer (spec-int amendment: the 2026-11-06 rewrite row, PROVEN bitwise facts for Number operands (Frozen Model); README §3.2 Frozen part, GATES10 role)	c69556aee	\"BigInts have no unsigned right shift\, use \>\> instead\"\,
-pin	H22-isolates-and-realms.md	crates/ep9_vm/src/runtime.rs:202	crates/ep9_vm/src/runtime.rs	roots: \(0\.\.TABLE_SLOTS\)\.map\(	0
+pin	H22-isolates-and-realms.md	crates/ep9_vm/src/runtime.rs:203	crates/ep9_vm/src/runtime.rs	roots: \(0\.\.TABLE_SLOTS\)\.map\(	0
 pin	H29-deopt-contract.md	crates/ep9_vm/src/versions.rs:107-108	crates/ep9_vm/src/versions.rs	^/// Deoptimization metadata \(H29\)	0	^pub const DEOPT_META_VERSION: u32 = 	0
 history	H16-ics-and-feedback.md	crates/ep9_unit/src/host.rs:40	1 Reviewer (M5-P0 amendment: the 2026-10-28 rewrite (version) row, IC_LAYOUT 2 -> 3)	3c1c495	ic: vm::IC_LAYOUT_VERSION,
 history	H35-aot-unit-format.md	crates/ep9_unit/build.rs:1-22	4 Data (M7-P0 amendment: the 2026-11-06 rewrite row, AOT0, the C-19 build-id rule)	cf100de92593535eff6b038e0e3a55245b090a1b	^//! The engine build id \(H35-Q8\): writes
@@ -670,3 +670,6 @@ pin	13-execution-modes.md	crates/ep9_vm/src/profile.rs:47-70	crates/ep9_vm/src/p
 # The same change: H23 names the unit that `call_fast` takes by a line number that it had at 37b341278 too, for another
 # line (the pin names the line by the one 3 lines after it).
 pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/ops.rs:501	crates/ep9_vm/src/interp/ops.rs	^        uncount_call\(fi\);$	-3
+# CODE-LOAD stage 2: H03 names the ABI 4 row of `ABI_VERSION` by a line number that it had at 5d6faa3 too, for
+# another line.
+pin	H03-ts-runtime-semantics.md	crates/ep9_bytecode/src/unit.rs:37	crates/ep9_bytecode/src/unit.rs	^/// \| 4 \| Runtime ids 	0

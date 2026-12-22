@@ -90,10 +90,12 @@ pub(super) struct Names<'s> {
 impl<'s> Names<'s> {
     /// The names of `text`, with the scope of the program open.
     pub(super) fn new(text: &'s str) -> Self {
+        // A name and what stands around it take some 8 bytes; `grow` helps a denser text.
+        let size = (text.len() / 4).next_power_of_two().clamp(1 << 6, 1 << 10);
         let mut names = Self {
             src: text.as_bytes(),
-            table: vec![NONE; 1 << 10],
-            records: Vec::with_capacity(1 << 9),
+            table: vec![NONE; size],
+            records: Vec::with_capacity(size / 2 + 1),
             refs: Vec::new(),
             undo: Vec::new(),
             vars: Vec::new(),

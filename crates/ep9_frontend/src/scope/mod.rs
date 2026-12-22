@@ -47,6 +47,7 @@ use std::fmt;
 use crate::{ByteSpan, CompileError, DepthLayer, FrontEnd, RangeError, recognize::Skipped};
 
 mod collect;
+pub(crate) mod outer;
 mod resolve;
 #[cfg(test)]
 pub(crate) mod tests;

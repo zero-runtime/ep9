@@ -22,10 +22,12 @@ use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::{ScopeFlags, Scoping};
 use oxc_span::{GetSpan, Span};
 
+use super::outer::{One, Outer};
 use super::{
-    Binding, BindingId, BindingKind, BindingList, BindingLocation, ClassInfo, FunctionId,
-    FunctionInfo, FunctionKind, ImplicitRef, NONE, NameId, Names, Param, PerIteration, PrivateKind,
-    RefId, RefKind, Reference, Resolution, ScopeAnalysis, ScopeId, ScopeInfo, ScopeKind,
+    Binding, BindingId, BindingKind, BindingList, BindingLocation, ClassInfo, ContextReason,
+    FunctionId, FunctionInfo, FunctionKind, ImplicitRef, NONE, NameId, Names, Param, PerIteration,
+    PrivateKind, RefId, RefKind, Reference, Resolution, ScopeAnalysis, ScopeId, ScopeInfo,
+    ScopeKind,
 };
 use crate::recognize::{self, Skipped};
 use crate::{ByteSpan, FrontEnd, Goal};
@@ -148,6 +150,10 @@ pub(super) struct Builder<'a> {
     pattern_expressions: bool,
     /// The facts of the blank function bodies of a skeleton text ([`Builder::skipped_body`]).
     skipped: Option<&'a Skipped<'a>>,
+    /// The scopes of [`Builder::outer_scopes`]: their bindings have their places.
+    pub(super) outer_count: usize,
+    /// Function 1 is a declaration that the text has as an expression: it binds no name.
+    pub(super) one_is_declared: bool,
     depth: u32,
     cap: u32,
     /// Where the walk stopped, and why: true = the layer-1 backstop (StackLimit), false = the cap.
@@ -197,6 +203,8 @@ impl<'a> Builder<'a> {
             exporting: false,
             pattern_expressions: false,
             skipped,
+            outer_count: 0,
+            one_is_declared: false,
             depth: 0,
             cap,
             too_deep: None,
@@ -214,6 +222,75 @@ impl<'a> Builder<'a> {
 
     pub(super) fn collect(&mut self, program: &Program<'a>) {
         self.visit_program(program);
+    }
+
+    /// The scopes around one function, all of them of function 0 (`scope/outer.rs`). The walk
+    /// then stands in the innermost one.
+    pub(super) fn outer_scopes(&mut self, outer: &Outer<'a>) {
+        self.outer_count = outer.scopes.len();
+        let none = Span::empty(0);
+        let id = FunctionId(0);
+        for (i, s) in outer.scopes.iter().enumerate() {
+            let parent = i.checked_sub(1).map(ScopeId::of);
+            let scope = self.new_scope(s.kind, parent, id, none, s.strict, None);
+            let info = &mut self.scopes[scope.index()];
+            info.sloppy_eval = s.sloppy_eval;
+            info.parameter_env = s.parameter_env;
+            info.needs_context = s.needs_context;
+            for slot in &s.slots {
+                let name = self.name(slot.name);
+                let b = self.declare(scope, name, slot.kind, None);
+                let binding = &mut self.bindings[b.index()];
+                binding.tdz = slot.tdz;
+                binding.captured = true;
+                binding.referenced = true;
+                binding.location = BindingLocation::Context {
+                    scope,
+                    slot: slot.index,
+                };
+                binding.context_reason = Some(ContextReason::Captured);
+            }
+        }
+        let kind = if outer.this_has_tdz {
+            FunctionKind::DerivedConstructor
+        } else {
+            FunctionKind::Script
+        };
+        self.new_function(id, kind, none, outer.strict, None, ScopeId(0), None);
+        // What an arrow function has of the function around it: the nearest slot.
+        let nearest = |b: &Self, name| {
+            let scopes = (0..outer.scopes.len()).rev().map(ScopeId::of);
+            scopes.into_iter().find_map(|s| b.own(s, name))
+        };
+        let (this, new_target, home_object, callee) = (
+            nearest(self, self.n_this),
+            nearest(self, self.n_new_target),
+            nearest(self, self.n_home_object),
+            nearest(self, self.n_callee),
+        );
+        let info = &mut self.functions[0];
+        info.this = this;
+        info.new_target = new_target;
+        info.home_object = home_object;
+        info.callee = callee;
+        self.cur_fn = id;
+        self.cur_scope = ScopeId::of(outer.scopes.len() - 1);
+        self.var_scope = self.cur_scope;
+        self.strict = outer.scopes.last().is_some_and(|s| s.strict);
+    }
+
+    /// The walk over the one function, which gets the id 1.
+    pub(super) fn one(&mut self, one: One<'a>) {
+        match one {
+            One::Function(it, kind) => self.function(it, kind, false),
+            One::Arrow(it) => self.visit_arrow_function_expression(it),
+            One::DefaultConstructor(class, kind) => {
+                // The class scope is one of the unit: it gets the span of the class, which is
+                // the source range of a default constructor (`bytecodegen::function_meta`).
+                self.scopes[self.cur_scope.index()].span = ByteSpan::of(class.span);
+                self.synthetic(kind, self.cur_scope, class.body.span, false);
+            }
+        }
     }
 
     pub(super) fn finish(mut self) -> ScopeAnalysis {
@@ -791,7 +868,8 @@ impl<'a> Builder<'a> {
                 .as_ref()
                 .is_some_and(|b| b.has_use_strict_directive());
         // The `Function` constructor's function binds no name (function_ctor.rs F7).
-        let own_name = fid.0 != 1 || !crate::function_ctor::is_dynamic_function();
+        let own_name =
+            fid.0 != 1 || !(self.one_is_declared || crate::function_ctor::is_dynamic_function());
         let name_scope = match (&it.id, it.r#type) {
             (Some(id), FunctionType::FunctionExpression) if own_name => {
                 let s = self.new_scope(

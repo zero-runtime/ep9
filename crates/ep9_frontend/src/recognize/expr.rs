@@ -167,6 +167,7 @@ impl Parser<'_> {
                 let deletes = self.lx.kind == T::Delete;
                 let around = self.enter()?;
                 self.lx.next();
+                self.hint = self.lx.start;
                 let e = self.unary()?;
                 self.value(e)?;
                 if deletes && e & REFERENCE != 0 {
@@ -202,12 +203,14 @@ impl Parser<'_> {
 
     /// LeftHandSideExpression: a primary expression, then members, calls and templates.
     pub(super) fn call_or_member(&mut self) -> Gram<Ex> {
+        self.hinted = false;
         let mut e = match self.lx.kind {
             T::Ident => self.name()?,
             T::New => self.new_expression()?,
             T::Super => self.super_expression(true)?,
             _ => self.primary()?,
         };
+        let mut hinted = self.hinted;
         loop {
             let now = match self.lx.kind {
                 T::Dot | T::LBracket => {
@@ -217,17 +220,19 @@ impl Parser<'_> {
                 }
                 T::LParen => {
                     self.value(e)?;
-                    self.call()?;
-                    self.arguments()?;
+                    self.arguments(core::mem::take(&mut hinted))?;
                     0
                 }
                 T::Template => {
                     self.value(e)?;
-                    self.call()?;
                     self.template()?;
                     0
                 }
-                _ => return Ok(e),
+                _ => {
+                    // For a `)` around it.
+                    self.hinted = hinted;
+                    return Ok(e);
+                }
             };
             e = now;
             self.height += 1;
@@ -250,21 +255,16 @@ impl Parser<'_> {
         self.expect(T::RBracket)
     }
 
-    /// The code calls here (H-CALL).
-    #[inline(always)]
-    pub(super) fn call(&mut self) -> Gram {
-        if self.cx.stop_at_call {
-            return self.fail(Reason::Call);
-        }
-        Ok(())
-    }
-
-    /// `( .. )` of a call.
-    fn arguments(&mut self) -> Gram {
+    /// `( .. )` of a call. `hinted`: a function literal in it is probably called at once, as in
+    /// `(function (f) { f(); })(function () { .. })`.
+    fn arguments(&mut self, hinted: bool) -> Gram {
         self.lx.next();
         while self.lx.kind != T::RParen {
             if self.lx.kind == T::Ellipsis {
                 self.lx.next();
+            }
+            if hinted {
+                self.hint = self.lx.start;
             }
             self.assign(false)?;
             if self.lx.kind != T::Comma {
@@ -292,7 +292,6 @@ impl Parser<'_> {
             self.leave(around)?;
             return Ok(0);
         }
-        self.call()?;
         let e = match self.lx.kind {
             T::Ident => self.name()?,
             T::New => self.new_expression()?,
@@ -305,7 +304,7 @@ impl Parser<'_> {
                 T::Dot | T::LBracket => self.member()?,
                 T::Template => self.template()?,
                 T::LParen => {
-                    self.arguments()?;
+                    self.arguments(false)?;
                     break;
                 }
                 _ => break,
@@ -327,8 +326,7 @@ impl Parser<'_> {
             }
             T::LParen if may_call && self.cx.super_call => {
                 self.cx.uses |= SUPER_CALL | NEW_TARGET | THIS;
-                self.call()?;
-                self.arguments()?;
+                self.arguments(false)?;
                 Ok(0)
             }
             _ => self.fail(Reason::Super),
@@ -388,6 +386,7 @@ impl Parser<'_> {
     /// `( expression )`: no arrow parameters (see [`Parser::assign_step`]).
     fn parentheses(&mut self) -> Gram<Ex> {
         self.lx.next();
+        self.hint = self.lx.start;
         let mut e = self.assign(false)?;
         if self.lx.kind == T::Comma {
             self.lx.next();
@@ -487,9 +486,10 @@ impl Parser<'_> {
                     pattern &= e & TARGET != 0 && self.lx.kind == T::RBrace;
                 }
                 T::Star => {
+                    let start = self.lx.start;
                     self.lx.next();
                     self.property_key()?;
-                    self.method(true, Accessor::No)?;
+                    self.method(start, true, Accessor::No)?;
                     pattern = false;
                 }
                 _ => {
@@ -523,7 +523,7 @@ impl Parser<'_> {
                 T::Comma | T::RBrace | T::Colon | T::LParen | T::Assign
             ) {
                 self.property_key()?;
-                self.method(false, accessor)?;
+                self.method(start, false, accessor)?;
                 return Ok(0);
             }
         } else {
@@ -548,7 +548,7 @@ impl Parser<'_> {
                 Ok(e & MUST_BE_PATTERN | if pattern { PATTERN } else { 0 })
             }
             T::LParen => {
-                self.method(false, Accessor::No)?;
+                self.method(start, false, Accessor::No)?;
                 Ok(0)
             }
             T::Comma | T::RBrace | T::Assign if kind == T::Ident => {
@@ -596,13 +596,14 @@ impl Parser<'_> {
     }
 
     /// The parameters and the body of a method of an object literal.
-    fn method(&mut self, generator: bool, accessor: Accessor) -> Gram {
+    fn method(&mut self, start: u32, generator: bool, accessor: Accessor) -> Gram {
         self.function(Shape {
             generator,
             accessor,
             method: true,
             derived_constructor: false,
             own_name: None,
+            eager: start < self.goal,
         })
     }
 
@@ -659,12 +660,16 @@ impl Parser<'_> {
     /// An arrow function keeps `this`, `super`, `new.target` and `arguments` of the function
     /// around it.
     fn arrow_context(&mut self) {
+        let eager = self.is_eager(self.lx.start);
+        if eager {
+            self.eager.push(self.lx.start);
+        }
         self.cx = Context {
+            compiled: eager,
             generator: false,
             returns: true,
             in_loop: false,
             in_switch: false,
-            stop_at_call: false,
             labels: self.labels.len() as u32,
             ..self.cx
         };

@@ -219,12 +219,12 @@ fn inner_unit(
         return Err(OpenError::Disagree("source length"));
     }
     match &unit.source {
-        Some(inside) if inside != source => {
+        Some(inside) if **inside != *source => {
             return Err(OpenError::Disagree("a second source copy"));
         }
         // decode_unit checked an inner copy against the inner hash.
         Some(_) => {}
-        None => unit.source = Some(source.to_owned()),
+        None => unit.source = Some(source.into()),
     }
     let unit = verify(unit).map_err(|e| match e.kind {
         VerifyErrorKind::Source => OpenError::Disagree("source hash"),

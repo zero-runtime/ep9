@@ -1,7 +1,8 @@
 //! A1 EVAL-LAZY (lane L1, R37 section 5.6): the lazy unit U of eval code. Function 0
-//! is generated as today; every other function gets a stub. The VM keeps U's stubs out of every
-//! call path (its LAZY slot kind) and, at the first call of a closure that function 0 made,
-//! compiles the same text eagerly (unit E) and runs E's function.
+//! is generated as today; every other function gets a stub, but for those that run at once (L7).
+//! The VM keeps U's stubs out of every call path (its LAZY slot kind) and, at the first call of a
+//! closure of one, asks for that function alone (`one.rs`, [`generate_one`]: the fragment unit F)
+//! or compiles the same text eagerly (unit E), and runs that function.
 //!
 //! [`LazyEval`] is the switch of the hosts, and [`LazyEval::DEFAULT`] the one place of its
 //! default. `ep9_vm` does not link this crate, and its config types are Frozen (H20), so the
@@ -9,43 +10,51 @@
 //! (`ep9_vm::Isolate::set_lazy_eval_hooks`).
 //!
 //! ```text
-//! generate_unit(.., Some(mode))   (mod.rs; one function: the eager unit)
+//! generate_unit(.., Some(lazy))   (mod.rs; one function: the eager unit)
 //!   function 0: gen_job(Job::Program), as today
 //!   Auto and function 0 holds a JS call (H-CALL, `runs_calls`) -> its child jobs go on the
 //!                                                                 queue: the eager unit E
-//!   else: each child job of function 0 -> stub(job_meta(job))     (exact meta: name, length,
-//!                                                                  source range, flags)
+//!   else then_stubs:
+//!         each child job of a compiled function
+//!           in Lazy::eager            -> compiled, its child jobs too (L7)
+//!           else                      -> stub(job_meta(job), notes)  (exact meta: name, length,
+//!                                                                     source range, flags)
 //!         every other function        -> stub(function_meta(.., None, None))
 //!         -> U (`true`)
+//! generate_one                    F: function 0 a stub, function 1 the function, then_stubs
 //! ```
 //!
 //! | # | Rule | Why |
 //! |---|---|---|
 //! | L1 | U's function 0 is E's function 0, byte for byte, with the same scope table and the same string ids for them | Both come from the same `gen_job(Job::Program)` over the same `UnitCtx`; `UnitBuilder::finish` interns the scope names, then function 0's strings, before any other function |
-//! | L2 | A stub is `LdaUndefined; Throw` with the function's meta: no registers, constants, feedback slots or positions | It verifies (a terminator last), and if any path ran it, it throws (fail-loud) |
-//! | L3 | A direct child of function 0 gets the meta of its job; the others get the scope-pass meta with no name and no parameters | Only function 0 runs in U, so only its children get closures (name, `length`, `toString` read the meta) |
-//! | L4 | H-CALL: a `Call*`, `Construct*` or `GetIterator` op in function 0, or a `CallRuntime` of `ResolvePossiblyDirectEval` or `RunClassFieldsInitializer` | A speed rule only: a text whose top level calls its own functions would compile twice. A static block and a static field initializer run through `CallProperty0` (class_fields.rs) |
+//! | L2 | A stub is `LdaUndefined; Throw` with the function's meta (`ep9_bytecode::is_stub`): no registers, feedback slots or positions, and no constants but the notes (L8) | It verifies (a terminator last), and if any path ran it, it throws (fail-loud) |
+//! | L3 | A child of a compiled function gets the meta of its job; the others get the scope-pass meta with no name and no parameters | Only the compiled functions run in U, so only their children get closures (name, `length`, `toString` read the meta) |
+//! | L4 | H-CALL, only for a text with no skeleton unit: a `Call*`, `Construct*` or `GetIterator` op in function 0, or a `CallRuntime` of `ResolvePossiblyDirectEval` or `RunClassFieldsInitializer` | A speed rule only: a text whose top level calls its own functions would compile twice. A static block and a static field initializer run through `CallProperty0` (class_fields.rs). The functions of a skeleton unit (L6) compile one by one |
 //! | L5 | MIN_TEXT: in Auto a text under [`LazyEval::MIN_TEXT`] is eager (`compile_lazy_at`, before the parse) | A speed rule only, as L4 |
 //! | L6 | A skeleton unit (`recognize`, `eval.rs` `skeleton_unit`): the parse text has blanks for the skipped function bodies, and the scope pass gets what they use. The unit has no function and no scope of a skipped body. Its function 0 is E's but for the ids in the constant pool, and the outer scopes of each function that function 0 makes are E's ([`skeleton_matches`]) | Function 0's code depends on its own AST and on the bindings that inner functions use; nothing else of a skipped body reaches it |
+//! | L7 | The functions of [`Lazy::eager`] are compiled in U and in F, each if the function around it is. Their code is E's as function 0's is (L6) | They run as soon as the code around them does (`recognize`: the hints of a call). Alone, each costs a parse and a unit more |
+//! | L8 | A stub that a closure can have holds the notes ([`Notes`]) of what `one.rs` needs and the tables of the unit do not say | A slot with the mode `Var` does not tell whether it has a hole check (`this` of a derived constructor, a class name) |
 
 use std::collections::VecDeque;
 
 use ep9_bytecode::{
-    CompiledUnit, Constant, FunctionBuilder, FunctionCode, FunctionId, FunctionMeta, Instructions,
-    Opcode, OpcodeFlags, RuntimeId, ScopeId, StringId, UnitBuilder, VerifiedUnit,
+    BLANK_NAME, CodeKind, CompiledUnit, Constant, FunctionBuilder, FunctionCode, FunctionId,
+    FunctionMeta, Instructions, Opcode, OpcodeFlags, RuntimeId, ScopeId, StringId, UnitBuilder,
+    UnitString, VariableMode, VerifiedUnit, is_stub,
 };
 
+use super::regopt::Scratch;
 use super::{
     CodegenError, CompileOptions, Job, Parsed, UnitCtx, build_error, function_meta, gen_job,
-    job_meta,
+    gen_with_meta, job_meta, nameless_meta,
 };
-use crate::scope::ScopeAnalysis;
+use crate::scope::{BindingLocation, FunctionInfo, FunctionKind, ScopeAnalysis};
 
 /// When the lazy entries (`compile_eval_lazy`, `compile_function_ctor_lazy`) give stubs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LazyMode {
-    /// Stubs, unless the text is under [`LazyEval::MIN_TEXT`] or function 0 holds a JS call
-    /// (H-CALL): then the eager unit.
+    /// Stubs, unless the text is under [`LazyEval::MIN_TEXT`], or function 0 holds a JS call
+    /// (H-CALL) and the recognizer does not take the text: then the eager unit.
     Auto,
     /// Stubs whenever the unit has more than one function (tests, the information column).
     Force,
@@ -68,12 +77,10 @@ impl LazyEval {
     /// `ep9_rt`, and the test262 runner. Change it only here.
     pub const DEFAULT: LazyEval = LazyEval::On;
 
-    /// [`LazyMode::Auto`] takes a text of this many bytes or more; a shorter one is eager. If
-    /// every function of a text is called, the text compiles twice: 1.57 times the instructions
-    /// of a run with 10,000 texts of 2 small functions
-    /// (`.github/scripts/eval-lazy-ir.mjs bad`, `small`). The value is a choice, not a
-    /// measurement: far above such texts, and far below a bundle (2 MB).
-    pub const MIN_TEXT: usize = 16 * 1024;
+    /// [`LazyMode::Auto`] takes a text of this many bytes or more; a shorter one is eager: it
+    /// compiles in less time than its functions one by one, if they run. The value is a choice:
+    /// far above a text of a few small functions, and far below a small library (8 KB).
+    pub const MIN_TEXT: usize = 1024;
 
     /// Every value, in the order of the names in the usage texts.
     pub const ALL: [LazyEval; 3] = [LazyEval::Off, LazyEval::On, LazyEval::Force];
@@ -110,27 +117,37 @@ impl LazyEval {
     }
 }
 
+/// Which functions of a lazy unit are compiled.
+#[derive(Clone, Copy)]
+pub(crate) struct Lazy<'f> {
+    /// `Auto`: with the H-CALL rule (L4).
+    pub(crate) mode: LazyMode,
+    /// The functions that compile with the code around them (L7), by the start of their body, or
+    /// of the function for an arrow function: `recognize::Recognized::eager`.
+    pub(crate) eager: &'f [u32],
+}
+
 /// [`super::generate_unit`] with the register optimizer on (the eval entry, `eval.rs`).
 pub(crate) fn generate_lazy(
     parsed: Parsed<'_>,
     sa: &ScopeAnalysis,
     options: CompileOptions,
-    lazy: Option<LazyMode>,
+    lazy: Option<Lazy<'_>>,
 ) -> Result<(VerifiedUnit, bool), CodegenError> {
     super::generate_unit(parsed, sa, options, super::regopt::DEFAULT, lazy)
 }
 
 /// The lazy part of `generate_unit`: pops `Job::Program` from `queue` and sets function 0. Then
 /// either (H-CALL in `Auto`) queues its child jobs and returns `false`, so the caller's loop
-/// makes the eager unit, or sets a stub for every other function and returns `true` (the queue
-/// is empty and `done` all true).
+/// makes the eager unit, or sets every other function ([`then_stubs`]) and returns `true` (the
+/// queue is empty and `done` all true).
 pub(super) fn program_then_stubs<'a>(
     cx: &UnitCtx<'_>,
     parsed: Parsed<'a>,
     unit: &mut UnitBuilder,
     queue: &mut VecDeque<Job<'a>>,
     done: &mut [bool],
-    mode: LazyMode,
+    lazy: Lazy<'_>,
 ) -> Result<bool, CodegenError> {
     let Some(job) = queue.pop_front() else {
         return Err(CodegenError::Internal(
@@ -144,23 +161,41 @@ pub(super) fn program_then_stubs<'a>(
             id.0
         )));
     }
-    let calls = mode == LazyMode::Auto && runs_calls(&code);
+    let calls = lazy.mode == LazyMode::Auto && runs_calls(&code);
     unit.set_function(FunctionId(0), code);
     done[0] = true;
     if calls {
         queue.extend(jobs);
         return Ok(false);
     }
-    for job in &jobs {
-        let id = match job {
+    then_stubs(cx, parsed, unit, jobs, done, lazy.eager)?;
+    Ok(true)
+}
+
+/// Sets the functions that `done` lacks. `jobs` are those that the code of the unit makes so far:
+/// each one in `eager` is compiled, and so are its functions in `eager`; every other one gets a
+/// stub.
+fn then_stubs<'a>(
+    cx: &UnitCtx<'_>,
+    parsed: Parsed<'a>,
+    unit: &mut UnitBuilder,
+    jobs: Vec<Job<'a>>,
+    done: &mut [bool],
+    eager: &[u32],
+) -> Result<(), CodegenError> {
+    let sa = cx.sa;
+    let notes = Notes::of(sa);
+    let mut jobs = VecDeque::from(jobs);
+    while let Some(job) = jobs.pop_front() {
+        let (id, start) = match &job {
             Job::Program => {
                 return Err(CodegenError::Internal(
                     "lazy unit: a child job of function 0".into(),
                 ));
             }
-            Job::Function { id, .. }
-            | Job::Arrow { id, .. }
-            | Job::DefaultConstructor { id, .. } => *id,
+            Job::Function { id, node, .. } => (*id, node.body.as_ref().map(|b| b.span.start)),
+            Job::Arrow { id, node, .. } => (*id, Some(node.span.start)),
+            Job::DefaultConstructor { id, .. } => (*id, None),
         };
         if std::mem::replace(&mut done[id.index()], true) {
             return Err(CodegenError::Internal(format!(
@@ -168,24 +203,219 @@ pub(super) fn program_then_stubs<'a>(
                 id.0
             )));
         }
-        unit.set_function(FunctionId(id.0), stub(job_meta(cx, job))?);
+        let code = if start.is_some_and(|at| eager.binary_search(&at).is_ok()) {
+            let (_, code, children) = gen_job(cx, parsed, job).map_err(|e| *e)?;
+            jobs.extend(children);
+            code
+        } else {
+            stub(job_meta(cx, &job), &notes.for_function(sa, id))?
+        };
+        unit.set_function(FunctionId(id.0), code);
     }
-    let sa = cx.sa;
     for (i, d) in done.iter_mut().enumerate() {
         if !std::mem::replace(d, true) {
             let meta = function_meta(cx, &sa.functions()[i], None, None);
-            unit.set_function(FunctionId(i as u32), stub(meta)?);
+            unit.set_function(FunctionId(i as u32), stub(meta, &[])?);
         }
     }
-    Ok(true)
+    Ok(())
 }
 
-/// The stub of a function that U does not compile (L2): `LdaUndefined; Throw`.
-pub(crate) fn stub(meta: FunctionMeta) -> Result<FunctionCode, CodegenError> {
+/// The stub of a function that the unit does not compile (L2): `LdaUndefined; Throw`.
+fn stub(meta: FunctionMeta, notes: &[f64]) -> Result<FunctionCode, CodegenError> {
     let mut b = FunctionBuilder::new(meta);
+    for &note in notes {
+        b.number_constant(note);
+    }
     b.lda_undefined();
     b.throw();
     b.finish().map_err(build_error)
+}
+
+/// The notes of the stubs of a unit (L8): what a compile of the function alone (`one.rs`) needs
+/// and what the tables of the unit do not say. They are numbers in the constant pool of the stub:
+/// `-flags`, or a slot with a TDZ as `scope * 2^32 + slot`.
+struct Notes {
+    /// The context slots whose mode is `Var` and that have a TDZ, in the order of the scopes.
+    tdz: Vec<(ScopeId, u32)>,
+}
+
+/// The function is a function expression with a name: it has a scope for that name.
+pub(crate) const NOTE_NAMED: u32 = 1;
+/// The function never compiles alone.
+pub(crate) const NOTE_NOT_ALONE: u32 = 2;
+const NOTE_SLOTS: f64 = 4_294_967_296.0;
+
+/// How far the notes look up the scopes, and how many slots they name. Past it: not alone. (A
+/// text can have many functions below many scopes.)
+const NOTE_WALK: usize = 256;
+const NOTE_COUNT: usize = 64;
+
+/// What the notes `constants` of a stub say: its flags, and the slots to `slot` (scope, slot).
+pub(crate) fn read_notes(constants: &[Constant], mut slot: impl FnMut(u32, u32)) -> u32 {
+    let mut flags = 0;
+    for c in constants {
+        match c {
+            Constant::Number(n) if n.value() < 0.0 => flags |= -n.value() as u32,
+            Constant::Number(n) => {
+                // A whole number; not `%` on floats, which is `fmod` or an FMA (H36).
+                let n = n.value() as u64;
+                slot((n >> 32) as u32, n as u32);
+            }
+            _ => flags |= NOTE_NOT_ALONE,
+        }
+    }
+    flags
+}
+
+impl Notes {
+    fn of(sa: &ScopeAnalysis) -> Self {
+        let mut tdz: Vec<_> = sa
+            .bindings()
+            .iter()
+            .filter(|b| b.tdz && super::variable_mode(b.kind) == VariableMode::Var)
+            .filter_map(|b| match b.location {
+                BindingLocation::Context { scope, slot } => Some((ScopeId(scope.0), slot)),
+                _ => None,
+            })
+            .collect();
+        tdz.sort_unstable();
+        Self { tdz }
+    }
+
+    fn for_function(&self, sa: &ScopeAnalysis, id: crate::scope::FunctionId) -> Vec<f64> {
+        let info = sa.function(id);
+        let mut out = Vec::new();
+        let mut flags = 0;
+        if info.name_scope.is_some() {
+            flags |= NOTE_NAMED;
+        }
+        if info.kind == FunctionKind::Arrow && !self.arrow_alone(sa, info) {
+            flags |= NOTE_NOT_ALONE;
+        }
+        let mut at = info.outer_scope.filter(|_| !self.tdz.is_empty());
+        let mut steps = 0;
+        while let Some(s) = at {
+            let of = |s: u32| self.tdz.partition_point(|&(t, _)| t.0 < s);
+            let slots = &self.tdz[of(s.0)..of(s.0 + 1)];
+            steps += 1;
+            if steps > NOTE_WALK || out.len() + slots.len() > NOTE_COUNT || s.0 >= 1 << 20 {
+                flags |= NOTE_NOT_ALONE;
+                out.clear();
+                break;
+            }
+            let number =
+                |&(s, slot): &(ScopeId, u32)| f64::from(s.0) * NOTE_SLOTS + f64::from(slot);
+            out.extend(slots.iter().map(number));
+            at = sa.scope(s).parent;
+        }
+        if flags != 0 {
+            out.push(-f64::from(flags));
+        }
+        out
+    }
+
+    /// The arrow function does not stand in the constructor of a class with an instance
+    /// initializer: a `super()` in it calls that.
+    fn arrow_alone(&self, sa: &ScopeAnalysis, arrow: &FunctionInfo) -> bool {
+        let mut f = arrow;
+        for _ in 0..NOTE_WALK {
+            if f.kind != FunctionKind::Arrow {
+                let class = f.outer_scope.and_then(|s| sa.scope(s).class.as_ref());
+                return !f.kind.is_derived_constructor()
+                    || class.is_none_or(|c| c.instance_initializer.is_none());
+            }
+            let Some(parent) = f.parent else { return false };
+            f = sa.function(parent);
+        }
+        false
+    }
+}
+
+/// The function that [`generate_one`] compiles.
+pub(crate) struct OneJob<'u, 'a> {
+    /// Of the unit with the stub ([`UnitBuilder::fragment_of`]). It has the scopes around the
+    /// function.
+    pub(crate) unit: UnitBuilder,
+    /// How many scopes those are: the first ones of the analysis.
+    pub(crate) around: usize,
+    /// The metadata of the stub, but for the ids.
+    pub(crate) stub: FunctionMeta,
+    /// The code of the unit is strict.
+    pub(crate) strict: bool,
+    /// The function in the AST of its text.
+    pub(crate) job: Job<'a>,
+    /// Where the text of the AST starts in the source of the unit (wrapping).
+    pub(crate) base: u32,
+    /// As [`Lazy::eager`].
+    pub(crate) eager: &'u [u32],
+    /// New buffers, or those that an earlier [`generate_one`] gave back.
+    pub(crate) scratch: Box<Scratch>,
+}
+
+/// The fragment unit (`ep9_bytecode::FragmentUnit`) of one function from the analysis of its text
+/// (`scope::outer::analyze_one`), and the buffers. `None`: the function is not the one of the
+/// stub.
+pub(crate) fn generate_one(
+    parsed: Parsed<'_>,
+    sa: &ScopeAnalysis,
+    one: OneJob<'_, '_>,
+) -> Result<Option<(VerifiedUnit, Box<Scratch>)>, CodegenError> {
+    let code = CodeKind::Eval;
+    let mut cx = UnitCtx {
+        source: parsed.source,
+        sa,
+        module: false,
+        code,
+        depth: super::context_depths(sa),
+        needs_hole: super::hole_bindings(sa),
+        needs_entry_ctx: Vec::new(),
+        cells: Vec::new(),
+        script_ctx_scope: None,
+        lines: std::cell::OnceCell::new(),
+        source_texts: super::SourceTexts::of(parsed, sa),
+        regopt: super::regopt::DEFAULT,
+        scratch: std::cell::Cell::new(None),
+        base: one.base,
+    };
+    cx.needs_entry_ctx = super::entry_contexts(sa, &cx.depth);
+    let found = nameless_meta(&cx, &one.job);
+    let meta = FunctionMeta {
+        parent: found.parent,
+        outer_scope: found.outer_scope,
+        name: None,
+        ..one.stub
+    };
+    if meta != found {
+        return Ok(None);
+    }
+    let meta = FunctionMeta {
+        name: one.stub.name,
+        ..meta
+    };
+
+    let mut unit = one.unit;
+    super::add_scopes(&mut unit, sa, code, one.around);
+    cx.scratch.set(Some(one.scratch.for_unit(&mut unit)));
+    let entry = FunctionMeta::entry(code, one.strict, unit.source_len());
+    unit.set_function(FunctionId(0), stub(entry, &[])?);
+    let mut done = vec![false; sa.functions().len()];
+    done[0] = true;
+    let (id, code, jobs) = gen_with_meta(&cx, parsed, one.job, meta).map_err(|e| *e)?;
+    if id.0 != 1 {
+        return Err(CodegenError::Internal(format!(
+            "one function: its id is {}",
+            id.0
+        )));
+    }
+    unit.set_function(FunctionId(1), code);
+    done[1] = true;
+    then_stubs(&cx, parsed, &mut unit, jobs, &mut done, one.eager)?;
+    let mut scratch = cx.scratch.take().unwrap_or_default();
+    scratch.give_back(&mut unit);
+    let (unit, builder) = unit.finish_scratch();
+    scratch.keep_builder(builder);
+    Ok(Some((unit.map_err(build_error)?, scratch)))
 }
 
 /// H-CALL (L4): whether `code` holds an op that runs JS of the unit. A decode error counts as a
@@ -230,14 +460,15 @@ pub(crate) fn runs_calls(code: &FunctionCode) -> bool {
 ///
 /// The first difference, as text.
 pub fn lazy_unit_matches(lazy: &CompiledUnit, eager: &CompiledUnit) -> Result<(), String> {
-    if lazy.functions.len() == eager.functions.len() && lazy.scopes == eager.scopes {
+    let stubs = lazy.functions.iter().skip(1).all(is_stub);
+    if stubs && lazy.functions.len() == eager.functions.len() && lazy.scopes == eager.scopes {
         whole_unit_matches(lazy, eager)
     } else {
         skeleton_matches(lazy, eager)
     }
 }
 
-/// The header, the source and the stubs of a lazy unit of either form.
+/// The header and the source of a lazy unit of either form.
 fn same_frame(lazy: &CompiledUnit, eager: &CompiledUnit) -> Result<(), String> {
     if lazy.header != eager.header {
         return Err("headers differ".into());
@@ -245,106 +476,205 @@ fn same_frame(lazy: &CompiledUnit, eager: &CompiledUnit) -> Result<(), String> {
     if lazy.source != eager.source {
         return Err("sources differ".into());
     }
-    match lazy.functions.iter().skip(1).position(|f| !is_stub(f)) {
-        Some(i) => Err(format!("function {} of the lazy unit is not a stub", i + 1)),
-        None => Ok(()),
-    }
+    Ok(())
 }
 
-/// L6: `u` lacks the functions and the scopes of skipped bodies. Function 0 is equal with each id
-/// in its constant pool read in its own unit: a function by its source range and kind, a scope
-/// with all scopes around it, a string by its text. Each function that function 0 makes has the
-/// same meta and the same outer scopes. Every other function of `e` stands in another function.
-///
-/// # Errors
-///
-/// The first difference, as text.
-fn skeleton_matches(u: &CompiledUnit, e: &CompiledUnit) -> Result<(), String> {
-    same_frame(u, e)?;
-    // U's functions are some of E's, in the same order.
-    let place = |f: &ep9_bytecode::Function| (f.source_start, f.source_end, f.kind);
-    let mut map = Vec::with_capacity(u.functions.len());
-    let mut rest = e.functions.iter().enumerate();
-    for (i, f) in u.functions.iter().enumerate() {
-        match rest.find(|(_, g)| place(g) == place(f)) {
-            Some((j, _)) => map.push(j),
-            None => return Err(format!("function {i} is not in the eager unit")),
+/// Two units of one source. An id of each one is read in its own unit: a string by its text, a
+/// scope with all scopes around it.
+#[derive(Clone, Copy)]
+struct Pair<'u> {
+    u: &'u CompiledUnit,
+    e: &'u CompiledUnit,
+}
+
+impl Pair<'_> {
+    fn same_text(self, a: StringId, b: StringId) -> bool {
+        let a = self.u.strings.get(a.index());
+        a.is_some() && a == self.e.strings.get(b.index())
+    }
+
+    fn same_name(self, a: Option<StringId>, b: Option<StringId>) -> bool {
+        match (a, b) {
+            (Some(a), Some(b)) => self.same_text(a, b),
+            (a, b) => a.is_none() && b.is_none(),
         }
     }
-    let text = |unit: &CompiledUnit, id: StringId| unit.strings.get(id.index()).cloned();
-    let same_text = |a, b| text(u, a).is_some() && text(u, a) == text(e, b);
-    let same_scopes = |mut a: Option<ScopeId>, mut b: Option<ScopeId>| {
+
+    fn same_scopes(self, mut a: Option<ScopeId>, mut b: Option<ScopeId>) -> bool {
         while let (Some(x), Some(y)) = (a, b) {
-            let (x, y) = (&u.scopes[x.index()], &e.scopes[y.index()]);
+            let (x, y) = (&self.u.scopes[x.index()], &self.e.scopes[y.index()]);
             if (x.kind, x.flags, x.slots.len()) != (y.kind, y.flags, y.slots.len()) {
                 return false;
             }
+            // Q6 of `function_request.rs`: a fragment has no name for a slot that it cannot use.
+            let blank = |a: StringId| {
+                let name = self.u.strings.get(a.index());
+                name.is_some_and(|n| *n == UnitString::from(BLANK_NAME))
+            };
+            let same = |a, b| blank(a) || self.same_text(a, b);
             let mut slots = x.slots.iter().zip(&y.slots);
-            if !slots.all(|(x, y)| x.mode == y.mode && same_text(x.name, y.name)) {
+            if !slots.all(|(x, y)| x.mode == y.mode && same(x.name, y.name)) {
                 return false;
             }
             (a, b) = (x.outer, y.outer);
         }
         a.is_none() && b.is_none()
-    };
-    let (Some(u0), Some(e0)) = (u.functions.first(), e.functions.first()) else {
-        return Err("no function 0".into());
-    };
-    if map[0] != 0 {
-        return Err("function 0 is not function 0 of the eager unit".into());
     }
-    let same_ids = ep9_bytecode::Function {
-        name: e0.name,
-        constants: e0.constants.clone(),
-        ..u0.clone()
-    };
-    if same_ids != *e0 || u0.name.is_some() != e0.name.is_some() {
-        return Err("function 0 differs".into());
+
+    /// The metadata but for the parent.
+    fn same_meta(self, a: &ep9_bytecode::Function, b: &ep9_bytecode::Function) -> bool {
+        (a.kind, a.flags, a.source_start, a.source_end)
+            == (b.kind, b.flags, b.source_start, b.source_end)
+            && (a.parameter_count, a.length) == (b.parameter_count, b.length)
+            && self.same_name(a.name, b.name)
+            && self.same_scopes(a.outer_scope, b.outer_scope)
     }
-    if u0.constants.len() != e0.constants.len() {
-        return Err("function 0 has another constant pool".into());
-    }
-    let mut children = Vec::new();
-    for (i, (a, b)) in u0.constants.iter().zip(&e0.constants).enumerate() {
-        let same = match (a, b) {
-            (Constant::Function(a), Constant::Function(b)) => {
-                children.push(a.index());
-                map.get(a.index()) == Some(&b.index())
+
+    /// The code (Q2 of `function_request.rs`). `child`: whether two functions that they make are
+    /// the same one.
+    fn same_code(
+        self,
+        a: &ep9_bytecode::Function,
+        b: &ep9_bytecode::Function,
+        mut child: impl FnMut(FunctionId, FunctionId) -> bool,
+    ) -> Result<(), String> {
+        for (same, what) in [
+            (a.bytecode == b.bytecode, "bytecode"),
+            (a.register_count == b.register_count, "register count"),
+            (a.feedback_slots == b.feedback_slots, "feedback slots"),
+            (a.handlers == b.handlers, "handlers"),
+            (a.positions == b.positions, "positions"),
+            (a.constants.len() == b.constants.len(), "constant pool"),
+        ] {
+            if !same {
+                return Err(format!("another {what}"));
             }
-            (Constant::Scope(a), Constant::Scope(b)) => same_scopes(Some(*a), Some(*b)),
-            (Constant::String(a), Constant::String(b)) => same_text(*a, *b),
-            (Constant::TemplateObject(a), Constant::TemplateObject(b)) => {
-                a.len() == b.len()
-                    && a.iter().zip(b.iter()).all(|(a, b)| {
-                        same_text(a.0, b.0)
-                            && match (a.1, b.1) {
-                                (Some(a), Some(b)) => same_text(a, b),
-                                (a, b) => a == b,
-                            }
-                    })
+        }
+        let same = match (&a.mapped_parameters, &b.mapped_parameters) {
+            (Some(a), Some(b)) => {
+                a.slots == b.slots && self.same_scopes(Some(a.scope), Some(b.scope))
             }
-            (a, b) => a == b,
+            (a, b) => a.is_none() && b.is_none(),
         };
         if !same {
-            return Err(format!("constant {i} of function 0 differs"));
+            return Err("another list of mapped parameters".into());
+        }
+        for (i, (a, b)) in a.constants.iter().zip(&b.constants).enumerate() {
+            let same = match (a, b) {
+                (Constant::Function(a), Constant::Function(b)) => child(*a, *b),
+                (Constant::Scope(a), Constant::Scope(b)) => self.same_scopes(Some(*a), Some(*b)),
+                (Constant::String(a), Constant::String(b)) => self.same_text(*a, *b),
+                (Constant::TemplateObject(a), Constant::TemplateObject(b)) => {
+                    a.len() == b.len()
+                        && a.iter()
+                            .zip(b.iter())
+                            .all(|(a, b)| self.same_text(a.0, b.0) && self.same_name(a.1, b.1))
+                }
+                (a, b) => a == b,
+            };
+            if !same {
+                return Err(format!("another constant {i}"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// L6: `u` lacks the functions and the scopes of skipped bodies.
+///
+/// # Errors
+///
+/// The first difference, as text.
+fn skeleton_matches(u: &CompiledUnit, e: &CompiledUnit) -> Result<(), String> {
+    let map = part_map(u, e, 0, 0)?;
+    if map.first() != Some(&0) {
+        return Err("function 0 is not function 0 of the eager unit".into());
+    }
+    part_matches(u, e, &map)
+}
+
+/// The check of a fragment unit (`one.rs`): function 1 of `one` is function `function` of the
+/// eager unit `eager` of the whole text, as [`skeleton_matches`] says it of function 0. Gives the
+/// functions of `eager` that the functions of `one` are.
+///
+/// # Errors
+///
+/// The first difference, as text.
+#[cfg(test)]
+pub(crate) fn fragment_matches(
+    one: &CompiledUnit,
+    eager: &CompiledUnit,
+    function: usize,
+) -> Result<Vec<usize>, String> {
+    let map = part_map(one, eager, 1, function)?;
+    if map.get(1) != Some(&function) || is_stub(&one.functions[1]) || !is_stub(&one.functions[0]) {
+        return Err("function 1 is not the function".into());
+    }
+    let (a, b) = (&one.functions[1], &eager.functions[function]);
+    if !(Pair { u: one, e: eager }).same_meta(a, b) {
+        return Err("the meta of function 1 differs".into());
+    }
+    part_matches(one, eager, &map)?;
+    Ok(map)
+}
+
+/// The functions of `e` that the functions of `u` are, from function `first` of `u` and `from`
+/// of `e` on: some of them, in the same order, by the source range and the kind.
+fn part_map(
+    u: &CompiledUnit,
+    e: &CompiledUnit,
+    first: usize,
+    from: usize,
+) -> Result<Vec<usize>, String> {
+    same_frame(u, e)?;
+    let place = |f: &ep9_bytecode::Function| (f.source_start, f.source_end, f.kind);
+    let mut map = vec![0; first];
+    let mut rest = e.functions.iter().enumerate().skip(from);
+    for (i, f) in u.functions.iter().enumerate().skip(first) {
+        match rest.find(|(_, g)| place(g) == place(f)) {
+            Some((j, _)) => map.push(j),
+            None => return Err(format!("function {i} is not in the eager unit")),
+        }
+    }
+    Ok(map)
+}
+
+/// Each function of `u` that is no stub is equal to its function of `e`, with each id read in its
+/// own unit ([`Pair`]). Each function that they make has the same meta and the same outer scopes.
+/// Every other function of `e` stands in a function that is a stub.
+fn part_matches(u: &CompiledUnit, e: &CompiledUnit, map: &[usize]) -> Result<(), String> {
+    let pair = Pair { u, e };
+    let mut children = Vec::new();
+    for (i, f) in u.functions.iter().enumerate() {
+        if is_stub(f) {
+            continue;
+        }
+        let g = &e.functions[map[i]];
+        let child = |a: FunctionId, b: FunctionId| {
+            children.push(a.index());
+            map.get(a.index()) == Some(&b.index())
+        };
+        pair.same_code(f, g, child)
+            .map_err(|what| format!("function {i} differs: {what}"))?;
+        if !pair.same_name(f.name, g.name) {
+            return Err(format!("function {i} differs: another name"));
         }
     }
     for i in children {
         let (a, b) = (&u.functions[i], &e.functions[map[i]]);
-        let name = |unit: &CompiledUnit, f: &ep9_bytecode::Function| f.name.map(|n| text(unit, n));
-        let same = a.flags == b.flags
-            && a.parent.map(|p| map[p.index()]) == b.parent.map(FunctionId::index)
-            && (a.parameter_count, a.length) == (b.parameter_count, b.length)
-            && name(u, a) == name(e, b)
-            && same_scopes(a.outer_scope, b.outer_scope);
-        if !same {
+        let parent = a.parent.map(|p| map[p.index()]) == b.parent.map(FunctionId::index);
+        if !parent || !pair.same_meta(a, b) {
             return Err(format!("the meta of function {i} differs"));
         }
     }
-    // What U lacks is no child of function 0.
+    // What U lacks is no child of a function that runs in it.
+    let mut runs = vec![false; e.functions.len()];
+    for (i, f) in u.functions.iter().enumerate() {
+        runs[map[i]] |= !is_stub(f);
+    }
     let lacks = |j: &usize| map.binary_search(j).is_err();
-    let top = |j: &usize| e.functions[*j].parent == Some(FunctionId(0));
-    match (1..e.functions.len()).filter(lacks).find(top) {
+    let runs = |j: &usize| e.functions[*j].parent.is_some_and(|p| runs[p.index()]);
+    match (1..e.functions.len()).filter(lacks).find(runs) {
         Some(j) => Err(format!(
             "the lazy unit lacks function {j} of the eager unit"
         )),
@@ -430,18 +760,6 @@ fn whole_unit_matches(lazy: &CompiledUnit, eager: &CompiledUnit) -> Result<(), S
     Ok(())
 }
 
-/// Whether `f` is a stub (L2).
-fn is_stub(f: &ep9_bytecode::Function) -> bool {
-    let ops: Vec<Option<Opcode>> = Instructions::new(&f.bytecode)
-        .map(|i| i.ok().map(|i| i.opcode))
-        .collect();
-    ops == [Some(Opcode::LdaUndefined), Some(Opcode::Throw)]
-        && f.register_count == 0
-        && f.constants.is_empty()
-        && f.feedback_slots.is_empty()
-        && f.handlers.is_empty()
-}
-
 #[cfg(test)]
 pub(super) mod tests {
     use std::path::Path;
@@ -516,8 +834,9 @@ pub(super) mod tests {
         assert!(is_stub(f));
     }
 
-    /// H-CALL: a call at the top level keeps the unit eager in Auto, not in Force; a text
-    /// without one is lazy in both.
+    /// H-CALL: a call at the top level of a text that the recognizer does not take keeps the unit
+    /// eager in Auto, not in Force; a text without one is lazy in both. A text that the
+    /// recognizer takes is lazy in both.
     #[test]
     fn h_call_keeps_a_calling_top_level_eager() {
         for (src, auto) in [
@@ -531,8 +850,13 @@ pub(super) mod tests {
             ("var o = { m() { return 2; } };", true),
         ] {
             let long = padded(src, LazyEval::MIN_TEXT);
-            let (_, a) = lazy(&long, LazyMode::Auto).expect(src);
+            let (_, a) = lazy_whole(&long, LazyMode::Auto).expect(src);
             assert_eq!(a, auto, "{src}");
+            // The recognizer refuses a direct eval and a static field.
+            let taken = !src.contains("eval") && !src.contains("static");
+            let (_, a) = lazy(&long, LazyMode::Auto).expect(src);
+            // One function that is compiled at once: the eager unit.
+            assert_eq!(a, auto || (taken && !src.starts_with("(function")), "{src}");
             for lazy in [lazy, lazy_whole] {
                 let (u, f) = lazy(src, LazyMode::Force).expect(src);
                 assert!(f, "{src}");
@@ -623,7 +947,8 @@ pub(super) mod tests {
             let mut u = unit(&bad).into_inner();
             u.source.clone_from(&e.source);
             u.header = e.header;
-            assert_eq!(lazy_unit_matches(&u, &e), Err(difference.into()), "{bad}");
+            let found = lazy_unit_matches(&u, &e).expect_err(&bad);
+            assert!(found.starts_with(difference), "{found}: {bad}");
         }
         let mut u = unit(good).into_inner();
         u.functions[1].length = 3;

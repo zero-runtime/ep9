@@ -26,7 +26,7 @@ pub(crate) fn create_closure(cx: &mut Cx, fp: *mut u64, pc: *const u8, k: u32) -
         return throw_msg_now(cx, "CreateClosure constant is not a function");
     };
     let u = fi.loaded_unit().expect("a bytecode function");
-    let target: *const FunctionInfo = &u.infos[id.index()];
+    let target = crate::lazy_eval::info_for_closure(&u.infos[id.index()]);
     object::new_function(cx.rt(), target, context(fp))
 }
 

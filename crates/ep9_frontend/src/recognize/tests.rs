@@ -37,7 +37,7 @@ enum Verdict {
 fn compare(text: &str) -> Verdict {
     let text = text.to_owned();
     on_worker(move || {
-        let r = match recognize(&text, LazyMode::Force) {
+        let r = match recognize(&text) {
             Ok(r) => r,
             Err(refused) => return Verdict::Refused(refused),
         };
@@ -66,7 +66,7 @@ fn full_path_accepts(text: &str) -> bool {
 fn free_names(text: &str) -> String {
     let text = text.to_owned();
     on_worker(move || {
-        let r = recognize(&text, LazyMode::Force).expect("accepted");
+        let r = recognize(&text).expect("accepted");
         let lists = r.functions.iter().map(|f| {
             let mut names: Vec<_> = r.free(&text, f).collect();
             names.sort_unstable();
@@ -516,30 +516,59 @@ fn it_is_on_from_the_start() {
     assert!(is_on());
 }
 
-/// A call at the top level ends the pass in `Auto` mode only.
+/// The functions that compile with the code around them (`Recognized::eager`), by their text
+/// up to the body, or `=>` for an arrow function.
 #[test]
-fn a_call_at_the_top_level_stops_it_in_auto_mode() {
-    let why = |text: &'static str| {
-        on_worker(move || recognize(text, LazyMode::Auto).err().map(|r| r.why))
-    };
-    let call = Some(Reason::Call);
-    for text in [
-        "f()",
-        "new F",
-        "f`a`",
-        "for (a of b);",
-        "a.b()",
-        "(function () {})()",
+fn the_hints_of_a_call_at_once() {
+    for (text, eager) in [
+        ("(function a() {})()", "a"),
+        ("(function a() {}())", "a"),
+        ("!function a() {}(); -function b() {}()", "a b"),
+        // No hint: it is seen after the body.
+        ("x = function a() {}()", ""),
+        (
+            "function a() {} a(); f(function b() {}); x = function c() {}",
+            "",
+        ),
+        // The hints of the code in it count too, but not those in a function that is not one.
+        (
+            "(function a() { (function b() { function c() {} })() })()",
+            "a b",
+        ),
+        (
+            "(function a() { function b() { (function c() {})() } })()",
+            "a",
+        ),
+        ("function a() { (function b() {})() }", ""),
+        ("x = () => { (function a() {})() }", ""),
+        ("function f(a = (function b() {})()) {}", ""),
+        ("(() => { (function a() {})() })()", "=> a"),
+        ("(x => x)(1); (a, x => x)", "=>"),
+        // The arguments of such a call.
+        (
+            "(function a(b) { b() })(1, function c() {}, function d() {})",
+            "a c d",
+        ),
+        (
+            "(function a() {}).call(this, function c() {}); f(function d() {})",
+            "a c",
+        ),
+        ("(function a() {})(1)(function b() {})", "a"),
+        ("(f, function a() {})", ""),
+        // A method and a constructor are not called at once.
+        ("({ a() {} }); (class { constructor() {} })", ""),
     ] {
-        assert_eq!(why(text), call, "{text}");
-    }
-    for text in [
-        "function g() { f(); new F }",
-        "() => f()",
-        "a.b",
-        "class A { m() { f() } }",
-    ] {
-        assert_eq!(why(text), None, "{text}");
+        accepts(text);
+        let r = on_worker(move || recognize(text)).expect(text);
+        let names = r.eager.iter().map(|&at| {
+            let before = &text[..at as usize];
+            let name = before.rfind("function ").map(|i| &before[i + 9..]);
+            match text.as_bytes()[at as usize] {
+                b'{' => name.and_then(|n| n.split('(').next()).unwrap_or("?"),
+                _ => "=>",
+            }
+        });
+        assert_eq!(names.collect::<Vec<_>>().join(" "), eager, "{text}");
     }
 }
 
@@ -625,7 +654,7 @@ fn what_a_body_uses_of_its_function() {
         ),
     ] {
         accepts(text);
-        let r = on_worker(move || recognize(text, LazyMode::Force)).expect(text);
+        let r = on_worker(move || recognize(text)).expect(text);
         assert_eq!(r.functions[0].uses, uses, "{text}");
     }
 }
@@ -635,7 +664,7 @@ fn what_a_body_uses_of_its_function() {
 fn the_skeleton_keeps_all_but_the_bodies() {
     let build = |text: &'static str| {
         on_worker(move || {
-            let r = recognize(text, LazyMode::Force).expect(text);
+            let r = recognize(text).expect(text);
             skeleton::build(text, &r)
         })
     };
@@ -658,7 +687,7 @@ fn the_skeleton_keeps_all_but_the_bodies() {
         let text = format!("function f() {{{}}} f", ";".repeat(n));
         let skeleton = {
             let text = text.clone();
-            on_worker(move || skeleton::build(&text, &recognize(&text, LazyMode::Force).unwrap()))
+            on_worker(move || skeleton::build(&text, &recognize(&text).unwrap()))
         };
         assert_eq!(skeleton.len(), text.len());
         let blank = skeleton["function f() {".len()..]
@@ -764,6 +793,39 @@ fn an_accepted_text_passes_layer_0_at_the_first_call() {
         let lazy = crate::compile_eval_lazy(&deep, &context, options, LazyMode::Force);
         assert!(lazy.is_err(), "{}", &open[..1]);
         assert!(crate::compile_eval(&deep, &context, options).is_err());
+    }
+}
+
+/// R6: the same statements side by side in code that the lazy unit compiles: at the top level, and
+/// in the body of a function that runs at once (L7). Layer 0 counts the skeleton as deep; the
+/// lazy unit is made all the same, with no stop in a debug build, and it fits the eager unit.
+#[test]
+fn a_skeleton_that_layer_0_counts_as_deep_gives_a_lazy_unit() {
+    let start = Instant::now();
+    let n = crate::PRESCAN_CAP as usize + 100;
+    let g = "function g() { return 2; }";
+    let (rets, dos) = ("if (a) return\n".repeat(n), "do a\nwhile (b)\n".repeat(n));
+    for text in [
+        format!("{g} {dos}"),
+        format!("{g} (function (a, b) {{ {rets} }})(1, g)"),
+        format!("{g} (function (a, b) {{ {dos} }})(1, g)"),
+    ] {
+        let name = shorten(&text[..text.len().min(80)]);
+        let facts = recognize(&text).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        let skeleton = skeleton::build(&text, &facts);
+        let estimate = crate::prescan::estimate(skeleton.as_bytes(), false).depth;
+        assert!(estimate > crate::PRESCAN_CAP, "{name}: {estimate}");
+        let (context, options) = (
+            ep9_bytecode::EvalContext::default(),
+            CompileOptions::default(),
+        );
+        let lazy = crate::compile_eval_lazy(&text, &context, options, LazyMode::Force);
+        let lazy = lazy.unwrap_or_else(|e| panic!("{name}: {e}"));
+        let eager = crate::compile_eval(&text, &context, options);
+        let eager = eager.unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(lazy.lazy, "{name}");
+        assert_eq!(crate::lazy_unit_matches(&lazy.unit, &eager), Ok(()));
+        assert!(start.elapsed() < Duration::from_mins(3), "{name}");
     }
 }
 
@@ -1083,7 +1145,7 @@ fn speed_on_the_code_load_texts() {
             let mut last = None;
             for _ in 0..30 {
                 let start = Instant::now();
-                last = Some(recognize(&bare, LazyMode::Force));
+                last = Some(recognize(&bare));
                 times.push(start.elapsed().as_secs_f64());
             }
             times.sort_by(f64::total_cmp);

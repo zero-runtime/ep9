@@ -35,6 +35,7 @@
 //! functions.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use crate::decode::{instruction_size, operand_at, read_operand};
 use crate::feedback::{FeedbackSlotKind, RuntimeId, TypeOfLiteral};
@@ -1342,13 +1343,17 @@ pub struct UnitOptions {
     pub embed_source: bool,
 }
 
+/// The name of a slot of a scope around the function of a fragment unit, when that function has
+/// no word with the name of the slot (`function_request.rs`). No binding has it.
+pub const BLANK_NAME: &str = "";
+
 /// Builds a [`CompiledUnit`] from finished functions.
 #[derive(Clone, Debug)]
 pub struct UnitBuilder {
     opts: UnitOptions,
     source_hash: [u8; 32],
     source_len: u32,
-    source: Option<String>,
+    source: Option<Arc<str>>,
     /// The slot names are ids of the pool in `scratch`.
     scopes: Vec<Scope>,
     /// `None` from `take_scratch` to `give_scratch`.
@@ -1356,6 +1361,8 @@ pub struct UnitBuilder {
     functions: Vec<Option<FunctionCode>>,
     hints: Option<Vec<u8>>,
     module_records: Option<ModuleRecords<UnitString>>,
+    /// Of [`UnitBuilder::fragment_of`]: the names of the outer scopes are the last strings.
+    fragment: bool,
     error: Option<BuildError>,
 }
 
@@ -1367,18 +1374,43 @@ impl UnitBuilder {
             opts,
             source_hash: sha256(source.as_bytes()),
             source_len: source_len.unwrap_or(0),
-            source: opts.embed_source.then(|| source.to_owned()),
+            source: opts.embed_source.then(|| source.into()),
             scopes: Vec::new(),
             scratch: Some(Box::default()),
             functions: Vec::new(),
             hints: None,
             module_records: None,
+            fragment: false,
             error: None,
         };
         if source_len.is_err() {
             b.error = Some(BuildError::Limit("source larger than 4 GiB"));
         }
         b
+    }
+
+    /// A builder for a fragment unit of `unit` (`function_request.rs`): the source text, its hash
+    /// and the header are those of `unit`. The text is not copied and not hashed again. The names
+    /// that only the outer scopes have come last in the string table: the VM needs no atoms for
+    /// them. `scratch` is new or of an earlier [`UnitBuilder::finish_scratch`]; the unit does not
+    /// depend on it.
+    pub fn fragment_of(unit: &CompiledUnit, scratch: Box<BuilderScratch>) -> Self {
+        let h = &unit.header;
+        let opts = UnitOptions {
+            code_kind: h.code_kind,
+            strict: h.strict,
+            typescript: h.typescript,
+            engine_build_id: h.engine_build_id,
+            embed_source: false,
+        };
+        Self {
+            source_hash: h.source_hash,
+            source_len: h.source_len,
+            source: unit.source.clone(),
+            scratch: Some(scratch),
+            fragment: true,
+            ..Self::new("", opts)
+        }
     }
 
     /// The source length in bytes.
@@ -1421,6 +1453,42 @@ impl UnitBuilder {
         slots: impl IntoIterator<Item = (&'t str, VariableMode)>,
     ) -> ScopeId {
         self.push_scope(kind, flags, outer, slots, StringPool::intern_text)
+    }
+
+    /// Adds a copy of `scope`, a scope around the function of a fragment unit, below `outer`.
+    /// `name` gives the names that the function can use, by slot; a slot with `None` gets
+    /// [`BLANK_NAME`].
+    ///
+    /// # Panics
+    ///
+    /// As [`UnitBuilder::add_scope`].
+    pub fn add_scope_around<'t>(
+        &mut self,
+        scope: &Scope,
+        outer: Option<ScopeId>,
+        mut name: impl FnMut(usize) -> Option<&'t str>,
+    ) -> ScopeId {
+        let scratch = self.scratch.as_mut().expect("the unit has its buffers");
+        let pool = &mut scratch.pool;
+        let mut blank = None;
+        let slots = scope.slots.iter().enumerate().map(|(i, slot)| {
+            let id = match name(i) {
+                Some(name) => pool.intern_text(name),
+                None => *blank.get_or_insert_with(|| pool.intern_text(BLANK_NAME)),
+            };
+            ScopeSlot {
+                name: StringId(id),
+                mode: slot.mode,
+            }
+        });
+        let slots = slots.collect();
+        self.scopes.push(Scope {
+            outer,
+            slots,
+            kind: scope.kind,
+            flags: scope.flags,
+        });
+        ScopeId(self.scopes.len() as u32 - 1)
     }
 
     fn push_scope<N>(
@@ -1492,16 +1560,37 @@ impl UnitBuilder {
 
     /// Interns strings, assembles the unit and verifies it.
     pub fn finish(self) -> Result<VerifiedUnit, BuildError> {
+        self.finish_scratch().0
+    }
+
+    /// [`UnitBuilder::finish`], and the buffers for [`UnitBuilder::fragment_of`].
+    pub fn finish_scratch(
+        mut self,
+    ) -> (
+        Result<VerifiedUnit, BuildError>,
+        Option<Box<BuilderScratch>>,
+    ) {
+        let mut scratch = self.scratch.take();
+        let unit = self.finish_in(scratch.as_mut().map(|s| &mut s.pool));
+        if let Some(scratch) = &mut scratch {
+            scratch.pool.clear();
+        }
+        (unit, scratch)
+    }
+
+    fn finish_in(self, pool: Option<&mut StringPool>) -> Result<VerifiedUnit, BuildError> {
         if let Some(e) = self.error {
             return Err(e);
         }
-        let Some(scratch) = self.scratch else {
+        let Some(pool) = pool else {
             return Err(BuildError::Limit("the buffers of the unit are not back"));
         };
-        let mut strings = UnitStrings::new(scratch.pool);
+        let mut strings = UnitStrings::new(pool);
         let mut scopes = self.scopes;
-        for slot in scopes.iter_mut().flat_map(|s| &mut s.slots) {
-            slot.name = strings.place(slot.name.0);
+        if !self.fragment {
+            for slot in scopes.iter_mut().flat_map(|s| &mut s.slots) {
+                slot.name = strings.place(slot.name.0);
+            }
         }
         let mut functions = Vec::with_capacity(self.functions.len());
         for (i, f) in self.functions.into_iter().enumerate() {
@@ -1564,6 +1653,11 @@ impl UnitBuilder {
                 mapped_parameters: f.mapped_parameters,
             });
         }
+        if self.fragment {
+            for slot in scopes.iter_mut().rev().flat_map(|s| &mut s.slots) {
+                slot.name = strings.place(slot.name.0);
+            }
+        }
         let module_records = match (self.module_records, self.opts.code_kind) {
             (Some(m), _) => Some(m.map_strings(|s| strings.intern(s))),
             (None, CodeKind::Module) => Some(ModuleRecords::default()),
@@ -1591,8 +1685,8 @@ impl UnitBuilder {
 
 /// The string table of the unit: the strings of the pool that the unit uses, in the order of
 /// their first use ([`UnitBuilder::finish`]).
-struct UnitStrings {
-    pool: StringPool,
+struct UnitStrings<'p> {
+    pool: &'p mut StringPool,
     /// Per pool id: the id in the unit, or [`UNPLACED`].
     placed: Vec<u32>,
     /// The pool ids in unit order.
@@ -1601,8 +1695,8 @@ struct UnitStrings {
 
 const UNPLACED: u32 = u32::MAX;
 
-impl UnitStrings {
-    fn new(pool: StringPool) -> Self {
+impl<'p> UnitStrings<'p> {
+    fn new(pool: &'p mut StringPool) -> Self {
         Self {
             placed: vec![UNPLACED; pool.len()],
             order: Vec::with_capacity(pool.len()),
@@ -1629,10 +1723,7 @@ impl UnitStrings {
     }
 
     fn finish(self) -> Vec<UnitString> {
-        let mut pool = self.pool.into_strings();
-        let empty = || UnitString::Latin1(Box::default());
-        let take = |&id: &u32| std::mem::replace(&mut pool[id as usize], empty());
-        self.order.iter().map(take).collect()
+        self.order.iter().map(|&id| self.pool.take(id)).collect()
     }
 }
 

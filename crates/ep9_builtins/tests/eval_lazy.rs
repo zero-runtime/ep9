@@ -32,7 +32,7 @@ use std::io::Write;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use ep9_bytecode::{EvalContext, FunctionCtorKind};
+use ep9_bytecode::{EvalContext, FragmentUnit, FunctionCtorKind, FunctionRequest};
 use ep9_frontend::{
     CodegenError, CompileError, CompileOptions, LazyCompiled, LazyEval as Mode, LazyMode,
     SourceOpts, Strictness,
@@ -49,6 +49,8 @@ thread_local! {
     static LAZY_LOG: RefCell<Vec<bool>> = const { RefCell::new(Vec::new()) };
     /// The eager compiles of eval code and `Function()` bodies (the hooks of [`HOOKS`]).
     static EAGER: Cell<u32> = const { Cell::new(0) };
+    /// The functions that the VM asked to compile alone, and the ones that it got.
+    static ONE: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
 }
 
 /// The time guard of every run (not a time bound of the test: a run that needs it hangs).
@@ -183,25 +185,50 @@ fn lazy_function_force(kind: FunctionCtorKind, params: &str, body: &str) -> Lazy
     lazy_result(r)
 }
 
+/// `compile_one` of the CLI's hooks, counted in [`ONE`].
+fn one_function(request: &FunctionRequest<'_>) -> Option<FragmentUnit> {
+    let one = ep9_frontend::compile_one(request);
+    let (asked, got) = ONE.get();
+    ONE.set((asked + 1, got + u32::from(one.is_some())));
+    one
+}
+
 /// `--lazy-eval on` of the CLI, with the padded texts.
 static LAZY_ON: LazyEvalHooks = LazyEvalHooks {
     compile_eval: lazy_eval_auto_padded,
     compile_function: None,
+    compile_one: Some(one_function),
     release: Some(ep9_frontend::release_kept),
+    thread_stack: Some(ep9_frontend::run_small_jobs_here),
 };
 
-/// `--lazy-eval on` of the CLI.
+/// `--lazy-eval on` of the CLI; the stubs take the whole text.
 static LAZY_ON_PLAIN: LazyEvalHooks = LazyEvalHooks {
     compile_eval: lazy_eval_auto,
     compile_function: None,
+    compile_one: None,
     release: Some(ep9_frontend::release_kept),
+    thread_stack: Some(ep9_frontend::run_small_jobs_here),
 };
 
 /// `--lazy-eval force` of the CLI.
 static LAZY_FORCE: LazyEvalHooks = LazyEvalHooks {
     compile_eval: lazy_eval_force,
     compile_function: Some(lazy_function_force),
+    compile_one: Some(one_function),
     release: Some(ep9_frontend::release_kept),
+    thread_stack: Some(ep9_frontend::run_small_jobs_here),
+};
+
+/// [`LAZY_ON`] and [`LAZY_FORCE`] whose stubs all take the whole text: the tests that count the
+/// eager compiles or the parse states run with them.
+static WHOLE_ON: LazyEvalHooks = LazyEvalHooks {
+    compile_one: None,
+    ..LAZY_ON
+};
+static WHOLE_FORCE: LazyEvalHooks = LazyEvalHooks {
+    compile_one: None,
+    ..LAZY_FORCE
 };
 
 /// What one run gave.
@@ -227,6 +254,16 @@ fn run(src: &str, mode: Mode, stress: bool) -> Outcome {
     run_with(src, hooks, stress)
 }
 
+/// [`run`] whose stubs take the whole text.
+fn run_whole(src: &str, mode: Mode, stress: bool) -> Outcome {
+    let hooks = match mode {
+        Mode::Off => None,
+        Mode::On => Some(&WHOLE_ON),
+        Mode::Force => Some(&WHOLE_FORCE),
+    };
+    run_with(src, hooks, stress)
+}
+
 /// [`run`] with the lazy hooks `hooks`.
 fn run_with(src: &str, hooks: Option<&'static LazyEvalHooks>, stress: bool) -> Outcome {
     let mut iso = Isolate::new(IsolateConfig {
@@ -248,6 +285,7 @@ fn run_with(src: &str, hooks: Option<&'static LazyEvalHooks>, stress: bool) -> O
     OUT.with(|o| o.borrow_mut().clear());
     LAZY_LOG.with(|l| l.borrow_mut().clear());
     EAGER.with(|e| e.set(0));
+    ONE.set((0, 0));
     // The time guard (the tests/atomics.rs form): the watchdog ends when the run drops `done`.
     let handle = iso.terminate_handle();
     let (done, wait) = mpsc::channel::<()>();
@@ -294,6 +332,11 @@ fn run_with(src: &str, hooks: Option<&'static LazyEvalHooks>, stress: bool) -> O
 /// The 6 runs of `src` (each mode, plain and under GC stress), each on a big stack. The two
 /// runs of a mode must agree in all of [`Outcome`].
 fn run_all(src: &'static str) -> [Outcome; 3] {
+    run_all_by(run, src)
+}
+
+/// [`run_all`] with the runs of `run`.
+fn run_all_by(run: fn(&str, Mode, bool) -> Outcome, src: &'static str) -> [Outcome; 3] {
     MODES.map(|mode| {
         let plain = common::on_big_stack(move || run(src, mode, false));
         let stress = common::on_big_stack(move || run(src, mode, true));
@@ -319,6 +362,20 @@ macro_rules! case {
         #[test]
         fn $name() {
             check($src, &[$($line),*]);
+        }
+    };
+}
+
+/// [`case!`] without the runs under GC stress, for a long script.
+macro_rules! plain_case {
+    ($name:ident, $src:expr, [$($line:expr),* $(,)?]) => {
+        #[test]
+        fn $name() {
+            let want: Vec<String> = [$($line),*].iter().map(ToString::to_string).collect();
+            for mode in MODES {
+                let o = common::on_big_stack(move || run($src, mode, false));
+                assert_eq!(o.result, Ok(want.clone()), "{mode:?}");
+            }
         }
     };
 }
@@ -626,9 +683,10 @@ print(store.v, store.m(), Object.getOwnPropertyDescriptor(store, "v").get.name);
 // ---- where lazy is taken, and when the eager twin compiles ---------------------------------
 
 /// The `(lazy log, eager count)` of each mode for `src`, with its lines checked against `want`.
+/// The stubs take the whole text.
 fn counts(src: &'static str, want: &[&str]) -> [(Vec<bool>, u32); 3] {
     let want: Vec<String> = want.iter().map(ToString::to_string).collect();
-    run_all(src).map(|o| {
+    run_all_by(run_whole, src).map(|o| {
         assert_eq!(o.result, Ok(want.clone()), "{src}");
         (o.lazy, o.eager)
     })
@@ -646,8 +704,8 @@ print(r, t(), eagerCount() - before);
 "#;
     let modes = MODES.map(|mode| {
         common::on_big_stack(move || {
-            let o = run(src, mode, false);
-            assert_eq!(o, run(src, mode, true), "GC stress ({mode:?})");
+            let o = run_whole(src, mode, false);
+            assert_eq!(o, run_whole(src, mode, true), "GC stress ({mode:?})");
             o
         })
     });
@@ -761,7 +819,7 @@ try { (0, eval)("function g() { class C { accessor x = 1 } return 1 }"); print("
 for (var i = 0; i < 2; i++) { try { print(g()); } catch (e) { print("call threw", e.name, e.message); } }
 "#;
     const UNSUPPORTED: &str = "Error not implemented in ep9 v0: unsupported: class auto-accessors";
-    let [off, on, force] = run_all(SRC);
+    let [off, on, force] = run_all_by(run_whole, SRC);
     let not_defined = "call threw ReferenceError g is not defined".to_string();
     assert_eq!(
         off.result,
@@ -795,7 +853,7 @@ for (var i = 0; i < 2; i++) { try { print(a()); } catch (e) { print("a threw", e
 try { print(g()); } catch (e) { print("g threw", e.name, e.message); }
 "#;
     const UNSUPPORTED: &str = "Error not implemented in ep9 v0: unsupported: class auto-accessors";
-    let [off, on, force] = run_all(SRC);
+    let [off, on, force] = run_all_by(run_whole, SRC);
     let a_undefined = "a threw ReferenceError a is not defined".to_string();
     assert_eq!(
         off.result,
@@ -887,7 +945,7 @@ fn kept(src: &'static str, want: &[&str]) -> (u64, u64, u64) {
         let want = want.clone();
         common::on_big_stack(move || {
             let before = ep9_frontend::keep_counts();
-            let o = run(src, mode, false);
+            let o = run_whole(src, mode, false);
             assert_eq!(o.result, Ok(want), "{mode:?}: {src}");
             let c = ep9_frontend::keep_counts();
             let c = (
@@ -979,7 +1037,7 @@ fn gc_stress_keeps_no_parse_state() {
     let src = r#"(0, eval)("function t() { return { v: 1 } } function full() { eval('') }"); print(t().v);"#;
     for mode in [Mode::On, Mode::Force] {
         common::on_big_stack(move || {
-            let o = run(src, mode, true);
+            let o = run_whole(src, mode, true);
             assert_eq!(o.result, Ok(vec!["1".to_string()]), "{mode:?}");
             let c = ep9_frontend::keep_counts();
             assert_eq!((c.parked, c.resumed, c.dropped), (1, 0, 1), "{mode:?}");
@@ -1037,7 +1095,7 @@ print(before.join() === [early, twice[1], inner, own, made[0]].map(String).join(
     check(src, &want);
     let force = common::on_big_stack(move || {
         let before = ep9_frontend::keep_counts().parked;
-        let o = run(src, Mode::Force, false);
+        let o = run_whole(src, Mode::Force, false);
         (o.lazy, o.eager, ep9_frontend::keep_counts().parked - before)
     });
     assert_eq!(force, (vec![true], 1, 0), "lazy, 1 eager compile, no state");
@@ -1097,3 +1155,283 @@ print(r.last(), r.last instanceof Function, Reflect.apply(r.last, undefined, [])
         assert_eq!(*eager, 2, "1 for each realm");
     }
 }
+
+// ---- functions that compile alone at their first call (`compile_one`) -----------------------
+// The cases above run with it too. The lines are node's, whatever the front end answers: where it
+// gives no fragment, the function comes from the whole text.
+
+/// A function compiles alone or with the whole text, once.
+#[test]
+fn a_function_compiles_alone_or_with_the_whole_text() {
+    let src = r#"(0, eval)("function t() { return 1 }"); print(t(), t());"#;
+    for mode in [Mode::On, Mode::Force] {
+        let (o, (asked, got)) = common::on_big_stack(move || (run(src, mode, false), ONE.get()));
+        assert_eq!(o.result, Ok(vec!["1 1".to_string()]), "{mode:?}");
+        assert_eq!((asked, got + o.eager), (1, 1), "{mode:?}");
+    }
+}
+
+/// Each function that compiles alone reads and copies the scopes around it. Below many of them, or
+/// under long names, the whole text compiles after a few functions.
+#[test]
+fn functions_below_many_scopes_take_the_whole_text() {
+    let blocks = r#"
+var list = Array.from({ length: 100 }, (_, i) => "function () { return " + i + " }").join();
+(0, eval)("{".repeat(1000) + "var fs = [" + list + "];" + "}".repeat(1000));
+var sum = 0; for (var f of fs) sum += f(); print(sum);
+"#;
+    let names = r#"
+var names = Array.from({ length: 100 }, (_, i) => "n".repeat(1000) + i);
+var list = Array.from({ length: 100 }, (_, i) => "function () { return " + i + " }").join();
+(0, eval)("(function () { let " + names.join() + "; globalThis.g = function () { return [" + names.join() + "] }; globalThis.fs = [" + list + "]; })()");
+var sum = g().length; for (var f of fs) sum += f(); print(sum);
+"#;
+    for (src, sum, most) in [(blocks, "4950", 3), (names, "5050", 40)] {
+        let (o, (asked, got)) =
+            common::on_big_stack(move || (run(src, Mode::On, false), ONE.get()));
+        assert_eq!(o.result, Ok(vec![sum.to_string()]));
+        assert_eq!((asked, o.eager), (got, 1));
+        assert!((1..=most).contains(&asked), "{asked} functions alone");
+    }
+}
+
+case!(
+    every_call_path_of_a_function_that_compiles_alone,
+    r##"
+var log = [];
+(0, eval)(`
+function plain(a, b) { return "plain" + a + b }
+function Made(x) { this.x = x; if (!new.target) return "called" }
+Made.prototype.get = function () { return this.x };
+function bound(a, b) { return [this.t, a, b].join() }
+var Base = class Base { constructor(v) { this.v = v } who() { return "base" + this.v } static make(v) { return new this(v) } }
+var Derived = class Derived extends Base { f = () => this.v + 1; constructor(v) { super(v * 2); this.w = v } who() { return super.who() + "d" } get g() { return this.w } set g(v) { this.w = v + 1 } }
+var obj = { get lazy() { return "got" }, set lazy(v) { log.push("set" + v) }, *[Symbol.iterator]() { yield 1; yield* [2, 3] }, toString() { return "str" }, valueOf() { return 42 }, toJSON(k) { return "json" + k } };
+function* gen(n) { try { while (n) { var got = yield n--; if (got) log.push("sent" + got) } } finally { log.push("closed") } }
+async function later(v) { var w = await v; log.push("later" + w); return w + 1 }
+async function* stream(n) { for (var i = 0; i < n; i++) yield i }
+var arrow = (a, b = (() => a + 1)()) => [a, b].join();
+function Trap(target, self, args) { return "trapped" + args.length }
+function compare(a, b) { return b - a }
+function spread(...all) { return all.length + all.join("") }
+`);
+print(plain(1, 2), new Made(3).get(), Made(4));
+print(bound.bind({ t: "t" }, "a")("b"), bound.call({ t: "c" }, 1, 2), bound.apply({ t: "p" }, [3, 4]));
+print(Reflect.apply(plain, null, [5, 6]), Reflect.construct(Made, [7]).get(), Reflect.construct(Made, [8], Base) instanceof Base);
+var d = Derived.make(5);
+print(d.who(), d.f(), d.g, (d.g = 9, d.g), d.x);
+print(obj.lazy, (obj.lazy = 1, log.pop()), [...obj].join(), `${obj}`, obj * 2, JSON.stringify({ k: obj }));
+var it = gen(3);
+print(it.next().value, it.next("A").value, it.return(9).value, log.splice(0).join());
+print(arrow(1), arrow(1, 5), new Proxy(plain, { apply: Trap })(1, 2, 3), [3, 1, 2].sort(compare).join(), spread(...[1, 2], 3));
+later(1).then(function (v) { log.push("then" + v) });
+(async function () { for await (var v of stream(3)) log.push("s" + v); print(log.join()) })();
+"##,
+    [
+        "plain12 3 called",
+        "t,a,b c,1,2 p,3,4",
+        "plain56 7 true",
+        "base10d 11 5 10 undefined",
+        r#"got set1 1,2,3 str 84 {"k":"jsonk"}"#,
+        "3 2 9 sentA,closed",
+        "1,2 1,5 trapped3 3,2,1 3123",
+        "later1,then2,s0,s1,s2"
+    ]
+);
+
+case!(
+    functions_inside_functions_compile_one_by_one,
+    r##"
+(0, eval)(`
+var x = 1;
+function a(p) {
+  let q = p * 10;
+  function b(r) {
+    var s = () => { q++; return function c(t) { return [x, p, q, r, t, arguments.length, typeof this].join() } };
+    return { s, again: b, up: () => q };
+  }
+  class K { #v = q; read() { return (() => this.#v + p)() } static twice(k) { return [k.#v, k.read()].join() } }
+  return { b, K };
+}
+`);
+var one = a(1), two = a(2);
+var b1 = one.b(5), b2 = two.b(6);
+print(b1.s()(7), b2.s()(8), b1.s()(9), b1.up(), b2.up());
+print(b1.again(1).s()(2), new one.K().read(), two.K.twice(new two.K()));
+print(one.b === two.b, one.b === one.b, b1.again === one.b, one.b.name, one.K.name, b1.s().name, b1.s.name);
+var fs = []; for (var i = 0; i < 4; i++) fs.push(a(i));
+print(fs.map(function (o) { return o.b(1).s()(2) }).join(" "));
+"##,
+    [
+        "1,1,11,5,7,1,object 1,2,21,6,8,1,object 1,1,12,5,9,1,object 12 21",
+        "1,1,13,1,2,1,object 14 21,23",
+        "false true true b K c s",
+        "1,0,1,1,2,1,object 1,1,11,1,2,1,object 1,2,21,1,2,1,object 1,3,31,1,2,1,object"
+    ]
+);
+
+// The stack lines without the names: ep9 gives no type name there (`at first`, not `at Object.first`).
+case!(
+    positions_and_texts_of_functions_that_compile_alone,
+    r##"
+(0, eval)(`
+function outer() {
+  return {
+    first: function first() { return new Error("e1") },
+    /* a comment */ second() {
+      var inner = function inner() {
+        return   new Error("e2");
+      };
+      return inner();
+    },
+    third: (a, b) => { throw new Error(a + b) },
+  };
+}
+`);
+function places(e) { return e.stack.split("\n").slice(1, 4).filter(function (l) { return /<anonymous>:\d|<eval>/.test(l) }).map(function (l) { return /(\d+:\d+)\)?$/.exec(l)[1] }).join(" | ") }
+var before = outer.toString();
+var o = outer();
+var t = o.second + "", f = o.first + "";
+print(places(o.first()));
+print(places(o.second()));
+try { o.third("k") } catch (e) { print(places(e), e.constructor.name) }
+print(before === String(outer), t === o.second + "", f === o.first + "");
+print(f); print(t.length, String(o.third), o.third.length, outer.length);
+"##,
+    [
+        "4:38",
+        "7:18 | 9:14",
+        "11:30 Error",
+        "true true true",
+        r#"function first() { return new Error("e1") }"#,
+        "118 (a, b) => { throw new Error(a + b) } 2 0"
+    ]
+);
+
+case!(
+    a_template_object_belongs_to_its_place_in_the_text,
+    r##"
+var text = `
+function tag(s) { return s }
+function make() { return function site() { return tag\`a\${1}b\` } }
+function other() { return tag\`a\${1}b\` }
+`;
+(0, eval)(text);
+var s1 = make(), s2 = make();
+var t1 = s1();
+print(t1 === s1(), t1 === s2(), t1 === make()(), t1 === other(), other() === other(), t1.raw.join());
+(0, eval)(text);
+print(t1 === make()(), make()() === make()(), Object.isFrozen(make()()));
+"##,
+    ["true true true false true a,b", "false true true"]
+);
+
+case!(
+    direct_eval_inside_a_function_that_compiles_alone,
+    r##"
+(0, eval)(`
+function f(a, b) { eval("var made = a + b; a = 5"); return [made, a, arguments[0], eval("new.target"), eval("arguments.length")].join() }
+class P { hi() { return "P" + this.n } }
+var C = class C extends P {
+  #secret = 3; n = eval("1 + 1");
+  constructor() { eval("super()"); this.t = eval("new.target === C") }
+  m() { return () => eval("super.hi() + this.#secret + this.#hidden()") }
+  #hidden() { return "h" }
+  nested() { return { k() { return (() => eval("typeof super.hi + super.toString.name"))() } } }
+  static read(o) { return function () { return eval("#secret in o && o.#secret") } }
+}
+function g() { var v = 1; { let v = 2; var h = function () { return eval("(() => v++)()") } } return [h(), h(), v].join() }
+function strict() { "use strict"; eval("var hidden = 1"); return typeof hidden }
+var direct = function (n) { return eval("(function (m) { return n + m + eval('m * 2') })") };
+`);
+print(f(1, 2)); var c = new C(); print(c.t, c.n, c.m()(), c.nested().k(), C.read(c)());
+print(g(), strict(), direct(10)(1));
+function t(s) { try { return String((0, eval)(s)) } catch (e) { return e.name } }
+print(t("(function () { return eval('super.x') })()"), t("({ m() { return (() => eval('super()'))() } }).m()"), t("(() => eval('new.target'))()"), t("(() => eval('arguments'))()"));
+"##,
+    [
+        "3,5,5,,2",
+        "true 2 P23h undefinedtoString 3",
+        "2,3,1 undefined 13",
+        "SyntaxError SyntaxError SyntaxError ReferenceError"
+    ]
+);
+
+case!(
+    scopes_around_a_function_that_compiles_alone,
+    r##"
+function t(f) { try { return String(f()) } catch (e) { return e.name + ": " + e.message } }
+(0, eval)(`
+var early = function () { return late };
+var first = t(early);
+let late = "L";
+function sloppy(a, a2) { a2 = 9; return [arguments[1], this === globalThis].join() }
+function strict(a, a2) { "use strict"; a2 = 9; return [arguments[1], this === undefined].join() }
+var fact = function self(n) { return n < 2 ? 1 : n * self(n - 1) };
+function defaults(a, b = () => a, c = function () { return b() + arguments.length }) { var a = 5; return [a, b(), c(1, 2)].join() }
+function loops() { var fs = []; for (let i = 0, k = () => i; i < 3; i++) fs.push(() => i * 10 + k()); return fs.map((f) => f()).join() }
+function caught() { try { throw { m: 1 } } catch ({ m }) { return (() => m + 1)() } }
+function hoisted() { return typeof inner + typeof v; function inner() {} var v }
+function assign() { const c = 1; return () => { c = 2 } }
+function withs(o) { with (o) { return (function () { return p + (() => q)() })() } }
+var q = "Q";
+function units() { return ["\\ud800".charCodeAt(0), "\\u{1F600}".length, "é€".length, "\\udc00\\ud800".length].join() }
+function labels(n) { a: for (;;) { for (;;) { if (n--) continue a; break a } } return n }
+var A = class A { static #n = 0; static next() { return ++A.#n } static { this.block = () => A.next() + "b" } [(() => "computed")()]() { return super.constructor === Object } }
+`);
+print(first, early(), sloppy(1, 2), strict(1, 2), fact(5));
+print(defaults(1), loops(), caught(), hoisted(), t(assign()));
+print(withs({ p: "P" }), withs({ p: "P", q: "O" }), units(), labels(3));
+print(A.next(), A.block(), new A().computed());
+"##,
+    [
+        "ReferenceError: Cannot access 'late' before initialization L 9,true 2,true 120",
+        "5,1,3 0,10,20 2 functionundefined TypeError: Assignment to constant variable.",
+        "PQ PO 55296,2,2,2 -1",
+        "1 2b true"
+    ]
+);
+
+case!(
+    a_repeated_text_whose_functions_compile_alone,
+    r##"
+var text = "var api = (function () { return { count: 0, up(by) { var self = this; function add(v) { self.count += v; return self.count } return add(by) }, make: function (k) { return function () { return k + '!' } } } })";
+var out = [];
+for (var i = 0; i < 5; i++) {
+  (0, eval)(text);
+  var o = api();
+  out.push(o.up(i), o.up(1), o.make("k" + i)());
+  if (i == 2) gc();
+}
+print(out.join());
+"##,
+    ["0,1,k0!,1,2,k1!,2,3,k2!,3,4,k3!,4,5,k4!"]
+);
+
+plain_case!(
+    another_realm_whose_functions_compile_alone,
+    r##"
+var text = "var api = (function () { return { up(by) { return (() => by + 1)() }, make: function (k) { return function () { return k + '!' } } } })";
+(0, eval)(text); print(api().up(1));
+var r = createRealm();
+r.eval(text);
+print(r.api().up(3), r.api().make instanceof r.Function, r.api() instanceof Object);
+r = null; o = null; api = null; gc(); gc();
+(0, eval)(text); print(api().up(4));
+"##,
+    ["2", "4 true false", "5"]
+);
+
+// Over the bound of the VM (`lazy_eval.rs`, 256 functions): the rest comes from the whole text.
+plain_case!(
+    more_functions_than_compile_alone,
+    r##"
+var text = "", n = 400;
+for (var i = 0; i < n; i++) text += "function f" + i + "(a) { return { v: a + " + i + ", again: function g" + i + "() { return f" + ((i * 7) % n) + "(a).v } } }\n";
+(0, eval)(text + "/*" + " ".repeat(8000) + "*/");
+var sum = 0, sum2 = 0, names = 0;
+for (var i = 0; i < n; i++) { var o = globalThis["f" + i](1); sum += o.v; sum2 += o.again(); names += o.again.name === "g" + i }
+print(sum, sum2, names, f7(1).again(), f399.name, String(f399).length);
+"##,
+    ["80200 80200 400 50 f399 87"]
+);

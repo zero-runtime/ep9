@@ -486,7 +486,7 @@ impl Builder<'_> {
                 }
             }
         }
-        for s in 0..self.scopes.len() {
+        for s in self.outer_count..self.scopes.len() {
             for i in 0..self.scopes[s].bindings.len() {
                 let b = self.scopes[s].bindings[i];
                 let (location, reason) = self.place(b, &param_slot);
@@ -495,7 +495,7 @@ impl Builder<'_> {
                 binding.context_reason = reason;
             }
         }
-        for scope in &mut self.scopes {
+        for scope in &mut self.scopes[self.outer_count..] {
             scope.needs_context = !scope.context_slots.is_empty()
                 || (scope.sloppy_eval && scope.kind != ScopeKind::Script)
                 || scope.kind == ScopeKind::With;

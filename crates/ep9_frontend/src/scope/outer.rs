@@ -1,0 +1,163 @@
+//! The scope pass of one function that compiles alone (`one.rs`): the function stands in scopes
+//! that a unit has, not in an AST.
+//!
+//! ```text
+//! unit                                      analysis
+//!   scope 0 <- .. <- the stub's outer scope   scopes 0..n, all of function 0 (it never runs)
+//!        slots: name, mode                        bindings, each one in its context slot, for
+//!                                                 the names that the text of the function has
+//!                                             function 1, its scopes, its functions (the walk)
+//! ```
+//!
+//! | # | Rule | Why |
+//! |---|---|---|
+//! | O1 | A name that the function uses from outside is in a slot of an outer scope, or no scope of the text declares it (then the lookup is dynamic below a `with` or a sloppy direct eval, else global) | The compile of the unit saw every use, also in the skipped bodies (`recognize` R3) |
+//! | O2 | A slot whose name is no word of the text gets no binding: nothing here can use it. A walk that adds a binding to an outer scope has met a unit that breaks O1: no answer | The slots are of contexts that exist. The work for a short function does not grow with the names around it |
+//! | O3 | A binding of an outer scope belongs to another function, so a reference to it has a hole check exactly when the binding has a TDZ ([`super::Resolution::Binding`]). The mode of the slot tells it, but for a `Var` slot: the notes of the stub do (`lazy_unit.rs`) | Q2 |
+
+use ep9_bytecode::{EVAL_EXT_BINDING, ScopeFlags, VariableMode};
+use oxc_ast::ast::{ArrowFunctionExpression, Class, Function};
+
+use super::{BindingKind, EvalKind, FunctionKind, ScopeAnalysis, ScopeKind, collect};
+use crate::{AST_CAP, CompileError, FrontEnd, RangeError, recognize::Skipped};
+
+/// The function to compile, in the AST of its text.
+#[derive(Clone, Copy)]
+pub(crate) enum One<'a> {
+    /// A function that is no arrow function, and what it is in the unit.
+    Function(&'a Function<'a>, FunctionKind),
+    Arrow(&'a ArrowFunctionExpression<'a>),
+    /// The default constructor of this class.
+    DefaultConstructor(&'a Class<'a>, FunctionKind),
+}
+
+/// The scopes around the function, the root first.
+pub(crate) struct Outer<'a> {
+    pub(crate) scopes: Vec<OuterScope<'a>>,
+    /// The unit's code is strict.
+    pub(crate) strict: bool,
+    /// The function is a declaration.
+    pub(crate) declared: bool,
+    /// The nearest `this` slot is the one of a derived constructor.
+    pub(crate) this_has_tdz: bool,
+}
+
+pub(crate) struct OuterScope<'a> {
+    pub(super) kind: ScopeKind,
+    pub(super) strict: bool,
+    pub(super) sloppy_eval: bool,
+    pub(super) parameter_env: bool,
+    pub(super) needs_context: bool,
+    /// The slots with a binding, in their order.
+    pub(super) slots: Vec<OuterSlot<'a>>,
+}
+
+pub(super) struct OuterSlot<'a> {
+    /// The slot of the context.
+    pub(super) index: u32,
+    pub(super) name: &'a str,
+    pub(super) kind: BindingKind,
+    pub(super) tdz: bool,
+}
+
+impl<'a> OuterScope<'a> {
+    /// A scope of a unit with the index, the name and the mode of some of its slots. `None`: no
+    /// scope of eval code.
+    pub(crate) fn new(
+        kind: ep9_bytecode::ScopeKind,
+        flags: ScopeFlags,
+        slots: impl Iterator<Item = (u32, &'a str, VariableMode)>,
+    ) -> Option<Self> {
+        use ep9_bytecode::ScopeKind as K;
+        let slots = slots.map(|(index, name, mode)| {
+            let kind = slot_kind(name, mode);
+            OuterSlot {
+                index,
+                name,
+                kind,
+                tdz: kind.has_tdz(),
+            }
+        });
+        Some(Self {
+            kind: match kind {
+                K::Eval => ScopeKind::Eval,
+                K::Function => ScopeKind::Function,
+                K::Block => ScopeKind::Block,
+                K::Catch => ScopeKind::Catch,
+                K::With => ScopeKind::With,
+                K::Class => ScopeKind::Class,
+                _ => return None,
+            },
+            strict: flags.contains(ScopeFlags::STRICT),
+            sloppy_eval: flags.contains(ScopeFlags::CALLS_SLOPPY_EVAL),
+            parameter_env: flags.contains(ScopeFlags::PARAMETER_ENV),
+            needs_context: flags.contains(ScopeFlags::NEEDS_CONTEXT),
+            slots: slots.collect(),
+        })
+    }
+
+    /// Slot `slot` has a TDZ. True: it is a `this` slot.
+    pub(crate) fn set_tdz(&mut self, slot: u32) -> bool {
+        let Ok(i) = self.slots.binary_search_by_key(&slot, |s| s.index) else {
+            // No binding.
+            return false;
+        };
+        self.slots[i].tdz = true;
+        self.slots[i].kind == BindingKind::This
+    }
+
+    /// Whether the scope has a `this` slot.
+    pub(crate) fn has_this(&self) -> bool {
+        self.slots.iter().any(|s| s.kind == BindingKind::This)
+    }
+}
+
+/// The binding of a slot: a kind with the mode of the slot (`bytecodegen::variable_mode`) for
+/// which the code of a reference is the same as for the binding that made the slot.
+fn slot_kind(name: &str, mode: VariableMode) -> BindingKind {
+    match mode {
+        VariableMode::Let => BindingKind::Let,
+        VariableMode::Const => BindingKind::Const,
+        VariableMode::Function => BindingKind::Function,
+        VariableMode::Class => BindingKind::Class,
+        VariableMode::FunctionName => BindingKind::FunctionName,
+        VariableMode::Var => match name {
+            "this" => BindingKind::This,
+            "new.target" => BindingKind::NewTarget,
+            ".home_object" => BindingKind::HomeObject,
+            ".callee" => BindingKind::Callee,
+            EVAL_EXT_BINDING => BindingKind::EvalExt,
+            _ => BindingKind::Var,
+        },
+    }
+}
+
+/// The analysis of `one`, function 1, in the scopes `outer`. `skipped`: as for
+/// [`super::analyze_eval`]. `None`: O2.
+///
+/// # Errors
+///
+/// As [`super::analyze`].
+pub(crate) fn analyze_one<'a>(
+    fe: &FrontEnd<'a>,
+    outer: &Outer<'a>,
+    one: One<'a>,
+    skipped: &'a Skipped<'a>,
+) -> Result<Option<ScopeAnalysis>, CompileError> {
+    let mut builder = collect::Builder::new(fe, AST_CAP, Some(skipped));
+    builder.one_is_declared = outer.declared;
+    builder.outer_scopes(outer);
+    builder.one(one);
+    if let Some((at, _)) = builder.too_deep {
+        return Err(RangeError::stack_limit(fe.source, Some(at)).into());
+    }
+    builder.resolve(Some(EvalKind::Indirect));
+    builder.allocate();
+    let mut analysis = builder.finish();
+    let same = |(a, b): (&OuterScope<'_>, &super::ScopeInfo)| a.slots.len() == b.bindings.len();
+    if !outer.scopes.iter().zip(&analysis.scopes).all(same) {
+        return Ok(None);
+    }
+    analysis.index_class_slots();
+    Ok(Some(analysis))
+}

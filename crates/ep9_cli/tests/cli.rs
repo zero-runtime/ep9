@@ -723,6 +723,39 @@ fn tier_plain_runs_t1_and_reports() {
     assert!(n.is_some_and(|n| n >= 1), "{n:?}: {}", o.stderr);
 }
 
+/// Functions of an eval text that compile at their first call (`--lazy-eval force`) run in T1
+/// code: calls from T1 code to a function that is compiled then, to one that is compiled already,
+/// and from it to a function inside it. The output is that of the eager run.
+#[cfg(all(
+    feature = "jit",
+    any(
+        all(unix, any(target_arch = "aarch64", target_arch = "x86_64")),
+        all(windows, target_arch = "x86_64")
+    )
+))]
+#[test]
+fn tier_runs_functions_of_a_lazy_eval_text() {
+    let src = "(0, eval)(`
+                 function make(k) { return function add(n) { function twice(v) { return v * 2 } return twice(n) + k } }
+                 function Point(x) { this.x = x }
+                 Point.prototype.sum = function (o) { return this.x + o.x };
+                 function hot(n) { let s = 0; for (let i = 0; i < n; i++) s = (s + make(i)(i)) | 0; return s }
+               `);
+               let r = 0;
+               for (let i = 0; i < 300; i++) r = (r + hot(20) + new Point(i).sum(new Point(1))) | 0;
+               print(r, make(1)(2))";
+    let eager = ep9_guarded(&["--lazy-eval", "off", "-e", src]);
+    assert_eq!(eager.code, Some(0), "{}", eager.stderr);
+    assert_eq!(eager.stdout, "216150 5\n");
+    for flag in ["--tier=baseline", "--force-tier=baseline"] {
+        let o = ep9_guarded(&["--lazy-eval", "force", flag, "--tier-report", "-e", src]);
+        assert_eq!(o.code, Some(0), "{flag}: {}", o.stderr);
+        assert_eq!(o.stdout, eager.stdout, "{flag}");
+        let n = t1_compiled(&o.stderr);
+        assert!(n.is_some_and(|n| n >= 1), "{flag}: {n:?}: {}", o.stderr);
+    }
+}
+
 /// A JS call from T1 code to T1 code takes the direct path in `ep9 --tier=baseline`: a deep
 /// recursion of a function with T1 code gives the output of the run with no flag. The stack of
 /// 8 MiB holds no native frame per JS call at this depth. Release only (a debug build runs the

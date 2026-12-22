@@ -2,7 +2,7 @@
 //! and `PutEval`): eval code and `Function()` bodies whose compile input comes again skip the
 //! compile and load a copy of the unit that the first compile gave. `abi/script.rs`
 //! (`Cx::compile_cached`, `Cx::load_kept`) is one of the two callers; the other is
-//! `lazy_eval::load_eager` (A1 EVAL-LAZY: the eager unit of a lazy one).
+//! `lazy_eval::load_whole` (A1 EVAL-LAZY: the eager unit of a lazy one).
 //!
 //! ```text
 //! eval(text) / Function(p.., body) -> Cx::compile_with (still the one compile point):
@@ -42,6 +42,10 @@
 //!   call, as before.
 //! - Stack text of eval code names `<eval>` (or `<anonymous>`) and the line and column in its
 //!   own source (`error::capture`), which the copy has.
+//! - A hit on a lazy unit (A1 EVAL-LAZY) also copies the units of the functions that the earlier
+//!   loads compiled alone, each at its first call (`lazy_eval.rs` Z8). They hang on the kept unit
+//!   by function id, so their key is the entry's key and the source range. They are loaded units
+//!   as every other, so the entry counts no bytes for them.
 //! - A compile failure (an early error and every other kind) is never kept: the same text
 //!   throws a new error at each call.
 //! - The hook HostEnsureCanCompileStrings runs before the lookup, so a host that refuses a
@@ -661,10 +665,15 @@ fn get_or_make(rt: &Runtime) -> Rc<RefCell<EvalCache>> {
     cache
 }
 
-/// What [`get`] gives on a hit: a copy of the kept unit, its lone-surrogate list
-/// (`LoadedUnit::lone`, SHIM-TOSTRING; shared, not copied), and whether it is a lazy unit
-/// (A1 EVAL-LAZY: the key of a lazy hook).
-pub(crate) type Hit = (VerifiedUnit, Option<Rc<[crate::unit::LoneUnit]>>, bool);
+/// What [`get`] gives on a hit.
+pub(crate) struct Hit {
+    /// A copy of the kept unit.
+    pub unit: VerifiedUnit,
+    /// Its lone-surrogate list (`LoadedUnit::lone`, SHIM-TOSTRING; shared, not copied).
+    pub lone: Option<Rc<[crate::unit::LoneUnit]>>,
+    /// (A1 EVAL-LAZY: the key of a lazy hook) For a lazy unit, what its first calls compiled.
+    pub reuse: Option<crate::lazy_eval::Reuse>,
+}
 
 /// The [`Hit`] kept for `key`, or `None`. Not a GC point.
 pub(crate) fn get(rt: &Runtime, key: &Key<'_>) -> Option<Hit> {
@@ -674,11 +683,11 @@ pub(crate) fn get(rt: &Runtime, key: &Key<'_>) -> Option<Hit> {
     // Always there: `Runtime::units` only grows (see the module doc).
     let u = units.get(unit as usize)?;
     debug_assert_eq!(u.index, unit);
-    Some((
-        u.unit.clone(),
-        u.lone.get().cloned(),
-        u.lazy.get().is_some(),
-    ))
+    Some(Hit {
+        unit: u.unit.clone(),
+        lone: u.lone.get().cloned(),
+        reuse: u.lazy.get().map(|r| r.reuse()),
+    })
 }
 
 /// Keeps `key` -> the unit at `unit` in `Runtime::units` (after its load and push): the cache
@@ -689,12 +698,13 @@ pub(crate) fn keep(rt: &Runtime, key: &Key<'_>, unit: u32) {
 }
 
 /// The script part of a key for indirect eval and `Function()`: the unit index of the nearest
-/// frame that runs bytecode, or [`NO_SCRIPT`]. Not a GC point.
+/// frame that runs bytecode (of a lazy eval code: one index for all its units), or
+/// [`NO_SCRIPT`]. Not a GC point.
 pub(crate) fn nearest_script(rt: &Runtime) -> u32 {
     let mut f = FrameRef(rt.stack().fp());
     while !f.is_null() {
         if let Some(u) = f.info().loaded_unit() {
-            return u.index;
+            return u.code;
         }
         f = f.caller();
     }

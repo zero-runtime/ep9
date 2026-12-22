@@ -1036,7 +1036,9 @@ ep9_vm::LastMatch :: struct LastMatch {}
 ep9_vm::LazyCompileResult :: type LazyCompileResult = core::result::Result<LazyUnit, CompileFailure>
 ep9_vm::LazyEvalHooks :: field compile_eval: fn(&str, &ep9_bytecode::eval_context::EvalContext) -> LazyCompileResult
 ep9_vm::LazyEvalHooks :: field compile_function: core::option::Option<fn(ep9_bytecode::eval_context::FunctionCtorKind, &str, &str) -> LazyCompileResult>
+ep9_vm::LazyEvalHooks :: field compile_one: core::option::Option<fn(&ep9_bytecode::function_request::FunctionRequest<'_>) -> core::option::Option<ep9_bytecode::function_request::FragmentUnit>>
 ep9_vm::LazyEvalHooks :: field release: core::option::Option<fn()>
+ep9_vm::LazyEvalHooks :: field thread_stack: core::option::Option<fn(usize)>
 ep9_vm::LazyEvalHooks :: impl core::clone::Clone for LazyEvalHooks
 ep9_vm::LazyEvalHooks :: impl core::clone::TrivialClone for LazyEvalHooks
 ep9_vm::LazyEvalHooks :: impl core::fmt::Debug for LazyEvalHooks

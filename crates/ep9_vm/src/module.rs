@@ -1873,6 +1873,8 @@ pub(crate) fn run_module(
 /// `[[ScriptOrModule]]` (OrdinaryFunctionCreate, §10.2.3), so its `import()` resolves from
 /// there, not from the code that calls it later. Holds no Value (a realm of another realm
 /// is in a weak root slot that the functions of the unit trace: [`ReferrerRealm::Other`]).
+/// The units of one lazy eval code share it (`lazy_eval.rs`): then the functions of all of them
+/// trace the one slot.
 pub(crate) enum EvalReferrer {
     /// A null ScriptOrModule (no script or module code ran, for example `Function` called
     /// by a promise job): GetActiveScriptOrModule skips the frames of this code and goes on
@@ -1885,28 +1887,6 @@ pub(crate) enum EvalReferrer {
         /// The referrer's realm (its module map).
         realm: ReferrerRealm,
     },
-}
-
-impl EvalReferrer {
-    /// (A1 EVAL-LAZY, `lazy_eval.rs`) The referrer of the eager unit of a lazy eval
-    /// unit: the same name, and for a realm of another realm a new slot that holds the same
-    /// realm (each unit's functions trace their own slot). The GC clears a slot only when the
-    /// realm itself is dead, so a live function of either unit keeps both slots. Not a GC point.
-    pub(crate) fn twin(&self, rt: &Runtime) -> EvalReferrer {
-        match self {
-            EvalReferrer::Null => EvalReferrer::Null,
-            EvalReferrer::Of { name, realm } => EvalReferrer::Of {
-                name: name.clone(),
-                realm: match realm {
-                    ReferrerRealm::Own => ReferrerRealm::Own,
-                    ReferrerRealm::Current => ReferrerRealm::Current,
-                    ReferrerRealm::Other(s) => {
-                        ReferrerRealm::Other(ReferrerSlot::new(rt, s.bits()))
-                    }
-                },
-            },
-        }
-    }
 }
 
 /// The realm of an [`EvalReferrer`].
@@ -1950,7 +1930,7 @@ fn active_script_or_module(fp: *mut u64, context: u64) -> Option<(String, u64)> 
                 }
                 return Some((u.file.clone(), object::function_realm(callee)));
             }
-            if let Some(EvalReferrer::Of { name, realm }) = &u.script_or_module {
+            if let Some(EvalReferrer::Of { name, realm }) = u.script_or_module.as_deref() {
                 let realm = match realm {
                     ReferrerRealm::Own => {
                         // SAFETY: as above.
@@ -2060,7 +2040,7 @@ pub(crate) fn trace_referrer_realm(info: &FunctionInfo, t: &mut Tracer<'_>) {
         && let Some(EvalReferrer::Of {
             realm: ReferrerRealm::Other(s),
             ..
-        }) = &u.script_or_module
+        }) = u.script_or_module.as_deref()
     {
         t.visit(s.slot());
     }

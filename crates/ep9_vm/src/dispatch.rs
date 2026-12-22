@@ -292,7 +292,9 @@ const _: () = {
 /// it. H14 "dispatch kind bytes": 5 = Lazy, the byte after the last [`DispatchKind`]. VM-private
 /// like [`NO_CODE`]: no `DispatchKind` variant (`from_u8` gives `None`), so a unit file with the
 /// byte is refused (H35 keeps 0-4). Every call path that tests the kind sends it cold, where
-/// `lazy_eval::resolve` points the closure at the eager unit's function.
+/// `lazy_eval::resolve` points the closure at the compiled function. The entry is the address of
+/// the FunctionInfo of that function, 0 until the first resolve; only [`DispatchSlot::compiled`]
+/// reads it.
 pub(crate) const LAZY: u8 = 5;
 
 impl DispatchSlot {
@@ -301,6 +303,28 @@ impl DispatchSlot {
     pub(crate) fn mark_lazy(&self) {
         self.entry.set(0);
         self.set_kind_form(LAZY, FORM_NESTED);
+    }
+
+    /// Whether this is the slot of a stub ([`LAZY`]).
+    #[inline(always)]
+    pub(crate) fn is_lazy(&self) -> bool {
+        self.kind_byte() == LAZY
+    }
+
+    /// The FunctionInfo of the compiled function of a stub, once a call resolved it. Only for a
+    /// slot of the [`LAZY`] kind.
+    #[inline]
+    pub(crate) fn compiled(&self) -> Option<core::ptr::NonNull<crate::unit::FunctionInfo>> {
+        debug_assert!(self.is_lazy());
+        core::ptr::NonNull::new(core::ptr::with_exposed_provenance_mut(self.entry()))
+    }
+
+    /// Sets the compiled function of a stub: every closure that is made from now on, or called
+    /// for the first time, is a closure of it.
+    pub(crate) fn set_compiled(&self, info: &crate::unit::FunctionInfo) {
+        debug_assert!(self.is_lazy() && self.entry() == 0);
+        self.entry
+            .set(core::ptr::from_ref(info).expose_provenance());
     }
 }
 

@@ -740,7 +740,7 @@ fn read_entry_timed(
     }
     // 7. Attach the text and verify.
     let start = Instant::now();
-    u.source = Some(text.to_owned());
+    u.source = Some(text.into());
     let verified = verify(u).map_err(|_| DropReason::Verify);
     times.verify += start.elapsed();
     verified

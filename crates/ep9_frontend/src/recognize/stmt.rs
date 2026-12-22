@@ -44,6 +44,8 @@ pub(super) struct Shape {
     pub(super) derived_constructor: bool,
     /// The name of a function expression.
     pub(super) own_name: Option<NameId>,
+    /// Its body is not skipped ([`super::Recognized::eager`]).
+    pub(super) eager: bool,
 }
 
 /// What a later `"use strict"` needs to know of a parameter list.
@@ -407,8 +409,6 @@ impl Parser<'_> {
             let of = self.lx.kind != T::In;
             self.lx.next();
             if of {
-                // The iterator methods are calls.
-                self.call()?;
                 self.assign(false)?;
             } else {
                 self.expression(false)?;
@@ -584,10 +584,12 @@ impl Parser<'_> {
             method: false,
             derived_constructor: false,
             own_name: None,
+            eager: false,
         })
     }
 
     pub(super) fn function_expression(&mut self) -> Gram {
+        let eager = self.is_eager(self.lx.start);
         self.lx.next();
         let generator = self.star();
         let mut own_name = None;
@@ -605,7 +607,10 @@ impl Parser<'_> {
             method: false,
             derived_constructor: false,
             own_name,
-        })
+            eager,
+        })?;
+        self.hinted = eager;
+        Ok(())
     }
 
     fn star(&mut self) -> bool {
@@ -629,7 +634,7 @@ impl Parser<'_> {
             super_call: shape.derived_constructor,
             in_loop: false,
             in_switch: false,
-            stop_at_call: false,
+            compiled: shape.eager,
             labels: self.labels.len() as u32,
             uses: 0,
         };
@@ -647,9 +652,12 @@ impl Parser<'_> {
         // The facts are of the body alone: oxc reads the parameters.
         self.cx.uses = 0;
         self.cx.generator = shape.generator;
-        let skipped = !self.skipping;
-        self.skipping = true;
+        let skipped = !self.skipping && !shape.eager;
+        self.skipping |= skipped;
         let body_open = self.lx.start;
+        if shape.eager {
+            self.eager.push(body_open);
+        }
         self.expect(T::LBrace)?;
         let keep_to = self.function_statements(list.simple, list.repeats)?;
         let body_close = self.lx.start;
@@ -692,6 +700,7 @@ impl Parser<'_> {
     pub(super) fn class(&mut self, declaration: bool) -> Gram {
         let around_step = self.enter()?;
         let strict = core::mem::replace(&mut self.cx.strict, true);
+        let eager = self.lx.start < self.goal;
         self.lx.next();
         let mut name = None;
         if self.lx.kind == T::Ident {
@@ -721,7 +730,7 @@ impl Parser<'_> {
             if self.lx.kind == T::Semi {
                 self.lx.next();
             } else {
-                self.class_element(derived, &mut constructor)?;
+                self.class_element(derived, eager, &mut constructor)?;
             }
         }
         let closed = self.names.close(around);
@@ -732,7 +741,8 @@ impl Parser<'_> {
     }
 
     /// A method, an accessor or the constructor of a class.
-    fn class_element(&mut self, derived: bool, constructor: &mut bool) -> Gram {
+    /// `eager`: the constructor has an eager body.
+    fn class_element(&mut self, derived: bool, eager: bool, constructor: &mut bool) -> Gram {
         let mut is_static = false;
         // The word that is the name of the element after all: `static() {}`, `get() {}`.
         let mut named = false;
@@ -801,6 +811,7 @@ impl Parser<'_> {
             method: true,
             derived_constructor: is_constructor && derived,
             own_name: None,
+            eager: is_constructor && eager,
         })
     }
 }

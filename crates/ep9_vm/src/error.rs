@@ -79,7 +79,7 @@ pub(crate) fn capture(rt: &Runtime, limit: usize, mut each: impl FnMut(&str, Opt
                 .loaded_unit()
                 .zip(fi.source_offset(off))
                 .map(|(u, o)| Site {
-                    unit: u.index,
+                    unit: u.code,
                     offset: o,
                 });
             each(&fi.name, site);
