@@ -20,6 +20,12 @@
 //! all with `--locked`. Every command runs even after a failure, so one run shows every broken
 //! cell; the summary lists PASS or FAIL per cell. Exit 0 when all pass, 1 when any fails, 2 on
 //! a usage error or when cargo cannot start.
+//!
+//! CI runs this as several jobs for each target ([`SLOW_TEST`]): `--slow only` runs the one long
+//! test of `ep9_cli` and `--slow skip` runs all the rest. libtest reads the same text as the name
+//! to run and as the name to skip, so the two forms together run each test of a set once, a new
+//! test too. The rule `matrix` of .github/scripts/ci-guard.mjs checks that the rows of ci.yml
+//! hold every set in both forms.
 
 use std::ffi::OsString;
 use std::process::Command;
@@ -28,6 +34,8 @@ const USAGE: &str = "\
 usage: cargo xtask feature-matrix [options]
   --set NAME        default, jitless, aot or ep9c; repeat for more (default: all four)
   --step NAME       build, clippy or test; repeat for more (default: all three)
+  --slow skip|only  skip: leave the long GC-stress test of ep9_cli out of the test step;
+                    only: run just that test (sets default and jitless, no build or clippy step)
   --target TRIPLE   pass --target to every command (a cross target allows build and clippy
                     only, since its tests cannot run here)
   --dry-run         print the commands, run nothing";
@@ -49,6 +57,20 @@ pub(crate) const SETS: [(&str, &[&str]); 4] = [
     ),
 ];
 
+/// The sets that build `ep9_cli`: their test step has the [`SLOW_TEST`].
+const SLOW_SETS: [&str; 2] = ["default", "jitless"];
+
+/// The one long test of `ep9_cli` (tests/e2e.rs): every e2e program under `--gc-stress` in an
+/// engine at opt-level 0. It takes 11 to 21 min on a 4-CPU runner, 3 of 4 minutes of its set.
+const SLOW_TEST: &str = "programs_pass_under_gc_stress";
+
+/// `--slow`: which part of the test step runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Slow {
+    Skip,
+    Only,
+}
+
 /// The steps, in run order.
 pub(crate) const STEPS: [&str; 3] = ["build", "clippy", "test"];
 
@@ -57,6 +79,7 @@ struct Opts {
     sets: Vec<&'static str>,
     steps: Vec<&'static str>,
     target: Option<String>,
+    slow: Option<Slow>,
     dry_run: bool,
 }
 
@@ -73,6 +96,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
         sets: Vec::new(),
         steps: Vec::new(),
         target: None,
+        slow: None,
         dry_run: false,
     };
     let mut it = args.iter();
@@ -86,10 +110,30 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
             "--set" => add(&mut o.sets, pick(&set_names, &val()?, "set")?),
             "--step" => add(&mut o.steps, pick(&STEPS, &val()?, "step")?),
             "--target" => o.target = Some(val()?),
+            "--slow" => {
+                o.slow = Some(match val()?.as_str() {
+                    "skip" => Slow::Skip,
+                    "only" => Slow::Only,
+                    v => return Err(format!("--slow is skip or only, not {v:?}\n{USAGE}")),
+                });
+            }
             "--dry-run" => o.dry_run = true,
             "-h" | "--help" => return Err(USAGE.into()),
             _ => return Err(format!("unknown option {a}\n{USAGE}")),
         }
+    }
+    if o.slow == Some(Slow::Only) {
+        // No quiet change of what the caller named: a set without the test, or another step.
+        if o.sets.is_empty() || o.sets.iter().any(|s| !SLOW_SETS.contains(s)) {
+            return Err(format!(
+                "--slow only needs --set {}\n{USAGE}",
+                SLOW_SETS.join(" or --set ")
+            ));
+        }
+        if o.steps.iter().any(|s| *s != "test") {
+            return Err(format!("--slow only runs the step test only\n{USAGE}"));
+        }
+        o.steps = vec!["test"];
     }
     if o.sets.is_empty() {
         o.sets = set_names;
@@ -98,6 +142,18 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
         o.steps = STEPS.to_vec();
     }
     Ok(o)
+}
+
+/// The test filter of `--slow` for one cell: nothing for the other steps, and for the sets
+/// without `ep9_cli`, which run whole.
+fn slow_args(set: &str, step: &str, slow: Option<Slow>) -> &'static [&'static str] {
+    match slow {
+        Some(Slow::Skip) if step == "test" && SLOW_SETS.contains(&set) => {
+            &["--", "--skip", SLOW_TEST]
+        }
+        Some(Slow::Only) if step == "test" => &["--", SLOW_TEST],
+        _ => &[],
+    }
 }
 
 fn add(list: &mut Vec<&'static str>, name: &'static str) {
@@ -139,7 +195,8 @@ pub fn main(args: &[String]) -> Result<bool, String> {
     let mut results = Vec::new();
     for set in &o.sets {
         for step in &o.steps {
-            let args = cargo_args(set, step, o.target.as_deref());
+            let mut args = cargo_args(set, step, o.target.as_deref());
+            args.extend(slow_args(set, step, o.slow).iter().map(|s| s.to_string()));
             println!("feature-matrix: {set} {step}: cargo {}", args.join(" "));
             if o.dry_run {
                 continue;
@@ -330,6 +387,55 @@ mod tests {
         assert!(parse_opts(&args(&["--step", "fmt"])).is_err());
         assert!(parse_opts(&args(&["--set"])).is_err());
         assert!(parse_opts(&args(&["--workspace"])).is_err());
+    }
+
+    /// `--slow skip` and `--slow only` give the same text to `--skip` and as the filter, so the
+    /// two runs of a set are its tests, each once. The sets without `ep9_cli` run whole.
+    #[test]
+    fn the_two_slow_forms_split_the_ep9_cli_tests() {
+        for set in SLOW_SETS {
+            assert!(
+                SETS.iter()
+                    .any(|(n, f)| *n == set && f.starts_with(&["-p", "ep9_cli"]))
+            );
+            assert_eq!(
+                slow_args(set, "test", Some(Slow::Skip)),
+                ["--", "--skip", SLOW_TEST]
+            );
+            assert_eq!(slow_args(set, "test", Some(Slow::Only)), ["--", SLOW_TEST]);
+            assert!(slow_args(set, "test", None).is_empty());
+            for step in ["build", "clippy"] {
+                assert!(slow_args(set, step, Some(Slow::Skip)).is_empty());
+            }
+        }
+        for (set, flags) in SETS {
+            if !SLOW_SETS.contains(&set) {
+                assert!(!flags.contains(&"ep9_cli"), "{set}");
+                assert!(slow_args(set, "test", Some(Slow::Skip)).is_empty());
+            }
+        }
+        let e2e = include_str!("../../../crates/ep9_cli/tests/e2e.rs");
+        assert_eq!(e2e.matches(&format!("fn {SLOW_TEST}()")).count(), 1);
+    }
+
+    #[test]
+    fn slow_only_names_its_set_and_runs_the_test_step() {
+        let o = parse_opts(&args(&["--slow", "only", "--set", "jitless"])).unwrap();
+        assert_eq!(
+            (&o.sets[..], &o.steps[..]),
+            (&["jitless"][..], &["test"][..])
+        );
+        let o = parse_opts(&args(&["--slow", "skip"])).unwrap();
+        assert_eq!((o.sets.len(), o.steps.len()), (SETS.len(), STEPS.len()));
+        for bad in [
+            &["--slow", "only"][..],
+            &["--slow", "only", "--set", "aot"],
+            &["--slow", "only", "--set", "default", "--step", "clippy"],
+            &["--slow", "no"],
+            &["--slow"],
+        ] {
+            assert!(parse_opts(&args(bad)).is_err(), "{bad:?}");
+        }
     }
 
     #[test]
