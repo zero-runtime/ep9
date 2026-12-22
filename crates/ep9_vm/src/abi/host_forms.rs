@@ -363,11 +363,13 @@ mod tests {
             cx.set_index(o, 0, Local::int32(1), true).unwrap();
             assert!(items(cx, o.into(), 0).is_empty());
             assert!(items(cx, Local::undefined(), 0).is_empty());
-            // Doubles.
+            // A store of doubles holds no Values.
             let d = cx
                 .create_array_from_list(&[Local::number(0.5), Local::number(1.5)])
                 .unwrap();
-            assert!(matches!(items(cx, d.into(), 0).len(), 0 | 2));
+            let kind = elements::kind_of(d.bits());
+            assert_eq!(elements::storage(kind), Some(Storage::Doubles));
+            assert!(items(cx, d.into(), 0).is_empty());
         });
     }
 

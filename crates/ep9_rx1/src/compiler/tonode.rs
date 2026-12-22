@@ -432,15 +432,17 @@ impl Compiler {
             Re::Capture { index, body } => self.capture_to_node(body, Some(*index), on_success),
             Re::Alternative(nodes) => {
                 let rewritten = self.rewrite_assertion_sequence(nodes);
-                let read_backward = self.read_backward;
+                let count = rewritten.as_ref().map_or(nodes.len(), Vec::len);
                 let mut current = on_success;
-                // In the order of the nodes: the last to match first.
-                let mut add = |child: &Re| current = self.node_of(child, current);
-                match (rewritten, read_backward) {
-                    (None, true) => nodes.iter().for_each(add),
-                    (None, false) => nodes.iter().rev().for_each(add),
-                    (Some(terms), true) => terms.iter().for_each(|t| add(t)),
-                    (Some(terms), false) => terms.iter().rev().for_each(|t| add(t)),
+                // In the order of the nodes: the last to match first. A plain loop: a closure or
+                // a `for_each` puts its own frames on the native stack for each nesting level.
+                for i in 0..count {
+                    let at = if self.read_backward { i } else { count - 1 - i };
+                    let child = match &rewritten {
+                        Some(terms) => &*terms[at],
+                        None => &nodes[at],
+                    };
+                    current = self.node_of(child, current);
                 }
                 current
             }
@@ -674,29 +676,23 @@ impl Compiler {
         self.text_for_ranges(matcher, read_backward, after)
     }
 
-    /// V8 `Disjunction::ToNodeImpl`, with the rewrites on a list of references: a body can be
-    /// unrolled many times, and the trees in it are long.
+    /// V8 `Disjunction::ToNodeImpl`. It is in the recursion of [`Compiler::node_of`]: one plain
+    /// loop, and the rewrites are done before it, so their frame is gone when it goes deeper.
     fn disjunction_to_node(&mut self, alternatives: &[Re], on_success: NodeId) -> NodeId {
-        let result;
-        if alternatives.len() > 2 {
-            let mut alternatives = alternatives.iter().map(Cow::Borrowed).collect::<Vec<_>>();
-            // V8 skips the sort and the prefix rewrite in look-behinds (`--regexp-optimization`
-            // is on in V8 by default; it is not RegExpCompiler::optimize).
-            if !self.read_backward && self.sort_consecutive_atoms(&mut alternatives) {
-                alternatives = self.rationalize_consecutive_atoms(alternatives);
-            }
-            alternatives = self.fix_single_character_disjunctions(alternatives);
-            if alternatives.len() == 1 {
-                return self.node_of(&alternatives[0], on_success);
-            }
-            result = self.choice(ChoiceKind::Plain);
-            for alt in &alternatives {
-                self.add_branch(result, alt, on_success);
-            }
-        } else {
-            result = self.choice(ChoiceKind::Plain);
-            for alt in alternatives {
-                self.add_branch(result, alt, on_success);
+        let rewritten = self.rewrite_alternatives(alternatives);
+        if let Some([only]) = rewritten.as_deref() {
+            return self.node_of(only, on_success);
+        }
+        let result = self.choice(ChoiceKind::Plain);
+        let count = rewritten.as_ref().map_or(alternatives.len(), Vec::len);
+        for i in 0..count {
+            let alt = match &rewritten {
+                Some(list) => &*list[i],
+                None => &alternatives[i],
+            };
+            let node = self.node_of(alt, on_success);
+            if !self.is_backtrack(node) {
+                self.add_alternative(result, GuardedAlternative::new(node));
             }
         }
         let choice = self.choice_mut(result);
@@ -707,12 +703,21 @@ impl Compiler {
         }
     }
 
-    /// One alternative of a disjunction, but one that can only fail.
-    fn add_branch(&mut self, choice: NodeId, alt: &Re, on_success: NodeId) {
-        let node = self.node_of(alt, on_success);
-        if !self.is_backtrack(node) {
-            self.add_alternative(choice, GuardedAlternative::new(node));
+    /// The rewrites of V8 `Disjunction::ToNodeImpl`, on a list of references: a body can be
+    /// unrolled many times, and the trees in it are long. `None` when V8 rewrites nothing.
+    /// Never inlined: its frame would be in each level of the recursion (release: +10%).
+    #[inline(never)]
+    fn rewrite_alternatives<'r>(&self, alternatives: &'r [Re]) -> Option<Vec<Cow<'r, Re>>> {
+        if alternatives.len() <= 2 {
+            return None;
         }
+        let mut list = alternatives.iter().map(Cow::Borrowed).collect::<Vec<_>>();
+        // V8 skips the sort and the prefix rewrite in look-behinds (`--regexp-optimization`
+        // is on in V8 by default; it is not RegExpCompiler::optimize).
+        if !self.read_backward && self.sort_consecutive_atoms(&mut list) {
+            list = self.rationalize_consecutive_atoms(list);
+        }
+        Some(self.fix_single_character_disjunctions(list))
     }
 
     /// V8 `Disjunction::SortConsecutiveAtoms`: a stable sort of each run of alternatives that
