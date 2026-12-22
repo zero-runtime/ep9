@@ -700,6 +700,12 @@ fn one_pattern_has_one_slots_cell() {
     let e = make(&mut iso, "g");
     assert_ne!(entry(e), entry(a), "the fast paths off");
     assert_eq!(iso.rt.regexp_programs.compiles(), n, "one program");
+    // The T0 call path reads one flag of the process: leave it on for the other tests.
+    iso.with_cx(|cx| {
+        cx.set_human_fast_paths(true);
+        Ok(())
+    })
+    .unwrap();
     core::hint::black_box((a, b, c, e, p));
     iso.verify_heap().unwrap();
 }
