@@ -1023,6 +1023,8 @@ abi: impl<'s> Cx<'s> :: pub fn regexp_exec_last(&mut self, impl Into<Local<'s>>,
 abi: impl<'s> Cx<'s> :: pub fn regexp_fast(&mut self, impl Into<Local<'s>>, &RegExpIds, RegExpUse) -> Option<RegExpFast>
 abi: impl<'s> Cx<'s> :: pub fn regexp_last_array(&mut self, impl Into<Local<'s, JsString>>) -> JsResult<Option<Local<'s, JsArray>>>
 abi: impl<'s> Cx<'s> :: pub fn regexp_last_span(&self, usize) -> Option<(usize, usize)>
+abi: impl<'s> Cx<'s> :: pub fn regexp_exec_direct(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>, &'static RegExpIds, RegExpUse) -> Option<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub fn regexp_test_direct(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>, &'static RegExpIds) -> Option<bool>
 path: ep9_vm::BatchEnd = abi::BatchEnd
 path: ep9_vm::LastMatch = abi::LastMatch
 path: ep9_vm::MatchBatch = abi::MatchBatch

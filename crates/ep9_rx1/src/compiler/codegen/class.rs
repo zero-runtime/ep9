@@ -91,13 +91,7 @@ fn standard_type(
         return Some(standard_character_set(set));
     }
     if flags.ignore_case() && !flags.either_unicode() {
-        let found = if charset::is_canonical(&cr.ranges) {
-            compare_standard(&cr.ranges)
-        } else {
-            let mut ranges = cr.ranges.clone();
-            charset::canonicalize(&mut ranges);
-            compare_standard(&ranges)
-        };
+        let found = compare_standard(&charset::canonical(&cr.ranges));
         if found.is_some() {
             return found;
         }
@@ -117,11 +111,10 @@ pub(super) fn emit_class_ranges(
     preloaded: bool,
     known: Option<QuickCheckPosition>,
 ) {
-    let mut ranges = cr.ranges.clone();
-    charset::canonicalize(&mut ranges);
+    let mut ranges = charset::canonical(&cr.ranges);
     // Only the code units the subject can hold.
     if one_byte {
-        charset::clamp_to_one_byte(&mut ranges);
+        ranges = charset::clamped_to_one_byte(ranges);
     }
 
     if ranges.is_empty() {

@@ -1,7 +1,10 @@
 //! Unit tests of port step 2 (the class sets): membership against node (V8), the V8
 //! algorithms on small lists, the case data, and the tables.
 
+use std::borrow::Cow;
+
 use super::*;
+use crate::charset::{canonical, clamped_to_one_byte};
 use crate::special_case::Mode;
 
 fn flags(s: &str) -> Flags {
@@ -715,8 +718,19 @@ fn list_operations_equal_a_bit_model() {
                 let b = (next() % u64::from(N)) as u32;
                 l.push(r(a.min(b), a.max(b)));
             }
+            // The two that copy only when they must: the same list, in place when it is canonical.
+            let raw = l.clone();
             canonicalize(l);
             assert!(is_canonical(l));
+            let list = canonical(&raw);
+            assert_eq!(&*list, &**l);
+            assert_eq!(matches!(list, Cow::Borrowed(_)), is_canonical(&raw));
+            let high: Vec<_> = l.iter().map(|x| r(x.from() + 224, x.to() + 224)).collect();
+            let mut clamped = high.clone();
+            clamp_to_one_byte(&mut clamped);
+            let list = clamped_to_one_byte(canonical(&high));
+            assert_eq!(&*list, &*clamped);
+            assert_eq!(matches!(list, Cow::Borrowed(_)), clamped == high);
         }
         let (a, b) = (to_bits(&lists[0]), to_bits(&lists[1]));
         assert_eq!(to_bits(&intersect(&lists[0], &lists[1])), a & b);

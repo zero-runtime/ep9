@@ -368,20 +368,37 @@ struct Legacy {
 
 impl Legacy {
     /// The state of the realm whose `%RegExp%` is `ctor` (a new one in its initial state).
+    #[inline]
     fn realm(&mut self, ctor: u64) -> &mut LegacyRealm {
-        let i = match self.realms.iter().position(|r| r.ctor == ctor) {
-            Some(i) => i,
-            None => {
-                self.realms.push(LegacyRealm {
-                    ctor,
-                    input: LegacyValue::Initial,
-                    matched: LegacyValue::Initial,
-                    caps: Vec::new(),
-                });
-                self.realms.len() - 1
-            }
+        let i = match self.realms.first() {
+            Some(r) if r.ctor == ctor => 0,
+            _ => self.index_of(ctor),
         };
         &mut self.realms[i]
+    }
+
+    /// The place of that state in `realms`.
+    #[inline(never)]
+    fn index_of(&mut self, ctor: u64) -> usize {
+        if let Some(i) = self.realms.iter().position(|r| r.ctor == ctor) {
+            return i;
+        }
+        self.realms.push(LegacyRealm {
+            ctor,
+            input: LegacyValue::Initial,
+            matched: LegacyValue::Initial,
+            caps: Vec::new(),
+        });
+        self.realms.len() - 1
+    }
+
+    /// The static values of the realm of `ctor` after a match in the string `s` of a RegExp that
+    /// writes them: the spans `caps` move there, and the old ones come back as a buffer.
+    #[inline]
+    fn write(&mut self, ctor: u64, s: u64, caps: &mut Vec<i32>) {
+        let r = self.realm(ctor);
+        (r.input, r.matched) = (LegacyValue::Str(s), LegacyValue::Str(s));
+        core::mem::swap(&mut r.caps, caps);
     }
 
     /// Writes the strings of a match of `re` (made in the realm of `ctor`) in `s`: the span
@@ -492,7 +509,7 @@ impl ProgramTable {
     }
 
     /// The program of entry `index` of `t`. Not a GC point.
-    #[inline]
+    #[inline(always)]
     fn compiled_at(entries: &[Entry], index: i32) -> &Compiled {
         entries[index as usize]
             .compiled
@@ -991,8 +1008,41 @@ enum Method {
 /// The number of [`Method`]s.
 const METHODS: usize = 7;
 
-/// A property that %RegExp.prototype% has not as a data property, in [`Plain::at`].
-const NO_FIELD: u16 = u16::MAX;
+/// Where a data property of %RegExp.prototype% is, while that object keeps its shape: the byte in
+/// the object, or, plus [`Place::OUT_OF_LINE`], the byte in its SLOTS cell.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Place(u32);
+
+impl Place {
+    /// It has no such data property.
+    const NONE: Place = Place(0);
+    const OUT_OF_LINE: u32 = 1 << 31;
+
+    /// The place of field `f` of an object with the fast shape `s` (as `props::field_get`).
+    fn of(s: u64, f: usize) -> Place {
+        let (cap, kind) = shape::field_layout(s);
+        let (at, bit) = if f < cap {
+            (object::obj::FIXED + 8 * (object::fixed_count(kind) + f), 0)
+        } else {
+            (shape::slf::DATA + 8 * (f - cap), Place::OUT_OF_LINE)
+        };
+        match u32::try_from(at) {
+            Ok(at) if at < Place::OUT_OF_LINE => Place(at | bit),
+            _ => Place::NONE,
+        }
+    }
+
+    /// The value there in `o` (not [`Place::NONE`]).
+    #[inline(always)]
+    fn read(self, o: u64) -> u64 {
+        let c = object::cell(o);
+        if self.0 & Place::OUT_OF_LINE == 0 {
+            return object::rd(c, self.0 as usize);
+        }
+        let at = (self.0 & !Place::OUT_OF_LINE) as usize;
+        object::rd(object::cell(object::rd(c, object::obj::SLOTS)), at)
+    }
+}
 
 impl Method {
     const ALL: [Method; METHODS] = [
@@ -1047,16 +1097,58 @@ struct Plain {
     /// The word of the fuse of the chain of `proto` ([`prototype_fuse`]); `None` if it cannot be
     /// armed (it popped before): then no check uses this entry.
     word: Option<Rc<crate::fuse::FuseWord>>,
-    /// The field of each [`Method`] in `proto`, or [`NO_FIELD`].
-    at: [u16; METHODS],
+    /// Where each [`Method`] of `proto` is.
+    at: [Place; METHODS],
     /// The builtin function of each [`Method`] that a check asked for, by its id.
     functions: [Option<(BuiltinId, u64)>; METHODS],
     /// The 9 flag getters of `proto` are the builtins ([`has_initial_flags`]), checked since the
     /// fuse is armed. (An armed fuse alone does not say it: [`remember`] arms it for any check.)
     flags: bool,
+    /// %RegExp% of the realm, for [`direct`] (0: that intrinsic is not an object).
+    ctor: u64,
+    /// What [`learn`] found out for [`direct`].
+    asked: Asked,
+}
+
+/// The answers of a [`Plain`] entry for one list of builtin ids ([`direct`]).
+#[derive(Clone, Copy, Default)]
+struct Asked {
+    /// The address of the list (`&'static`, so an address names one list for good); 0 = none.
+    ids: usize,
+    /// The uses that [`learn`] asked for (one bit each, by [`RegExpUse`]) ...
+    tried: u8,
+    /// ... and the ones with a yes: [`Plain::functions`] and [`Plain::flags`] hold what the use
+    /// needs, from this list. A new function or shape in the entry, the flag check and a sweep
+    /// take the answers back.
+    yes: u8,
+    /// The byte of `lastIndex` in an object of the shape [`Plain::object`]; 0 = it is not in the
+    /// object itself.
+    index_at: usize,
 }
 
 impl Plain {
+    /// Whether [`learn`] said yes to the use `u` with the ids of `ids`.
+    #[inline(always)]
+    fn answers(&self, ids: &'static RegExpIds, u: RegExpUse) -> bool {
+        self.asked.yes & (1 << u as u8) != 0 && self.asked.ids == core::ptr::from_ref(ids).addr()
+    }
+
+    /// Whether the value of `m` on the prototype is now the builtin function that
+    /// [`Plain::functions`] holds (after [`Plain::holds`] and [`Plain::answers`]).
+    #[inline(always)]
+    fn is_known(&self, m: Method) -> bool {
+        self.functions[m as usize].is_some_and(|(_, f)| self.value(m) == Some(f))
+    }
+
+    /// Notes the builtin function of the method `m`. Another one takes back all answers.
+    fn set_function(&mut self, m: Method, id: BuiltinId, f: u64) {
+        let new = Some((id, f));
+        if self.functions[m as usize] != new {
+            self.functions[m as usize] = new;
+            self.asked = Asked::default();
+        }
+    }
+
     /// Whether nothing changed on the prototype chain since this entry was made, and it is of the
     /// current realm.
     #[inline]
@@ -1067,10 +1159,10 @@ impl Plain {
     }
 
     /// The value of `m` on the prototype now (after [`Plain::holds`]).
-    #[inline]
+    #[inline(always)]
     fn value(&self, m: Method) -> Option<u64> {
-        let f = self.at[m as usize];
-        (f != NO_FIELD).then(|| props::field_get(self.proto, self.proto_shape, usize::from(f)))
+        let at = self.at[m as usize];
+        (at != Place::NONE).then(|| at.read(self.proto))
     }
 
     /// Whether the value of `m` on the prototype is now the builtin `id` (after
@@ -1090,9 +1182,15 @@ impl Plain {
         }
         if self.object != 0 && !is_live(self.object) {
             self.object = 0;
+            self.asked = Asked::default();
         }
         for f in &mut self.functions {
-            f.take_if(|f| !is_live(f.1));
+            if f.take_if(|f| !is_live(f.1)).is_some() {
+                self.asked = Asked::default();
+            }
+        }
+        if self.ctor != 0 && !is_live(self.ctor) {
+            self.ctor = 0;
         }
         true
     }
@@ -1101,8 +1199,9 @@ impl Plain {
     #[cfg(test)]
     fn all_live(&self, is_live: &mut impl FnMut(u64) -> bool) -> bool {
         let functions = self.functions.iter().flatten().map(|f| f.1);
-        [self.realm, self.proto, self.proto_shape, self.object]
-            .into_iter()
+        let cells = [self.realm, self.proto, self.proto_shape];
+        (cells.into_iter())
+            .chain([self.object, self.ctor])
             .chain(functions)
             .all(|c| c == 0 || is_live(c))
     }
@@ -1142,6 +1241,7 @@ fn is_plain_shape(rt: &Runtime, s: u64, proto: u64) -> bool {
 fn remember(rt: &Runtime, s: u64, functions: &[(Method, BuiltinId, u64)]) -> bool {
     let realm = rt.root(crate::runtime::Root::Realm);
     let proto = builtins::intrinsic(rt, IntrinsicId::RegExpPrototype);
+    let ctor = builtins::intrinsic(rt, IntrinsicId::RegExp);
     let known = {
         let g = rt.regexp_programs.glue();
         let p = g.plain.as_ref();
@@ -1165,8 +1265,7 @@ fn remember(rt: &Runtime, s: u64, functions: &[(Method, BuiltinId, u64)]) -> boo
                 .flatten();
             found
                 .filter(|f| f.details.attrs() & attr::ACCESSOR == 0)
-                .and_then(|f| u16::try_from(f.index).ok())
-                .unwrap_or(NO_FIELD)
+                .map_or(Place::NONE, |f| Place::of(ps, f.index))
         });
         rt.regexp_programs.glue_mut().plain = Some(Plain {
             realm,
@@ -1177,16 +1276,19 @@ fn remember(rt: &Runtime, s: u64, functions: &[(Method, BuiltinId, u64)]) -> boo
             at,
             functions: [None; METHODS],
             flags: false,
+            ctor: if kinds::is_object(ctor) { ctor } else { 0 },
+            asked: Asked::default(),
         });
     }
     let plain = is_plain_shape(rt, s, proto);
     let mut g = rt.regexp_programs.glue_mut();
     let Some(p) = &mut g.plain else { return false };
-    if plain {
+    if plain && p.object != s {
         p.object = s;
+        p.asked = Asked::default();
     }
     for &(m, id, f) in functions {
-        p.functions[m as usize] = Some((id, f));
+        p.set_function(m, id, f);
     }
     p.holds(rt)
 }
@@ -1399,6 +1501,12 @@ fn result_shape(rt: &Runtime, values: [u64; 3], indices: Option<u64>) -> Option<
     if !fit {
         return None;
     }
+    // The bits of a field only widen (field_rep.rs), so after this every result of the shape
+    // may store its fields with no further look at them ([`new_match_array`]): an int32 in
+    // `index`, a cell or undefined in the others.
+    for (i, v) in values.into_iter().chain(indices).enumerate() {
+        crate::field_rep::on_init_store(rt, s, i, v);
+    }
     let mut g = rt.regexp_programs.glue_mut();
     if g.match_shapes.0 != proto {
         g.match_shapes = (proto, [0; 2]);
@@ -1427,6 +1535,22 @@ pub(crate) fn match_array(rt: &Runtime, s: u64, caps: &[i32], indices: Option<u6
     }
     let index = int32_bits(i32::try_from(start).ok()?);
     let shape = result_shape(rt, [index, s, UNDEFINED], indices)?;
+    let a = new_match_array(rt, s, shape, caps, index, indices);
+    crate::call::fast_hit!(18);
+    Some(a)
+}
+
+/// The Array of [`match_array`] with the shape `shape` ([`result_shape`]) and `index` (an int32).
+/// GC point: `s`, `shape` and `indices` live in this frame.
+fn new_match_array(
+    rt: &Runtime,
+    s: u64,
+    shape: u64,
+    caps: &[i32],
+    index: u64,
+    indices: Option<u64>,
+) -> u64 {
+    let n = caps.len() / 2;
     // The elements cell first (Values: kind PACKED_ELEMENTS), then each value: a substring is
     // a GC point, so the cell holds each value as it is made (barriered stores).
     let e = rt.alloc(kinds::ELEMENTS, object::elems::DATA + 8 * n);
@@ -1440,22 +1564,28 @@ pub(crate) fn match_array(rt: &Runtime, s: u64, caps: &[i32], indices: Option<u6
         };
         object::list_set(rt, e, i, v);
     }
-    // GC point: `e` lives in this frame.
+    // GC point: `e` lives in this frame. Then no GC point: `a` is the newest cell (E2).
     let a = object::alloc_from_shape(rt, kinds::ARRAY, shape);
     object::init(a, object::arr::LENGTH, int32_bits(n as i32));
     object::init(a, object::obj::ELEMENTS, e);
-    let a = a.to_value().to_bits();
-    // RX-RESULT-INLINE: all 3 or 4 fields are in-object (no out-of-line SLOTS cell).
+    // RX-RESULT-INLINE: all 3 or 4 fields are in-object (no out-of-line SLOTS cell), and
+    // [`result_shape`] widened them.
     debug_assert_eq!(usize::from(shape::capacity(shape)), shape::count(shape));
-    props::field_init(rt, a, shape, 0, index);
-    props::field_init(rt, a, shape, 1, s);
-    props::field_init(rt, a, shape, 2, UNDEFINED);
+    let field = |i, v| {
+        debug_assert!(crate::field_rep::fits(shape::details_at(shape, i).rep(), v));
+        object::init(a, RESULT_FIELD0 + 8 * i, v);
+    };
+    field(0, index);
+    field(1, s);
+    field(2, UNDEFINED);
     if let Some(ix) = indices {
-        props::field_init(rt, a, shape, 3, ix);
+        field(3, ix);
     }
-    crate::call::fast_hit!(18);
-    Some(a)
+    a.to_value().to_bits()
 }
+
+/// The first in-object field of an ARRAY cell.
+const RESULT_FIELD0: usize = object::obj::FIXED + 8 * object::arr::FIXED;
 
 // ---- RegExp objects ---------------------------------------------------------------------------
 
@@ -1527,6 +1657,7 @@ pub(crate) fn has_initial_flags(rt: &Runtime, rx: u64, getters: &[BuiltinId; 9])
     }
     if let Some(p) = &mut rt.regexp_programs.glue_mut().plain {
         p.flags = true;
+        p.asked = Asked::default();
     }
     known.set(Some(*getters));
     true
@@ -1938,8 +2069,7 @@ fn with_engine<R>(cx: &Cx, program: i32, flat: u64, f: impl FnOnce(&mut Runner<'
     // RX1 makes the code of a subject form at its first exec, and that recurses. An exec
     // of code made before is a flat loop: it runs here as with RX0 (and V8).
     #[cfg(all(feature = "rx1", not(feature = "rx0")))]
-    let fits = crate::regexp_rx1::native_stack_ok(rt)
-        || (compiled.program).has_code(matches!(input, Input::Latin1(_)));
+    let fits = crate::regexp_rx1::native_stack_ok(rt) || has_code(compiled, input);
     #[cfg(any(not(feature = "rx1"), feature = "rx0"))]
     let fits = true;
     let word = cx.interrupt;
@@ -2329,6 +2459,9 @@ pub(crate) fn fast_receiver(
         return None;
     }
     if let Some(hit) = with_plain(rt, rx, |p| plain_receiver(rt, rx, p, ids, u)) {
+        if u != RegExpUse::Exec {
+            crate::call::fast_hit!(17);
+        }
         return Some(hit);
     }
     let s = shape::shape_of(rx);
@@ -2417,7 +2550,6 @@ fn plain_receiver(
                 }
             }
         }
-        crate::call::fast_hit!(17);
     }
     Some((int32_of(object::slot_get(rx, slot::RECORD)) as u8, li))
 }
@@ -2609,6 +2741,261 @@ pub(crate) fn exec_batch(
     };
     core::hint::black_box(&re);
     end
+}
+
+// ---- one call for the whole operation (`Cx::regexp_test_direct`, `Cx::regexp_exec_direct`) -------
+//
+// Most execs are of an untouched RegExp whose code is made, on a text that is flat. [`direct`]
+// then does all steps of `test`, `exec` and `match` (with no g flag) under one borrow of the
+// table:
+//
+//   the receiver is what the [`Plain`] entry describes, and `exec` (and @@match) is the builtin
+//   ─> lastIndex, flags and the program from the slots ─> the engine
+//   ─> lastIndex back ─> the static values of %RegExp% ─> the spans for [`new_match_array`]
+//
+// Any other case answers [`Direct::Not`] with nothing changed, and the caller runs the steps from
+// the start: a matcher that stopped (an interrupt, a full stack) runs again there.
+
+/// How [`direct`] ended.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Direct {
+    /// Nothing done: the caller runs the steps.
+    Not,
+    /// No match.
+    Miss,
+    /// A match. For `Exec` and `Match`: the shape of the result array and %RegExp% of the realm;
+    /// the spans are in [`Programs::regs`], and the legacy step is still to do ([`exec_direct`]).
+    Hit(u64, u64),
+}
+
+/// Whether an exec of `c` on `input` makes no code first: making code recurses, so it needs the
+/// check of the native stack ([`with_engine`]).
+#[inline(always)]
+fn has_code(c: &Compiled, input: Input<'_>) -> bool {
+    #[cfg(all(feature = "rx1", not(feature = "rx0")))]
+    return c.program.has_code(matches!(input, Input::Latin1(_)));
+    #[cfg(any(not(feature = "rx1"), feature = "rx0"))]
+    {
+        let _ = (c, input);
+        true
+    }
+}
+
+/// Asks the [`Plain`] entry, which describes the RegExp object `rx`, whether the steps of the use
+/// `u` read builtins only ([`plain_receiver`]), and notes the answer for [`direct`]: one question per
+/// use and list `ids`, until the entry learns something ([`Asked`]). So the first exec of a use runs
+/// the steps and fills the entry, the second one asks, and the third one is direct. With a no while
+/// user code has another function on the prototype, `direct` stays off for the use, and
+/// [`fast_receiver`] still sees the builtin when it is back. Not a GC point.
+#[cold]
+#[inline(never)]
+fn learn(rt: &Runtime, rx: u64, ids: &'static RegExpIds, u: RegExpUse) {
+    // Such a `lastIndex` needs the steps, and says nothing about the use.
+    let last_index = props::field_get(rx, shape::shape_of(rx), 0);
+    if !val(last_index).is_int32() || int32_of(last_index) < 0 {
+        return;
+    }
+    let yes = with_plain(rt, rx, |p| plain_receiver(rt, rx, p, ids, u)).is_some();
+    let mut g = rt.regexp_programs.glue_mut();
+    let Some(p) = &mut g.plain else { return };
+    let list = core::ptr::from_ref(ids).addr();
+    if p.asked.ids != list {
+        p.asked = Asked {
+            ids: list,
+            ..Asked::default()
+        };
+    }
+    p.asked.tried |= 1 << u as u8;
+    if yes {
+        p.asked.yes |= 1 << u as u8;
+        // The one field of the shape is in the object itself, if it has room for one.
+        p.asked.index_at = if shape::capacity(p.object) > 0 {
+            object::obj::FIXED + 8 * object::slot_obj::FIXED
+        } else {
+            0
+        };
+    }
+}
+
+/// The steps of the use `u` ([`RegExpUse::Test`], [`RegExpUse::Exec`] or [`RegExpUse::Match`]) on
+/// any Value `rx` and the string `s`, up to the result (the section doc). GC point (a rope) before
+/// the first step: `rx` and `s` live in this frame. No JS.
+#[inline(always)]
+fn direct(cx: &mut Cx, rx: u64, s: u64, ids: &'static RegExpIds, u: RegExpUse) -> Direct {
+    let rt = cx.rt();
+    if !crate::call::human_fast_paths(rt) || !is_regexp(rx) {
+        return Direct::Not;
+    }
+    // GC point for a rope.
+    let flat = if string::is_seq(s) {
+        s
+    } else {
+        string::flatten_rt(rt, s)
+    };
+    let input = match string::view_seq_first(cx, flat) {
+        JsStr::Latin1(b) => Input::Latin1(b),
+        JsStr::Utf16(u) => Input::Utf16(u),
+    };
+    let table = &rt.regexp_programs;
+    let mut t = table.inner.borrow_mut();
+    let Programs {
+        entries,
+        glue,
+        regs,
+        ..
+    } = &mut *t;
+    let Some(p) = &glue.plain else {
+        return Direct::Not;
+    };
+    if shape::shape_of(rx) != p.object || !p.holds(rt) {
+        return Direct::Not;
+    }
+    if !p.answers(ids, u) {
+        let list = core::ptr::from_ref(ids).addr();
+        if p.asked.ids != list || p.asked.tried & (1 << u as u8) == 0 {
+            drop(t);
+            learn(rt, rx, ids, u);
+        }
+        return Direct::Not;
+    }
+    // The value of `exec` and of @@match now.
+    if (u != RegExpUse::Exec && !p.is_known(Method::Exec))
+        || (u == RegExpUse::Match && !p.is_known(Method::Match))
+    {
+        return Direct::Not;
+    }
+    let (c, index_at) = (object::cell(rx), p.asked.index_at);
+    let slots = object::rd(c, object::slot_obj::SLOTS);
+    if index_at == 0
+        || slots == UNDEFINED
+        || object::rd_i32(object::cell(slots), object::elems::CAPACITY) != slot::COUNT as i32
+    {
+        return Direct::Not;
+    }
+    let (last_index, matcher) = (object::rd(c, index_at), slots_get(slots, slot::MATCHER));
+    let record = int32_of(slots_get(slots, slot::RECORD));
+    // A RegExp of this realm that writes the static values, and with a program.
+    if !val(last_index).is_int32()
+        || int32_of(last_index) < 0
+        || matcher == UNDEFINED
+        || p.ctor == 0
+        || slots_get(slots, slot::REALM) != p.ctor
+        || record & slot::LEGACY == 0
+    {
+        return Direct::Not;
+    }
+    let (flags, array) = (Flags::from_bits(record as u8), u != RegExpUse::Test);
+    let compiled = ProgramTable::compiled_at(entries, int32_of(matcher));
+    // A match array of the plain form only, and one match.
+    if array
+        && (flags.contains(Flags::HAS_INDICES)
+            || (u == RegExpUse::Match && flags.contains(Flags::GLOBAL))
+            || !compiled.names.is_empty())
+    {
+        return Direct::Not;
+    }
+    let moves = flags.contains(Flags::GLOBAL) || flags.contains(Flags::STICKY);
+    let at = if moves {
+        int32_of(last_index) as usize
+    } else {
+        0
+    };
+    let length = match input {
+        Input::Latin1(b) => b.len(),
+        Input::Utf16(u) => u.len(),
+    };
+    let hit = at <= length && {
+        if !has_code(compiled, input) {
+            return Direct::Not;
+        }
+        let word = cx.interrupt;
+        let mut poll = || {
+            // SAFETY: as in `with_engine`: `cx.interrupt` points at the runtime's interrupt word,
+            // which lives as long as the Runtime.
+            let bits = unsafe { (*word).load(Ordering::Relaxed) };
+            bits & (interrupt::TERMINATE | interrupt::REQUEST) != 0 || rt.terminating.get()
+        };
+        let scratch = &mut table.scratch.borrow_mut();
+        match Engine::exec_regs(&compiled.program, input, at, regs, scratch, &mut poll) {
+            ExecResult::Match => true,
+            ExecResult::NoMatch => false,
+            _ => return Direct::Not,
+        }
+    };
+    let mut result = 0;
+    if hit && array {
+        // The first match makes the shape: in the steps, with one more exec.
+        let (proto, shapes) = glue.match_shapes;
+        if shapes[0] == 0 || proto != rt.root(crate::runtime::Root::ArrayPrototype) {
+            return Direct::Not;
+        }
+        result = shapes[0];
+    }
+    crate::call::fast_hit!(35);
+    if u != RegExpUse::Exec {
+        crate::call::fast_hit!(17);
+    }
+    if moves {
+        // Set(R, "lastIndex", e or +0, true): writable, as the shape says.
+        crate::call::fast_hit!(16);
+        let e = if hit { regs[1] } else { 0 };
+        crate::field_rep::before_field_store(rt, p.object, 0, int32_bits(e));
+        object::wr(&rt.heap, c, index_at, int32_bits(e));
+    }
+    if !hit {
+        return Direct::Miss;
+    }
+    if regs.capacity() > KEPT_REGS {
+        *regs = regs.as_slice().to_vec();
+    }
+    if !array {
+        // The legacy step ([`keep_match`]).
+        table.legacy.borrow_mut().write(p.ctor, s, regs);
+    }
+    Direct::Hit(result, p.ctor)
+}
+
+/// RegExp.prototype.test ( S ) (§22.2.6.16) of any Value `rx` on the string `s` in one step
+/// ([`direct`]), or `None` with nothing done. GC point; no JS.
+pub(crate) fn test_direct(cx: &mut Cx, rx: u64, s: u64, ids: &'static RegExpIds) -> Option<bool> {
+    let r = direct(cx, rx, s, ids, RegExpUse::Test);
+    core::hint::black_box(&rx);
+    match r {
+        Direct::Not => None,
+        r => Some(r != Direct::Miss),
+    }
+}
+
+/// RegExpBuiltinExec ( R, S ) (§22.2.7.2) for `exec` and @@match (`u`) of any Value `rx` on the
+/// string `s` in one step ([`direct`]): the result array or null, or `None` with nothing done. GC
+/// point; no JS.
+pub(crate) fn exec_direct(
+    cx: &mut Cx,
+    rx: u64,
+    s: u64,
+    ids: &'static RegExpIds,
+    u: RegExpUse,
+) -> Option<u64> {
+    debug_assert!(matches!(u, RegExpUse::Exec | RegExpUse::Match));
+    let r = direct(cx, rx, s, ids, u);
+    core::hint::black_box(&rx);
+    let (shape, ctor) = match r {
+        Direct::Not => return None,
+        Direct::Miss => return Some(crate::frame::NULL),
+        Direct::Hit(shape, ctor) => (shape, ctor),
+    };
+    crate::call::fast_hit!(18);
+    let rt = cx.rt();
+    let table = &rt.regexp_programs;
+    // The spans leave the table: the array is a GC point, and the weak source borrows it.
+    let mut spans = core::mem::take(&mut table.inner.borrow_mut().regs);
+    // GC point: `s`, `shape` and `ctor` live in this frame.
+    let a = new_match_array(rt, s, shape, &spans, int32_bits(spans[0]), None);
+    // The legacy step ([`keep_match`]) after the array: no JS ran in between.
+    table.legacy.borrow_mut().write(ctor, s, &mut spans);
+    table.inner.borrow_mut().regs = spans;
+    core::hint::black_box(&ctor);
+    Some(a)
 }
 
 #[cfg(test)]

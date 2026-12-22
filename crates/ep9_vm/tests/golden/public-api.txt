@@ -458,6 +458,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_create(&mut self, impl core::convert:
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_disable_legacy_features(&mut self, impl core::convert::Into<Local<'s>>)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_exec(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s, JsString>>, usize) -> ep9_value::JsResult<core::option::Option<MatchRecord>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_exec_batch(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s, JsString>>, usize, &mut MatchBatch) -> ep9_value::JsResult<BatchEnd>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_exec_direct(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, &'static RegExpIds, RegExpUse) -> core::option::Option<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_exec_is_builtin(&mut self, impl core::convert::Into<Local<'s>>, BuiltinId) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_exec_last(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s, JsString>>, usize) -> ep9_value::JsResult<core::option::Option<LastMatch>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_fast(&mut self, impl core::convert::Into<Local<'s>>, &RegExpIds, RegExpUse) -> core::option::Option<RegExpFast>
@@ -474,6 +475,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_push_units(&mut self, impl core::conv
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_set_last_index(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_set_legacy_input(&mut self, impl core::convert::Into<Local<'s, JsString>>)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_symbol_method(&self, impl core::convert::Into<Local<'s>>, WellKnownSymbol) -> core::option::Option<Local<'s>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_test_direct(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, &'static RegExpIds) -> core::option::Option<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn reject_promise(&mut self, Local<'s, JsObject>, impl core::convert::Into<Local<'s>>)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn run_module(&mut self, ep9_bytecode::unit::VerifiedUnit, &str, &mut dyn core::ops::function::FnMut(&str, &str) -> core::result::Result<alloc::string::String, alloc::string::String>, &mut dyn core::ops::function::FnMut(&str) -> CompileResult) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn run_module_with_text(&mut self, ep9_bytecode::unit::VerifiedUnit, &str, &mut dyn core::ops::function::FnMut(&str, &str) -> core::result::Result<alloc::string::String, alloc::string::String>, &mut dyn core::ops::function::FnMut(&str) -> CompileResult, &mut dyn core::ops::function::FnMut(&str, &str) -> core::result::Result<alloc::string::String, alloc::string::String>) -> ep9_value::JsResult<Local<'s>>

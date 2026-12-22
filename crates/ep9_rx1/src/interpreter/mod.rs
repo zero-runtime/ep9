@@ -767,7 +767,14 @@ pub(crate) fn run_ops<C: Char>(
         .filter(|&l| l < i32::MAX)
         .expect("a subject shorter than i32::MAX units");
     registers.clear();
-    registers.resize(code.registers as usize, -1);
+    // Most patterns have few registers: a store of a fixed size, with no call.
+    const FEW: usize = 16;
+    if code.registers as usize <= FEW {
+        registers.extend_from_slice(&[-1; FEW]);
+        registers.truncate(code.registers as usize);
+    } else {
+        registers.resize(code.registers as usize, -1);
+    }
     let registers = &mut registers[..];
     stack.clear();
     if poll() {

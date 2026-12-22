@@ -590,8 +590,7 @@ impl Program {
         let TextElementKind::Class(cr) = &t.elements[0].kind else {
             return None;
         };
-        let mut ranges = cr.ranges.clone();
-        crate::charset::canonicalize(&mut ranges);
+        let ranges = crate::charset::canonical(&cr.ranges);
         if cr.negated {
             return ranges.is_empty().then_some(t.on_success);
         }

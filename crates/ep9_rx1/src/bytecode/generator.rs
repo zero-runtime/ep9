@@ -174,7 +174,8 @@ enum LabelState {
     /// Byte offset of the head of an intrusive singly-linked fixup chain stored in the 4-byte
     /// `JumpTarget` operand slots of `writer.buffer` (terminated by [`NO_LINK`]).
     Linked(u32),
-    Bound(usize),
+    /// The byte offset of the label.
+    Bound(u32),
 }
 
 /// One operand of [`BytecodeGenerator::emit`].
@@ -210,7 +211,7 @@ impl BytecodeGenerator {
         let aux_cap = nodes.saturating_mul(2).clamp(32, 4_096);
         let mut g = BytecodeGenerator {
             writer: BytecodeWriter::with_capacity(bytes_cap, aux_cap),
-            labels: Vec::with_capacity(aux_cap),
+            labels: Vec::with_capacity(2 * aux_cap),
             backtrack: Label(0),
             one_byte,
             advance_current: None,
@@ -301,7 +302,7 @@ impl BytecodeGenerator {
     fn emit_jump(&mut self, at: usize, label: Label) {
         match &mut self.labels[label.0 as usize] {
             LabelState::Bound(pos) => {
-                let pos = *pos;
+                let pos = *pos as usize;
                 self.writer.put_jump(at, pos);
             }
             LabelState::Linked(head) => {
@@ -355,7 +356,8 @@ impl MacroAssembler for BytecodeGenerator {
     fn bind(&mut self, label: Label) {
         self.advance_current = None;
         let pc = self.writer.pc();
-        let old = std::mem::replace(&mut self.labels[label.0 as usize], LabelState::Bound(pc));
+        let bound = LabelState::Bound(u32::try_from(pc).expect("bytecode smaller than 4 GiB"));
+        let old = std::mem::replace(&mut self.labels[label.0 as usize], bound);
         match old {
             LabelState::Bound(_) => panic!("a label is bound twice"),
             LabelState::Unused => {}

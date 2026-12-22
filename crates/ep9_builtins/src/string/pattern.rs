@@ -567,6 +567,9 @@ pub(crate) fn match_<'s>(
     args: Args<'s>,
     _new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
+    if let Some(r) = fast::exec_direct(cx, args.get(0), this, RegExpUse::Match) {
+        return Ok(r);
+    }
     // (@@match of an unmodified RegExp with no property step: `regexp::fast`)
     if let Some((rx, s, f)) = fast::ask_for_string(cx, this, args.get(0), RegExpUse::Match) {
         return fast::match_(cx, rx, s, f);
