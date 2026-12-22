@@ -12,10 +12,31 @@ use std::ffi::OsStr;
 use std::process::ExitCode;
 
 use ep9_rt::cli::{self, Front};
+use ep9_rt::load::HostUnit;
 use ep9_vm::ExecOptions;
 
 use crate::args::{self, Tier};
 use crate::run::EXIT_USAGE;
+
+/// The JS files of the runtime as bytecode units, made at the build (`build_host_units.rs`, which
+/// has the form).
+static HOST_UNITS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/host_units.bin"));
+
+/// The units of [`HOST_UNITS`].
+fn host_units() -> Vec<HostUnit> {
+    let mut units = Vec::new();
+    let mut rest = HOST_UNITS;
+    while let Some((&[a, b, c, d, e, f, g, h], tail)) = rest.split_first_chunk::<8>() {
+        let source_len = u32::from_le_bytes([a, b, c, d]) as usize;
+        let len = u32::from_le_bytes([e, f, g, h]) as usize;
+        let Some((bytes, next)) = tail.split_at_checked(len) else {
+            break;
+        };
+        units.push(HostUnit { source_len, bytes });
+        rest = next;
+    }
+    units
+}
 
 /// The port with no `--port` and no `PORT`.
 const PORT: u16 = 3000;
@@ -107,12 +128,49 @@ pub fn main(argv: &[String]) -> ExitCode {
     if tier.report {
         front.after_run = Some(print_tier_report);
     }
+    ep9_rt::load::set_host_units(host_units());
     cli::run_opts(&front, opts)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each JS file of the runtime has its unit in the binary, and the unit with its text is the one
+    /// that a compile of the text gives, so `ep9 run` runs the same code as `ep9rt`.
+    #[test]
+    fn the_units_of_the_runtime_equal_a_compile() {
+        fn find(dir: &std::path::Path, texts: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).expect("a source folder") {
+                let path = entry.expect("an entry").path();
+                if path.is_dir() {
+                    find(&path, texts);
+                } else if path.extension().is_some_and(|e| e == "js") && dir.ends_with("lib") {
+                    texts.push(std::fs::read_to_string(&path).expect("UTF-8"));
+                }
+            }
+        }
+        let mut texts = Vec::new();
+        let rt = concat!(env!("CARGO_MANIFEST_DIR"), "/../ep9_rt/src");
+        find(rt.as_ref(), &mut texts);
+        assert!(texts.len() >= 16, "{} files", texts.len());
+        let units = host_units();
+        assert_eq!(units.len(), texts.len());
+        let size: usize = units.iter().map(|u| 8 + u.bytes.len()).sum();
+        assert_eq!(size, HOST_UNITS.len(), "no byte is left over");
+        for text in &texts {
+            let strict = ep9_frontend::Strictness::Strict;
+            let want =
+                ep9_frontend::compile_script_with_completion(text, strict).expect("compiles");
+            let same = units.iter().any(|u| {
+                let mut unit = ep9_bytecode::decode_unit(u.bytes).expect("decodes");
+                assert!(unit.source.is_none());
+                unit.source = Some(text.as_str().into());
+                u.source_len == text.len() && ep9_bytecode::verify(unit).is_ok_and(|v| v == want)
+            });
+            assert!(same, "{}", &text[..text.len().min(80)]);
+        }
+    }
 
     #[test]
     fn the_default_port() {

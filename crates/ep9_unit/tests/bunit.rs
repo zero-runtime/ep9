@@ -141,6 +141,63 @@ fn a_source_section_that_is_not_utf8_is_a_load_error() {
     }
 }
 
+/// A unit above the size from which on `open` hashes it on a second thread (`check::with_parts`)
+/// gives what a small one gives: the unit, and for a damaged one the load error of the first step
+/// that fails, also when the bytes behind the bad hash do not decode.
+#[test]
+fn a_big_unit_opens_as_a_small_one() {
+    let host = test_host();
+    let big = format!("{TEXT}// {}\n", "x".repeat(400 << 10));
+    for text in [TEXT, &big] {
+        let unit = compiled(text);
+        let good = bytecode_unit(&unit, text, &host);
+        let bytes = good.encode();
+        assert_eq!(bytes.len() > 256 << 10, text.len() > TEXT.len());
+        let Opened::Load(u) = bunit::open(&bytes, &host) else {
+            panic!("load");
+        };
+        assert_same_unit(&u, &unit);
+        // Damage with the old hash: one bit in the header, the table, each section and the last
+        // byte. `verdict` hashes first, and `open` gives its answer.
+        let code = HEADER_SIZE + 2 * SECTION_ENTRY_SIZE;
+        let code_end = code + good.sections[0].1.len();
+        let ends = [0, 9, 17, 30, 45, 80, 200, HEADER_SIZE + 9, HEADER_SIZE + 40];
+        let inside = (0..64).map(|i| code + i * (code_end - code) / 64);
+        let source = [
+            code_end + 8,
+            bytes.len() / 2 + code_end / 2,
+            bytes.len() - 1,
+        ];
+        for at in ends.into_iter().chain(inside).chain(source) {
+            let mut bad = bytes.clone();
+            bad[at] ^= 0x10;
+            let Verdict::LoadError(want) = verdict(&bad, &host) else {
+                panic!("byte {at}: no load error");
+            };
+            match bunit::open(&bad, &host) {
+                Opened::LoadError(OpenError::Check(e)) => assert_eq!(e, want, "byte {at}"),
+                other => panic!("byte {at}: {}", other.outcome_name()),
+            }
+        }
+        for n in [0, 31, HEADER_SIZE, code, code_end, bytes.len() - 1] {
+            assert!(matches!(
+                bunit::open(&bytes[..n], &host),
+                Opened::LoadError(OpenError::Check(_))
+            ));
+        }
+        // Damage with a new hash: the later steps find it.
+        let mut t = bytecode_unit(&unit, text, &host);
+        t.sections[1].1[3] ^= 1;
+        assert!(matches!(
+            bunit::open(&t.encode(), &host),
+            Opened::LoadError(OpenError::Disagree("source hash"))
+        ));
+        let mut t = bytecode_unit(&unit, text, &host);
+        t.header.engine_build_id = *b"another-build-id";
+        assert_eq!(bunit::open(&t.encode(), &host).outcome_name(), "source");
+    }
+}
+
 /// `fits_text` (`ep9 --unit u f.js`): the same text and flags, or a sloppy request of a unit
 /// that a directive made strict.
 #[test]
@@ -154,6 +211,13 @@ fn fits_text_takes_the_text_and_flags_of_the_unit() {
     assert!(!bunit::fits_text(&unit, TEXT, module));
     assert!(!bunit::fits_text(&unit, &TEXT.replace('1', "2"), sloppy));
     assert!(!bunit::fits_text(&unit, &format!("{TEXT} "), sloppy));
+    // A unit with no source inside has the hash of its text only.
+    let mut bare = unit.clone().into_inner();
+    bare.source = None;
+    let bare = ep9_bytecode::verify(bare).expect("verifies");
+    assert!(bunit::fits_text(&bare, TEXT, sloppy));
+    assert!(!bunit::fits_text(&bare, &TEXT.replace('1', "2"), sloppy));
+    assert!(!bunit::fits_text(&bare, &format!("{TEXT} "), sloppy));
     let directive = "'use strict';\nvar y = 2;\n";
     let unit = compiled(directive);
     assert!(bunit::fits_text(&unit, directive, sloppy));

@@ -440,3 +440,43 @@ fn a_second_realm_gives_no_second_line() {
     // The second sight of the unit cache (module/units.rs): 2 compiles, then hits.
     assert_eq!(last(&out, "compiles"), 2);
 }
+
+/// The table of the runtime's own files gives a unit only for the text that it was made from: another
+/// text of the same length, damaged bytes and a wrong length give none, so the text is compiled.
+#[test]
+fn a_host_unit_serves_its_own_text_only() {
+    let compile = |text: &str| {
+        let strict = ep9_frontend::Strictness::Strict;
+        ep9_frontend::compile_script_with_completion(text, strict).expect("compiles")
+    };
+    let bytes_of = |text: &str| -> &'static [u8] {
+        let mut unit = compile(text).into_inner();
+        unit.source = None;
+        Box::leak(unit.to_bytes().into_boxed_slice())
+    };
+    let (one, two, other) = ("(() => 1)", "(() => 2)", "(() => 3)");
+    let units = [one, two].map(|text| HostUnit {
+        source_len: text.len(),
+        bytes: bytes_of(text),
+    });
+    assert_eq!(unit_in(&units, one), Some(compile(one)));
+    assert_eq!(unit_in(&units, two), Some(compile(two)));
+    assert_eq!(unit_in(&units, other), None);
+    assert_eq!(unit_in(&units, "(() => 10)"), None);
+    assert_eq!(unit_in(&[], one), None);
+    let good = units[0].bytes;
+    for at in 0..good.len() {
+        let mut bad = good.to_vec();
+        bad[at] ^= 0x40;
+        let bad = [HostUnit {
+            source_len: one.len(),
+            bytes: Box::leak(bad.into_boxed_slice()),
+        }];
+        // The content hash leaves out the build id, a label that the runtime does not read here.
+        if let Some(unit) = unit_in(&bad, one) {
+            let mut unit = unit.into_inner();
+            unit.header.engine_build_id = [0; 16];
+            assert_eq!(unit, compile(one).into_inner(), "byte {at}");
+        }
+    }
+}

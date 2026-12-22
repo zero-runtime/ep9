@@ -20,10 +20,28 @@ use std::path::Path;
 #[path = "build_freshness.rs"]
 mod build_freshness;
 
+#[path = "build_host_units.rs"]
+mod build_host_units;
+
 fn main() {
     let dir = std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets it");
     let root = Path::new(&dir).join("..").join("..");
     println!("cargo::rerun-if-changed=build.rs");
+    let out = std::env::var_os("OUT_DIR").expect("cargo sets it");
+    build_host_units::write(&root.join("crates/ep9_rt/src"), Path::new(&out));
     let line = build_freshness::line(&root);
+    if target_is("OS", "macos") && target_is("ARCH", "aarch64") {
+        // The pointers of the constant data (about 65,000) as chained fixups. The older form, which
+        // ld takes for a deployment target below macOS 12, writes each one at the start of the
+        // process: it copies all 106 pages of that data, 8 M of the 35 M instructions of `ep9 -e 0`.
+        // With the chains, a page is fixed when it is read first (macOS 13 and later; dyld walks
+        // the chains at the start before that).
+        println!("cargo::rustc-link-arg-bins=-Wl,-fixup_chains");
+    }
     println!("cargo::rustc-env=EP9_FRESHNESS={line}");
+}
+
+/// Whether `CARGO_CFG_TARGET_<key>` of the target is `value`.
+fn target_is(key: &str, value: &str) -> bool {
+    std::env::var(format!("CARGO_CFG_TARGET_{key}")).is_ok_and(|v| v == value)
 }

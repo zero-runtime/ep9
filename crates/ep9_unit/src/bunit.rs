@@ -4,7 +4,7 @@
 //!
 //! ```text
 //!  open(bytes, host)
-//!    verdict(bytes, host)                                   (crate::check, S4 steps 1-4)
+//!    the verdict of the bytes                               (crate::check, S4 steps 1-4)
 //!      LoadError ----------------------------------------> LoadError (no section is used)
 //!      header source flags name eval code ---------------> LoadError (row I9: eval code is
 //!                                                          never in a unit)
@@ -47,9 +47,9 @@ use ep9_bytecode::{
 };
 
 use crate::cache::{flags_fit, unit_source_flags};
-use crate::check::{Outcome, Verdict, verdict_parts};
+use crate::check::{Outcome, Sections, Verdict, with_parts};
 use crate::codes::SectionKind;
-use crate::header::BadUnit;
+use crate::header::{BadUnit, UnitHeader};
 use crate::host::HostInfo;
 
 /// Why a bytecode unit gives a load error.
@@ -148,15 +148,23 @@ impl Opened<'_> {
 /// Opens the bytecode unit `bytes` on `host` (module doc). The caller passes the isolate's
 /// `HostInfo` (a1-design.md B-1: no A1 function calls `HostInfo::current` itself). Never
 /// panics.
+///
+/// A big unit is hashed on a second thread while this one reads its sections
+/// (`check::with_parts`); the answer is the same.
 pub fn open<'a>(bytes: &'a [u8], host: &HostInfo) -> Opened<'a> {
-    let (verdict, parts) = verdict_parts(bytes, host);
-    let Some((header, sections)) = parts else {
-        return match verdict {
-            Verdict::LoadError(e) => Opened::LoadError(OpenError::Check(e)),
-            // Steps 1 and 2 passed whenever there is no LoadError verdict.
-            _ => Opened::LoadError(OpenError::Disagree("no sections")),
-        };
-    };
+    let opened = with_parts(bytes, host, |verdict, header, sections| {
+        open_parts(bytes, verdict, header, sections)
+    });
+    opened.unwrap_or_else(|e| Opened::LoadError(OpenError::Check(e)))
+}
+
+/// [`open`] behind S4 steps 1 and 2: the outcome of `verdict`.
+fn open_parts<'a>(
+    bytes: &'a [u8],
+    verdict: Verdict,
+    header: &UnitHeader,
+    sections: &Sections,
+) -> Opened<'a> {
     // Before any outcome: a SOURCE outcome would hand eval flags to the compiler.
     if header.source_flags & unit_flags::CODE_KIND_MASK == CodeKind::Eval as u32 {
         return Opened::LoadError(OpenError::EvalCode);
@@ -181,7 +189,7 @@ pub fn open<'a>(bytes: &'a [u8], host: &HostInfo) -> Opened<'a> {
             verdict,
         },
         Outcome::Load | Outcome::Bytecode => {
-            let unit = match inner_unit(code, source, &header) {
+            let unit = match inner_unit(code, source, header) {
                 Ok(u) => u,
                 Err(e) => return Opened::LoadError(e),
             };
@@ -198,11 +206,7 @@ pub fn open<'a>(bytes: &'a [u8], host: &HostInfo) -> Opened<'a> {
 
 /// The CompiledUnit of the bytecode section with the source section attached, after the
 /// checks that the sections agree.
-fn inner_unit(
-    code: &[u8],
-    source: &str,
-    header: &crate::header::UnitHeader,
-) -> Result<VerifiedUnit, OpenError> {
+fn inner_unit(code: &[u8], source: &str, header: &UnitHeader) -> Result<VerifiedUnit, OpenError> {
     let peek = peek_header(code).map_err(|e| match e {
         // The header's bytecode ABI is this engine's (else SOURCE), so the inner one differs.
         LoadError::AbiMismatch { .. } => OpenError::Disagree("bytecode ABI"),
@@ -266,14 +270,22 @@ fn bad_records(unit: &CompiledUnit) -> Option<&'static str> {
 /// unit under a sloppy key comes from a directive. A unit file has no key: `ep9c --strict` makes a
 /// strict unit of a sloppy text too, and that unit is another program. So a strict script unit
 /// serves a sloppy run only when the text itself is strict.
-pub fn stale_reason(unit: &CompiledUnit, text: &str, flags: u32) -> Option<&'static str> {
+///
+/// A unit with its source inside is a [`VerifiedUnit`], so `source_hash` is the hash of that source:
+/// the two texts are compared byte by byte, and `text` is not hashed.
+pub fn stale_reason(unit: &VerifiedUnit, text: &str, flags: u32) -> Option<&'static str> {
     let made = unit_source_flags(&unit.header);
     if !flags_fit(made, flags) {
         return Some("the unit has another goal (script, module) or is not strict");
     }
-    if unit.header.source_len as usize != text.len()
-        || unit.header.source_hash != sha256(text.as_bytes())
-    {
+    let same = match &unit.source {
+        Some(source) => **source == *text,
+        None => {
+            unit.header.source_len as usize == text.len()
+                && unit.header.source_hash == sha256(text.as_bytes())
+        }
+    };
+    if !same {
         return Some("the text of the file is not the text of the unit");
     }
     let strict_by_flag = unit.header.code_kind == CodeKind::Script
@@ -284,7 +296,7 @@ pub fn stale_reason(unit: &CompiledUnit, text: &str, flags: u32) -> Option<&'sta
 
 /// Whether `unit` was made from the file text `text` with the requested flags `flags`
 /// ([`stale_reason`]).
-pub fn fits_text(unit: &CompiledUnit, text: &str, flags: u32) -> bool {
+pub fn fits_text(unit: &VerifiedUnit, text: &str, flags: u32) -> bool {
     stale_reason(unit, text, flags).is_none()
 }
 
