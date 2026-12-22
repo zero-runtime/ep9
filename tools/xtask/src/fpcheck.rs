@@ -68,6 +68,8 @@ usage: cargo xtask fp-check [options]
   --target SPEC         TRIPLE or TRIPLE@CPU (CPU: -Ctarget-cpu for every crate); repeat for
                         more. Default: the 5 disasm-check targets and
                         x86_64-unknown-linux-gnu@x86-64-v3
+  --part K/N            only the builds K, K+N, K+2N, ... (from 1) of the default list; the N
+                        parts together are the whole list (CI: one job for each part)
   --allow FILE          allow list (default: ROOT/expectations/fp-check-allow.toml; a missing
                         default file is an empty list)
   --target-dir DIR      cargo target dir (default: $CARGO_TARGET_DIR or ROOT/target, plus
@@ -203,6 +205,14 @@ impl Spec {
     }
 }
 
+/// `--part K/N`: 1 <= K <= N.
+fn parse_part(s: &str) -> Result<(usize, usize), String> {
+    s.split_once('/')
+        .and_then(|(k, n)| Some((k.parse().ok()?, n.parse().ok()?)))
+        .filter(|(k, n)| (1..=*n).contains(k))
+        .ok_or_else(|| format!("--part needs K/N with 1 <= K <= N, not {s:?}\n{USAGE}"))
+}
+
 fn parse_opts(args: &[String]) -> Result<Opts, String> {
     let mut o = Opts {
         root: repo_root(),
@@ -215,6 +225,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
         nm: None,
         verbose: false,
     };
+    let mut part = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut val = || {
@@ -223,6 +234,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
                 .ok_or_else(|| format!("{a} needs a value\n{USAGE}"))
         };
         match a.as_str() {
+            "--part" => part = Some(parse_part(&val()?)?),
             "--root" => o.root = PathBuf::from(val()?),
             "-p" | "--package" => o.package = val()?,
             "--bin" => o.bin = val()?,
@@ -236,12 +248,23 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
             _ => return Err(format!("unknown option {a}\n{USAGE}")),
         }
     }
+    if part.is_some() && !o.specs.is_empty() {
+        return Err(format!(
+            "--part is a part of the default list, so no --target\n{USAGE}"
+        ));
+    }
     if o.specs.is_empty() {
+        let (k, n) = part.unwrap_or((1, 1));
         o.specs = ALL_TARGETS
             .iter()
             .map(|t| Spec::parse(t))
             .chain([Spec::parse(V3_SPEC)])
+            .skip(k - 1)
+            .step_by(n)
             .collect::<Result<_, _>>()?;
+        if o.specs.is_empty() {
+            return Err(format!("--part {k}/{n} has no build\n{USAGE}"));
+        }
     }
     o.root = o
         .root
@@ -1939,6 +1962,26 @@ reason = "why"
         assert_eq!(o.specs.len(), 6);
         assert_eq!(o.specs[5].label(), V3_SPEC);
         assert!(parse_opts(&["--bogus".into()]).is_err());
+    }
+
+    /// The parts of `--part K/N` are the default list, each build in one part, for every N.
+    #[test]
+    fn the_parts_are_the_whole_default_list() {
+        let opts = |a: &[&str]| parse_opts(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let all: BTreeSet<String> = opts(&[]).unwrap().specs.iter().map(Spec::label).collect();
+        for n in 1..=all.len() {
+            let mut seen = Vec::new();
+            for k in 1..=n {
+                let o = opts(&["--part", &format!("{k}/{n}")]).unwrap();
+                seen.extend(o.specs.iter().map(Spec::label));
+            }
+            assert_eq!(seen.len(), all.len(), "{n} parts");
+            assert_eq!(seen.into_iter().collect::<BTreeSet<_>>(), all, "{n} parts");
+        }
+        for bad in ["0/2", "3/2", "7/7", "1", "a/b", ""] {
+            assert!(opts(&["--part", bad]).is_err(), "{bad:?}");
+        }
+        assert!(opts(&["--part", "1/2", "--target", "x86_64-apple-darwin"]).is_err());
     }
 
     /// Today's tree has no site outside exact.rs (H36 Rules row 1).

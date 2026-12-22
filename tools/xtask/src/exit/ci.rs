@@ -10,6 +10,13 @@ pub(crate) const CI_TRIPLE: &str = "x86_64-pc-windows-msvc";
 /// The CI matrix name of [`CI_TRIPLE`] (`.github/workflows/ci.yml`).
 pub(crate) const CI_MATRIX: &str = "windows-x64";
 
+/// The part of the job `crate tests` (and its step) with the unit tests of `ep9_frontend`, which
+/// hold the `depth_tests`. Before that job had them, they ran in the step
+/// "Run cargo test --workspace --locked" of `build + test`.
+const FRONT_END: (&str, &str) = ("front end lib", "ep9_frontend lib tests (debug)");
+/// The job with the corpus digests of the front end; before, `test262 parse + exec` had them.
+const DIGEST_JOB: &str = "front end digests";
+
 // ---------------------------------------------------------------------------------------------
 // CI run: `gh run view <id> --json jobs,headSha,databaseId,url`.
 
@@ -114,6 +121,47 @@ impl Ci {
             .find(|s| names.contains(&s.name.as_str()))
             .ok_or_else(|| format!("job \"{full}\" has no step {:?}", names[0]))
     }
+
+    /// The Windows steps that run the workspace tests and the `depth_tests` of `ep9_frontend`:
+    /// one step in an older run, 2 steps of 2 jobs in a run with the job `crate tests`. Err when
+    /// the run has that job but not its part with the front end.
+    pub(crate) fn workspace_tests(&self) -> Result<Vec<&Step>, String> {
+        let mut steps = vec![self.step("build + test", &["Run cargo test --workspace --locked"])?];
+        let head = format!("crate tests ({CI_MATRIX}, ");
+        if self.jobs.iter().any(|j| j.name.starts_with(&head)) {
+            let full = format!("{head}{})", FRONT_END.0);
+            let step = self
+                .jobs
+                .iter()
+                .filter(|j| j.name == full)
+                .flat_map(|j| &j.steps)
+                .find(|s| s.name == FRONT_END.1);
+            steps.push(step.ok_or_else(|| {
+                format!(
+                    "the run has no job \"{full}\" with the step {:?}",
+                    FRONT_END.1
+                )
+            })?);
+        }
+        Ok(steps)
+    }
+
+    /// The Windows step of a corpus digest. A run with the job [`DIGEST_JOB`] shows the step in
+    /// `test262 parse + exec` too, but skipped, so that job is asked first.
+    pub(crate) fn digest(&self, step: &str) -> Result<&Step, String> {
+        self.step(DIGEST_JOB, &[step])
+            .or_else(|_| self.step("test262 parse + exec", &[step]))
+    }
+}
+
+/// The worst status of `steps`, and what each one gave: `success`, or `failure + success`.
+pub(crate) fn steps_cell(steps: &[&Step]) -> (Status, String) {
+    let status = steps
+        .iter()
+        .map(|s| s.status())
+        .fold(Status::Pass, Status::max);
+    let text: Vec<String> = steps.iter().map(|s| s.describe()).collect();
+    (status, text.join(" + "))
 }
 
 /// `gh run view <id> --json jobs,headSha,databaseId,url`. Err (the Windows column reads
@@ -167,4 +215,96 @@ pub(crate) fn iso_seconds(t: &str) -> Option<i64> {
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146_097 + doe - 719_468;
     Some(days * 86_400 + h * 3_600 + mi * 60 + s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(jobs: &[(&str, &[(&str, &str)])]) -> Ci {
+        let step = |(name, conclusion): &(&str, &str)| Step {
+            name: name.to_string(),
+            status: "completed".into(),
+            conclusion: conclusion.to_string(),
+            started: None,
+            completed: None,
+        };
+        Ci {
+            id: None,
+            head: None,
+            url: None,
+            jobs: jobs
+                .iter()
+                .map(|(name, steps)| Job {
+                    name: name.to_string(),
+                    steps: steps.iter().map(step).collect(),
+                })
+                .collect(),
+        }
+    }
+
+    const TEST: (&str, &str) = ("Run cargo test --workspace --locked", "success");
+    const DIGEST: &str = "bytecodegen corpus digest (release)";
+
+    #[test]
+    fn the_workspace_tests_are_one_step_or_two() {
+        let old = run(&[("build + test (windows-x64)", &[TEST])]);
+        assert_eq!(
+            steps_cell(&old.workspace_tests().unwrap()),
+            (Status::Pass, "success".to_string())
+        );
+        let front = |conclusion| {
+            run(&[
+                ("build + test (windows-x64)", &[TEST]),
+                (
+                    "crate tests (windows-x64, level 0)",
+                    &[(FRONT_END.1, "skipped")],
+                ),
+                (
+                    "crate tests (windows-x64, front end lib)",
+                    &[(FRONT_END.1, conclusion)],
+                ),
+            ])
+        };
+        let new = front("success");
+        assert_eq!(steps_cell(&new.workspace_tests().unwrap()).0, Status::Pass);
+        let red = front("failure");
+        assert_eq!(
+            steps_cell(&red.workspace_tests().unwrap()),
+            (Status::Fail, "success + failure".to_string())
+        );
+        // The job is there, and its part with the front end is not: no quiet pass.
+        let hole = run(&[
+            ("build + test (windows-x64)", &[TEST]),
+            ("crate tests (windows-x64, level 0)", &[]),
+        ]);
+        assert!(hole.workspace_tests().is_err());
+    }
+
+    #[test]
+    fn the_digest_is_in_its_own_job_or_in_the_test262_job() {
+        let old = run(&[("test262 parse + exec (windows-x64)", &[(DIGEST, "success")])]);
+        assert_eq!(old.digest(DIGEST).unwrap().status(), Status::Pass);
+        let new = run(&[
+            ("test262 parse + exec (windows-x64)", &[(DIGEST, "skipped")]),
+            ("front end digests (windows-x64)", &[(DIGEST, "success")]),
+        ]);
+        assert_eq!(new.digest(DIGEST).unwrap().status(), Status::Pass);
+    }
+
+    /// The names above are those of ci.yml.
+    #[test]
+    fn ci_yml_has_the_job_part_and_step_names() {
+        let ci = include_str!("../../../../.github/workflows/ci.yml");
+        let (part, step) = FRONT_END;
+        for text in [
+            "name: crate tests (${{ matrix.name }}, ${{ join(matrix.parts, ' + ') }})".to_string(),
+            format!(r#"{{"name":"windows-x64","os":"windows-2025","parts":["{part}"]}}"#),
+            format!("- name: {step}\n"),
+            format!("\"{DIGEST_JOB}\""),
+            format!("- name: {DIGEST}\n"),
+        ] {
+            assert!(ci.contains(&text), "ci.yml has no {text:?}");
+        }
+    }
 }

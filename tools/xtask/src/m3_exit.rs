@@ -169,7 +169,7 @@ const EXEC_CMD: &str = "cargo run --release --locked -p ep9_test262 -- exec --js
 const INDEX_CMD: &str = "cargo run --release --locked -p ep9_test262 -- index --out index.json";
 const SM_HOW: &str = "a SpiderMonkey run of test/intl402 at the test262 pin, given as --sm-intl402 <passed>/<total>@<test262 commit>";
 const M2_CMD: &str = "cargo xtask m2-exit --host <target> --out m2-exit-<target>.md with its inputs (the M2 exit read form)";
-const GC_CMD: &str = "the n test262-exec-gc.json files of the CI artifacts m0-exit-inputs-gc-<target>-<k>-of-<n> (n: 8 on windows-x64, 4 on linux-arm64, else 6; ep9-test262 exec --gc-stress 1 --feedback-threshold 0 --timeout 60 --skip-list expectations/test262-gc-skip.txt --json ... <prefixes of cargo xtask m0-exit --gc-shard k/n>)";
+const GC_CMD: &str = "the n test262-exec-gc.json files of the CI artifacts m0-exit-inputs-gc-<target>-<k>-of-<n> (n: 7 on linux-arm64, 16 on macos-arm64, else 14; ep9-test262 exec --gc-stress 1 --feedback-threshold 0 --timeout 60 --skip-list expectations/test262-gc-skip.txt --json ... <prefixes of cargo xtask m0-exit --gc-shard k/n>)";
 const FUZZ_HOW: &str = "one ep9-fuzz/v1 record per counted Fuzzilli campaign (the month-end batch)";
 
 const USAGE: &str = "usage: cargo xtask m3-exit --out <file.md> [--root <dir>] [--exec <json>]... \

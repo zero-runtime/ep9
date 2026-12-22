@@ -40,7 +40,7 @@ JSC NaN-box: raw cell pointers, int32 under the 0xFFFE tag, doubles + 2^49. `Val
 
 | Rule | Check | From |
 |---|---|---|
-| `Value`, `JsResult<Value>` and word0 are 8 B | Static asserts in `ep9_value` (`crates/ep9_value/src/lib.rs:44-55`: `Value`, `Option<Value>`, `JsResult<Value>` and `Word0` are 8 B); `cargo xtask m0-exit` item 8 checks that the 3 size asserts are there and runs `cargo check -p ep9_value --lib --target <host>`, which evaluates them (NOT-RUN with `--no-build-check`; `tools/xtask/src/m0_exit.rs:1195-1231`); its Windows column reads the CI build step, which compiles them too ([08 §7](../plan/08-repo.md#7-dependency-guards-and-xtask-checks) lists size asserts) | SP-Value, M0 wk2; M0 exit item 8 |
+| `Value`, `JsResult<Value>` and word0 are 8 B | Static asserts in `ep9_value` (`crates/ep9_value/src/lib.rs:44-55`: `Value`, `Option<Value>`, `JsResult<Value>` and `Word0` are 8 B); `cargo xtask m0-exit` item 8 checks that the 3 size asserts are there and runs `cargo check -p ep9_value --lib --target <host>`, which evaluates them (NOT-RUN with `--no-build-check`; `tools/xtask/src/m0_exit.rs:1194-1230`); its Windows column reads the CI build step, which compiles them too ([08 §7](../plan/08-repo.md#7-dependency-guards-and-xtask-checks) lists size asserts) | SP-Value, M0 wk2; M0 exit item 8 |
 | No NaN other than the canonical one is ever boxed | Unit tests on every boxing path; FP differential (H36) | M0; M1 |
 | A boxed cell pointer is the raw address | CSS probe case S6 does not apply (03 §2) | SP-GC |
 | The encoding version is a unit header field | H35 header struct + golden test | M0 exit |

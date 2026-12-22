@@ -6,22 +6,35 @@
 #                      adr-lint since m0-exit (M1 exit item 6, plan v9 rule 26)
 #   scope ............ docs_only for the pushed range                (Linux x64)
 #                      (.github/scripts/ci-scope.sh, its self-test first)
-#   build-test ....... build + test; clippy on the other 3 targets;  (4 targets)
-#                      ep9_vm spike-native tests (Spike B native entry)
-#   release-tests .... ep9_vm and ep9_builtins tests in release      (4 targets)
+#   build-test ....... build + test of the workspace without the       (4 targets)
+#                      crates of the job builtins and of rt; ep9_vm
+#                      spike-native tests (Spike B native entry)
+#   builtins ......... crate tests: ep9_builtins; ep9_intl, ep9_temporal,  (4 targets,
+#                      ep9_bigint, ep9_rx1; ep9_frontend; the ep9_vm lib    3 to 5 jobs each)
+#                      and ep9_heap at opt-level 0; xtask; T-A (debug)
+#   release-tests .... ep9_vm, ep9_frontend, ep9_builtins, ep9_tier    (4 targets,
+#                      and ep9_opt tests in release                      3 or 4 jobs each)
 #   no-jit-units ..... ep9_vm and ep9_builtins tests without `jit`;  (Linux x64)
 #                      EP9_EXPECT_NO_JIT=1 checks that jit is off
-#   feature-matrix ... default, jitless, aot, ep9c (H27; cargo xtask  (4 targets)
-#                      feature-matrix), out of build-test for wall time
-#   test262 .......... parse and exec runners vs expectations/;      (4 targets)
-#                      exec with eager feedback; bytecodegen corpus digest (G1), debug too
-#                      (not windows-x64); the nesting-cap tests (not windows-x64); the m0-exit
-#                      inputs as an artifact; GC-stress S1 with major GCs only, on a few prefixes
+#   feature-matrix ... default, jitless, aot, ep9c (H27; cargo xtask  (4 targets,
+#                      feature-matrix); its slow GC-stress test in jobs  3 or 4 jobs each)
+#                      of its own (--slow)
+#   test262 .......... parse and exec runners vs expectations/;      (4 targets,
+#                      exec with eager feedback; GC-stress S1 with major   2 jobs each)
+#                      GCs only, on a few prefixes; "front end digests":
+#                      bytecodegen corpus digest (G1), debug too (not
+#                      windows-x64); the nesting-cap tests (not windows-x64)
+#   exit-input-files . the m0-exit inputs of test262, 1 artifact per target  (Linux x64)
 #   test262-gc ....... exec with GC-stress (S1) + eager feedback,     (4 targets)
-#                      4 to 8 shards (S0 with the dispatch input gc_mode)
-#   fp-check ......... no libm call, no FMA outside ep9_math (H36);  (Linux x64)
+#                      7 to 20 shards (S0 with the dispatch input gc_mode)
+#   fp-check ......... no libm call, no FMA outside ep9_math (H36);  (Linux x64, 3 jobs)
 #                      SoftFma vs hardware FMA
-#   disasm ........... ep9_vm handler check (H15); handler frame golden (rule 81); ep9_heap barrier  (4 targets)
+#   small-gates ...... 1 job on macOS, a job for each part elsewhere:  (4 targets)
+#                      disasm: ep9_vm handler check (H15); handler frame golden (rule 81); ep9_heap barrier
+#                      kernels (bench-run): M1 exit item 1: the 15 kernels on ep9 vs node
+#                      (kernels.mjs --check) as an artifact
+#                      rolldown: tools/rolldown-plugin-ep9
+#                      clippy (Linux x64: the lint job); SIMD bodies; ep9_vm calls at opt-level 2
 #   spikes ........... SP-Dispatch, SP-GC and SP-JIT-mem host gates  (4 targets)
 #                      SP-Dispatch speed gates: recorded, not blocking (H15 ADR);
 #                      cgoto.c built with zig cc 0.17.0 (H15-Q3);
@@ -30,18 +43,18 @@
 #                      SP-Unit gate (gate.sh unit; 4 targets);
 #                      Spike B Win64 unwind (windows-x64; tests/win64_unwind.rs);
 #                      SP-Unit Win64 unwind (windows-x64; tests/win64_unit.rs);
-#                      SP-Dispatch Zen 3 branchy report (linux-x64, windows-x64; report only, H15-Q2);
-#                      Spike C gate (macos-arm64, linux-arm64; gate.sh all)
-#   bench-run ........ M1 exit item 1: the 15 kernels on ep9 vs node (4 targets)
-#                      (kernels.mjs --check) as an artifact
+#                      Spike C gate (macos-arm64, linux-arm64; gate.sh all);
+#                      "Zen 3 report": SP-Dispatch Zen 3 branchy (linux-x64, windows-x64; report only, H15-Q2)
 #   atomgate ......... the atom-key gate (G2, debug exec)            (Linux x64)
-#   miri ............. Miri on ep9_value, ep9_heap, ep9_math, ep9_platform --lib shared_mem waiters, ep9_url --lib simd:: (Linux x64)
+#   miri ............. Miri on ep9_value, ep9_heap, ep9_math, ep9_platform --lib shared_mem waiters, ep9_url --lib simd:: (Linux x64, 2 jobs)
 #   dep-guards ....... cargo tree/metadata guards; deny; cldr-tables; ep9_url IDNA tables (gen-idna-tables.py --check) (Linux x64)
 #   perf-ci-v0 ....... cachegrind instruction counts of 7 workloads  (Linux x64)
 #                      as one JSON artifact and a step summary
 #   sp-tsrs-win ...... tsrs_cli on Windows: recorded, not blocking   (Windows x64)
 #   fuzz-smoke ....... cargo-fuzz, 60 s per target (front end, unit  (Linux x64)
 #                      loader); prints only the crash count and hashes (V9-A17)
+#   rt ............... ep9_rt, ep9_inspector, ep9_url, ep9_http      (4 targets, 3 or 4 jobs each)
+#   rx1 .............. RX1 against RX0                               (Linux x64, 2 jobs)
 #   bench-set ........ the bench mode (inputs bench_base, bench_head): (Linux x64,
 #                      cachegrind Ir of ep9 at base and head, BENCH-SET  Linux arm64)
 #                      rows, rule 13 verdict; else one "off" leg (its own tests)
@@ -49,15 +62,18 @@
 #                      JetStream M2 list per platform; the windows Path B M2 set  Linux arm64,
 #                      on 4 runners; else one "off" leg                           Windows x64)
 #
-# 57 jobs: lint 1, scope 1, build-test 4, feature-matrix 4, test262 4, atomgate 1, test262-gc 24,
-# fp-check 1, disasm 4, spikes 4, bench-run 4, miri 1, dep-guards 1, perf-ci-v0 1, sp-tsrs-win 1,
-# fuzz-smoke 1.
-# M6-P0 (plan v11 section 2.9) adds release-tests 4 and no-jit-units 1: 62 jobs. M8-P0 (plan v13 section 3.2) adds bench-set 1
-# (its "off" leg on push and pull_request): 63 jobs. M9-P1 (plan v14 4.1) adds exit-inputs 1 ("off" leg on push and PR): 64 jobs;
-# M9-P2 builtins 4: 68; L5 rt 4: 72. RT-CI-LEGS (2026-12-08): rt 12 (4 targets x 3 legs: debug, jitless, release): 80. A-4: rolldown-plugin 4: 84. RX1 step 5 PR 2: rx1 1 (linux-x64): 85. RX1 step 5 PR 3: steps in rx1: 85. CI-TIME: test262-gc stays at 24: macos-arm64 6, linux-x64 6, linux-arm64 4, windows-x64 8. RX switch P3: a step in rx1: 85.
+# A push or a pull request has 148 jobs (27 on macOS): ci-guard.mjs (the lint job) counts them, and
+# it fails when this line is wrong or when there are more than 220 jobs or 27 on macOS (GitHub runs
+# 500 jobs at the same time for us, 50 of them on macOS, for all branches together).
+# CI-SPLIT (2026-12-23): a pull request must be done in 25 min, so a job longer than that is split
+# into parts, one row of its matrix each. Every part of a job runs on every target that it had, and
+# a command is split so that nothing can fall between two parts: by whole packages, by target kind,
+# or by one text that one job skips and the other one runs. ci-guard.mjs checks the rows (rules
+# `packages`, `shards`, `matrix`), and that each step of a split job names its part in `if`. So a new
+# step there needs a part, else it would run in every job of its target. A machine of the same kind can take 1.5x the time of another one.
 #
 # The dispatch input `only` (plan v10 rule 27, a CI probe of a merge head): windows-x64,linux-x64
-# keeps those two in every 4-target matrix (38 jobs); the one-runner jobs all run. Default `all`.
+# keeps those two in every 4-target matrix; the one-runner jobs all run. Default `all`.
 #
 # The dispatch input `gc_mode` (plan v10 V10-D19, V9-D27): `s1` (the default, and every push and
 # pull_request run) runs the GC-stress shards with the S1 generational heap, the heap default
@@ -84,7 +100,7 @@
 # docs/measurements/ (code reads both); anything else fails closed to docs_only=false. A
 # docs-only change runs scope, lint, bench-set ("off") and exit-inputs ("off") only (lint stays: its adr-lint step, from M4-P3, must see
 # ADR commits). If scope fails, the other jobs still run (`!cancelled()`). GitHub counts a skipped job as green,
-# so on a code change CI is done only when every one of the 85 jobs ran and none is pending or
+# so on a code change CI is done only when every job of the count above ran and none is pending or
 # skipped. Timeouts follow the plan v10 section 9.2 budget table (rule 25: >= 1.5x the last
 # measured time).
 #
@@ -304,23 +320,25 @@ jobs:
           || '[{"name":"macos-arm64","os":"macos-15"}, {"name":"linux-x64","os":"ubuntu-24.04"},
                {"name":"linux-arm64","os":"ubuntu-24.04-arm"}, {"name":"windows-x64","os":"windows-2025"}]') }}
     runs-on: ${{ matrix.os }}
-    # Rule 25: 1.5x the last measured max: 110 min (windows-x64, run 42135182874, the first run
-    # after the spec-temporal merge B0), so 165 (was 120; M6-ORCH-136).
-    timeout-minutes: 175
+    # Rule 25: 2x the longest expected time (22 min, windows-x64; CI-SPLIT), and some room for a cold start.
+    timeout-minutes: 60
     steps:
       # Windows: keep LF in our files and in test262 (scripts break on CRLF), allow long paths.
       - run: git config --global core.autocrlf false && git config --global core.longpaths true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
+      # This job saves the debug dependencies of its target for every debug job (CI-SPLIT).
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: debug-${{ matrix.name }}
       # The ep9_cli e2e test checks every expected output against node, so pin the plan's named
       # comparator (node 24.22, 10-quality.md), not the runner image's node: node 22 has no
       # Promise.try (ES2025), which jobs/promise_try.js uses (M2-P4-CI-NODE24).
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24.22.1'
-      - { name: Run cargo build --workspace --all-targets --locked, run: cargo --config .github/ci-debug-fast.toml build --workspace --all-targets --exclude ep9_builtins --exclude ep9_rt --exclude ep9_url --exclude ep9_http --features ep9_vm/fastdiff-hits --locked } # the name m0-exit reads; ci-debug-fast.toml: the engine crates with optimization and all debug checks (CI-TIME); ep9_builtins: the builtins job builds and runs its tests; ep9_rt, ep9_url, ep9_http: the rt job; ep9_vm/fastdiff-hits: its dev-dependency turned it on here before
-      - { name: Run cargo test --workspace --locked, run: 'cargo --config .github/ci-debug-fast.toml test --workspace --exclude ep9_builtins --exclude xtask --exclude ep9_rt --exclude ep9_url --exclude ep9_http --features ep9_vm/fastdiff-hits --locked' } # the name m0-exit and m1-exit read; ep9_builtins and xtask: the builtins job (CI-BUILDTEST-SHARD, CI-TIME); ep9_rt, ep9_url, ep9_http: the rt job; the profile and the features: those of the build step above; what still runs at opt-level 0: the list in the builtins job
+      - { name: Run cargo build --workspace --all-targets --locked, run: cargo --config .github/ci-debug-fast.toml build --workspace --all-targets --exclude ep9_builtins --exclude xtask --exclude ep9_frontend --exclude ep9_intl --exclude ep9_temporal --exclude ep9_bigint --exclude ep9_rx1 --exclude ep9_rt --exclude ep9_url --exclude ep9_http --features ep9_vm/fastdiff-hits --locked } # the name m0-exit reads; ci-debug-fast.toml: the engine crates with optimization and all debug checks (CI-TIME); ep9_builtins, xtask, ep9_frontend, ep9_intl, ep9_temporal, ep9_bigint and ep9_rx1: the job crate tests builds and runs their tests; ep9_rt, ep9_url, ep9_http: the rt job; the packages are those of the test step below, so that step builds nothing again; ep9_vm/fastdiff-hits: its dev-dependency turned it on here before
+      - { name: Run cargo test --workspace --locked, run: 'cargo --config .github/ci-debug-fast.toml test --workspace --exclude ep9_builtins --exclude xtask --exclude ep9_frontend --exclude ep9_intl --exclude ep9_temporal --exclude ep9_bigint --exclude ep9_rx1 --exclude ep9_rt --exclude ep9_url --exclude ep9_http --features ep9_vm/fastdiff-hits --locked' } # the name m0-exit and m1-exit read; the packages that are left out: the job crate tests (CI-BUILDTEST-SHARD, CI-TIME, CI-SPLIT; the depth_tests of ep9_frontend there too); ep9_rt, ep9_url, ep9_http: the rt job; the profile and the features: those of the build step above; what still runs at opt-level 0: the list in the job crate tests
       # Spike B's native entry (plan M0 month 2, D21): the ep9_vm `spike-native` tests run
       # native code on every target, Windows x64 included (crates/ep9_vm/src/tests/native.rs).
       # The feature is never in the ep9 graph (dep-guards check 11), so it gets its own build.
@@ -332,44 +350,20 @@ jobs:
       # they took 19.3 of the 80 min of windows-x64 (run 41350992446), after the debug tests.
       # There they run next to them, on the release cache of their target. The two steps above keep their names: m0-exit and m1-exit read them.
       - { name: regress unicode_escape_hex (utf16), if: "${{ !cancelled() }}", env: { CARGO_TARGET_DIR: "${{ runner.temp }}/regress" }, run: cargo test --manifest-path third_party/regress/Cargo.toml --features utf16 --test unicode_escape_hex } # regress fork patch 0008 (FUZZ-RX-M9P2, Codex r1): the vendored parser test with no Rx0 prepass; third_party/regress is its own workspace with its own target dir; no --locked: upstream regress git-ignores its Cargo.lock, so a fresh sync has none
-      # SIMD steps (SIMD-DISPATCH; ALLOC-SET design 5.3, 6.3, 6.4; they stay at the merge head): the unit tests of the SEARCH, JSON and SHA256 tables once per forced EP9_SIMD body of the runner's arch (all scalar, json=swar, each SIMD body). A body that the CPU lacks falls back to the best one, so each run prints the SIMD-REPORT line of the bodies that ran.
-      - name: SIMD tests (each body forced; debug)
-        if: ${{ !cancelled() && (matrix.name == 'linux-x64' || matrix.name == 'macos-arm64') }}
-        run: |
-          case "${{ matrix.name }}" in linux-x64) forces="search=sse2 search=avx2 json=sse2 json=avx2 sha256=sha-ni" ;; *) forces="search=neon json=neon sha256=armv8-sha2" ;; esac
-          for f in search=scalar,json=scalar,sha256=scalar json=swar $forces; do echo "::group::EP9_SIMD=$f"; export EP9_SIMD="$f"; cargo test --locked -p ep9_platform --test simd -- --exact simd_report --nocapture; cargo test --locked -p ep9_platform --test simd; cargo test --locked -p ep9_bytecode --lib sha256; cargo --config .github/ci-debug-fast.toml test --locked -p ep9_vm --features fastdiff-hits --lib -- json_quote string_search; echo "::endgroup::"; done
-      - { name: "SIMD dispatch file, wasm32 compile (simd128 off and on)", if: "${{ !cancelled() && matrix.name == 'linux-x64' }}", run: rustup target add wasm32-unknown-unknown && for tf in -simd128 +simd128; do rustc --edition 2024 --crate-type lib --target wasm32-unknown-unknown -C target-feature="$tf" -o "$RUNNER_TEMP/simd$tf.rlib" crates/ep9_platform/src/simd.rs; done } # design 6.3: the dispatch file uses only core and std, so it builds alone (ep9_platform does not build for wasm32)
-      # 10-quality section 5: clippy -D warnings on all 4 targets (the lint job covers Linux x64).
-      - if: ${{ matrix.name != 'linux-x64' }}
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # 10-quality section 5 "Zero text relocations" (H34; from A2, plan v12 section 5.1): every
       # unit that the ep9_masm tests emit has 0 text relocations, and the unit finalizer rejects
       # HeapConst. ep9_masm without `jit` (the jitless form: only finalize_unit).
       - name: zero text relocations (ep9_masm)
         if: ${{ !cancelled() }}
         run: cargo test -p ep9_masm --no-default-features --features aot --locked
-      # CI-VM-OPT2-DEBUG (plan v13 V13-D41): the ep9_vm tests::calls unit tests in an optimized
-      # build with debug assertions, the build form of Spike C's tests (opt-level 2). There
-      # forwarding_call_handlers_keep_the_sibling_dispatch_flat checks that the forwarding Call*
-      # handlers end in a tail jump; at opt-level 0 it skips (no build has tail calls there). It
-      # found the LEVER-3 forward_frame stack leak only in that build. linux-x64 only (rule 25:
-      # est. +4-6 min, one ep9_vm build). Its own target dir, so the debug cache of this job is
-      # neither rebuilt nor saved with a second profile.
-      - name: ep9_vm tests::calls (opt-level 2, debug assertions)
-        if: ${{ !cancelled() && matrix.name == 'linux-x64' }}
-        env:
-          CARGO_PROFILE_DEV_OPT_LEVEL: "2"
-          CARGO_PROFILE_DEV_DEBUG_ASSERTIONS: "true"
-          CARGO_TARGET_DIR: ${{ runner.temp }}/opt2
-        run: cargo test -p ep9_vm --locked --lib tests::calls
       # T-A and T-D (H01 B2; probe::measure_forms and probe::parse_stack_at_the_cap of
       # ep9_frontend: the parse stack per pre-scan unit of every FORMS row, and at the pre-scan
       # cap) ran here, in debug and in release, until CI-TIME: 15 to 23 min of this job, the
       # longest one. Both halves still run on the 4 targets in each run:
-      #   debug ..... job builtins, step "T-A measure_forms (debug)"
-      #   release ... job test262, step "T-A measure_forms (release)", where the release test
+      #   debug ..... job crate tests (id builtins), step "T-A measure_forms (debug)"
+      #   release ... job test262 (front end digests), step "T-A measure_forms (release)", where the release test
       #               binary of ep9_frontend is built for the corpus digest anyway
-      # The xtask tests moved from the test step above to the builtins job too (5.7 min of
+      # The xtask tests moved from the test step above to that job too (5.7 min of
       # windows-x64). These comment lines keep the place of the old step: ADR text cites lines
       # of this file, and adr-lint checks them.
 
@@ -380,54 +374,82 @@ jobs:
   # longest job (72.0 min max, windows-x64). The default set's `cargo test -p ep9_cli` runs the e2e
   # check against node, so this job pins the same node as build-test.
   feature-matrix:
-    name: feature matrix (${{ matrix.name }})
+    name: feature matrix (${{ matrix.name }}, ${{ matrix.part }})
     needs: scope
     if: ${{ !cancelled() && needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.bench != 'true' && needs.scope.outputs.exit != 'true' }}
     strategy:
       fail-fast: false
       matrix:
-        # The 4 targets, or the 2 of the dispatch input `only` (header).
-        include: ${{ fromJSON(inputs.only == 'windows-x64,linux-x64'
-          && '[{"name":"linux-x64","os":"ubuntu-24.04"}, {"name":"windows-x64","os":"windows-2025"}]'
-          || '[{"name":"macos-arm64","os":"macos-15"}, {"name":"linux-x64","os":"ubuntu-24.04"},
-               {"name":"linux-arm64","os":"ubuntu-24.04-arm"}, {"name":"windows-x64","os":"windows-2025"}]') }}
+        # The test programs_pass_under_gc_stress of ep9_cli takes 11 to 21 min in the sets default
+        # and jitless, so it runs in 2 jobs of its own (--slow only), and the other rows run all but
+        # it (--slow skip). One row for each job; `only` (header) leaves out the first group.
+        # ci-guard.mjs, rule `matrix`: on each target every set is there once in each form.
+        include: ${{ fromJSON(format('[{0}{1}]', inputs.only != 'windows-x64,linux-x64' && '
+            {"name":"macos-arm64","os":"macos-15","part":"default, GC-stress programs","args":"--set default --slow only"},
+            {"name":"macos-arm64","os":"macos-15","part":"jitless, GC-stress programs","args":"--set jitless --slow only"},
+            {"name":"macos-arm64","os":"macos-15","part":"the rest","args":"--slow skip"},
+            {"name":"linux-arm64","os":"ubuntu-24.04-arm","part":"default, GC-stress programs","args":"--set default --slow only"},
+            {"name":"linux-arm64","os":"ubuntu-24.04-arm","part":"jitless, GC-stress programs","args":"--set jitless --slow only"},
+            {"name":"linux-arm64","os":"ubuntu-24.04-arm","part":"default, the rest","args":"--set default --slow skip"},
+            {"name":"linux-arm64","os":"ubuntu-24.04-arm","part":"jitless, aot, ep9c, the rest","args":"--set jitless --set aot --set ep9c --slow skip"},' || '', '
+            {"name":"linux-x64","os":"ubuntu-24.04","part":"default, GC-stress programs","args":"--set default --slow only"},
+            {"name":"linux-x64","os":"ubuntu-24.04","part":"jitless, GC-stress programs","args":"--set jitless --slow only"},
+            {"name":"linux-x64","os":"ubuntu-24.04","part":"the rest","args":"--slow skip"},
+            {"name":"windows-x64","os":"windows-2025","part":"default, GC-stress programs","args":"--set default --slow only"},
+            {"name":"windows-x64","os":"windows-2025","part":"jitless, GC-stress programs","args":"--set jitless --slow only"},
+            {"name":"windows-x64","os":"windows-2025","part":"default, the rest","args":"--set default --slow skip"},
+            {"name":"windows-x64","os":"windows-2025","part":"jitless, aot, ep9c, the rest","args":"--set jitless --set aot --set ep9c --slow skip"}')) }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 75
+    timeout-minutes: 60
     steps:
       - run: git config --global core.autocrlf false && git config --global core.longpaths true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
+      # The debug dependencies of this target. Only build + test saves them: a save by each job would
+      # push the other entries out (10 GB for the repository).
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: debug-${{ matrix.name }}
+          save-if: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24.22.1'
-      - run: cargo xtask feature-matrix
+      - run: cargo xtask feature-matrix ${{ matrix.args }}
 
   test262:
-    name: test262 parse + exec (${{ matrix.name }})
+    name: ${{ matrix.job }} (${{ matrix.name }})
     needs: scope
     if: ${{ !cancelled() && needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.bench != 'true' && needs.scope.outputs.exit != 'true' }}
     strategy:
       fail-fast: false
       matrix:
         # GC-stress runs in the test262-gc job (M3-P3 GATES-2) and the atom-key gate in the
-        # atomgate job (plan v10 V10-D47). The 4 targets, or the 2 of the dispatch input `only`.
-        include: ${{ fromJSON(inputs.only == 'windows-x64,linux-x64'
-          && '[{"name":"linux-x64","os":"ubuntu-24.04"}, {"name":"windows-x64","os":"windows-2025"}]'
-          || '[{"name":"macos-arm64","os":"macos-15"}, {"name":"linux-x64","os":"ubuntu-24.04"},
-               {"name":"linux-arm64","os":"ubuntu-24.04-arm"}, {"name":"windows-x64","os":"windows-2025"}]') }}
+        # atomgate job (plan v10 V10-D47). 2 jobs for each target (CI-SPLIT): the runner with its
+        # exec steps and the debug digest, and the release digest with the nesting caps. Each step
+        # but the set-up names its job in `if` (ci-guard.mjs, rule `matrix`). `only` (header) leaves
+        # out the first group.
+        include: ${{ fromJSON(format('[{0}{1}]', inputs.only != 'windows-x64,linux-x64' && '
+            {"name":"macos-arm64","os":"macos-15","job":"test262 parse + exec"},
+            {"name":"macos-arm64","os":"macos-15","job":"front end digests"},
+            {"name":"linux-arm64","os":"ubuntu-24.04-arm","job":"test262 parse + exec"},
+            {"name":"linux-arm64","os":"ubuntu-24.04-arm","job":"front end digests"},' || '', '
+            {"name":"linux-x64","os":"ubuntu-24.04","job":"test262 parse + exec"},
+            {"name":"linux-x64","os":"ubuntu-24.04","job":"front end digests"},
+            {"name":"windows-x64","os":"windows-2025","job":"test262 parse + exec"},
+            {"name":"windows-x64","os":"windows-2025","job":"front end digests"}')) }}
     runs-on: ${{ matrix.os }}
-    # Rule 25: 1.5x the last measured max: 62 min (linux-x64, run 41373757725; the no-jit unit
-    # step took 35.1 min there, 19.4 in run 41350992446), so 95 (was 90; M5-P5-ORCH-12).
-    timeout-minutes: 95
+    # Rule 25: 2x the longest expected time (21 min, macos-arm64; CI-SPLIT), and some room.
+    timeout-minutes: 60
     steps:
       - run: git config --global core.autocrlf false && git config --global core.longpaths true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
-      # One release cache per target for test262, test262-gc and bench-run (10 GB cache limit).
+      # One release cache per target for test262, test262-gc, bench-run, release-tests and the
+      # release leg of rt (10 GB cache limit). This job saves it, the others only read it (CI-SPLIT).
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           shared-key: release-${{ matrix.name }}
+          save-if: ${{ matrix.job == 'test262 parse + exec' }}
       # The checkout is keyed by the pin and the patch set, so a pin change misses the cache.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -448,14 +470,14 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash scripts/sync-bench.sh bench-octane bench-v8v7 bench-jetstream
       - name: test262 parse # exit 1 on a regression vs expectations/test262-parse.<host-triple>.txt
-        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.job == 'test262 parse + exec' && steps.sync.outcome == 'success' }}
         run: cargo build --release --locked -p ep9_test262 && cp "target/release/ep9-test262${{ runner.os == 'Windows' && '.exe' || '' }}" "$RUNNER_TEMP/" && "$RUNNER_TEMP/ep9-test262" parse --json test262-parse.json # the runner is built once, here; the exec steps run this copy (CI-TIME): `cargo run` linked it again for each step (build.rs reads git), and the no-jit build below writes the same path
       # RX1 parse equality (plan v12 section 7.2, M7-P4 RX1-0): ep9_rx1 parses every regexp of
       # the test262 RegExp sources as RX0 (regress) does, with the named list of known
       # differences and the count floors of the test. It reads the checkout above, so it runs
       # in this job (an ignored test; it panics without the checkout).
       - name: RX1 parse equality (ep9_rx1)
-        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.job == 'test262 parse + exec' && steps.sync.outcome == 'success' }}
         run: cargo test --locked -p ep9_rx1 --test parse_equality -- --ignored
       # The engine end to end (tools/test262/README.md "exec"): one worker process per CPU, 20 s
       # soft timeout per run (on an M-series Mac, each run of the 8 sm/Date dst-offset-caching
@@ -463,12 +485,12 @@ jobs:
       # vs expectations/test262.<host-triple>.jit.txt. Exit 2 on an infrastructure error (panic,
       # timeout, worker crash): no expectation file can list one, so it always fails the job.
       - name: test262 exec
-        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.job == 'test262 parse + exec' && steps.sync.outcome == 'success' }}
         run: '"$RUNNER_TEMP/ep9-test262" exec --json test262-exec.json'
       # Eager feedback (H16): every function gets its feedback vector at its first call instead of
       # its 8th. The result must not change, so the same expectation file applies.
       - name: test262 exec, eager feedback
-        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.job == 'test262 parse + exec' && steps.sync.outcome == 'success' }}
         run: '"$RUNNER_TEMP/ep9-test262" exec --feedback-threshold 0 --json test262-exec-eager.json'
       # The no-jit build (M5-P0-ORCH-10; plan v10 section 5.3): ep9_vm without the `jit` feature,
       # the jitless preset and its default feedback `ics_only` (the second T0 handler table,
@@ -476,7 +498,7 @@ jobs:
       # linux-x64 only (rule 25): est. +7-10 min on this job (a second release build of the
       # runner without `jit`, est. 4-6 min, and one exec run, est. 3-4 min).
       - name: test262 exec, no-jit build (jitless, ics_only)
-        if: ${{ !cancelled() && steps.sync.outcome == 'success' && matrix.name == 'linux-x64' }}
+        if: ${{ !cancelled() && matrix.job == 'test262 parse + exec' && steps.sync.outcome == 'success' && matrix.name == 'linux-x64' }}
         run: cargo run --release --locked -p ep9_test262 --no-default-features -- exec --preset jitless --json test262-exec-jitless.json
       # The no-jit unit tests (M5-P3-ORCH-15, MODES-CHECK-w21 MC-w21-21) ran here until M6-P0:
       # ep9_vm and ep9_builtins without the `jit` feature, a debug build. The release cache of
@@ -492,7 +514,7 @@ jobs:
       # shards run mostly minor GCs, a major one every 64th), on the weak-reference, collection,
       # RegExp exec, for-in and instanceof prefixes, against the same expectation file.
       - name: test262 exec, GC-stress (S1, major GCs only) + eager feedback
-        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.job == 'test262 parse + exec' && steps.sync.outcome == 'success' }}
         env:
           EP9_GC_GENERATIONAL: "1"
           EP9_GC_STRESS_MAJOR_EVERY: "1"
@@ -502,7 +524,7 @@ jobs:
           test/built-ins/WeakRef test/built-ins/FinalizationRegistry test/built-ins/WeakMap
           test/built-ins/WeakSet test/built-ins/Map test/built-ins/RegExp/prototype/exec
           test/language/statements/for-in test/language/expressions/instanceof
-      - { name: T-A measure_forms (release), if: "${{ !cancelled() }}", run: 'rc=0; cargo test --locked -p ep9_frontend --release --lib probe::measure_forms -- --ignored --exact --nocapture probe::parse_stack_at_the_cap 2>&1 | tee t-a.log || rc=$?; grep "^T-[AD] " t-a.log | tee -a "$GITHUB_STEP_SUMMARY"; exit "$rc"' } # H01 B2; "T-A worst" gives PARSE_PER_UNIT (stack.rs); the debug half: the builtins job (CI-TIME)
+      - { name: T-A measure_forms (release), if: "${{ !cancelled() && matrix.job == 'front end digests' }}", run: 'rc=0; cargo test --locked -p ep9_frontend --release --lib probe::measure_forms -- --ignored --exact --nocapture probe::parse_stack_at_the_cap 2>&1 | tee t-a.log || rc=$?; grep "^T-[AD] " t-a.log | tee -a "$GITHUB_STEP_SUMMARY"; exit "$rc"' } # H01 B2; "T-A worst" gives PARSE_PER_UNIT (stack.rs); the debug half: the job crate tests (CI-TIME)
       # G1 determinism (decision M2-DETERMINISM): every unit of the bytecodegen corpus (test262
       # plus the 3 benchmark pins, 54,522 files) compiles to the same bytes on every target, in
       # release and in debug. The digest over them must equal expectations/bytecode-corpus.digest
@@ -511,7 +533,7 @@ jobs:
       # The log is an m0-exit input (item 12; CORPUS_CMD in tools/xtask/src/m0_exit.rs): no color,
       # "m0-exit start: <label>" first, "m0-exit status: <code>" last: a killed run cannot pass.
       - name: bytecodegen corpus digest (release)
-        if: ${{ !cancelled() && steps.sync.outcome == 'success' && steps.bench.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.job == 'front end digests' && steps.sync.outcome == 'success' && steps.bench.outcome == 'success' }}
         env:
           CARGO_TERM_COLOR: never
         run: |
@@ -521,7 +543,7 @@ jobs:
           echo "m0-exit status: $rc" | tee -a corpus-release.log
           exit "$rc"
       - name: bytecodegen corpus digest (debug)
-        if: ${{ !cancelled() && steps.sync.outcome == 'success' && steps.bench.outcome == 'success' && matrix.name != 'windows-x64' }}
+        if: ${{ !cancelled() && matrix.job == 'test262 parse + exec' && steps.sync.outcome == 'success' && steps.bench.outcome == 'success' && matrix.name != 'windows-x64' }}
         env:
           CARGO_TERM_COLOR: never
         run: |
@@ -532,7 +554,7 @@ jobs:
           exit "$rc"
       # The host-column log of m0-exit item 7 and m1-exit item 8 (nesting caps): NESTING_CMD of tools/xtask/src/{m0_exit.rs, m1_exit.rs}, the same lines (the m1-exit source lines too).
       - name: nesting caps (m0-exit item 7 log)
-        if: ${{ !cancelled() && matrix.name != 'windows-x64' }}
+        if: ${{ !cancelled() && matrix.job == 'front end digests' && matrix.name != 'windows-x64' }}
         env:
           CARGO_TERM_COLOR: never
         run: |
@@ -557,11 +579,12 @@ jobs:
           if-no-files-found: ignore
       # The host-column inputs of `cargo xtask m0-exit` for this target (M3-P3-DRYRUN-CI): --parse,
       # --exec, --corpus (release, debug), --nesting; the eager run is the T262-EAGER evidence.
-      # The GC-stress shards (--exec-gc) are in the m0-exit-inputs-gc-* artifacts.
+      # The GC-stress shards (--exec-gc) are in the m0-exit-inputs-gc-* artifacts. Each of the 2 jobs
+      # gives its half; the job exit-input-files puts them into 1 artifact, m0-exit-inputs-<target>.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ always() }}
         with:
-          name: m0-exit-inputs-${{ matrix.name }}
+          name: half-m0-exit-inputs-${{ matrix.name }}-${{ matrix.job == 'test262 parse + exec' && 'exec' || 'digests' }}
           path: |
             test262-parse.json
             test262-exec.json
@@ -570,13 +593,61 @@ jobs:
             corpus-debug.log
             nesting.log
           if-no-files-found: warn
+          retention-days: 3
+
+  # The 2 halves of each m0-exit-inputs-<target> artifact (the job above) as the 1 artifact that the
+  # exit tools and their texts name, with the same files in it. It runs too when a job above failed.
+  exit-input-files:
+    name: exit input files
+    needs: [scope, test262]
+    if: ${{ !cancelled() && needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.bench != 'true' && needs.scope.outputs.exit != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: half-m0-exit-inputs-*
+          path: halves
+      - name: join the halves
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for t in macos-arm64 linux-x64 linux-arm64 windows-x64; do
+            mkdir -p "joined/$t"
+            for half in "halves/half-m0-exit-inputs-$t-"*; do cp -n "$half"/* "joined/$t/"; done
+            (cd "joined/$t" && echo "$t:" *)
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: m0-exit-inputs-macos-arm64
+          path: joined/macos-arm64/
+          if-no-files-found: ${{ inputs.only == 'windows-x64,linux-x64' && 'ignore' || 'warn' }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: m0-exit-inputs-linux-x64
+          path: joined/linux-x64/
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: m0-exit-inputs-linux-arm64
+          path: joined/linux-arm64/
+          if-no-files-found: ${{ inputs.only == 'windows-x64,linux-x64' && 'ignore' || 'warn' }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: m0-exit-inputs-windows-x64
+          path: joined/windows-x64/
+          if-no-files-found: warn
 
   # GC-stress (a collection before every allocation, the heap verifier after each) with eager
   # feedback and the S1 generational heap (since M5-P2, plan v10 V10-D19: a minor GC at each
   # allocation, a major one every 64th; S0 with the dispatch input gc_mode=s0, header), against
   # the expectation file of each target: M0 exit item 6 and M1 exit item 4, on every target
   # (V8-A22: windows-x64 too). One whole run took about 2 h on the hosted 4-CPU linux-x64 runner
-  # at M3-P2, so it runs as 4 to 8 shards, one job each (M3-P3-GC-SHARD). `cargo xtask m0-exit
+  # at M3-P2, so it runs as 7 to 20 shards (M3-P3-GC-SHARD). `cargo xtask m0-exit
   # --gc-shard k/n` prints the test262 path prefixes of shard k: a split of the checkout by file
   # count that puts every test file in exactly one shard. A filtered run compares only the tests
   # it ran (tools/test262 expect::diff), and its JSON names every file it ran (run_paths).
@@ -585,32 +656,76 @@ jobs:
   # windows-x64 shard job green. The
   # tests of the skip list run past the timeout under GC-stress (its header says why each one is
   # there). A verifier error panics: an infrastructure error, exit 2 (tools/test262/README.md
-  # "exec"). To change the n of a target, change all its rows: 1 for each shard, all with that n.
+  # "exec"). To change the n of a target, change all its rows: each shard once, all with that n.
   test262-gc:
-    name: test262 GC-stress (${{ matrix.target.name }}, ${{ matrix.shard }}/${{ matrix.shards }})
+    name: test262 GC-stress (${{ matrix.name }}, ${{ matrix.shard }}${{ matrix.shard2 && format('+{0}', matrix.shard2) }}/${{ matrix.shards }})
     needs: scope
     if: ${{ !cancelled() && needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.bench != 'true' && needs.scope.outputs.exit != 'true' }}
     strategy:
       fail-fast: false
       matrix:
-        # One row for each shard: 1..n of each target (CI-TIME: windows-x64 8, linux-arm64 4, the others 6; ci-guard.mjs checks the rows). The 4 targets, or the 2 of the dispatch input `only` (header).
-        include: ${{ fromJSON(format('[{0}{1}{2}, {3}]',
-          !(inputs.only == 'windows-x64,linux-x64') && '{"target":{"name":"macos-arm64","os":"macos-15"},"shard":1,"shards":6}, {"target":{"name":"macos-arm64","os":"macos-15"},"shard":2,"shards":6}, {"target":{"name":"macos-arm64","os":"macos-15"},"shard":3,"shards":6}, {"target":{"name":"macos-arm64","os":"macos-15"},"shard":4,"shards":6}, {"target":{"name":"macos-arm64","os":"macos-15"},"shard":5,"shards":6}, {"target":{"name":"macos-arm64","os":"macos-15"},"shard":6,"shards":6}, ' || '',
-          !(inputs.only == 'windows-x64,linux-x64') && '{"target":{"name":"linux-arm64","os":"ubuntu-24.04-arm"},"shard":1,"shards":4}, {"target":{"name":"linux-arm64","os":"ubuntu-24.04-arm"},"shard":2,"shards":4}, {"target":{"name":"linux-arm64","os":"ubuntu-24.04-arm"},"shard":3,"shards":4}, {"target":{"name":"linux-arm64","os":"ubuntu-24.04-arm"},"shard":4,"shards":4}, ' || '',
-          '{"target":{"name":"linux-x64","os":"ubuntu-24.04"},"shard":1,"shards":6}, {"target":{"name":"linux-x64","os":"ubuntu-24.04"},"shard":2,"shards":6}, {"target":{"name":"linux-x64","os":"ubuntu-24.04"},"shard":3,"shards":6}, {"target":{"name":"linux-x64","os":"ubuntu-24.04"},"shard":4,"shards":6}, {"target":{"name":"linux-x64","os":"ubuntu-24.04"},"shard":5,"shards":6}, {"target":{"name":"linux-x64","os":"ubuntu-24.04"},"shard":6,"shards":6}',
-          '{"target":{"name":"windows-x64","os":"windows-2025"},"shard":1,"shards":8}, {"target":{"name":"windows-x64","os":"windows-2025"},"shard":2,"shards":8}, {"target":{"name":"windows-x64","os":"windows-2025"},"shard":3,"shards":8}, {"target":{"name":"windows-x64","os":"windows-2025"},"shard":4,"shards":8}, {"target":{"name":"windows-x64","os":"windows-2025"},"shard":5,"shards":8}, {"target":{"name":"windows-x64","os":"windows-2025"},"shard":6,"shards":8}, {"target":{"name":"windows-x64","os":"windows-2025"},"shard":7,"shards":8}, {"target":{"name":"windows-x64","os":"windows-2025"},"shard":8,"shards":8}'
-          )) }}
-    runs-on: ${{ matrix.target.os }}
-    # Rule 25 (2x): 2x the m10-p0 max 63.5 min (macos-arm64 1/6, run 44499084786; RULE25-MARGIN-M10P1;
-    # was 90; 80 before: 1.5 x about 50 min, run 42135182874, DL B0-GCSKIP; was 40): 127.
-    timeout-minutes: 127
+        # The shards 1..n of each target, 1 for each job; on macos-arm64 (GitHub gives few of these
+        # machines) 2, a slow one with a fast one. The split counts files, not time: with 14 to 20
+        # shards the slowest one takes about 1.3x the mean, with 6 or 8 it takes 1.5x (CI-SPLIT, the
+        # times of each file on the 4 targets). ci-guard.mjs, rule `shards`, checks the rows. `only`
+        # (header) leaves out the first group.
+        include: ${{ fromJSON(format('[{0}{1}]', inputs.only != 'windows-x64,linux-x64' && '
+            {"name":"macos-arm64","os":"macos-15","shard":1,"shard2":11,"shards":20},
+            {"name":"macos-arm64","os":"macos-15","shard":2,"shard2":12,"shards":20},
+            {"name":"macos-arm64","os":"macos-15","shard":3,"shard2":13,"shards":20},
+            {"name":"macos-arm64","os":"macos-15","shard":4,"shard2":14,"shards":20},
+            {"name":"macos-arm64","os":"macos-15","shard":5,"shard2":15,"shards":20},
+            {"name":"macos-arm64","os":"macos-15","shard":6,"shard2":16,"shards":20},
+            {"name":"macos-arm64","os":"macos-15","shard":7,"shard2":17,"shards":20},
+            {"name":"macos-arm64","os":"macos-15","shard":8,"shard2":18,"shards":20},
+            {"name":"macos-arm64","os":"macos-15","shard":9,"shard2":19,"shards":20},
+            {"name":"macos-arm64","os":"macos-15","shard":10,"shard2":20,"shards":20},
+            {"name":"linux-arm64","os":"ubuntu-24.04-arm","shard":1,"shards":7},
+            {"name":"linux-arm64","os":"ubuntu-24.04-arm","shard":2,"shards":7},
+            {"name":"linux-arm64","os":"ubuntu-24.04-arm","shard":3,"shards":7},
+            {"name":"linux-arm64","os":"ubuntu-24.04-arm","shard":4,"shards":7},
+            {"name":"linux-arm64","os":"ubuntu-24.04-arm","shard":5,"shards":7},
+            {"name":"linux-arm64","os":"ubuntu-24.04-arm","shard":6,"shards":7},
+            {"name":"linux-arm64","os":"ubuntu-24.04-arm","shard":7,"shards":7},' || '', '
+            {"name":"linux-x64","os":"ubuntu-24.04","shard":1,"shards":14},
+            {"name":"linux-x64","os":"ubuntu-24.04","shard":2,"shards":14},
+            {"name":"linux-x64","os":"ubuntu-24.04","shard":3,"shards":14},
+            {"name":"linux-x64","os":"ubuntu-24.04","shard":4,"shards":14},
+            {"name":"linux-x64","os":"ubuntu-24.04","shard":5,"shards":14},
+            {"name":"linux-x64","os":"ubuntu-24.04","shard":6,"shards":14},
+            {"name":"linux-x64","os":"ubuntu-24.04","shard":7,"shards":14},
+            {"name":"linux-x64","os":"ubuntu-24.04","shard":8,"shards":14},
+            {"name":"linux-x64","os":"ubuntu-24.04","shard":9,"shards":14},
+            {"name":"linux-x64","os":"ubuntu-24.04","shard":10,"shards":14},
+            {"name":"linux-x64","os":"ubuntu-24.04","shard":11,"shards":14},
+            {"name":"linux-x64","os":"ubuntu-24.04","shard":12,"shards":14},
+            {"name":"linux-x64","os":"ubuntu-24.04","shard":13,"shards":14},
+            {"name":"linux-x64","os":"ubuntu-24.04","shard":14,"shards":14},
+            {"name":"windows-x64","os":"windows-2025","shard":1,"shards":14},
+            {"name":"windows-x64","os":"windows-2025","shard":2,"shards":14},
+            {"name":"windows-x64","os":"windows-2025","shard":3,"shards":14},
+            {"name":"windows-x64","os":"windows-2025","shard":4,"shards":14},
+            {"name":"windows-x64","os":"windows-2025","shard":5,"shards":14},
+            {"name":"windows-x64","os":"windows-2025","shard":6,"shards":14},
+            {"name":"windows-x64","os":"windows-2025","shard":7,"shards":14},
+            {"name":"windows-x64","os":"windows-2025","shard":8,"shards":14},
+            {"name":"windows-x64","os":"windows-2025","shard":9,"shards":14},
+            {"name":"windows-x64","os":"windows-2025","shard":10,"shards":14},
+            {"name":"windows-x64","os":"windows-2025","shard":11,"shards":14},
+            {"name":"windows-x64","os":"windows-2025","shard":12,"shards":14},
+            {"name":"windows-x64","os":"windows-2025","shard":13,"shards":14},
+            {"name":"windows-x64","os":"windows-2025","shard":14,"shards":14}')) }}
+    runs-on: ${{ matrix.os }}
+    # Rule 25: 2x the longest measured time (29 min, macos-arm64; CI-SPLIT): there the same work took 15 to 29 min.
+    timeout-minutes: 60
     steps:
       - run: git config --global core.autocrlf false && git config --global core.longpaths true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
-          shared-key: release-${{ matrix.target.name }}
+          shared-key: release-${{ matrix.name }}
+          save-if: false
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: third_party/test262
@@ -621,28 +736,43 @@ jobs:
       # the name before M5-P2. EP9_GC_GENERATIONAL is explicit, so the JSON says what ran.
       - name: "test262 exec, GC-stress (${{ inputs.gc_mode == 's0' && 'S0' || 'S1' }}) + eager feedback"
         env:
-          SHARD: ${{ matrix.shard }}/${{ matrix.shards }}
+          SHARDS: ${{ matrix.shard }} ${{ matrix.shard2 }}
+          OF: ${{ matrix.shards }}
+          EXE: ${{ runner.os == 'Windows' && '.exe' || '' }}
           EP9_GC_GENERATIONAL: ${{ inputs.gc_mode == 's0' && '0' || '1' }}
         run: |
-          out="$(cargo xtask m0-exit --gc-shard "$SHARD")"
-          set -f
-          # shellcheck disable=SC2206 # one prefix per line; no prefix has a space or a glob
-          prefixes=($out)
-          set +f
-          if [ "${#prefixes[@]}" -eq 0 ]; then
-            echo "::error::cargo xtask m0-exit --gc-shard $SHARD printed no prefix"
-            exit 1
-          fi
-          echo "shard $SHARD: ${#prefixes[@]} path prefixes"
-          cargo run --release --locked -p ep9_test262 -- exec --gc-stress 1 --feedback-threshold 0 \
-            --timeout 60 --skip-list expectations/test262-gc-skip.txt --json test262-exec-gc.json \
-            "${prefixes[@]}"
+          # The runner is built once, here: `cargo run` would link it again for the second shard.
+          cargo build --release --locked -p ep9_test262
+          rc=0
+          for shard in $SHARDS; do
+            out="$(cargo xtask m0-exit --gc-shard "$shard/$OF")"
+            set -f
+            # shellcheck disable=SC2206 # one prefix per line; no prefix has a space or a glob
+            prefixes=($out)
+            set +f
+            if [ "${#prefixes[@]}" -eq 0 ]; then
+              echo "::error::cargo xtask m0-exit --gc-shard $shard/$OF printed no prefix"
+              exit 1
+            fi
+            echo "shard $shard/$OF: ${#prefixes[@]} path prefixes"
+            mkdir -p "gc-$shard"
+            "target/release/ep9-test262$EXE" exec --gc-stress 1 --feedback-threshold 0 \
+              --timeout 60 --skip-list expectations/test262-gc-skip.txt --json "gc-$shard/test262-exec-gc.json" \
+              "${prefixes[@]}" || rc=$?
+          done
+          exit "$rc"
       # The --exec-gc input of `cargo xtask m0-exit` (one per shard; pass all n of a target).
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ always() }}
         with:
-          name: m0-exit-inputs-gc-${{ matrix.target.name }}-${{ matrix.shard }}-of-${{ matrix.shards }}
-          path: test262-exec-gc.json
+          name: m0-exit-inputs-gc-${{ matrix.name }}-${{ matrix.shard }}-of-${{ matrix.shards }}
+          path: gc-${{ matrix.shard }}/test262-exec-gc.json
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() && matrix.shard2 }}
+        with:
+          name: m0-exit-inputs-gc-${{ matrix.name }}-${{ matrix.shard2 }}-of-${{ matrix.shards }}
+          path: gc-${{ matrix.shard2 }}/test262-exec-gc.json
           if-no-files-found: warn
 
   # H36 (docs/plan/10-quality.md section 5): what ships calls no libm function and has no FMA
@@ -651,9 +781,15 @@ jobs:
   # `-C linker=true`: one Linux host checks every target without target linkers. It reads the
   # objects with llvm-nm and llvm-objdump from llvm-tools.
   fp-check:
-    name: fp-check (linux-x64)
+    name: fp-check (linux-x64, ${{ matrix.part }}/3)
     needs: scope
     if: ${{ !cancelled() && needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.bench != 'true' && needs.scope.outputs.exit != 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Each part K/3 checks 2 of the 6 builds, about 4 min for each (CI-SPLIT); the parts of
+        # `--part K/N` are the whole list of the tool (tools/xtask/src/fpcheck.rs has the test).
+        part: [1, 2, 3]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -663,70 +799,187 @@ jobs:
         run: |
           rustup target add aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-gnu x86_64-pc-windows-msvc
           rustup component add llvm-tools
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      # No cargo cache (CI-SPLIT): its entry took 1.4 GB of the 10, and a cold job was as fast.
       - name: fp-check
-        run: cargo xtask fp-check
+        run: cargo xtask fp-check --part ${{ matrix.part }}/3
       # The fixture tests are #[ignore] in build-test: they need the targets and llvm-tools [I14].
       - name: fp-check fixtures
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 1 }}
         run: cargo test --locked -p xtask --test fpcheck -- --ignored
       # W4-MATH-SOFTFMA: SoftFma equals the hardware FMA (vfmadd) bit for bit on 10^7 inputs plus
       # the edge triples. Hosted x64 runners have FMA; on an x86-64 CPU without it the test
       # compares SoftFma with the C fma instead, and this step says so (aarch64 always has fmadd).
       - name: SoftFma vs hardware FMA
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 1 }}
         run: |
           if [ "$(uname -m)" = x86_64 ] && ! grep -qw fma /proc/cpuinfo; then
             echo "::warning::this runner has no FMA unit: soft_vs_hw compares SoftFma with the C fma, not vfmadd"
           fi
           cargo test --locked -p ep9_math --release soft_vs_hw -- --ignored
 
-  # Disassembly checks of engine crates (docs/plan/10-quality.md section 5; 08-repo section 7).
+  # The short jobs of each target in 1 definition (CI-SPLIT). On macos-arm64 GitHub gives few machines,
+  # so there 1 job has all the parts; on the other targets each row is a job with the name that it
+  # had before (`cargo xtask m0-exit` and `m1-exit` read disasm checks and bench-run of windows-x64).
+  # A part is a group of steps with `contains(matrix.parts, '<part>')`:
+  #
+  # disasm: disassembly checks of engine crates (docs/plan/10-quality.md section 5; 08-repo section 7).
   # Host target only: each tier-1 target has its own runner, and the machine code depends on the
   # target, not on the host.
-  disasm:
-    name: disasm checks (${{ matrix.name }})
+  #
+  # kernels: M1 exit item 1 (plan v10 V10-D46): do the 8 v8-v7 kernels and Octane-7 run on ep9 with node's
+  # output? tools/bench/cross/kernels.mjs --check runs each of the 15 once on node 24.22.1 (the
+  # oracle) and on the release ep9; exit 1 if one fails or prints other output. Its JSON
+  # (ep9-kernels/v1: commit, tree ids, host target, one row per kernel) is the --kernels input
+  # of `cargo xtask m1-exit` for this target; m1-exit reads the step "kernels" of
+  # bench-run (windows-x64) for the Windows column (tools/xtask/src/m1_exit.rs, item1). Keep the
+  # job and step names. Mac a64 (18 CPUs): release build 34 s (deps warm), kernels 4 s, 15/15.
+  #
+  # rolldown: R39 ticket A-4 (TC-5, the build half): tools/rolldown-plugin-ep9, the Rolldown plugin that makes
+  # one ep9c bytecode unit for each output chunk (its README). scripts/sync-rolldown.sh fetches the
+  # Rolldown pin (tools/rolldown-plugin-ep9/pins.txt: each tarball by its sha512, into
+  # third_party/rolldown-npm); scripts/rolldown-plugin-test.sh runs T1 (the plugin logic with a fake
+  # runner), T2 (the debug ep9c; the pinned app: 4 chunks, 4 units, ep9c inspect says load for each)
+  # and T3 (the debug ep9; the app from its units). The release form runs in the VM queue only (fat LTO for each
+  # target). A job of its own but on macos-arm64, where it is the last part of the job: a registry
+  # outage turns no other step red.
+  #
+  # clippy, simd, opt2: from build + test (CI-SPLIT).
+  small-gates:
+    name: ${{ matrix.job }} (${{ matrix.name }})
     needs: scope
     if: ${{ !cancelled() && needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.bench != 'true' && needs.scope.outputs.exit != 'true' }}
     strategy:
       fail-fast: false
       matrix:
-        # The 4 targets, or the 2 of the dispatch input `only` (header).
-        include: ${{ fromJSON(inputs.only == 'windows-x64,linux-x64'
-          && '[{"name":"linux-x64","os":"ubuntu-24.04"}, {"name":"windows-x64","os":"windows-2025"}]'
-          || '[{"name":"macos-arm64","os":"macos-15"}, {"name":"linux-x64","os":"ubuntu-24.04"},
-               {"name":"linux-arm64","os":"ubuntu-24.04-arm"}, {"name":"windows-x64","os":"windows-2025"}]') }}
+        # One row for each job; `only` (header) leaves out the first group. ci-guard.mjs, rule `matrix`:
+        # on each target every part is in exactly one row.
+        include: ${{ fromJSON(format('[{0}{1}]', inputs.only != 'windows-x64,linux-x64' && '
+            {"name":"macos-arm64","os":"macos-15","job":"small gates","parts":["disasm","kernels","clippy","simd","rolldown"]},
+            {"name":"linux-arm64","os":"ubuntu-24.04-arm","job":"disasm checks","parts":["disasm"]},
+            {"name":"linux-arm64","os":"ubuntu-24.04-arm","job":"bench-run","parts":["kernels"]},
+            {"name":"linux-arm64","os":"ubuntu-24.04-arm","job":"rolldown plugin","parts":["rolldown"]},
+            {"name":"linux-arm64","os":"ubuntu-24.04-arm","job":"clippy","parts":["clippy"]},' || '', '
+            {"name":"linux-x64","os":"ubuntu-24.04","job":"disasm checks","parts":["disasm"]},
+            {"name":"linux-x64","os":"ubuntu-24.04","job":"bench-run","parts":["kernels"]},
+            {"name":"linux-x64","os":"ubuntu-24.04","job":"rolldown plugin","parts":["rolldown"]},
+            {"name":"linux-x64","os":"ubuntu-24.04","job":"SIMD and opt-level 2","parts":["simd","opt2"]},
+            {"name":"windows-x64","os":"windows-2025","job":"disasm checks","parts":["disasm"]},
+            {"name":"windows-x64","os":"windows-2025","job":"bench-run","parts":["kernels"]},
+            {"name":"windows-x64","os":"windows-2025","job":"rolldown plugin","parts":["rolldown"]},
+            {"name":"windows-x64","os":"windows-2025","job":"clippy","parts":["clippy"]}')) }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    # Plan v10 section 9.2, rule 25: 2x the longest expected time (19 min; measured 11, macos-arm64), and some room.
+    timeout-minutes: 45
     steps:
       - run: git config --global core.autocrlf false && git config --global core.longpaths true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
+      # Read only: the release cache for the part kernels, else the debug cache (build + test saves it).
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        if: ${{ !contains(matrix.parts, 'disasm') || contains(matrix.parts, 'kernels') }}
+        with:
+          shared-key: ${{ contains(matrix.parts, 'kernels') && 'release' || 'debug' }}-${{ matrix.name }}
+          save-if: false
+      # The node of the kernels oracle, the clippy build and the plugin tests: 1 version for all.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.22.1'
       - run: rustup component add llvm-tools # disasm-check needs llvm-objdump, llvm-nm and llvm-ar from the sysroot
+        if: ${{ !cancelled() && contains(matrix.parts, 'disasm') }}
       # H15: tail handlers end in tail jumps, handler args <= 4, and every expansion has 292 handlers =
       # ep9_vm::internals::THREADED_HANDLERS (opcodes + cold blocks + 5). Change the number when an opcode or a cold block is
       # added. No --match-loop gate for ep9_vm: its match loop is the debug expansion, and its release shape is a report (H15 ADR, Rules).
       - name: ep9_vm handlers
+        if: ${{ !cancelled() && contains(matrix.parts, 'disasm') }}
         run: cargo xtask disasm-check --manifest-path crates/ep9_vm/Cargo.toml -p ep9_vm --expect 292
       - name: ep9_vm handler frames # plan rule 81, docs/plan/10-quality.md 2026-11-16 note: its own check; a change that is meant updates the golden (--bless) in the same PR
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && contains(matrix.parts, 'disasm') }}
         run: cargo xtask disasm-check --manifest-path crates/ep9_vm/Cargo.toml -p ep9_vm --frames crates/ep9_vm/tests/golden/handler-frames.${{ matrix.name }}.txt
       - name: ep9_heap barrier # SP-Value, H11: the barrier fast path (rustc --emit asm; no llvm-tools needed)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && contains(matrix.parts, 'disasm') }}
         run: bash crates/ep9_heap/disasm-barrier.sh
+      # The benchmark pins, with the test262 job's cache entry (same paths and key). kernels.mjs
+      # reads bench-octane and bench-v8v7; jetstream is synced too, so this job never saves an
+      # entry of that key without it.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !cancelled() && contains(matrix.parts, 'kernels') }}
+        with:
+          path: |
+            third_party/bench-octane
+            third_party/bench-v8v7
+            third_party/bench-jetstream
+          key: bench-${{ runner.os }}-${{ hashFiles('third_party/bench-octane.commit', 'third_party/bench-v8v7.commit', 'third_party/bench-jetstream.commit', 'third_party/patches/bench-*/**') }}
+      - run: bash scripts/sync-bench.sh bench-octane bench-v8v7 bench-jetstream
+        if: ${{ !cancelled() && contains(matrix.parts, 'kernels') }}
+      - run: cargo build --release --locked -p ep9_cli
+        if: ${{ !cancelled() && contains(matrix.parts, 'kernels') }}
+      - name: kernels
+        if: ${{ !cancelled() && contains(matrix.parts, 'kernels') }}
+        env:
+          EXE: ${{ runner.os == 'Windows' && '.exe' || '' }}
+        run: node tools/bench/cross/kernels.mjs --check "target/release/ep9$EXE" --out kernels.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && contains(matrix.parts, 'kernels') }}
+        with:
+          name: m1-exit-inputs-kernels-${{ matrix.name }}
+          path: kernels.json
+          if-no-files-found: warn
+      # 10-quality section 5: clippy -D warnings on all 4 targets (the lint job covers Linux x64).
+      - if: ${{ !cancelled() && contains(matrix.parts, 'clippy') }}
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # SIMD steps (SIMD-DISPATCH; ALLOC-SET design 5.3, 6.3, 6.4; they stay at the merge head): the unit tests of the SEARCH, JSON and SHA256 tables once per forced EP9_SIMD body of the runner's arch (all scalar, json=swar, each SIMD body). A body that the CPU lacks falls back to the best one, so each run prints the SIMD-REPORT line of the bodies that ran.
+      - name: SIMD tests (each body forced; debug)
+        if: ${{ !cancelled() && contains(matrix.parts, 'simd') }}
+        run: |
+          case "${{ matrix.name }}" in linux-x64) forces="search=sse2 search=avx2 json=sse2 json=avx2 sha256=sha-ni" ;; *) forces="search=neon json=neon sha256=armv8-sha2" ;; esac
+          for f in search=scalar,json=scalar,sha256=scalar json=swar $forces; do echo "::group::EP9_SIMD=$f"; export EP9_SIMD="$f"; cargo test --locked -p ep9_platform --test simd -- --exact simd_report --nocapture; cargo test --locked -p ep9_platform --test simd; cargo test --locked -p ep9_bytecode --lib sha256; cargo --config .github/ci-debug-fast.toml test --locked -p ep9_vm --features fastdiff-hits --lib -- json_quote string_search; echo "::endgroup::"; done
+      - { name: "SIMD dispatch file, wasm32 compile (simd128 off and on)", if: "${{ !cancelled() && contains(matrix.parts, 'simd') && matrix.name == 'linux-x64' }}", run: rustup target add wasm32-unknown-unknown && for tf in -simd128 +simd128; do rustc --edition 2024 --crate-type lib --target wasm32-unknown-unknown -C target-feature="$tf" -o "$RUNNER_TEMP/simd$tf.rlib" crates/ep9_platform/src/simd.rs; done } # design 6.3: the dispatch file uses only core and std, so it builds alone (ep9_platform does not build for wasm32)
+      # CI-VM-OPT2-DEBUG (plan v13 V13-D41): the ep9_vm tests::calls unit tests in an optimized
+      # build with debug assertions, the build form of Spike C's tests (opt-level 2). There
+      # forwarding_call_handlers_keep_the_sibling_dispatch_flat checks that the forwarding Call*
+      # handlers end in a tail jump; at opt-level 0 it skips (no build has tail calls there). It
+      # found the LEVER-3 forward_frame stack leak only in that build. linux-x64 only (rule 25:
+      # est. +4-6 min, one ep9_vm build). Its own target dir, so the debug cache of this job is
+      # neither rebuilt nor saved with a second profile.
+      - name: ep9_vm tests::calls (opt-level 2, debug assertions)
+        if: ${{ !cancelled() && contains(matrix.parts, 'opt2') && matrix.name == 'linux-x64' }}
+        env:
+          CARGO_PROFILE_DEV_OPT_LEVEL: "2"
+          CARGO_PROFILE_DEV_DEBUG_ASSERTIONS: "true"
+          CARGO_TARGET_DIR: ${{ runner.temp }}/opt2
+        run: cargo test -p ep9_vm --locked --lib tests::calls
+      # One retry: the fetch is the only network step (a failed fetch leaves no stamp).
+      - name: Sync third_party/rolldown-npm
+        if: ${{ !cancelled() && contains(matrix.parts, 'rolldown') }}
+        shell: bash
+        run: |
+          bash scripts/sync-rolldown.sh || {
+            echo "::warning::scripts/sync-rolldown.sh failed; one retry in 20 s"
+            sleep 20
+            bash scripts/sync-rolldown.sh
+          }
+      - name: rolldown-plugin-ep9 tests (T1, the debug ep9c, T2, the debug ep9, T3)
+        if: ${{ !cancelled() && contains(matrix.parts, 'rolldown') }}
+        shell: bash
+        run: bash scripts/rolldown-plugin-test.sh
 
   spikes:
-    name: spike gates (${{ matrix.name }})
+    name: ${{ matrix.job }} (${{ matrix.name }})
     needs: scope
     if: ${{ !cancelled() && needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.bench != 'true' && needs.scope.outputs.exit != 'true' }}
     strategy:
       fail-fast: false
       matrix:
-        # The 4 targets, or the 2 of the dispatch input `only` (header).
-        include: ${{ fromJSON(inputs.only == 'windows-x64,linux-x64'
-          && '[{"name":"linux-x64","os":"ubuntu-24.04"}, {"name":"windows-x64","os":"windows-2025"}]'
-          || '[{"name":"macos-arm64","os":"macos-15"}, {"name":"linux-x64","os":"ubuntu-24.04"},
-               {"name":"linux-arm64","os":"ubuntu-24.04-arm"}, {"name":"windows-x64","os":"windows-2025"}]') }}
+        # The report of the Zen 3 branchy study takes up to 15 min and gates nothing, so it has jobs of
+        # its own (CI-SPLIT). Each step but the set-up names its job in `if` (ci-guard.mjs, rule
+        # `matrix`). `only` (header) leaves out the first group.
+        include: ${{ fromJSON(format('[{0}{1}]', inputs.only != 'windows-x64,linux-x64' && '
+            {"name":"macos-arm64","os":"macos-15","job":"spike gates"},
+            {"name":"linux-arm64","os":"ubuntu-24.04-arm","job":"spike gates"},' || '', '
+            {"name":"linux-x64","os":"ubuntu-24.04","job":"spike gates"},
+            {"name":"windows-x64","os":"windows-2025","job":"spike gates"},
+            {"name":"linux-x64","os":"ubuntu-24.04","job":"Zen 3 report"},
+            {"name":"windows-x64","os":"windows-2025","job":"Zen 3 report"}')) }}
     runs-on: ${{ matrix.os }}
     # Plan v10 section 9.2: 75 until the first run with the Spike C steps is measured (the last
     # max without them: 25.9 min, windows-x64, run 40628919438).
@@ -748,6 +1001,9 @@ jobs:
             spikes/sp-jit-mem -> target
             spikes/spike-b -> target
             spikes/spike-c -> target
+          # The key of this cache has the id of the job in it, not the row: without this line a Zen 3 report
+          # could save an entry with its 1 build, and the spike gates would find it and save nothing.
+          save-if: ${{ matrix.job == 'spike gates' }}
       # H15-Q3: one LLVM for cgoto.c on every target. spikes/sp-dispatch/gate.sh builds it with
       # `zig cc` when `zig version` prints 0.17.0 and logs "cc: zig cc 0.17.0 (pinned, H15-Q3)".
       # The archive is pinned by its SHA-256 from https://ziglang.org/download/index.json
@@ -785,17 +1041,18 @@ jobs:
       # They show as warnings, in the job summary and in the artifact (bench.json). 31 rounds is
       # the hosted-runner minimum of the speed-gate rule (docs/plan/10-quality.md section 3).
       - name: SP-Dispatch gate
+        if: ${{ !cancelled() && matrix.job == 'spike gates' }}
         env:
           SP_SPEED: report
           SP_ROUNDS: "31"
         run: bash spikes/sp-dispatch/gate.sh
       - name: SP-GC gate
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.job == 'spike gates' }}
         run: bash spikes/sp-gc/gate.sh
       # Host target only (SP_JIT_EXTRAS=0): the Rosetta and Windows cross-build extras are for a
       # local Mac; each tier-1 target has its own runner here.
       - name: SP-JIT-mem gate
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.job == 'spike gates' }}
         env:
           SP_JIT_EXTRAS: "0"
         run: bash spikes/sp-jit-mem/gate.sh
@@ -804,14 +1061,14 @@ jobs:
       # Every check has a Windows path (UNWIND_INFO through FunctionTableRegistration; check (h)
       # expects exit code 0xC0000409 there), so no check is skipped on windows-x64.
       - name: Spike B structural gate
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.job == 'spike gates' }}
         run: bash spikes/spike-b/gate.sh structural
       # Spike B placement (b) gate (plan-v6 P4-PLACEMENT-B, D11): the jit_b unit tests, then
       # `spike-b structural-b all` (release) and `structural-b h` (debug). Placement (b) is built
       # for AArch64 and x86-64 (M3-P0 P0-B-X64), so a SKIP line fails the step on every runner
       # here (P0-D9).
       - name: Spike B placement (b) gate
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.job == 'spike gates' }}
         run: bash spikes/spike-b/gate.sh b
       # SP-Unit gate (M3-P1 SP-UNIT, SPIKEB(unit)): the 11 Spike B opcodes as AOT unit text on
       # placement (b), with 0 relocations, the unit-data register x27/r14, a per-isolate RW copy
@@ -820,7 +1077,7 @@ jobs:
       # on every runner: SP-UNIT proved it on mac a64, linux a64, linux x64 (sandbox) and
       # windows-x64 (CI probe run 39886596197, V8-A6).
       - name: Spike B unit gate
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.job == 'spike gates' }}
         run: bash spikes/spike-b/gate.sh unit
       # P4-WIN-STATIC-1 (plan-v6 D25): the real Win64 unwind run of the x86-64 JIT of placement
       # (a) (drive, id, hold) and, since M3-P0 P0-B-X64, placement (b) (bdrive, bid, bhold)
@@ -833,7 +1090,7 @@ jobs:
       # rebuild the fat-LTO graph). The static half (win-static.sh, llvm-readobj and llvm-mc)
       # runs on a Mac.
       - name: Spike B Win64 unwind (windows-x64)
-        if: ${{ !cancelled() && matrix.name == 'windows-x64' }}
+        if: ${{ !cancelled() && matrix.job == 'spike gates' && matrix.name == 'windows-x64' }}
         run: cargo test --locked --manifest-path spikes/spike-b/Cargo.toml --test win64_unwind -- --nocapture
       # M3-P2 WIN-STATIC-2: the Win64 unwind data of SP-Unit x86-64 unit text
       # (spikes/spike-b/tests/win64_unit.rs). Here the spike loader maps units A and B and
@@ -844,7 +1101,7 @@ jobs:
       # prologue, a model unwinder, llvm-readobj) run on every runner in the structural gate's
       # `cargo test`. Debug, as the step above, so it reuses that build.
       - name: SP-Unit Win64 unwind (windows-x64)
-        if: ${{ !cancelled() && matrix.name == 'windows-x64' }}
+        if: ${{ !cancelled() && matrix.job == 'spike gates' && matrix.name == 'windows-x64' }}
         run: cargo test --locked --manifest-path spikes/spike-b/Cargo.toml --test win64_unit -- --nocapture
       # Spike C gate (plan v10 V10-D38; M1 exit items 7 and 10): `gate.sh` with no argument runs
       # structural, am3, deopt, linsolve, diff and spfacts (not `time`, a timing report). The
@@ -853,10 +1110,10 @@ jobs:
       # must run, so a SKIP line fails the step. The GC-stress runs of am3 and deopt must pass (no
       # XFAIL since the deopt entry). Mac a64, cold build: 75 s (M5-P2); diff +40 s, spfacts +3 s.
       - name: v8-v7 checkout (Spike C)
-        if: ${{ !cancelled() && (matrix.name == 'macos-arm64' || matrix.name == 'linux-arm64') }}
+        if: ${{ !cancelled() && matrix.job == 'spike gates' && (matrix.name == 'macos-arm64' || matrix.name == 'linux-arm64') }}
         run: bash scripts/sync-bench.sh bench-v8v7
       - name: Spike C gate
-        if: ${{ !cancelled() && (matrix.name == 'macos-arm64' || matrix.name == 'linux-arm64') }}
+        if: ${{ !cancelled() && matrix.job == 'spike gates' && (matrix.name == 'macos-arm64' || matrix.name == 'linux-arm64') }}
         run: |
           rc=0
           bash spikes/spike-c/gate.sh 2>&1 | tee spike-c-gate.log || rc=$?
@@ -866,7 +1123,7 @@ jobs:
           fi
           exit "$rc"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.job == 'spike gates' }}
         with:
           name: sp-dispatch-gate-${{ matrix.name }}
           path: spikes/sp-dispatch/target/gate/
@@ -877,9 +1134,9 @@ jobs:
       # different CPU models (EPYC 7763 is Zen 3), so the log starts with the runner's CPU model
       # and is kept as an artifact for the H15-Q2 row. It never fails the job.
       - name: SP-Dispatch Zen 3 branchy report (x64)
-        if: ${{ !cancelled() && (matrix.name == 'linux-x64' || matrix.name == 'windows-x64') }}
+        if: ${{ !cancelled() && matrix.job == 'Zen 3 report' }}
         continue-on-error: true
-        timeout-minutes: 15
+        timeout-minutes: 22 # it takes 12 to 15.5 min, and 15 cut it (CI-SPLIT)
         env:
           MATRIX_NAME: ${{ matrix.name }}
         run: |
@@ -899,66 +1156,10 @@ jobs:
           fi
           bash spikes/sp-dispatch/zen3-branchy.sh 2>&1 | tee -a "$log"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() && (matrix.name == 'linux-x64' || matrix.name == 'windows-x64') }}
+        if: ${{ !cancelled() && matrix.job == 'Zen 3 report' }}
         with:
           name: zen3-branchy-${{ matrix.name }}
           path: spikes/sp-dispatch/target/zen3/
-          if-no-files-found: warn
-
-  # M1 exit item 1 (plan v10 V10-D46): do the 8 v8-v7 kernels and Octane-7 run on ep9 with node's
-  # output? tools/bench/cross/kernels.mjs --check runs each of the 15 once on node 24.22.1 (the
-  # oracle) and on the release ep9; exit 1 if one fails or prints other output. Its JSON
-  # (ep9-kernels/v1: commit, tree ids, host target, one row per kernel) is the --kernels input
-  # of `cargo xtask m1-exit` for this target; m1-exit reads the step "kernels" of
-  # bench-run (windows-x64) for the Windows column (tools/xtask/src/m1_exit.rs, item1). Keep the
-  # job and step names. Mac a64 (18 CPUs): release build 34 s (deps warm), kernels 4 s, 15/15.
-  bench-run:
-    name: bench-run (${{ matrix.name }})
-    needs: scope
-    if: ${{ !cancelled() && needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.bench != 'true' && needs.scope.outputs.exit != 'true' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        # The 4 targets, or the 2 of the dispatch input `only` (header).
-        include: ${{ fromJSON(inputs.only == 'windows-x64,linux-x64'
-          && '[{"name":"linux-x64","os":"ubuntu-24.04"}, {"name":"windows-x64","os":"windows-2025"}]'
-          || '[{"name":"macos-arm64","os":"macos-15"}, {"name":"linux-x64","os":"ubuntu-24.04"},
-               {"name":"linux-arm64","os":"ubuntu-24.04-arm"}, {"name":"windows-x64","os":"windows-2025"}]') }}
-    runs-on: ${{ matrix.os }}
-    # Plan v10 section 9.2: 45 for the first run (not measured; est. 12-20 min), then 1.5x.
-    timeout-minutes: 45
-    steps:
-      - run: git config --global core.autocrlf false && git config --global core.longpaths true
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/setup-rust
-      # The release cache of this target, shared with test262 and test262-gc.
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          shared-key: release-${{ matrix.name }}
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '24.22.1'
-      # The benchmark pins, with the test262 job's cache entry (same paths and key). kernels.mjs
-      # reads bench-octane and bench-v8v7; jetstream is synced too, so this job never saves an
-      # entry of that key without it.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            third_party/bench-octane
-            third_party/bench-v8v7
-            third_party/bench-jetstream
-          key: bench-${{ runner.os }}-${{ hashFiles('third_party/bench-octane.commit', 'third_party/bench-v8v7.commit', 'third_party/bench-jetstream.commit', 'third_party/patches/bench-*/**') }}
-      - run: bash scripts/sync-bench.sh bench-octane bench-v8v7 bench-jetstream
-      - run: cargo build --release --locked -p ep9_cli
-      - name: kernels
-        env:
-          EXE: ${{ runner.os == 'Windows' && '.exe' || '' }}
-        run: node tools/bench/cross/kernels.mjs --check "target/release/ep9$EXE" --out kernels.json
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
-        with:
-          name: m1-exit-inputs-kernels-${{ matrix.name }}
-          path: kernels.json
           if-no-files-found: warn
 
   # G2 atom-key gate (W4-KEY-EQ), its own job since M5-P0 (plan v10 V10-D47): in the test262 job
@@ -982,7 +1183,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
+      # The debug dependencies of this target. Only build + test saves them: a save by each job would
+      # push the other entries out (10 GB for the repository).
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: debug-linux-x64
+          save-if: false
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: third_party/test262
@@ -1013,9 +1219,15 @@ jobs:
   # every PR until then. The crates skip what Miri cannot run (the conservative stack scan) and the
   # slow tests (cfg_attr(miri, ignore)). The nightly is the pinned one of the become feature.
   miri:
-    name: Miri (linux-x64)
+    name: Miri (linux-x64, ${{ matrix.lanes }})
     needs: scope
     if: ${{ !cancelled() && needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.bench != 'true' && needs.scope.outputs.exit != 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # The 2 lanes of ep9_url take about half of the time (CI-SPLIT). scripts/miri.sh takes the
+        # same text for both forms, so a new lane is in one of the 2 jobs without a change here.
+        lanes: [ep9_url, all but ep9_url]
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     env:
@@ -1045,7 +1257,7 @@ jobs:
       - name: Miri lane runner self-test (made-up lanes)
         run: bash scripts/miri.sh --self-test
       - name: Miri (5 lanes)
-        run: bash scripts/miri.sh
+        run: bash scripts/miri.sh ${{ matrix.lanes == 'ep9_url' && '--only' || '--skip' }} url
 
   dep-guards:
     name: dependency guards
@@ -1261,20 +1473,31 @@ jobs:
   # entry per target: 10 GB cache limit) and never saves it, so the entry those jobs save keeps
   # the ep9 and ep9-test262 builds. No xtask reads this job.
   release-tests:
-    name: release tests (${{ matrix.name }})
+    name: release tests (${{ matrix.name }}, ${{ join(matrix.parts, ' + ') }})
     needs: scope
     if: ${{ !cancelled() && needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.bench != 'true' && needs.scope.outputs.exit != 'true' }}
     strategy:
       fail-fast: false
       matrix:
-        # The 4 targets, or the 2 of the dispatch input `only` (header).
-        include: ${{ fromJSON(inputs.only == 'windows-x64,linux-x64'
-          && '[{"name":"linux-x64","os":"ubuntu-24.04"}, {"name":"windows-x64","os":"windows-2025"}]'
-          || '[{"name":"macos-arm64","os":"macos-15"}, {"name":"linux-x64","os":"ubuntu-24.04"},
-               {"name":"linux-arm64","os":"ubuntu-24.04-arm"}, {"name":"windows-x64","os":"windows-2025"}]') }}
+        # One row for each job; `only` (header) leaves out the first group. ci-guard.mjs, rule `matrix`:
+        # on each target every part is in exactly one row. ep9_opt takes 3 to 5 min, so it goes with a short row.
+        include: ${{ fromJSON(format('[{0}{1}]', inputs.only != 'windows-x64,linux-x64' && '
+            {"name":"macos-arm64","os":"macos-15","parts":["ep9_vm and ep9_frontend"]},
+            {"name":"macos-arm64","os":"macos-15","parts":["ep9_builtins","ep9_opt"]},
+            {"name":"macos-arm64","os":"macos-15","parts":["ep9_vm with jit","ep9_tier"]},
+            {"name":"linux-arm64","os":"ubuntu-24.04-arm","parts":["ep9_vm and ep9_frontend"]},
+            {"name":"linux-arm64","os":"ubuntu-24.04-arm","parts":["ep9_builtins"]},
+            {"name":"linux-arm64","os":"ubuntu-24.04-arm","parts":["ep9_vm with jit","ep9_tier","ep9_opt"]},' || '', '
+            {"name":"linux-x64","os":"ubuntu-24.04","parts":["ep9_vm and ep9_frontend"]},
+            {"name":"linux-x64","os":"ubuntu-24.04","parts":["ep9_builtins"]},
+            {"name":"linux-x64","os":"ubuntu-24.04","parts":["ep9_vm with jit","ep9_tier","ep9_opt"]},
+            {"name":"windows-x64","os":"windows-2025","parts":["ep9_vm and ep9_frontend"]},
+            {"name":"windows-x64","os":"windows-2025","parts":["ep9_builtins"]},
+            {"name":"windows-x64","os":"windows-2025","parts":["ep9_vm with jit","ep9_opt"]},
+            {"name":"windows-x64","os":"windows-2025","parts":["ep9_tier"]}')) }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 133
-    # Rule 25 (2x): 2x the m10-p0 max 66.4 min (macos-arm64, run 44499084786; RULE25-MARGIN-M10P1), so 133 (was 85 = 1.5 x 56.25, windows-x64, run 44204833743; M6-ORCH-545, -905, -965).
+    # Rule 25: 2x the longest expected time (20 min, macos-arm64; CI-SPLIT), and some room.
+    timeout-minutes: 60
     steps:
       - run: git config --global core.autocrlf false && git config --global core.longpaths true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1283,25 +1506,29 @@ jobs:
         with:
           shared-key: release-${{ matrix.name }}
           save-if: false
-      - name: release tests (ep9_vm, ep9_builtins, ep9_frontend)
-        run: cargo test --release --locked -p ep9_vm -p ep9_frontend --features ep9_vm/fastdiff-hits && cargo test --release --locked -p ep9_builtins --lib --test all && cargo test --release --locked -p ep9_builtins --test all_serial -- --test-threads=1 && cargo test --release --locked -p ep9_builtins --doc # CI-TIME: the test files of ep9_builtins as 2 binaries (2 fat-LTO links, not 1 for each file; crates/ep9_builtins/tests/all.rs); ep9_vm/fastdiff-hits: the dev-dependency of ep9_builtins turned it on for ep9_vm in the one command before
-      # MC-w71-2 (MODES-CHECK-w71, w72): the step above turns no `ep9_vm/jit` on, so its tier
+      - name: release tests (ep9_vm, ep9_frontend)
+        if: ${{ !cancelled() && contains(matrix.parts, 'ep9_vm and ep9_frontend') }}
+        run: cargo test --release --locked -p ep9_vm -p ep9_frontend --features ep9_vm/fastdiff-hits # ep9_vm/fastdiff-hits: the dev-dependency of ep9_builtins turned it on for ep9_vm when all 3 were 1 command
+      - name: release tests (ep9_builtins)
+        if: ${{ !cancelled() && contains(matrix.parts, 'ep9_builtins') }}
+        run: cargo test --release --locked -p ep9_builtins --lib --test all && cargo test --release --locked -p ep9_builtins --test all_serial -- --test-threads=1 && cargo test --release --locked -p ep9_builtins --doc # CI-TIME: the test files of ep9_builtins as 2 binaries (2 fat-LTO links, not 1 for each file; crates/ep9_builtins/tests/all.rs)
+      # MC-w71-2 (MODES-CHECK-w71, w72): the steps above turn no `ep9_vm/jit` on, so its tier
       # hook tests return early (a jitless isolate takes no table: `jit_runs`, ep9_vm
       # src/tests/tier.rs), and the ep9_tier tests run only in the debug build-test job. These 2
       # steps run them in this release profile (fat LTO) with `jit`: the ep9_vm lib tests, then
       # every ep9_tier test target (its default feature is `jit`; the T1 run tests from T1 S4b
-      # PR 4 on). Each is its own cargo run, so the step above keeps its feature set. ep9-arm64
+      # PR 4 on). Each is its own cargo run, so the steps above keep their feature set. ep9-arm64
       # at fcac3a08 (8 jobs, a cold target dir): 202 s and 97 s (the step above: 856 s).
       - name: release tests with jit (ep9_vm lib)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && contains(matrix.parts, 'ep9_vm with jit') }}
         run: cargo test --release --locked -p ep9_vm --features ep9_vm/jit --lib
       - name: release tests with jit (ep9_tier)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && contains(matrix.parts, 'ep9_tier') }}
         run: cargo test --release --locked -p ep9_tier
-      # T2: with `CI` set, a release run compiles 20,000 random functions for both CPUs (about 1 minute); the debug run of
+      # T2: with `CI` set, a release run compiles 20,000 random functions for both CPUs (with its build 3 to 5 min); the debug run of
       # build + test takes 1,000. No other crate links ep9_opt yet.
       - name: release tests (ep9_opt)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && contains(matrix.parts, 'ep9_opt') }}
         run: cargo test --release --locked -p ep9_opt
 
   # The no-jit unit tests (M5-P3-ORCH-15, MODES-CHECK-w21 MC-w21-21; plan v11 section 2.9,
@@ -1322,7 +1549,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
+      # The debug dependencies of this target. Only build + test saves them: a save by each job would
+      # push the other entries out (10 GB for the repository).
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: debug-linux-x64
+          save-if: false
       # The test262 checkout, as in the test262 job: crates/ep9_builtins/tests/object.rs compares
       # its embedded propertyHelper.js lines with the pinned harness and skips without it. No
       # other job that runs the ep9_builtins tests has the checkout.
@@ -1757,58 +1989,89 @@ jobs:
   # build-test keeps the step name that m0-exit and m1-exit read, with ep9_cli and ep9_frontend
   # in it (the nesting tests). No xtask reads this job.
   builtins:
-    name: builtins (${{ matrix.name }})
+    name: crate tests (${{ matrix.name }}, ${{ join(matrix.parts, ' + ') }})
     needs: scope
     if: ${{ !cancelled() && needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.bench != 'true' && needs.scope.outputs.exit != 'true' }}
     strategy:
       fail-fast: false
       matrix:
-        # The 4 targets, or the 2 of the dispatch input `only` (header).
-        include: ${{ fromJSON(inputs.only == 'windows-x64,linux-x64'
-          && '[{"name":"linux-x64","os":"ubuntu-24.04"}, {"name":"windows-x64","os":"windows-2025"}]'
-          || '[{"name":"macos-arm64","os":"macos-15"}, {"name":"linux-x64","os":"ubuntu-24.04"},
-               {"name":"linux-arm64","os":"ubuntu-24.04-arm"}, {"name":"windows-x64","os":"windows-2025"}]') }}
+        # One row for each job; `only` (header) leaves out the first group. ci-guard.mjs, rule `matrix`:
+        # on each target every part is in exactly one row.
+        include: ${{ fromJSON(format('[{0}{1}]', inputs.only != 'windows-x64,linux-x64' && '
+            {"name":"macos-arm64","os":"macos-15","parts":["ep9_builtins","text and numbers","T-A"]},
+            {"name":"macos-arm64","os":"macos-15","parts":["level 0","xtask"]},
+            {"name":"macos-arm64","os":"macos-15","parts":["front end lib","front end tests"]},
+            {"name":"linux-arm64","os":"ubuntu-24.04-arm","parts":["ep9_builtins","text and numbers","T-A"]},
+            {"name":"linux-arm64","os":"ubuntu-24.04-arm","parts":["level 0","xtask"]},
+            {"name":"linux-arm64","os":"ubuntu-24.04-arm","parts":["front end lib","front end tests"]},' || '', '
+            {"name":"linux-x64","os":"ubuntu-24.04","parts":["ep9_builtins","text and numbers","T-A"]},
+            {"name":"linux-x64","os":"ubuntu-24.04","parts":["level 0","xtask"]},
+            {"name":"linux-x64","os":"ubuntu-24.04","parts":["front end lib","front end tests"]},
+            {"name":"windows-x64","os":"windows-2025","parts":["ep9_builtins"]},
+            {"name":"windows-x64","os":"windows-2025","parts":["level 0"]},
+            {"name":"windows-x64","os":"windows-2025","parts":["text and numbers","xtask","T-A"]},
+            {"name":"windows-x64","os":"windows-2025","parts":["front end lib"]},
+            {"name":"windows-x64","os":"windows-2025","parts":["front end tests"]}')) }}
     runs-on: ${{ matrix.os }}
-    # Rule 25 (2x): 2x the m9-p5 max 102.5 min (linux-arm64; RULE25-MARGIN-M10), so 205 (was 155 = 1.5x
-    # 103.1 min, run 44204833743; was 153 = 1.5 x 102 before; other targets <= 95;
-    # M6-ORCH-864, -890, -905, -919, -965; route BUILTINS-TIMEOUT closed at 153 in M9-P3).
-    timeout-minutes: 205
+    # Rule 25: 2x the longest expected time (20 min, linux-x64; CI-SPLIT), and some room.
+    timeout-minutes: 60
     steps:
       # Windows: keep LF in our files, allow long paths (as build-test).
       - run: git config --global core.autocrlf false && git config --global core.longpaths true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
+      # The debug dependencies of this target. Only build + test saves them: a save by each job would
+      # push the other entries out (10 GB for the repository).
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-      # The node of build-test: the xtask tests ran there until CI-TIME.
+        with:
+          shared-key: debug-${{ matrix.name }}
+          save-if: false
+      # The node of build-test: the tests of this job ran there before.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24.22.1'
       - name: ep9_builtins tests (debug)
+        if: ${{ !cancelled() && contains(matrix.parts, 'ep9_builtins') }}
         run: cargo --config .github/ci-debug-fast.toml test -p ep9_builtins --features ep9_vm/jit --locked
+      # The crates of text and numbers, from build + test (CI-SPLIT): 43 of its 161 test binaries. The
+      # profile is that of build + test, and the 2 features give them the ep9_vm that they had there.
+      - name: ep9_intl, ep9_temporal, ep9_bigint, ep9_rx1 tests (debug)
+        if: ${{ !cancelled() && contains(matrix.parts, 'text and numbers') }}
+        run: cargo --config .github/ci-debug-fast.toml test -p ep9_intl -p ep9_temporal --features ep9_vm/jit,ep9_vm/fastdiff-hits --locked && cargo --config .github/ci-debug-fast.toml test -p ep9_bigint -p ep9_rx1 --locked
       # What the fast profile takes away from opt-level 0, put back here (CI-TIME). At level 0 each
       # local of the engine has a stack slot, so the conservative stack scan sees other words than
       # in an optimized build, and the words depend on the ABI too. So the whole ep9_vm lib and all
       # of ep9_heap run at level 0 on each target (the lib: about 12 min on windows-x64, 10 on
       # macos-arm64). The features are those of the build-test test step. These run at level 0 too,
-      # in other jobs: ep9_frontend and the spike-native tests (build-test), ep9_cli and ep9_unit
+      # in other steps: ep9_frontend (below), the spike-native tests (build-test), ep9_cli and ep9_unit
       # (the feature matrix). ci-guard.mjs fails when this step changes.
       - name: opt-level 0, the ep9_vm lib and ep9_heap
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && contains(matrix.parts, 'level 0') }}
         run: cargo test --locked -p ep9_vm --features jit,fastdiff-hits --lib && cargo test --locked -p ep9_heap
       # From build-test (CI-TIME), for its wall time.
       - name: xtask tests
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && contains(matrix.parts, 'xtask') }}
         run: cargo test --locked -p xtask
       # T-A and T-D (H01 B2), the debug half, on this target: the parse stack per pre-scan unit of
       # every FORMS row ("T-A worst" gives PARSE_PER_UNIT, stack.rs), and at the pre-scan cap. At
       # opt-level 0: the numbers are for those frames. The release half: the test262 job.
       - name: T-A measure_forms (debug)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && contains(matrix.parts, 'T-A') }}
         run: |
           rc=0
           cargo test --locked -p ep9_frontend --lib probe::measure_forms -- --ignored --exact --nocapture probe::parse_stack_at_the_cap 2>&1 | tee t-a.log || rc=$?
           grep '^T-[AD] ' t-a.log | tee -a "$GITHUB_STEP_SUMMARY"
           exit "$rc"
+      # All tests of ep9_frontend, from build + test (CI-SPLIT): its stack and depth tests take 15 to
+      # 19 min at opt-level 0 (the fast profile leaves this crate at 0). The lib has 4 of the 5 slow
+      # tests, tests/stack_holes.rs the others. `cargo xtask m0-exit` and `m1-exit` read the first
+      # step (the depth_tests on windows-x64), so its name and its part stay.
+      - name: ep9_frontend lib tests (debug)
+        if: ${{ !cancelled() && contains(matrix.parts, 'front end lib') }}
+        run: cargo --config .github/ci-debug-fast.toml test --locked -p ep9_frontend --lib && cargo --config .github/ci-debug-fast.toml test --locked -p ep9_frontend --doc
+      - name: ep9_frontend integration tests (debug)
+        if: ${{ !cancelled() && contains(matrix.parts, 'front end tests') }}
+        run: cargo --config .github/ci-debug-fast.toml test --locked -p ep9_frontend --test '*' --bins --examples
 
   # Lane L5 stage 1 (H40; RT-SKEL): crates/ep9_rt, a root member since the join (stage 6; DL
   # RT-JOIN). build-test builds it and leaves its tests out (the GC-stress runs are long). Its fmt,
@@ -1820,17 +2083,18 @@ jobs:
   # slowest leg. The commands are those of the one job before; each runs in exactly one leg (the
   # run.rs test of ep9_cli, `ep9 run` against ep9rt, runs in all 3, each in its own form):
   #   debug ..... fmt, clippy, rustdoc, cargo test; rt-guards.mjs and gc-lint (linux-x64 only);
-  #               the cold.mjs tests
+  #               the cold.mjs tests; since CI-SPLIT the 3 crates ep9_inspector, ep9_url and ep9_http
   #   jitless ... clippy and cargo test with --no-default-features
-  #   release ... cargo test --release; ep9_inspector (fmt, clippy, rustdoc, tests in debug and
+  #   release ... cargo test --release, the URLPattern cases. The 3 crates in the debug leg:
+  #               ep9_inspector (fmt, clippy, rustdoc, tests in debug and
   #               release); ep9_url (the ada-url sync, the Unicode 17.0.0 files, fmt, clippy,
   #               rustdoc, tests in debug and release; 2 wasm32 builds and twin tests on linux-x64);
   #               ep9_http (fmt, clippy, rustdoc, tests in debug and release; R40 W4-3)
+  #   release run  windows-x64 only: `ep9 run` in release (the other targets: in the leg release)
   # Why: in run 47824949498 the debug e2e test programs_pass_under_gc_stress took 4175 s on
   # windows-x64 (M), and the one job ran it twice (default features, then --no-default-features),
   # so rt (windows-x64) hit its 150 min timeout. Every leg has all the set-up steps (node too: the
-  # e2e tests of all 3 legs and the ep9_inspector CDP test run it) and its own rust-cache entry
-  # (key: the leg; the default key has the job id and the OS, not the leg). A failed step stops the
+  # e2e tests of all 3 legs and the ep9_inspector CDP test run it). A failed step stops the
   # later steps of its own leg only; the `!cancelled()` steps still run, as before.
   rt:
     name: rt (${{ matrix.target.name }}, ${{ matrix.leg }})
@@ -1864,6 +2128,11 @@ jobs:
             timeout: 151
           - leg: release
             timeout: 60
+          # windows-x64 only (CI-SPLIT): there the release leg took 25 to 30 min, so the `ep9 run` of the
+          # release has a job of its own. It builds ep9rt again; on the other targets the leg has it.
+          - leg: release run
+            timeout: 45
+            target: { name: windows-x64, os: windows-2025 }
     runs-on: ${{ matrix.target.os }}
     # The value of the leg (rule 25; the matrix above).
     timeout-minutes: ${{ matrix.timeout }}
@@ -1872,10 +2141,11 @@ jobs:
       - run: git config --global core.autocrlf false && git config --global core.longpaths true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
-      # One cache entry per leg (RT-CI-LEGS), so the 3 legs of one OS do not share one entry.
+      # Read only (CI-SPLIT): the debug cache is saved by build + test, the release cache by test262.
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
-          key: ${{ matrix.leg }}
+          shared-key: ${{ startsWith(matrix.leg, 'release') && 'release' || 'debug' }}-${{ matrix.target.name }}
+          save-if: false
       # The e2e test checks every expected output against node, the comparator of build-test.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -1918,15 +2188,16 @@ jobs:
         run: cargo test --locked -p ep9_rt --release
       # The release `ep9 run` (fat LTO, panic = "abort": the form that ships) is tested only here.
       # It is one more fat-LTO link: read the leg time again on the first run (rule 25).
-      - if: ${{ matrix.leg == 'release' }}
+      # The build line makes ep9rt in the leg `release run`; in the leg release it finds it built.
+      - if: ${{ matrix.leg == 'release run' || (matrix.leg == 'release' && matrix.target.name != 'windows-x64') }}
         env: { EP9_RT_BIN: target/release/ep9rt }
-        run: cargo test --locked -p ep9_cli --release --test run -- --include-ignored
+        run: cargo build --locked -p ep9_rt --release --bins && cargo test --locked -p ep9_cli --release --test run -- --include-ignored
       # crates/ep9_inspector (lane L4 item C2-a): its own workspace, so the root
       # Cargo.lock does not change. The session model tests, and the self-test of the scripted
       # CDP harness tools/cdp: it drives node 24.22.1 --inspect-brk (set up above) through the
       # M4 exit 5 scripts and checks the goldens. Both test runs also run cdp.test.mjs.
       - name: ep9_inspector (fmt, clippy, rustdoc, tests in debug and release)
-        if: ${{ !cancelled() && matrix.leg == 'release' }}
+        if: ${{ !cancelled() && matrix.leg == 'debug' }}
         run: |
           cargo fmt --manifest-path crates/ep9_inspector/Cargo.toml --check
           cargo clippy --manifest-path crates/ep9_inspector/Cargo.toml --locked --target-dir target --all-targets -- -D warnings
@@ -1938,16 +2209,16 @@ jobs:
       # git-ignored checkout third_party/ada-url (scripts/sync-ada-url.sh, pin
       # third_party/ada-url.commit), keyed by the pin as the test262 checkout; with
       # EP9_URL_REQUIRE_ADA=1 a missing checkout fails the tests (a local run prints a skip line).
-      # The leg time is read again on the first run with these steps (rule 25; the release leg
-      # limit above is 30 min).
+      # In the debug leg since CI-SPLIT, for the wall time of the release leg. The checkout is there in
+      # the release leg too: the URLPattern step below reads it.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: ${{ !cancelled() && matrix.leg == 'release' }}
+        if: ${{ !cancelled() && (matrix.leg == 'debug' || matrix.leg == 'release') }}
         with:
           path: third_party/ada-url
           key: ada-url-${{ runner.os }}-${{ hashFiles('third_party/ada-url.commit', 'third_party/patches/ada-url/**') }}
       # One retry: the fetch is the only network step (a failed fetch leaves no stamp).
       - name: Sync third_party/ada-url
-        if: ${{ !cancelled() && matrix.leg == 'release' }}
+        if: ${{ !cancelled() && (matrix.leg == 'debug' || matrix.leg == 'release') }}
         run: |
           bash scripts/sync-ada-url.sh || {
             echo "::warning::scripts/sync-ada-url.sh failed; one retry in 20 s"
@@ -1959,7 +2230,7 @@ jobs:
       # of the ep9_url tests (R38 section 9.2, oracle 2), read through EP9_URL_UCD_DIR; with
       # EP9_URL_REQUIRE_ADA=1 a missing file fails that test. One retry, as the sync above.
       - name: Fetch the Unicode 17.0.0 files of ep9_url
-        if: ${{ !cancelled() && matrix.leg == 'release' }}
+        if: ${{ !cancelled() && matrix.leg == 'debug' }}
         run: |
           bash crates/ep9_url/data/fetch-ucd.sh "$RUNNER_TEMP/ucd" || {
             echo "::warning::fetch-ucd.sh failed; one retry in 20 s"
@@ -1967,7 +2238,7 @@ jobs:
             bash crates/ep9_url/data/fetch-ucd.sh "$RUNNER_TEMP/ucd"
           }
       - name: ep9_url (fmt, clippy, rustdoc, tests in debug and release)
-        if: ${{ !cancelled() && matrix.leg == 'release' }}
+        if: ${{ !cancelled() && matrix.leg == 'debug' }}
         env:
           EP9_URL_REQUIRE_ADA: '1'
           EP9_URL_UCD_DIR: ${{ runner.temp }}/ucd
@@ -1980,7 +2251,7 @@ jobs:
       # crates/ep9_http (R40 W4-3): a root member with 1 dependency (httparse =1.10.1), as
       # ep9_url; its tests run here only. They read no file at run time.
       - name: ep9_http (fmt, clippy, rustdoc, tests in debug and release)
-        if: ${{ !cancelled() && matrix.leg == 'release' }}
+        if: ${{ !cancelled() && matrix.leg == 'debug' }}
         run: |
           cargo fmt -p ep9_http --check
           cargo clippy --locked -p ep9_http --all-targets -- -D warnings
@@ -2003,7 +2274,7 @@ jobs:
       # holds that the build picks none. Their own target dirs, so the RUSTFLAGS of a build do not
       # touch the leg's cache.
       - name: ep9_url wasm32 builds and twin tests (simd128 off and on)
-        if: ${{ !cancelled() && matrix.leg == 'release' && matrix.target.name == 'linux-x64' }}
+        if: ${{ !cancelled() && matrix.leg == 'debug' && matrix.target.name == 'linux-x64' }}
         run: |
           rustup target add wasm32-unknown-unknown wasm32-wasip1
           for tf in -simd128 +simd128; do
@@ -2013,51 +2284,6 @@ jobs:
             CARGO_TARGET_WASM32_WASIP1_RUNNER="node $GITHUB_WORKSPACE/crates/ep9_url/data/wasi-run.mjs" \
               cargo test --locked -p ep9_url --target wasm32-wasip1 --target-dir "$RUNNER_TEMP/url-wasi$tf" --release --lib -- simd::
           done
-
-  # R39 ticket A-4 (TC-5, the build half): tools/rolldown-plugin-ep9, the Rolldown plugin that makes
-  # one ep9c bytecode unit for each output chunk (its README). scripts/sync-rolldown.sh fetches the
-  # Rolldown pin (tools/rolldown-plugin-ep9/pins.txt: each tarball by its sha512, into
-  # third_party/rolldown-npm); scripts/rolldown-plugin-test.sh runs T1 (the plugin logic with a fake
-  # runner), T2 (the debug ep9c; the pinned app: 4 chunks, 4 units, ep9c inspect says load for each)
-  # and T3 (the debug ep9; the app from its units). The release form runs in the VM queue only (fat LTO for each
-  # target). Its own job at the end of the file: a registry outage turns no other job red, and no
-  # line above moves (adr-lint part 4 reads cited lines of this file). It adds 4 jobs: 84 (the
-  # header count, :57 and :87, changed in place; tags on a head with this job and the rx1 job use
-  # tag.sh --count 85). Timeout: a first value (rule 25: after the first full run, 2x the longest leg).
-  rolldown-plugin:
-    name: rolldown plugin (${{ matrix.name }})
-    needs: scope
-    if: ${{ !cancelled() && needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.bench != 'true' && needs.scope.outputs.exit != 'true' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        # The 4 targets, or the 2 of the dispatch input `only` (header).
-        include: ${{ fromJSON(inputs.only == 'windows-x64,linux-x64'
-          && '[{"name":"linux-x64","os":"ubuntu-24.04"}, {"name":"windows-x64","os":"windows-2025"}]'
-          || '[{"name":"macos-arm64","os":"macos-15"}, {"name":"linux-x64","os":"ubuntu-24.04"},
-               {"name":"linux-arm64","os":"ubuntu-24.04-arm"}, {"name":"windows-x64","os":"windows-2025"}]') }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    steps:
-      - run: git config --global core.autocrlf false && git config --global core.longpaths true
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/setup-rust
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '24.22.1'
-      # One retry: the fetch is the only network step (a failed fetch leaves no stamp).
-      - name: Sync third_party/rolldown-npm
-        shell: bash
-        run: |
-          bash scripts/sync-rolldown.sh || {
-            echo "::warning::scripts/sync-rolldown.sh failed; one retry in 20 s"
-            sleep 20
-            bash scripts/sync-rolldown.sh
-          }
-      - name: rolldown-plugin-ep9 tests (T1, the debug ep9c, T2, the debug ep9, T3)
-        shell: bash
-        run: bash scripts/rolldown-plugin-test.sh
 
   # RX1 step 5 PR 2 (H27; the ep9_vm feature `rx1`): RX1 (crates/ep9_rx1, the irregexp port) as
   # the RegExp backend, a default feature of ep9_vm since the RX switch (H27; dep-guards check
@@ -2069,28 +2295,43 @@ jobs:
   # (That was before the RX switch: the default build now runs them on RX1.) Rule 25: no time yet
   # (est. 70-100 min: PR 2's steps 30-45, the PR 3 corpus checks, the RX0 builds), so 150.
   rx1:
-    name: rx1 (linux-x64)
+    name: rx1 (linux-x64, ${{ matrix.part }})
     needs: scope
     if: ${{ !cancelled() && needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.bench != 'true' && needs.scope.outputs.exit != 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # The steps of the debug profile (and clippy, rustdoc) and those of the release profile
+        # (CI-SPLIT). Each step but the set-up names its part in `if` (ci-guard.mjs, rule `matrix`).
+        part: [debug, release]
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: ${{ matrix.part }}-linux-x64
+          save-if: false
       - name: clippy with rx1 (ep9_vm, ep9_builtins)
+        if: ${{ !cancelled() && matrix.part == 'debug' }}
         run: cargo clippy --locked -p ep9_vm -p ep9_builtins --features ep9_vm/rx1 --all-targets -- -D warnings
       - name: clippy with rx1 and rx0 (ep9_vm, ep9_builtins)
+        if: ${{ !cancelled() && matrix.part == 'debug' }}
         run: cargo clippy --locked -p ep9_vm -p ep9_builtins --features ep9_vm/rx1,ep9_vm/rx0 --all-targets -- -D warnings
       - name: rustdoc with rx1 (ep9_vm)
+        if: ${{ !cancelled() && matrix.part == 'debug' }}
         run: cargo doc --locked -p ep9_vm --features rx1 --no-deps --document-private-items
         env:
           RUSTDOCFLAGS: -D warnings
       - name: ep9_vm RegExp tests with rx1 (debug)
+        if: ${{ !cancelled() && matrix.part == 'debug' }}
         run: cargo test --locked -p ep9_vm --features rx1 --lib regexp
       - name: ep9_vm RegExp tests with rx1 (release)
+        if: ${{ !cancelled() && matrix.part == 'release' }}
         run: cargo test --locked --release -p ep9_vm --features rx1 --lib regexp
       - name: ep9_builtins RegExp and String tests with rx1 (debug)
+        if: ${{ !cancelled() && matrix.part == 'debug' }}
         run: cargo test --locked -p ep9_builtins --features ep9_vm/rx1 --test regexp --test regexp_glue --test string
       # RX1 step 5 PR 3, the L4 corpus checks (plan section 4.5): RX0 against RX1 on the test262
       # RegExp dirs, on V8's mjsunit RegExp files and on the regexps of both. Each step below runs
@@ -2109,7 +2350,7 @@ jobs:
         with:
           node-version: '24.22.1'
       - name: rx-compare tests
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'debug' }}
         timeout-minutes: 5
         run: node --test .github/scripts/rx-compare.test.mjs
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -2137,31 +2378,31 @@ jobs:
             bash scripts/sync-v8-mjsunit.sh
           }
       - name: RX0 against RX1 on the test262 and mjsunit regexps (release)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'release' }}
         timeout-minutes: 20
         run: cargo test --locked --release -p ep9_vm --features rx1 --lib differential_test262 -- --ignored --nocapture
       - name: ep9_rx1 interpreter against its runner on the test262 regexps (release)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'release' }}
         timeout-minutes: 20
         run: cargo test --locked --release -p ep9_rx1 --lib interpreter_matches_the_runner_on_the_test262_pairs -- --ignored --nocapture
       - name: mjsunit RegExp files with RX1 (debug)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'debug' }}
         timeout-minutes: 20
         run: cargo test --locked -p ep9_builtins --features ep9_vm/rx1 --test rx_mjsunit -- --include-ignored --nocapture
       - name: mjsunit RegExp files with RX0 (debug)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'debug' }}
         timeout-minutes: 30
         run: cargo test --locked -p ep9_builtins --features ep9_vm/rx0 --test rx_mjsunit -- --ignored --nocapture
       # The two release builds of the test262 runner first, so each rx-compare run only links
       # its binary again before it runs (about 70 s on the VM).
       - name: Build the test262 runner, RX0 and RX1 (release)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'release' }}
         timeout-minutes: 60
         run: |
           cargo build --release --locked -p ep9_test262 --features ep9_vm/rx0
           cargo build --release --locked -p ep9_test262 --features ep9_vm/rx1
       - name: test262 RegExp dirs, RX0 against RX1 (rx-compare)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'release' }}
         timeout-minutes: 50
         run: node .github/scripts/rx-compare.mjs --run --timeout-s 1200 --md "$GITHUB_STEP_SUMMARY"
       # The two exec summaries (each file that did not pass, with its cause).
