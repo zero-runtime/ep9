@@ -39,6 +39,7 @@ pub mod barrier;
 mod cell;
 #[cfg(not(miri))]
 mod css;
+mod diag;
 mod heap;
 pub mod layout;
 mod memory;

@@ -582,6 +582,20 @@ impl<'h> Tracer<'h> {
         self.stack.push(c);
     }
 
+    /// Diagnosis: the cell that holds `a`.
+    pub(crate) fn cell_note(&self, a: usize) -> String {
+        match find_cell(self.mem, self.kinds, a) {
+            None => "none".into(),
+            Some(c) => format!(
+                "cell(start{:+},kind={:?},marked={})",
+                a as isize - c.addr() as isize,
+                // SAFETY: a cell start of this heap.
+                unsafe { c.header() }.kind(),
+                is_marked(self.mem, c.addr()),
+            ),
+        }
+    }
+
     /// Conservative candidate `word` (with the end rule: `word - 1` too). Returns the newly
     /// marked cells through `log`.
     pub(crate) fn mark_conservative(&mut self, word: usize, mut log: Option<&mut Vec<CellPtr>>) {

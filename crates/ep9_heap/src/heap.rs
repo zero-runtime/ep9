@@ -1142,12 +1142,15 @@ impl Heap {
                     // SAFETY: `sp` comes from the spill trampoline on this thread, so
                     // [sp, stack high) is the live, readable part of this thread's stack.
                     unsafe {
-                        crate::css::scan_range(
+                        match crate::diag::level() {
+                            0 => crate::css::scan_range(
                             &mut t,
                             sp,
                             inner.stack.high,
                             record.then_some(&mut log),
-                        )
+                        ),
+                            _ => 0,
+                        }
                     }
                 }
                 #[cfg(miri)]
@@ -1177,6 +1180,14 @@ impl Heap {
             }
             clock.enter(crate::phase::GcPhase::Mark);
             t.drain_to_fixpoint();
+            #[cfg(not(miri))]
+            if let Scan::Stack(sp) = scan
+                && crate::diag::level() == 2
+            {
+                // SAFETY: as for the scan above.
+                unsafe { crate::diag::scan(&mut t, sp, inner.stack.high, inner.stats.collections + 1, minor) };
+                t.drain_to_fixpoint();
+            }
             clock.enter(crate::phase::GcPhase::Weak);
             let mut weak_cleared = t.clear_weak_slots();
             let marked_cells = t.marked_cells;
