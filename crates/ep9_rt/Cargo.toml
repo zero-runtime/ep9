@@ -35,7 +35,7 @@ ep9_heap = { path = "../ep9_heap" }
 ep9_http = { path = "../ep9_http" }
 ep9_url = { path = "../ep9_url" }
 ep9_vm = { path = "../ep9_vm" }
-oxc_resolver = "=11.24.3"
+oxc_resolver = "=11.25.0"
 tokio = { version = "=1.54.2", features = ["net", "rt", "time"] }
 
 [features]

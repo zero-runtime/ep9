@@ -611,3 +611,65 @@ fn a_parse_above_the_limit_is_refused_before_the_work() {
         n.get()
     );
 }
+
+/// `n` digits: 1 at the top, every other one 0 or all ones (splitmix64, the low bit).
+fn zeros_and_ones(seed: u64, n: usize) -> Big {
+    let mut s = seed;
+    let mut digits: Vec<u64> = (1..n)
+        .map(|_| {
+            s = s.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let z = (s ^ (s >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            let z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            if (z ^ (z >> 31)) & 1 == 1 {
+                u64::MAX
+            } else {
+                0
+            }
+        })
+        .collect();
+    digits.push(1);
+    Big::from_parts(false, digits)
+}
+
+/// The prime 2^64 - 59, and a magnitude modulo that prime.
+const PRIME: u128 = 0xFFFF_FFFF_FFFF_FFC5;
+fn residue(x: &Big) -> u128 {
+    (x.digits.iter().rev()).fold(0, |r, d| ((r << 64) | u128::from(*d)) % PRIME)
+}
+
+#[test]
+fn large_products_lose_no_carry() {
+    // dashu 0.6.2 lost carries in its transform products, from 4096 digits on (fixed in 0.6.3).
+    // Long runs of ones make long carries: at 4096 and 6000 digits each check below fails there.
+    // 0.6.4 has other transform products, from 2500 digits on.
+    for n in [2500usize, 4096, 6000] {
+        for seed in 1..=3 {
+            let (x, y) = (zeros_and_ones(seed, n), zeros_and_ones(seed + 100, n));
+            let long = zeros_and_ones(seed + 200, 3 * n);
+            let (rx, ry) = (residue(&x), residue(&y));
+            let xx = rx * rx % PRIME;
+            let mul = |a: &Big, b: &Big| residue(&b::mul(a.view(), b.view()).unwrap());
+            assert_eq!(mul(&x, &x), xx, "x * x, {n} digits, seed {seed}");
+            let sq = pow(x.view(), big(2).view()).unwrap();
+            assert_eq!(residue(&sq), xx, "x ** 2, {n} digits, seed {seed}");
+            assert_eq!(mul(&x, &y), rx * ry % PRIME, "{n} digits, seed {seed}");
+            let want = rx * residue(&long) % PRIME;
+            assert_eq!(mul(&x, &long), want, "{n} x 3 * {n} digits, seed {seed}");
+        }
+    }
+}
+
+#[test]
+fn large_divisions_give_the_exact_quotient_and_remainder() {
+    // A division multiplies, too: with dashu 0.6.2 the first remainder and the second quotient
+    // are wrong.
+    for (n, seed) in [(10_000usize, 6), (16_384, 10)] {
+        let (x, y) = (zeros_and_ones(seed, n), zeros_and_ones(seed + 100, n / 2));
+        let q = b::div_trunc(x.view(), y.view()).unwrap();
+        let r = b::rem_trunc(x.view(), y.view()).unwrap();
+        assert_eq!(b::cmp(r.view(), y.view()), Ordering::Less);
+        assert!(!r.neg, "{n} digits, seed {seed}");
+        let back = (residue(&q) * residue(&y) % PRIME + residue(&r)) % PRIME;
+        assert_eq!(back, residue(&x), "{n} digits, seed {seed}");
+    }
+}
