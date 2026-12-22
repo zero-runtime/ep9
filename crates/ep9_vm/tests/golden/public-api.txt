@@ -497,10 +497,12 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn set_with_receiver(&mut self, impl core::conv
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn shared_array_buffer_block(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<SharedBlockRef>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn shared_array_buffer_grow(&mut self, impl core::convert::Into<Local<'s>>, u64) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn slot(&mut self, impl core::convert::Into<Local<'s>>, ObjectClass, usize) -> ep9_value::JsResult<Local<'s>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn string_ascii_case(&mut self, impl core::convert::Into<Local<'s, JsString>>, bool) -> core::option::Option<Local<'s, JsString>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn string_concat(&mut self, impl core::convert::Into<Local<'s, JsString>>, impl core::convert::Into<Local<'s, JsString>>) -> ep9_value::JsResult<Local<'s, JsString>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn string_index_of(&mut self, impl core::convert::Into<Local<'s, JsString>>, impl core::convert::Into<Local<'s, JsString>>, usize) -> ep9_value::JsResult<core::option::Option<usize>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn string_last_index_of(&mut self, impl core::convert::Into<Local<'s, JsString>>, impl core::convert::Into<Local<'s, JsString>>, usize) -> ep9_value::JsResult<core::option::Option<usize>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn string_len(&self, impl core::convert::Into<Local<'s, JsString>>) -> usize
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn string_of_unit(&mut self, u16) -> Local<'s, JsString>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn string_splice(&mut self, impl core::convert::Into<Local<'s, JsString>>, &[(u32, u32)], &[Local<'s, JsString>]) -> ep9_value::JsResult<Local<'s, JsString>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn substring(&mut self, impl core::convert::Into<Local<'s, JsString>>, usize, usize) -> ep9_value::JsResult<Local<'s, JsString>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn symbol_description(&self, Local<'s, JsSymbol>) -> Local<'s>

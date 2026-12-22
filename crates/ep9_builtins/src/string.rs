@@ -400,6 +400,11 @@ fn from_char_code<'s>(
     args: Args<'s>,
     _new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
+    // One code unit (most calls): the same steps with no buffer.
+    if args.len() == 1 {
+        let unit = cx.to_uint32(args.get(0))? as u16;
+        return Ok(cx.string_of_unit(unit).value());
+    }
     // 1. Let result be the empty String.
     // (code units are plain u16: no list of Locals is needed)
     let mut result = Vec::with_capacity(args.len());

@@ -21,8 +21,9 @@
 //!
 //! Splitting at a lone surrogate keeps Final_Sigma exact: a surrogate code point is neither
 //! Cased nor Case_Ignorable (General_Category Cs), so the context of a Σ never reaches past
-//! one, and std sees the end of a run where the context stops. An ASCII string maps with no
-//! copy through `String`.
+//! one, and std sees the end of a run where the context stops. A one-byte string of ASCII only
+//! maps in the VM (`Cx::string_ascii_case`): no copy into Rust, and the string itself when no
+//! letter changes.
 
 use ep9_intl::casemap::{self, TargetCase};
 use ep9_vm::{Args, Cx, JsResult, Local};
@@ -81,6 +82,10 @@ fn convert<'s>(cx: &mut Cx<'s>, this: Local<'s>, case: Case, name: &str) -> JsRe
     // 1. Let O be ? RequireObjectCoercible(this value).
     // 2. Let S be ? ToString(O).
     let s = this_string(cx, this, name)?;
+    // (ASCII text: the same mapping with no copy into Rust)
+    if let Some(mapped) = cx.string_ascii_case(s, matches!(case, Case::Upper)) {
+        return Ok(mapped.value());
+    }
     // 3. Let sText be StringToCodePoints(S).
     // 4. Let lowerText be toLowercase(sText) (toUppercase(sText)) according to the Unicode
     //    Default Case Conversion algorithm.

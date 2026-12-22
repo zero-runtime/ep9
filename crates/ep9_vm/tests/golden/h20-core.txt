@@ -1057,3 +1057,5 @@ abi: impl<'s> Cx<'s> :: pub fn dense_items(&self, impl Into<Local<'s>>, u64, &mu
 abi: impl<'s> Cx<'s> :: pub fn own_data_fields(&self, impl Into<Local<'s, JsObject>>, &mut [(Local<'s, JsKey>, Local<'s>)]) -> Option<usize>
 abi: impl<'s> Cx<'s> :: pub fn read_buffer_bytes(&mut self, impl Into<Local<'s>>, u64, u64, &mut Vec<u8>) -> JsResult<()>
 abi: impl<'s> Cx<'s> :: pub fn write_buffer_bytes(&mut self, impl Into<Local<'s>>, u64, &[u8]) -> JsResult<()>
+abi: impl<'s> Cx<'s> :: pub fn string_ascii_case(&mut self, impl Into<Local<'s, JsString>>, bool) -> Option<Local<'s, JsString>>
+abi: impl<'s> Cx<'s> :: pub fn string_of_unit(&mut self, u16) -> Local<'s, JsString>

@@ -2039,3 +2039,117 @@ fn substring_of_one_latin1_unit_reuses_single_char_atom() {
         atoms::verify(&iso.rt).unwrap();
     }
 }
+
+// ---- short text: concat, order, case, one unit (the byte paths) --------------------------------
+
+/// The code units of the string `b`.
+fn units_of(b: u64) -> Vec<u16> {
+    string::with_text(b, |t| t.to_utf16())
+}
+
+#[test]
+fn a_short_concat_has_the_units_of_both_parts() {
+    let iso = stressed();
+    let rt = &*iso.rt;
+    // One-byte text with units above 0x7F too, and two-byte text.
+    let one: Vec<u16> = (0..12).map(|i| 0xF9 + i % 7).collect();
+    let two: Vec<u16> = (0..12).map(|i| 0x0FFE + i).collect();
+    for la in 0..=12 {
+        for lb in 0..=12 {
+            for (x, y) in [(&one, &one), (&one, &two), (&two, &one), (&two, &two)] {
+                let a = string::new_string_utf16(rt, &x[..la]);
+                let b = string::new_string_utf16(rt, &y[12 - lb..]);
+                let c = string::concat(rt, a, b).expect("short");
+                let want = [&x[..la], &y[12 - lb..]].concat();
+                assert_eq!(units_of(c), want, "{la} + {lb}");
+                if la > 0 && lb > 0 && la + lb < string::MIN_CONS_LENGTH {
+                    let wide = want.iter().any(|&u| u > 0xFF);
+                    assert_eq!(kinds::cell_kind(c), if wide { 2 } else { 1 }, "{la} + {lb}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn text_order_and_rust_text_equal_the_unit_loops() {
+    let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+    let mut texts: Vec<Vec<u16>> = vec![vec![], vec![0xC3, 0xA9], vec![0xD800], vec![0x100]];
+    for _ in 0..160 {
+        let n = rng.next() as usize % 20;
+        let top = [2, 0x80, 0x100, 0x1_0000][rng.next() as usize % 4];
+        texts.push((0..n).map(|_| (rng.next() % top) as u16).collect());
+    }
+    // Each text in each encoding that holds it.
+    let narrow: Vec<Option<Vec<u8>>> = texts
+        .iter()
+        .map(|t| t.iter().map(|&u| u8::try_from(u).ok()).collect())
+        .collect();
+    let forms = |i: usize| {
+        narrow[i]
+            .as_deref()
+            .map(JsStr::Latin1)
+            .into_iter()
+            .chain([JsStr::Utf16(&texts[i])])
+    };
+    for (i, a) in texts.iter().enumerate() {
+        for x in forms(i) {
+            assert_eq!(x.to_string_lossy(), String::from_utf16_lossy(a));
+            for (j, b) in texts.iter().enumerate() {
+                for y in forms(j) {
+                    assert_eq!(x.cmp(&y), a.cmp(b), "{a:x?} {b:x?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn ascii_case_maps_ascii_text_only_and_keeps_the_same_string() {
+    let mut iso = stressed();
+    iso.with_cx(|cx| {
+        let all: String = (0..128u8).map(char::from).collect();
+        for n in (0..=128).chain([1, 1]) {
+            for at in [0, 128 - n] {
+                let text = &all[at..at + n];
+                let s = cx.new_string(text)?;
+                let (l, u) = (
+                    cx.string_ascii_case(s, false).expect("ASCII"),
+                    cx.string_ascii_case(s, true).expect("ASCII"),
+                );
+                assert_eq!(cx.to_rust_string(l)?, text.to_ascii_lowercase());
+                assert_eq!(cx.to_rust_string(u)?, text.to_ascii_uppercase());
+                assert_eq!(l.bits() == s.bits(), text.to_ascii_lowercase() == text);
+                assert_eq!(u.bits() == s.bits(), text.to_ascii_uppercase() == text);
+            }
+        }
+        // A rope.
+        let (a, b) = (cx.new_string("Hello, ")?, cx.new_string("World and all")?);
+        let rope = cx.string_concat(a, b)?;
+        let up = cx.string_ascii_case(rope, true).expect("ASCII");
+        assert_eq!(cx.to_rust_string(up)?, "HELLO, WORLD AND ALL");
+        for text in ["\u{80}", "abc\u{e9}", "\u{4e2d}", "ABCDEFGHIJKLMNOP\u{ff}"] {
+            let s = cx.new_string(text)?;
+            assert!(cx.string_ascii_case(s, false).is_none(), "{text:?}");
+            assert!(cx.string_ascii_case(s, true).is_none(), "{text:?}");
+        }
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn string_of_unit_is_the_string_of_the_unit() {
+    let mut iso = stressed();
+    iso.with_cx(|cx| {
+        for unit in [0, 0x41, 0x7F, 0x80, 0xFF, 0x100, 0xD800, 0xDFFF, 0xFFFF] {
+            let s = cx.string_of_unit(unit);
+            assert_eq!(units_of(s.bits()), [unit]);
+            // A Latin-1 unit has one cell.
+            let again = cx.string_of_unit(unit);
+            assert_eq!(again.bits() == s.bits(), unit <= 0xFF, "{unit:#x}");
+        }
+        Ok(())
+    })
+    .unwrap();
+}

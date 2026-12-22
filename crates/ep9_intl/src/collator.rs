@@ -16,6 +16,8 @@
 //!   2 [[BoundCompare]]  undefined, or the compare function (made by the first `compare` get)
 //! compare(x, y) ─ ToString both ─ cache::get_or_make(Service::Collator, data locale,
 //!                                  packed) ─> Rc<Collator>  ─ compare_utf16
+//! a.localeCompare(b) ─ two flat printable ASCII strings, a default locale with the root
+//!                      collation ─> a weight table (`locale_compare_ascii`), no ICU4X call
 //! ```
 //!
 //! Locale data (§10.2.3): `co` comes from the ICU4X tailoring data (a collation type is
@@ -32,12 +34,13 @@
 //! Ids are append-only: definition `i` of [`DEFS`] is `BuiltinId::new(BLOCK, i)`, pinned by
 //! `crates/ep9_builtins/tests/golden/ids-collator.txt`.
 
+use core::cell::Cell;
 use core::cmp::Ordering;
 use std::borrow::Cow;
 
 use ep9_vm::{
-    Args, Atom, BuiltinDef, BuiltinModule, ConstValue, Cx, IntrinsicDef, IntrinsicId,
-    IntrinsicValue, JsResult, Local, ObjectClass, ObjectProps, PropAttrs, PropDef, PropKey,
+    Args, Atom, BuiltinDef, BuiltinModule, ConstValue, Cx, FlatStr, IntrinsicDef, IntrinsicId,
+    IntrinsicValue, JsResult, JsStr, Local, ObjectClass, ObjectProps, PropAttrs, PropDef, PropKey,
     WellKnownSymbol,
 };
 use icu_collator::options::{AlternateHandling, CaseLevel, CollatorOptions, Strength};
@@ -639,6 +642,124 @@ fn sort_key(c: &CollatorBorrowed<'_>, s: &[u16]) -> Vec<u8> {
     let mut key = Vec::with_capacity(s.len() * 3);
     let Ok(()) = c.write_sort_key_utf16_to(s, &mut key);
     key
+}
+
+// ---- the ASCII order of the root collation ----------------------------------------------------
+
+/// The printable ASCII characters (U+0020 to U+007E) in the order of the CLDR root collation at
+/// tertiary strength with non-ignorable variables, no case level and no numeric ordering: the
+/// default options of `localeCompare`. A test makes the same order from the ICU4X data.
+const ASCII_ORDER: &[u8; 95] = b" _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$0123456789\
+aAbBcCdDeEfFgGhHiIjJkKlLmMnNoOpPqQrRsStTuUvVwWxXyYzZ";
+
+/// The primary weight of each printable ASCII character: its place in [`ASCII_ORDER`], and the
+/// same place for the two cases of a letter.
+const ASCII_PRIMARY: [u8; 128] = {
+    let mut t = [0u8; 128];
+    let mut i = 0;
+    while i < ASCII_ORDER.len() {
+        let c = ASCII_ORDER[i];
+        t[c as usize] = if c.is_ascii_uppercase() {
+            i as u8 - 1
+        } else {
+            i as u8
+        };
+        i += 1;
+    }
+    t
+};
+
+/// Whether each byte of `s` is a printable ASCII character.
+fn is_printable_ascii(s: &[u8]) -> bool {
+    // No early exit: the compiler makes a vector loop of it.
+    s.iter()
+        .fold(true, |ok, &b| ok & (b.wrapping_sub(0x20) < 0x5F))
+}
+
+/// The order of two one-byte strings by the root collation (the options of [`ASCII_ORDER`]) if
+/// both hold printable ASCII only, else `None`.
+///
+/// ```text
+/// each of these characters has one collation element of its own (the root has no contraction
+/// that starts with two of them, and none is ignorable):
+///   primary    the first two characters with other primaries decide; a string that ends first
+///              is less
+///   secondary  all the same: no accents
+///   tertiary   the first two characters with other cases decide: lower case is less
+/// ```
+fn root_ascii_order(x: &[u8], y: &[u8]) -> Option<Ordering> {
+    if !(is_printable_ascii(x) && is_printable_ascii(y)) {
+        return None;
+    }
+    let mut case = Ordering::Equal;
+    for (&a, &b) in x.iter().zip(y) {
+        if a == b {
+            continue;
+        }
+        let (p, q) = (
+            ASCII_PRIMARY[a as usize & 127],
+            ASCII_PRIMARY[b as usize & 127],
+        );
+        if p != q {
+            return Some(p.cmp(&q));
+        }
+        if case == Ordering::Equal {
+            // The two cases of one letter: the lower case one has the higher byte.
+            case = b.cmp(&a);
+        }
+    }
+    Some(x.len().cmp(&y.len()).then(case))
+}
+
+/// Whether the collator of [`make_collator`] for `data_locale` and `options` has the order of
+/// [`ASCII_ORDER`]: the options are the default ones, and the data of the locale (through the
+/// locale fallback) is the root collation. Of the bits of its metadata only bits 0-1 (the
+/// highest variable, which matters only when variables are shifted) can be set: no tailoring, no
+/// reordering, no case-first and no shifted default.
+fn has_root_ascii_order(data_locale: &str, options: Packed) -> bool {
+    use icu_collator::provider::{Baked, CollationMetadataV1};
+    use icu_provider::prelude::*;
+    if options != Packed::new(false, 3, false, false, 0, 0) {
+        return false;
+    }
+    let prefs = CollatorPreferences::from(&icu_locale(data_locale));
+    let locale = CollationMetadataV1::make_locale(prefs.locale_preferences);
+    let req = DataRequest {
+        id: DataIdentifierBorrowed::for_locale(&locale),
+        ..Default::default()
+    };
+    DataProvider::<CollationMetadataV1>::load(&Baked, req)
+        .is_ok_and(|r| r.payload.get().bits & !0b11 == 0)
+}
+
+thread_local! {
+    /// Whether the default collator of this thread (the cache makes it once) has the order of
+    /// [`ASCII_ORDER`]; `None` before the first compare.
+    static DEFAULT_IS_ROOT_ASCII: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+/// The result of [`locale_compare`] with `locales` and `options` undefined for two flat strings,
+/// if both are printable ASCII and the collation of the default locale is the root one; else
+/// `None`, and the caller runs [`locale_compare`]. No copy of the text and no ICU4X object. Not a
+/// GC point, no JS.
+pub fn locale_compare_ascii<'s>(
+    cx: &mut Cx<'s>,
+    s: Local<'s, FlatStr>,
+    that: Local<'s, FlatStr>,
+) -> Option<Ordering> {
+    let root = DEFAULT_IS_ROOT_ASCII.get().unwrap_or_else(|| {
+        let r = default_resolved(&resolve::default_locale(cx));
+        let root = has_root_ascii_order(&r.locale, r.options);
+        DEFAULT_IS_ROOT_ASCII.set(Some(root));
+        root
+    });
+    if !root {
+        return None;
+    }
+    match (cx.json_units(s), cx.json_units(that)) {
+        (JsStr::Latin1(x), JsStr::Latin1(y)) => root_ascii_order(x, y),
+        _ => None,
+    }
 }
 
 /// CompareStrings ( collator, x, y ) (10.3.3.2) of the UTF-16 strings `x` and `y`.
@@ -1531,6 +1652,158 @@ mod tests {
         assert_eq!(cmp("sr-Latn", base, "dj", "\u{111}"), -1);
         assert_eq!(cmp("tr", base, "i", "\u{131}"), 1);
         assert_eq!(cmp("es", base, "n", "\u{f1}"), -1);
+    }
+
+    /// The options of `localeCompare` with no locale and no options, for a root locale.
+    fn default_options() -> Packed {
+        Packed::new(false, 3, false, false, 0, 0)
+    }
+
+    /// Checks `words` (printable ASCII) in the order of [`root_ascii_order`]: the collator `c`
+    /// says "less" for each word and the next one, so its order (a total one) and the order of
+    /// the table are the same on every pair of them.
+    fn check_ascii_order(c: &CollatorBorrowed<'_>, words: &mut Vec<Vec<u8>>, what: &str) {
+        words.sort_by(|a, b| root_ascii_order(a, b).expect("printable ASCII"));
+        words.dedup();
+        let wide = |w: &[u8]| w.iter().map(|&b| u16::from(b)).collect::<Vec<u16>>();
+        for w in words.windows(2) {
+            assert_eq!(root_ascii_order(&w[0], &w[1]), Some(Ordering::Less));
+            assert_eq!(root_ascii_order(&w[1], &w[0]), Some(Ordering::Greater));
+            assert_eq!(
+                icu_compare(c, &wide(&w[0]), &wide(&w[1])),
+                Ordering::Less,
+                "{what}: {:?} {:?}",
+                String::from_utf8_lossy(&w[0]),
+                String::from_utf8_lossy(&w[1])
+            );
+        }
+    }
+
+    /// [`ASCII_ORDER`] is the order that the ICU4X collator gives for the 95 characters, and
+    /// [`root_ascii_order`] is its order for every pair of the 9,121 strings of up to two of
+    /// them, of the strings of three from a set with each class (space, punctuation, symbol,
+    /// digit, both cases), and of random longer strings.
+    #[test]
+    fn ascii_table_is_the_root_order() {
+        let c = make_collator("en-US", default_options()).unwrap();
+        let c = c.as_borrowed();
+        let mut chars: Vec<u8> = (0x20..=0x7E).collect();
+        chars.sort_by(|&a, &b| c.compare_utf16(&[u16::from(a)], &[u16::from(b)]));
+        assert_eq!(chars, ASCII_ORDER);
+
+        let mut words = vec![Vec::new()];
+        for a in 0x20..=0x7E {
+            words.push(vec![a]);
+            words.extend((0x20..=0x7E).map(|b| vec![a, b]));
+        }
+        assert_eq!(words.len(), 1 + 95 + 95 * 95);
+        check_ascii_order(&c, &mut words, "two");
+
+        // EP9_ASCII_ORDER_ALL=1: all 857,375 strings of three.
+        let all = std::env::var_os("EP9_ASCII_ORDER_ALL").is_some();
+        let set: Vec<u8> = if all {
+            (0x20..=0x7E).collect()
+        } else {
+            b" _-,.'\"()\\&`~$09aAbBcChHlLsSzZ".to_vec()
+        };
+        let mut words = Vec::new();
+        for &a in &set {
+            for &b in &set {
+                words.extend(set.iter().map(|&d| vec![a, b, d]));
+            }
+        }
+        check_ascii_order(&c, &mut words, "three");
+
+        let mut x = 0x9E37_79B9_7F4A_7C15u64;
+        let mut below = |n: usize| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x % n as u64) as usize
+        };
+        let mut words = Vec::new();
+        for _ in 0..20_000 {
+            // A few characters, so that common prefixes and case-only differences are common.
+            let from = &ASCII_ORDER[below(88)..];
+            let from = &from[..from.len().min(8)];
+            let n = below(24);
+            words.push((0..n).map(|_| from[below(from.len())]).collect());
+        }
+        check_ascii_order(&c, &mut words, "random");
+    }
+
+    /// Each available locale that [`has_root_ascii_order`] takes sorts printable ASCII as the
+    /// table does: the characters, and the letter groups that some languages sort as one letter.
+    #[test]
+    fn root_locales_have_the_ascii_order() {
+        let mut roots = Vec::new();
+        for l in available::locales() {
+            let options = default_resolved(l).options;
+            if !has_root_ascii_order(l, options) {
+                continue;
+            }
+            roots.push(l.as_str());
+            let c = make_collator(l, options).unwrap();
+            let mut words: Vec<Vec<u8>> = ASCII_ORDER.iter().map(|&b| vec![b]).collect();
+            for g in [
+                "aa", "ch", "cs", "dd", "dh", "dz", "dzs", "ff", "gb", "gj", "gy", "ij", "kp",
+                "lj", "ll", "ly", "ng", "nj", "ny", "oe", "ph", "rh", "rr", "sh", "ss", "sz", "th",
+                "tj", "ty", "ue", "xh", "zh", "zs",
+            ] {
+                let first = &g[..1];
+                for w in [
+                    g.to_string(),
+                    g.to_uppercase(),
+                    format!("{first}{first}"),
+                    format!("{first}a"),
+                    format!("{first}z"),
+                    format!("{g}a"),
+                    format!("{first} {}", &g[1..]),
+                ] {
+                    words.push(w.into_bytes());
+                }
+            }
+            check_ascii_order(&c.as_borrowed(), &mut words, l);
+        }
+        for l in [
+            "en", "en-US", "en-GB", "de", "de-AT", "fr", "it", "pt-BR", "nl",
+        ] {
+            assert!(roots.contains(&l), "{l}: {roots:?}");
+        }
+        // Upper case first, letter groups, shifted variables, another script first.
+        for l in ["da", "mt", "cs", "hu", "th", "zh", "ja"] {
+            assert!(!roots.contains(&l), "{l}");
+        }
+        // Not with other options.
+        for p in [
+            Packed::new(true, 3, false, false, 0, 0),
+            Packed::new(false, 0, false, false, 0, 0),
+            Packed::new(false, 3, true, false, 0, 0),
+            Packed::new(false, 3, false, true, 0, 0),
+            Packed::new(false, 3, false, false, 2, 0),
+            Packed::new(false, 3, false, false, 0, 1),
+        ] {
+            assert!(!has_root_ascii_order("en", p));
+        }
+    }
+
+    #[test]
+    fn other_text_has_no_table_order() {
+        for (x, y) in [
+            (&b"a\0"[..], &b"a"[..]),
+            (b"a", b"\x7f"),
+            (b"a\tb", b"a b"),
+            (b"caf\xe9", b"cafe"),
+            (b"b", b"a\xad"),
+        ] {
+            assert_eq!(root_ascii_order(x, y), None);
+            assert_eq!(root_ascii_order(y, x), None);
+        }
+        assert_eq!(root_ascii_order(b"", b""), Some(Ordering::Equal));
+        assert_eq!(root_ascii_order(b"", b"a"), Some(Ordering::Less));
+        assert_eq!(root_ascii_order(b"ab", b"AC"), Some(Ordering::Less));
+        assert_eq!(root_ascii_order(b"aB", b"Ab"), Some(Ordering::Less));
+        assert_eq!(root_ascii_order(b"Ab", b"ab "), Some(Ordering::Less));
     }
 
     /// The ICU4X collator follows the options: sensitivity, ignorePunctuation, numeric,

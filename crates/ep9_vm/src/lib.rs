@@ -242,3 +242,7 @@ pub use abi::{BatchEnd, LastMatch, MatchBatch, RegExpFast, RegExpIds, RegExpUse}
 pub use abi::NO_SPAN;
 // The process state of the first isolate, for an embedder that hashes before it (`set_arm_init.rs`).
 pub use set_arm_init::prepare_process;
+
+// The answers of the local time zone lookup, per thread: `tz_offsets.rs`, for `abi/time.rs`.
+// Here, after the cited lines above, so their line numbers stay.
+mod tz_offsets;

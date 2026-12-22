@@ -319,10 +319,25 @@ pub(super) fn locale_compare<'s>(
     // 2. Let S be ? ToString(O).
     let s = this_string(cx, this, "localeCompare")?;
     // 3. Let thatValue be ? ToString(that).
-    let that_value = to_units(cx, args.get(0))?;
-    let s = units(cx, s)?;
+    let that_value = cx.to_string(args.get(0))?;
+    let (s, that_value) = (cx.flatten(s)?, cx.flatten(that_value)?);
+    let (locales, options) = (args.get(1), args.get(2));
     // 4-5. CompareStrings(? Construct(%Intl.Collator%, « locales, options »), S, thatValue).
-    let order = ep9_intl::collator::locale_compare(cx, &s, &that_value, args.get(1), args.get(2))?;
+    //      With neither of the two, printable ASCII text has its order from a table when the
+    //      default locale sorts by the root collation (no user code runs in these steps).
+    let ascii = if locales.is_undefined() && options.is_undefined() {
+        ep9_intl::collator::locale_compare_ascii(cx, s, that_value)
+    } else {
+        None
+    };
+    let order = match ascii {
+        Some(order) => order,
+        None => {
+            let s = units(cx, s.into())?;
+            let that_value = units(cx, that_value.into())?;
+            ep9_intl::collator::locale_compare(cx, &s, &that_value, locales, options)?
+        }
+    };
     Ok(Local::int32(match order {
         Ordering::Less => -1,
         Ordering::Equal => 0,
