@@ -595,6 +595,15 @@ const INVENTORY: &[FastPath] = &[
         what: "String.fromCharCode of one argument: the single-character table for a Latin-1 \
                unit, no unit list",
     },
+    // ---- THEN-GET-FAST (the switch) ----
+    FastPath {
+        id: "promise-then-get",
+        site: "crates/ep9_vm/src/abi/jobs.rs plain_then (from resolve_promise)",
+        off: Off::Switch,
+        what: "the resolve of a promise with a promise that has no own property and the \
+               prototype %Promise.prototype%, while the data property then of that is the \
+               builtin: no Get of then; off: the Get",
+    },
 ];
 
 /// Prints `typeof this`, the count and the joined arguments (the forwarded callee).
@@ -3502,6 +3511,40 @@ const CASES: &[Case] = &[
              for (var t of [Symbol(), 1n, { valueOf: function () { throw new EvalError('t'); } }]) try { String.fromCharCode(t, 90); } catch (e) { print(e.name, e.message); }\n\
              print(String.fromCharCode().length, String.fromCharCode(65, 90).slice(0, 1) === 'A', ({ A: 1 })[String.fromCharCode(65, 90).slice(0, 1)]);",
         ),
+    },
+    // ---- promise-then-get ----
+    Case {
+        path: "promise-then-get",
+        name: "a promise from a handler, a resolve function and an async function: settled, \
+               pending, rejected",
+        src: "var log = [], res, pend = new Promise(function (r) { res = r; });\n\
+              function show(n, p) { p.then(function (v) { log.push(n + '=' + v); }, function (e) { log.push(n + '!' + e); }); }\n\
+              function gives(x) { return Promise.resolve().then(function () { return x; }); }\n\
+              show('a', gives(Promise.resolve(1))); show('b', gives(pend)); show('c', gives(Promise.reject(3)));\n\
+              show('d', new Promise(function (r) { r(Promise.resolve(4)); })); show('e', new Promise(function (r) { r(pend); }));\n\
+              show('f', (async function () { return Promise.resolve(6); })()); show('g', (async function () { return pend; })());\n\
+              var t = Promise.resolve(); for (let i = 0; i < 9; i++) t = t.then(function () { log.push('t' + i); if (i === 5) res('late'); });\n\
+              t.then(function () { print(log.join()); });",
+        spec: None,
+    },
+    Case {
+        path: "promise-then-get",
+        name: "each changed then is read: an own value, getter, throw and non-function, another \
+               prototype, and Promise.prototype.then patched, a getter, deleted and put back",
+        src: "var out = [], P = Promise.prototype, then0 = P.then, one = Promise.resolve(1);\n\
+              function to(n, x) { then0.call(new Promise(function (r) { r(x); }), function (v) { out.push(n + '=' + v); }, function (e) { out.push(n + '!' + e); }); }\n\
+              function says(n) { return function (f, r) { out.push(n + ' runs'); return then0.call(this, f, r); }; }\n\
+              function own(v, d) { return Object.defineProperty(Promise.resolve(v), 'then', d); }\n\
+              to('plain', one); to('plain', Promise.resolve(2));\n\
+              to('value', own(3, { value: says('value') })); to('getter', own(4, { get: function () { out.push('getter read'); return then0; } }));\n\
+              to('throw', own(5, { get: function () { throw 'T'; } })); to('number', own(6, { value: 6 }));\n\
+              to('proto', Object.setPrototypeOf(Promise.resolve(7), { then: says('proto') }));\n\
+              function back() { Object.defineProperty(P, 'then', { value: then0, writable: true, enumerable: false, configurable: true }); to('back', one); to('back', one); }\n\
+              P.then = says('patched'); to('patched', one); back();\n\
+              Object.defineProperty(P, 'then', { get: function () { out.push('P getter read'); return then0; } }); to('P getter', one); back();\n\
+              delete P.then; to('gone', one); back();\n\
+              var t = Promise.resolve(); for (var i = 0; i < 9; i++) t = t.then(); t.then(function () { print(out.join()); });",
+        spec: None,
     },
 ];
 

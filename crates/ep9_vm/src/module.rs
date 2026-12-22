@@ -1766,7 +1766,7 @@ fn evaluate(cx: &mut Cx, module: u64, entry: bool) -> Res<u64> {
     }
     let p = new_promise(cx)?;
     if entry {
-        object::slot_set(rt, p, jobs::promise::IS_HANDLED, TRUE);
+        jobs::PromiseFields::of(p).set_handled(rt);
     }
     object::record_set(rt, m, modf::TOP_LEVEL_CAPABILITY, p);
     let mut stack = Stack {

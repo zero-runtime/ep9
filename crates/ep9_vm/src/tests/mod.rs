@@ -66,6 +66,7 @@ mod native;
 mod objects;
 mod ordered_table;
 mod profile;
+mod promise_cells;
 mod proxy;
 mod realm;
 mod regexp;

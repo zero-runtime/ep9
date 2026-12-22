@@ -10,6 +10,8 @@
 //! resolve(x) (a closure)         x a thenable? enqueue a THENABLE job : fulfill_promise
 //! p.then(f, r)                   perform_promise_then: pending? append a reaction
 //!                                                      : enqueue a REACTION job
+//!                                perform_promise_then_derived: the new promise is that reaction
+//!                                                      and that job itself (`jobs::Derived`)
 //! fulfill_promise / reject_promise   state, result, then one REACTION job per reaction
 //! perform_microtask_checkpoint   run the queue in order until it is empty (one interrupt
 //!                                budget unit per job; termination stops it and clears it),
@@ -43,8 +45,10 @@ use super::{Cx, HostFn, JsFunction, JsKey, JsObject, JsString, JsValue, Local, O
 use crate::builtins::{self, BuiltinId, IntrinsicId};
 use crate::conv::describe;
 use crate::error;
-use crate::frame::{NULL, TRUE, UNDEFINED};
-use crate::jobs::{PromiseFields, Reaction, executor, job, promise, reaction, rejected, resolving};
+use crate::frame::{NULL, UNDEFINED};
+use crate::jobs::{
+    Derived, Entry, PromiseFields, Reaction, executor, job, promise, reaction, rejected, resolving,
+};
 use crate::object::{self, attr};
 use crate::runtime::{Atom, ErrorKind};
 use crate::{accessor, atoms, call, key::Probe, kinds, props, realm, shape, symbol};
@@ -156,22 +160,23 @@ impl<'s> Cx<'s> {
         let fields: [u64; job::COUNT] = [kind, a, b, c, UNDEFINED];
         // queue head ──> job ──> .. ──> the tail before ──> j <── queue tail
         // A reaction of a promise is linked there by `settle` and `add_reaction`, with no record
-        // of its own (REACTION-IS-JOB): `dequeue` reads one NEXT entry for every kind.
+        // of its own (REACTION-IS-JOB), and so is a derived promise (SELF-REACTION).
         let j = object::new_list_of(rt, fields);
         rt.jobs.push(rt, j);
     }
 
-    /// Takes the first job of the queue (its record, `jobs::job`).
-    fn dequeue(&mut self) -> Option<u64> {
+    /// Takes the first job of the queue (`jobs::Entry`).
+    fn dequeue(&mut self) -> Option<Entry> {
         let rt = self.rt();
         let head = rt.jobs.queue_head();
         if head == UNDEFINED {
             return None;
         }
-        let next = object::list_get(head, job::NEXT);
+        let head = Entry::from_queue(head);
         // The job is dead once it ran, but a minor GC reads a dead old cell that it remembers: with
-        // this link it would keep each job queued behind this one, and what those jobs hold.
-        object::list_set(rt, head, job::NEXT, UNDEFINED);
+        // this link it would keep each job queued behind this one, and what those jobs hold. A
+        // derived promise lives on, and may stand in a list again. So the job gives its link away.
+        let next = head.take_next();
         rt.jobs.set_queue_head(next);
         if next == UNDEFINED {
             rt.jobs.set_queue_tail(UNDEFINED);
@@ -291,8 +296,12 @@ impl<'s> Cx<'s> {
         self.rt().jobs.clear_queue();
     }
 
-    fn run_job(&mut self, j: u64) -> JsResult<()> {
-        let at = |i: usize| Self::local::<super::JsValue>(object::list_get(j, i));
+    fn run_job(&mut self, j: Entry) -> JsResult<()> {
+        let j = match j {
+            Entry::Cell(j) => j,
+            Entry::Derived(d) => return self.derived_job(d),
+        };
+        let at = |i: usize| Self::local::<super::JsValue>(j.get(i));
         let kind = at(job::KIND).as_int32();
         let (a, b, c) = (at(job::A), at(job::B), at(job::C));
         match kind {
@@ -300,7 +309,7 @@ impl<'s> Cx<'s> {
             Some(job::REJECT_REACTION) => self.promise_reaction_job(Reaction::from_job(j), true),
             Some(job::THENABLE) => {
                 let p = a.as_object().expect("a promise");
-                self.promise_resolve_thenable_job(p, b, c)
+                self.promise_resolve_thenable_job(p, b, c, Entry::Cell(j))
             }
             Some(job::CALLBACK) => self.call(a, Local::undefined(), &[b]).map(|_| ()),
             Some(job::AWAIT) => self.await_job(a.bits(), b, c.as_bool() == Some(true)),
@@ -310,10 +319,50 @@ impl<'s> Cx<'s> {
             }
             Some(job::SETTLE) => {
                 let d = a.as_object().expect("a derived promise");
-                self.settle_derived(d, c.bits(), true, b)
+                self.settle_derived(d, c.bits(), true, b, None)
             }
             k => unreachable!("job kind {k:?}"),
         }
+    }
+
+    /// The job of a derived promise (`jobs::Derived`), by its role: a reaction job whose
+    /// capability is `d` itself with the resolving functions of the home realm, or the thenable job
+    /// of `d`. The steps, the realms and the errors are those of the same job with a cell.
+    fn derived_job(&mut self, d: Derived) -> JsResult<()> {
+        let (role, handler, argument) = d.start(self.rt());
+        let p = Self::local::<JsValue>(d.promise()).as_object();
+        let p = p.expect("a derived promise");
+        let (handler, argument) = (Self::local(handler), Self::local(argument));
+        let reject = match role {
+            promise::FULFILL => false,
+            promise::REJECT => true,
+            promise::THENABLE => {
+                let own = Entry::Derived(d);
+                return self.promise_resolve_thenable_job(p, handler, argument, own);
+            }
+            r => unreachable!("job role {r} of a derived promise"),
+        };
+        // NewPromiseReactionJob step 3 and the Job's steps d-f, as `promise_reaction_job` runs them.
+        let (normal, value) = if handler.is_undefined() {
+            (!reject, argument)
+        } else {
+            let saved = self.cx.realm;
+            let handler_realm = realm::get_function_realm(self.rt(), handler.bits());
+            if handler_realm != saved {
+                realm::switch(self.cx, handler_realm);
+            }
+            let r = self.call(handler, Local::undefined(), &[argument]);
+            if handler_realm != saved {
+                realm::switch(self.cx, saved);
+            }
+            match r {
+                Ok(v) => (true, v),
+                Err(t) => (false, self.catch_exception(t)?),
+            }
+        };
+        // Steps h-i.
+        let home = self.rt().jobs.home_realm();
+        self.settle_derived(p, home, normal, value, Some(d))
     }
 
     /// The Job of NewPromiseReactionJob (§27.2.2.1) for the Fulfill or the Reject half of a
@@ -406,28 +455,32 @@ impl<'s> Cx<'s> {
             reaction::REJECT
         }));
         if realm::is_realm(f.bits()) {
-            // The capability of `perform_promise_then_derived`: no functions were made.
-            let d = cap_promise.as_object().expect("a derived promise");
-            return self.settle_derived(d, f.bits(), normal, value);
+            // The capability of a thenable job's shortcut, or of `perform_promise_then_derived` in
+            // a realm that is not the home realm: no functions were made.
+            let d = cap_promise.as_object().expect("a promise");
+            return self.settle_derived(d, f.bits(), normal, value, None);
         }
         self.call(f, Local::undefined(), &[value]).map(|_| ())
     }
 
-    /// Steps h-i of a reaction job whose capability [`Cx::perform_promise_then_derived`] made
-    /// (PROMISE-SPECIES-FAST): what the call of its resolve function (§27.2.1.3.2 steps
-    /// 7-16) or reject function (§27.2.1.3.1 steps 7-8) does on its promise `d`, in `home`,
+    /// Steps h-i of a reaction job whose capability has no functions (PROMISE-SPECIES-FAST; its
+    /// makers are [`Cx::perform_promise_then_derived`] and the shortcut of a thenable job): what
+    /// the call of its resolve function (§27.2.1.3.2 steps 7-16) or reject function
+    /// (§27.2.1.3.1 steps 7-8) does on its promise `d`, in `home`,
     /// the realm the functions would belong to, as a host function runs in its own realm (H20
     /// R5): a self-resolution's TypeError is that realm's. `[[AlreadyResolved]]` is false: no
     /// JS holds the functions, a reaction belongs to one promise, and a promise settles once,
     /// so this job is their one call. The mark `settling_derived` stands for the functions'
     /// host frame while the steps run (`jobs::js_on_stack`): a tracker hook that they run gets
-    /// the checkpoint's Error, as in the call of the functions (review L2-B1). GC point.
+    /// the checkpoint's Error, as in the call of the functions (review L2-B1). `own` is `d` when
+    /// this is the job of `d` itself ([`Cx::resolve_promise`]). GC point.
     fn settle_derived(
         &mut self,
         d: Local<'s, JsObject>,
         home: u64,
         normal: bool,
         value: Local<'s>,
+        own: Option<Derived>,
     ) -> JsResult<()> {
         let saved = self.cx.realm;
         if home != saved {
@@ -435,7 +488,7 @@ impl<'s> Cx<'s> {
         }
         let outer = self.rt().jobs.set_settling_derived(true);
         let r = if normal {
-            self.resolve_promise(d, value)
+            self.resolve_promise(d, value, own)
         } else {
             self.reject_promise(d, value);
             Ok(())
@@ -451,44 +504,57 @@ impl<'s> Cx<'s> {
     /// The Job of NewPromiseResolveThenableJob (§27.2.2.2). Steps 2-5: the job's realm is
     /// GetFunctionRealm(then), so it runs there (`realm::switch`), and the resolving functions
     /// of step a are that realm's (X-REALM3). The realm of the checkpoint is current again
-    /// after the job, also after a throw.
+    /// after the job, also after a throw. `own` is the entry that carried this job: it left the
+    /// queue and nothing else links it, so the shortcut may link it again.
     fn promise_resolve_thenable_job(
         &mut self,
         promise: Local<'s, JsObject>,
         thenable: Local<'s>,
         then: Local<'s>,
+        own: Entry,
     ) -> JsResult<()> {
         let then_realm = crate::realm::get_function_realm(self.rt(), then.bits());
         let saved = self.cx.realm;
         if then_realm == saved {
-            return self.promise_resolve_thenable_job_in(promise, thenable, then);
+            return self.promise_resolve_thenable_job_in(promise, thenable, then, Some(own));
         }
         crate::realm::switch(self.cx, then_realm);
-        let r = self.promise_resolve_thenable_job_in(promise, thenable, then);
+        let r = self.promise_resolve_thenable_job_in(promise, thenable, then, Some(own));
         crate::realm::switch(self.cx, saved);
         r
     }
 
     /// Steps a-c of the Job of NewPromiseResolveThenableJob, in the job's realm. With
     /// THENABLE-JOB-SHORTCUT ([`Cx::thenable_job_shortcut`]) the steps of a native promise
-    /// and the builtin `then` add one reaction (`add_reaction`), with `promise` and the realm
-    /// record as its capability (the form of [`Cx::perform_promise_then_derived`]): the
-    /// reaction job settles `promise` itself (`settle_derived`).
+    /// and the builtin `then` add one reaction, with `promise` and the realm record as its
+    /// capability (the form of [`Cx::perform_promise_then_derived`]): the reaction job settles
+    /// `promise` itself (`settle_derived`). `own`, the entry of the job that runs, becomes that
+    /// reaction ([`Cx::wait_for`]); with `None` it is a new cell.
     fn promise_resolve_thenable_job_in(
         &mut self,
         promise: Local<'s, JsObject>,
         thenable: Local<'s>,
         then: Local<'s>,
+        own: Option<Entry>,
     ) -> JsResult<()> {
         if let Some(t) = self.thenable_job_shortcut(thenable, then) {
             call::fast_hit!(21);
             // The realm of `then` (the job's realm): the realm of the resolving functions
             // that the spec steps make, so a self-resolution's TypeError is that realm's.
-            let cap = [promise.bits(), self.cx.realm, self.cx.realm];
+            let home = self.cx.realm;
+            // A derived promise settles in the home realm only.
+            let own =
+                own.filter(|e| matches!(e, Entry::Cell(_)) || self.rt().jobs.home_realm() == home);
             // The mark stands for the host frame of `then`: a tracker hook "handle" (a
             // rejected `t` with no handler) gets the checkpoint's Error, as in the call.
             let outer = self.rt().jobs.set_settling_derived(true);
-            self.add_reaction(t, Local::undefined(), Local::undefined(), cap);
+            match own {
+                Some(e) => self.wait_for(t, e),
+                None => {
+                    let cap = [promise.bits(), home, home];
+                    self.add_reaction(t, Local::undefined(), Local::undefined(), cap);
+                }
+            }
             self.rt().jobs.set_settling_derived(outer);
             return Ok(());
         }
@@ -578,20 +644,21 @@ impl<'s> Cx<'s> {
             proto == NULL || kinds::is_object(proto),
             "a prototype is an object or null"
         );
-        self.new_promise_of_shape(rt.jobs.promise_cache().shape_for(rt, proto))
+        let s = rt.jobs.promise_cache().shape_for(rt, proto);
+        self.new_promise_of_shape(s, promise::PENDING, Local::undefined())
     }
 
-    /// [`Cx::new_promise`] with the shape `s` of a new promise (`PromiseCache::shape_for`). GC
-    /// point.
-    fn new_promise_of_shape(&mut self, s: u64) -> Local<'s, JsObject> {
+    /// A new promise of the shape `s` (`PromiseCache::shape_for`) with this state and result, no
+    /// reactions, not handled. GC point.
+    fn new_promise_of_shape(
+        &mut self,
+        s: u64,
+        state: i32,
+        result: Local<'s>,
+    ) -> Local<'s, JsObject> {
         // The order of the constants of `promise`.
-        let fields: [u64; promise::COUNT] = [
-            Local::int32(promise::PENDING).bits(),
-            UNDEFINED,
-            UNDEFINED,
-            UNDEFINED,
-            Local::boolean(false).bits(),
-        ];
+        let fields: [u64; promise::COUNT] =
+            [crate::frame::int32_bits(state), result.bits(), UNDEFINED];
         let class = ObjectClass::Promise.id();
         Self::local(object::new_slot_object_from(self.rt(), s, class, fields))
     }
@@ -631,7 +698,7 @@ impl<'s> Cx<'s> {
     /// `[[PromiseIsHandled]]` of the promise `p`; TypeError if `p` is not a promise.
     pub fn promise_is_handled(&mut self, p: impl Into<Local<'s>>) -> JsResult<bool> {
         let p = self.require_promise(p.into())?;
-        Ok(self.rec_get(p, promise::IS_HANDLED).as_bool() == Some(true))
+        Ok(PromiseFields::of(p.bits()).is_handled())
     }
 
     /// CreateResolvingFunctions(promise) (§27.2.1.3): the resolve and reject functions
@@ -649,14 +716,23 @@ impl<'s> Cx<'s> {
     }
 
     /// The steps of a promise resolve function after its `[[AlreadyResolved]]` check
-    /// (§27.2.1.3.2 steps 7-16): resolves `promise` with `resolution`.
+    /// (§27.2.1.3.2 steps 7-16): resolves `promise` with `resolution`. `own` is `promise` as a
+    /// derived promise if its own job runs these steps: it is in no list then, and it becomes its
+    /// thenable job itself. Every other caller gives `None`, also for a derived promise (an
+    /// embedder can make the resolving functions of one that waits).
     fn resolve_promise(
         &mut self,
         promise: Local<'s, JsObject>,
         resolution: Local<'s>,
+        own: Option<Derived>,
     ) -> JsResult<()> {
+        // 8. If resolution is not an Object, then fulfill (before step 7: the promise is one).
+        let Some(thenable) = resolution.as_object() else {
+            self.fulfill_promise(promise, resolution);
+            return Ok(());
+        };
         // 7. If SameValue(resolution, promise) is true, then reject with a TypeError.
-        if self.same_value(resolution, promise) {
+        if thenable.is_same_bits(&promise) {
             let e = error::new_error(
                 self.cx,
                 ErrorKind::TypeError,
@@ -665,20 +741,20 @@ impl<'s> Cx<'s> {
             self.reject_promise(promise, Self::local::<super::JsValue>(e));
             return Ok(());
         }
-        // 8. If resolution is not an Object, then fulfill.
-        let Some(thenable) = resolution.as_object() else {
-            self.fulfill_promise(promise, resolution);
-            return Ok(());
-        };
         // 9. Let then be Completion(Get(resolution, "then")).
-        let key = self.then_key();
-        let then = match self.get(thenable, key) {
-            Ok(v) => v,
-            // 10. If then is an abrupt completion, then reject with then.[[Value]].
-            Err(t) => {
-                let e = self.catch_exception(t)?;
-                self.reject_promise(promise, e);
-                return Ok(());
+        let then = match self.plain_then(thenable) {
+            Some(then) => then,
+            None => {
+                let key = self.then_key();
+                match self.get(thenable, key) {
+                    Ok(v) => v,
+                    // 10. If then is an abrupt completion, then reject with then.[[Value]].
+                    Err(t) => {
+                        let e = self.catch_exception(t)?;
+                        self.reject_promise(promise, e);
+                        return Ok(());
+                    }
+                }
             }
         };
         // 12. If IsCallable(thenAction) is false, then fulfill.
@@ -688,8 +764,50 @@ impl<'s> Cx<'s> {
         }
         // 13-15. HostMakeJobCallback(thenAction); NewPromiseResolveThenableJob(promise,
         // resolution, thenJobCallback); HostEnqueuePromiseJob.
-        self.enqueue(job::THENABLE, promise.into(), resolution, then);
+        match own {
+            Some(d) => {
+                debug_assert!(d.promise() == promise.bits());
+                let rt = self.rt();
+                let (x, then) = (resolution.bits(), then.bits());
+                d.restart(rt, promise::THENABLE, UNDEFINED, x, then);
+                rt.jobs.push(rt, d.promise());
+            }
+            None => self.enqueue_thenable_job(promise, resolution, then),
+        }
         Ok(())
+    }
+
+    /// Enqueues the Job of NewPromiseResolveThenableJob(`promise`, `thenable`, `then`)
+    /// (§27.2.2.2), in a cell that can be the reaction on `thenable` after it (`jobs::job`). GC
+    /// point.
+    fn enqueue_thenable_job(
+        &mut self,
+        promise: Local<'s, JsObject>,
+        thenable: Local<'s>,
+        then: Local<'s>,
+    ) {
+        const { assert!(reaction::RESOLVE == job::B && reaction::REJECT == job::C) }
+        let rt = self.rt();
+        let operands = [promise.bits(), thenable.bits(), then.bits()];
+        let j = Reaction::make(rt, job::THENABLE, operands, UNDEFINED, UNDEFINED, UNDEFINED);
+        rt.jobs.push(rt, j.bits());
+    }
+
+    /// The value of Get(`o`, "then") if the Get reads the built-in `then` with no JS run
+    /// (THEN-GET-FAST): the human fast paths are on, `o` has no own property and the prototype
+    /// %Promise.prototype% of the current realm, and that has the data property `then` with the
+    /// function of the tables (`jobs::PromiseCache`). `None` says nothing: the caller runs the
+    /// Get. FASTDIFF row `promise-then-get`. Not a GC point.
+    #[inline]
+    fn plain_then(&self, o: Local<'s, JsObject>) -> Option<Local<'s>> {
+        let rt = self.rt();
+        let cache = rt.jobs.promise_cache();
+        if !call::human_fast_paths(rt) || !cache.is_plain(o.bits()) {
+            return None;
+        }
+        let then = cache.builtin_then()?;
+        call::fast_hit!(38);
+        Some(Self::local(then))
     }
 
     /// The steps of a promise resolve function after its `[[AlreadyResolved]]` check
@@ -703,7 +821,7 @@ impl<'s> Cx<'s> {
         resolution: Local<'s>,
     ) -> JsResult<()> {
         debug_assert!(self.is_promise(promise) && self.state_of(promise) == promise::PENDING);
-        self.resolve_promise(promise, resolution)
+        self.resolve_promise(promise, resolution, None)
     }
 
     /// FulfillPromise(promise, value) (§27.2.1.4). `promise` is pending.
@@ -723,25 +841,39 @@ impl<'s> Cx<'s> {
         debug_assert!(self.is_promise(p) && self.state_of(p) == promise::PENDING);
         let (rt, fields) = (self.rt(), PromiseFields::of(p.bits()));
         // 2. Let reactions be promise.[[PromiseFulfillReactions]] (or Reject).
-        let mut next = fields.get(promise::REACTIONS);
+        let reactions = fields.get(promise::REACTIONS);
         // 3-6. Result, both reaction lists cleared, state.
         fields.set(rt, promise::RESULT, value.bits());
         fields.set(rt, promise::REACTIONS, UNDEFINED);
-        fields.set(rt, promise::REACTIONS_TAIL, UNDEFINED);
-        fields.set(rt, promise::STATE, Local::int32(state).bits());
+        fields.set_state(rt, state);
         let reject = state == promise::REJECTED;
         // RejectPromise 7. If promise.[[PromiseIsHandled]] is false, perform
         // HostPromiseRejectionTracker(promise, "reject").
         if reject && !fields.is_handled() {
             self.track_rejection(p, PromiseRejectionOperation::Reject);
         }
-        // TriggerPromiseReactions: one job per reaction, in list order.
-        while let Some(r) = Reaction::from_field(next) {
-            next = r.get(reaction::NEXT);
-            r.into_job(rt, reject, value.bits());
-            r.set(rt, reaction::NEXT, UNDEFINED);
-            rt.jobs.push(rt, r.bits());
+        // TriggerPromiseReactions: one job per reaction, in list order. The chain runs from the
+        // newest entry to the oldest, so this one pass turns it round:
+        //
+        //   REACTIONS ──> c ──> b ──> a            queue ──> .. ──> a ──> b ──> c <── tail
+        let Some(newest) = Entry::from_field(reactions) else {
+            return;
+        };
+        let (mut e, mut newer) = (newest, UNDEFINED);
+        loop {
+            let older = e.next();
+            e.into_job(rt, reject, value.bits());
+            if older != newer {
+                // Not for the one entry of a list: its NEXT is undefined already.
+                e.set_next(rt, newer);
+            }
+            newer = e.bits();
+            match Entry::from_field(older) {
+                Some(o) => e = o,
+                None => break,
+            }
         }
+        rt.jobs.splice(rt, e.bits(), newest.bits());
     }
 
     /// HostPromiseRejectionTracker(promise, operation) (§27.2.1.9): "reject" appends the
@@ -813,7 +945,7 @@ impl<'s> Cx<'s> {
                 .rec_get(rec, rejected::PROMISE)
                 .as_object()
                 .expect("a promise");
-            if self.rec_get(p, promise::IS_HANDLED).as_bool() == Some(true) {
+            if PromiseFields::of(p.bits()).is_handled() {
                 self.unlink_rejected(rec);
             }
             e = next;
@@ -834,7 +966,7 @@ impl<'s> Cx<'s> {
                 .expect("a promise");
             // The entry leaves the list: a later "handle" finds no back-link.
             self.rec_set(p, promise::REJECTED_ENTRY, Local::undefined());
-            if self.rec_get(p, promise::IS_HANDLED).as_bool() != Some(true) {
+            if !PromiseFields::of(p.bits()).is_handled() {
                 out.push(crate::runtime::val(self.rec_get(p, promise::RESULT).bits()));
             }
             e = self.rec_get(rec, rejected::NEXT);
@@ -926,9 +1058,14 @@ impl<'s> Cx<'s> {
         }
         if self.promise_capability_is_intrinsic(c.value()) {
             call::fast_hit!(22);
+            if x.as_object().is_none() {
+                // Step 8 of the resolve function: FulfillPromise of a promise that has no
+                // reactions. It is made fulfilled.
+                return Ok(self.new_intrinsic_promise_in(promise::FULFILLED, x).into());
+            }
             let p = self.new_intrinsic_promise();
             let outer = self.rt().jobs.set_settling_derived(true);
-            let r = self.resolve_promise(p, x);
+            let r = self.resolve_promise(p, x, None);
             // Also after an `Err` (a termination in a `then` getter of `x`).
             self.rt().jobs.set_settling_derived(outer);
             r?;
@@ -1040,14 +1177,7 @@ impl<'s> Cx<'s> {
         on_rejected: impl Into<Local<'s>>,
         capability: Option<PromiseCapability<'s>>,
     ) -> Local<'s> {
-        let (f, r) = (on_fulfilled.into(), on_rejected.into());
-        let empty = |v: Local<'s>| {
-            if v.is_callable() {
-                v
-            } else {
-                Local::undefined()
-            }
-        };
+        let (f, r) = (or_empty(on_fulfilled.into()), or_empty(on_rejected.into()));
         // 13-14. The capability's promise, or undefined.
         let (cap, promise) = match capability {
             Some(c) => (
@@ -1056,7 +1186,7 @@ impl<'s> Cx<'s> {
             ),
             None => ([UNDEFINED; 3], Local::undefined()),
         };
-        self.add_reaction(p, empty(f), empty(r), cap);
+        self.add_reaction(p, f, r, cap);
         promise
     }
 
@@ -1071,31 +1201,50 @@ impl<'s> Cx<'s> {
         match fields.state() {
             // 1-9. Pending: append the reactions.
             promise::PENDING => {
-                let rec = Reaction::new(rt, cap, f.bits(), r.bits()).bits();
-                match Reaction::from_field(fields.get(promise::REACTIONS_TAIL)) {
-                    None => fields.set(rt, promise::REACTIONS, rec),
-                    Some(t) => t.set(rt, reaction::NEXT, rec),
-                }
-                fields.set(rt, promise::REACTIONS_TAIL, rec);
+                let next = fields.newest();
+                let (f, r) = (f.bits(), r.bits());
+                let rec = Reaction::make(rt, reaction::PENDING, cap, next, f, r);
+                fields.set(rt, promise::REACTIONS, rec.bits());
             }
-            // 10. Fulfilled: a job for the fulfill reaction.
-            promise::FULFILLED => {
+            // 10-11. Fulfilled or rejected: a job for the reaction of that half. Rejected: "handle"
+            // first if the promise had no handler.
+            state => {
+                let reject = state == promise::REJECTED;
                 let v = fields.get(promise::RESULT);
-                let j = Reaction::new_job(rt, cap, false, f.bits(), v);
-                rt.jobs.push(rt, j.bits());
-            }
-            // 11. Rejected: "handle" if it had no handler, then a job for the reject reaction.
-            _ => {
-                let v = fields.get(promise::RESULT);
-                if !fields.is_handled() {
+                if reject && !fields.is_handled() {
                     self.track_rejection(p, PromiseRejectionOperation::Handle);
                 }
-                let j = Reaction::new_job(rt, cap, true, r.bits(), v);
+                let handler = if reject { r } else { f }.bits();
+                let kind = job::reaction(reject);
+                let j = Reaction::make(rt, kind, cap, UNDEFINED, handler, v);
                 rt.jobs.push(rt, j.bits());
             }
         }
         // 12. Set promise.[[PromiseIsHandled]] to true.
-        fields.set(rt, promise::IS_HANDLED, TRUE);
+        fields.set_handled(rt);
+    }
+
+    /// [`Cx::add_reaction`] to `t` with no handlers, for the thenable job that runs: `own`, the
+    /// entry that carried it, becomes the reaction, and its capability is the promise that the job
+    /// resolves, with the current realm. Not a GC point, the tracker hook aside.
+    fn wait_for(&mut self, t: Local<'s, JsObject>, own: Entry) {
+        let (rt, fields, home) = (self.rt(), PromiseFields::of(t.bits()), self.cx.realm);
+        match fields.state() {
+            promise::PENDING => {
+                own.restart(rt, None, home, fields.newest(), UNDEFINED);
+                fields.set(rt, promise::REACTIONS, own.bits());
+            }
+            state => {
+                let reject = state == promise::REJECTED;
+                let v = fields.get(promise::RESULT);
+                if reject && !fields.is_handled() {
+                    self.track_rejection(t, PromiseRejectionOperation::Handle);
+                }
+                own.restart(rt, Some(reject), home, UNDEFINED, v);
+                rt.jobs.push(rt, own.bits());
+            }
+        }
+        fields.set_handled(rt);
     }
 
     // ---- PROMISE-SPECIES-FAST ------------------------------------------------------------
@@ -1107,10 +1256,10 @@ impl<'s> Cx<'s> {
     //   promise_species_is_intrinsic(p, species)   the guard: SpeciesConstructor(p, %Promise%)
     //                                              would give %Promise% with no JS run; it
     //                                              reads the 2 properties at each call (no fuse)
-    //   perform_promise_then_derived(p, f, r)      a new %Promise% promise d; the reaction
-    //                                              holds d and the realm record in place of
-    //                                              d's resolving functions (no JS sees them)
-    //   the reaction job (settle_derived)          the resolving functions' steps on d, in
+    //   perform_promise_then_derived(p, f, r)      a new %Promise% promise d, which is its own
+    //                                              reaction (`jobs::Derived`); d's resolving
+    //                                              functions are not made (no JS sees them)
+    //   the job of d (derived_job, settle_derived) the resolving functions' steps on d, in
     //                                              that realm (a self-resolution's TypeError
     //                                              is that realm's)
 
@@ -1187,8 +1336,10 @@ impl<'s> Cx<'s> {
     /// holds. Gives the new promise, made as `new Promise` makes it (V8 `NewJSPromise`). Its
     /// resolving functions are not made: only the reaction would hold them, so no JS can see
     /// or call them, and the reaction job runs their steps itself, in the current realm (the
-    /// realm the functions would belong to). Panics if the realm has no %Promise.prototype%.
-    /// GC point; runs no JS (the embedder's tracker hook aside).
+    /// realm the functions would belong to). The new promise is that reaction itself
+    /// (`jobs::Derived`); in a realm that is not the home realm (`JobState::home_realm`) the
+    /// reaction is a cell with the promise and the realm record. Panics if the realm has no
+    /// %Promise.prototype%. GC point; runs no JS (the embedder's tracker hook aside).
     pub fn perform_promise_then_derived(
         &mut self,
         p: Local<'s, JsObject>,
@@ -1196,17 +1347,40 @@ impl<'s> Cx<'s> {
         on_rejected: impl Into<Local<'s>>,
     ) -> Local<'s, JsObject> {
         call::fast_hit!(12);
-        let d = self.new_intrinsic_promise();
-        // The realm record stands in for both functions: a reaction job tells it from a
-        // function (`realm::is_realm`) and runs `settle_derived`. It never reaches JS.
-        let home = Self::local::<JsValue>(self.cx.realm);
-        let cap = PromiseCapability {
-            promise: d,
-            resolve: home,
-            reject: home,
+        debug_assert!(self.is_promise(p));
+        let (f, r) = (or_empty(on_fulfilled.into()), or_empty(on_rejected.into()));
+        let (rt, home) = (self.rt(), self.cx.realm);
+        if !rt.jobs.is_home_realm(home) {
+            // The realm record stands in for both functions: a reaction job tells it from a
+            // function (`realm::is_realm`) and runs `settle_derived`. It never reaches JS.
+            let d = self.new_intrinsic_promise();
+            self.add_reaction(p, f, r, [d.bits(), home, home]);
+            return d;
+        }
+        // The steps of `add_reaction`, with the new promise as the reaction.
+        let s = self.intrinsic_promise_shape();
+        let fields = PromiseFields::of(p.bits());
+        let d = match fields.state() {
+            promise::PENDING => {
+                let next = fields.newest();
+                let d = Derived::alloc(rt, s, promise::WAIT, next, f.bits(), r.bits());
+                fields.set(rt, promise::REACTIONS, d);
+                d
+            }
+            state => {
+                let reject = state == promise::REJECTED;
+                let v = fields.get(promise::RESULT);
+                let handler = if reject { r } else { f }.bits();
+                let d = Derived::alloc(rt, s, promise::reaction(reject), UNDEFINED, handler, v);
+                if reject && !fields.is_handled() {
+                    self.track_rejection(p, PromiseRejectionOperation::Handle);
+                }
+                rt.jobs.push(rt, d);
+                d
+            }
         };
-        self.perform_promise_then(p, on_fulfilled, on_rejected, Some(cap));
-        d
+        fields.set_handled(rt);
+        Self::local(d)
     }
 
     // ---- PROMISE-FINALLY-FAST ------------------------------------------------------------
@@ -1445,7 +1619,7 @@ impl<'s> Cx<'s> {
             Ok(v) => (true, v),
             Err(t) => (false, self.catch_exception(t)?),
         };
-        self.settle_derived(d, home, normal, value)
+        self.settle_derived(d, home, normal, value, None)
     }
 
     /// True if the reads that the spec steps do on a new promise of the current realm's
@@ -1512,7 +1686,7 @@ impl<'s> Cx<'s> {
             match self.get(o, key) {
                 Ok(then) if then.is_callable() => {
                     let q = self.new_intrinsic_promise();
-                    self.enqueue(job::THENABLE, q.into(), v, then);
+                    self.enqueue_thenable_job(q, v, then);
                     d2 = Some(q);
                 }
                 Ok(_) => {}
@@ -1542,17 +1716,31 @@ impl<'s> Cx<'s> {
         let then = builtins::promise_ids(rt)
             .and_then(|(_, then_id)| builtins::existing_function(rt, then_id))
             .expect("job 1 found the built-in then in this realm");
-        self.promise_resolve_thenable_job_in(d, q.into(), Self::local::<JsValue>(then))
+        self.promise_resolve_thenable_job_in(d, q.into(), Self::local::<JsValue>(then), None)
     }
 
     /// A new pending promise of the current realm's %Promise%. Panics if the realm has no
     /// %Promise.prototype%. GC point.
     fn new_intrinsic_promise(&mut self) -> Local<'s, JsObject> {
+        self.new_intrinsic_promise_in(promise::PENDING, Local::undefined())
+    }
+
+    /// [`Cx::new_intrinsic_promise`] with this state and result (`Cx::new_promise_of_shape`).
+    fn new_intrinsic_promise_in(&mut self, state: i32, result: Local<'s>) -> Local<'s, JsObject> {
+        let s = self.intrinsic_promise_shape();
+        self.new_promise_of_shape(s, state, result)
+    }
+
+    /// The shape of a new promise of the current realm's %Promise%. Panics if the realm has no
+    /// %Promise.prototype%. GC point.
+    #[inline]
+    fn intrinsic_promise_shape(&mut self) -> u64 {
         if let Some(s) = self.rt().jobs.promise_cache().first_shape() {
-            return self.new_promise_of_shape(s);
+            return s;
         }
-        let proto = self.intrinsic(IntrinsicId::PromisePrototype);
-        self.new_promise(proto)
+        let proto = self.intrinsic(IntrinsicId::PromisePrototype).bits();
+        let rt = self.rt();
+        rt.jobs.promise_cache().shape_for(rt, proto)
     }
 
     // ---- errors ---------------------------------------------------------------------------
@@ -1619,7 +1807,7 @@ impl<'s> Cx<'s> {
         }
         self.enqueue(job::AWAIT, g, v, Local::boolean(reject));
         // 12. Set promise.[[PromiseIsHandled]] to true.
-        fields.set(rt, promise::IS_HANDLED, TRUE);
+        fields.set_handled(rt);
     }
 
     /// The Job of NewPromiseReactionJob (§27.2.2.1) for a reaction of [`Cx::perform_await`]:
@@ -1671,6 +1859,16 @@ impl<'s> Cx<'s> {
     }
 }
 
+/// A handler of PerformPromiseThen (§27.2.5.4.1 steps 3-6): `v`, or undefined (empty) if it is
+/// not callable.
+fn or_empty(v: Local<'_>) -> Local<'_> {
+    if v.is_callable() {
+        v
+    } else {
+        Local::undefined()
+    }
+}
+
 // ---- the closures' behaviours -------------------------------------------------------------
 
 /// The record of a resolving function (its closure data).
@@ -1703,7 +1901,7 @@ fn resolve_function<'s>(
             .rec_get(state, resolving::PROMISE)
             .as_object()
             .expect("a promise");
-        cx.resolve_promise(p, args.get(0))?;
+        cx.resolve_promise(p, args.get(0), None)?;
     }
     Ok(Local::undefined())
 }
