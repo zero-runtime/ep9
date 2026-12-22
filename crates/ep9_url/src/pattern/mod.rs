@@ -30,6 +30,8 @@
 //!                           generators); -inl.h (the special scheme test)    result
 //!         init              src/url_pattern.cpp                              process
 //!         parser            parser-inl.h (parse_url_pattern_impl)            the constructor
+//!         steps             none (PORT.md, "Past ada in the URLPattern       a match with no
+//!                           code")                                           regex
 //!         (this file)       url_pattern.h, url_pattern-inl.h (url_pattern,   UrlPattern<R>: new,
 //!                           its result types, exec, test, match, the         exec, test, match,
 //!                           getters); implementation-inl.h                   the getters
@@ -43,10 +45,12 @@
 //!            component and drops it) -> URLPatternInit; init: as it is
 //!    process(init, "pattern") -> missing fields "*" -> a special default port cut
 //!    8 x UrlPatternComponent::compile(provider, field, canonicalizer, options)
-//!        EMPTY, EXACT_MATCH, FULL_WILDCARD: no regex; REGEXP: provider.create
-//!  exec / match(provider, string or init, base) -> the 8 inputs (a parsed URL's parts, or the
-//!            init processed as "url") -> 8 x fast_match -> UrlPatternResult, or None
-//!  test(provider, ...) -> the same inputs -> 8 x fast_test (up to the first false)
+//!        EMPTY, EXACT_MATCH, FULL_WILDCARD, STEPS (steps.rs): no regex; REGEXP: provider.create
+//!  exec / match(provider, string or init, base) -> UrlPatternMatchInput: the 8 inputs (a parsed
+//!            URL's parts, or the init processed as "url") -> match_components: 8 x fast_match
+//!            -> UrlPatternResult, or None
+//!  test(provider, ...) -> the same inputs -> test_components: 8 x fast_test (up to the first
+//!            false)
 //! ```
 //!
 //! **The regex.** The pattern code runs no regular expression: a [`RegexProvider`] compiles and
@@ -66,9 +70,10 @@
 //! `unordered_map`; here it is a list in the order of the group names (the names are unique).
 //!
 //! **The ledger.** The 6 result changes of ada's v4.1 cycle in the URLPattern code (class K7 of
-//! the node difference ledger, R38 section 2.3) are written in `PORT.md`, "The K7 lines", with
-//! the place of each in this port.
+//! the node difference ledger, R38 section 2.3), and #1376 of the cycle after it, are written in
+//! `PORT.md`, "The K7 lines", with the place of each in this port.
 
+use std::borrow::Cow;
 use std::fmt;
 
 pub(crate) mod canonicalize;
@@ -76,6 +81,7 @@ pub(crate) mod component;
 pub(crate) mod init;
 pub(crate) mod parser;
 pub(crate) mod regex;
+pub(crate) mod steps;
 pub(crate) mod tokenizer;
 
 use component::UrlPatternComponent;
@@ -283,6 +289,118 @@ impl<E: std::error::Error + 'static> std::error::Error for UrlPatternError<E> {
     }
 }
 
+/// The groups of one component that matched its input ([`UrlPattern::match_components`]): the
+/// values of ada's `optional<vector<optional<string>>>` (`url_pattern-inl.h:362-390`), which
+/// borrow from the input where they can.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UrlPatternGroups<'a> {
+    /// No group.
+    None,
+    /// One group, whose value is the whole input (a component that is one `*`).
+    Input,
+    /// A value for each group in order, `None` for one that took no part.
+    List(Vec<Option<Cow<'a, [u8]>>>),
+}
+
+/// What `exec` and `test` match: the owner of the 8 inputs of the components. It is the first
+/// half of ada's `test` and `match` (`url_pattern-inl.h:415-460, 487-644`), which both have it.
+#[derive(Debug)]
+pub struct UrlPatternMatchInput(MatchInput);
+
+/// The 2 forms of [`UrlPatternMatchInput`].
+#[derive(Debug)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one value on the stack of a call; a box is an allocation for each URL"
+)]
+enum MatchInput {
+    /// The URL that a string parses to.
+    Url(crate::Url),
+    /// An init, processed as "url": every field exists.
+    Init(UrlPatternInit),
+}
+
+impl UrlPatternMatchInput {
+    /// The 8 inputs of `input`: an init processed as "url" with 8 empty strings, or the URL that
+    /// the string parses to, against the base URL string when one is given. `Ok(None)` when that
+    /// fails, or the parse of the base does: `exec` gives null then, and `test` false.
+    ///
+    /// # Errors
+    ///
+    /// [`UrlPatternError::Type`] for an init with a base URL string.
+    pub fn new<E>(
+        input: UrlPatternInput<'_>,
+        base_url_string: Option<&[u8]>,
+    ) -> Result<Option<UrlPatternMatchInput>, UrlPatternError<E>> {
+        let input = match input {
+            // If input is a URLPatternInit then:
+            UrlPatternInput::Init(init) => {
+                // If baseURLString was given, throw a TypeError.
+                if base_url_string.is_some() {
+                    return Err(UrlPatternError::Type);
+                }
+                // Let applyResult be the result of process a URLPatternInit given input,
+                // "url", and 8 empty strings; if this throws, return null.
+                UrlPatternInit::process(init, ProcessType::Url, [Some(b"".as_slice()); 8])
+                    .ok()
+                    .map(MatchInput::Init)
+            }
+            UrlPatternInput::String(text) => {
+                // Let baseURL be null (not an empty URL); if baseURLString was given, parse it
+                // (a failure: return null).
+                let base_url = match base_url_string {
+                    Some(base) => match crate::parse(base, None) {
+                        Ok(url) => Some(url),
+                        Err(_) => return Ok(None),
+                    },
+                    None => None,
+                };
+                // Set url to the result of parsing input given baseURL (a failure: null).
+                crate::parse(text, base_url.as_ref())
+                    .ok()
+                    .map(MatchInput::Url)
+            }
+        };
+        Ok(input.map(UrlPatternMatchInput))
+    }
+
+    /// The inputs of the 8 components in the URL order (protocol, username, password, hostname,
+    /// port, pathname, search, hash). Of a URL: the protocol without its `:` (not in the spec;
+    /// ada as workerd), the search and the hash without their delimiters. Of an init: the fields
+    /// as they are, as the process step has cut the delimiters (ada 4.1.1 cuts one more `?` from
+    /// the search: `PORT.md`, "The K7 lines", #1376).
+    pub fn parts(&self) -> [&[u8]; 8] {
+        match &self.0 {
+            MatchInput::Url(url) => {
+                let protocol = url.get_protocol();
+                let search = url.get_search();
+                let hash = url.get_hash();
+                [
+                    protocol.strip_suffix(b":").unwrap_or(protocol),
+                    url.get_username(),
+                    url.get_password(),
+                    url.get_hostname(),
+                    url.get_port(),
+                    url.get_pathname(),
+                    search.strip_prefix(b"?").unwrap_or(search),
+                    hash.strip_prefix(b"#").unwrap_or(hash),
+                ]
+            }
+            MatchInput::Init(init) => [
+                &init.protocol,
+                &init.username,
+                &init.password,
+                &init.hostname,
+                &init.port,
+                &init.pathname,
+                &init.search,
+                &init.hash,
+            ]
+            .map(|field| field.as_deref().unwrap_or_default()),
+        }
+    }
+}
+
 /// A URL pattern (<https://urlpattern.spec.whatwg.org/#url-pattern>): ada
 /// `url_pattern<regex_provider>` (`url_pattern.h:319-449`), over a [`RegexProvider`] `R`. It
 /// holds the 8 components, each with its regex when its type is REGEXP (module docs). The
@@ -429,10 +547,40 @@ impl<R: RegexProvider> UrlPattern<R> {
             && self.hash_component.fast_test(provider, hash)?)
     }
 
+    /// The groups of each component on its input, or `None` at the first component that does not
+    /// match: the 8 `fast_match` calls of ada's `match` (`url_pattern-inl.h:645-720`). The inputs
+    /// are in the URL order, as for [`Self::test_components`], and so are the groups. The caller
+    /// that wants no [`UrlPatternResult`] reads the names with [`Self::group_names`].
+    ///
+    /// # Errors
+    ///
+    /// An error of the provider, as it is.
+    pub fn match_components<'a, P: RegexProvider<Regex = R::Regex>>(
+        &self,
+        provider: &mut P,
+        inputs: [&'a [u8]; 8],
+    ) -> Result<Option<[UrlPatternGroups<'a>; 8]>, P::Error> {
+        let mut out = [const { UrlPatternGroups::None }; 8];
+        for ((component, input), groups) in self.components().into_iter().zip(inputs).zip(&mut out)
+        {
+            match component.fast_match(provider, input)? {
+                Some(values) => *groups = values,
+                None => return Ok(None),
+            }
+        }
+        Ok(Some(out))
+    }
+
+    /// The group names of the 8 components in the URL order. A component with
+    /// [`UrlPatternGroups::Input`] has one name; one with [`UrlPatternGroups::List`] has a name
+    /// for each value (a provider that gives another count: the shorter list counts).
+    pub fn group_names(&self) -> [&[Cow<'static, [u8]>]; 8] {
+        self.components().map(|c| &*c.group_name_list)
+    }
+
     /// <https://urlpattern.spec.whatwg.org/#dom-urlpattern-test>: ada `test`
-    /// (`url_pattern-inl.h:415-485`). An init is processed as "url" (a failure: false); a
-    /// string is parsed against the base URL string when one is given (a failure of either:
-    /// false). Then [`Self::test_components`] on the 8 parts.
+    /// (`url_pattern-inl.h:415-485`). The 8 inputs of [`UrlPatternMatchInput::new`] (none:
+    /// false), then [`Self::test_components`] on them.
     ///
     /// # Errors
     ///
@@ -444,80 +592,17 @@ impl<R: RegexProvider> UrlPattern<R> {
         input: UrlPatternInput<'_>,
         base_url_string: Option<&[u8]>,
     ) -> Result<bool, UrlPatternError<P::Error>> {
-        let url = match input {
-            // If input is a URLPatternInit.
-            UrlPatternInput::Init(init) => {
-                if base_url_string.is_some() {
-                    return Err(UrlPatternError::Type);
-                }
-                let Ok(apply_result) =
-                    UrlPatternInit::process(init, ProcessType::Url, [Some(b"".as_slice()); 8])
-                else {
-                    return Ok(false);
-                };
-                let field = |v: &Option<Vec<u8>>| v.as_deref().unwrap_or_default().to_vec();
-                let search = field(&apply_result.search);
-                let search = search.strip_prefix(b"?").unwrap_or(&search);
-                return self
-                    .test_components(
-                        provider,
-                        [
-                            &field(&apply_result.protocol),
-                            &field(&apply_result.username),
-                            &field(&apply_result.password),
-                            &field(&apply_result.hostname),
-                            &field(&apply_result.port),
-                            &field(&apply_result.pathname),
-                            search,
-                            &field(&apply_result.hash),
-                        ],
-                    )
-                    .map_err(UrlPatternError::Regex);
-            }
-            // The URL string input path. Let baseURL be null (not an empty URL).
-            UrlPatternInput::String(input) => {
-                let base_url = match base_url_string {
-                    Some(text) => match crate::parse(text, None) {
-                        Ok(url) => Some(url),
-                        Err(_) => return Ok(false),
-                    },
-                    None => None,
-                };
-                match crate::parse(input, base_url.as_ref()) {
-                    Ok(url) => url,
-                    Err(_) => return Ok(false),
-                }
-            }
+        let Some(input) = UrlPatternMatchInput::new(input, base_url_string)? else {
+            return Ok(false);
         };
-        let protocol = url.get_protocol();
-        let protocol = protocol.strip_suffix(b":").unwrap_or(protocol);
-        let search = url.get_search();
-        let search = search.strip_prefix(b"?").unwrap_or(search);
-        let hash = url.get_hash();
-        let hash = hash.strip_prefix(b"#").unwrap_or(hash);
-        self.test_components(
-            provider,
-            [
-                protocol,
-                url.get_username(),
-                url.get_password(),
-                url.get_hostname(),
-                url.get_port(),
-                url.get_pathname(),
-                search,
-                hash,
-            ],
-        )
-        .map_err(UrlPatternError::Regex)
+        self.test_components(provider, input.parts())
+            .map_err(UrlPatternError::Regex)
     }
 
     /// <https://urlpattern.spec.whatwg.org/#url-pattern-match>: ada `match`
-    /// (`url_pattern-inl.h:487-757`). The 8 inputs: an init processed as "url" (a failure:
-    /// `None`; one more leading `?` cut from the search), or the parts of the URL the string
-    /// parses to against the base URL string (a failure of either: `None`; the protocol without
-    /// its `:`, the search and hash without their delimiters). Then each component's
-    /// `fast_match` in the URL order, up to the first that does not match (`None`); else the
-    /// result, with the input and the base URL string copied into it.
+    /// (`url_pattern-inl.h:487-757`). The 8 inputs of [`UrlPatternMatchInput::new`] (none:
+    /// `None`), then [`Self::match_components`]; when it matches, the result, with the input and
+    /// the base URL string copied into it.
     ///
     /// # Errors
     ///
@@ -529,6 +614,16 @@ impl<R: RegexProvider> UrlPattern<R> {
         input: UrlPatternInput<'_>,
         base_url_string: Option<&[u8]>,
     ) -> Result<Option<UrlPatternResult>, UrlPatternError<P::Error>> {
+        let Some(url) = UrlPatternMatchInput::new(input, base_url_string)? else {
+            return Ok(None);
+        };
+        let parts = url.parts();
+        let Some(groups) = self
+            .match_components(provider, parts)
+            .map_err(UrlPatternError::Regex)?
+        else {
+            return Ok(None);
+        };
         let [
             protocol,
             username,
@@ -538,149 +633,17 @@ impl<R: RegexProvider> UrlPattern<R> {
             pathname,
             search,
             hash,
-        ] = match input {
-            // If input is a URLPatternInit then:
-            UrlPatternInput::Init(init) => {
-                // If baseURLString was given, throw a TypeError.
-                if base_url_string.is_some() {
-                    return Err(UrlPatternError::Type);
-                }
-                // Let applyResult be the result of process a URLPatternInit given input,
-                // "url", and 8 empty strings; if this throws, return null.
-                let Ok(apply_result) =
-                    UrlPatternInit::process(init, ProcessType::Url, [Some(b"".as_slice()); 8])
-                else {
-                    return Ok(None);
-                };
-                // Every field exists (8 start values); ada asserts so, and that the hash does
-                // not start with "#" (the `init` module docs).
-                let UrlPatternInit {
-                    protocol,
-                    username,
-                    password,
-                    hostname,
-                    port,
-                    pathname,
-                    search,
-                    hash,
-                    base_url: _,
-                } = apply_result;
-                let mut search = search.unwrap_or_default();
-                if search.starts_with(b"?") {
-                    search.remove(0);
-                }
-                [
-                    protocol.unwrap_or_default(),
-                    username.unwrap_or_default(),
-                    password.unwrap_or_default(),
-                    hostname.unwrap_or_default(),
-                    port.unwrap_or_default(),
-                    pathname.unwrap_or_default(),
-                    search,
-                    hash.unwrap_or_default(),
-                ]
-            }
-            UrlPatternInput::String(text) => {
-                // Let baseURL be null (not an empty URL); if baseURLString was given, parse it
-                // (a failure: return null).
-                let base_url = match base_url_string {
-                    Some(base) => match crate::parse(base, None) {
-                        Ok(url) => Some(url),
-                        Err(_) => return Ok(None),
-                    },
-                    None => None,
-                };
-                // Set url to the result of parsing input given baseURL (a failure: null).
-                let Ok(url) = crate::parse(text, base_url.as_ref()) else {
-                    return Ok(None);
-                };
-                // The protocol without its ":" (not in the spec; ada as workerd); the search
-                // and hash without their delimiters, when the URL has them.
-                let protocol = url.get_protocol();
-                let protocol = protocol
-                    .get(..protocol.len().saturating_sub(1))
-                    .unwrap_or_default();
-                let mut search = Vec::new();
-                if url.has_search() {
-                    let view = url.get_search();
-                    search = view.strip_prefix(b"?").unwrap_or(view).to_vec();
-                }
-                let mut hash = Vec::new();
-                if url.has_hash() {
-                    let view = url.get_hash();
-                    hash = view.strip_prefix(b"#").unwrap_or(view).to_vec();
-                }
-                [
-                    protocol.to_vec(),
-                    url.get_username().to_vec(),
-                    url.get_password().to_vec(),
-                    url.get_hostname().to_vec(),
-                    url.get_port().to_vec(),
-                    url.get_pathname().to_vec(),
-                    search,
-                    hash,
-                ]
-            }
-        };
-
-        // fast_match skips the regex for EMPTY, EXACT_MATCH and FULL_WILDCARD.
-        let regex = UrlPatternError::Regex;
-        let Some(protocol_exec_result) = self
-            .protocol_component
-            .fast_match(provider, &protocol)
-            .map_err(regex)?
-        else {
-            return Ok(None);
-        };
-        let Some(username_exec_result) = self
-            .username_component
-            .fast_match(provider, &username)
-            .map_err(regex)?
-        else {
-            return Ok(None);
-        };
-        let Some(password_exec_result) = self
-            .password_component
-            .fast_match(provider, &password)
-            .map_err(regex)?
-        else {
-            return Ok(None);
-        };
-        let Some(hostname_exec_result) = self
-            .hostname_component
-            .fast_match(provider, &hostname)
-            .map_err(regex)?
-        else {
-            return Ok(None);
-        };
-        let Some(port_exec_result) = self
-            .port_component
-            .fast_match(provider, &port)
-            .map_err(regex)?
-        else {
-            return Ok(None);
-        };
-        let Some(pathname_exec_result) = self
-            .pathname_component
-            .fast_match(provider, &pathname)
-            .map_err(regex)?
-        else {
-            return Ok(None);
-        };
-        let Some(search_exec_result) = self
-            .search_component
-            .fast_match(provider, &search)
-            .map_err(regex)?
-        else {
-            return Ok(None);
-        };
-        let Some(hash_exec_result) = self
-            .hash_component
-            .fast_match(provider, &hash)
-            .map_err(regex)?
-        else {
-            return Ok(None);
-        };
+        ] = parts;
+        let [
+            protocol_exec_result,
+            username_exec_result,
+            password_exec_result,
+            hostname_exec_result,
+            port_exec_result,
+            pathname_exec_result,
+            search_exec_result,
+            hash_exec_result,
+        ] = groups;
 
         // Set result["inputs"] to inputs: copies of the input and of the base URL string
         // (ada's store_inputs, url_pattern-inl.h:76-93).
@@ -773,9 +736,7 @@ impl<R: RegexProvider> UrlPattern<R> {
         self.ignore_case
     }
 
-    /// The 8 components in the URL order, for the goldens of `tests/support/pattern_compile.rs`
-    /// (ada's components are public members; here they are private).
-    #[cfg(test)]
+    /// The 8 components in the URL order.
     pub(crate) fn components(&self) -> [&UrlPatternComponent<R::Regex>; 8] {
         [
             &self.protocol_component,
@@ -1416,12 +1377,12 @@ mod tests {
     }
 
     /// `test` and `match` on inits (`url_pattern-inl.h:415-757`): a base URL string with an
-    /// init is the type error; a process failure is false and null; the `?` of a search is
-    /// cut once by the process step and once more by `test` and `match`.
+    /// init is the type error; a process failure is false and null; the process step cuts one
+    /// `?` from a search, and `test` and `match` cut none (ada after v4.1.1, #1376).
     #[test]
     fn init_inputs() {
         let mut provider = Recorder::default();
-        let p = from_init(&mut provider, &[("search", "x")]).unwrap();
+        let p = from_init(&mut provider, &[("search", "\\?x")]).unwrap();
         let base: &[u8] = b"https://example.com";
         let i = init(&[("search", "??x")]);
         assert_eq!(
@@ -1440,7 +1401,22 @@ mod tests {
             .exec(&mut provider, UrlPatternInput::Init(&i), None)
             .unwrap()
             .unwrap();
-        assert_eq!(m.search.input, b"x");
+        assert_eq!(m.search.input, b"?x");
+        // The canonicalizer drops the tab after the cut of a first `?`: this `?` stays too.
+        for i in [
+            init(&[("baseURL", "https://example.com/path??x")]),
+            init(&[("search", "\t?x")]),
+        ] {
+            assert_eq!(
+                p.test(&mut provider, UrlPatternInput::Init(&i), None),
+                Ok(true)
+            );
+        }
+        let i = init(&[("search", "?x")]);
+        assert_eq!(
+            p.test(&mut provider, UrlPatternInput::Init(&i), None),
+            Ok(false)
+        );
         let bad = init(&[("hostname", "a b")]);
         assert_eq!(
             p.test(&mut provider, UrlPatternInput::Init(&bad), None),

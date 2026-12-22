@@ -61,6 +61,19 @@ for (const mode of ['throw', 'value']) {
   arm(mode); run('exec.call(1, "x")', () => P.prototype.exec.call(1, 'x'));
   disarm();
 }
+// Arguments that are numbers: the array of a call is one of doubles when a number is no int32.
+out.set(n++, '--- numbers');
+hits = '';
+const NUMBERS = [[1], [1.5], [NaN], [-0], [Infinity], [2 ** 40], [1, 2.5], [1.5, 1], [1.5, 2.5], [1.5, 2.5, 3.5],
+  [0.5, 1, 2, 3], [undefined, 1.5], [{}, 1.5], ['https://e.example/', undefined, 1.5], [1.5, 'https://e.example/']];
+for (const args of NUMBERS) {
+  const names = args.map((a) => (Object.is(a, -0) ? '-0' : typeof a === 'object' ? '{}' : String(a)));
+  run('new P(' + names.join(', ') + ')', () => new P(...args));
+}
+run('new P(1.5), no spread', () => new P(1.5));
+run('new P(1.5, 2.5, 3.5), no spread', () => new P(1.5, 2.5, 3.5));
+run('new Sub(0.5)', () => new Sub(0.5));
+run('Reflect.construct(P, [0.5])', () => Reflect.construct(P, [0.5]));
 for (const [, line] of out) print(line);
 print('length', P.length, P.prototype.exec.length, P.prototype.test.length);
 print('explicit undefined', new P({ pathname: '/x' }, undefined).pathname, p0.test('https://e.example/a/1', undefined),

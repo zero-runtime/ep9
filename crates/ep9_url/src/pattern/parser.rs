@@ -48,6 +48,7 @@
 //! with `get_safe_token`, which gives the same token there. ada's `size_t` IPv6 bracket depth
 //! wraps below 0 (a `]` before any `[`); the port keeps the wrap.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 use super::canonicalize::{
@@ -75,8 +76,8 @@ struct UrlPatternParser<'a, 'f, F> {
     tokens: Vec<Token<'a>>,
     /// The encoding callback.
     encoding_callback: &'f mut F,
-    /// The segment wildcard regexp.
-    segment_wildcard_regexp: Vec<u8>,
+    /// The options (for the segment wildcard regexp, which only a regexp token needs).
+    options: &'f UrlPatternCompileComponentOptions,
     /// The part list.
     parts: Vec<UrlPatternPart>,
     /// The pending fixed value.
@@ -86,21 +87,25 @@ struct UrlPatternParser<'a, 'f, F> {
     /// The next numeric name.
     next_numeric_name: usize,
     /// The names already taken by a part, for the "is a duplicate name" check of `add_part`
-    /// (ada keeps a set so the check is O(1), ada #1290).
+    /// (ada keeps a set so the check is O(1), ada #1290). Empty up to [`FEW_PARTS`] parts: the
+    /// check reads the names of the parts then, with no hash and no copy of a name.
     seen_names: HashSet<Vec<u8>>,
 }
+
+/// The most parts whose names a duplicate check reads one by one.
+const FEW_PARTS: usize = 16;
 
 impl<'a, 'f, F> UrlPatternParser<'a, 'f, F>
 where
     F: FnMut(&[u8]) -> Result<Vec<u8>, ParseError>,
 {
-    /// A parser with the encoding callback and the segment wildcard regexp: ada's constructor
-    /// (`url_pattern_helpers.h:75-78`).
-    fn new(encoding_callback: &'f mut F, segment_wildcard_regexp: Vec<u8>) -> Self {
+    /// A parser with the encoding callback and the options of the segment wildcard regexp: ada's
+    /// constructor (`url_pattern_helpers.h:75-78`), which takes the regexp.
+    fn new(encoding_callback: &'f mut F, options: &'f UrlPatternCompileComponentOptions) -> Self {
         UrlPatternParser {
             tokens: Vec::new(),
             encoding_callback,
-            segment_wildcard_regexp,
+            options,
             parts: Vec::new(),
             pending_fixed_value: Vec::new(),
             index: 0,
@@ -198,6 +203,21 @@ where
         Ok(())
     }
 
+    /// Whether a part has the name (<https://urlpattern.spec.whatwg.org/#is-a-duplicate-name>).
+    /// With many parts the name is taken from here on: ada's `seen_names` (`url_pattern_helpers.h:113`).
+    fn is_duplicate_name(&mut self, name: &[u8]) -> bool {
+        if name.is_empty() {
+            return false;
+        }
+        if self.parts.len() < FEW_PARTS {
+            return self.parts.iter().any(|part| part.name == name);
+        }
+        if self.seen_names.is_empty() {
+            self.seen_names = self.parts.iter().map(|part| part.name.clone()).collect();
+        }
+        !self.seen_names.insert(name.to_vec())
+    }
+
     /// Adds a part of the prefix, name, regexp or wildcard, suffix and modifier
     /// (<https://urlpattern.spec.whatwg.org/#add-a-part>): ada `add_part`
     /// (`url_pattern_helpers-inl.h:598-713`).
@@ -251,22 +271,18 @@ where
             return Ok(());
         }
         // The regexp value: the segment wildcard regexp, the full wildcard regexp value ".*",
-        // or the regexp token's value.
-        let mut regexp_value = match regexp_or_wildcard_token {
-            None => self.segment_wildcard_regexp.clone(),
-            Some(token) if token.token_type == TokenType::Asterisk => b".*".to_vec(),
-            Some(token) => token.value.to_vec(),
+        // or the regexp token's value. Let type be "regexp"; the 2 wildcard values make the 2
+        // wildcard types, with an empty value.
+        let (part_type, regexp_value) = match regexp_or_wildcard_token {
+            None => (UrlPatternPartType::SegmentWildcard, Vec::new()),
+            Some(token) if token.token_type == TokenType::Asterisk || token.value == b".*" => {
+                (UrlPatternPartType::FullWildcard, Vec::new())
+            }
+            Some(token) if token.value == generate_segment_wildcard_regexp(self.options) => {
+                (UrlPatternPartType::SegmentWildcard, Vec::new())
+            }
+            Some(token) => (UrlPatternPartType::Regexp, token.value.to_vec()),
         };
-        // Let type be "regexp"; the 2 wildcard values make the 2 wildcard types, with an empty
-        // value.
-        let mut part_type = UrlPatternPartType::Regexp;
-        if regexp_value == self.segment_wildcard_regexp {
-            part_type = UrlPatternPartType::SegmentWildcard;
-            regexp_value.clear();
-        } else if regexp_value == b".*" {
-            part_type = UrlPatternPartType::FullWildcard;
-            regexp_value.clear();
-        }
         // The name: the name token's value, else the next numeric name, serialized.
         let mut name = Vec::new();
         if let Some(name_token) = name_token {
@@ -276,7 +292,7 @@ where
             self.next_numeric_name += 1;
         }
         // If the name is a duplicate name, then throw a TypeError.
-        if !name.is_empty() && !self.seen_names.insert(name.clone()) {
+        if self.is_duplicate_name(&name) {
             return Err(ParseError::Invalid);
         }
         let encoded_prefix = (self.encoding_callback)(prefix)?;
@@ -307,8 +323,7 @@ where
     // Let parser be a new pattern parser whose encoding callback is encoding callback and
     // segment wildcard regexp is the result of running generate a segment wildcard regexp
     // given options.
-    let mut parser =
-        UrlPatternParser::new(encoding_callback, generate_segment_wildcard_regexp(options));
+    let mut parser = UrlPatternParser::new(encoding_callback, options);
     // Set parser's token list to the result of running tokenize given input and "strict".
     parser.tokens = tokenize(input, TokenPolicy::Strict)?;
 
@@ -1008,7 +1023,7 @@ pub(crate) fn parse_url_pattern_impl<R: RegexProvider>(
 
     // For each component name: if processedInit[componentName] does not exist, set it to
     // "*".
-    let field = |value: Option<Vec<u8>>| value.unwrap_or_else(|| b"*".to_vec());
+    let field = |value: Option<Vec<u8>>| value.map_or(Cow::Borrowed(&b"*"[..]), Cow::Owned);
     let protocol = field(processed_init.protocol);
     let username = field(processed_init.username);
     let password = field(processed_init.password);
@@ -1024,8 +1039,8 @@ pub(crate) fn parse_url_pattern_impl<R: RegexProvider>(
     // match (ada #1215).
     if scheme::is_special(&protocol) {
         let default_port = scheme::get_special_port(&protocol);
-        if default_port != 0 && default_port.to_string().as_bytes() == port.as_slice() {
-            port.clear();
+        if default_port != 0 && default_port.to_string().as_bytes() == &*port {
+            port = Cow::Borrowed(b"");
         }
     }
 
@@ -1174,6 +1189,26 @@ mod tests {
             parts("*", &O::DEFAULT),
             "FullWildcard None \"0\" \"\" \"\" \"\""
         );
+    }
+
+    /// The duplicate name check on both sides of [`FEW_PARTS`]: a list of the parts, then a set.
+    #[test]
+    fn duplicate_names() {
+        for n in [1, FEW_PARTS - 1, FEW_PARTS, FEW_PARTS + 1, 3 * FEW_PARTS] {
+            let names = |last: &str| {
+                let all: String = (0..n).map(|i| format!("/:n{i}")).collect();
+                all + last
+            };
+            let ok = |pattern: String| {
+                parse_pattern_string(pattern.as_bytes(), &O::PATHNAME, &mut identity).is_ok()
+            };
+            assert!(ok(names("/:x/y/(z)/*")), "{n}");
+            for twice in [0, n / 2, n - 1] {
+                assert!(!ok(names(&format!("/:n{twice}"))), "{n} {twice}");
+                assert!(!ok(names(&format!("/:x/:n{twice}"))), "{n} {twice}");
+            }
+            assert!(!ok(names("/:x/:y/:x")), "{n}");
+        }
     }
 
     /// The part list (spec "parse a pattern string"), read from ada's `parse_pattern_string`

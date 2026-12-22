@@ -20,17 +20,25 @@
 //!        ignore case
 //!      1 full-wildcard part, no modifier,       FULL_WILDCARD  regexp None, 1 group name
 //!        no prefix, no suffix
+//!      Steps::of takes the part list            STEPS          regexp None, the steps
+//!        (steps.rs; not in ada)
 //!      any other                                REGEXP         regexp Some(provider.create(
 //!                                                              the regular expression))
 //!    the pattern string: generate_pattern_string (every type)
-//!  fast_test(input):  FULL_WILDCARD true | EXACT_MATCH == | EMPTY empty | REGEXP is_match
-//!  fast_match(input): FULL_WILDCARD [input] or [] | EXACT_MATCH, EMPTY [] or none |
-//!                     REGEXP search
+//!  fast_test(input):  FULL_WILDCARD true | EXACT_MATCH == | EMPTY empty | STEPS run |
+//!                     REGEXP is_match
+//!  fast_match(input): FULL_WILDCARD the input or [] | EXACT_MATCH, EMPTY [] or none |
+//!                     STEPS run | REGEXP search
 //! ```
 //!
+//! **Past ada.** The type STEPS, and no compile for the pattern `*`, which is the value of each
+//! component that an init or a string does not name ([`UrlPatternComponent::wildcard`]). Both
+//! give what ada gives (`PORT.md`, "Past ada in the URLPattern code"). A provider whose
+//! [`RegexProvider::STEPS`] is false gets ada's form: a regex for each such component.
+//!
 //! **The type and the regex.** R38 section 7, decision 2: a component holds
-//! `Option<R::Regex>`, `None` for EMPTY, EXACT_MATCH and FULL_WILDCARD, where ada stores a
-//! default-built `regex_type`. The compile sets `Some` exactly for REGEXP, so the REGEXP
+//! `Option<R::Regex>`, `None` for EMPTY, EXACT_MATCH, FULL_WILDCARD and STEPS, where ada stores
+//! a default-built `regex_type`. The compile sets `Some` exactly for REGEXP, so the REGEXP
 //! branches of the fast paths always have a regex; with none (no compile makes that) they do
 //! not match.
 //!
@@ -51,9 +59,10 @@ use std::borrow::Cow;
 use super::canonicalize::escape_pattern_string;
 use super::parser::{escape_regexp_string, generate_segment_wildcard_regexp, parse_pattern_string};
 use super::regex::RegexProvider;
+use super::steps::Steps;
 use super::{
-    UrlPatternCompileComponentOptions, UrlPatternComponentResult, UrlPatternError, UrlPatternPart,
-    UrlPatternPartModifier, UrlPatternPartType,
+    UrlPatternCompileComponentOptions, UrlPatternComponentResult, UrlPatternError,
+    UrlPatternGroups, UrlPatternPart, UrlPatternPartModifier, UrlPatternPartType,
 };
 use crate::error::ParseError;
 use crate::idna::valid_name_code_point;
@@ -68,9 +77,14 @@ pub(crate) enum UrlPatternComponentType {
     ExactMatch,
     /// `FULL_WILDCARD`: `^(.*)$`, which matches anything.
     FullWildcard,
+    /// A list of steps in place of a regular expression ([`Steps`]; not in ada).
+    Steps,
     /// `REGEXP`: a regular expression of the provider.
     Regexp,
 }
+
+/// The name of a group: static for the `0` of a `*`.
+type Name = Cow<'static, [u8]>;
 
 /// A component: ada `url_pattern_component<regex_provider>` (`url_pattern.h:173-235`), over the
 /// provider's regex type `X`.
@@ -78,9 +92,9 @@ pub(crate) struct UrlPatternComponent<X> {
     /// The regular expression: `Some` for REGEXP, else `None` (module docs).
     pub(crate) regexp: Option<X>,
     /// The pattern string (<https://urlpattern.spec.whatwg.org/#component-pattern-string>).
-    pub(crate) pattern: Vec<u8>,
+    pub(crate) pattern: Cow<'static, [u8]>,
     /// The group name list.
-    pub(crate) group_name_list: Vec<Vec<u8>>,
+    pub(crate) group_name_list: Cow<'static, [Name]>,
     /// For EXACT_MATCH: the literal to compare with.
     pub(crate) exact_match_value: Vec<u8>,
     /// Whether a part is a regexp part
@@ -88,9 +102,27 @@ pub(crate) struct UrlPatternComponent<X> {
     pub(crate) has_regexp_groups: bool,
     /// The type, for the fast paths.
     pub(crate) component_type: UrlPatternComponentType,
+    /// For STEPS: the steps.
+    pub(crate) steps: Option<Box<Steps>>,
 }
 
 impl<X> UrlPatternComponent<X> {
+    /// The component of the pattern `*`, with any options: what [`Self::compile`] gives for it.
+    /// Its parse makes 1 full-wildcard part with the name `0`, asks the encoding callback only
+    /// for the empty string, and takes no regex. No allocation.
+    fn wildcard() -> UrlPatternComponent<X> {
+        const NAMES: &[Name] = &[Cow::Borrowed(b"0")];
+        UrlPatternComponent {
+            regexp: None,
+            pattern: Cow::Borrowed(b"*"),
+            group_name_list: Cow::Borrowed(NAMES),
+            exact_match_value: Vec::new(),
+            has_regexp_groups: false,
+            component_type: UrlPatternComponentType::FullWildcard,
+            steps: None,
+        }
+    }
+
     /// <https://urlpattern.spec.whatwg.org/#compile-a-component>: ada
     /// `url_pattern_component::compile` (`url_pattern-inl.h:266-342`). The type is found
     /// before any regex, and only a REGEXP component asks the provider for one (module docs).
@@ -109,6 +141,10 @@ impl<X> UrlPatternComponent<X> {
         R: RegexProvider<Regex = X>,
         F: FnMut(&[u8]) -> Result<Vec<u8>, ParseError>,
     {
+        // The value of a component that the caller did not name (parse_url_pattern_impl).
+        if input == b"*" {
+            return Ok(Self::wildcard());
+        }
         // Let part list be the result of running parse a pattern string given input, options,
         // and encoding callback.
         let part_list = parse_pattern_string(input, options, encoding_callback)?;
@@ -119,6 +155,7 @@ impl<X> UrlPatternComponent<X> {
             .any(|part| part.part_type == UrlPatternPartType::Regexp);
         let mut component_type = UrlPatternComponentType::Regexp;
         let mut exact_match_value = Vec::new();
+        let mut steps = None;
         match part_list.as_slice() {
             [] => component_type = UrlPatternComponentType::Empty,
             [part] => {
@@ -138,24 +175,34 @@ impl<X> UrlPatternComponent<X> {
             }
             _ => {}
         }
+        if component_type == UrlPatternComponentType::Regexp && R::STEPS {
+            steps = Steps::of(&part_list, options).map(Box::new);
+            if steps.is_some() {
+                component_type = UrlPatternComponentType::Steps;
+            }
+        }
 
-        // A simple pattern: no regular expression. FULL_WILDCARD keeps the group name that
-        // generate_regular_expression_and_name_list would give.
+        // A simple pattern: no regular expression. FULL_WILDCARD and STEPS keep the group names
+        // that generate_regular_expression_and_name_list would give.
         if component_type != UrlPatternComponentType::Regexp {
             let pattern = generate_pattern_string(&part_list, options);
-            let mut group_name_list = Vec::new();
-            if component_type == UrlPatternComponentType::FullWildcard
-                && let Some(part) = part_list.first()
-            {
-                group_name_list.push(part.name.clone());
+            // Not a collect: it would keep the memory of the part list for the names.
+            let is_group = |part: &UrlPatternPart| part.part_type != UrlPatternPartType::FixedText;
+            let groups = part_list.iter().filter(|part| is_group(part)).count();
+            let mut group_name_list = Vec::with_capacity(groups);
+            for part in part_list {
+                if is_group(&part) {
+                    group_name_list.push(Cow::Owned(part.name));
+                }
             }
             return Ok(UrlPatternComponent {
                 regexp: None,
-                pattern,
-                group_name_list,
+                pattern: Cow::Owned(pattern),
+                group_name_list: Cow::Owned(group_name_list),
                 exact_match_value,
                 has_regexp_groups,
                 component_type,
+                steps,
             });
         }
 
@@ -172,11 +219,12 @@ impl<X> UrlPatternComponent<X> {
         };
         Ok(UrlPatternComponent {
             regexp: Some(regexp),
-            pattern,
-            group_name_list,
+            pattern: Cow::Owned(pattern),
+            group_name_list: Cow::Owned(group_name_list.into_iter().map(Cow::Owned).collect()),
             exact_match_value,
             has_regexp_groups,
             component_type,
+            steps: None,
         })
     }
 
@@ -194,6 +242,9 @@ impl<X> UrlPatternComponent<X> {
             UrlPatternComponentType::FullWildcard => Ok(true),
             UrlPatternComponentType::ExactMatch => Ok(input == self.exact_match_value),
             UrlPatternComponentType::Empty => Ok(input.is_empty()),
+            UrlPatternComponentType::Steps => {
+                Ok(self.steps.as_ref().is_some_and(|s| s.run(input, |_| ())))
+            }
             UrlPatternComponentType::Regexp => match &self.regexp {
                 Some(regexp) => provider.is_match(&text(input), regexp),
                 None => Ok(false),
@@ -202,44 +253,48 @@ impl<X> UrlPatternComponent<X> {
     }
 
     /// The group values when `input` matches, else `None`: ada `fast_match`
-    /// (`url_pattern-inl.h:362-390`). FULL_WILDCARD takes the input (even empty) when it has a
-    /// group name; EXACT_MATCH and EMPTY give no value; only REGEXP asks the provider.
+    /// (`url_pattern-inl.h:362-390`), with values that borrow from `input` where they can.
+    /// FULL_WILDCARD takes the input (even empty) when it has a group name; EXACT_MATCH and EMPTY
+    /// give no value; only REGEXP asks the provider.
     ///
     /// # Errors
     ///
     /// An error of the provider, as it is (#1309).
-    #[allow(
-        clippy::type_complexity,
-        reason = "the shape of ada's optional<vector<optional<string>>> in a Result"
-    )]
-    pub(crate) fn fast_match<R>(
+    pub(crate) fn fast_match<'a, R>(
         &self,
         provider: &mut R,
-        input: &[u8],
-    ) -> Result<Option<Vec<Option<Vec<u8>>>>, R::Error>
+        input: &'a [u8],
+    ) -> Result<Option<UrlPatternGroups<'a>>, R::Error>
     where
         R: RegexProvider<Regex = X>,
     {
         match self.component_type {
             UrlPatternComponentType::FullWildcard => {
                 if self.group_name_list.is_empty() {
-                    return Ok(Some(Vec::new()));
+                    return Ok(Some(UrlPatternGroups::None));
                 }
-                Ok(Some(vec![Some(input.to_vec())]))
+                Ok(Some(UrlPatternGroups::Input))
             }
             UrlPatternComponentType::ExactMatch => {
-                Ok((input == self.exact_match_value).then(Vec::new))
+                Ok((input == self.exact_match_value).then_some(UrlPatternGroups::None))
             }
-            UrlPatternComponentType::Empty => Ok(input.is_empty().then(Vec::new)),
+            UrlPatternComponentType::Empty => {
+                Ok(input.is_empty().then_some(UrlPatternGroups::None))
+            }
+            UrlPatternComponentType::Steps => {
+                let mut values = Vec::with_capacity(self.group_name_list.len());
+                let matched = self.steps.as_ref().is_some_and(|steps| {
+                    steps.run(input, |value| values.push(value.map(Cow::Borrowed)))
+                });
+                Ok(matched.then_some(UrlPatternGroups::List(values)))
+            }
             UrlPatternComponentType::Regexp => {
                 let Some(regexp) = &self.regexp else {
                     return Ok(None);
                 };
                 Ok(provider.search(&text(input), regexp)?.map(|groups| {
-                    groups
-                        .into_iter()
-                        .map(|g| g.map(String::into_bytes))
-                        .collect()
+                    let own = |g: String| Cow::Owned(g.into_bytes());
+                    UrlPatternGroups::List(groups.into_iter().map(|g| g.map(own)).collect())
                 }))
             }
         }
@@ -252,16 +307,24 @@ impl<X> UrlPatternComponent<X> {
     /// the names are unique, as the pattern parser refuses a duplicate).
     pub(crate) fn create_component_match_result(
         &self,
-        input: Vec<u8>,
-        exec_result: Vec<Option<Vec<u8>>>,
+        input: &[u8],
+        exec_result: UrlPatternGroups<'_>,
     ) -> UrlPatternComponentResult {
+        let values = match exec_result {
+            UrlPatternGroups::None => Vec::new(),
+            UrlPatternGroups::Input => vec![Some(Cow::Borrowed(input))],
+            UrlPatternGroups::List(values) => values,
+        };
         let groups = self
             .group_name_list
             .iter()
-            .cloned()
-            .zip(exec_result)
+            .map(|name| name.to_vec())
+            .zip(values.into_iter().map(|v| v.map(Cow::into_owned)))
             .collect();
-        UrlPatternComponentResult { input, groups }
+        UrlPatternComponentResult {
+            input: input.to_vec(),
+            groups,
+        }
     }
 }
 
@@ -274,7 +337,7 @@ fn text(bytes: &[u8]) -> Cow<'_, str> {
 
 /// <https://urlpattern.spec.whatwg.org/#protocol-component-matches-a-special-scheme>: ada
 /// `protocol_component_matches_special_scheme` (`url_pattern_helpers-inl.h:841-871`). The 3
-/// simple types need no regex; REGEXP asks the provider about `http`, `https`, `ws`, `wss`,
+/// simple types need no regex; STEPS and REGEXP are asked about `http`, `https`, `ws`, `wss`,
 /// `ftp` and `file` in that order, up to the first match.
 ///
 /// # Errors
@@ -291,7 +354,7 @@ pub(crate) fn protocol_component_matches_special_scheme<R: RegexProvider>(
             Ok(SPECIAL_SCHEMES.contains(&component.exact_match_value.as_slice()))
         }
         UrlPatternComponentType::FullWildcard => Ok(true),
-        UrlPatternComponentType::Regexp => {
+        UrlPatternComponentType::Steps | UrlPatternComponentType::Regexp => {
             for scheme in SPECIAL_SCHEMES {
                 if component.fast_test(provider, scheme)? {
                     return Ok(true);
@@ -649,10 +712,58 @@ mod tests {
         assert_eq!(provider.created, [("^\\/foo$".to_string(), true)]);
     }
 
+    /// A `*` takes no compile ([`UrlPatternComponent::wildcard`]): the component is the one that
+    /// a compile gives for it with each option set and callback, and `(.*)` still has that compile.
+    #[test]
+    fn a_wildcard_is_the_component_of_a_compile() {
+        use super::super::canonicalize as canon;
+        type Callback = fn(&[u8]) -> Result<Vec<u8>, ParseError>;
+        let callbacks: [Callback; 10] = [
+            canon::canonicalize_protocol,
+            canon::canonicalize_username,
+            canon::canonicalize_password,
+            canon::canonicalize_hostname,
+            canon::canonicalize_ipv6_hostname,
+            canon::canonicalize_port,
+            canon::canonicalize_pathname,
+            canon::canonicalize_opaque_pathname,
+            canon::canonicalize_search,
+            canon::canonicalize_hash,
+        ];
+        for mut options in [O::DEFAULT, O::HOSTNAME, O::PATHNAME] {
+            for mut callback in callbacks {
+                for ignore_case in [false, true] {
+                    options.ignore_case = ignore_case;
+                    // The parts of "*" and "(.*)" are equal, so "(.*)" shows what a compile gives.
+                    let parts =
+                        |s: &[u8], f: &mut Callback| parse_pattern_string(s, &options, f).unwrap();
+                    assert_eq!(parts(b"*", &mut callback), parts(b"(.*)", &mut callback));
+                    let mut provider = Recorder::default();
+                    let mut compile = |s: &[u8]| {
+                        UrlPatternComponent::compile(&mut provider, s, &mut callback, &options)
+                            .unwrap()
+                    };
+                    let (a, b) = (compile(b"*"), compile(b"(.*)"));
+                    assert_eq!(a.component_type, UrlPatternComponentType::FullWildcard);
+                    assert_eq!(a.component_type, b.component_type);
+                    assert_eq!(
+                        (&a.pattern, &a.group_name_list),
+                        (&b.pattern, &b.group_name_list)
+                    );
+                    assert_eq!(a.exact_match_value, b.exact_match_value);
+                    assert_eq!(a.has_regexp_groups, b.has_regexp_groups);
+                    assert_eq!((a.regexp, a.steps), (b.regexp, b.steps));
+                    assert!(provider.created.is_empty());
+                }
+            }
+        }
+    }
+
     /// The fast paths of the 3 simple types answer with no provider call (ada `fast_test`,
     /// `fast_match`, `url_pattern-inl.h:344-390`); REGEXP asks the provider.
     #[test]
     fn the_fast_paths() {
+        use UrlPatternGroups::{Input, List, None as NoGroup};
         let (empty, _) = compile("", &O::DEFAULT);
         let (exact, _) = compile("abc", &O::DEFAULT);
         let (wild, _) = compile("*", &O::DEFAULT);
@@ -662,18 +773,13 @@ mod tests {
             ..Recorder::default()
         };
         for (c, input, test, groups) in [
-            (&empty, "", true, Some(vec![])),
+            (&empty, "", true, Some(NoGroup)),
             (&empty, "x", false, None),
-            (&exact, "abc", true, Some(vec![])),
+            (&exact, "abc", true, Some(NoGroup)),
             (&exact, "abcd", false, None),
-            (&wild, "", true, Some(vec![Some(Vec::new())])),
-            (
-                &wild,
-                "anything",
-                true,
-                Some(vec![Some(b"anything".to_vec())]),
-            ),
-            (&re, "yes", true, Some(vec![])),
+            (&wild, "", true, Some(Input)),
+            (&wild, "anything", true, Some(Input)),
+            (&re, "yes", true, Some(List(vec![]))),
             (&re, "no", false, None),
         ] {
             assert_eq!(c.fast_test(&mut provider, input.as_bytes()), Ok(test));
@@ -703,10 +809,10 @@ mod tests {
         // A FULL_WILDCARD component with no group name gives no value: not made by a compile
         // (the full-wildcard part always has a name), as in ada.
         let bare: UrlPatternComponent<usize> = UrlPatternComponent {
-            group_name_list: Vec::new(),
+            group_name_list: Cow::Borrowed(&[]),
             ..compile("*", &O::DEFAULT).0
         };
-        assert_eq!(bare.fast_match(&mut provider, b"x"), Ok(Some(vec![])));
+        assert_eq!(bare.fast_match(&mut provider, b"x"), Ok(Some(NoGroup)));
     }
 
     /// A refused regex is ada's type error; a provider error passes out of the compile.
@@ -778,11 +884,12 @@ mod tests {
                 &mut Throwing,
                 &UrlPatternComponent {
                     regexp: Some(()),
-                    pattern: Vec::new(),
-                    group_name_list: Vec::new(),
+                    pattern: Cow::Borrowed(b""),
+                    group_name_list: Cow::Borrowed(&[]),
                     exact_match_value: Vec::new(),
                     has_regexp_groups: true,
                     component_type: UrlPatternComponentType::Regexp,
+                    steps: None,
                 }
             ),
             Err("custom regex match exception")
@@ -888,16 +995,23 @@ mod tests {
     #[test]
     fn match_results() {
         let (c, _) = compile("(a)(b)", &O::DEFAULT);
-        let r = c.create_component_match_result(b"in".to_vec(), vec![Some(b"x".to_vec())]);
+        let own = |v: &[u8]| Some(Cow::Owned(v.to_vec()));
+        let r = c.create_component_match_result(b"in", UrlPatternGroups::List(vec![own(b"x")]));
         assert_eq!(r.input, b"in");
         assert_eq!(r.groups, [(b"0".to_vec(), Some(b"x".to_vec()))]);
         let r = c.create_component_match_result(
-            Vec::new(),
-            vec![None, Some(Vec::new()), Some(b"z".to_vec())],
+            b"",
+            UrlPatternGroups::List(vec![None, own(b""), own(b"z")]),
         );
         assert_eq!(
             r.groups,
             [(b"0".to_vec(), None), (b"1".to_vec(), Some(Vec::new()))]
         );
+        // The 2 forms with no list.
+        let (c, _) = compile("*", &O::DEFAULT);
+        let r = c.create_component_match_result(b"in", UrlPatternGroups::Input);
+        assert_eq!(r.groups, [(b"0".to_vec(), Some(b"in".to_vec()))]);
+        let r = c.create_component_match_result(b"in", UrlPatternGroups::None);
+        assert_eq!((r.input, r.groups), (b"in".to_vec(), Vec::new()));
     }
 }

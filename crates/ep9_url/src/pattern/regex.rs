@@ -20,8 +20,8 @@
 //! engine context, and a `Regex` is a handle that only it reads. One pattern makes 0 to 9
 //! regexes: one for each of its 8 components whose type is REGEXP, and one for the protocol
 //! component that the constructor string parser compiles only for its special scheme test and
-//! then drops (`parser.rs`). A component of type EMPTY, EXACT_MATCH or FULL_WILDCARD makes none
-//! (`component.rs`).
+//! then drops (`parser.rs`). A component of type EMPTY, EXACT_MATCH, FULL_WILDCARD or STEPS makes
+//! none (`component.rs`).
 //!
 //! **The error contract (ada v4.1.1, #1309).** ada's concept says that an exception of the
 //! provider (an allocation failure, a limit of the engine, an internal error) propagates out of
@@ -67,6 +67,11 @@ pub trait RegexProvider {
 
     /// An error of the engine that passes out of the pattern code as it is (module docs).
     type Error;
+
+    /// Whether a component whose regular expression has one way to match (`/users/:id`,
+    /// `/static/*`) runs as a list of steps, with no regex of this provider. It gives the same
+    /// answers. `false` is ada's form, for the tests that compare the two. Not in ada.
+    const STEPS: bool = true;
 
     /// Compiles `pattern`, case-insensitive when `ignore_case` is set: ada `create_instance`.
     /// `Ok(None)` when the engine refuses the pattern (the compile then fails with ada's type
@@ -133,6 +138,8 @@ pub(crate) mod test_providers {
     impl RegexProvider for Recorder {
         type Regex = usize;
         type Error = &'static str;
+        /// ada's form: these tests are about the regexes.
+        const STEPS: bool = false;
 
         fn create(
             &mut self,
