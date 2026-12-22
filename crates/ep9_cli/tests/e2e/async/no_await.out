@@ -1,0 +1,35 @@
+cleanup
+sync
+t0
+id ok 1
+fail no f
+default no d
+this ok 12
+finally ok r
+then
+getter no g
+skipped ok s
+dead ok e
+plain ok 3
+eval ok 3
+lazy a ok 5
+lazy c no lazy
+made ok 42
+t1
+thenable ok t
+key ok k
+heritage ok true
+lazy b ok 6
+made waits ok 8
+t2
+promise ok p
+arrow ok in
+field ok x
+waits ok 4
+t3
+t4
+t5
+t6
+t7
+for await ok 6
+hot 4498500 43500

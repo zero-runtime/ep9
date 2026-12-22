@@ -7,6 +7,8 @@
 
 #[path = "array.rs"]
 mod array;
+#[path = "async_noawait.rs"]
+mod async_noawait;
 #[path = "await_fast.rs"]
 mod await_fast;
 #[path = "charcode_arm.rs"]
