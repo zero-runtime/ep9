@@ -35,8 +35,9 @@
 
 use super::read;
 use std::collections::{BTreeSet, HashMap};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 
 /// The pin table, relative to the tree root.
 pub(crate) const PINS_FILE: &str = "tools/xtask/src/exit/adrline-pins.tsv";
@@ -354,6 +355,54 @@ struct Repo<'a> {
     intro: HashMap<(String, String), Option<String>>,
     hunks: HashMap<(String, String), Vec<Hunk>>,
     logged: HashMap<String, bool>,
+    blobs: Option<Blobs>,
+}
+
+/// A `git cat-file --batch` that answers for one object at a time: a check reads thousands of
+/// files, and a process for each one takes longer than the read.
+struct Blobs {
+    child: Child,
+    out: BufReader<std::process::ChildStdout>,
+}
+
+impl Blobs {
+    fn new(root: &Path) -> Option<Blobs> {
+        let mut child = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(["cat-file", "--batch"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .ok()?;
+        let out = BufReader::new(child.stdout.take()?);
+        Some(Blobs { child, out })
+    }
+
+    /// The type and the bytes of the object `name` (no newline in it); None when it is missing or
+    /// git gives no answer.
+    fn get(&mut self, name: &str) -> Option<(String, Vec<u8>)> {
+        let mut to = self.child.stdin.as_ref()?;
+        writeln!(to, "{name}").ok()?;
+        to.flush().ok()?;
+        let mut head = String::new();
+        self.out.read_line(&mut head).ok()?;
+        // `<sha> <type> <size>`, or `<name> missing`.
+        let mut w = head.trim_end().rsplit(' ');
+        let size: usize = w.next()?.parse().ok()?;
+        let kind = w.next()?.to_string();
+        let mut data = vec![0; size + 1]; // and a newline
+        self.out.read_exact(&mut data).ok()?;
+        data.pop();
+        Some((kind, data))
+    }
+}
+
+impl Drop for Blobs {
+    fn drop(&mut self) {
+        drop(self.child.stdin.take()); // the end of its input ends it
+        let _ = self.child.wait();
+    }
 }
 
 impl Repo<'_> {
@@ -374,9 +423,15 @@ impl Repo<'_> {
     fn file_at(&mut self, commit: &str, path: &str) -> Option<Vec<String>> {
         let key = (commit.to_string(), path.to_string());
         if !self.files.contains_key(&key) {
-            let v = self
-                .git(&["show", &format!("{commit}:{path}")])
-                .map(|s| s.split('\n').map(str::to_string).collect());
+            let name = format!("{commit}:{path}");
+            let v = match self.blobs.as_mut().and_then(|b| b.get(&name)) {
+                Some((kind, data)) if kind == "blob" => {
+                    Some(String::from_utf8_lossy(&data).into_owned())
+                }
+                Some(_) => self.git(&["show", &name]), // a folder: its list of names
+                None => None,
+            };
+            let v = v.map(|s| s.split('\n').map(str::to_string).collect());
             self.files.insert(key.clone(), v);
         }
         self.files[&key].clone()
@@ -391,6 +446,56 @@ impl Repo<'_> {
             self.intro.insert(key.clone(), v);
         }
         self.intro[&key].clone()
+    }
+
+    /// Fills [`Repo::intro_commit`] for all `needles` of `doc` with one read of its history. `git log
+    /// -S` names the commits that change how often the needle occurs. A needle lies inside one
+    /// line, so the changed lines of a commit give the same answer, and one patch log of the doc
+    /// answers for every needle; a `git log -S` for each needle walks the whole history each time.
+    fn read_intros(&mut self, doc: &str, needles: BTreeSet<String>) {
+        const LOG: [&str; 7] = [
+            "log",
+            "--format=%x00%H",
+            "-p",
+            "-U0",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+        ];
+        let Some(log) = self.git(&[&LOG[..], &["--", doc]].concat()) else {
+            return; // intro_commit asks again for each needle
+        };
+        let mut left: Vec<String> = needles.into_iter().collect();
+        // The oldest commit that changes the count is the last one of the log.
+        for commit in log.split('\0').skip(1).collect::<Vec<_>>().iter().rev() {
+            let (sha, patch) = commit.split_once('\n').unwrap_or((commit, ""));
+            let mut text = [String::new(), String::new()]; // removed, added
+            let mut in_hunk = false;
+            for l in patch.split('\n') {
+                match l.as_bytes().first() {
+                    Some(b'@') => in_hunk = true,
+                    Some(b'd') => in_hunk = false, // `diff --git`: the next file
+                    Some(c @ (b'-' | b'+')) if in_hunk => {
+                        let side = &mut text[usize::from(*c == b'+')];
+                        side.push_str(&l[1..]);
+                        side.push('\n');
+                    }
+                    _ => {}
+                }
+            }
+            left.retain(|n| {
+                let changed =
+                    text[0].matches(n.as_str()).count() != text[1].matches(n.as_str()).count();
+                if changed {
+                    let key = (doc.to_string(), n.clone());
+                    self.intro.insert(key, Some(sha.trim().to_string()));
+                }
+                !changed
+            });
+        }
+        for n in left {
+            self.intro.insert((doc.to_string(), n), None);
+        }
     }
 
     fn hunks(&mut self, commit: &str, path: &str) -> Vec<Hunk> {
@@ -549,6 +654,7 @@ pub(crate) fn drift(root: &Path) -> Result<Drift, String> {
         intro: HashMap::new(),
         hunks: HashMap::new(),
         logged: HashMap::new(),
+        blobs: Some(Blobs::new(root).ok_or("cannot run git cat-file")?),
     };
     let mut docs: Vec<String> = Vec::new();
     for d in DOC_DIRS {
@@ -569,6 +675,8 @@ pub(crate) fn drift(root: &Path) -> Result<Drift, String> {
     for rel in &docs {
         let name = rel.rsplit('/').next().unwrap_or(rel).to_string();
         let text = read(&root.join(rel))?;
+        let needles = text.split('\n').flat_map(tokens).map(|t| t.text);
+        repo.read_intros(rel, needles.collect());
         for (li, line) in text.split('\n').enumerate() {
             let mut last_path: Option<String> = None;
             for t in tokens(line) {

@@ -14,7 +14,7 @@ text is in design.md §14; the filing wrote it as a dated note on line 154 of do
 The filing list (the 02 §6 row, the README §5 rows and the Counts line, the ADR trailer for crates/ep9_rt) is in design.md §14 too.
 MAX_ADR is gone (RT-R2): after the xtask PR m2m16/l0-adr-max (ab1ea817) the ADR ids come from the files docs/adr/H<nn>-<slug>.md, so the
 filing needs no tool change, and `ADR: H40` is good once this file is in the tree. The headings with "H1-H37" and their anchors stay (RT-R1).
-Crates row: the ADR lint reads each backticked `ep9_<name>` of that row as crates/ep9_<name>/ (tools/xtask/src/adr_lint.rs:234-241).
+Crates row: the ADR lint reads each backticked `ep9_<name>` of that row as crates/ep9_<name>/ (tools/xtask/src/adr_lint.rs:235-242).
 So the plan name of the crate has no code marks there. The tools/xtask cites name the lines at ab1ea817.
 Paths with no prefix are in the ep9 tree m2/wt/m16-base at f6acf74d06727699a3b9a90eda1cb0361914aca2 (M: git rev-parse HEAD). Cites that a later Change-log row moves or adds name the lines at the commit of that row.
 `E:` is the local clone root of V8, QuickJS and WebKit (not in the repo). `S/` is the orchestrator scratch root (not in the repo).
