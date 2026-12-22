@@ -36,11 +36,11 @@ use crate::call::{self, ArgBuf, CallSite, ForwardList};
 use crate::conv::{Res, describe};
 use crate::error::{self, not_implemented, stack_overflow, throw_error};
 use crate::feedback;
-use crate::frame::{HOLE, UNDEFINED};
+use crate::frame::{HOLE, UNDEFINED, int32_bits};
 use crate::interp::{CONSTRUCT_RETURN_STUB, Cx};
 use crate::kinds::{is_bound, is_callable};
 use crate::object::{self, is_array};
-use crate::runtime::{ErrorKind, frame_top};
+use crate::runtime::{ErrorKind, Runtime, frame_top};
 use crate::unit::FunctionInfo;
 
 use super::iter::{KeepAlive, iterable_to_array};
@@ -96,17 +96,19 @@ fn do_call(cx: &mut Cx, fp: *mut u64, s: &CallSite, acc: u64) -> Res<u64> {
     // to `call::INLINE_ARGS` of them need no heap allocation (`call::ArgBuf`).
     // SAFETY: the offsets come from register operands of verified code in the frame `fp`.
     let mut args: ArgBuf<u64> = s.args.iter().map(|&o| unsafe { *fp.offset(o) }).collect();
-    // The spread operand (`CallWithSpread`, `ConstructWithSpread`) is an Array that bytecode made:
-    // BytecodeGen ran the iterator protocol already (`arguments_into`), or built the list itself (a
-    // spread that is not last, a default derived constructor's rest array). Its elements are the
-    // arguments as they are; an `@@iterator` call here would be a second, observable iteration. Any
-    // other value goes through IterableToList, and `keep` (a stack slot the conservative scan sees)
-    // keeps that new array, and so its values in `args`, alive until the call returns.
+    // The spread operand (`CallWithSpread`, `ConstructWithSpread`) is an Array: BytecodeGen ran the
+    // iterator protocol already (`arguments_into`; the result is a new Array, or the program's own
+    // one, SPREAD-IN-PLACE in `iter.rs`), or built the list itself (a spread that is not last, a
+    // default derived constructor's rest array). Its elements are the arguments as they are; an
+    // `@@iterator` call here would be a second, observable iteration. Any other value goes through
+    // IterableToList. `keep` (a stack slot the conservative scan sees) keeps that new array, and so
+    // its values in `args`, alive until the call returns; for a construct see ARGS-ALIVE below.
     let mut keep = KeepAlive(UNDEFINED);
     if s.spread {
         let last = args.pop().unwrap_or(UNDEFINED);
         let list = if is_array(last) {
-            // The array stays rooted in the caller's last argument register.
+            // The array stays rooted in the caller's last argument register, and its elements in
+            // it as long as no JS runs.
             last
         } else {
             // GC point, runs JS: the values in `args` stay rooted in caller registers (the
@@ -157,6 +159,12 @@ fn do_call(cx: &mut Cx, fp: *mut u64, s: &CallSite, acc: u64) -> Res<u64> {
             cx.out_fp = fp;
             cx.out_pc = s.next_pc;
             return Ok(r);
+        }
+        // ARGS-ALIVE: each way below reads `new_target.prototype` before a frame holds the
+        // arguments. If that can run JS, the JS can empty the spread operand (it may be the
+        // program's own Array), and the GC does not scan the heap part of `args`.
+        if s.spread && keep.0 == UNDEFINED && !has_plain_prototype(new_target) {
+            keep.0 = args_list(rt, &args);
         }
         if object::function_realm(callee) != cx.realm {
             // A constructor of another realm: [[Construct]] from Rust (one nested run).
@@ -1072,10 +1080,11 @@ fn push_forwarded(
 
 /// The `CallWithSpread` arm of [`host_entry`] (CALL-SPREAD): `f(a, ...x)` with no
 /// `decode_call` and no `ArgBuf`. The arguments are the list registers between the receiver and
-/// the last one, then the elements of the last one, which is an Array that bytecode made (the
-/// spread operand, see `do_call`): each argument is read once, into the callee's frame, by the
-/// frame push, before any JS runs. A bytecode callee gets its frame from [`push_forwarded`], a
-/// host callee runs through `call::call_host_from_bytecode`, as `do_call` makes both.
+/// the last one, then the elements of the last one, which is an Array (the spread operand, see
+/// `do_call`; it may be the program's own): each argument is read once, into the callee's frame,
+/// by the frame push, before any JS runs. A bytecode callee gets its frame from
+/// [`push_forwarded`], a host callee runs through `call::call_host_from_bytecode`, as `do_call`
+/// makes both.
 ///
 /// Anything else returns `None` with no state changed, and takes `decode_call` and `do_call`:
 /// a callee that is not a FUNCTION, a bytecode callee of another realm, a class constructor or
@@ -1329,7 +1338,8 @@ fn construct_native_cold(
 //
 // ```text
 // <op>_cold --N known--> call_property::<N>
-//   not ExtraWide, budget > 0, host FUNCTION callee, receiver not a FUNCTION, fast paths on
+//   not ExtraWide, budget > 0, host FUNCTION callee, fast paths on, and not `apply` or `call`
+//   with a FUNCTION receiver
 //     --> enter, call::call_host_from_bytecode (argc N, operands at fixed places), out_fp/out_pc
 //   anything else --> call (as before: the poll, the forward, decode_call, do_call)
 // ```
@@ -1342,8 +1352,9 @@ fn construct_native_cold(
 // not decode: the opcode and `N` are constants, so there is no opcode match, no `Fixed`, no
 // `Option` result, and the argument copy of the frame push is unrolled. The poll
 // (`budget <= 0`), the forward of `apply` and `call` (a FUNCTION receiver), an `ExtraWide` call
-// and the fast paths off take `call`. A `Wide` call runs the same steps at its scale. On x86-64 (not spike-native) a
-// FUNCTION receiver does not get here: the cold body tests the receiver first.
+// and the fast paths off take `call`. A `Wide` call runs the same steps at its scale. On x86-64
+// (not spike-native) a FUNCTION receiver gets here from `interp/ops.rs` `forward_or_call` only,
+// for a callee that is not `apply` or `call`.
 
 /// The call at `pc` of an unprefixed or `Wide` `CallProperty0`, `CallProperty1` or `CallProperty2`
 /// (`N` its argument count) from the cold body of its handler: a host callee runs as
@@ -1357,7 +1368,8 @@ fn construct_native_cold(
 /// `pc` is the `CallProperty<N>` instruction (or its `Wide`/`ExtraWide` prefix) of verified
 /// code in the live top frame `fp`, and no scratch Values lie above that frame (as [`call()`]);
 /// `this` is the value of the register of operand 1. On x86-64 (not
-/// spike-native), `this` is not a FUNCTION: the cold body tests it (a debug test here).
+/// spike-native), if `this` is a FUNCTION, the callee is no `call::may_forward` (a debug test
+/// here).
 #[inline(never)]
 pub(crate) unsafe fn call_property<const N: u32>(
     cx: &mut Cx,
@@ -1401,8 +1413,8 @@ unsafe fn call_property_wide<const N: u32>(
     this: u64,
     acc: u64,
 ) -> u64 {
-    // The x86-64 cold body tests a FUNCTION receiver before it looks at the prefix, so the debug
-    // test of `call_property_at` holds here too.
+    // On x86-64 a prefixed call with a FUNCTION receiver goes to `slow::call`, so the debug test
+    // of `call_property_at` holds here too.
     // SAFETY: caller contract.
     unsafe { call_property_at::<N, crate::interp::dsl::S2>(cx, fp, pc, this, acc) }
 }
@@ -1457,16 +1469,17 @@ unsafe fn call_property_at<const N: u32, S: crate::interp::dsl::Scale>(
     if N == 1 {
         char_code_seam_count(h);
     }
-    // A FUNCTION receiver: `forward` may push the frame of `this` (`apply`, `call`). On
-    // x86-64 (not spike-native) the cold body sent such a call to `call_receiver_cold`
-    // before this call (`interp/ops.rs` `call_property_cold`), so a debug test is enough.
+    // A FUNCTION receiver: `forward` may push the frame of `this`, when the callee is `apply`
+    // or `call` (RESOLVE-RECEIVER: any other host callee goes on here). On x86-64 (not
+    // spike-native) `interp/ops.rs` `forward_or_call` made this test already, so a debug test
+    // is enough.
     #[cfg(all(not(feature = "spike-native"), target_arch = "x86_64"))]
     debug_assert!(
-        !object::is_function(this),
-        "the cold body takes a FUNCTION receiver"
+        !object::is_function(this) || !call::may_forward(cx, callee),
+        "forward_or_call takes apply and call"
     );
     #[cfg(not(all(not(feature = "spike-native"), target_arch = "x86_64")))]
-    if object::is_function(this) {
+    if object::is_function(this) && call::may_forward(cx, callee) {
         return call(cx, fp, pc, acc);
     }
     if !call::human_fast_paths(cx.rt()) {
@@ -1788,4 +1801,424 @@ fn sample_call_poll(cx: &Cx, fp: *mut u64, pc: *const u8) {
     if object::is_function(callee) {
         crate::tier::sample(cx.rt(), object::function_info(callee), reason);
     }
+}
+
+// ---- the direct frames of a spread call and of a construct (CALL-SPREAD 2, CONSTRUCT-DIRECT) ---
+//
+// The cold bodies of `CallWithSpread`, `Construct` and `ConstructWithSpread` (`interp/ops.rs`) call
+// [`call_spread`] and [`construct`] in place of [`call`]. They take the common case: a bytecode
+// FUNCTION of this realm, and for a spread an operand whose elements lie as Values in one store.
+// They read the operands at their fixed places and write the callee's frame straight from the
+// registers and that store: no `decode_call`, no `CallSite`, no `ArgBuf`.
+//
+// ```text
+// CallWithSpread_cold ──record──> call_spread
+//   not ExtraWide, budget > 0, no feedback vector due, the frame fits
+//     --> the frame of `do_call`, one budget unit    (no GC point, nothing thrown: no `enter`)
+//   anything else --> call --> host_entry --> spread_entry (a host callee) | do_call
+// Construct_cold, ConstructWithSpread_cold ──> construct
+//   no prefix, budget > 0
+//     --> enter, the feedback count, OrdinaryCreateFromConstructor (or the hole of a derived
+//         constructor), the site record, the stub frame and the callee frame, one budget unit
+//     --> a host constructor (Construct only): host_construct
+//   anything else --> call --> do_call
+// ```
+//
+// The steps, their order and their errors are those of `do_call` for the same instruction. The
+// tests that refuse read state only. A spread operand may be the program's own Array
+// (SPREAD-IN-PLACE, `iter.rs`), so no JS may run before its elements are read. The one step that
+// can run JS is the read of `new_target.prototype`: here it runs none ([`has_plain_prototype`]),
+// and `do_call` copies the elements first and keeps the copy alive (ARGS-ALIVE).
+//
+// Human fast paths (FASTDIFF): the switch sends every call to `call`.
+
+/// `ConstructWithSpread`: 4 operands of one byte (constructor, list, count, feedback slot; checked
+/// at compile time below).
+const CONSTRUCT_WITH_SPREAD: u8 = ep9_bytecode::Opcode::ConstructWithSpread as u8;
+const _: () = {
+    use ep9_bytecode::{Opcode as O, OperandScale};
+    let info = O::ConstructWithSpread.info();
+    assert!(info.operands.len() == 4);
+    assert!(info.size(OperandScale::Single) == 1 + info.operands.len());
+    assert!(O::CallWithSpread.info().size(OperandScale::Wide) == 2 + 2 * 4);
+};
+
+/// The elements of a spread operand, read in place by [`spread_store`].
+#[derive(Clone, Copy)]
+struct SpreadStore {
+    /// The ELEMENTS cell (not read when `n` is 0).
+    e: u64,
+    n: u32,
+}
+
+impl SpreadStore {
+    const EMPTY: SpreadStore = SpreadStore { e: UNDEFINED, n: 0 };
+
+    /// Element `i` (`i < n`); undefined at a hole, as `do_call` reads it.
+    #[inline(always)]
+    fn get(self, i: u32) -> u64 {
+        debug_assert!(i < self.n);
+        let v = object::rd(object::cell(self.e), object::elems::DATA + 8 * i as usize);
+        if v == HOLE { UNDEFINED } else { v }
+    }
+}
+
+/// The elements of the spread operand `list` when it is an Array whose indices below `length` lie
+/// in one ELEMENTS cell. `None`: not an Array (`do_call` iterates it), a double or a DICTIONARY
+/// store, a `length` past the store. Not a GC point.
+#[inline(always)]
+fn spread_store(list: u64) -> Option<SpreadStore> {
+    if !is_array(list) {
+        return None;
+    }
+    let n = object::array_len(list);
+    if n == 0 {
+        return Some(SpreadStore::EMPTY);
+    }
+    let e = object::rd(object::cell(list), object::obj::ELEMENTS);
+    if !crate::kinds::is_cell_bits(e)
+        || crate::kinds::cell_kind(e) != crate::kinds::ELEMENTS.get()
+        || n as usize > object::rd_i32(object::cell(e), object::elems::CAPACITY) as usize
+    {
+        return None;
+    }
+    Some(SpreadStore { e, n })
+}
+
+/// The `CallWithSpread` at `pc` from its cold handler, after the call record: the direct frame of
+/// a bytecode callee (the block comment above), else [`call()`]. Gives the result and sets
+/// `cx.out_fp`/`cx.out_pc` as [`call()`] does.
+///
+/// # Safety
+/// `pc` is the `CallWithSpread` instruction (or its prefix) of verified code in the live top frame
+/// `fp`, and no scratch Values lie above that frame.
+#[inline(never)]
+pub(crate) unsafe fn call_spread(cx: &mut Cx, fp: *mut u64, pc: *const u8) -> u64 {
+    // SAFETY: caller contract: `pc` is a byte of verified code.
+    let op = unsafe { *pc };
+    // SAFETY: caller contract, and `pc` is the call at the scale of the arm.
+    let pushed = unsafe {
+        if op == CALL_WITH_SPREAD {
+            push_spread::<crate::interp::dsl::S1>(cx, fp, pc)
+        } else {
+            op == ep9_bytecode::Opcode::Wide as u8 && push_spread_wide(cx, fp, pc)
+        }
+    };
+    if pushed {
+        return UNDEFINED;
+    }
+    call(cx, fp, pc, UNDEFINED)
+}
+
+/// [`push_spread`] of a `Wide` call (a function with more than 255 feedback slots).
+///
+/// # Safety
+/// As [`push_spread`].
+#[inline(never)]
+unsafe fn push_spread_wide(cx: &mut Cx, fp: *mut u64, pc: *const u8) -> bool {
+    // SAFETY: caller contract.
+    unsafe { push_spread::<crate::interp::dsl::S2>(cx, fp, pc) }
+}
+
+/// The direct frame of the `CallWithSpread` at `pc` at operand scale `S`: true if it pushed the
+/// callee's frame (then `cx.out_fp`/`cx.out_pc` are the callee's start). False: no state changed
+/// (it may have written slots above the top frame, where no GC scan and no reader looks). Not a GC
+/// point.
+///
+/// # Safety
+/// As [`call_spread`]; `pc` is the call at scale `S` (its prefix, if `S` has one).
+#[inline(always)]
+unsafe fn push_spread<S: crate::interp::dsl::Scale>(
+    cx: &mut Cx,
+    fp: *mut u64,
+    pc: *const u8,
+) -> bool {
+    use crate::interp::dsl::{Operand, kind};
+    use ep9_bytecode::Opcode as O;
+
+    let at = |i: usize| pc.wrapping_add(S::PREFIX + 1 + i * S::SCALE.bytes());
+    // SAFETY: operands 0 (Reg), 1 (RegList) and 2 (RegCount) of the verified instruction, each
+    // `S::SCALE.bytes()` bytes (checked at compile time above).
+    let (callee, first, count) = unsafe {
+        (
+            <kind::Reg as Operand>::read::<S>(at(0)).0,
+            <kind::RegList as Operand>::read::<S>(at(1)).0,
+            <kind::RegCount as Operand>::read::<S>(at(2)).0,
+        )
+    };
+    // SAFETY: the callee register, or a list register below the count, of this verified
+    // instruction, in the live frame `fp`.
+    let rd = move |s: isize| unsafe { *fp.offset(s) };
+    let callee = rd(callee);
+    // The list: the receiver, `fixed` arguments, the spread operand.
+    let Some(fixed) = count.checked_sub(2) else {
+        return false;
+    };
+    if cx.budget <= 0 || !call::human_fast_paths(cx.rt()) {
+        return false;
+    }
+    let Some(fi) = call::forward_target(cx, callee) else {
+        return false;
+    };
+    let Some(list) = spread_store(rd(first + 1 + fixed as isize)) else {
+        return false;
+    };
+    // The call that makes the callee's vector (`feedback::count_call`, a GC point) takes `call`.
+    let no_vector = fi.feedback.get().is_null();
+    if no_vector && fi.invocations.get() + 1 >= cx.feedback_threshold {
+        return false;
+    }
+    let Some(this) = call::try_bind_this(fi, rd(first), cx.rt().global()) else {
+        return false;
+    };
+    let Some(argc) = list.n.checked_add(fixed) else {
+        return false;
+    };
+    // SAFETY: `frame_top(fp)` is the first free slot above the live top frame, and the reader
+    // reads caller registers and the list, which one of them roots.
+    let nfp = unsafe {
+        call::push_frame(
+            frame_top(fp),
+            cx.stack_limit,
+            fi,
+            callee,
+            this,
+            argc,
+            |i| {
+                if i < fixed {
+                    rd(first + 1 + i as isize)
+                } else {
+                    list.get(i - fixed)
+                }
+            },
+            fp,
+            pc.wrapping_add(O::CallWithSpread.info().size(S::SCALE)),
+            object::function_context(callee),
+            UNDEFINED,
+        )
+    };
+    // A frame that does not fit: `call` throws the RangeError.
+    let Some(nfp) = nfp else {
+        return false;
+    };
+    if no_vector {
+        fi.invocations.set(fi.invocations.get() + 1);
+    }
+    cx.budget -= 1;
+    cx.out_fp = nfp;
+    cx.out_pc = call::start_pc(fi).unwrap_or(fi.code);
+    call::fast_hit!(37);
+    #[cfg(test)]
+    DIRECT_FRAMES.with(|h| h[0].set(h[0].get() + 1));
+    true
+}
+
+/// The `Construct` (`SPREAD` false) or `ConstructWithSpread` (true) at `pc` from its cold handler,
+/// with `acc` its new.target operand: the direct frames of a bytecode constructor or the host
+/// construct (the block comment above), else [`call()`]. Gives the result and sets
+/// `cx.out_fp`/`cx.out_pc` as [`call()`] does.
+///
+/// # Safety
+/// `pc` is the instruction (or its prefix) of verified code in the live top frame `fp`, and no
+/// scratch Values lie above that frame.
+#[inline(never)]
+pub(crate) unsafe fn construct<const SPREAD: bool>(
+    cx: &mut Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    acc: u64,
+) -> u64 {
+    let op = if SPREAD {
+        CONSTRUCT_WITH_SPREAD
+    } else {
+        CONSTRUCT
+    };
+    // SAFETY: caller contract: `pc` is a byte of verified code.
+    if unsafe { *pc } == op && cx.budget > 0 && call::human_fast_paths(cx.rt()) {
+        // SAFETY: caller contract, and the test above.
+        let r = unsafe { construct_direct::<SPREAD>(cx, fp, pc, acc) };
+        if let Some(r) = r {
+            return match r {
+                Ok(v) => v,
+                Err(Throw) => error::unwind(cx, fp, pc),
+            };
+        }
+    }
+    call(cx, fp, pc, acc)
+}
+
+/// The body of [`construct`]. `None`: no state changed but the published frame, and the caller
+/// takes [`call()`].
+///
+/// # Safety
+/// As [`construct`]; `pc` is the instruction with no prefix.
+#[inline(always)]
+unsafe fn construct_direct<const SPREAD: bool>(
+    cx: &mut Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    acc: u64,
+) -> Option<Res<u64>> {
+    use crate::interp::dsl::R;
+    use ep9_bytecode::{Opcode as O, OperandScale};
+
+    // SAFETY: operand `i` of the instruction at `pc` (every operand is one byte at single scale,
+    // checked at compile time above); the verifier checked that it lies in the code.
+    let byte = |i: usize| unsafe { *pc.add(1 + i) };
+    // SAFETY: the constructor register, or a list register below the count, of this verified
+    // instruction, in the live frame `fp`.
+    let rd = move |s: isize| unsafe { *fp.offset(s) };
+    let callee = rd(R::from_operand(i32::from(byte(0) as i8)).0);
+    if !object::is_function(callee) {
+        return None;
+    }
+    let fi = object::function_info(callee);
+    if !SPREAD && fi.host.is_some() {
+        enter(cx, fp, pc);
+        // SAFETY: caller contract, and `pc` is a `Construct`.
+        return unsafe { host_construct(cx, fp, pc, acc) };
+    }
+    if !fi.is_constructor() || !runs_bytecode(fi) || object::function_realm(callee) != cx.realm {
+        return None;
+    }
+    // new.target, as in `do_call`: the accumulator if it is a constructor, else the callee.
+    let new_target = if acc == callee || !object::is_constructor(acc) {
+        callee
+    } else {
+        acc
+    };
+    if !has_plain_prototype(new_target) {
+        return None;
+    }
+    // A register list holds locals only, so the list operand is the slot offset itself.
+    let first = isize::from(byte(1) as i8);
+    let count = u32::from(byte(2));
+    let (fixed, list) = if SPREAD {
+        let fixed = count.checked_sub(1)?;
+        (fixed, spread_store(rd(first + fixed as isize))?)
+    } else {
+        (count, SpreadStore::EMPTY)
+    };
+    let argc = list.n.checked_add(fixed)?;
+    let next = pc.wrapping_add(O::Construct.info().size(OperandScale::Single));
+    enter(cx, fp, pc);
+    // GC points from here to the frame pushes, and no JS: the callee, the arguments and the spread
+    // operand are in caller registers, new.target and `this` in Rust locals.
+    feedback::count_call(cx.rt(), cx.feedback_threshold, fi);
+    let this = if fi.is_derived() {
+        HOLE
+    } else {
+        match call::ordinary_create_from_constructor(cx, new_target) {
+            Ok(t) => t,
+            Err(Throw) => return Some(Err(Throw)),
+        }
+    };
+    record_construct::<SPREAD>(cx, fp, u32::from(byte(3)), callee, new_target, this, next);
+    #[cfg(test)]
+    DIRECT_FRAMES.with(|h| h[1].set(h[1].get() + 1));
+    // SAFETY: `fp` is the live top frame; `this` is valid Value bits.
+    let stub = unsafe { call::push_construct_stub(cx, fp, this, callee, next) };
+    // One unit per call, also when a frame does not fit (R3-2).
+    cx.budget -= 1;
+    let Some(stub) = stub else {
+        return Some(stack_overflow(cx));
+    };
+    // SAFETY: `stub` is the new top frame, and the callee frame goes right above it; the reader
+    // reads caller registers and the list, which one of them roots.
+    let nfp = unsafe {
+        call::push_frame(
+            frame_top(stub),
+            cx.stack_limit,
+            fi,
+            callee,
+            this,
+            argc,
+            |i| {
+                if i < fixed {
+                    rd(first + i as isize)
+                } else {
+                    list.get(i - fixed)
+                }
+            },
+            stub,
+            CONSTRUCT_RETURN_STUB.as_ptr(),
+            object::function_context(callee),
+            new_target,
+        )
+    };
+    let Some(nfp) = nfp else {
+        return Some(stack_overflow(cx));
+    };
+    cx.out_fp = nfp;
+    cx.out_pc = call::start_pc(fi).unwrap_or(fi.code);
+    Some(Ok(UNDEFINED))
+}
+
+/// True if the read of `prototype` of the constructor `new_target` runs no JS: a bytecode
+/// constructor has an own data property `prototype` (or a lazy one, made by the read), and no
+/// program can delete it or make an accessor of it (it is not configurable). Any other constructor
+/// (a Proxy, a bound function, a host function) may run a trap or a getter. Not a GC point.
+#[inline(always)]
+fn has_plain_prototype(new_target: u64) -> bool {
+    object::is_function(new_target) && object::function_info(new_target).is_bytecode()
+}
+
+/// A new list cell of the values `args`: who keeps the cell in a stack slot keeps them alive. GC
+/// point: the caller's registers and what they reach still root each value.
+#[cold]
+#[inline(never)]
+fn args_list(rt: &Runtime, args: &[u64]) -> u64 {
+    let list = object::new_list(rt, args.len(), UNDEFINED);
+    for (i, &v) in args.iter().enumerate() {
+        // The newest cell: no barrier.
+        object::init(object::cell(list), object::elems::DATA + 8 * i, v);
+    }
+    list
+}
+
+/// The construct-site hook of `do_call` (`construct_ic::miss`) for site `slot` of the function of
+/// `fp`. A site that stays "monomorphic, not cached" (a spread, a derived constructor, or a
+/// new.target that is not the callee, with this callee in the key and an int32 count) only
+/// counts, as `miss` does for it. GC point (a new handler of `miss`).
+#[inline(always)]
+fn record_construct<const SPREAD: bool>(
+    cx: &mut Cx,
+    fp: *mut u64,
+    slot: u32,
+    callee: u64,
+    new_target: u64,
+    this: u64,
+    next_pc: *const u8,
+) {
+    let Some(v) = feedback::vector(super::info(fp)) else {
+        return;
+    };
+    if (SPREAD || new_target != callee || this == HOLE)
+        && slot < feedback::slot_count(v)
+        && feedback::key(v, slot) == callee
+    {
+        let count = crate::runtime::val(feedback::value(v, slot)).as_int32();
+        if let Some(n) = count {
+            let n = int32_bits(n.saturating_add(1).max(1));
+            feedback::set_slot(cx.rt(), v, slot, callee, n);
+            return;
+        }
+    }
+    let site = CallSite {
+        callee,
+        this: UNDEFINED,
+        args: ArgBuf::new(),
+        next_pc,
+        construct: true,
+        spread: SPREAD,
+        slot,
+    };
+    crate::construct_ic::miss(cx, fp, &site, callee, new_target, this);
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// Tests: the frames that [`push_spread`] (0) and [`construct_direct`] (1) pushed.
+    pub(crate) static DIRECT_FRAMES: [core::cell::Cell<u32>; 2] =
+        const { [const { core::cell::Cell::new(0) }; 2] };
 }

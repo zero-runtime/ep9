@@ -740,8 +740,8 @@ pub(crate) const INLINE_ARGS: usize = 8;
 ///
 /// The cold call path keeps register offsets ([`CallSite::args`]) and the argument copy of
 /// `slow::call` in it. That copy holds Value bits that stay rooted elsewhere (the caller's
-/// registers, a bound function, a spread array that a stack slot keeps), as the `Vec` before
-/// it did; the inline part is on the native stack, which the GC scans conservatively anyway.
+/// registers, a bound function, a spread array, or a list that a stack slot keeps); the inline
+/// part is on the native stack, which the GC scans conservatively anyway.
 pub(crate) struct ArgBuf<T: Copy + Default> {
     len: usize,
     inline: [T; INLINE_ARGS],
@@ -1966,6 +1966,18 @@ fn packed_array(a: u64) -> Option<(u32, Option<ep9_heap::CellPtr>)> {
         i += 1;
     }
     Some((n, Some(ec)))
+}
+
+/// True if a call of the host function `callee` with a FUNCTION receiver may forward to that
+/// receiver: `callee` is the current realm's %Function.prototype.apply% or
+/// %Function.prototype.call% (the test of `slow::call`'s `forward`), or the REALM record cannot
+/// say. Any other host callee (`Promise.resolve(x)`, `Array.isArray(x)`) is a plain host call,
+/// whatever its receiver is (RESOLVE-RECEIVER). Not a GC point; no panic path.
+#[inline(always)]
+pub(crate) fn may_forward(cx: &Cx, callee: u64) -> bool {
+    use crate::builtins::IntrinsicId;
+    realm_intrinsic(cx, IntrinsicId::FunctionPrototypeApply).is_none_or(|f| f == callee)
+        || realm_intrinsic(cx, IntrinsicId::FunctionPrototypeCall).is_none_or(|f| f == callee)
 }
 
 /// The intrinsic `id` of the current realm read from its REALM record (`Cx::realm`): the

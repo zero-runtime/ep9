@@ -1499,7 +1499,8 @@ fn targs<'s>(
 ///
 /// ```text
 /// targs with this = add3 (a FUNCTION), 5 receiver shapes ──> forward_or_call: forward_frame
-///   refuses (not apply or call) ──> slow::call ──> host_entry runs targs
+///   refuses (not apply or call) ──> slow::call_property (CallProperty0-2; RESOLVE-RECEIVER) or
+///   slow::call ──> host_entry: either runs targs with no decode
 /// targs() as CallProperty with count 0 (a list form, no receiver) ──> call_record_cold
 /// add3.fcall(null, 7) in registers above 127 (Wide) ──> forward_or_call: a prefixed call
 ///   ──> slow::call (host_entry refuses a prefixed call) ──> the builtin runs add3
@@ -1605,9 +1606,12 @@ fn the_cold_call_arms_that_do_not_forward_give_the_cold_path_result() {
             assert!(on.0.is_ok(), "{:?}", on.0);
             assert_eq!(on.1, want, "{} stress={stress}", d.name());
             assert_eq!((&on.0, &on.1), (&off.0, &off.1), "{}", d.name());
-            // The decode-free host entry: the 6 targs calls and the 7 prints of each round
-            // (never the prefixed fcall). Off: none.
-            let hits = 13 * ROUNDS as u64;
+            // The decode-free host entry: the 6 targs calls and the 7 prints of each round, and
+            // no prefixed fcall but the first one: `fcall` records itself as the realm's `call`
+            // when it first runs, so that call takes the `Wide` form of `call_property`. (Not
+            // on x86-64: `forward_or_call` sends a prefixed call to `slow::call`.) Off: none.
+            let x86 = cfg!(all(not(feature = "spike-native"), target_arch = "x86_64"));
+            let hits = 13 * ROUNDS as u64 + u64::from(!x86);
             assert_eq!((on.2, off.2), (hits, 0), "{} stress={stress}", d.name());
             if cfg!(all(not(feature = "spike-native"), target_arch = "x86_64")) {
                 assert_eq!((on.3, on.4), (0, 0), "{} stress={stress}", d.name());
@@ -1979,12 +1983,74 @@ fn run_property(
     })
 }
 
-/// A host callee of `CallProperty0`, `CallProperty1` and `CallProperty2` with a receiver that
-/// is not a FUNCTION (a string, an int32, an object) takes `slow::call_property`: the same
-/// receiver, arguments and result as the general path (the fast paths off), and one hit per
-/// call, also for a `Wide` call (an argument register above 127). The calls it refuses take
-/// `slow::call` with the same result: a FUNCTION receiver (the forward test of `host_entry`,
-/// which counts it), and a bytecode callee (no host entry at all).
+/// `add1.fcall(undefined, 4)` and `add1.fapply(undefined, undefined)` forward to `add1` and take
+/// no `slow::call_property`, once the builtins have recorded themselves (their first run is a
+/// plain host call); `add1.mine2(4)`, another host callee with a FUNCTION receiver, takes it
+/// (RESOLVE-RECEIVER).
+#[test]
+fn apply_and_call_with_a_function_receiver_take_no_property_path() {
+    use crate::call::HOST_PROPERTY_HITS;
+    fn make() -> VerifiedUnit {
+        // f1: function add1(a) { return a + 1; }
+        let mut add1 = Asm::new(meta("add1", 1, 0, 0, 0));
+        let p = add1.b.parameter(0);
+        add1.b.ldar(p).add_smi(1, add1.bin).return_();
+        let mut s = Asm::script(0);
+        let l = s.b.new_register_list(3);
+        let k = s.b.function_constant(FunctionId(1));
+        s.b.create_closure(k, s.closure, 0).star(l.get(0));
+        for name in ["fcall", "fapply", "fcall", "fcall", "fapply", "count2"] {
+            s.b.lda_undefined().star(l.get(1));
+            if name == "fapply" {
+                s.b.star(l.get(2));
+            } else {
+                s.b.lda_smi(4).star(l.get(2));
+            }
+            s.lda_global(name);
+            let f = s.f;
+            s.b.star(f)
+                .call_property2(f, l.get(0), l.get(1), l.get(2), s.call);
+            s.print_acc();
+        }
+        s.b.lda_undefined().return_();
+        unit("", vec![s.finish(), add1.finish()])
+    }
+    /// The argument count and the type of the receiver.
+    fn count2<'s>(
+        cx: &mut Cx<'s>,
+        this: Local<'s>,
+        args: Args<'s>,
+        _nt: Local<'s>,
+    ) -> JsResult<Local<'s>> {
+        let s = format!("{} {}", args.len(), this.is_callable());
+        Ok(cx.new_string(&s)?.value())
+    }
+    for &d in Dispatch::ALL {
+        for stress in [false, true] {
+            let mut c = super::config(d, stress);
+            c.builtins = Some(&FORWARDERS);
+            let mut iso = isolate(c);
+            iso.register_host_function("count2", 2, count2);
+            take_output();
+            HOST_PROPERTY_HITS.set(0);
+            iso.with_cx_checkpoint(|cx| cx.run_script(make(), "forward.js").map(|_| ()))
+                .unwrap();
+            let label = format!("{} stress={stress}", d.name());
+            let want = ["5", "NaN", "5", "5", "NaN", "2 true"];
+            assert_eq!(take_output(), want, "{label}");
+            // The first run of `fcall` and of `fapply`, and `count2`.
+            assert_eq!(HOST_PROPERTY_HITS.get(), 3, "{label}");
+        }
+    }
+}
+
+/// A host callee of `CallProperty0`, `CallProperty1` and `CallProperty2` (a string, an int32, an
+/// object or a FUNCTION receiver) takes `slow::call_property`: the same receiver, arguments and
+/// result as the general path (the fast paths off), and one hit per call, also for a `Wide` call
+/// (an argument register above 127). A FUNCTION receiver takes it when the callee is not the
+/// realm's `apply` or `call` (RESOLVE-RECEIVER;
+/// `apply_and_call_with_a_function_receiver_take_no_property_path`). A bytecode callee takes
+/// `slow::call` with the same result (no host entry at all).
 #[test]
 fn a_host_method_call_takes_the_fixed_property_path_in_each_arity() {
     fn make() -> VerifiedUnit {
@@ -2054,10 +2120,10 @@ fn a_host_method_call_takes_the_fixed_property_path_in_each_arity() {
             assert_eq!(on.1.len(), want.len() + 2, "{label}");
             assert_eq!(on.1[want.len() + 1], "9", "{label}");
             assert_eq!((&on.0, &on.1), (&off.0, &off.1), "{label}");
-            // On: 6 property calls take the path; host entries: those 6, the FUNCTION
-            // receiver call and 8 prints. Off: none.
-            assert_eq!((on.3, off.3), (6, 0), "{label}");
-            assert_eq!((on.2, off.2), (6 + 1 + 8, 0), "{label}");
+            // On: 7 property calls take the path (one has a FUNCTION receiver); host entries:
+            // those 7 and 8 prints. Off: none.
+            assert_eq!((on.3, off.3), (7, 0), "{label}");
+            assert_eq!((on.2, off.2), (7 + 8, 0), "{label}");
         }
     }
 }

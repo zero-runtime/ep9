@@ -4,9 +4,12 @@ use ep9_bytecode::{Constant, ScopeKind};
 
 use crate::conv::{self, Res};
 use crate::error::{not_implemented, stack_overflow};
-use crate::frame::{HOLE, UNDEFINED};
+use crate::external_ref::ExternalRef;
+use crate::frame::{HOLE, UNDEFINED, int32_bits};
+use crate::function_info::fi_flags;
 use crate::interp::Cx;
-use crate::object::{self, own_define};
+use crate::kinds;
+use crate::object::{self, fun, init, own_define};
 use crate::property;
 use crate::runtime::{Atom, Root, val};
 use crate::unit::FunctionInfo;
@@ -26,8 +29,38 @@ pub(crate) fn create_closure(cx: &mut Cx, fp: *mut u64, pc: *const u8, k: u32) -
         return throw_msg_now(cx, "CreateClosure constant is not a function");
     };
     let u = fi.loaded_unit().expect("a bytecode function");
-    let target = crate::lazy_eval::info_for_closure(&u.infos[id.index()]);
-    object::new_function(cx.rt(), target, context(fp))
+    let target = &u.infos[id.index()];
+    let rt = cx.rt();
+    // CLOSURE-DIRECT: a plain function of this unit (no generator, no async function, no stub of
+    // a lazy unit). The steps of `object::new_function` with what this instruction knows: the
+    // name is an atom of the unit, and the shape has the 2 slots `length` and `name`.
+    if target.flags & (fi_flags::GENERATOR | fi_flags::ASYNC | fi_flags::ASYNC_GENERATOR) != 0
+        || target.slot.is_lazy()
+    {
+        let target = crate::lazy_eval::info_for_closure(target);
+        return object::new_function(rt, target, context(fp));
+    }
+    let name = match u.unit.functions[id.index()].name {
+        Some(n) => u.string(n.index()),
+        None => rt.atom(Atom::Empty),
+    };
+    #[cfg(test)]
+    CLOSURES_DIRECT.with(|n| n.set(n.get() + 1));
+    // GC points: the shape, then the cell. The shape is in a root, the name in the unit.
+    let f = object::alloc_from_shape(rt, kinds::FUNCTION, crate::shape::function_shape(rt));
+    init(f, fun::INFO, ExternalRef::new(target).to_word());
+    init(f, fun::CONTEXT, context(fp));
+    init(f, fun::REALM, rt.root(Root::Realm));
+    let slots = object::obj::FIXED + 8 * fun::FIXED;
+    init(f, slots, int32_bits(target.length as i32));
+    init(f, slots + 8, name);
+    f.to_value().to_bits()
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// Tests: the functions that [`create_closure`] filled in place (CLOSURE-DIRECT).
+    pub(crate) static CLOSURES_DIRECT: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
 }
 
 /// The kinds of `Create*Context`.

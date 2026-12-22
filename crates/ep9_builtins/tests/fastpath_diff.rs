@@ -104,10 +104,10 @@ const INVENTORY: &[FastPath] = &[
     FastPath {
         id: "host-call-property",
         site: "crates/ep9_vm/src/interp/slow/call.rs call_property (from the cold body of \
-               CallProperty0-2, interp/ops.rs call_property_cold)",
+               CallProperty0-2, interp/ops.rs call_property_cold and forward_or_call)",
         off: Off::Switch,
         what: "a host callee of an unprefixed CallProperty0, CallProperty1 or CallProperty2 \
-               whose receiver is not a function: the host call with the argument count and \
+               that is not apply or call of a function: the host call with the argument count and \
                the operand places known, no opcode decode; `charCodeAt` on a flat string with an int32 index in range: the code unit with no host call (M15-P1 CHARCODE)",
     },
     // ---- B0, the switch ----
@@ -555,12 +555,14 @@ const INVENTORY: &[FastPath] = &[
     FastPath {
         id: "call-spread",
         site: "crates/ep9_vm/src/interp/slow/iter.rs plain_array_iteration (from \
-               iterable_to_array), interp/slow/call.rs spread_entry",
+               iterable_to_array) and array_from_iterable, interp/slow/call.rs spread_entry, \
+               call_spread and construct",
         off: Off::Switch,
-        what: "f(a, ...x) and [...x] of a plain Array: the @@iterator and next tests with no \
-               lookup walk, and the arguments from the registers and the list straight into \
-               the callee's frame; off: GetMethod, and a decoded call site with an argument \
-               buffer",
+        what: "f(a, ...x), new F(...x), super(...x) and [...x] of a plain Array: the \
+               @@iterator and next tests with no lookup walk, no copy of x when only the call \
+               reads it, and the arguments from the registers and the list straight into the \
+               callee's frame; off: GetMethod, a new list, and a decoded call site with an \
+               argument buffer",
     },
     // ---- the builtins lane: ASCII text and Number arguments (guard forms) ----
     FastPath {
@@ -695,7 +697,7 @@ const CASES: &[Case] = &[
     },
     Case {
         path: "host-call-property",
-        name: "calls that take the general path: a function receiver, a patched method, a bytecode method, a Wide call",
+        name: "apply and call of a function receiver, a patched method, a bytecode method, a Wide call",
         src: "function f(x) { return 'f' + x; }\n\
               print(f.toString().length > 0, f.call(null, 1), f.apply(null, [2]), f.bind(null, 3)(), Function.prototype.call.call(f, null, 4));\n\
               var p = String.prototype.charCodeAt; String.prototype.charCodeAt = function (i) { return 'p' + i; };\n\
@@ -715,6 +717,17 @@ const CASES: &[Case] = &[
                 return ['xyz'.charAt(a139 % 3), 'q'.concat(a138, a137), [a136].join(), 'abc'.charCodeAt(a1 + a0)];\n\
               }\n\
               print(w().join(), w().join());",
+        spec: None,
+    },
+    Case {
+        path: "host-call-property",
+        name: "a function receiver: static methods, apply and call, bound functions, a throw",
+        src: "function f(x) { return typeof this + x + arguments.length; } var b = f.bind('B', 1), o = { p: 1 }, out = [], T = [];\n\
+              for (var i = 0; i < 30; i++) out.push(Array.isArray(o), Array.isArray([i]), Object.keys(o).length, Number.isInteger(i), String.fromCharCode(65 + i), Date.UTC(70, 0), Promise.resolve(i) instanceof Promise, Array.of(i, 2).length,\n\
+                f.call(o), f.call(o, i), f.apply(o), f.apply(o, [i]), f.apply(o, []), f.call(), b.call(o), b.call(o, 2), b.apply(o, [2, 3]), Reflect.apply(f, o, []), f.toString === b.toString, f.hasOwnProperty('name'), Object.is(f, f));\n\
+              for (var g of [() => Array.from(5, 5), () => Object.create(1), () => Reflect.apply(1), () => f.apply(o, 1), () => Object.call.call(1), () => Symbol.keyFor(1), () => class { }.call(1)]) try { T.push(g()); } catch (e) { T.push(e.name + e.message); }\n\
+              Function.prototype.w = Function.prototype.call; var h = Function.prototype.call; Array.c = h; out.push(f.w(o, 5), Array.c(null, 3).length, h.call(f, o, 6), h.apply(f, [o, 7])); Function.prototype.call = function () { return 'mine'; }; out.push(f.call(o, 8)); Function.prototype.call = h; out.push(f.call(o, 9));\n\
+              print(out.join(), T.join());",
         spec: None,
     },
     Case {
@@ -3324,6 +3337,51 @@ const CASES: &[Case] = &[
               print(out.join('\\n'));",
         spec: None,
     },
+    Case {
+        path: "call-spread",
+        name: "new and super with a spread: constructor kinds, new.target, results and errors",
+        src: "var out = [], o = { n: 'o' }; function t(v) { return Object.is(v, -0) ? '-0' : v === o ? 'o' : typeof v + ':' + String(v); }\n\
+              function F(a, b) { this.a = a; this.n = arguments.length; this.l = [].slice.call(arguments).map(t).join(); } F.prototype.get = function () { return 'F' + t(this.a) + this.n + '[' + this.l + ']'; };\n\
+              class A { constructor(...r) { this.r = r; this.t = new.target.name; } get() { return this.t + this.r.length + this.r.map(t).join(); } }\n\
+              class B extends A {} class C extends B { constructor(...a) { super(...a, 'c'); this.c = a.length; } } class D extends A { constructor(x, ...a) { super(x, ...a); } }\n\
+              class G extends A { constructor(...a) { var k = () => super(...a); k(); } } class H extends A { constructor(...a) { return { get() { return 'ret' + a.length; } }; } } class I extends F { constructor(...a) { super(0, ...a); } }\n\
+              class E extends Array { constructor(...a) { super(...a); } get() { return this.length + this.map(t).join(); } } var bound = F.bind(null, 'B'), px = new Proxy(F, {});\n\
+              var L = [[], [1], [1.5, -0], ['a', o, null, undefined], [, 1, , 2], [2.5, , true]];\n\
+              for (var x of L) for (var K of [F, A, B, C, D, G, H, I, E, bound, px]) { try { var v = new K(...x); out.push(v.get() + (v instanceof K) + new K(7, ...x).get() + (K === E ? '' : new K(...x, 8).get())); } catch (e) { out.push(e.name + e.message); } }\n\
+              function plain() {} for (var K of [F, A, B, D, I]) for (var N of [K, B, plain, plain.bind(), Date]) { var v = Reflect.construct(K, [1, 2], N); out.push(Object.getPrototypeOf(v) === N.prototype, Object.getPrototypeOf(v) === Object.prototype); }\n\
+              var late = [1, 2, 3], nt = plain.bind(); Object.defineProperty(nt, 'prototype', { get: function () { late.length = 0; late.push('late'); return A.prototype; } });\n\
+              class J extends A { constructor() { super(...late); } } var v = Reflect.construct(J, [], nt); out.push(v.r.join(), late.join()); late = [4, 5]; class M { constructor() { late.length = 1; } } class Q extends M { constructor() { super(...late); this.s = late.join(); } } out.push(new Q().s);\n\
+              for (var f of [() => 1, { m() {} }.m, 5, undefined, {}, async function () {}, function* () {}]) try { new f(...L[1]); out.push('no'); } catch (e) { out.push(e.name + e.message); }\n\
+              class R extends A { constructor(...a) { super(...a); super(...a); } } class S extends A { constructor(...a) { a.push(1); } } class T extends A { constructor(...a) { super(...a); return 5; } } class U extends null { constructor(...a) { super(...a); } }\n\
+              for (var f of [R, S, T, U]) try { new f(...L[3]); out.push('no'); } catch (e) { out.push(e.name + e.message); } class V extends A { constructor(...a) { super(...a, ...nope); } } try { new V(...L[1]); } catch (e) { out.push(e.message); }\n\
+              F.prototype = { get: function () { return 'P2' + this.n; } }; out.push(new F(...L[3]).get()); F.prototype = 5; out.push(Object.getPrototypeOf(new F(...L[3])) === Object.prototype); for (var i = 0; i < 40; i++) { new C(...L[2]); new B(...L[2]); new F(1, 2); } out.push(new C(...L[2]).get());\n\
+              print(out.join('\\n'));",
+        spec: None,
+    },
+    Case {
+        path: "call-spread",
+        name: "a spread operand that other code reads, changes or keeps",
+        src: "var out = [], A = Array.prototype; function f() { return arguments.length + '[' + A.join.call(arguments) + ']'; } function r(...x) { x.push('x'); return x; }\n\
+              var a = [1, 2, 3]; out.push(f(...a, a.push(4)), f(a.pop(), ...a), f(...a, ...a), f(...[...a]), f(...a, a.length = 2), a.join(), f(...(a = [5, 6])), f(...a, a = [7]), a.join());\n\
+              var k = r(...a); out.push(k !== a, k.join(), a.join()); function own(x, y) { a.push(9); a[0] = 'n'; return x + y + arguments.length + a.join(); } a = [1, 2]; out.push(own(...a)); a = [1, 2]; out.push(own.call(null, ...a), Math.max(...a.splice(0, 2), 0));\n\
+              function cur(...x) { return x.length > 3 ? x.join() : function (...y) { return cur(...x, ...y); }; } out.push(cur(1)(...[2, 3])(4)); var fs = { m(...x) { return this === fs ? x : 0; } }; out.push(fs[f(...[]).slice(0, 0) + 'm'](...a).join());\n\
+              a = [1, , 3]; out.push(f(...a)); A[1] = 'P'; out.push(f(...a), f(...[, , ]), new r(...a).join()); delete A[1]; Object.prototype[1] = 'Q'; out.push(f(...a), Math.min(...a)); delete Object.prototype[1]; out.push(f(...a));\n\
+              Object.defineProperty(A, 1, { get: function () { a.push('g'); return 'G'; }, configurable: true }); out.push(f(...a), a.join()); delete A[1]; var d = [1.5, , 2.5]; out.push(f(...d), f(...[0.5, 1]), f(...new Array(4)), f(...(d.length = 1, d)));\n\
+              var z = [1]; z.length = 6; out.push(f(...z)); z[5000] = 1; z.length = 3; out.push(f(...z)); out.push(f(...Object.freeze([1, 2])), f(...Object.seal([1.5, 2])), f(...Object.preventExtensions([o => 1].slice(0, 0))));\n\
+              function* g(q) { var c = f(...q, yield 1); yield c; yield* q; } var it = g(a = [1, 2]); it.next(); a.push(3); out.push(it.next('s').value, [...it].join()); try { f(...a, nope); } catch (e) { out.push(e.message); }\n\
+              function tdz() { return f(...a, w); let w = 1; } try { tdz(); } catch (e) { out.push(e.name); } var n = 0, arg = { get p() { n++; a.pop(); return a; } }; out.push(f(...arg.p), f(...arg.p, ...arg.p), n); with ({ a: [8, 9] }) out.push(f(...a));\n\
+              for (var i = 0; i < 40; i++) { a = [i, i + 1]; if (own(...a) !== i + (i + 1) + 2 + 'n,' + (i + 1) + ',9' && i) out.push('bad' + i); } out.push(own(...[1, 2]));\n\
+              print(out.join('\\n'));",
+        spec: None,
+    },
+    Case {
+        path: "call-spread",
+        name: "the stack overflow of spread calls and constructs",
+        src: "var out = [], a = [1, 2]; function f(x, y) { return f(...a) + 1; } function g(...r) { return g(...r); } class K { constructor(x) { this.k = new K(...a); } } class B { constructor(...r) { new C(...r); } } class C extends B { constructor(...r) { super(...r); } }\n\
+              function n(x) { return new n(x); } for (var c of [f, g]) try { c(...a); } catch (e) { out.push(e.name); } for (var c of [K, C, n]) try { new c(...a); } catch (e) { out.push(e.name); } out.push(((...r) => r.length)(...a));\n\
+              print(out.join('\\n'));",
+        spec: None,
+    },
     // ---- array-dense-set (R39 A-3 HH-10 B-1) ----
     Case {
         path: "array-dense-set",
@@ -3897,6 +3955,18 @@ const STRESS_FORMS: &[(&str, &[(&str, &str)])] = &[
     (
         "user code that changes the RegExp or its prototype between the steps",
         &[("STEP = 1", "STEP = 7")],
+    ),
+    (
+        "a function receiver: static methods, apply and call, bound functions, a throw",
+        &[("i < 30", "i < 3")],
+    ),
+    (
+        "new and super with a spread: constructor kinds, new.target, results and errors",
+        &[("(var x of L)", "(var x of [L[4]])"), ("i < 40", "i < 3")],
+    ),
+    (
+        "a spread operand that other code reads, changes or keeps",
+        &[("i < 40", "i < 3")],
     ),
     (
         "receivers, callee kinds, argument counts and element kinds",

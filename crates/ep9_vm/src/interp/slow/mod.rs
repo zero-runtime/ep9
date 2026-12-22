@@ -54,13 +54,19 @@ mod private;
 pub(crate) mod property;
 mod runtime;
 
-pub(crate) use call::{call, call_property};
+#[cfg(test)]
+pub(crate) use call::DIRECT_FRAMES;
+pub(crate) use call::{call, call_property, call_spread, construct};
 #[cfg(test)]
 pub(crate) use eval::PROLOGUE_DECODES;
 pub(crate) use generator::{resume_generator, suspend_generator, switch_on_generator_state};
+#[cfg(test)]
+pub(crate) use iter::{RESTS_DIRECT, SPREADS_IN_PLACE};
 pub(crate) use iter::{
     arguments, array_from_iterable, for_in_enumerate, for_in_next, get_iterator,
 };
+#[cfg(test)]
+pub(crate) use literal::CLOSURES_DIRECT;
 pub(crate) use literal::{CtxKind, Lit, clone_object, create_closure, create_context, literal};
 pub(crate) use lookup::{create_with_context, lda_lookup_slot, sta_lookup_slot};
 pub(crate) use module::{lda_module_variable, sta_module_variable};

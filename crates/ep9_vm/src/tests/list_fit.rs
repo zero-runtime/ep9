@@ -318,7 +318,9 @@ fn the_arm_keeps_the_vm_stack_test_of_the_host_call() {
 /// occur; the arm answers far from the limit and declines near it
 /// (`call::HOST_ARM_NATIVE_SLACK`), where the base answers. The window: the stack pointer of a
 /// host call at the same place (`stackAt()`) from `HOST_ARM_NATIVE_SLACK` + 4 KiB above the
-/// limit to 4 KiB below it. Every dispatch expansion.
+/// limit to 4 KiB below it, and on (at most 64 KiB) until the construct throws: a construct needs
+/// less native stack than a call in a debug build, because `slow::construct` does not pass
+/// through `slow::call`. Every dispatch expansion.
 #[cfg(all(unix, any(target_arch = "aarch64", target_arch = "x86_64")))]
 #[test]
 fn the_arm_keeps_the_native_stack_test_of_the_host_call() {
@@ -342,7 +344,9 @@ fn the_arm_keeps_the_native_stack_test_of_the_host_call() {
             let n0 = at - limit;
             let mut sweep = Sweep::default();
             let mut n = n0 - HOST_ARM_NATIVE_SLACK - (4 << 10);
-            while n <= n0 + (4 << 10) {
+            while n <= n0 + (4 << 10)
+                || (sweep.base_threw_at_the_construct == 0 && n <= n0 + (64 << 10))
+            {
                 let mut runs = None;
                 run_below(n, &mut || {
                     let s = once(&mut iso, new_array, true);
