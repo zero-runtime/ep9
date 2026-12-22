@@ -3356,7 +3356,7 @@ unsafe fn push_call_frame<const THREADED: bool>(
     let base = fp.wrapping_add(registers);
     // The place of `call::call_frame_fp`. The size test has room for the last pass of
     // `fill_frame_registers`: a frame that ends in the last `FILL` slots is entry 22's.
-    let nfp = base.wrapping_add(argc.max(fi.parameter_count) as usize + 1 + HEADER);
+    let nfp = base.wrapping_add(call::frame_args(argc, fi.parameter_count) + 1 + HEADER);
     let top = nfp.wrapping_add(fi.register_count as usize);
     if top.wrapping_add(FILL).addr() > cx.stack_limit.addr() {
         return Err(CallFrame::Stack);

@@ -81,7 +81,7 @@ pub(crate) unsafe fn push_frame(
     new_target: u64,
 ) -> Option<*mut u64> {
     let construct = new_target != UNDEFINED;
-    let n = argc.max(fi.parameter_count) as usize;
+    let n = frame_args(argc, fi.parameter_count);
     let fp = base.wrapping_add(n + 1 + HEADER);
     let top = fp.wrapping_add(fi.register_count as usize);
     if top.addr() > limit.addr() {
@@ -985,7 +985,7 @@ pub(crate) fn call_frame_fp(
     fi: &FunctionInfo,
     argc: u32,
 ) -> Option<*mut u64> {
-    let n = argc.max(fi.parameter_count) as usize;
+    let n = frame_args(argc, fi.parameter_count);
     let fp = base.wrapping_add(n + 1 + HEADER).map_addr(|a| a & !7);
     let top = fp.wrapping_add(fi.register_count as usize);
     (top.addr() <= limit.addr()).then_some(fp)
@@ -2430,7 +2430,7 @@ pub(crate) fn host_frame_fits(
     fi: &FunctionInfo,
     argc: u32,
 ) -> bool {
-    let n = argc.max(fi.parameter_count) as usize;
+    let n = frame_args(argc, fi.parameter_count);
     let fp = frame_top(caller_fp).wrapping_add(n + 1 + HEADER);
     let top = fp.wrapping_add(fi.register_count as usize);
     top.addr() <= limit.addr()
@@ -2588,4 +2588,23 @@ unsafe fn dispatch_resumed(cx: &mut Cx, fi: &FunctionInfo, fp: *mut u64) -> u64 
 #[inline(always)]
 pub(crate) fn any_fast_paths_off() -> bool {
     ANY_OFF.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `max(argc, params)`: the number of argument slots of a new frame, taken with a branch.
+///
+/// As a conditional move, the place of a frame waits for the load of `params`, and that load waits
+/// for the frame before it: each call of a deep or hot call chain waits for the last one. With a
+/// branch the CPU predicts `argc >= params` and goes on. The empty block keeps the compiler from
+/// making the conditional move again.
+#[inline(always)]
+pub(crate) fn frame_args(argc: u32, params: u32) -> usize {
+    let mut n = argc as usize;
+    if argc < params {
+        n = params as usize;
+        // SAFETY: the block has no instruction and gives `n` back.
+        unsafe {
+            core::arch::asm!("/* {0} */", inout(reg) n, options(pure, nomem, nostack, preserves_flags));
+        }
+    }
+    n
 }
