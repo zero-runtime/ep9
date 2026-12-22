@@ -1165,7 +1165,7 @@ impl Heap {
             } else {
                 Tracer::new(&inner.mem, &inner.kinds, Mode::Mark, stack, weak)
             };
-            t.skip_fixed = minor;
+            t.minor_gc = minor;
             clock.enter(crate::phase::GcPhase::Roots);
             let stack_words = match scan {
                 #[cfg(not(miri))]
@@ -3143,6 +3143,181 @@ mod near_limit_tests {
         assert_eq!(heap.stats().shape_pages, 1);
         assert!(heap.is_cell(s.addr()));
         heap.drop_global(root);
+    }
+}
+
+// ---- outside bytes: memory of the owner that counts as heap memory ----
+
+impl Heap {
+    /// Counts bytes that the owner of the heap is about to take outside of it as committed bytes of
+    /// the heap: `want` bytes, or `least` if the limit has no room for `want`. Gives the bytes that
+    /// it counted; 0: no room for `least` either.
+    ///
+    /// For memory that a script fills as it fills the heap (the VM's job queue), so
+    /// [`Heap::max_heap_bytes`] bounds both together. With no room it takes the steps of an
+    /// allocation (H23): a full collection, the full sweep, then one call of
+    /// [`HeapConfig::near_limit`], which hears both kinds of bytes in one sum. (External bytes,
+    /// [`Heap::add_external_bytes`], are bytes that cells keep alive. They never fail.)
+    ///
+    /// ```text
+    ///   committed  |--- pages and large objects ---|-- outside --|      limit
+    /// ```
+    ///
+    /// This is a GC point: it may collect before it returns. It must not run inside a GC.
+    pub fn commit_outside(&self, want: usize, least: usize) -> usize {
+        debug_assert!(0 < least && least <= want);
+        // GC-stress: it counts as one allocation, so stress runs reach a GC here.
+        let stress = {
+            let mut inner = self.inner.borrow_mut();
+            (inner.s.gc_stress > 0)
+                .then(|| inner.gc_trigger(0))
+                .flatten()
+        };
+        if let Some(kind) = stress {
+            self.collect_kind(GcReq::auto(kind));
+        }
+        let mut collected = stress == Some(GcKind::Major);
+        let (mut swept, mut asked) = (false, false);
+        loop {
+            for n in [want, least] {
+                if self.inner.borrow_mut().mem.commit_outside(n) {
+                    return n;
+                }
+            }
+            if !collected {
+                self.collect();
+                collected = true;
+            } else if !swept && self.inner.borrow_mut().sweep_before_out_of_memory() {
+                swept = true;
+            } else if !asked && self.near_limit_raised() {
+                asked = true;
+            } else {
+                return 0;
+            }
+        }
+    }
+
+    /// The owner gave `n` bytes of [`Heap::commit_outside`] back. No GC.
+    pub fn release_outside(&self, n: usize) {
+        self.inner.borrow_mut().mem.release_outside(n);
+    }
+}
+
+/// [`Heap::commit_outside`]: the limit bounds the heap and the outside bytes together, and the steps
+/// of an allocation come before a "no room".
+#[cfg(test)]
+mod outside_bytes_tests {
+    use core::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    use super::*;
+    use crate::layout::PAGE_SIZE;
+    use crate::tests::{LEAF, NODE, NODE_HEADER, test_heap};
+
+    /// A dead large NODE of a bit less than `pages` pages.
+    fn large(heap: &Heap, pages: usize) -> Result<(), AllocError> {
+        let slots = (pages * PAGE_SIZE - 8192) / 8;
+        let c = heap.alloc(NODE, NODE_HEADER + 8 * slots)?;
+        // SAFETY: a new NODE cell; its meta word is written before the next GC point.
+        unsafe { c.field::<u64>(8).write(slots as u64) };
+        Ok(())
+    }
+
+    #[test]
+    fn they_count_against_the_limit() {
+        let heap = test_heap(|c| c.max_heap_bytes = 4 * PAGE_SIZE);
+        let leaf = heap.alloc(LEAF, 24).expect("the first page");
+        let root = heap.new_global(leaf.to_value());
+        assert_eq!(heap.commit_outside(2 * PAGE_SIZE, 1), 2 * PAGE_SIZE);
+        assert_eq!(heap.stats().committed_bytes, 3 * PAGE_SIZE);
+        // No room for the wish: the least part.
+        assert_eq!(heap.commit_outside(2 * PAGE_SIZE, PAGE_SIZE), PAGE_SIZE);
+        assert_eq!(heap.stats().collections, 0, "there was room for it");
+        // The limit is full: nothing is counted, and the heap gets no page either.
+        assert_eq!(heap.commit_outside(usize::MAX, 1), 0);
+        assert_eq!(heap.stats().committed_bytes, 4 * PAGE_SIZE);
+        assert_eq!(heap.stats().collections, 1, "it collects first");
+        assert_eq!(large(&heap, 1), Err(AllocError::OutOfMemory));
+        heap.release_outside(3 * PAGE_SIZE);
+        large(&heap, 1).expect("room again");
+        heap.drop_global(root);
+    }
+
+    /// Dead cells and cached pages make room before the callback is asked.
+    #[test]
+    fn a_collection_makes_room() {
+        let heap = test_heap(|c| c.max_heap_bytes = 16 * PAGE_SIZE);
+        for _ in 0..3 {
+            large(&heap, 4).expect("a large node");
+        }
+        assert!(heap.stats().committed_bytes > 8 * PAGE_SIZE);
+        assert_eq!(heap.stats().collections, 0);
+        let n = 12 * PAGE_SIZE;
+        assert_eq!(heap.commit_outside(n, n), n);
+        assert_eq!(heap.stats().collections, 1);
+        heap.verify().expect("a sound heap");
+    }
+
+    /// WARM-PAGES: a heap keeps the same free pages with and without outside bytes, also when both
+    /// together pass the most bytes that it keeps.
+    #[test]
+    fn they_do_not_change_the_pages_that_the_heap_keeps() {
+        let cached = |outside: usize| {
+            let heap = test_heap(|_| {});
+            let mut inner = heap.inner.borrow_mut();
+            let mem = &mut inner.mem;
+            if outside > 0 {
+                assert!(mem.commit_outside(outside));
+            }
+            let mut counts = Vec::new();
+            for _ in 0..3 {
+                let pages: Vec<usize> = (0..40).map(|_| mem.alloc_small_page().unwrap()).collect();
+                mem.update_keep_peak();
+                mem.set_max_cached_pages(1);
+                pages.iter().for_each(|&i| mem.free_small_page(i));
+                counts.push(mem.cached_pages());
+            }
+            if outside > 0 {
+                mem.release_outside(outside);
+                counts.push(mem.cached_pages());
+                assert_eq!(mem.committed_bytes(), mem.cached_bytes());
+            } else {
+                counts.push(mem.cached_pages());
+            }
+            mem.trim_cache();
+            counts.push(mem.cached_pages());
+            counts
+        };
+        let without = cached(0);
+        assert!(without[2] >= 40, "{without:?}");
+        for outside in [
+            PAGE_SIZE,
+            crate::memory::MAX_KEEP_PEAK,
+            4 * crate::memory::MAX_KEEP_PEAK,
+        ] {
+            assert_eq!(cached(outside), without, "{outside}");
+        }
+    }
+
+    static RAISED: AtomicUsize = AtomicUsize::new(0);
+
+    fn raise_by_one_page(committed: usize, limit: usize) -> usize {
+        RAISED.fetch_add(1, SeqCst);
+        // The outside bytes are in the sum.
+        assert_eq!((committed, limit), (2 * PAGE_SIZE, 2 * PAGE_SIZE));
+        limit + PAGE_SIZE
+    }
+
+    #[test]
+    fn the_near_limit_callback_is_asked_once() {
+        let heap = test_heap(|c| {
+            c.max_heap_bytes = 2 * PAGE_SIZE;
+            c.near_limit = Some(raise_by_one_page);
+        });
+        assert_eq!(heap.commit_outside(2 * PAGE_SIZE, 1), 2 * PAGE_SIZE);
+        assert_eq!(RAISED.load(SeqCst), 0);
+        assert_eq!(heap.commit_outside(4 * PAGE_SIZE, PAGE_SIZE), PAGE_SIZE);
+        assert_eq!(RAISED.load(SeqCst), 1);
+        assert_eq!(heap.max_heap_bytes(), 3 * PAGE_SIZE);
     }
 }
 

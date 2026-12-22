@@ -21,7 +21,7 @@ fn the_jobs_of_promises_run_in_node_order() {
 }
 
 /// Chains of promises that `then` made (SELF-REACTION, `jobs::Derived` of `ep9_vm`: such a promise is
-/// its own reaction and its own jobs): handlers that give promises and thenables in each state,
+/// its own reaction): handlers that give promises and thenables in each state,
 /// later handlers on the same promise, lookups that change between the jobs, 2 realms.
 #[test]
 fn the_jobs_of_derived_promises_run_in_node_order() {
@@ -250,11 +250,11 @@ fn long_chains_run_and_the_heap_verifies() {
 }
 
 /// The bytes of the cells of one step of each kind. A promise is 80 bytes (2 cells), one that `then`
-/// made 104 (2 cells): it is its own reaction, its own jobs and its own reaction on a promise that
-/// its handler gives. Any other reaction is 72 (1 cell, and then its own job), and the job of an
-/// `await` 56 (1 cell). A new promise also has its 2 functions and their record (216). An async call
-/// also makes its generator (88) and the list of its registers (56): so an `await` of a settled
-/// promise is 56, and of a pending one 72.
+/// made 104 (2 cells): it is its own reaction, and its own reaction on a promise that its handler
+/// gives. Any other reaction is 72 (1 cell). A job is no cell (`jobs::Job` of `ep9_vm`). A new
+/// promise also has its 2 functions and their record (216). An async call also makes its generator
+/// (88) and the list of its registers (56): so an `await` of a settled promise makes no cell, and
+/// one of a pending promise 72.
 #[test]
 fn the_bytes_of_each_step() {
     let pending = "var res, p = new Promise(function (r) { res = r; });";
@@ -283,7 +283,7 @@ fn the_bytes_of_each_step() {
         ),
         (
             "an async call that awaits a settled promise",
-            280,
+            224,
             "var p = Promise.resolve(1); async function f() { await p; } for (var i = 0; i < N; i++) f();",
         ),
         (

@@ -1265,3 +1265,98 @@ fn the_s1_budget_rule() {
         }
     }
 }
+
+/// A root source with a list that only grows at its end, as the VM's job queue: (word, a GC has
+/// visited it). A minor GC visits the new words only ([`crate::RootPass`]). An old word needs no
+/// visit: its cell stays, also after a GC that a panic stopped; a major GC visits all of them.
+#[test]
+fn a_root_source_leaves_out_old_words_in_a_minor_gc() {
+    use crate::RootPass;
+    use std::cell::RefCell;
+    for checked in [false, true] {
+        let heap = gen_heap(checked, |_| {});
+        let words = Rc::new(RefCell::new(Vec::<(u64, bool)>::new()));
+        let visits = Rc::new(Cell::new(0));
+        let (w, n) = (Rc::clone(&words), Rc::clone(&visits));
+        heap.add_root_source(move |t| {
+            let mut w = w.borrow_mut();
+            let pass = t.root_pass();
+            let old = if pass == RootPass::Minor {
+                w.partition_point(|&(_, seen)| seen)
+            } else {
+                0
+            };
+            w[..old].iter().for_each(|&(b, _)| t.check_old_bits(b));
+            for (b, seen) in &mut w[old..] {
+                t.visit_bits(*b);
+                n.set(n.get() + 1);
+                *seen |= pass != RootPass::Verify;
+            }
+        });
+        let push = |id: u32| {
+            let child = new_node(&heap, id + 100, 0);
+            let c = new_node(&heap, id, 1);
+            store(&heap, c, 0, child.to_value());
+            words.borrow_mut().push((c.to_value().to_bits(), false));
+            (c, child)
+        };
+        let alive = |cells: &[(CellPtr, CellPtr)]| {
+            cells
+                .iter()
+                .all(|(c, d)| heap.is_cell(c.addr()) && heap.is_cell(d.addr()))
+        };
+        let mut cells = vec![push(1), push(2)];
+        // A verify is no GC: the words stay new.
+        heap.verify().expect("verifier");
+        visits.set(0);
+        minor(&heap);
+        assert_eq!(visits.replace(0), 2, "checked {checked}");
+        cells.push(push(3));
+        minor(&heap);
+        assert_eq!(visits.replace(0), 1, "checked {checked}: the new one");
+        minor(&heap);
+        assert_eq!(visits.replace(0), 0, "checked {checked}: none");
+        assert!(alive(&cells), "checked {checked}");
+
+        // The mark of this GC stops in a panic, after the source marked the fourth word as seen.
+        let p = heap.alloc(PANICKY, 24).unwrap();
+        let g = heap.new_global(p.to_value());
+        cells.push(push(4));
+        PANIC_NOW.set(true);
+        let r = catch_unwind(AssertUnwindSafe(|| minor(&heap)));
+        PANIC_NOW.set(false);
+        assert!(r.is_err(), "the trace function did not panic");
+        assert!(words.borrow()[3].1, "seen");
+        minor(&heap);
+        assert!(alive(&cells), "checked {checked}: after a panic");
+        heap.verify().expect("verifier");
+
+        visits.set(0);
+        major(&heap);
+        assert_eq!(visits.get(), 4, "checked {checked}: a major GC");
+        assert!(alive(&cells), "checked {checked}");
+        // The words that left the list keep nothing.
+        words.borrow_mut().truncate(1);
+        major(&heap);
+        assert!(alive(&cells[..1]) && !heap.is_cell(cells[3].0.addr()));
+        heap.drop_global(g);
+    }
+}
+
+/// The checked mark names a young cell in a word that a root source leaves out.
+#[test]
+fn a_young_cell_in_a_word_that_is_left_out_is_an_error() {
+    let heap = gen_heap(true, |_| {});
+    let word = Rc::new(Cell::new(Value::UNDEFINED.to_bits()));
+    let w = Rc::clone(&word);
+    heap.add_root_source(move |t| match t.root_pass() {
+        crate::RootPass::Minor => t.check_old_bits(w.get()),
+        _ => t.visit_bits(w.get()),
+    });
+    minor(&heap);
+    word.set(new_node(&heap, 1, 0).to_value().to_bits());
+    let r = catch_unwind(AssertUnwindSafe(|| minor(&heap)));
+    let e = r.expect_err("the check must fail");
+    let text = e.downcast_ref::<String>().expect("a text");
+    assert!(text.contains("skips the young cell"), "{text}");
+}
