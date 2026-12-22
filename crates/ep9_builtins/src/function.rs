@@ -132,6 +132,10 @@ fn bind<'s>(
     // 3. Let F be ? BoundFunctionCreate(Target, thisArg, args). `args` is a tail of this
     //    call's arguments; the VM copies it into F's bound-argument list.
     let bound_args = args.rest(1);
+    // BIND-READY: steps 3-11 at once, when the reads of Target run no JS (`Cx::bind_plain`).
+    if let Some(f) = cx.bind_plain(target, args.get(0), bound_args) {
+        return Ok(f.value());
+    }
     let f = cx.new_bound_function(target, args.get(0), bound_args)?;
     // 4. Let L be 0.
     let mut l = 0.0;

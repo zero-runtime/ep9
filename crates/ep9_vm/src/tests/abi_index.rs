@@ -794,14 +794,21 @@ fn dense_shift_declines_each_failed_guard() {
     });
 }
 
+/// Gives %Array.prototype% an index key: from now on a hole of an Array may have a value there.
+fn put_index_key_above(cx: &mut Cx<'_>, rt: &Runtime) {
+    let p: Local<'_, JsObject> = Local::from_bits(rt.root(crate::runtime::Root::ArrayPrototype));
+    cx.set_index(p, 99, Local::int32(-99), true).unwrap();
+}
+
 /// The loops of `indexOf`, `lastIndexOf` and `includes` answer each present element and stop
-/// at a hole, at an index at or past `length`, and at the first index for an object without a
-/// dense store or with the human fast paths off. IsStrictlyEqual: +0 = -0, NaN matches
+/// (with an index key on a prototype) at a hole and at an index at or past `length`, and at the
+/// first index for an object without a dense store or with the human fast paths off. IsStrictlyEqual: +0 = -0, NaN matches
 /// nothing; SameValueZero: NaN matches NaN; a string by its text, an object by identity.
 #[test]
 fn dense_loops_answer_each_element_and_stop_at_a_hole() {
     use crate::DenseFind::{Absent, Found, Stop};
     with_cx(false, |cx, rt| {
+        put_index_key_above(cx, rt);
         let i = |n: i32| Local::int32(n);
         let a = number_array(rt, 10, 10);
         assert_eq!(cx.dense_index_of(a, i(3), 0, 10).unwrap(), Found(3));
@@ -926,13 +933,15 @@ fn dense_loops_answer_each_element_and_stop_at_a_hole() {
 
 /// A hole in a DOUBLE store (HOLEY_DOUBLE): the hole is the NaN bit pattern `delems::HOLE`,
 /// not a Value, and no fast path reads it as a number. `dense_shift` declines and changes
-/// nothing; each loop stops at the hole (so `includes(NaN)` does not match it), and a NaN
+/// nothing; each loop stops at the hole (an index key on a prototype; without one,
+/// `dense_searches_pass_a_hole_that_no_prototype_has`), and a NaN
 /// element after the hole still matches by SameValueZero. Also the hole that the `length` cut
 /// of `dense_shift` writes in a DOUBLE store, read again after `length` grows.
 #[test]
 fn dense_paths_stop_at_a_hole_in_a_double_store() {
     use crate::DenseFind::{Absent, Found, Stop};
     with_cx(false, |cx, rt| {
+        put_index_key_above(cx, rt);
         let nan = || Local::number(f64::NAN);
         let n = |x: f64| Local::number(x);
         // A hole from a delete.
@@ -977,6 +986,97 @@ fn dense_paths_stop_at_a_hole_in_a_double_store() {
 
 // ---- the dense-Array fast paths and interrupt polls (DL M2-P2-POLL) --------------------------
 
+/// While no prototype of the Array has an index key, a hole and an index at or past `length` have
+/// no property: `indexOf` and `lastIndexOf` pass them, and `includes` finds undefined there. The
+/// same with an index key on a prototype of another object. An Array whose own prototype has one,
+/// or is a proxy, stops the loop.
+#[test]
+fn dense_searches_pass_a_hole_that_no_prototype_has() {
+    use crate::DenseFind::{Absent, Found, Stop};
+    with_cx(false, |cx, rt| {
+        let holes = [0u64, 3, 4, 5, 11, 19];
+        // 20 elements with holes, and `length` 30.
+        let int_array = |cx: &mut Cx<'_>| {
+            let a = number_array(rt, 20, 30);
+            for h in holes {
+                cx.delete_index(a, h, true).unwrap();
+            }
+            a.bits()
+        };
+        let double_array = |cx: &mut Cx<'_>| {
+            let vs: Vec<f64> = (0..20).map(|i| f64::from(i) + 0.5).collect();
+            let a = object::new_array(rt, 0);
+            for (i, v) in vs.iter().enumerate() {
+                object::array_set(rt, a, i as u32, Local::number(*v).bits());
+            }
+            let a: Local<'_, JsObject> = Local::from_bits(a);
+            for h in holes {
+                cx.delete_index(a, h, true).unwrap();
+            }
+            a.bits()
+        };
+        let undefined = Local::undefined();
+        for popped in [false, true] {
+            if popped {
+                // The key is on a prototype of another object: the test for all prototypes is
+                // off, and the one for the prototypes of these Arrays answers.
+                let (p, o) = (cx.new_object(), cx.new_object());
+                cx.set_index(p, 3, Local::int32(-3), true).unwrap();
+                assert!(cx.set_prototype_of(o, p).unwrap());
+                assert!(crate::shape::proto_index_keys(rt));
+            }
+            for (bits, add, len) in [(int_array(cx), 0.0, 30), (double_array(cx), 0.5, 20)] {
+                let a: Local<'_, JsObject> = Local::from_bits(bits);
+                for v in 0..20u64 {
+                    let want = if holes.contains(&v) { Absent } else { Found(v) };
+                    let x = Local::number(v as f64 + add);
+                    assert_eq!(cx.dense_index_of(a, x, 0, len), Ok(want), "{v}");
+                    assert_eq!(cx.dense_last_index_of(a, x, len - 1), Ok(want), "{v}");
+                    assert_eq!(cx.dense_includes(a, x, 0, len), Ok(want), "{v}");
+                }
+                for (from, hole) in [(0, 0), (1, 3), (4, 4), (6, 11), (12, 19)] {
+                    let got = cx.dense_includes(a, undefined, from, len);
+                    assert_eq!(got, Ok(Found(hole)), "from {from}");
+                }
+                assert_eq!(cx.dense_includes(a, undefined, 6, 11), Ok(Absent));
+                assert_eq!(cx.dense_index_of(a, undefined, 0, len), Ok(Absent));
+                assert_eq!(cx.dense_last_index_of(a, undefined, len - 1), Ok(Absent));
+                let nan = Local::number(f64::NAN);
+                assert_eq!(cx.dense_includes(a, nan, 0, len), Ok(Absent));
+                // Past `length` (a `fromIndex` that made the Array shorter).
+                assert_eq!(cx.dense_includes(a, undefined, 40, 50), Ok(Found(40)));
+                assert_eq!(cx.dense_index_of(a, undefined, 40, 50), Ok(Absent));
+                let past = cx.dense_last_index_of(a, Local::number(1.0 + add), 50);
+                assert_eq!(past, Ok(Found(1)));
+                // An index past 2^32 - 2 is no array index: the test does not cover it.
+                let far = u64::from(u32::MAX);
+                assert_eq!(cx.dense_index_of(a, undefined, 0, far + 1), Ok(Stop(0)));
+                assert_eq!(cx.dense_last_index_of(a, undefined, far), Ok(Stop(far)));
+            }
+            // No store at all.
+            let empty = number_array(rt, 0, 7);
+            assert_eq!(cx.dense_index_of(empty, undefined, 0, 7), Ok(Absent));
+            assert_eq!(cx.dense_includes(empty, undefined, 2, 7), Ok(Found(2)));
+            assert_eq!(cx.dense_last_index_of(empty, undefined, 6), Ok(Absent));
+        }
+        // The prototype of the Array itself has an index key.
+        let a: Local<'_, JsObject> = Local::from_bits(int_array(cx));
+        let p = cx.new_object();
+        cx.set_index(p, 3, Local::int32(-3), true).unwrap();
+        assert!(cx.set_prototype_of(a, p).unwrap());
+        assert_eq!(cx.dense_index_of(a, Local::int32(6), 0, 30), Ok(Stop(0)));
+        assert_eq!(cx.dense_index_of(a, Local::int32(6), 4, 30), Ok(Stop(4)));
+        assert_eq!(cx.dense_index_of(a, Local::int32(6), 6, 30), Ok(Found(6)));
+        assert_eq!(cx.dense_includes(a, undefined, 6, 30), Ok(Stop(11)));
+        assert_eq!(cx.dense_last_index_of(a, undefined, 29), Ok(Stop(29)));
+        assert_eq!(cx.dense_last_index_of(a, undefined, 18), Ok(Stop(11)));
+        // No prototype.
+        let n: Local<'_, JsObject> = Local::from_bits(int_array(cx));
+        assert!(cx.set_prototype_of(n, Local::null()).unwrap());
+        assert_eq!(cx.dense_index_of(n, Local::int32(6), 0, 30), Ok(Found(6)));
+    });
+}
+
 /// The length of the Arrays of the poll tests: more than one interrupt budget (10,000 units,
 /// plus a jitter below 128), so a loop that takes one unit per index polls in it.
 const POLL_LEN: u32 = 20_000;
@@ -1013,6 +1113,13 @@ fn dense_paths_take_one_budget_unit_per_index() {
         let a = number_array(rt, POLL_LEN, POLL_LEN);
         let holey = number_array(rt, POLL_LEN, POLL_LEN);
         cx.delete_index(holey, 12_345, true).unwrap();
+        // The same hole, with an index key on the prototype.
+        let barred = number_array(rt, POLL_LEN, POLL_LEN);
+        cx.delete_index(barred, 12_345, true).unwrap();
+        let p = cx.new_object();
+        cx.set_index(p, 3, i(-3), true).unwrap();
+        assert!(cx.set_prototype_of(barred, p).unwrap());
+        let empty = number_array(rt, 7, POLL_LEN);
         // At or below 0 (a call can leave 0), at the poll edge, inside a period, above one.
         for b0 in [-3, 0, 1, 2, 3, 100, 9_999, 10_000, 10_001, 25_000] {
             macro_rules! check {
@@ -1068,16 +1175,46 @@ fn dense_paths_take_one_budget_unit_per_index() {
                 n - 3
             );
             check!(
-                "indexOf, a hole",
-                cx.dense_index_of(holey, i(-1), 0, n),
+                "indexOf, a stop at a hole",
+                cx.dense_index_of(barred, i(-1), 0, n),
                 Ok(Stop(12_345)),
                 12_345
             );
             check!(
-                "lastIndexOf, a hole",
-                cx.dense_last_index_of(holey, i(-1), n - 1),
+                "lastIndexOf, a stop at a hole",
+                cx.dense_last_index_of(barred, i(-1), n - 1),
                 Ok(Stop(12_345)),
                 n - 1 - 12_345
+            );
+            check!(
+                "indexOf past a hole",
+                cx.dense_index_of(holey, i(-1), 0, n),
+                Ok(Absent),
+                n
+            );
+            check!(
+                "lastIndexOf past a hole",
+                cx.dense_last_index_of(holey, i(3), n - 1),
+                Ok(Found(3)),
+                n - 3
+            );
+            check!(
+                "includes of undefined, a hole",
+                cx.dense_includes(holey, Local::undefined(), 0, n),
+                Ok(Found(12_345)),
+                12_346
+            );
+            check!(
+                "indexOf past the end of the store",
+                cx.dense_index_of(empty, i(-1), 0, n),
+                Ok(Absent),
+                n
+            );
+            check!(
+                "lastIndexOf from past the end of the store",
+                cx.dense_last_index_of(empty, i(-1), n - 1),
+                Ok(Absent),
+                n
             );
             // shift: one unit per k of step 6 (1..len).
             let s = number_array(rt, POLL_LEN, POLL_LEN);
@@ -1245,6 +1382,134 @@ fn dense_paths_read_the_array_again_after_a_poll() {
     }
     assert_eq!(cx.inner().budget, reset - 3);
     assert_eq!(store_text(&mut cx, b), "1,2,3,4,5,6,7,7 len 8 kind 0");
+}
+
+thread_local! {
+    /// The answer of the last [`replace_by_method`], and the budget that it left.
+    static REPLACED: core::cell::Cell<(Option<u64>, i64)> =
+        const { core::cell::Cell::new((None, 0)) };
+}
+
+/// `f(start, delete, budget, ...items)` on the Array `this`: `Cx::dense_replace` from that budget
+/// (a host function, for the arguments).
+fn replace_by_method<'s>(
+    cx: &mut Cx<'s>,
+    this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let n = |i: usize| args.get(i).as_number().expect("a number");
+    let (o, start, delete) = (this.as_object().unwrap(), n(0) as u64, n(1) as u64);
+    cx.inner().budget = n(2) as i64;
+    let r = cx.dense_replace(o, start, delete, args.rest(3));
+    REPLACED.with(|c| c.set((r.unwrap_or(None), cx.inner().budget)));
+    r.map(|_| Local::undefined())
+}
+
+/// [`replace_by_method`] on `a`: the answer and the budget that it left, or `None` if the isolate
+/// must stop.
+fn replace<'s>(
+    cx: &mut Cx<'s>,
+    rt: &Runtime,
+    a: Local<'s, JsObject>,
+    (start, delete, budget): (u32, u32, i64),
+    item: Option<Local<'s>>,
+) -> Option<(Option<u64>, i64)> {
+    let f = host_fn(rt, replace_by_method, "replace");
+    let [s, d, b] = [f64::from(start), f64::from(delete), budget as f64].map(Local::number);
+    match item {
+        Some(x) => cx.call(f, a, &[s, d, b, x]),
+        None => cx.call(f, a, &[s, d, b]),
+    }
+    .ok()?;
+    Some(REPLACED.with(core::cell::Cell::get))
+}
+
+/// `Cx::dense_replace` takes one budget unit per index that moves or goes, from any start budget
+/// and across polls, before it writes; and the elements are those of `splice`.
+#[test]
+fn dense_replace_takes_its_units_and_moves_the_elements() {
+    with_cx(false, |cx, rt| {
+        rt.call_window_jitter.set(crate::profile::JITTER_OFF);
+        let n = POLL_LEN;
+        for b0 in [-3, 0, 1, 2, 3, 100, 9_999, 10_000, 10_001, 25_000] {
+            // (start, delete, an item?): unshift, a splice that deletes, one that inserts.
+            for (start, delete, item) in [(0, 0, true), (5_000, 3, false), (7, 1, true)] {
+                let a = number_array(rt, n, n);
+                let x = item.then(|| Local::int32(-7));
+                let moved = u64::from(n - start - delete);
+                let units = moved + u64::from(delete.saturating_sub(u32::from(item)));
+                let want_budget = budget_after_spec_units(cx, b0, units);
+                let new_len = u64::from(n - delete + u32::from(item));
+                let got = replace(cx, rt, a, (start, delete, b0), x);
+                let what = format!("splice({start}, {delete}) from budget {b0}");
+                assert_eq!(got, Some((Some(new_len), want_budget)), "{what}");
+                let mut want: Vec<i32> = (0..n as i32).collect();
+                let at = start as usize;
+                want.splice(at..at + delete as usize, item.then_some(-7));
+                assert_eq!(u64::from(object::array_len(a.bits())), new_len, "{what}");
+                for (i, w) in want.into_iter().enumerate() {
+                    let v = object::array_get(a.bits(), i as u32);
+                    assert_eq!(v, Some(Local::int32(w).bits()), "{what} at {i}");
+                }
+                crate::elements::check(a.bits()).unwrap();
+            }
+        }
+    });
+}
+
+/// A stop at a poll of `Cx::dense_replace` leaves the Array as it was; a change of the Array at a
+/// poll (each one stands in for the JS of an inspector session, H23) fails the guards that are
+/// read after the last poll, and the builtin takes the spec steps.
+#[test]
+fn dense_replace_reads_the_array_again_after_its_polls() {
+    /// The runtime, the Array, and what the callback does.
+    struct Change(*const Runtime, u64, u8);
+    // SAFETY: the callback runs on the isolate thread, at a poll inside this test, while the
+    // isolate (and its boxed runtime) lives.
+    unsafe impl Send for Change {}
+    impl Change {
+        fn run(&self) {
+            // SAFETY: see `unsafe impl Send for Change`.
+            let rt = unsafe { &*self.0 };
+            match self.2 {
+                0 => crate::call::set_human_fast_paths(rt, false),
+                // The store has room and the kind is holey: nothing allocates.
+                1 => assert!(object::array_set(rt, self.1, 15, crate::frame::HOLE)),
+                _ => assert!(object::array_set_length(rt, self.1, 8)),
+            }
+        }
+    }
+    let mut iso = isolate(config(Dispatch::DEFAULT, false));
+    let (h, t) = (iso.interrupt_handle(), iso.terminate_handle());
+    let iso: &mut Isolate = &mut iso;
+    let mut cx = Cx::new(&mut iso.cx);
+    let rt: &Runtime = &iso.rt;
+    let cx = &mut cx;
+    let x = Local::int32(-7);
+    for change in 0..3u8 {
+        let a = number_array(rt, 20, 21);
+        object::array_set_length(rt, a.bits(), 20);
+        let before = store_text(cx, a);
+        let c = Change(rt, a.bits(), change);
+        h.request(Box::new(move || c.run()));
+        let r = replace(cx, rt, a, (0, 0, 5), Some(x));
+        cx.set_human_fast_paths(true);
+        assert_eq!(r.map(|(len, _)| len), Some(None), "change {change}");
+        let want = match change {
+            0 => before,
+            1 => before.replace(",15,", ",_,"),
+            _ => String::from("0,1,2,3,4,5,6,7 len 8 kind 1"),
+        };
+        assert_eq!(store_text(cx, a), want, "change {change}");
+    }
+    let a = number_array(rt, 20, 20);
+    let before = store_text(cx, a);
+    t.terminate();
+    assert_eq!(replace(cx, rt, a, (0, 0, 5), Some(x)), None);
+    assert!(rt.terminating.replace(false), "a termination");
+    rt.take_pending();
+    assert_eq!(store_text(cx, a), before);
 }
 
 /// `Array.prototype.shift` (§23.1.3.27) on the Array `o` after `r`, the result of

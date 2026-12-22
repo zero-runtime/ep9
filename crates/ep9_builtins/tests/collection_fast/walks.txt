@@ -1,0 +1,504 @@
+plain empty [] Set{} Map{} []
+plain ints [3,1,3,2] Set{3,1,2} TypeError [30object,11object,32object,23object]
+plain doubles [0.5,1,NaN,NaN,-0,0] Set{0.5,1,NaN,0} TypeError [0.50object,11object,NaN2object,NaN3object,-04object,05object]
+plain holes [1,undefined,3] Set{1,undefined,3} TypeError [10object,undefined1object,32object]
+plain pairs [[1,a],[k,0.5],[1,b]] Set{[1,a],[k,0.5],[1,b]} Map{1=>b,k=>0.5} [[1,a]0object,[k,0.5]1object,[1,b]2object]
+plain strs [b,a,b] Set{b,a} TypeError [b0object,a1object,b2object]
+plain set [1,x,0,NaN] Set{1,x,0,NaN} TypeError [10object,x1object,02object,NaN3object]
+plain map [[1,one],[two,2]] Set{[1,one],[two,2]} Map{1=>one,two=>2} [[1,one]0object,[two,2]1object]
+plain setpairs [[1,2],[3,4]] Set{[1,2],[3,4]} Map{1=>2,3=>4} [[1,2]0object,[3,4]1object]
+plain emptyset [] Set{} Map{} []
+plain emptymap [] Set{} Map{} []
+plain values [one,two] Set{one,two} TypeError [one0object,two1object]
+plain keys [1,2] Set{1,2} TypeError [10object,21object]
+plain entries [[1,one],[2,two]] Set{[1,one],[2,two]} Map{1=>one,2=>two} [[1,one]0object,[2,two]1object]
+plain sv [5,6] Set{5,6} TypeError [50object,61object]
+plain se [[5,5],[6,6]] Set{[5,5],[6,6]} Map{5=>5,6=>6} [[5,5]0object,[6,6]1object]
+plain used [6,7] Set{6,7} TypeError [60object,71object]
+plain done [] Set{} Map{} []
+plain ai [7,8] Set{7,8} TypeError [70object,81object]
+plain ae [[0,p],[1,q]] Set{[0,p],[1,q]} Map{0=>p,1=>q} [[0,p]0object,[1,q]1object]
+plain str [a,é,😀] Set{a,é,😀} TypeError [a0object,é1object,😀2object]
+plain gen [[1,2],[3,4]] Set{[1,2],[3,4]} Map{1=>2,3=>4} [[1,2]0object,[3,4]1object]
+plain args [1,2] Set{1,2} TypeError [10object,21object]
+plain ta [1,2] Set{1,2} TypeError [10object,21object]
+plain like [x,y] TypeError TypeError [x0object,y1object]
+plain weird [1,2] Set{1,2} TypeError [10object,21object]
+plain arr [1,2] Set{1,2} TypeError [10object,21object]
+plain num [] TypeError TypeError []
+plain nul TypeError Set{} Map{} TypeError
+plain und TypeError Set{} Map{} TypeError
+plain obj [] TypeError TypeError []
+plain prox [1,2] Set{1,2} TypeError [10object,21object]
+plain frozen [1,2] Set{1,2} TypeError [10object,21object]
+Array20,1 Array1
+Array20,1 Array1
+Array20,1 Array1
+Array20,1 Array1
+Object20,1,length Object1
+C20,1,n,length C1
+A220,1 A21
+Array20,1 Array1
+TypeError TypeError 1 TypeError
+AI.next empty [] Set{} Map{} []
+AI.next ints [3,1,3,2] Set{3,1,2} TypeError [30object,11object,32object,23object]
+AI.next doubles [0.5,1,NaN,NaN,-0,0] Set{0.5,1,NaN,0} TypeError [0.50object,11object,NaN2object,NaN3object,-04object,05object]
+AI.next holes [1,undefined,3] Set{1,undefined,3} TypeError [10object,undefined1object,32object]
+AI.next pairs [[1,a],[k,0.5],[1,b]] Set{[1,a],[k,0.5],[1,b]} Map{1=>b,k=>0.5} [[1,a]0object,[k,0.5]1object,[1,b]2object]
+AI.next strs [b,a,b] Set{b,a} TypeError [b0object,a1object,b2object]
+AI.next set [1,x,0,NaN] Set{1,x,0,NaN} TypeError [10object,x1object,02object,NaN3object]
+AI.next map [[1,one],[two,2]] Set{[1,one],[two,2]} Map{1=>one,two=>2} [[1,one]0object,[two,2]1object]
+AI.next setpairs [[1,2],[3,4]] Set{[1,2],[3,4]} Map{1=>2,3=>4} [[1,2]0object,[3,4]1object]
+AI.next emptyset [] Set{} Map{} []
+AI.next emptymap [] Set{} Map{} []
+AI.next values [one,two] Set{one,two} TypeError [one0object,two1object]
+AI.next keys [1,2] Set{1,2} TypeError [10object,21object]
+AI.next entries [[1,one],[2,two]] Set{[1,one],[2,two]} Map{1=>one,2=>two} [[1,one]0object,[2,two]1object]
+AI.next sv [5,6] Set{5,6} TypeError [50object,61object]
+AI.next se [[5,5],[6,6]] Set{[5,5],[6,6]} Map{5=>5,6=>6} [[5,5]0object,[6,6]1object]
+AI.next used [6,7] Set{6,7} TypeError [60object,71object]
+AI.next done [] Set{} Map{} []
+AI.next ai [7,8] Set{7,8} TypeError [70object,81object]
+AI.next ae [[0,p],[1,q]] Set{[0,p],[1,q]} Map{0=>p,1=>q} [[0,p]0object,[1,q]1object]
+AI.next str [a,é,😀] Set{a,é,😀} TypeError [a0object,é1object,😀2object]
+AI.next gen [[1,2],[3,4]] Set{[1,2],[3,4]} Map{1=>2,3=>4} [[1,2]0object,[3,4]1object]
+AI.next args [1,2] Set{1,2} TypeError [10object,21object]
+AI.next ta [1,2] Set{1,2} TypeError [10object,21object]
+AI.next like [x,y] TypeError TypeError [x0object,y1object]
+AI.next weird [1,2] Set{1,2} TypeError [10object,21object]
+AI.next arr [1,2] Set{1,2} TypeError [10object,21object]
+AI.next num [] TypeError TypeError []
+AI.next nul TypeError Set{} Map{} TypeError
+AI.next und TypeError Set{} Map{} TypeError
+AI.next obj [] TypeError TypeError []
+AI.next prox [1,2] Set{1,2} TypeError [10object,21object]
+AI.next frozen [1,2] Set{1,2} TypeError [10object,21object]
+SI.next empty [] Set{} Map{} []
+SI.next ints [3,1,3,2] Set{3,1,2} TypeError [30object,11object,32object,23object]
+SI.next doubles [0.5,1,NaN,NaN,-0,0] Set{0.5,1,NaN,0} TypeError [0.50object,11object,NaN2object,NaN3object,-04object,05object]
+SI.next holes [1,undefined,3] Set{1,undefined,3} TypeError [10object,undefined1object,32object]
+SI.next pairs [[1,a],[k,0.5],[1,b]] Set{[1,a],[k,0.5],[1,b]} Map{1=>b,k=>0.5} [[1,a]0object,[k,0.5]1object,[1,b]2object]
+SI.next strs [b,a,b] Set{b,a} TypeError [b0object,a1object,b2object]
+SI.next set [1,x,0,NaN] Set{1,x,0,NaN} TypeError [10object,x1object,02object,NaN3object]
+SI.next map [[1,one],[two,2]] Set{[1,one],[two,2]} Map{1=>one,two=>2} [[1,one]0object,[two,2]1object]
+SI.next setpairs [[1,2],[3,4]] Set{[1,2],[3,4]} Map{1=>2,3=>4} [[1,2]0object,[3,4]1object]
+SI.next emptyset [] Set{} Map{} []
+SI.next emptymap [] Set{} Map{} []
+SI.next values [one,two] Set{one,two} TypeError [one0object,two1object]
+SI.next keys [1,2] Set{1,2} TypeError [10object,21object]
+SI.next entries [[1,one],[2,two]] Set{[1,one],[2,two]} Map{1=>one,2=>two} [[1,one]0object,[2,two]1object]
+SI.next sv [5,6] Set{5,6} TypeError [50object,61object]
+SI.next se [[5,5],[6,6]] Set{[5,5],[6,6]} Map{5=>5,6=>6} [[5,5]0object,[6,6]1object]
+SI.next used [6,7] Set{6,7} TypeError [60object,71object]
+SI.next done [] Set{} Map{} []
+SI.next ai [7,8] Set{7,8} TypeError [70object,81object]
+SI.next ae [[0,p],[1,q]] Set{[0,p],[1,q]} Map{0=>p,1=>q} [[0,p]0object,[1,q]1object]
+SI.next str [a,é,😀] Set{a,é,😀} TypeError [a0object,é1object,😀2object]
+SI.next gen [[1,2],[3,4]] Set{[1,2],[3,4]} Map{1=>2,3=>4} [[1,2]0object,[3,4]1object]
+SI.next args [1,2] Set{1,2} TypeError [10object,21object]
+SI.next ta [1,2] Set{1,2} TypeError [10object,21object]
+SI.next like [x,y] TypeError TypeError [x0object,y1object]
+SI.next weird [1,2] Set{1,2} TypeError [10object,21object]
+SI.next arr [1,2] Set{1,2} TypeError [10object,21object]
+SI.next num [] TypeError TypeError []
+SI.next nul TypeError Set{} Map{} TypeError
+SI.next und TypeError Set{} Map{} TypeError
+SI.next obj [] TypeError TypeError []
+SI.next prox [1,2] Set{1,2} TypeError [10object,21object]
+SI.next frozen [1,2] Set{1,2} TypeError [10object,21object]
+MI.next empty [] Set{} Map{} []
+MI.next ints [3,1,3,2] Set{3,1,2} TypeError [30object,11object,32object,23object]
+MI.next doubles [0.5,1,NaN,NaN,-0,0] Set{0.5,1,NaN,0} TypeError [0.50object,11object,NaN2object,NaN3object,-04object,05object]
+MI.next holes [1,undefined,3] Set{1,undefined,3} TypeError [10object,undefined1object,32object]
+MI.next pairs [[1,a],[k,0.5],[1,b]] Set{[1,a],[k,0.5],[1,b]} Map{1=>b,k=>0.5} [[1,a]0object,[k,0.5]1object,[1,b]2object]
+MI.next strs [b,a,b] Set{b,a} TypeError [b0object,a1object,b2object]
+MI.next set [1,x,0,NaN] Set{1,x,0,NaN} TypeError [10object,x1object,02object,NaN3object]
+MI.next map [[1,one],[two,2]] Set{[1,one],[two,2]} Map{1=>one,two=>2} [[1,one]0object,[two,2]1object]
+MI.next setpairs [[1,2],[3,4]] Set{[1,2],[3,4]} Map{1=>2,3=>4} [[1,2]0object,[3,4]1object]
+MI.next emptyset [] Set{} Map{} []
+MI.next emptymap [] Set{} Map{} []
+MI.next values [one,two] Set{one,two} TypeError [one0object,two1object]
+MI.next keys [1,2] Set{1,2} TypeError [10object,21object]
+MI.next entries [[1,one],[2,two]] Set{[1,one],[2,two]} Map{1=>one,2=>two} [[1,one]0object,[2,two]1object]
+MI.next sv [5,6] Set{5,6} TypeError [50object,61object]
+MI.next se [[5,5],[6,6]] Set{[5,5],[6,6]} Map{5=>5,6=>6} [[5,5]0object,[6,6]1object]
+MI.next used [6,7] Set{6,7} TypeError [60object,71object]
+MI.next done [] Set{} Map{} []
+MI.next ai [7,8] Set{7,8} TypeError [70object,81object]
+MI.next ae [[0,p],[1,q]] Set{[0,p],[1,q]} Map{0=>p,1=>q} [[0,p]0object,[1,q]1object]
+MI.next str [a,é,😀] Set{a,é,😀} TypeError [a0object,é1object,😀2object]
+MI.next gen [[1,2],[3,4]] Set{[1,2],[3,4]} Map{1=>2,3=>4} [[1,2]0object,[3,4]1object]
+MI.next args [1,2] Set{1,2} TypeError [10object,21object]
+MI.next ta [1,2] Set{1,2} TypeError [10object,21object]
+MI.next like [x,y] TypeError TypeError [x0object,y1object]
+MI.next weird [1,2] Set{1,2} TypeError [10object,21object]
+MI.next arr [1,2] Set{1,2} TypeError [10object,21object]
+MI.next num [] TypeError TypeError []
+MI.next nul TypeError Set{} Map{} TypeError
+MI.next und TypeError Set{} Map{} TypeError
+MI.next obj [] TypeError TypeError []
+MI.next prox [1,2] Set{1,2} TypeError [10object,21object]
+MI.next frozen [1,2] Set{1,2} TypeError [10object,21object]
+A.it empty [[own,1]] Set{[own,1]} Map{own=>1} [[own,1]0object]
+A.it ints [[own,1]] Set{[own,1]} Map{own=>1} [[own,1]0object]
+A.it doubles [[own,1]] Set{[own,1]} Map{own=>1} [[own,1]0object]
+A.it holes [[own,1]] Set{[own,1]} Map{own=>1} [[own,1]0object]
+A.it pairs [[own,1]] Set{[own,1]} Map{own=>1} [[own,1]0object]
+A.it strs [[own,1]] Set{[own,1]} Map{own=>1} [[own,1]0object]
+A.it set [[own,1]] Set{[own,1]} Map{own=>1} [[own,1]0object]
+A.it map [[own,1]] Set{[own,1]} Map{own=>1} [[own,1]0object]
+A.it setpairs [[own,1]] Set{[own,1]} Map{own=>1} [[own,1]0object]
+A.it emptyset [] Set{} Map{} []
+A.it emptymap [] Set{} Map{} []
+A.it values [1] Set{1} TypeError [10object]
+A.it keys [own] Set{own} TypeError [own0object]
+A.it entries [[own,1]] Set{[own,1]} Map{own=>1} [[own,1]0object]
+A.it sv [[own,1]] Set{[own,1]} Map{own=>1} [[own,1]0object]
+A.it se [[[own,1],[own,1]]] Set{[[own,1],[own,1]]} Map{[own,1]=>[own,1]} [[[own,1],[own,1]]0object]
+A.it used [] Set{} Map{} []
+A.it done [] Set{} Map{} []
+A.it ai [7,8] Set{7,8} TypeError [70object,81object]
+A.it ae [[0,p],[1,q]] Set{[0,p],[1,q]} Map{0=>p,1=>q} [[0,p]0object,[1,q]1object]
+A.it str [a,é,😀] Set{a,é,😀} TypeError [a0object,é1object,😀2object]
+A.it gen [[1,2],[3,4]] Set{[1,2],[3,4]} Map{1=>2,3=>4} [[1,2]0object,[3,4]1object]
+A.it args [1,2] Set{1,2} TypeError [10object,21object]
+A.it ta [0] Set{0} TypeError [00object]
+A.it like [x,y] TypeError TypeError [x0object,y1object]
+A.it weird [[own,1]] Set{[own,1]} Map{own=>1} [[own,1]0object]
+A.it arr [[own,1]] Set{[own,1]} Map{own=>1} [[own,1]0object]
+A.it num [] TypeError TypeError []
+A.it nul TypeError Set{} Map{} TypeError
+A.it und TypeError Set{} Map{} TypeError
+A.it obj [] TypeError TypeError []
+A.it prox [[own,1]] Set{[own,1]} Map{own=>1} [[own,1]0object]
+A.it frozen [[own,1]] Set{[own,1]} Map{own=>1} [[own,1]0object]
+S.it empty [] Set{[own,2]} Map{} []
+S.it ints [3,1,3,2] Set{[own,2]} TypeError [30object,11object,32object,23object]
+S.it doubles [0.5,1,NaN,NaN,-0,0] Set{[own,2]} TypeError [0.50object,11object,NaN2object,NaN3object,-04object,05object]
+S.it holes [1,undefined,3] Set{[own,2]} TypeError [10object,undefined1object,32object]
+S.it pairs [[1,a],[k,0.5],[1,b]] Set{[own,2]} Map{1=>b,k=>0.5} [[1,a]0object,[k,0.5]1object,[1,b]2object]
+S.it strs [b,a,b] Set{[own,2]} TypeError [b0object,a1object,b2object]
+S.it set [[own,2]] Set{[own,2]} Map{own=>2} [[own,2]0object]
+S.it map [[1,one],[two,2]] Set{[own,2]} Map{1=>one,two=>2} [[1,one]0object,[two,2]1object]
+S.it setpairs [[own,2]] Set{[own,2]} Map{own=>2} [[own,2]0object]
+S.it emptyset [[own,2]] Set{[own,2]} Map{own=>2} [[own,2]0object]
+S.it emptymap [] Set{[own,2]} Map{} []
+S.it values [one,two] Set{[own,2]} TypeError [one0object,two1object]
+S.it keys [1,2] Set{[own,2]} TypeError [10object,21object]
+S.it entries [[1,one],[2,two]] Set{[own,2]} Map{1=>one,2=>two} [[1,one]0object,[2,two]1object]
+S.it sv [5,6] Set{[own,2]} TypeError [50object,61object]
+S.it se [[5,5],[6,6]] Set{[own,2]} Map{5=>5,6=>6} [[5,5]0object,[6,6]1object]
+S.it used [6,7] Set{[own,2]} TypeError [60object,71object]
+S.it done [] Set{[own,2]} Map{} []
+S.it ai [7,8] Set{[own,2]} TypeError [70object,81object]
+S.it ae [[0,p],[1,q]] Set{[own,2]} Map{0=>p,1=>q} [[0,p]0object,[1,q]1object]
+S.it str [a,é,😀] Set{[own,2]} TypeError [a0object,é1object,😀2object]
+S.it gen [[1,2],[3,4]] Set{[own,2]} Map{1=>2,3=>4} [[1,2]0object,[3,4]1object]
+S.it args [1,2] Set{[own,2]} TypeError [10object,21object]
+S.it ta [1,2] Set{[own,2]} TypeError [10object,21object]
+S.it like [x,y] TypeError TypeError [x0object,y1object]
+S.it weird [[own,2]] Set{[own,2]} Map{own=>2} [[own,2]0object]
+S.it arr [1,2] Set{[own,2]} TypeError [10object,21object]
+S.it num [] TypeError TypeError []
+S.it nul TypeError Set{[own,2]} Map{} TypeError
+S.it und TypeError Set{[own,2]} Map{} TypeError
+S.it obj [] TypeError TypeError []
+S.it prox [1,2] Set{[own,2]} TypeError [10object,21object]
+S.it frozen [1,2] Set{[own,2]} TypeError [10object,21object]
+M.it empty [] Set{} Map{} []
+M.it ints [3,1,3,2] Set{3,1,2} TypeError [30object,11object,32object,23object]
+M.it doubles [0.5,1,NaN,NaN,-0,0] Set{0.5,1,NaN,0} TypeError [0.50object,11object,NaN2object,NaN3object,-04object,05object]
+M.it holes [1,undefined,3] Set{1,undefined,3} TypeError [10object,undefined1object,32object]
+M.it pairs [[1,a],[k,0.5],[1,b]] Set{[1,a],[k,0.5],[1,b]} TypeError [[1,a]0object,[k,0.5]1object,[1,b]2object]
+M.it strs [b,a,b] Set{b,a} TypeError [b0object,a1object,b2object]
+M.it set [1,x,0,NaN] Set{1,x,0,NaN} TypeError [10object,x1object,02object,NaN3object]
+M.it map [1,two] Set{1,two} TypeError [10object,two1object]
+M.it setpairs [[1,2],[3,4]] Set{[1,2],[3,4]} TypeError [[1,2]0object,[3,4]1object]
+M.it emptyset [] Set{} Map{} []
+M.it emptymap [] Set{} Map{} []
+M.it values [one,two] Set{one,two} TypeError [one0object,two1object]
+M.it keys [1,2] Set{1,2} TypeError [10object,21object]
+M.it entries [[1,one],[2,two]] Set{[1,one],[2,two]} TypeError [[1,one]0object,[2,two]1object]
+M.it sv [5,6] Set{5,6} TypeError [50object,61object]
+M.it se [[5,5],[6,6]] Set{[5,5],[6,6]} TypeError [[5,5]0object,[6,6]1object]
+M.it used [6,7] Set{6,7} TypeError [60object,71object]
+M.it done [] Set{} Map{} []
+M.it ai [7,8] Set{7,8} TypeError [70object,81object]
+M.it ae [[0,p],[1,q]] Set{[0,p],[1,q]} TypeError [[0,p]0object,[1,q]1object]
+M.it str [a,é,😀] Set{a,é,😀} TypeError [a0object,é1object,😀2object]
+M.it gen [[1,2],[3,4]] Set{[1,2],[3,4]} TypeError [[1,2]0object,[3,4]1object]
+M.it args [1,2] Set{1,2} TypeError [10object,21object]
+M.it ta [1,2] Set{1,2} TypeError [10object,21object]
+M.it like [x,y] TypeError TypeError [x0object,y1object]
+M.it weird [1,2] Set{1,2} TypeError [10object,21object]
+M.it arr [1,2] Set{1,2} TypeError [10object,21object]
+M.it num [] TypeError TypeError []
+M.it nul TypeError Set{} Map{} TypeError
+M.it und TypeError Set{} Map{} TypeError
+M.it obj [] TypeError TypeError []
+M.it prox [1,2] Set{1,2} TypeError [10object,21object]
+M.it frozen [1,2] Set{1,2} TypeError [10object,21object]
+I.it empty [] Set{} Map{} []
+I.it ints [3,1,3,2] Set{3,1,2} TypeError [30object,11object,32object,23object]
+I.it doubles [0.5,1,NaN,NaN,-0,0] Set{0.5,1,NaN,0} TypeError [0.50object,11object,NaN2object,NaN3object,-04object,05object]
+I.it holes [1,undefined,3] Set{1,undefined,3} TypeError [10object,undefined1object,32object]
+I.it pairs [[1,a],[k,0.5],[1,b]] Set{[1,a],[k,0.5],[1,b]} Map{1=>b,k=>0.5} [[1,a]0object,[k,0.5]1object,[1,b]2object]
+I.it strs [b,a,b] Set{b,a} TypeError [b0object,a1object,b2object]
+I.it set [1,x,0,NaN] Set{1,x,0,NaN} TypeError [10object,x1object,02object,NaN3object]
+I.it map [[1,one],[two,2]] Set{[1,one],[two,2]} Map{1=>one,two=>2} [[1,one]0object,[two,2]1object]
+I.it setpairs [[1,2],[3,4]] Set{[1,2],[3,4]} Map{1=>2,3=>4} [[1,2]0object,[3,4]1object]
+I.it emptyset [] Set{} Map{} []
+I.it emptymap [] Set{} Map{} []
+I.it values [[I,3]] Set{[I,3]} Map{I=>3} [[I,3]0object]
+I.it keys [[I,3]] Set{[I,3]} Map{I=>3} [[I,3]0object]
+I.it entries [[I,3]] Set{[I,3]} Map{I=>3} [[I,3]0object]
+I.it sv [[I,3]] Set{[I,3]} Map{I=>3} [[I,3]0object]
+I.it se [[I,3]] Set{[I,3]} Map{I=>3} [[I,3]0object]
+I.it used [[I,3]] Set{[I,3]} Map{I=>3} [[I,3]0object]
+I.it done [[I,3]] Set{[I,3]} Map{I=>3} [[I,3]0object]
+I.it ai [[I,3]] Set{[I,3]} Map{I=>3} [[I,3]0object]
+I.it ae [[I,3]] Set{[I,3]} Map{I=>3} [[I,3]0object]
+I.it str [a,é,😀] Set{a,é,😀} TypeError [a0object,é1object,😀2object]
+I.it gen [[I,3]] Set{[I,3]} Map{I=>3} [[I,3]0object]
+I.it args [1,2] Set{1,2} TypeError [10object,21object]
+I.it ta [1,2] Set{1,2} TypeError [10object,21object]
+I.it like [x,y] TypeError TypeError [x0object,y1object]
+I.it weird [1,2] Set{1,2} TypeError [10object,21object]
+I.it arr [1,2] Set{1,2} TypeError [10object,21object]
+I.it num [] TypeError TypeError []
+I.it nul TypeError Set{} Map{} TypeError
+I.it und TypeError Set{} Map{} TypeError
+I.it obj [] TypeError TypeError []
+I.it prox [1,2] Set{1,2} TypeError [10object,21object]
+I.it frozen [1,2] Set{1,2} TypeError [10object,21object]
+SI.it empty [] Set{} Map{} []
+SI.it ints [3,1,3,2] Set{3,1,2} TypeError [30object,11object,32object,23object]
+SI.it doubles [0.5,1,NaN,NaN,-0,0] Set{0.5,1,NaN,0} TypeError [0.50object,11object,NaN2object,NaN3object,-04object,05object]
+SI.it holes [1,undefined,3] Set{1,undefined,3} TypeError [10object,undefined1object,32object]
+SI.it pairs [[1,a],[k,0.5],[1,b]] Set{[1,a],[k,0.5],[1,b]} Map{1=>b,k=>0.5} [[1,a]0object,[k,0.5]1object,[1,b]2object]
+SI.it strs [b,a,b] Set{b,a} TypeError [b0object,a1object,b2object]
+SI.it set [1,x,0,NaN] Set{1,x,0,NaN} TypeError [10object,x1object,02object,NaN3object]
+SI.it map [[1,one],[two,2]] Set{[1,one],[two,2]} Map{1=>one,two=>2} [[1,one]0object,[two,2]1object]
+SI.it setpairs [[1,2],[3,4]] Set{[1,2],[3,4]} Map{1=>2,3=>4} [[1,2]0object,[3,4]1object]
+SI.it emptyset [] Set{} Map{} []
+SI.it emptymap [] Set{} Map{} []
+SI.it values [one,two] Set{one,two} TypeError [one0object,two1object]
+SI.it keys [1,2] Set{1,2} TypeError [10object,21object]
+SI.it entries [[1,one],[2,two]] Set{[1,one],[2,two]} Map{1=>one,2=>two} [[1,one]0object,[2,two]1object]
+SI.it sv [[SI,3]] Set{[SI,3]} Map{SI=>3} [[SI,3]0object]
+SI.it se [[SI,3]] Set{[SI,3]} Map{SI=>3} [[SI,3]0object]
+SI.it used [[SI,3]] Set{[SI,3]} Map{SI=>3} [[SI,3]0object]
+SI.it done [[SI,3]] Set{[SI,3]} Map{SI=>3} [[SI,3]0object]
+SI.it ai [7,8] Set{7,8} TypeError [70object,81object]
+SI.it ae [[0,p],[1,q]] Set{[0,p],[1,q]} Map{0=>p,1=>q} [[0,p]0object,[1,q]1object]
+SI.it str [a,é,😀] Set{a,é,😀} TypeError [a0object,é1object,😀2object]
+SI.it gen [[1,2],[3,4]] Set{[1,2],[3,4]} Map{1=>2,3=>4} [[1,2]0object,[3,4]1object]
+SI.it args [1,2] Set{1,2} TypeError [10object,21object]
+SI.it ta [1,2] Set{1,2} TypeError [10object,21object]
+SI.it like [x,y] TypeError TypeError [x0object,y1object]
+SI.it weird [1,2] Set{1,2} TypeError [10object,21object]
+SI.it arr [1,2] Set{1,2} TypeError [10object,21object]
+SI.it num [] TypeError TypeError []
+SI.it nul TypeError Set{} Map{} TypeError
+SI.it und TypeError Set{} Map{} TypeError
+SI.it obj [] TypeError TypeError []
+SI.it prox [1,2] Set{1,2} TypeError [10object,21object]
+SI.it frozen [1,2] Set{1,2} TypeError [10object,21object]
+S.add empty [] Set{} Map{} []
+S.add ints [3,1,3,2] Set{} TypeError [30object,11object,32object,23object]
+S.add doubles [0.5,1,NaN,NaN,-0,0] Set{} TypeError [0.50object,11object,NaN2object,NaN3object,-04object,05object]
+S.add holes [1,undefined,3] Set{} TypeError [10object,undefined1object,32object]
+S.add pairs [[1,a],[k,0.5],[1,b]] Set{} Map{1=>b,k=>0.5} [[1,a]0object,[k,0.5]1object,[1,b]2object]
+S.add strs [b,a,b] Set{} TypeError [b0object,a1object,b2object]
+S.add set [] Set{} Map{} []
+S.add map [[1,one],[two,2]] Set{} Map{1=>one,two=>2} [[1,one]0object,[two,2]1object]
+S.add setpairs [] Set{} Map{} []
+S.add emptyset [] Set{} Map{} []
+S.add emptymap [] Set{} Map{} []
+S.add values [one,two] Set{} TypeError [one0object,two1object]
+S.add keys [1,2] Set{} TypeError [10object,21object]
+S.add entries [[1,one],[2,two]] Set{} Map{1=>one,2=>two} [[1,one]0object,[2,two]1object]
+S.add sv [] Set{} Map{} []
+S.add se [] Set{} Map{} []
+S.add used [] Set{} Map{} []
+S.add done [] Set{} Map{} []
+S.add ai [7,8] Set{} TypeError [70object,81object]
+S.add ae [[0,p],[1,q]] Set{} Map{0=>p,1=>q} [[0,p]0object,[1,q]1object]
+S.add str [a,é,😀] Set{} TypeError [a0object,é1object,😀2object]
+S.add gen [[1,2],[3,4]] Set{} Map{1=>2,3=>4} [[1,2]0object,[3,4]1object]
+S.add args [1,2] Set{} TypeError [10object,21object]
+S.add ta [1,2] Set{} TypeError [10object,21object]
+S.add like [x,y] TypeError TypeError [x0object,y1object]
+S.add weird [] Set{} Map{} []
+S.add arr [1,2] Set{} TypeError [10object,21object]
+S.add num [] TypeError TypeError []
+S.add nul TypeError Set{} Map{} TypeError
+S.add und TypeError Set{} Map{} TypeError
+S.add obj [] TypeError TypeError []
+S.add prox [1,2] Set{} TypeError [10object,21object]
+S.add frozen [1,2] Set{} TypeError [10object,21object]
+M.set empty [] Set{} Map{} []
+M.set ints [3,1,3,2] Set{3,1,2} TypeError [30object,11object,32object,23object]
+M.set doubles [0.5,1,NaN,NaN,-0,0] Set{0.5,1,NaN,0} TypeError [0.50object,11object,NaN2object,NaN3object,-04object,05object]
+M.set holes [1,undefined,3] Set{1,undefined,3} TypeError [10object,undefined1object,32object]
+M.set pairs [[1,a],[k,0.5],[1,b]] Set{[1,a],[k,0.5],[1,b]} Map{} [[1,a]0object,[k,0.5]1object,[1,b]2object]
+M.set strs [b,a,b] Set{b,a} TypeError [b0object,a1object,b2object]
+M.set set [1,x,0,NaN] Set{1,x,0,NaN} TypeError [10object,x1object,02object,NaN3object]
+M.set map [] Set{} Map{} []
+M.set setpairs [[1,2],[3,4]] Set{[1,2],[3,4]} Map{} [[1,2]0object,[3,4]1object]
+M.set emptyset [] Set{} Map{} []
+M.set emptymap [] Set{} Map{} []
+M.set values [] Set{} Map{} []
+M.set keys [] Set{} Map{} []
+M.set entries [] Set{} Map{} []
+M.set sv [5,6] Set{5,6} TypeError [50object,61object]
+M.set se [[5,5],[6,6]] Set{[5,5],[6,6]} Map{} [[5,5]0object,[6,6]1object]
+M.set used [6,7] Set{6,7} TypeError [60object,71object]
+M.set done [] Set{} Map{} []
+M.set ai [7,8] Set{7,8} TypeError [70object,81object]
+M.set ae [[0,p],[1,q]] Set{[0,p],[1,q]} Map{} [[0,p]0object,[1,q]1object]
+M.set str [a,é,😀] Set{a,é,😀} TypeError [a0object,é1object,😀2object]
+M.set gen [[1,2],[3,4]] Set{[1,2],[3,4]} Map{} [[1,2]0object,[3,4]1object]
+M.set args [1,2] Set{1,2} TypeError [10object,21object]
+M.set ta [1,2] Set{1,2} TypeError [10object,21object]
+M.set like [x,y] TypeError TypeError [x0object,y1object]
+M.set weird [1,2] Set{1,2} TypeError [10object,21object]
+M.set arr [1,2] Set{1,2} TypeError [10object,21object]
+M.set num [] TypeError TypeError []
+M.set nul TypeError Set{} Map{} TypeError
+M.set und TypeError Set{} Map{} TypeError
+M.set obj [] TypeError TypeError []
+M.set prox [1,2] Set{1,2} TypeError [10object,21object]
+M.set frozen [1,2] Set{1,2} TypeError [10object,21object]
+TypeError 0 0
+7239
+again empty [] Set{} Map{} []
+again ints [3,1,3,2] Set{3,1,2} TypeError [30object,11object,32object,23object]
+again doubles [0.5,1,NaN,NaN,-0,0] Set{0.5,1,NaN,0} TypeError [0.50object,11object,NaN2object,NaN3object,-04object,05object]
+again holes [1,undefined,3] Set{1,undefined,3} TypeError [10object,undefined1object,32object]
+again pairs [[1,a],[k,0.5],[1,b]] Set{[1,a],[k,0.5],[1,b]} Map{1=>b,k=>0.5} [[1,a]0object,[k,0.5]1object,[1,b]2object]
+again strs [b,a,b] Set{b,a} TypeError [b0object,a1object,b2object]
+again set [1,x,0,NaN] Set{1,x,0,NaN} TypeError [10object,x1object,02object,NaN3object]
+again map [[1,one],[two,2]] Set{[1,one],[two,2]} Map{1=>one,two=>2} [[1,one]0object,[two,2]1object]
+again setpairs [[1,2],[3,4]] Set{[1,2],[3,4]} Map{1=>2,3=>4} [[1,2]0object,[3,4]1object]
+again emptyset [] Set{} Map{} []
+again emptymap [] Set{} Map{} []
+again values [one,two] Set{one,two} TypeError [one0object,two1object]
+again keys [1,2] Set{1,2} TypeError [10object,21object]
+again entries [[1,one],[2,two]] Set{[1,one],[2,two]} Map{1=>one,2=>two} [[1,one]0object,[2,two]1object]
+again sv [5,6] Set{5,6} TypeError [50object,61object]
+again se [[5,5],[6,6]] Set{[5,5],[6,6]} Map{5=>5,6=>6} [[5,5]0object,[6,6]1object]
+again used [6,7] Set{6,7} TypeError [60object,71object]
+again done [] Set{} Map{} []
+again ai [7,8] Set{7,8} TypeError [70object,81object]
+again ae [[0,p],[1,q]] Set{[0,p],[1,q]} Map{0=>p,1=>q} [[0,p]0object,[1,q]1object]
+again str [a,é,😀] Set{a,é,😀} TypeError [a0object,é1object,😀2object]
+again gen [[1,2],[3,4]] Set{[1,2],[3,4]} Map{1=>2,3=>4} [[1,2]0object,[3,4]1object]
+again args [1,2] Set{1,2} TypeError [10object,21object]
+again ta [1,2] Set{1,2} TypeError [10object,21object]
+again like [x,y] TypeError TypeError [x0object,y1object]
+again weird [1,2] Set{1,2} TypeError [10object,21object]
+again arr [1,2] Set{1,2} TypeError [10object,21object]
+again num [] TypeError TypeError []
+again nul TypeError Set{} Map{} TypeError
+again und TypeError Set{} Map{} TypeError
+again obj [] TypeError TypeError []
+again prox [1,2] Set{1,2} TypeError [10object,21object]
+again frozen [1,2] Set{1,2} TypeError [10object,21object]
+[[o,1]] Set{[o,1]} Map{o=>1}
+[[s,1]] Map{s=>1}
+[1]
+[]
+[1,2]
+[]
+[1,2] Set{1,2}
+Set{1,2} Map{1=>2} true S2 1,S2 2
+TypeError TypeError TypeError true true
+[1,3,11,13]
+[1,2,3,2,4,6]
+[1]
+[1/21,z3/11,z2/z31,z1/z21,z0/z11]
+[1,3]
+[1,hole,3,g] Set{1,hole,3,g}
+RangeError: get RangeError: get
+TypeError
+TypeError
+TypeError
+TypeError
+TypeError
+TypeError
+RangeError: zero RangeError: zero
+RangeError: mapper
+RangeError: mapper
+RangeError: mapper
+RangeError: mapper
+RangeError: mapper
+RangeError: mapper
+return [object Array Iterator]|return [object Set Iterator]|return [object Map Iterator]|return [object Set Iterator]|return [object Array Iterator]|return [object Array Iterator]|return [object Array Iterator]|return [object Set Iterator]|return [object Array Iterator]|return [object Set Iterator]|return [object Map Iterator]|return [object Set Iterator]|return [object Map Iterator]|return [object String Iterator]
+TypeError RangeError: first
+RangeError: mapper
+RangeError: mapper
+RangeError: mapper
+RangeError: mapper
+RangeError: mapper
+RangeError: mapper
+RangeError: mapper
+RangeError: mapper
+RangeError: mapper TypeError TypeError
+[object Array Iterator]4+5|[object Set Iterator]4+5|[object Map Iterator][4,d]|[object Set Iterator]4|[object Map Iterator]4|[object Set Iterator][4,4]|[object Set Iterator]9|[object Set Iterator]m+o|[object Array Iterator]1+2+3+4|[object Array Iterator][3,4]|[object Set Iterator][3,4]
+3000 3000 3000 1999.5
+100 0 c 99 true
+ints0 [] 0 [] 0 [] 0 [] 0 [] 0 [] 0 [new] 1 [v] 1 [[new,v]] 1
+ints1 [0] 1 [1] 1 [[0,1]] 1 [] 0 [1] 1 [[0,1]] 1 [new] 1 [1,v] 2 [[new,v]] 2
+ints2 [0,1] 2 [2,1] 2 [[1,1]] 2 [1] 1 [2,1] 2 [[1,1]] 2 [new] 1 [2,1,v] 3 [[new,v]] 3
+ints7 [4,5,6] 7 [3,2,1] 7 [[6,1]] 7 [4,5,6] 6 [3,2,1] 6 [[6,1]] 6 [5,6,new] 6 [2,1,v] 7 [[new,v]] 7
+ints40 [37,38,39] 40 [3,2,1] 40 [[39,1]] 40 [37,38,39] 39 [3,2,1] 39 [[39,1]] 39 [38,39,new] 39 [2,1,v] 40 [[new,v]] 40
+halves0 [] 0 [] 0 [] 0 [] 0 [] 0 [] 0 [new] 1 [v] 1 [[new,v]] 1
+halves1 [0] 1 [0.5] 1 [[0,0.5]] 1 [] 0 [0.5] 1 [[0,0.5]] 1 [new] 1 [0.5,v] 2 [[new,v]] 2
+halves2 [0,0.5] 2 [1,0.5] 2 [[0.5,0.5]] 2 [0.5] 1 [1,0.5] 2 [[0.5,0.5]] 2 [new] 1 [1,0.5,v] 3 [[new,v]] 3
+halves7 [2,2.5,3] 7 [1.5,1,0.5] 7 [[3,0.5]] 7 [2,2.5,3] 6 [1.5,1,0.5] 6 [[3,0.5]] 6 [2.5,3,new] 6 [1,0.5,v] 7 [[new,v]] 7
+halves40 [18.5,19,19.5] 40 [1.5,1,0.5] 40 [[19.5,0.5]] 40 [18.5,19,19.5] 39 [1.5,1,0.5] 39 [[19.5,0.5]] 39 [19,19.5,new] 39 [1,0.5,v] 40 [[new,v]] 40
+texts0 [] 0 [] 0 [] 0 [] 0 [] 0 [] 0 [new] 1 [v] 1 [[new,v]] 1
+texts1 [t0] 1 [t1] 1 [[t0,t1]] 1 [] 0 [t1] 1 [[t0,t1]] 1 [new] 1 [t1,v] 2 [[new,v]] 2
+texts2 [t0,t1] 2 [t2,t1] 2 [[t1,t1]] 2 [t1] 1 [t2,t1] 2 [[t1,t1]] 2 [new] 1 [t2,t1,v] 3 [[new,v]] 3
+texts7 [t4,t5,t6] 7 [t3,t2,t1] 7 [[t6,t1]] 7 [t4,t5,t6] 6 [t3,t2,t1] 6 [[t6,t1]] 6 [t5,t6,new] 6 [t2,t1,v] 7 [[new,v]] 7
+texts40 [t37,t38,t39] 40 [t3,t2,t1] 40 [[t39,t1]] 40 [t37,t38,t39] 39 [t3,t2,t1] 39 [[t39,t1]] 39 [t38,t39,new] 39 [t2,t1,v] 40 [[new,v]] 40
+mixed0 [] 0 [] 0 [] 0 [] 0 [] 0 [] 0 [new] 1 [v] 1 [[new,v]] 1
+mixed1 [{}] 1 [1] 1 [[{},1]] 1 [{}] 1 [1] 1 [[{},1]] 1 [{},new] 2 [1,v] 2 [[new,v]] 2
+mixed2 [{},1] 2 [2,1] 2 [[1,1]] 2 [{},1] 2 [2,1] 2 [[1,1]] 2 [{},new] 2 [2,1,v] 3 [[new,v]] 3
+mixed7 [4,5,{}] 7 [{},2,1] 7 [[{},1]] 7 [4,5,{}] 7 [{},2,1] 6 [[{},1]] 6 [5,{},new] 7 [2,1,v] 7 [[new,v]] 7
+mixed40 [37,38,{}] 40 [{},2,1] 40 [[{},1]] 40 [37,38,{}] 40 [{},2,1] 39 [[{},1]] 39 [38,{},new] 40 [2,1,v] 40 [[new,v]] 40
+52 true 0
+[after] 0 true
+true after,more
+[1,2,s,_,_,0.5] [1] [1,a]
+3 1 40 41 2 39 n0,n1,n2 0 n38,n39 0,-1,-2 2c 41 40 41
+3 2 41 42 2 39 1,n0,n1 0 n38,n39 0,1,-1 2c 42 41 42
+3 9 42 43 2 39 7,5,n0 0 n38,n39 0,7,5 2c 43 42 43
+3 200 42 43 2 39 7,14,n0 0 n38,n39 0,7,14 2c 43 42 43
+3 256 42 43 2 39 7,14,n0 0 n38,n39 0,7,14 2c 43 42 43
+3 3000 42 43 2 39 7,14,n0 0 n38,n39 0,7,14 2c 43 42 43
+9 1 40 41 8 39 n0,n1,n2 0 n38,n39 0,-1,-2 2c 41 40 41
+9 2 41 42 8 39 1,n0,n1 0 n38,n39 0,1,-1 2c 42 41 42
+9 9 48 49 8 39 7,5,3 0 n38,n39 0,7,5 2c 49 48 49
+9 200 48 49 8 39 7,14,21 0 n38,n39 0,7,14 2c 49 48 49
+9 256 48 49 8 39 7,14,21 0 n38,n39 0,7,14 2c 49 48 49
+9 3000 48 49 8 39 7,14,21 0 n38,n39 0,7,14 2c 49 48 49
+200 1 40 41 199 39 n0,n1,n2 0 n38,n39 0,-1,-2 2c 41 40 41
+200 2 41 42 199 39 1,n0,n1 0 n38,n39 0,1,-1 2c 42 41 42
+200 9 48 49 199 39 7,5,3 0 n38,n39 0,7,5 2c 49 48 49
+200 200 239 240 199 39 7,14,21 0 n38,n39 0,7,14 2c 240 239 240
+200 256 239 240 199 39 7,14,21 0 n38,n39 0,7,14 2c 240 239 240
+200 3000 239 240 199 39 7,14,21 0 n38,n39 0,7,14 2c 240 239 240
+257 1 40 41 256 39 n0,n1,n2 0 n38,n39 0,-1,-2 2c 41 40 41
+257 2 41 42 256 39 1,n0,n1 0 n38,n39 0,1,-1 2c 42 41 42
+257 9 48 49 256 39 7,5,3 0 n38,n39 0,7,5 2c 49 48 49
+257 200 239 240 256 39 7,14,21 0 n38,n39 0,7,14 2c 240 239 240
+257 256 295 296 256 39 7,14,21 0 n38,n39 0,7,14 2c 296 295 296
+257 3000 296 297 256 39 7,14,21 0 n38,n39 0,7,14 2c 297 296 297
+3000 1 40 41 2999 39 n0,n1,n2 0 n38,n39 0,-1,-2 2c 41 40 41
+3000 2 41 42 2999 39 1,n0,n1 0 n38,n39 0,1,-1 2c 42 41 42
+3000 9 48 49 2999 39 7,5,3 0 n38,n39 0,7,5 2c 49 48 49
+3000 200 239 240 2999 39 7,14,21 0 n38,n39 0,7,14 2c 240 239 240
+3000 256 295 296 2999 39 7,14,21 0 n38,n39 0,7,14 2c 296 295 296
+3000 3000 3039 3040 2999 39 7,14,21 0 n38,n39 0,7,14 2c 3040 3039 3040

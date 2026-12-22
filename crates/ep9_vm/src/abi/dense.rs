@@ -1,27 +1,37 @@
-//! The dense-Array fast paths of four Array builtins and of one host form (H20 part 2; routes
-//! ARRAY-DENSE-FAST and HH-10): `shift`, the element loops of `indexOf`, `lastIndexOf` and
-//! `includes`, and the Set of numbers at a run of indices, on an Array whose elements are in its
-//! dense store (kinds 0-5, H18).
+//! The dense-Array fast paths of the Array builtins and of one host form (H20 part 2; routes
+//! ARRAY-DENSE-FAST, ARRAY-DENSE-MOVE and HH-10): `shift`, `unshift`, `splice`, `pop`, one item
+//! of `push`, the element loops of `indexOf`, `lastIndexOf` and `includes`, and the Set of
+//! numbers at a run of indices, on an Array whose elements are in its dense store (kinds 0-5,
+//! H18).
 //!
 //! ```text
 //! Cx::dense_shift          shift (§23.1.3.27) steps 2-9, in one move
 //! Cx::dense_index_of       the step-10 loop of indexOf (§23.1.3.17)
 //! Cx::dense_last_index_of  the step-8 loop of lastIndexOf (§23.1.3.20)
 //! Cx::dense_includes       the step-10 loop of includes (§23.1.3.16)
+//! Cx::dense_replace        unshift (§23.1.3.37) and splice (§23.1.3.31): the moves and the items
+//! Cx::dense_pop            pop (§23.1.3.22) steps 3-4
+//! push_in_place            one item of push (§23.1.3.23)   } the section ARRAY-DENSE-MOVE at
+//!                                                          } the end has their guards
 //! Cx::set_index_numbers    Set of numbers at indices from..from+n (HH-10 B-1; the section at
 //!                          the end; no poll; where a guard fails, the set_index loop runs)
 //! ```
 //!
 //! Why the result is the spec's: an element of a dense store is an own data property (H18;
 //! {w, e, c}, or {w, e} and {e} at an integrity level), so HasProperty and Get of it run no JS
-//! and read no prototype. IsStrictlyEqual and SameValueZero run no JS and allocate nothing
-//! (`conv::strict_equals`). A hole, and an index at or past `length`, is where the spec steps
-//! read the prototype chain, where a getter or a proxy can run JS: the loops stop there
-//! ([`DenseFind::Stop`]) and the builtin runs the spec steps for that index. None of the 4
-//! `dense_*` methods allocates or runs JS, so the Array cannot change between two polls.
+//! and read no prototype. IsStrictlyEqual and SameValueZero run no JS and allocate
+//! nothing, and an element that is equal to a number, a boolean, an object or
+//! undefined is one of at most 3 words ([`Store::look`]), so a loop is a scan of words (`scan.rs`,
+//! with vector bodies). A hole, and an index at or past `length`, is where the spec steps
+//! read the prototype chain, where a getter or a proxy can run JS. While no prototype of the
+//! Array has an index key ([`holes_of`], the test of `property::find_index`), there is nothing
+//! to read: `indexOf` and `lastIndexOf` pass the index (HasProperty is false), and `includes`
+//! finds undefined there. Else the loops stop there ([`DenseFind::Stop`]) and the builtin runs
+//! the spec steps for that index. None of these 4 methods allocates or runs JS, so the Array and
+//! its prototypes cannot change between two polls.
 //!
 //! Interrupt polls (DL M2-P2-POLL): the spec loop of each builtin takes one interrupt budget
-//! unit per index (`Cx::poll_interrupt`), and the 4 `dense_*` methods take the same units, with
+//! unit per index (`Cx::poll_interrupt`), and these 4 methods take the same units, with
 //! the poll at the same index. Each works in budget-sized chunks: the indices whose unit leaves
 //! the budget above 0 run with no check, and their units come off the budget in one step; the
 //! index whose unit uses the budget up polls (`interp::slow::interrupt`) before its step, as
@@ -51,8 +61,8 @@
 //! index the move writes: a change at the poll can make it a hole, and the Set of a hole reads
 //! the prototype chain (an inherited setter, or a read-only property, can be there).
 //!
-//! No guard reads the no-elements fuse (`shape::proto_index_keys`; a JetStream realm pops it):
-//! with no hole, each Set of `shift` writes an element that exists, and each HasProperty and
+//! No guard of `shift` reads the no-elements fuse (`shape::proto_index_keys`; a JetStream realm
+//! pops it): with no hole, each Set writes an element that exists, and each HasProperty and
 //! Get stops at the own element. The kind of the Array does not change (the spec steps make it
 //! holey: their Delete of the last index comes before the `length` cut).
 //!
@@ -61,16 +71,19 @@
 //! `Stop(from)`, so the builtin runs only its spec steps.
 
 use ep9_heap::{CellPtr, Slot};
-use ep9_value::{JsResult, Throw};
+use ep9_value::{JsResult, Throw, Value};
 
-use super::{Cx, JsArray, JsObject, Local};
+use super::ready::{self, Builtin};
+use super::{Cx, JsArray, JsObject, Local, Rest};
 use crate::arguments::InitStores;
 use crate::builtins::{self, BuiltinId, IntrinsicId};
-use crate::frame::{HOLE, UNDEFINED, int32_bits};
+use crate::frame::{HOLE, NULL, UNDEFINED, int32_bits};
 use crate::key::Probe;
 use crate::object::{self, attr, delems, elems, obj};
 use crate::runtime::{Atom, Root, Runtime};
-use crate::{accessor, call, conv, elements, interp, kinds, props, shape, symbol};
+use crate::{accessor, call, conv, elements, interp, kinds, props, shape, string, symbol};
+
+mod scan;
 
 /// The answer of a dense element loop ([`Cx::dense_index_of`], [`Cx::dense_last_index_of`],
 /// [`Cx::dense_includes`]).
@@ -78,12 +91,12 @@ use crate::{accessor, call, conv, elements, interp, kinds, props, shape, symbol}
 pub enum DenseFind {
     /// The first index, in the order of the loop, whose element matches.
     Found(u64),
-    /// No index of the range matches, and each one holds an element.
+    /// No index of the range matches.
     Absent,
-    /// Each index before this one (in the order of the loop) holds an element that does not
-    /// match; this one is a hole or is at or past `length`, or the object is not an Array with
-    /// a dense store (then it is the first index of the range). The caller runs the spec steps
-    /// for this index.
+    /// No index before this one (in the order of the loop) matches; this one is a hole or is at
+    /// or past `length`, and a prototype may have an index key, or the object is not an Array
+    /// with a dense store (then it is the first index of the range). The caller runs the spec
+    /// steps for this index.
     Stop(u64),
 }
 
@@ -142,7 +155,11 @@ impl<'s> Cx<'s> {
         call::fast_hit!(10);
         let mut k = 1;
         loop {
-            store.shift_down(self.rt(), k, end);
+            // Set(O, k - 1, Get(O, k)) for each k of the chunk (`movable` checked them; with
+            // no index, `k` can be past the store after a cut of `length` at a poll).
+            if k < end {
+                store.move_words(self.rt(), k, k - 1, end - k);
+            }
             self.cx.budget -= i64::from(end - k);
             if end < k + n {
                 // A hole after a poll: one that was there, or one a change at the poll made.
@@ -194,13 +211,13 @@ impl<'s> Cx<'s> {
         to: u64,
     ) -> JsResult<DenseFind> {
         let want = Want::of(search.into().bits(), false);
-        self.scan_up(o.into().bits(), want, from, to)
+        self.scan_up(o.into().bits(), want, false, from, to)
     }
 
     /// The step-10 loop of Array.prototype.includes (§23.1.3.16) over the indices `from..to`
     /// of `o`, ascending, with SameValueZero: as [`Cx::dense_index_of`], but NaN matches NaN.
-    /// A hole stops the loop (Get of it reads the prototype chain). The interrupt budget units
-    /// and polls of [`Cx::dense_index_of`].
+    /// A hole that no prototype has a value for is undefined. The interrupt budget units and
+    /// polls of [`Cx::dense_index_of`].
     pub fn dense_includes(
         &mut self,
         o: impl Into<Local<'s, JsObject>>,
@@ -209,7 +226,7 @@ impl<'s> Cx<'s> {
         to: u64,
     ) -> JsResult<DenseFind> {
         let want = Want::of(search.into().bits(), true);
-        self.scan_up(o.into().bits(), want, from, to)
+        self.scan_up(o.into().bits(), want, true, from, to)
     }
 
     /// The step-8 loop of Array.prototype.lastIndexOf (§23.1.3.20) over the indices `from`
@@ -227,14 +244,26 @@ impl<'s> Cx<'s> {
             return Ok(DenseFind::Stop(from));
         };
         call::fast_hit!(11);
-        if from >= u64::from(store.end) {
-            return Ok(DenseFind::Stop(from)); // no element at `from`
-        }
         // The indices below `hi` are left, read from `hi - 1` down.
         let mut hi = from + 1;
         loop {
             let lo = hi - self.free_units().min(hi);
-            let hit = store.find_down(want, lo, hi);
+            // The indices `at..hi` are done.
+            let mut at = hi;
+            let hit = loop {
+                if at == lo {
+                    break None;
+                }
+                match store.find_down(want, lo, at) {
+                    // A hole, or the first index of a run at or past the end of the store.
+                    Some(DenseFind::Stop(i))
+                        if holes_of(self.rt(), a, want, false, from) == Holes::Absent =>
+                    {
+                        at = i.min(u64::from(store.end)).max(lo);
+                    }
+                    hit => break hit,
+                }
+            };
             self.cx.budget -= match hit {
                 Some(DenseFind::Found(i)) => hi - i,
                 Some(DenseFind::Stop(i)) => hi - 1 - i,
@@ -255,8 +284,15 @@ impl<'s> Cx<'s> {
         }
     }
 
-    /// The ascending loop of [`Cx::dense_index_of`] and [`Cx::dense_includes`].
-    fn scan_up(&mut self, a: u64, want: Want, from: u64, to: u64) -> JsResult<DenseFind> {
+    /// The ascending loop of [`Cx::dense_index_of`] and [`Cx::dense_includes`] (`includes`).
+    fn scan_up(
+        &mut self,
+        a: u64,
+        want: Want,
+        includes: bool,
+        from: u64,
+        to: u64,
+    ) -> JsResult<DenseFind> {
         let Some(mut store) = search_store(self.rt(), a) else {
             return Ok(DenseFind::Stop(from));
         };
@@ -264,7 +300,25 @@ impl<'s> Cx<'s> {
         let mut k = from;
         while k < to {
             let end = to.min(k.saturating_add(self.free_units()));
-            let hit = store.find_up(want, k, end);
+            // The indices `k..at` are done.
+            let mut at = k;
+            let hit = loop {
+                if at == end {
+                    break None;
+                }
+                match store.find_up(want, at, end) {
+                    // A hole, or the first index of a run at or past the end of the store.
+                    Some(DenseFind::Stop(i)) => {
+                        match holes_of(self.rt(), a, want, includes, to - 1) {
+                            Holes::Absent if i < u64::from(store.end) => at = i + 1,
+                            Holes::Absent => at = end,
+                            Holes::Match => break Some(DenseFind::Found(i)),
+                            Holes::Stop => break Some(DenseFind::Stop(i)),
+                        }
+                    }
+                    hit => break hit,
+                }
+            };
             self.cx.budget -= match hit {
                 Some(DenseFind::Found(i)) => i + 1 - k,
                 Some(DenseFind::Stop(i)) => i - k,
@@ -333,6 +387,39 @@ fn search_store(rt: &Runtime, a: u64) -> Option<Store> {
     Store::of(a)
 }
 
+/// What an index with no element is for a search loop ([`holes_of`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Holes {
+    /// A prototype may have the index: the loop stops there.
+    Stop,
+    /// No object has it, and the loop goes on: HasProperty is false, or (`includes`) Get is
+    /// undefined and the search value is another one.
+    Absent,
+    /// `includes` of undefined: Get is undefined, a match.
+    Match,
+}
+
+/// What a hole of the Array `a`, or an index at or past its `length`, is for the search of
+/// `want`. `last`: the highest index of the loop (one past 2^32 - 2 is no array index, and the
+/// test of the prototypes says nothing about it). The test is that of
+/// `property::find_index`, so it holds up to the next poll. Not a GC point.
+fn holes_of(rt: &Runtime, a: u64, want: Want, includes: bool, last: u64) -> Holes {
+    if last >= u64::from(u32::MAX) {
+        return Holes::Stop;
+    }
+    if shape::proto_index_keys(rt) {
+        let p = object::proto_of(a);
+        if p != NULL && !shape::read_ends_at(rt, p) {
+            return Holes::Stop;
+        }
+    }
+    if includes && matches!(want, Want::Bits(UNDEFINED)) {
+        Holes::Match
+    } else {
+        Holes::Absent
+    }
+}
+
 /// The dense store of `a` if [`Cx::dense_shift`] can take it: each guard of the module docs
 /// except the hole guard (`Store::movable`, per chunk). Read at the start and again after each
 /// poll.
@@ -346,6 +433,14 @@ fn shift_store(rt: &Runtime, a: u64) -> Option<Store> {
         return None;
     }
     Store::of(a)
+}
+
+/// Tests: the element words that the hole guard ([`Store::full`]) asked about on this thread.
+#[cfg(test)]
+mod guard {
+    thread_local! {
+        pub(super) static WORDS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+    }
 }
 
 /// The dense store of an Array, read once: no JS runs and nothing allocates while a fast path
@@ -423,76 +518,125 @@ impl Store {
     /// The first index of `from..to`, ascending, whose element matches `want`
     /// ([`DenseFind::Found`]) or that holds no element ([`DenseFind::Stop`]); `None` if each
     /// one holds an element that does not match.
-    #[inline(always)]
     fn find_up(&self, want: Want, from: u64, to: u64) -> Option<DenseFind> {
-        self.find(want, from..to)
+        let stop = to.min(u64::from(self.end));
+        if from < stop {
+            let words = self.words(from as u32, (stop - from) as u32);
+            if let Some(i) = self.first(want, words) {
+                return Some(self.answer(words, i, from + i as u64));
+            }
+        }
+        // An index at or past the end of the store has no element.
+        (stop < to).then_some(DenseFind::Stop(from.max(stop)))
     }
 
     /// [`Store::find_up`] over `lo..hi`, descending (from `hi - 1` down to `lo`).
-    #[inline(always)]
     fn find_down(&self, want: Want, lo: u64, hi: u64) -> Option<DenseFind> {
-        self.find(want, (lo..hi).rev())
-    }
-
-    /// The loop of [`Store::find_up`] and [`Store::find_down`] over the indices `ks`: one loop
-    /// per form of `want` and of the store, so neither is tested per element.
-    #[inline(always)]
-    fn find(&self, want: Want, ks: impl Iterator<Item = u64>) -> Option<DenseFind> {
-        match want {
-            Want::Bits(b) => self.find_by(ks, |v| v == b),
-            // IsStrictlyEqual and SameValueZero of numbers: +0 equals -0; NaN equals nothing.
-            Want::Number { x, nan: false } => self.find_by(ks, |v| conv::as_number(v) == Some(x)),
-            // SameValueZero(NaN, y): y is NaN.
-            Want::Number { nan: true, .. } => {
-                self.find_by(ks, |v| conv::as_number(v).is_some_and(f64::is_nan))
-            }
-            Want::Other(s) => self.find_by(ks, |v| conv::strict_equals(s, v)),
+        if hi > u64::from(self.end) {
+            return Some(DenseFind::Stop(hi - 1));
         }
+        let words = self.words(lo as u32, (hi - lo) as u32);
+        let i = self.last(want, words)?;
+        Some(self.answer(words, i, lo + i as u64))
     }
 
-    /// [`Store::find`] with the compare `matches`.
+    /// The answer for word `i` of `words`, which is the element (or the hole) of index `k`: a
+    /// scan stops at a match or at a hole.
     #[inline(always)]
-    fn find_by(
-        &self,
-        ks: impl Iterator<Item = u64>,
-        matches: impl Fn(u64) -> bool,
-    ) -> Option<DenseFind> {
-        if self.doubles {
-            self.find_in::<true>(ks, matches)
+    fn answer(&self, words: &[Slot], i: usize, k: u64) -> DenseFind {
+        if words[i].bits() == self.hole() {
+            DenseFind::Stop(k)
         } else {
-            self.find_in::<false>(ks, matches)
+            DenseFind::Found(k)
         }
     }
 
-    /// [`Store::find_by`] on a store of the form `DOUBLES`.
+    /// The word of a hole in this store.
     #[inline(always)]
-    fn find_in<const DOUBLES: bool>(
-        &self,
-        ks: impl Iterator<Item = u64>,
-        matches: impl Fn(u64) -> bool,
-    ) -> Option<DenseFind> {
-        for k in ks {
-            let e = if k < u64::from(self.end) {
-                self.at_form::<DOUBLES>(k as u32)
-            } else {
-                None
-            };
-            match e {
-                None => return Some(DenseFind::Stop(k)),
-                Some(v) if matches(v) => return Some(DenseFind::Found(k)),
-                Some(_) => {}
+    fn hole(&self) -> u64 {
+        if self.doubles { delems::HOLE } else { HOLE }
+    }
+
+    /// The first of `words` (words of this store) that is a hole or matches `want`.
+    #[inline(always)]
+    fn first(&self, want: Want, words: &[Slot]) -> Option<usize> {
+        let hole = self.hole();
+        match self.look(want) {
+            Look::None => scan::first_of(words, [hole]),
+            Look::One(a) => scan::first_of(words, [a, hole]),
+            Look::Two(a, b) => scan::first_of(words, [a, b, hole]),
+            Look::Three(a, b, c) => scan::first_of(words, [a, b, c, hole]),
+            Look::Text(t) => {
+                let hit = is_text_or_hole(t);
+                words.iter().position(|w| hit(w.bits()))
             }
         }
-        None
+    }
+
+    /// [`Store::first`] from the end: the last of `words`.
+    fn last(&self, want: Want, words: &[Slot]) -> Option<usize> {
+        let hole = self.hole();
+        match self.look(want) {
+            Look::None => scan::last_of(words, [hole]),
+            Look::One(a) => scan::last_of(words, [a, hole]),
+            Look::Two(a, b) => scan::last_of(words, [a, b, hole]),
+            Look::Three(a, b, c) => scan::last_of(words, [a, b, c, hole]),
+            Look::Text(t) => {
+                let hit = is_text_or_hole(t);
+                words.iter().rposition(|w| hit(w.bits()))
+            }
+        }
+    }
+
+    /// The words of this store that match `want`. A number has one word per form: an int32
+    /// Value and a double Value of an equal number are equal (`5` and a double 5.0), and so are
+    /// +0 and -0; the VM has one NaN word (`Value::double`, `object::double_bits`). A DOUBLE
+    /// store holds the raw f64 of numbers only.
+    #[inline(always)]
+    fn look(&self, want: Want) -> Look {
+        match want {
+            Want::Bits(_) | Want::Other(_) if self.doubles => Look::None,
+            Want::Bits(b) => Look::One(b),
+            Want::Other(t) => Look::Text(t),
+            Want::Number { x, nan } if x.is_nan() => match (nan, self.doubles) {
+                (false, _) => Look::None, // IsStrictlyEqual: NaN equals nothing
+                (true, true) => Look::One(delems::CANONICAL_NAN),
+                (true, false) => Look::One(Value::double(x).to_bits()),
+            },
+            Want::Number { x, .. } => {
+                let zero = x == 0.0;
+                if self.doubles {
+                    if zero {
+                        Look::Two(0.0f64.to_bits(), (-0.0f64).to_bits())
+                    } else {
+                        Look::One(x.to_bits())
+                    }
+                } else if zero {
+                    Look::Three(
+                        int32_bits(0),
+                        Value::double(0.0).to_bits(),
+                        Value::double(-0.0).to_bits(),
+                    )
+                } else {
+                    let double = Value::double(x).to_bits();
+                    let least = Value::number(x).to_bits();
+                    if least == double {
+                        Look::One(double)
+                    } else {
+                        Look::Two(least, double)
+                    }
+                }
+            }
+        }
     }
 
     /// The check of a chunk of step 6 of `shift`, the indices k of `from..to` (`from` at least
     /// 1), before its move: the first index of them that holds no element (a hole, or at or
     /// past `end`), else `to`. Step 6 for each index below it reads and writes own elements,
-    /// so [`Store::shift_down`] moves them; HasProperty of the index it gives reads the
+    /// so [`Store::move_words`] moves them; HasProperty of the index it gives reads the
     /// prototype chain. With `target` (after a poll): `from` if index `from - 1`, the first
     /// index the move writes, holds no element (the Set of a hole reads the prototype chain;
-    /// each later index the move writes is one this checks). One loop per store form.
+    /// each later index the move writes is one this checks).
     fn movable(&self, from: u32, to: u32, target: bool) -> u32 {
         if target && self.at(from - 1).is_none() {
             return from;
@@ -500,35 +644,175 @@ impl Store {
         // At or past `end` no index holds an element (a cut of `length` at a poll can put
         // `end` below `from`: then `from`).
         let stop = to.min(self.end).max(from);
-        let hole = if self.doubles {
-            (from..stop).find(|&i| self.at_form::<true>(i).is_none())
-        } else {
-            (from..stop).find(|&i| self.at_form::<false>(i).is_none())
-        };
-        hole.unwrap_or(stop)
+        from + self.full(from, stop - from)
     }
 
-    /// Step 6 of `shift` for each k of `from..to`, which [`Store::movable`] checked:
-    /// Set(O, k - 1, Get(O, k)) moves element k down one index (a Value through the store
-    /// barrier, a DOUBLE word as it is). No check per index.
-    fn shift_down(&self, rt: &Runtime, from: u32, to: u32) {
-        // `to` = `from` (no move) can be past `end` after a cut of `length` at a poll.
-        debug_assert!(1 <= from && from <= to && (to == from || to <= self.end));
-        // The loops run over the index j = k - 1 that each move writes (no wrap: the
-        // compiler then sees one forward copy).
-        let at = |j: usize| elems::DATA + 8 * j;
-        let (lo, hi) = (from as usize - 1, to as usize - 1);
+    /// How many of the `n` elements from `from` on come before the first hole (`from + n` at
+    /// most `end`; with `n` 0 it reads nothing).
+    fn full(&self, from: u32, n: u32) -> u32 {
+        if n == 0 {
+            return 0;
+        }
+        #[cfg(test)]
+        guard::WORDS.set(guard::WORDS.get() + u64::from(n));
+        let hole = scan::first_of(self.words(from, n), [self.hole()]);
+        hole.map_or(n, |i| i as u32)
+    }
+
+    /// Copies the words of the `n` elements from `from` on to the elements from `to` on, in the
+    /// same store: the result is that of a copy through a buffer (the two ranges can overlap).
+    /// Both ranges are inside the capacity.
+    ///
+    /// The barrier (H11) is that of `object::wr` per word, tested once: a store fires only for
+    /// a cell Value in a host whose GC state is at or below the threshold. The state of the
+    /// host changes at a store that fires (a host on a page becomes GREY, a large one keeps its
+    /// state and marks a card per slot) or in a GC, and there is no GC point here. So the words
+    /// go through `wr` for as long as the host would fire, and the others need no barrier. Not
+    /// a GC point.
+    fn move_words(&self, rt: &Runtime, from: u32, to: u32, n: u32) {
+        let at = |i: usize| elems::DATA + 8 * i;
+        let (from, to, n) = (from as usize, to as usize, n as usize);
+        assert!(from.max(to) + n <= self.capacity() as usize);
         if self.doubles {
-            for j in lo..hi {
-                object::raw_set(self.cell, at(j), object::raw_get(self.cell, at(j + 1)));
+            // SAFETY: both ranges are data words inside the capacity (asserted above) of the
+            // live DOUBLE cell; its words are no Values.
+            unsafe { move_block(self.cell, at(from), at(to), n) };
+            return;
+        }
+        // SAFETY: `cell` is live (crate invariant).
+        let header = unsafe { self.cell.header() };
+        let fires = || header.gc_state() <= rt.heap.barrier().threshold();
+        let word = |i: usize| {
+            let v = object::rd(self.cell, at(from + i));
+            object::wr(&rt.heap, self.cell, at(to + i), v);
+        };
+        let mut left = 0..n;
+        if to <= from {
+            while !left.is_empty() && fires() {
+                word(left.start);
+                left.start += 1;
             }
         } else {
-            for j in lo..hi {
-                let v = object::rd(self.cell, at(j + 1));
-                object::wr(&rt.heap, self.cell, at(j), v);
+            while !left.is_empty() && fires() {
+                left.end -= 1;
+                word(left.end);
+            }
+        }
+        let (lo, n) = (left.start, left.len());
+        // SAFETY: both ranges are data words inside the capacity (asserted above) of the live
+        // ELEMENTS cell. The words are Values of this cell, and no store of them would fire
+        // (the loop above), so a store with no barrier is the store of `Slot::set`.
+        unsafe { move_block(self.cell, at(from + lo), at(to + lo), n) };
+    }
+
+    /// Writes a hole into the elements `from..to`, inside the capacity. A hole is no cell: no
+    /// barrier (E1). Not a GC point.
+    #[inline(always)]
+    fn clear(&self, rt: &Runtime, from: u32, to: u32) {
+        assert!(to <= self.capacity());
+        for i in from..to {
+            let off = elems::DATA + 8 * i as usize;
+            if self.doubles {
+                object::raw_set(self.cell, off, delems::HOLE);
+            } else {
+                object::wr(&rt.heap, self.cell, off, HOLE);
             }
         }
     }
+
+    /// Writes the Value `v` as element `i`, inside the capacity; the kind takes it. Not a GC
+    /// point.
+    #[inline(always)]
+    fn put(&self, rt: &Runtime, i: u32, v: u64) {
+        let off = elems::DATA + 8 * i as usize;
+        if self.doubles {
+            object::raw_set(self.cell, off, object::double_bits(v));
+        } else {
+            object::wr(&rt.heap, self.cell, off, v);
+        }
+    }
+}
+
+/// Copies `n` words of the cell `c` from byte `from` to byte `to`, with the result of a copy
+/// through a buffer: ascending if `to` is below `from`, else descending. Each word is one
+/// Relaxed load and one Relaxed store (H11: every access of a heap slot is atomic), with no
+/// barrier. Not a GC point.
+///
+/// # Safety
+/// Both ranges are inside the live cell `c`, and no word of them needs a barrier.
+#[inline(always)]
+unsafe fn move_block(c: CellPtr, from: usize, to: usize, n: usize) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    if n == 0 {
+        return;
+    }
+    // SAFETY: both offsets are inside the live cell (the contract, with `n` above 0).
+    let (src, dst) = unsafe { (c.field::<AtomicU64>(from), c.field::<AtomicU64>(to)) };
+    // Each use below has `i` below `n`. A word is 8-byte aligned, and every access of it is a
+    // Relaxed atomic.
+    // SAFETY: the word `i` is inside a range of the live cell (the contract).
+    let get = |i: usize| unsafe { (*src.add(i)).load(Relaxed) };
+    // SAFETY: as above.
+    let set = |i: usize, w: u64| unsafe { (*dst.add(i)).store(w, Relaxed) };
+    // 4 words per step: the loads of a step come before its stores, so an overlap by less than
+    // a step reads no word that the step wrote.
+    let step = |i: usize| {
+        let w = (get(i), get(i + 1), get(i + 2), get(i + 3));
+        set(i, w.0);
+        set(i + 1, w.1);
+        set(i + 2, w.2);
+        set(i + 3, w.3);
+    };
+    let whole = n & !3;
+    if to <= from {
+        let mut i = 0;
+        while i < whole {
+            step(i);
+            i += 4;
+        }
+        for i in whole..n {
+            set(i, get(i));
+        }
+    } else {
+        for i in (whole..n).rev() {
+            set(i, get(i));
+        }
+        let mut i = whole;
+        while i > 0 {
+            i -= 4;
+            step(i);
+        }
+    }
+}
+
+/// True for an element word that is a hole or is equal (IsStrictlyEqual) to the string or BigInt
+/// `t`: the test of a loop, which asks once what `t` is. Two atoms with other bits are other
+/// texts.
+#[inline(always)]
+fn is_text_or_hole(t: u64) -> impl Fn(u64) -> bool {
+    let text = object::is_string(t);
+    let atom = text && string::is_atom(t);
+    move |v| {
+        v == t
+            || v == HOLE
+            || if text {
+                object::is_string(v) && !(atom && string::is_atom(v)) && string::equals(t, v)
+            } else {
+                kinds::is_bigint(v) && crate::bigint::equals(t, v)
+            }
+    }
+}
+
+/// The words of a store that a scan looks for ([`Store::look`]).
+enum Look {
+    /// No word matches.
+    None,
+    One(u64),
+    Two(u64, u64),
+    Three(u64, u64, u64),
+    /// A string or a BigInt: the text or the value decides, so an equal element can be another
+    /// cell.
+    Text(u64),
 }
 
 /// What a loop compares each element with: the search value, sorted once so that each element
@@ -541,7 +825,7 @@ enum Want {
     /// A number: an equal number (+0 equals -0); `nan`: NaN matches NaN (SameValueZero; with
     /// IsStrictlyEqual a NaN matches nothing).
     Number { x: f64, nan: bool },
-    /// A string or a BigInt: `conv::strict_equals` (equal text or value; allocates nothing).
+    /// A string or a BigInt: equal text or value ([`is_text_or_hole`]; allocates nothing).
     /// SameValueZero is IsStrictlyEqual for these.
     Other(u64),
 }
@@ -714,9 +998,7 @@ impl Store {
         let Some(n) = u32::try_from(from).ok().and_then(|f| end.checked_sub(f)) else {
             return 0;
         };
-        let words = self.words(from as u32, n);
-        let hole = if self.doubles { delems::HOLE } else { HOLE };
-        words.iter().take_while(|w| w.bits() != hole).count() as u32
+        if n == 0 { 0 } else { self.full(from as u32, n) }
     }
 
     /// The `n` words from element `from` on (`from + n` at most `end`): Values, or raw f64 bits.
@@ -1041,7 +1323,8 @@ impl<'s> Cx<'s> {
         matches!(
             props::own_get_with(rt, ctor, key, Probe::Bits),
             Some((pair, a)) if a & attr::ACCESSOR != 0
-                && builtins::existing_function(rt, species) == Some(accessor::getter(pair))
+                && ready::of(rt).builtin(rt, Builtin::ArraySpecies, species)
+                    == Some(accessor::getter(pair))
         )
     }
 }
@@ -1105,4 +1388,392 @@ pub(crate) fn room_for(rt: &Runtime, a: u64, n: u32) -> CellPtr {
         c.to_value().to_bits(),
     );
     c
+}
+
+// ---- ARRAY-DENSE-MOVE: unshift, the tail of splice, pop and the push in place ----------------
+//
+//   Cx::dense_replace(o, start, delete, items)   unshift step 4 and 5, splice steps 15-18
+//   Cx::dense_pop(o)                             pop steps 3-4
+//   push_in_place(rt, a, v)                      one item of push, for `natives::array_push`
+//
+// | Rule | Why the result is that of the spec steps |
+// |---|---|
+// | the guards of `dense_shift` (module docs) | each Set and each Delete of an own element succeeds and runs no JS |
+// | no hole in `start..length` | HasProperty and Get of each moved index stop at the own element |
+// | with more items than deleted elements: no prototype has an index key (`shape::store_walks`) | the Set of an index at or past the old `length` finds no setter and no read-only property |
+// | the new `length` is at most the dense limit | the Array stays dense |
+// | the interrupt units of the loops (one per moved and per deleted index) come off first, with their polls | the move has no poll in it; after the last poll the guards are read again, once. A run that must stop at a poll leaves the Array as it was |
+//
+// The kind stays packed where it was: the spec steps make a hole for a moment (the first Set of
+// unshift goes past `length`), which nothing can see, since no step runs JS.
+
+impl<'s> Cx<'s> {
+    /// The steps of `unshift` (§23.1.3.37 steps 4-5, with `start` 0 and `delete` 0) and of
+    /// `splice` (§23.1.3.31 steps 15-18) on `o`: the `delete` elements from `start` on go, the
+    /// `items` take their place, the elements after them move by one block copy, and `length`
+    /// is set. The new `length`, or `None` if a guard fails (the section comment): nothing
+    /// changed, and the builtin runs the spec steps. `Err` if the isolate must stop: nothing
+    /// changed. Runs no JS. GC point.
+    pub fn dense_replace(
+        &mut self,
+        o: impl Into<Local<'s, JsObject>>,
+        start: u64,
+        delete: u64,
+        items: Rest<'s>,
+    ) -> JsResult<Option<u64>> {
+        let a = o.into().bits();
+        let Some(mut p) = Replace::of(self.rt(), a, start, delete, items.len()) else {
+            return Ok(None);
+        };
+        // One unit per index of the loops: each moved index, and with fewer items than deleted
+        // elements each index that goes.
+        let mut units = u64::from(p.tail) + delete.saturating_sub(items.len() as u64);
+        let mut polled = false;
+        loop {
+            let free = self.free_units().min(units);
+            self.cx.budget -= free as i64;
+            units -= free;
+            if units == 0 {
+                break;
+            }
+            self.poll_before_unit()?;
+            polled = true;
+        }
+        if polled {
+            // A poll can change the Array (H23): read the guards again. Once, after the last
+            // poll: nothing is written before it, and the guards read every element that moves.
+            match Replace::of(self.rt(), a, start, delete, items.len()) {
+                Some(q) if q.len == p.len => p = q,
+                _ => return Ok(None),
+            }
+        }
+        call::fast_hit!(10);
+        p.run(self.rt(), a, items);
+        Ok(Some(u64::from(p.new_len)))
+    }
+
+    /// The steps 3-4 of Array.prototype.pop (§23.1.3.22) on `o`: the last element goes and is
+    /// the result (undefined for `length` 0, which changes nothing). `None` if a guard of
+    /// [`Cx::dense_shift`] fails, or the last index holds no element (Get of it reads the
+    /// prototype chain): nothing changed. Runs no JS; allocates nothing.
+    #[inline]
+    pub fn dense_pop(&mut self, o: impl Into<Local<'s, JsObject>>) -> Option<Local<'s>> {
+        let (rt, a) = (self.rt(), o.into().bits());
+        let store = shift_store(rt, a)?;
+        let len = object::array_len_dense(a);
+        if len == 0 {
+            return Some(Self::local(UNDEFINED));
+        }
+        let v = store.at(len - 1)?;
+        call::fast_hit!(10);
+        // DeletePropertyOrThrow(O, len - 1), then Set(O, "length", len - 1).
+        store.clear(rt, len - 1, len);
+        object::wr(
+            &rt.heap,
+            object::cell(a),
+            object::arr::LENGTH,
+            int32_bits((len - 1) as i32),
+        );
+        Some(Self::local(v))
+    }
+}
+
+/// The plan of [`Cx::dense_replace`]: what the guards read.
+struct Replace {
+    len: u32,
+    new_len: u32,
+    start: u32,
+    /// The first index after the deleted elements, and how many elements come from it on.
+    from: u32,
+    tail: u32,
+}
+
+impl Replace {
+    /// The guards of the section comment, and the numbers of the move. `None` if one fails. Not
+    /// a GC point.
+    fn of(rt: &Runtime, a: u64, start: u64, delete: u64, items: usize) -> Option<Replace> {
+        let store = shift_store(rt, a)?;
+        let len = object::array_len_dense(a);
+        let from = start.checked_add(delete).filter(|&f| f <= u64::from(len))?;
+        let new_len = (u64::from(len) - delete).checked_add(items as u64)?;
+        // The store holds an element at each index of `start..len`.
+        if store.end != len
+            || new_len > u64::from(object::arr::MAX_LENGTH)
+            || (new_len > u64::from(len) && shape::store_walks(rt, a))
+        {
+            return None;
+        }
+        let (start, from) = (start as u32, from as u32);
+        if store.full(start, len - start) < len - start {
+            return None;
+        }
+        Some(Replace {
+            len,
+            new_len: new_len as u32,
+            start,
+            from,
+            tail: len - from,
+        })
+    }
+
+    /// The move, the items and `length`. The guards hold. GC point: `a` lives in a Rust local
+    /// (CSS), the items in the argument list.
+    fn run(&self, rt: &Runtime, a: u64, items: Rest<'_>) {
+        let have = elements::kind_of(a);
+        let mut need = have;
+        for v in items.iter() {
+            need = elements::join(need, elements::value_kind(v.bits()));
+        }
+        if need != have {
+            elements::transition(rt, a, need);
+        }
+        let count = items.len() as u32;
+        let to = self.start + count;
+        let mut store = Store::of(a).expect("a dense Array");
+        if self.new_len > store.capacity() {
+            // The old cell lives in this frame over the GC point of the new one.
+            store = self.grow(rt, a, &store, to);
+        } else {
+            store.move_words(rt, self.from, to, self.tail);
+            if self.new_len < self.len {
+                store.clear(rt, self.new_len, self.len);
+            }
+        }
+        for (i, v) in (self.start..).zip(items.iter()) {
+            store.put(rt, i, v.bits());
+        }
+        if self.new_len != self.len {
+            object::set_array_len(rt, a, self.new_len);
+        }
+    }
+
+    /// The elements of `old` in a new cell with room for the new `length` (twice the old
+    /// capacity and 4 elements at least, as `object::array_set`), the tail at `to`, holes for the
+    /// items and after the end. GC point.
+    #[cold]
+    #[inline(never)]
+    fn grow(&self, rt: &Runtime, a: u64, old: &Store, to: u32) -> Store {
+        let cap = u64::from(self.new_len)
+            .max(2 * u64::from(old.capacity()))
+            .max(4)
+            .min(u64::from(object::arr::MAX_LENGTH)) as u32;
+        let at = |i: u32| elems::DATA + 8 * i as usize;
+        // (from, to, count) of the two runs that stay.
+        let runs = [(0, 0, self.start), (self.from, to, self.tail)];
+        let doubles = elements::storage(elements::kind_of(a)) == Some(elements::Storage::Doubles);
+        let c = if doubles {
+            let c = elements::new_double_cell(rt, cap as usize);
+            for (from, to, n) in runs {
+                for i in 0..n {
+                    object::raw_set(c, at(to + i), object::raw_get(old.cell, at(from + i)));
+                }
+            }
+            c
+        } else {
+            let c = rt.alloc(kinds::ELEMENTS, at(cap));
+            // No GC point from here to the store of `c` (E2). The old cell lived in this frame.
+            let put = InitStores::new();
+            put.init(c, elems::CAPACITY, int32_bits(cap as i32));
+            let mut done = 0;
+            for (from, to, n) in runs {
+                for i in done..to {
+                    put.init(c, at(i), HOLE);
+                }
+                for i in 0..n {
+                    put.init(c, at(to + i), object::rd(old.cell, at(from + i)));
+                }
+                done = to + n;
+            }
+            for i in done..cap {
+                put.init(c, at(i), HOLE);
+            }
+            c
+        };
+        object::wr(
+            &rt.heap,
+            object::cell(a),
+            obj::ELEMENTS,
+            c.to_value().to_bits(),
+        );
+        Store {
+            cell: c,
+            doubles,
+            end: cap,
+        }
+    }
+}
+
+/// A store with room for `room` elements in the new, empty Array `a` (no JS has seen it), of the
+/// kind that its first element `v` needs. GC point: `a` and `v` live in Rust locals (CSS).
+pub(crate) fn first_room(rt: &Runtime, a: u64, v: u64, room: u32) {
+    if object::rd(object::cell(a), obj::ELEMENTS) != UNDEFINED {
+        return;
+    }
+    let kind = elements::join(elements::kind_of(a), elements::value_kind(v));
+    if elements::kind_of(a) != kind {
+        elements::transition(rt, a, kind);
+    }
+    let c = if elements::storage(kind) == Some(elements::Storage::Doubles) {
+        elements::new_double_cell(rt, room as usize)
+    } else {
+        let at = |i: u32| elems::DATA + 8 * i as usize;
+        let c = rt.alloc(kinds::ELEMENTS, at(room));
+        let put = InitStores::new();
+        put.init(c, elems::CAPACITY, int32_bits(room as i32));
+        for i in 0..room {
+            put.init(c, at(i), HOLE);
+        }
+        c
+    };
+    object::wr(
+        &rt.heap,
+        object::cell(a),
+        obj::ELEMENTS,
+        c.to_value().to_bits(),
+    );
+}
+
+/// A new Array of the current realm with the `n` elements `words` (fewer leave holes at the
+/// end: a caller's bug), of the packed kind `ek`, which each of them fits and whose store holds
+/// Values. The Array is the one that `n` stores into an empty Array make. GC point: what `words`
+/// reads lives in the caller's frame (CSS); it is read at once, with no GC point in between.
+#[inline(always)]
+pub(crate) fn new_array_of(rt: &Runtime, ek: u8, n: u32, words: impl Iterator<Item = u64>) -> u64 {
+    debug_assert!(elements::storage(ek) == Some(elements::Storage::Values));
+    debug_assert!(n <= object::arr::MAX_LENGTH);
+    let s = ready::of(rt).array_shape(rt, ek);
+    let mut e = UNDEFINED;
+    if n > 0 {
+        let at = |i: u32| elems::DATA + 8 * i as usize;
+        // GC point: `s` lives in a Rust local (CSS).
+        let c = rt.alloc(kinds::ELEMENTS, at(n));
+        let put = InitStores::new();
+        put.init(c, elems::CAPACITY, int32_bits(n as i32));
+        let mut i = 0;
+        for v in words.take(n as usize) {
+            debug_assert!(elements::join(ek, elements::value_kind(v)) == ek);
+            put.init(c, at(i), v);
+            i += 1;
+        }
+        debug_assert_eq!(i, n);
+        for i in i..n {
+            put.init(c, at(i), HOLE);
+        }
+        e = c.to_value().to_bits();
+    }
+    // GC point: `s` and `e` live in Rust locals (CSS).
+    let a = object::alloc_from_shape(rt, kinds::ARRAY, s);
+    // E2: `a` is new, and no GC point follows.
+    object::init(a, obj::ELEMENTS, e);
+    object::init(a, object::arr::LENGTH, int32_bits(n as i32));
+    a.to_value().to_bits()
+}
+
+/// One item `v` of Array.prototype.push (§23.1.3.23 step 5) on the Array `a`, in place: the new
+/// `length`, or `None` (nothing changed) if the store needs more than one word written. The
+/// guards: an extensible Array that is no prototype, with a dense kind that takes `v` with no
+/// change, room in its cell, and no index key on its prototype chain (`shape::push_walks`; with
+/// one, a setter can take the value). Such an Array has a writable `length`. Not a GC point.
+#[inline(always)]
+pub(crate) fn push_in_place(rt: &Runtime, a: u64, v: u64) -> Option<u32> {
+    use elements::kind::{HOLEY_BIT, PACKED_DOUBLE, PACKED_ELEMENTS, PACKED_INT32};
+    debug_assert!(kinds::is_array(a));
+    let s = shape::shape_of(a);
+    if shape::is_prototype_object(a) || !shape::is_extensible(s) {
+        return None;
+    }
+    let x = crate::runtime::val(v);
+    // A holey kind takes what its packed kind takes; the new element is at `length`: no hole.
+    let doubles = match shape::elements_kind(s) & !HOLEY_BIT {
+        PACKED_ELEMENTS => false,
+        PACKED_INT32 if x.is_int32() => false,
+        PACKED_DOUBLE if x.is_number() => true,
+        _ => return None,
+    };
+    let e = object::rd(object::cell(a), obj::ELEMENTS);
+    if e == UNDEFINED {
+        return None;
+    }
+    let (cell, len) = (object::cell(e), object::array_len_dense(a));
+    // The question about the prototype chain comes last: with no room, `array_push` asks it.
+    if len >= object::rd_i32(cell, elems::CAPACITY) as u32 || shape::push_walks(rt, a) {
+        return None;
+    }
+    let store = Store {
+        cell,
+        doubles,
+        end: len,
+    };
+    store.put(rt, len, v);
+    object::wr(
+        &rt.heap,
+        object::cell(a),
+        object::arr::LENGTH,
+        int32_bits(len as i32 + 1),
+    );
+    Some(len + 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use core::marker::PhantomData;
+
+    use super::*;
+    use crate::tests::{config, isolate};
+    use crate::{Dispatch, Isolate};
+
+    /// A long move reads its hole guard once with no poll, and twice with polls, not once per
+    /// poll: `unshift` stays linear in the length.
+    #[test]
+    fn a_long_move_reads_its_guards_at_most_twice() {
+        let mut iso = isolate(config(Dispatch::DEFAULT, false));
+        let iso: &mut Isolate = &mut iso;
+        let mut cx = Cx::new(&mut iso.cx);
+        let rt: &Runtime = &iso.rt;
+        // 30 interrupt budgets in the second one.
+        for (len, want) in [(1_000, 1_000), (300_000, 600_000)] {
+            let a = object::new_array(rt, len as usize);
+            for i in 0..len {
+                assert!(object::array_set(rt, a, i, int32_bits(i as i32)));
+            }
+            let item = int32_bits(-1);
+            let items = Rest {
+                a0: &item,
+                len: 1,
+                _scope: PhantomData,
+            };
+            cx.cx.budget = interp::BUDGET;
+            let a: Local<'_, JsObject> = Local::from_bits(a);
+            guard::WORDS.set(0);
+            let r = cx.dense_replace(a, 0, 0, items);
+            assert_eq!(r, Ok(Some(u64::from(len) + 1)));
+            assert_eq!(guard::WORDS.get(), want, "{len} elements");
+            assert_eq!(object::array_get(a.bits(), 0), Some(item));
+            let last = int32_bits(len as i32 - 1);
+            assert_eq!(object::array_get(a.bits(), len), Some(last));
+        }
+    }
+
+    /// `unshift` into an empty Array makes the store that a store of element 0 makes: no chain of
+    /// stores for 1, 2 and 4 elements.
+    #[test]
+    fn the_first_store_of_a_move_has_the_usual_size() {
+        let mut iso = isolate(config(Dispatch::DEFAULT, false));
+        let iso: &mut Isolate = &mut iso;
+        let mut cx = Cx::new(&mut iso.cx);
+        let rt: &Runtime = &iso.rt;
+        for item in [int32_bits(-1), Value::double(0.5).to_bits(), UNDEFINED] {
+            let (a, b) = (object::new_array(rt, 0), object::new_array(rt, 0));
+            let items = Rest {
+                a0: &item,
+                len: 1,
+                _scope: PhantomData,
+            };
+            let o: Local<'_, JsObject> = Local::from_bits(a);
+            assert_eq!(cx.dense_replace(o, 0, 0, items), Ok(Some(1)));
+            assert!(object::array_set(rt, b, 0, item));
+            let room = |a: u64| Store::of(a).expect("a dense Array").capacity();
+            assert_eq!(room(a), room(b));
+        }
+    }
 }

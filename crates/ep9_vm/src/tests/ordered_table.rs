@@ -12,6 +12,7 @@
 //! | `weak_map_entries_are_ephemerons` | a value that reaches its own key, a cycle of two entries and a key1 -> value1 -> key2 chain (M4-P2 GC2: the fixpoint) |
 //! | `a_strong_key_slot_keeps_the_key` | the negative control: the same steps on a Map keep the key, so the weak test can fail |
 //! | `a_rehash_drops_dead_weak_entries` | a rehash of a weak table copies only live keys |
+//! | `a_table_filled_by_a_walk_has_the_size_of_single_inserts` | `reserve`, `fit`, `Cx::walk_reserve` and `Cx::walk_fit`: no table stays larger than growth by doubling makes it, and a walk over an Array starts with a small one |
 //! | `an_identity_hash_is_stable_hidden_and_not_an_address` | H12-Q1: stored once, flag bit 9, not listed, frozen objects too, the same sequence in two isolates |
 //! | `a_map_whose_table_slot_holds_another_cell_panics` and 3 more (SAFE-COLL-FORGE) | a table or index slot written by safe `Cx` calls: a panic in every build or a bounded walk, never a raw access outside the table |
 
@@ -529,6 +530,73 @@ fn a_rehash_drops_dead_weak_entries() {
         }
         rt.heap.drop_global(e.map);
     });
+}
+
+/// `Cx::walk_reserve` and `Cx::walk_fit` around the inserts of `new Set(array)` and
+/// `new Map(array)`: at the end the table has the size that the inserts alone give it, for each
+/// count of distinct keys; and at the start it has room for at most 256 of them, since a long
+/// Array can have few. `reserve` with the number of the keys (a Set into a Set) makes one table.
+#[test]
+fn a_table_filled_by_a_walk_has_the_size_of_single_inserts() {
+    let size = |o: u64| table::size_of_table(table::table_of(o));
+    let mut iso = isolate(config(Dispatch::DEFAULT, false));
+    let iso: &mut Isolate = &mut iso;
+    let mut cx = Cx::new(&mut iso.cx);
+    let rt: &Runtime = &iso.rt;
+    let ids = crate::WalkIds {
+        set_values: crate::BuiltinId::new(1, 0),
+        set_next: crate::BuiltinId::new(1, 1),
+        map_entries: crate::BuiltinId::new(1, 2),
+        map_next: crate::BuiltinId::new(1, 3),
+    };
+    for class in [ObjectClass::Set, ObjectClass::Map] {
+        for len in [0u32, 1, 4, 5, 8, 9, 100, 256, 257, 1_000, 5_000] {
+            for distinct in [1, 2, 4, 5, 60, 256, 300, 5_000] {
+                let a = object::new_array(rt, 0);
+                for i in 0..len {
+                    assert!(object::array_set(rt, a, i, num(f64::from(i % distinct))));
+                }
+                let a: Local<'_, JsObject> = Local::from_bits(a);
+                let what = format!("{} of {len}, {distinct} distinct", class.name());
+                let (one, all) = (new_collection(rt, class), new_collection(rt, class));
+                let o: Local<'_, JsObject> = Local::from_bits(all);
+                let mut walk = cx.walk(a, &ids).expect("a plain Array");
+                cx.walk_reserve(o, &walk);
+                let start = size(all);
+                assert!(
+                    start <= 56 + 8 * (128 + 256 * 3),
+                    "{what}: {start} at the start"
+                );
+                let mut kept = 0;
+                while let Some(v) = cx.walk_next(&mut walk).unwrap() {
+                    kept += usize::from(get(rt, all, v.bits()).is_none());
+                    cx.collection_set(o, class, v, v).unwrap();
+                    table::set(rt, one, v.bits(), v.bits()).unwrap();
+                }
+                cx.walk_fit(o);
+                assert_eq!(size(all), size(one), "{what}");
+                assert_eq!(table::live_count(table::table_of(all)), kept, "{what}");
+                let t = table::table_of(all);
+                for i in 0..kept {
+                    assert_eq!(table::key_at(t, i), num(i as f64), "{what}");
+                    assert_eq!(get(rt, all, num(i as f64)), Some(num(i as f64)), "{what}");
+                }
+                // The next insert finds its place.
+                table::set(rt, all, num(-1.0), UNDEFINED).unwrap();
+                assert!(get(rt, all, num(-1.0)).is_some(), "{what}");
+                // Room for exactly the distinct keys: no other table is made.
+                let exact = new_collection(rt, class);
+                table::reserve(rt, exact, kept);
+                let made = table::table_of(exact);
+                for i in 0..kept {
+                    table::set(rt, exact, num(i as f64), UNDEFINED).unwrap();
+                }
+                table::fit(rt, exact);
+                assert_eq!(table::table_of(exact), made, "{what}");
+                assert_eq!(size(exact), size(one), "{what}");
+            }
+        }
+    }
 }
 
 /// The identity hashes of `n` new objects in a new isolate (with extra allocations between
