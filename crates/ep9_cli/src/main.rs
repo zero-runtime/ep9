@@ -63,7 +63,7 @@ fn main() -> ExitCode {
         eprintln!("ep9: {msg}");
         return ExitCode::from(run::EXIT_USAGE);
     }
-    match exec_of(tier, opts.dispatch) {
+    match exec_of(tier, opts.facts_out.is_some(), opts.dispatch) {
         Ok(exec) => run::set_exec(exec),
         Err(msg) => {
             eprintln!("ep9: {msg}");
@@ -89,16 +89,30 @@ fn main() -> ExitCode {
 
 /// The execution options of a run with the T1 flags `tier` (W1-7): no flag gives the preset's
 /// own options, as `Isolate::new` used; a flag this build cannot run is an error (M-R6), never
-/// a silent T0 run. `dispatch` is the dispatch of the run's isolate: the T1 code form follows it.
+/// a silent T0 run. `facts`: the run writes its facts (`--facts-out`). `dispatch` is the dispatch
+/// of the run's isolate: the T1 code form follows it.
 fn exec_of(
     tier: args::Tier,
+    facts: bool,
     dispatch: ep9_vm::Dispatch,
 ) -> Result<ep9_vm::ExecOptions, &'static str> {
-    ep9_tier::exec_options_for(
+    let exec = ep9_tier::exec_options_for(
         ep9_vm::ExecOptions::default().preset(),
         tier.flags,
         dispatch,
-    )
+    )?;
+    Ok(needed_feedback(exec, tier.flags.on() || facts))
+}
+
+/// `exec` with no more type feedback than the run needs (MODES-D11): T0 runs its record hooks
+/// only if something reads the records, which is T1 or `--facts-out` (`read`). With no reader
+/// the run is as one of the jitless preset: `ics_only`.
+fn needed_feedback(exec: ep9_vm::ExecOptions, read: bool) -> ep9_vm::ExecOptions {
+    if read {
+        exec
+    } else {
+        exec.feedback(ep9_vm::Feedback::ICS_ONLY)
+    }
 }
 
 /// The process permit of a run with the T1 flags `tier` (doc 13 L-P): every producer of the
@@ -124,28 +138,32 @@ mod tests {
     }
 
     /// Default OFF (W1-7 done line 4): a run with no T1 flag gets `ExecOptions::default()`, the
-    /// options of `Isolate::new` before the flags. A T1 flag gives other options (a build with
-    /// T1) or an error (a build with no T1). It sets the permit that `main` gives a T1 flag
-    /// first (the one set of this test process).
+    /// options of `Isolate::new` before the flags, with `ics_only` feedback if it writes no facts
+    /// (`needed_feedback`). A T1 flag gives other options (a build with T1) or an error (a build
+    /// with no T1). It sets the permit that `main` gives a T1 flag first (the one set of this
+    /// test process).
     #[test]
     fn no_tier_flag_gives_the_default_options() {
         ep9_tier::set_permit(permit_of(tier_of(&["--force-tier=baseline", "x.js"])))
             .expect("the one set of this test process");
         let default = Ok(ep9_vm::ExecOptions::default());
+        let lean = default.map(|d| d.feedback(ep9_vm::Feedback::ICS_ONLY));
         for dispatch in ep9_vm::Dispatch::ALL.iter().copied() {
-            assert_eq!(exec_of(tier_of(&["x.js"]), dispatch), default);
-            assert_eq!(exec_of(args::Tier::default(), dispatch), default);
+            assert_eq!(exec_of(tier_of(&["x.js"]), false, dispatch), lean);
+            assert_eq!(exec_of(args::Tier::default(), false, dispatch), lean);
+            assert_eq!(exec_of(args::Tier::default(), true, dispatch), default);
         }
         for a in [
             &["--force-tier=baseline", "x.js"][..],
             &["--tier=baseline", "x.js"][..],
         ] {
             for dispatch in ep9_vm::Dispatch::ALL.iter().copied() {
-                assert_ne!(
-                    exec_of(tier_of(a), dispatch),
-                    default,
-                    "{a:?}, {dispatch:?}"
-                );
+                let exec = exec_of(tier_of(a), false, dispatch);
+                assert_ne!(exec, default, "{a:?}, {dispatch:?}");
+                // T1 reads the records.
+                if let Ok(exec) = exec {
+                    assert_eq!(exec.feedback_mode(), ep9_vm::Feedback::FULL);
+                }
             }
         }
     }
