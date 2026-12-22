@@ -174,7 +174,7 @@ fn do_call(cx: &mut Cx, fp: *mut u64, s: &CallSite, acc: u64) -> Res<u64> {
         if !runs_bytecode(fi) {
             if fi.slot.kind_byte() == crate::dispatch::LAZY {
                 // A1 EVAL-LAZY (`lazy_eval.rs`): a GC point as `count_call` below, before the
-                // receiver exists, so the receiver is made for the eager unit's function.
+                // receiver exists, so the receiver is made for the compiled function.
                 fi = crate::lazy_eval::resolve(cx, callee)?;
             }
             if !runs_bytecode(fi) {

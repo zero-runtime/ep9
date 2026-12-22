@@ -140,7 +140,7 @@ fn probe(path: &str, text: &str, runs: usize) {
     let mut times = Vec::with_capacity(runs);
     for _ in 0..runs {
         let mut u: CompiledUnit = decode_unit(&bytes).expect("the unit decodes");
-        u.source = Some(text.to_owned());
+        u.source = Some(text.into());
         let start = Instant::now();
         let v = verify(u);
         times.push(start.elapsed());

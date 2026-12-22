@@ -254,7 +254,7 @@ pub(crate) fn throw(cx: &mut Cx, fp: *mut u64, pc: *const u8, v: u64, rethrow: b
             .loaded_unit()
             .zip(fi.offset_of(pc).and_then(|o| fi.source_offset(o)))
             .map(|(u, offset)| Site {
-                unit: u.index,
+                unit: u.code,
                 offset,
             });
         rt.shared.throw_site.set(site);

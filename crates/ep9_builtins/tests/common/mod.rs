@@ -87,7 +87,9 @@ pub fn lazy_default(iso: &mut Isolate) {
             lazy_eval(&text, ctx, LazyMode::Auto)
         },
         compile_function: None,
+        compile_one: Some(ep9_frontend::compile_one),
         release: Some(ep9_frontend::release_kept),
+        thread_stack: Some(ep9_frontend::run_small_jobs_here),
     };
     static FORCE: LazyEvalHooks = LazyEvalHooks {
         compile_eval: |source, ctx| lazy_eval(source, ctx, LazyMode::Force),
@@ -98,7 +100,9 @@ pub fn lazy_default(iso: &mut Isolate) {
                 kind, params, body, o, mode,
             ))
         }),
+        compile_one: Some(ep9_frontend::compile_one),
         release: Some(ep9_frontend::release_kept),
+        thread_stack: Some(ep9_frontend::run_small_jobs_here),
     };
     let default = if in_lazy_force() {
         LazyEval::Force

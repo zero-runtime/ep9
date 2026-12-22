@@ -5,6 +5,7 @@
 //! worker thread start (worker.rs)  sp_entry = stack_address(); limit = sp_entry - (W - RED)
 //! inline entry (Stack::Inline)     the same line at the front-end entry; inline only if
 //!                                  limit >= low + RED, else the worker
+//! small job (LimitScope::small)     limit = sp_entry - SMALL_ROOM, here or on the worker
 //! each oxc parse (regex_check)     L1Config { limit }: at each recursion entry of the patched
 //!                                  oxc_parser (third_party/patches/oxc/0002), sp >= limit, else a
 //!                                  sticky stop --> ParserReturn::stack_limit_hit
@@ -19,6 +20,12 @@
 //!   production job), RED is `stack::RED`. The room above the limit is `W - RED` =
 //!   `stack::BUDGET_BYTES` on both paths, so the result does not depend on the caller's stack.
 //!   Within the budget the check never fires, and the caps decide (H23).
+//! - A small job has a text that the recognizer took (`recognize` R6), or one that it reads
+//!   first: its depth is far below the caps. It runs on the thread of the caller if the host has
+//!   said where that stack ends ([`run_small_jobs_here`]) and the room is there, so a function
+//!   that compiles at its first call needs no other thread. The limit is [`SMALL_ROOM`] below the
+//!   entry on both threads: the answer does not depend on the caller's stack. A stop is no error
+//!   of the text: it takes the full path.
 //! - The stop is sticky twice. oxc keeps its flag outside the checkpoint state (a rewind drops a
 //!   fatal error), and [`L1Config`] sets its limit to `usize::MAX` at the first stop, so after a
 //!   rewind every later site stops at once.
@@ -41,13 +48,23 @@ use oxc_parser::config::NoTokensLexerConfig;
 use oxc_parser::config::{ParserConfig, TokensLexerConfig};
 
 use crate::stack::{
-    PASS_PER_LEVEL, RED, REGEX_PER_GROUP, SAFETY_DEN, SAFETY_NUM, WORKER_STACK_BYTES,
+    PASS_PER_LEVEL, RED, REGEX_PER_GROUP, SAFETY_DEN, SAFETY_NUM, SMALL_ROOM, WORKER_STACK_BYTES,
 };
 use crate::worker::{self, SpawnError};
 
 thread_local! {
     /// The stack limit of this thread: 0 when none is set.
     static LIMIT: Cell<usize> = const { Cell::new(0) };
+    /// The lowest address of this thread's stack ([`run_small_jobs_here`]); 0: not known.
+    static STACK_LOW: Cell<usize> = const { Cell::new(0) };
+}
+
+/// The stack of this thread ends at the address `low` (`ep9_platform`'s
+/// `current_thread_stack_bounds`). The front end then compiles short lazy texts and single
+/// functions on this thread when they fit, not on its worker. A host calls it on the thread of
+/// an isolate; without the call every compile uses the worker.
+pub fn run_small_jobs_here(low: usize) {
+    STACK_LOW.set(low);
 }
 
 /// The stack pointer at the call site (the form of `ep9_platform::stack::stack_pointer`).
@@ -135,6 +152,21 @@ impl LimitScope {
     #[cfg(test)]
     pub(crate) fn of(stack_bytes: usize) -> Self {
         Self::set(thread_limit_at(stack_address(), stack_bytes))
+    }
+
+    /// The limit of a small job that starts here ([`SMALL_ROOM`]); on the worker, or in a job of
+    /// this thread, not below its limit.
+    pub(crate) fn small() -> Self {
+        let limit = stack_address().saturating_sub(SMALL_ROOM).max(1);
+        Self::set(limit.max(thread_limit()))
+    }
+
+    /// [`LimitScope::small`] for a job on the thread of an isolate. `None`: the job goes to the
+    /// worker, because the host did not say where the stack ends, or the room is not there.
+    pub(crate) fn small_here() -> Option<Self> {
+        let low = STACK_LOW.get();
+        let room = stack_address().checked_sub(low)?;
+        (low != 0 && room >= SMALL_ROOM + RED).then(Self::small)
     }
 
     /// Test only: a limit `room` bytes below this point, to reach the backstops of the passes on

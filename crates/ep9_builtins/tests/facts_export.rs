@@ -11,17 +11,20 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use ep9_bytecode::{UnitString, VerifiedUnit};
+use ep9_bytecode::{EvalContext, UnitString, VerifiedUnit};
 use ep9_facts::{
     Access, BinaryHint, BindingSet, ClosureCount, CompareHint, ElementsKind, FactSnapshot,
     FieldRep, ForInHint, FunctionRef, GlobalFacts, IcState, KeyRef, KeySet, KeyedFacts, KeyedHint,
     ObjectKind, PropAttrs, PropertyCase, PropertyFacts, ProtoRef, RecordFlags, ShapeDesc,
     ShapeFlags, SlotFacts, TypeSet, WellKnownSymbol,
 };
-use ep9_frontend::{CompileOptions, SourceOpts, Strictness};
+use ep9_frontend::{CompileOptions, LazyMode, SourceOpts, Strictness};
 use ep9_heap::HeapConfig;
 use ep9_vm::abi::export_facts;
-use ep9_vm::{ExecOptions, Feedback, Isolate, IsolateConfig};
+use ep9_vm::{
+    CompileFailure, CompileResult, CompilerHooks, ExecOptions, Feedback, Isolate, IsolateConfig,
+    LazyCompileResult, LazyEvalHooks, LazyUnit,
+};
 
 mod common;
 
@@ -374,6 +377,77 @@ if (j.constructor !== K || Object.getOwnPropertyDescriptor(K, "prototype").writa
             assert_eq!(proto("readK"), named("K"));
             assert_round_trip(&unit, &facts);
         }
+    });
+}
+
+/// The class of an eval text gives a shape the name of its constructor, if that is a function of a
+/// whole unit. A constructor that compiled alone (A1 EVAL-LAZY, `ep9_vm` `lazy_eval.rs`) is in a
+/// fragment: no unit file has one, so the shape has no name for it.
+#[test]
+fn a_class_of_a_fragment_has_no_name() {
+    fn failure(e: ep9_frontend::CodegenError) -> CompileFailure {
+        CompileFailure::Internal(e.to_string())
+    }
+    fn eager(text: &str, ctx: &EvalContext) -> CompileResult {
+        ep9_frontend::compile_eval(text, ctx, CompileOptions::default()).map_err(failure)
+    }
+    fn lazy(text: &str, ctx: &EvalContext) -> LazyCompileResult {
+        let o = CompileOptions::default();
+        let c = ep9_frontend::compile_eval_lazy(text, ctx, o, LazyMode::Force).map_err(failure)?;
+        Ok(LazyUnit {
+            unit: c.unit,
+            lazy: c.lazy,
+        })
+    }
+    static HOOKS: CompilerHooks = CompilerHooks {
+        compile_eval: eager,
+        compile_function: |_, _, _| Err(CompileFailure::Unsupported("Function()".into())),
+        compile_script: |_| Err(CompileFailure::Unsupported("scripts".into())),
+    };
+    static ALONE: LazyEvalHooks = LazyEvalHooks {
+        compile_eval: lazy,
+        compile_function: None,
+        compile_one: Some(ep9_frontend::compile_one),
+        release: None,
+        thread_stack: None,
+    };
+    static WHOLE: LazyEvalHooks = LazyEvalHooks {
+        compile_one: None,
+        ..ALONE
+    };
+    on_big_stack(|| {
+        let src = r#"
+var K = (0, eval)("(function (n) { return class K { constructor() { this.v = n } } })")(3);
+function read(o) { return o.v; }
+var k = new K(), sum = 0;
+for (var i = 0; i < 20; i++) sum += read(k);
+if (sum !== 60) throw new Error(sum);
+"#;
+        let proto = |hooks: Option<&'static LazyEvalHooks>| {
+            let unit = compile(src);
+            let mut iso = Isolate::new_with(
+                IsolateConfig {
+                    builtins: Some(&ep9_builtins::TABLE),
+                    compiler: Some(&HOOKS),
+                    feedback_threshold: 0,
+                    ..IsolateConfig::default()
+                },
+                ExecOptions::default().feedback(Feedback::FULL),
+            )
+            .expect("an isolate");
+            iso.set_lazy_eval_hooks(hooks);
+            let u = unit.clone();
+            iso.with_cx(|cx| cx.run_script(u, "facts.js").map(|_| ()))
+                .unwrap_or_else(|e| panic!("the script threw: {}", e.message));
+            let facts = export_facts(&iso, &unit.content_hash()).expect("the unit is loaded");
+            let cases = property_cases(&facts, function_named(&unit, "read"));
+            assert_eq!(cases.len(), 1, "{cases:?}");
+            cases[0].receiver.proto
+        };
+        let named = proto(None);
+        assert!(matches!(named, ProtoRef::FunctionPrototype(_)), "{named:?}");
+        assert_eq!(proto(Some(&WHOLE)), named);
+        assert_eq!(proto(Some(&ALONE)), ProtoRef::Unknown);
     });
 }
 

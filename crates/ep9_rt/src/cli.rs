@@ -85,8 +85,8 @@ options:
 {unit_dir}  --load-stats         print the counts of the compiles and the units to stderr, after the first
                        turn and at the end
   --lazy-eval <mode>   eval code compiles its inner functions at their first call: off, on
-                       (eval code of {lazy_kib} KiB or more whose top level makes no call) or force
-                       (all eval code and Function() bodies); default: {lazy_default}
+                       (eval code of {lazy_kib} KiB or more) or force (all eval code and
+                       Function() bodies); default: {lazy_default}
   -h, --help           print this text
 
 A file runs in node's format: .mjs an ES module, .cjs CommonJS, .js by the type field of the

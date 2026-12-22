@@ -2,7 +2,7 @@
 //! eval, `Function()` and run-time scripts reach it through these. A copy of the hooks of
 //! `crates/ep9_cli/src/run.rs` (`COMPILER`): the bare engine of `ep9 <file>` and the runtime of `ep9 run` each have one.
 
-use ep9_bytecode::{EvalContext, FunctionCtorKind};
+use ep9_bytecode::{EvalContext, FragmentUnit, FunctionCtorKind, FunctionRequest};
 use ep9_frontend::{
     CodegenError, CompileError, CompileOptions, LazyCompiled, LazyEval, LazyMode, SourceOpts,
     Strictness,
@@ -38,17 +38,22 @@ fn hook_compile_script(source: &str) -> CompileResult {
 
 /// The lazy hooks of `RuntimeOptions::lazy_eval` (A1 EVAL-LAZY); `None`: every eval and
 /// `Function()` unit is eager. A copy of `crates/ep9_cli/src/lazy.rs`.
-/// Each hook call is 1 string compile of `--load-stats`; the first call of a lazy unit is one more.
+/// Each hook call that gives a unit is 1 string compile of `--load-stats`: a lazy text, each
+/// function compiled alone at its first call, and the whole text compiled again.
 pub(crate) fn lazy_hooks(l: LazyEval) -> Option<&'static LazyEvalHooks> {
     static ON: LazyEvalHooks = LazyEvalHooks {
         compile_eval: hook_lazy_eval_auto,
         compile_function: None,
+        compile_one: Some(hook_one_function),
         release: Some(ep9_frontend::release_kept),
+        thread_stack: Some(ep9_frontend::run_small_jobs_here),
     };
     static FORCE: LazyEvalHooks = LazyEvalHooks {
         compile_eval: hook_lazy_eval_force,
         compile_function: Some(hook_lazy_function_force),
+        compile_one: Some(hook_one_function),
         release: Some(ep9_frontend::release_kept),
+        thread_stack: Some(ep9_frontend::run_small_jobs_here),
     };
     match l {
         LazyEval::Off => None,
@@ -84,6 +89,12 @@ fn hook_lazy_function_force(kind: FunctionCtorKind, params: &str, body: &str) ->
     let o = CompileOptions::default();
     let r = ep9_frontend::compile_function_ctor_lazy(kind, params, body, o, LazyMode::Force);
     lazy_result(r)
+}
+
+fn hook_one_function(request: &FunctionRequest<'_>) -> Option<FragmentUnit> {
+    let unit = ep9_frontend::compile_one(request)?;
+    load::count(Compile::Text);
+    Some(unit)
 }
 
 /// A front-end error as the VM's [`CompileFailure`] (the message without a position).

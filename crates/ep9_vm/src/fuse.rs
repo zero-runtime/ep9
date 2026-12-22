@@ -959,7 +959,7 @@ fn named(rt: &Runtime, r: &FunctionRef, f: u64) -> bool {
                 && fi.function_id == function
                 && fi
                     .loaded_unit()
-                    .is_some_and(|u| u.unit.content_hash() == unit)
+                    .is_some_and(|u| !u.is_fragment() && u.unit.content_hash() == unit)
         }
         FunctionRef::Builtin(bits) => {
             let id = BuiltinId::new(

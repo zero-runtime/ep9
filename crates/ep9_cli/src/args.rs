@@ -268,8 +268,8 @@ fn eval_recognizer(v: &str) -> Result<bool, String> {
 pub fn usage_text() -> String {
     let lazy = format!(
         "  --lazy-eval <mode>   eval code compiles its inner functions at their first call: off, on
-                       (eval code of {} KiB or more whose top level makes no call) or force
-                       (all eval code and Function() bodies); default: {}
+                       (eval code of {} KiB or more) or force (all eval code and
+                       Function() bodies); default: {}
   --eval-recognizer <on|off>  a lazy eval text whose functions one fast pass proves valid is
                        parsed without their bodies; default: on
 ",

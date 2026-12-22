@@ -198,7 +198,7 @@ pub fn export_facts(
     let mut ex = Exporter::new(rt);
     let units = rt.units.borrow();
     let mut target = None;
-    for u in units.iter() {
+    for u in units.iter().filter(|u| !u.is_fragment()) {
         if ex.unit_hash(u) == *unit_hash {
             target = Some(&**u);
             break;
@@ -503,8 +503,8 @@ impl<'a> Exporter<'a> {
     }
 
     /// The name of the FunctionInfo at address `addr`: `Js` for a unit function (but
-    /// function 0, which no closure has, H02), found by the address range of its unit's
-    /// dense info array (only that unit is hashed); `Builtin` for a table builtin
+    /// function 0, which no closure has, H02, and those of a fragment), found by the address range
+    /// of its unit's dense info array (only that unit is hashed); `Builtin` for a table builtin
     /// ([`Exporter::builtin_infos`]); else `None` (a host function, a stub, no info).
     fn target_at(&mut self, units: &[Box<LoadedUnit>], addr: usize) -> Option<FunctionRef> {
         let size = size_of::<FunctionInfo>();
@@ -516,7 +516,7 @@ impl<'a> Exporter<'a> {
             if off < size * u.infos.len() {
                 let f = (off % size == 0)
                     .then_some(off / size)
-                    .filter(|&f| f != 0)?;
+                    .filter(|&f| f != 0 && !u.is_fragment())?;
                 return Some(FunctionRef::Js {
                     unit: self.unit_hash(u),
                     function: f as u32,
@@ -980,8 +980,8 @@ impl<'a> Exporter<'a> {
             return None;
         }
         let unit = fi.loaded_unit()?;
-        // Function 0 (a unit's entry) has no closure (H02).
-        if fi.function_id == 0 {
+        // Function 0 (a unit's entry) has no closure (H02), and a fragment has no unit file.
+        if fi.function_id == 0 || unit.is_fragment() {
             return None;
         }
         Some(FunctionRef::Js {

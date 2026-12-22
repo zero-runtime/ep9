@@ -25,6 +25,7 @@ mod decode;
 mod disasm;
 mod eval_context;
 mod feedback;
+mod function_request;
 pub mod intern;
 mod opcodes;
 mod operand;
@@ -36,8 +37,8 @@ mod unit;
 mod verify;
 
 pub use builder::{
-    BuildError, BuilderScratch, FunctionBuilder, FunctionCode, FunctionMeta, IntoOperand, Label,
-    PendingOperand, RegisterMark, TextId, UnitBuilder, UnitOptions,
+    BLANK_NAME, BuildError, BuilderScratch, FunctionBuilder, FunctionCode, FunctionMeta,
+    IntoOperand, Label, PendingOperand, RegisterMark, TextId, UnitBuilder, UnitOptions,
 };
 pub use decode::{DecodeError, Instruction, Instructions, decode_at, read_operand};
 pub use disasm::{disassemble, disassemble_function, instruction_text};
@@ -45,6 +46,7 @@ pub use eval_context::{EVAL_EXT_BINDING, EvalContext, FunctionCtorKind};
 pub use feedback::{
     FeedbackSlotKind, RUNTIME_FUNCTIONS, RuntimeId, RuntimeInfo, TypeOfLiteral, runtime_table_text,
 };
+pub use function_request::{FragmentUnit, FunctionRequest, is_stub};
 pub use opcodes::{
     AccUse, MAX_INSTRUCTION_SIZE, MAX_OPERANDS, OPCODE_COUNT, OPCODES, Opcode, OpcodeFlags,
     OpcodeInfo, opcode_table_text,

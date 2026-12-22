@@ -28,7 +28,7 @@ pub(crate) fn check(
     program: &Program<'_>,
     sa: &ScopeAnalysis,
 ) -> Result<(), String> {
-    let expected = facts(program, sa);
+    let expected = facts(r, program, sa);
     for (i, f) in r.functions.iter().enumerate() {
         let free: Vec<&str> = r.free(text, f).collect();
         let found = Facts {
@@ -75,7 +75,7 @@ impl<'a> Visit<'a> for Bodies {
     }
 }
 
-fn facts(program: &Program<'_>, sa: &ScopeAnalysis) -> Vec<Facts> {
+fn facts(r: &Recognized, program: &Program<'_>, sa: &ScopeAnalysis) -> Vec<Facts> {
     let mut bodies = Bodies::default();
     bodies.visit_program(program);
     let functions = sa.functions();
@@ -95,7 +95,10 @@ fn facts(program: &Program<'_>, sa: &ScopeAnalysis) -> Vec<Facts> {
         );
         let skipped = !in_body && has_facts && !f.kind.is_synthetic();
         owner[i] = around;
-        if skipped && let Some(&(body_open, body_close, strict)) = bodies.0.get(&f.span.start) {
+        if skipped
+            && let Some(&(body_open, body_close, strict)) = bodies.0.get(&f.span.start)
+            && !r.is_eager(body_open)
+        {
             owner[i] = Some(out.len());
             out.push(Facts {
                 body_open,

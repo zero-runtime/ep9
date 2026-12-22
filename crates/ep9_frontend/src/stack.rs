@@ -93,6 +93,20 @@ pub(crate) const BUDGET_BYTES: usize = BASE
     ) / SAFETY_DEN
         * SAFETY_NUM;
 
+/// The stack of a job whose text the recognizer bounds (`recognize::MAX_NEST`,
+/// `recognize::MAX_HEIGHT`): the parse of [`SMALL_PARSE`] pre-scan units, and the passes over the
+/// highest AST that it takes. The parse has its checks (l1.rs); a stop there means the full path.
+pub(crate) const SMALL_ROOM: usize = BASE
+    + max(
+        SMALL_PARSE * PARSE_PER_UNIT,
+        crate::recognize::MAX_HEIGHT as usize * PASS_PER_LEVEL,
+    ) / SAFETY_DEN
+        * SAFETY_NUM;
+
+/// 4 for each recursion step of the recognizer: a step of its grammar is a statement or an
+/// expression in at most a few brackets.
+const SMALL_PARSE: usize = 800;
+
 /// Stack of the front-end worker thread: the budget and the red zone of layer 1 on top.
 pub(crate) const WORKER_STACK_BYTES: usize = BUDGET_BYTES + RED;
 
@@ -108,6 +122,8 @@ const _: () = {
     assert!(BUDGET_BYTES >= BASE + passes + passes / 2);
     assert!(BUDGET_BYTES + RED == WORKER_STACK_BYTES);
     assert!(WORKER_STACK_BYTES < CEILING);
+    // A small job must fit the 64 MiB of an isolate thread many times over.
+    assert!(SMALL_ROOM + RED <= 16 << 20);
 };
 
 /// The largest worker stack reservation: 512 MiB in debug (oxc debug frames are large, H01 B2),

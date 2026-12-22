@@ -106,6 +106,8 @@ mod to_bool;
 // A1 EVAL-LAZY: lazy eval units (`lazy_eval.rs`); after the list, so no cited line
 // above moves.
 mod eval_lazy;
+// Its stage 2, the functions that compile alone.
+mod eval_fragments;
 
 #[path = "../../../ep9_bytecode/tests/common/mod.rs"]
 pub(crate) mod common;

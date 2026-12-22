@@ -2478,7 +2478,7 @@ pub(crate) fn pushed_start(fi: &FunctionInfo) -> *const u8 {
 /// `argc` arguments to the scratch area above the top frame (the [`push_bound_args`] form,
 /// scanned by the GC), resolves `f` (a GC point: `arg` may read memory that the GC does not
 /// scan, or a dead frame above the scratch top that a tail call reads, so every value is read
-/// before the first write), then runs the eager unit's function with the copies. Not generic,
+/// before the first write), then runs the compiled function with the copies. Not generic,
 /// so `call_bytecode` has one more copy, not one per caller. (At the end of the file.)
 #[cold]
 #[inline(never)]

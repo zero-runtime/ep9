@@ -277,7 +277,7 @@ fn a_stale_snapshot_is_refused_whole() {
 
     // Another unit (one source byte differs) has another hash.
     let mut other = u.unit().clone();
-    other.source = Some(SOURCE.replace("x: 1", "x: 2"));
+    other.source = Some(SOURCE.replace("x: 1", "x: 2").into());
     assert_ne!(other.content_hash(), u.content_hash());
     assert_eq!(
         FactSnapshot::new(header_for(&u))

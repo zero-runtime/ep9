@@ -9,8 +9,8 @@
 //!   equal, each direct child of function 0 with the same meta, every other function a stub; on
 //!   hand texts of the shapes of the VM tests (closures, classes, generators, async, `with`,
 //!   direct eval, default and destructured parameters), indirect and direct.
-//! - Auto: H-CALL keeps a text whose function 0 calls eager (the texts are padded to
-//!   `LazyEval::MIN_TEXT`: Auto takes no shorter text).
+//! - Auto: a text whose function 0 calls is lazy if the recognizer takes it, else eager (H-CALL;
+//!   the texts are padded to `LazyEval::MIN_TEXT`: Auto takes no shorter text).
 //! - `Function()` with Force: the same checks; Auto is lazy too (function 0 makes no call).
 //! - Early errors: for each bad text, the eager and the lazy entry give the same error.
 
@@ -112,17 +112,23 @@ fn lazy_units_match_the_eager_units() {
     }
 }
 
-/// Auto: H-CALL keeps a text whose function 0 calls eager; the unit is then the eager unit.
+/// Auto: H-CALL keeps a text that calls at its top and that the recognizer does not take eager.
+/// So is a text whose one function is compiled with its call.
 #[test]
-fn auto_keeps_a_calling_top_level_eager() {
+fn auto_on_a_calling_top_level() {
     let ctx = indirect();
     for (src, stubs) in [
         ("function t() { return 1; }", true),
         ("(function () { return 1; })()", false),
-        ("function t() { return 1; } t();", false),
-        ("var o = { m() {} }; o.m();", false),
-        ("function C() {} new C();", false),
-        ("function t() {} for (var v of [1]) {}", false),
+        ("(function () { return function () {}; })()", true),
+        // The recognizer skips no arrow function.
+        ("(function () { return () => 1; })()", false),
+        ("function t() { return 1; } t();", true),
+        ("var o = { m() {} }; o.m();", true),
+        ("function C() {} new C();", true),
+        ("function t() {} for (var v of [1]) {}", true),
+        ("function t() {} eval('t()');", false),
+        ("async function t() {} t();", false),
         ("class S { static #x = 1; static { S.y = 2; } }", false),
         ("var f = () => 1;", true),
     ] {
@@ -135,6 +141,28 @@ fn auto_keeps_a_calling_top_level_eager() {
         } else {
             assert_eq!(u, e, "{src}: Auto with a call is the eager unit");
         }
+    }
+}
+
+/// Auto: a text of many tiny functions takes the full path, where H-CALL holds. With larger
+/// functions, or with fewer of them, it has a skeleton.
+#[test]
+fn auto_on_many_tiny_functions() {
+    let text = |count: usize, body: &str| -> String {
+        let one = |i| format!("function f{i}(a) {{ {body} }} out.push(f{i});\n");
+        (0..count).map(one).collect()
+    };
+    let large = "return a.first + a.second + a.third + a.fourth + a.fifth;";
+    for (src, stubs) in [
+        (text(300, "return a;"), false),
+        (text(300, large), true),
+        (text(200, "return a;"), true),
+    ] {
+        let (u, got) = lazy(&src, &indirect(), LazyMode::Auto).unwrap();
+        assert_eq!(got, stubs, "{}", &src[..80]);
+        assert!(lazy(&src, &indirect(), LazyMode::Force).unwrap().1);
+        let e = eager(&src, &indirect()).unwrap();
+        lazy_unit_matches(&u, &e).unwrap();
     }
 }
 

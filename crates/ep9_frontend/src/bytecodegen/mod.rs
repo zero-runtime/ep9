@@ -311,6 +311,8 @@ pub(crate) struct UnitCtx<'s> {
     /// The buffers of the function generators. A function takes them at its start and gives them
     /// back at its end ([`FnGen::finish`]), so the next one needs no new buffers.
     pub(crate) scratch: std::cell::Cell<Option<Box<regopt::Scratch>>>,
+    /// Where `source` starts in the source of the unit (wrapping; `one.rs`).
+    pub(crate) base: u32,
 }
 
 impl UnitCtx<'_> {
@@ -411,7 +413,7 @@ pub(crate) fn generate_unit(
     sa: &ScopeAnalysis,
     options: CompileOptions,
     regopt: regopt::Mode,
-    lazy: Option<LazyMode>,
+    lazy: Option<Lazy<'_>>,
 ) -> Result<(VerifiedUnit, bool), CodegenError> {
     let module = parsed.opts.goal() == Goal::Module;
     let code = if module {
@@ -435,6 +437,7 @@ pub(crate) fn generate_unit(
         source_texts: SourceTexts::of(parsed, sa),
         regopt,
         scratch: std::cell::Cell::new(None),
+        base: 0,
     };
     let mut cx = cx;
     cx.needs_entry_ctx = entry_contexts(sa, &cx.depth);
@@ -449,15 +452,15 @@ pub(crate) fn generate_unit(
             embed_source: options.embed_source,
         },
     );
-    cx.script_ctx_scope = add_scopes(&mut unit, sa, code);
+    cx.script_ctx_scope = add_scopes(&mut unit, sa, code, 0);
     cx.scratch.set(Some(regopt::Scratch::of_unit(&mut unit)));
 
     let mut done = vec![false; sa.functions().len()];
     let mut queue: VecDeque<Job<'_>> = VecDeque::new();
     queue.push_back(Job::Program);
     let mut stubs = false;
-    if let Some(mode) = lazy.filter(|_| sa.functions().len() > 1) {
-        stubs = lazy_unit::program_then_stubs(&cx, parsed, &mut unit, &mut queue, &mut done, mode)?;
+    if let Some(lazy) = lazy.filter(|_| sa.functions().len() > 1) {
+        stubs = lazy_unit::program_then_stubs(&cx, parsed, &mut unit, &mut queue, &mut done, lazy)?;
     }
     while let Some(job) = queue.pop_front() {
         let (id, code, jobs) = gen_job(&cx, parsed, job).map_err(|e| *e)?;
@@ -477,7 +480,7 @@ pub(crate) fn generate_unit(
             f.kind, f.span.start
         )));
     }
-    if let Some(scratch) = cx.scratch.take() {
+    if let Some(mut scratch) = cx.scratch.take() {
         scratch.give_back(&mut unit);
     }
     // ABI 5 section 5 (module.rs).
@@ -489,13 +492,23 @@ pub(crate) fn generate_unit(
     unit.finish().map_err(build_error).map(|unit| (unit, stubs))
 }
 
-fn gen_job<'a>(
+fn gen_job<'a>(cx: &UnitCtx<'_>, parsed: Parsed<'a>, job: Job<'a>) -> func::Gen<Generated<'a>> {
+    let meta = nameless_meta(cx, &job);
+    gen_with_meta(cx, parsed, job, meta)
+}
+
+/// A function's id, its code, and the functions that it makes.
+type Generated<'a> = (FunctionId, ep9_bytecode::FunctionCode, Vec<Job<'a>>);
+
+/// [`gen_job`] with the metadata `meta`.
+fn gen_with_meta<'a>(
     cx: &UnitCtx<'_>,
     parsed: Parsed<'a>,
     job: Job<'a>,
-) -> func::Gen<(FunctionId, ep9_bytecode::FunctionCode, Vec<Job<'a>>)> {
+    meta: FunctionMeta,
+) -> func::Gen<Generated<'a>> {
     let sa = cx.sa;
-    let (meta, name) = (nameless_meta(cx, &job), job.name());
+    let name = job.name();
     match job {
         Job::Program => {
             let info = &sa.functions()[0];
@@ -664,8 +677,8 @@ pub(crate) fn function_meta(
         name,
         parent: info.parent.map(|p| ep9_bytecode::FunctionId(p.0)),
         outer_scope: info.outer_scope.map(|s| cx.context_scope(s)),
-        source_start: source.start,
-        source_end: source.end,
+        source_start: source.start.wrapping_add(cx.base),
+        source_end: source.end.wrapping_add(cx.base),
         parameter_count,
         length,
     }
@@ -928,11 +941,13 @@ pub(crate) fn variable_mode(kind: BindingKind) -> VariableMode {
 /// (kind Function, outer scope 0); every later scope moves up by one, and the children of
 /// scope 0 get it as their outer scope. Scope 0 of a script lists the global declarations for
 /// `DeclareGlobals` and never has a context. Scope 0 of eval code (kind Eval) is an ordinary
-/// scope: its own context (`CreateEvalContext`) when it needs one.
+/// scope: its own context (`CreateEvalContext`) when it needs one. The unit has the first `from`
+/// scopes already (a fragment, `lazy_unit.rs`).
 fn add_scopes(
     unit: &mut UnitBuilder,
     sa: &ScopeAnalysis,
     code: CodeKind,
+    from: usize,
 ) -> Option<ep9_bytecode::ScopeId> {
     let slot = |&b: &BindingId| {
         let b = sa.binding(b);
@@ -949,7 +964,7 @@ fn add_scopes(
         sa.scopes().len() + usize::from(shifted),
         sa.functions().len(),
     );
-    for s in sa.scopes() {
+    for s in &sa.scopes()[from..] {
         let mut flags = ScopeFlags::default();
         if s.strict {
             flags = flags | ScopeFlags::STRICT;
@@ -1009,12 +1024,12 @@ mod key_once;
 
 // The register optimizer: every FnGen emits through it. Declared here, not with the modules at
 // the top, so that the ADR cites of the lines above keep their line numbers.
-mod regopt;
+pub(crate) mod regopt;
 
 // A1 EVAL-LAZY: the lazy unit of eval code (function 0 and stubs). Declared here for
 // the reason above.
 pub(crate) mod lazy_unit;
-pub(crate) use lazy_unit::{LazyEval, LazyMode};
+pub(crate) use lazy_unit::{Lazy, LazyEval, LazyMode};
 
 /// A fresh function builder with the named locals reserved, through the register optimizer
 /// unless the mode of the unit is [`regopt::Mode::Plain`] (`regopt.rs`).
@@ -1024,7 +1039,9 @@ pub(crate) fn new_builder(
     meta: FunctionMeta,
 ) -> regopt::Emitter {
     let scratch = cx.scratch.take().unwrap_or_default();
-    regopt::Emitter::with_scratch(meta, info.register_count, cx.regopt, scratch)
+    let mut b = regopt::Emitter::with_scratch(meta, info.register_count, cx.regopt, scratch);
+    b.set_base(cx.base);
+    b
 }
 
 /// Test only (LDAR-ELIDE): compile `source` once per mode from one scope analysis, and give the

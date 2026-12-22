@@ -222,7 +222,7 @@ fn resolve_private(cx: &mut Cx, fp: *mut u64, name: u64) -> Res<Binding> {
     });
     if let Some((u, depth)) = entry {
         let mut c = context(fp);
-        // `same_code`: also a context of a lazy unit's function 0 (A1 EVAL-LAZY).
+        // `same_code`: also a context that a function of another unit of the code made.
         while is_context(c) && object::context_scope(c).0.same_code(u) {
             poll(cx)?;
             c = object::context_previous(c);

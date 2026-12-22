@@ -16,7 +16,10 @@
 //!
 //! A **skipped body** is the body of a function that is no arrow function and stands in no other
 //! skipped body: every function of the top level, also in arrow functions, parameter lists and
-//! computed keys there, and every member of a class or object literal there.
+//! computed keys there, and every member of a class or object literal there. An **eager** body is
+//! none, but the functions right in it can have one: the body of a function literal that is
+//! probably called at once (after a `(` or an operator like `!`, or an argument of a call of
+//! such a literal; V8 has the same hints), and of the function that [`recognize_one`] is about.
 //!
 //! | # | Rule | Why |
 //! |---|---|---|
@@ -37,7 +40,6 @@ use oxc_allocator::Allocator;
 
 use self::lex::{ArrowScan, Lexer};
 use self::names::{NameId, Names};
-use crate::bytecodegen::LazyMode;
 
 mod expr;
 mod lex;
@@ -80,7 +82,7 @@ const MAX_NEST: u32 = 200;
 /// The highest bound of the AST height that is accepted. Each recursion step counts
 /// [`STEP_HEIGHT`], each operator, call and member access of a chain 1. `AST_CAP` of the full path
 /// is 10 times larger.
-const MAX_HEIGHT: u32 = 2_000;
+pub(crate) const MAX_HEIGHT: u32 = 2_000;
 
 /// AST levels of one recursion step. The longest way from one step to the next has 6 levels
 /// (expression, class, class body, method, function, function body).
@@ -116,11 +118,20 @@ pub(crate) struct FnFacts {
 pub(crate) struct Recognized {
     /// In the order of the text, which is the order in which the scope pass meets them.
     pub(crate) functions: Vec<FnFacts>,
+    /// The functions that compile together with the code around them, in the order of the text:
+    /// the `{` of an eager body, or the start of an arrow function.
+    pub(crate) eager: Vec<u32>,
     /// All lists of free names, back to back: where the text has the name, and its length.
     free: Vec<(u32, u32)>,
 }
 
 impl Recognized {
+    /// Whether the function whose body starts at `at` (an arrow function: that starts at `at`)
+    /// compiles together with the code around it.
+    pub(crate) fn is_eager(&self, at: u32) -> bool {
+        self.eager.binary_search(&at).is_ok()
+    }
+
     /// The free names of `f`, each one once.
     fn free<'t>(&'t self, text: &'t str, f: &FnFacts) -> impl Iterator<Item = &'t str> + use<'t> {
         self.free[f.free.start as usize..f.free.end as usize]
@@ -136,20 +147,33 @@ pub(crate) struct Skipped<'t> {
     pub(crate) text: &'t str,
     facts: &'t Recognized,
     next: Cell<usize>,
+    /// The first fact that is not taken.
+    end: usize,
 }
 
 impl<'t> Skipped<'t> {
     pub(crate) fn new(text: &'t str, facts: &'t Recognized) -> Self {
+        Self::part(text, facts, 0..u32::MAX)
+    }
+
+    /// The bodies in the range `part` of the text: the scope pass sees that part of the AST only.
+    pub(crate) fn part(text: &'t str, facts: &'t Recognized, part: core::ops::Range<u32>) -> Self {
+        let before = |at: u32| facts.functions.partition_point(|f| f.body_open < at);
         Self {
             text,
             facts,
-            next: Cell::new(0),
+            next: Cell::new(before(part.start)),
+            end: before(part.end),
         }
     }
 
-    /// The facts of the body whose `{` is at `body_open`. `None`: the AST has another order of
-    /// bodies than the text, so [`Skipped::all_taken`] is false from then on.
+    /// The facts of the body whose `{` is at `body_open`. `None`: an eager body, or the AST has
+    /// another order of bodies than the text, and then [`Skipped::all_taken`] is false from then
+    /// on.
     pub(crate) fn take(&self, body_open: u32) -> Option<&'t FnFacts> {
+        if self.facts.is_eager(body_open) {
+            return None;
+        }
         let f = self.facts.functions.get(self.next.get());
         let f = f.filter(|f| f.body_open == body_open);
         self.next.set(f.map_or(usize::MAX, |_| self.next.get() + 1));
@@ -163,7 +187,7 @@ impl<'t> Skipped<'t> {
 
     /// Each body of the text was taken, and no other one was asked for.
     pub(crate) fn all_taken(&self) -> bool {
-        self.next.get() == self.facts.functions.len()
+        self.next.get() == self.end
     }
 }
 
@@ -221,8 +245,6 @@ pub(crate) enum Reason {
     Work,
     HashProbe,
     Stack,
-    /// `Auto`: function 0 holds a call, so the unit is eager (H-CALL, `lazy_unit.rs`).
-    Call,
 }
 
 /// The text takes the full path.
@@ -252,8 +274,8 @@ struct Context {
     super_call: bool,
     in_loop: bool,
     in_switch: bool,
-    /// The code is function 0's own and the mode is `Auto`: a call stops the parser.
-    stop_at_call: bool,
+    /// The code compiles with the unit: a hint counts here ([`Recognized::eager`]).
+    compiled: bool,
     /// The labels of this function start here in [`Parser::labels`].
     labels: u32,
     /// [`FnFacts::uses`] of the nearest function that is no arrow function.
@@ -274,12 +296,20 @@ struct Parser<'s> {
     labels: Vec<Label>,
     /// Inside a skipped body.
     skipping: bool,
+    /// A function whose first token is before this offset is the one of [`recognize_one`], or
+    /// stands around it.
+    goal: u32,
+    /// The function literal that starts here is probably called at once.
+    hint: u32,
+    /// The last primary expression was such a literal.
+    hinted: bool,
     /// The open parameter list names one parameter twice.
     repeats: bool,
     nest: u32,
     /// An upper bound of the AST height of what the open recursion step has parsed.
     height: u32,
     functions: Vec<FnFacts>,
+    eager: Vec<u32>,
     free: Vec<NameId>,
     text: &'s str,
     /// For the regex literals.
@@ -289,14 +319,24 @@ struct Parser<'s> {
 }
 
 /// Proves the function bodies of the eval text `text` valid and gives the facts of the skipped
-/// ones. `mode`: with [`LazyMode::Auto`] a call at the top level ends it at once.
+/// ones.
 ///
 /// Run it on a thread with a stack limit (`l1.rs`): the front-end worker.
 ///
 /// # Errors
 ///
 /// [`NotSure`]: the text has an error, or something that the recognizer does not know.
-pub(crate) fn recognize(text: &str, mode: LazyMode) -> Result<Recognized, NotSure> {
+pub(crate) fn recognize(text: &str) -> Result<Recognized, NotSure> {
+    recognize_one(text, 0)
+}
+
+/// [`recognize`] for a text around one function that is to compile (`one.rs`): each function,
+/// method or class constructor (by its class) that starts before `goal` has an eager body.
+///
+/// # Errors
+///
+/// As [`recognize`].
+pub(crate) fn recognize_one(text: &str, goal: u32) -> Result<Recognized, NotSure> {
     if text.len() > (u32::MAX / 4) as usize {
         return Err(NotSure {
             why: Reason::Work,
@@ -316,16 +356,20 @@ pub(crate) fn recognize(text: &str, mode: LazyMode) -> Result<Recognized, NotSur
             super_call: false,
             in_loop: false,
             in_switch: false,
-            stop_at_call: mode == LazyMode::Auto,
+            compiled: true,
             labels: 0,
             uses: 0,
         },
         labels: Vec::new(),
         skipping: false,
+        goal,
+        hint: u32::MAX,
+        hinted: false,
         repeats: false,
         nest: 0,
         height: 0,
         functions: Vec::new(),
+        eager: Vec::new(),
         free: Vec::new(),
         text,
         arena: None,
@@ -338,6 +382,7 @@ pub(crate) fn recognize(text: &str, mode: LazyMode) -> Result<Recognized, NotSur
             Ok(Recognized {
                 free: p.free.iter().map(|&n| names.range(n)).collect(),
                 functions: p.functions,
+                eager: p.eager,
             })
         }
         Err(Stop) => {
@@ -381,6 +426,12 @@ impl Parser<'_> {
             Ok(x) => Ok(x),
             Err(why) => self.fail(why),
         }
+    }
+
+    /// The body of the function literal that starts at `start` is eager.
+    #[inline]
+    fn is_eager(&self, start: u32) -> bool {
+        !self.skipping && (start < self.goal || (start == self.hint && self.cx.compiled))
     }
 
     #[inline(always)]

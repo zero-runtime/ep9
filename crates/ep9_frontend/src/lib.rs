@@ -636,12 +636,15 @@ pub mod lazy;
 // default. Here for the same reason.
 pub use bytecodegen::lazy_unit::{LazyEval, LazyMode, lazy_unit_matches};
 pub use eval::{LazyCompiled, compile_eval_lazy};
+mod one;
 pub use function_ctor::compile_function_ctor_lazy;
+pub use one::compile_one;
 // A2 PREPARSE: the kept parse state of the newest lazy eval text.
 mod keep;
 pub use keep::{KeepCounts, keep_counts, release_kept};
 // H04, the pre-parser: the recognizer of eval texts, and the skeleton text that oxc parses.
 mod recognize;
+pub use l1::run_small_jobs_here;
 pub use recognize::set_eval_recognizer;
 #[cfg(test)]
 mod probe;

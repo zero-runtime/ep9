@@ -94,6 +94,9 @@ pub(crate) struct EvalPrologue {
 /// and dispatch slots point into it.
 pub(crate) struct LoadedUnit {
     pub index: u32,
+    /// (A1 EVAL-LAZY, `lazy_eval.rs` Z6) The index of the unit that stands for the code of this
+    /// one: the lazy unit, for a unit that holds a part or all of the same eval code; else its own.
+    pub code: u32,
     pub file: String,
     pub unit: VerifiedUnit,
     pub infos: Box<[FunctionInfo]>,
@@ -110,20 +113,19 @@ pub(crate) struct LoadedUnit {
     pub eval_prologue: OnceCell<EvalPrologue>,
     /// The ScriptOrModule of a `CodeKind::Eval` unit (eval code, `Function()`) for `import()` in
     /// it and its functions (`module::EvalReferrer`); set before the push. Else `None`.
-    pub script_or_module: Option<crate::module::EvalReferrer>,
+    pub script_or_module: Option<std::rc::Rc<crate::module::EvalReferrer>>,
     /// Lone surrogates of the source ([`LoneUnit`] names the units); set after the push.
     pub lone: OnceCell<std::rc::Rc<[LoneUnit]>>,
-    /// The unit strings, then the constant pool of each function, in function id order: one
-    /// strong root range.
+    /// The first `names` unit strings, then the constant pool of each function, in function id
+    /// order: one strong root range.
     slots: Box<[Slot]>,
+    /// The unit strings with a slot: all, or the ones that the code of a fragment reads
+    /// ([`names_read`]).
+    names: usize,
     lines: OnceCell<LineTable>,
-    /// (A1 EVAL-LAZY) The record of a lazy eval unit (its functions other than 0
-    /// are stubs with the `LAZY` slot kind, `lazy_eval.rs`); set once, at the load.
+    /// (A1 EVAL-LAZY) The record of a lazy eval unit or of a fragment of one (they have stubs
+    /// with the `LAZY` slot kind, `lazy_eval.rs`); set once, at the load.
     pub lazy: OnceCell<Box<crate::lazy_eval::LazyRecord>>,
-    /// (A1 EVAL-LAZY) For the eager unit of a lazy eval unit: the lazy unit's index.
-    /// Contexts that the lazy unit's function 0 made are the eval code's own contexts for the
-    /// eager unit's functions ([`LoadedUnit::same_code`]).
-    pub lazy_twin: Option<u32>,
 }
 
 impl LoadedUnit {
@@ -135,12 +137,37 @@ impl LoadedUnit {
     ///                                  ^ FunctionInfo::consts    ^
     /// ```
     pub fn load(rt: &Runtime, unit: VerifiedUnit, file: String, index: u32) -> Box<LoadedUnit> {
+        let names = unit.strings.len();
+        Self::load_names(rt, unit, file, index, names)
+    }
+
+    /// [`LoadedUnit::load`] of a fragment (`lazy_eval.rs`): only the names that its code reads
+    /// become atoms ([`names_read`]).
+    pub fn load_fragment(
+        rt: &Runtime,
+        unit: VerifiedUnit,
+        file: String,
+        index: u32,
+    ) -> Box<LoadedUnit> {
+        let names = names_read(&unit);
+        Self::load_names(rt, unit, file, index, names)
+    }
+
+    fn load_names(
+        rt: &Runtime,
+        unit: VerifiedUnit,
+        file: String,
+        index: u32,
+        names: usize,
+    ) -> Box<LoadedUnit> {
         let constants: usize = unit.functions.iter().map(|f| f.constants.len()).sum();
         let feedback = UnitFeedback::new(rt, unit.functions.len());
         let mut lu = Box::new(LoadedUnit {
             index,
+            code: index,
             file,
-            slots: (0..unit.strings.len() + constants)
+            names,
+            slots: (0..names + constants)
                 .map(|_| Slot::new(Value::UNDEFINED))
                 .collect(),
             unit,
@@ -154,7 +181,6 @@ impl LoadedUnit {
             lone: OnceCell::new(),
             lines: OnceCell::new(),
             lazy: OnceCell::new(),
-            lazy_twin: None,
         });
         // SAFETY: the slice lives in a box that the LoadedUnit owns. LoadedUnit has no Drop and
         // nothing removes this range or replaces the box. The Runtime keeps every LoadedUnit
@@ -167,14 +193,14 @@ impl LoadedUnit {
         }
         // Every unit string is an atom (H19): one cell per text in the isolate, so a name
         // from two units, or from a unit and ToPropertyKey, is one key (bits compare).
-        for (i, s) in lu.unit.strings.iter().enumerate() {
+        for (i, s) in lu.unit.strings[..names].iter().enumerate() {
             let b = match s {
                 ep9_bytecode::UnitString::Latin1(b) => atoms::intern_latin1(rt, b),
                 ep9_bytecode::UnitString::Utf16(u) => atoms::intern_utf16(rt, u),
             };
             lu.slots[i].init(val(b));
         }
-        let mut pool = lu.unit.strings.len();
+        let mut pool = names;
         for f in &lu.unit.functions {
             for (k, c) in f.constants.iter().enumerate() {
                 let b = match c {
@@ -203,7 +229,7 @@ impl LoadedUnit {
         // be frozen and lose its permission at the first one (Miri, Tree Borrows).
         // `object::context_scope` later makes a `&LoadedUnit` from it.
         let unit_ptr: *const LoadedUnit = &raw const *lu;
-        let mut pool = lu.unit.strings.len();
+        let mut pool = names;
         let infos: Box<[FunctionInfo]> = lu
             .unit
             .functions
@@ -251,7 +277,7 @@ impl LoadedUnit {
 
     /// The heap string for unit string `id`.
     pub fn string(&self, id: usize) -> u64 {
-        self.slots[..self.unit.strings.len()][id].bits()
+        self.slots[..self.names][id].bits()
     }
 
     /// 1-based line and UTF-16 column of a UTF-8 source offset, if the unit embeds source.
@@ -285,15 +311,59 @@ impl LoadedUnit {
 }
 
 impl LoadedUnit {
-    /// (A1 EVAL-LAZY) Whether `self` and `other` are the same eval code: the same
-    /// unit, or a lazy unit and its eager unit (`lazy_twin`). The private-name walks
+    /// (A1 EVAL-LAZY) Whether `self` and `other` are the same eval code: the same unit, or 2 of
+    /// a lazy unit, its fragments and its eager unit ([`LoadedUnit::code`]). The private-name walks
     /// (`slow/lookup.rs` `resolve_private`, `slow/eval.rs` `private_environment`) use it: a
-    /// function of the eager unit runs in contexts that the lazy unit's function 0 made.
+    /// function of one of them runs in contexts that functions of the others made.
     pub fn same_code(&self, other: &LoadedUnit) -> bool {
-        self.index == other.index
-            || self.lazy_twin == Some(other.index)
-            || other.lazy_twin == Some(self.index)
+        self.code == other.code
     }
+
+    /// (A1 EVAL-LAZY) Whether this is a fragment of a lazy eval unit. No unit file has one, so
+    /// no fact snapshot names its functions, and nobody hashes its content (it has the whole
+    /// text of the eval code).
+    pub fn is_fragment(&self) -> bool {
+        self.lazy.get().is_some_and(|r| r.is_fragment())
+    }
+}
+
+/// The number of strings of the fragment `unit`, from the first one, that hold every string that
+/// its code can read: the constants, the function names, and the slot names of the scopes from
+/// function 1 on. The names of the scopes around function 1 are for the front end and for the
+/// checks at the load: at run time, a name of an outer scope is read through a context, and that
+/// is a context of the unit whose function made it (`object::context_scope`). `UnitBuilder` puts
+/// the strings that only these scopes have at the end of the table.
+fn names_read(unit: &ep9_bytecode::CompiledUnit) -> usize {
+    let mut names = 0;
+    let mut read = |id: ep9_bytecode::StringId| names = names.max(id.index() + 1);
+    for f in &unit.functions {
+        f.name.into_iter().for_each(&mut read);
+        for c in &f.constants {
+            match c {
+                Constant::String(id) => read(*id),
+                Constant::TemplateObject(strings) => {
+                    for &(raw, cooked) in strings {
+                        read(raw);
+                        cooked.into_iter().for_each(&mut read);
+                    }
+                }
+                // Strings of a boilerplate are constants of their own.
+                Constant::ArrayBoilerplate(_) | Constant::ObjectBoilerplate(_) => {}
+                Constant::Number(_)
+                | Constant::BigInt(_)
+                | Constant::Function(_)
+                | Constant::Scope(_)
+                | Constant::JumpTable(_)
+                | Constant::Oddball(_) => {}
+            }
+        }
+    }
+    let outer = unit.functions.get(1).and_then(|f| f.outer_scope);
+    let first = outer.map_or(0, |s| s.index() + 1);
+    for slot in unit.scopes[first..].iter().flat_map(|s| &s.slots) {
+        read(slot.name);
+    }
+    names
 }
 
 /// (SHIM-TOSTRING; 07-runtime.md §7, the VM part; H05-Q3) One lone surrogate of the JS string

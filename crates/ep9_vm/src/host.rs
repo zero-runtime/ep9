@@ -293,10 +293,10 @@ impl Isolate {
     /// (`None`: every unit is eager), because `ep9_vm` links no front end: a host that wants
     /// the engine default sets the hooks of `ep9_frontend::LazyEval::DEFAULT`. With hooks,
     /// eval code and (with `compile_function`) `Function()` texts compile through them; a unit
-    /// they mark `lazy` runs function 0, and each closure it made compiles the same input with
-    /// the eager hook of
-    /// [`IsolateConfig::compiler`](crate::IsolateConfig::compiler) at its first call (the
-    /// errors of that compile are thrown at each call of such a closure). A text whose shim
+    /// they mark `lazy` runs function 0, and each closure it made gets its code at its first
+    /// call: its function alone (`compile_one`), or the same input compiled whole with the eager
+    /// hook of [`IsolateConfig::compiler`](crate::IsolateConfig::compiler) (the errors of that
+    /// compile are thrown at each call of such a closure). A text whose shim
     /// form holds U+FDD0 always takes the eager hook. Replaces the hooks set before.
     pub fn set_lazy_eval_hooks(&mut self, hooks: Option<&'static LazyEvalHooks>) {
         let id = self.rt.id;
@@ -310,6 +310,11 @@ impl Isolate {
             heap.remove_root(source);
         }
         let Some(hooks) = hooks else { return };
+        if let Some(thread_stack) = hooks.thread_stack
+            && let Ok(bounds) = ep9_platform::current_thread_stack_bounds()
+        {
+            thread_stack(bounds.low);
+        }
         let entry = LazyEntry {
             id,
             alive: Rc::downgrade(&self.rt.shared),

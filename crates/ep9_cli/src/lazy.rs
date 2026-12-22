@@ -12,10 +12,13 @@
 //! `run.rs` sets them for `ep9 <file>`; `reprl.rs` wraps each one, so that an internal error or
 //! a difference between the lazy and the eager unit ends the fuzz child.
 //!
-//! Each hook call is 1 string compile of `--load-stats`, as in `units.rs` (`COMPILER`): the first
-//! call of a lazy unit compiles its text again, with the eager hook, so it counts as one more.
+//! Both modes compile one function of eval code at its first call (`compile_one`), or the whole
+//! text again with the eager hook.
+//!
+//! Each hook call that gives a unit is 1 string compile of `--load-stats`, as in `units.rs`
+//! (`COMPILER`): a lazy text, each function compiled alone, and the whole text again.
 
-use ep9_bytecode::{EvalContext, FunctionCtorKind};
+use ep9_bytecode::{EvalContext, FragmentUnit, FunctionCtorKind, FunctionRequest};
 use ep9_frontend::{CodegenError, CompileOptions, LazyCompiled, LazyEval, LazyMode};
 use ep9_rt::load::{self, Compile};
 use ep9_vm::{LazyCompileResult, LazyEvalHooks, LazyUnit};
@@ -34,13 +37,17 @@ pub(crate) fn hooks(l: LazyEval) -> Option<&'static LazyEvalHooks> {
 static ON: LazyEvalHooks = LazyEvalHooks {
     compile_eval: eval_auto,
     compile_function: None,
+    compile_one: Some(one_function),
     release: Some(ep9_frontend::release_kept),
+    thread_stack: Some(ep9_frontend::run_small_jobs_here),
 };
 
 static FORCE: LazyEvalHooks = LazyEvalHooks {
     compile_eval: eval_force,
     compile_function: Some(function_force),
+    compile_one: Some(one_function),
     release: Some(ep9_frontend::release_kept),
+    thread_stack: Some(ep9_frontend::run_small_jobs_here),
 };
 
 fn lazy_result(r: Result<LazyCompiled, CodegenError>) -> LazyCompileResult {
@@ -84,13 +91,20 @@ pub(crate) fn function_force(
     lazy_result(r)
 }
 
+/// One function of a lazy eval unit, at its first call.
+pub(crate) fn one_function(request: &FunctionRequest<'_>) -> Option<FragmentUnit> {
+    let unit = ep9_frontend::compile_one(request)?;
+    load::count(Compile::Text);
+    Some(unit)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     /// Each value has the hooks of its modes (`LazyEval::eval_mode`, `function_mode`), and the
-    /// hooks give a lazy unit for a text with an inner function. `on` keeps a text whose top
-    /// level calls eager (mode Auto); `force` does not.
+    /// hooks give a lazy unit for a text with an inner function. `on` keeps a text eager whose top
+    /// level calls and that the recognizer does not take (mode Auto); `force` does not.
     #[test]
     fn each_value_has_the_hooks_of_its_modes() {
         let ctx = EvalContext::default();
@@ -106,8 +120,9 @@ mod tests {
             };
             assert!(lazy("function f() { return 1 }"), "{l:?}");
             assert!(!lazy("1 + 2"), "{l:?}");
+            assert!(lazy("function f() { return 1 } f()"), "{l:?}");
             assert_eq!(
-                lazy("function f() { return 1 } f()"),
+                lazy("function f() { eval('') } f()"),
                 l.eval_mode() == Some(LazyMode::Force),
                 "{l:?}"
             );

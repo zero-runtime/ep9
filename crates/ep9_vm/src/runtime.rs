@@ -173,7 +173,8 @@ impl ErrorKind {
     }
 }
 
-/// Where a throw happened: unit index and UTF-8 source offset.
+/// Where a throw happened: unit index and UTF-8 source offset. The unit is the one that stands for
+/// the code (`LoadedUnit::code`), so all units of one eval code share its line table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Site {
     pub unit: u32,

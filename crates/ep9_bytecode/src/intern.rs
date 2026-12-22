@@ -170,6 +170,19 @@ impl StringPool {
         &self.list[id as usize]
     }
 
+    /// Drops every string and keeps the buffers.
+    pub(crate) fn clear(&mut self) {
+        self.list.clear();
+        self.hashes.clear();
+        self.table.clear();
+    }
+
+    /// Moves the string `id` out: only [`StringPool::clear`] may follow for its id.
+    pub(crate) fn take(&mut self, id: u32) -> UnitString {
+        let empty = UnitString::Latin1(Box::default());
+        std::mem::replace(&mut self.list[id as usize], empty)
+    }
+
     pub(crate) fn into_strings(self) -> Vec<UnitString> {
         self.list
     }

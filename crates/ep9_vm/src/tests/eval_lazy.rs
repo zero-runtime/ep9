@@ -18,9 +18,9 @@
 use std::cell::Cell;
 
 use ep9_bytecode::{
-    CodeKind, EvalContext, FunctionBuilder, FunctionCtorKind, FunctionId, FunctionMeta,
-    HandlerKind, ScopeFlags, ScopeId, ScopeKind, UnitBuilder, UnitOptions, VariableMode,
-    VerifiedUnit,
+    CodeKind, EvalContext, FragmentUnit, FunctionBuilder, FunctionCtorKind, FunctionId,
+    FunctionMeta, FunctionRequest, HandlerKind, ScopeFlags, ScopeId, ScopeKind, UnitBuilder,
+    UnitOptions, VariableMode, VerifiedUnit,
 };
 
 use super::{Asm, Run, config, isolate, meta, on_big_stack, opts, take_output, unit};
@@ -273,6 +273,14 @@ fn lazy_function(kind: FunctionCtorKind, params: &str, body: &str) -> LazyCompil
     }
 }
 
+/// Never an answer (the tests of the fragments: `eval_fragments.rs`), and never a question about a
+/// `Function()` unit: it has the text of an eval, but not its bindings.
+fn not_for_function(request: &FunctionRequest<'_>) -> Option<FragmentUnit> {
+    let text = request.unit.source.as_deref().unwrap();
+    assert!(!text.starts_with("(function anonymous("));
+    None
+}
+
 static HOOKS: CompilerHooks = CompilerHooks {
     compile_eval: hook_eval,
     compile_function: hook_function,
@@ -282,7 +290,9 @@ static HOOKS: CompilerHooks = CompilerHooks {
 static LAZY_HOOKS: LazyEvalHooks = LazyEvalHooks {
     compile_eval: lazy_eval,
     compile_function: Some(lazy_function),
+    compile_one: Some(not_for_function),
     release: Some(|| RELEASED.set(RELEASED.get() + 1)),
+    thread_stack: None,
 };
 
 /// What a run gave: the run, the Rust-side lines, the eager and the lazy compiles.
@@ -393,7 +403,7 @@ fn try_print(s: &mut Asm, body: impl FnOnce(&mut Asm)) {
 }
 
 /// The value of `r` as text, or `threw <ToString of the error>` (the exception is taken).
-fn shown<'s>(cx: &mut crate::Cx<'s>, r: crate::JsResult<Local<'s>>) -> String {
+pub(super) fn shown<'s>(cx: &mut crate::Cx<'s>, r: crate::JsResult<Local<'s>>) -> String {
     match r {
         Ok(v) => cx.display(v),
         Err(t) => {
@@ -493,7 +503,7 @@ fn calls_from_rust_run_the_eager_function() {
 /// frames of the later call, so no stale slot of it lies in a frame that the conservative scan
 /// reads at that call's GC points.
 #[inline(never)]
-fn objects_only_rust_memory_holds(cx: &mut crate::Cx<'_>, n: i32) -> Vec<u64> {
+pub(super) fn objects_only_rust_memory_holds(cx: &mut crate::Cx<'_>, n: i32) -> Vec<u64> {
     let pad = [0u8; 1 << 20];
     std::hint::black_box(&pad);
     make_objects(cx, n)
@@ -765,12 +775,36 @@ fn function_ctor_with_a_lazy_hook() {
     assert_eq!((eager, lazy), (1, 1));
 }
 
+/// `LazyEvalHooks::thread_stack`: the low end of the stack of this thread, at each set.
+#[test]
+fn a_set_tells_the_low_end_of_the_stack() {
+    std::thread_local! {
+        static LOW: Cell<usize> = const { Cell::new(0) };
+    }
+    static TOLD: LazyEvalHooks = LazyEvalHooks {
+        thread_stack: Some(|low| LOW.set(low)),
+        ..LAZY_HOOKS
+    };
+    on_big_stack(|| {
+        let mut iso = isolate(config(Dispatch::ALL[0], false));
+        assert_eq!(LOW.get(), 0);
+        for _ in 0..2 {
+            iso.set_lazy_eval_hooks(Some(&TOLD));
+            let bounds = ep9_platform::current_thread_stack_bounds().unwrap();
+            assert_eq!(LOW.take(), bounds.low);
+        }
+        iso.set_lazy_eval_hooks(None);
+        assert_eq!(LOW.get(), 0);
+    });
+}
+
 /// `LazyEvalHooks::release` (A2 PREPARSE): once per collection, minor and major; once more when
 /// the hooks end (other hooks, none, the isolate ends); never for hooks that are not set.
 #[test]
 fn release_runs_at_each_collection_and_when_the_hooks_end() {
     static KEEPS_NOTHING: LazyEvalHooks = LazyEvalHooks {
         release: None,
+        thread_stack: None,
         ..LAZY_HOOKS
     };
     on_big_stack(|| {
