@@ -2285,7 +2285,7 @@ fn call_fast<const LIST: bool, const EARLY: bool>(
     };
     let base = st.fp.wrapping_add(st.info().register_count as usize);
     // A frame that does not fit (R3-2).
-    let Some(nfp) = call::call_frame_fp(base, st.cx.stack_limit, fi, argc) else {
+    let Some(nfp) = call::call_frame_fp_at(base, &st.cx.stack_limit, fi, argc) else {
         return Flow::Cold;
     };
     // SAFETY: `nfp` is `call_frame_fp` of `base`, the first free slot above the live top frame

@@ -81,7 +81,7 @@ pub(crate) unsafe fn push_frame(
     new_target: u64,
 ) -> Option<*mut u64> {
     let construct = new_target != UNDEFINED;
-    let n = argc.max(fi.parameter_count) as usize;
+    let n = frame_args(argc, fi.parameter_count);
     let fp = base.wrapping_add(n + 1 + HEADER);
     let top = fp.wrapping_add(fi.register_count as usize);
     if top.addr() > limit.addr() {
@@ -985,10 +985,7 @@ pub(crate) fn call_frame_fp(
     fi: &FunctionInfo,
     argc: u32,
 ) -> Option<*mut u64> {
-    let n = argc.max(fi.parameter_count) as usize;
-    let fp = base.wrapping_add(n + 1 + HEADER).map_addr(|a| a & !7);
-    let top = fp.wrapping_add(fi.register_count as usize);
-    (top.addr() <= limit.addr()).then_some(fp)
+    call_frame_fp_at(base, &limit, fi, argc)
 }
 
 /// Writes undefined to the missing-argument slots of the call frame at `fp` (from
@@ -2430,7 +2427,7 @@ pub(crate) fn host_frame_fits(
     fi: &FunctionInfo,
     argc: u32,
 ) -> bool {
-    let n = argc.max(fi.parameter_count) as usize;
+    let n = frame_args(argc, fi.parameter_count);
     let fp = frame_top(caller_fp).wrapping_add(n + 1 + HEADER);
     let top = fp.wrapping_add(fi.register_count as usize);
     top.addr() <= limit.addr()
@@ -2588,4 +2585,54 @@ unsafe fn dispatch_resumed(cx: &mut Cx, fi: &FunctionInfo, fp: *mut u64) -> u64 
 #[inline(always)]
 pub(crate) fn any_fast_paths_off() -> bool {
     ANY_OFF.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `max(argc, params)`: the number of argument slots of a new frame of T0.
+///
+/// x86-64 takes it with a branch ([`frame_args_branch`]); on aarch64 the conditional move is as fast
+/// or faster in the interpreter (FRAME-PLACE, the scores of 34 programs).
+#[inline(always)]
+pub(crate) fn frame_args(argc: u32, params: u32) -> usize {
+    if cfg!(target_arch = "x86_64") {
+        frame_args_branch(argc, params)
+    } else {
+        argc.max(params) as usize
+    }
+}
+
+/// `max(argc, params)` with a branch.
+///
+/// As a conditional move, the place of a frame waits for the load of `params`, and that load waits
+/// for the frame before it: in a hot call chain each call waits for the last one. With a branch the
+/// CPU predicts `argc >= params` and goes on. The empty block keeps the compiler from making the
+/// conditional move again.
+#[inline(always)]
+pub(crate) fn frame_args_branch(argc: u32, params: u32) -> usize {
+    let mut n = argc as usize;
+    if argc < params {
+        n = params as usize;
+        #[cfg(all(any(target_arch = "x86_64", target_arch = "aarch64"), not(miri)))]
+        // SAFETY: the block has no instruction.
+        unsafe {
+            core::arch::asm!("", options(nomem, nostack, preserves_flags));
+        }
+    }
+    n
+}
+
+/// [`call_frame_fp`] with the place of the limit. The T0 call path gives the field of the `Cx`: a
+/// read before the branch of [`frame_args`] would hold the limit in a register over that branch
+/// (one callee-saved register more on entry of 7 x86-64 call handlers), and a read after it is a
+/// memory operand of the compare.
+#[inline(always)]
+pub(crate) fn call_frame_fp_at(
+    base: *mut u64,
+    limit: &*mut u64,
+    fi: &FunctionInfo,
+    argc: u32,
+) -> Option<*mut u64> {
+    let n = frame_args(argc, fi.parameter_count);
+    let fp = base.wrapping_add(n + 1 + HEADER).map_addr(|a| a & !7);
+    let top = fp.wrapping_add(fi.register_count as usize);
+    (top.addr() <= limit.addr()).then_some(fp)
 }

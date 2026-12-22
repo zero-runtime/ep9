@@ -19,10 +19,10 @@ ics CallAnyReceiver 4
 ics CallProperty 4
 ics CallProperty0 1
 ics CallProperty1 2
-ics CallProperty2 6
+ics CallProperty2 5
 ics CallUndefinedReceiver 4
 ics CallUndefinedReceiver1 1
-ics CallUndefinedReceiver2 3
+ics CallUndefinedReceiver2 2
 ics CloneObject 6
 ics Construct 6
 ics CreateArrayLiteral 6
@@ -37,11 +37,11 @@ sib CallProperty0 1
 sib CallProperty0_cold 1
 sib CallProperty1 2
 sib CallProperty1_cold 1
-sib CallProperty2 6
+sib CallProperty2 5
 sib CallProperty2_cold 1
 sib CallUndefinedReceiver 4
 sib CallUndefinedReceiver1 1
-sib CallUndefinedReceiver2 3
+sib CallUndefinedReceiver2 2
 sib CloneObject 6
 sib Construct 6
 sib CreateArrayLiteral 6
