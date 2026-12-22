@@ -146,15 +146,18 @@ pub(crate) struct PromiseFields {
 
 impl PromiseFields {
     /// The fields of `p`. The direct path needs the cells of a promise ([`promise_slots`]). An
-    /// embedder makes such objects too, with any slot count and any slot values: for every other
-    /// `p` each access goes through the checked functions of `object.rs`, which panic as before.
-    /// Not a GC point.
+    /// embedder makes such objects too, with any slot count and any slot values: for a promise
+    /// with too few slots each access goes through the checked functions of `object.rs`, which
+    /// panic as before. Panics in every build if `p` is no promise: the flags have more than the
+    /// state, so a word of another object (a buffer's table index 5) can look like a settled
+    /// promise. Not a GC point.
     #[inline]
     pub fn of(p: u64) -> PromiseFields {
-        PromiseFields {
-            promise: p,
-            slots: promise_slots(p, promise::COUNT),
+        let slots = promise_slots(p, promise::COUNT);
+        if slots.is_none() {
+            check_class(p);
         }
+        PromiseFields { promise: p, slots }
     }
 
     /// Field `i`, a constant of [`promise`] below [`promise::COUNT`].
@@ -239,6 +242,16 @@ impl PromiseFields {
             self.set(rt, promise::FLAGS, int32_bits(f | promise::HANDLED));
         }
     }
+}
+
+#[cold]
+#[inline(never)]
+fn check_class(p: u64) {
+    let is_promise = object::slot_class(p) == Some(ObjectClass::Promise.id());
+    assert!(
+        is_promise,
+        "a promise operation on an object that is no promise"
+    );
 }
 
 #[cold]
