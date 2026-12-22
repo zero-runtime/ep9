@@ -38,7 +38,7 @@
 //! merge commit of 2 parents touches only the paths where its tree differs from `git merge-tree
 //! --write-tree` of its parents (a clean merge touches nothing; `--cc` only when that git call
 //! fails, with a `note:` line); an octopus merge touches every path that differs from its first
-//! parent (`commit_paths`). The commits a merge brings in are checked one by one.
+//! parent (`merge_paths`). The commits a merge brings in are checked one by one.
 //!
 //! `--root` (default: the git top dir of the current dir, `exit::default_root`; plan v12 PR-15)
 //! is the git tree to check; the ADR files, the docs and the exceptions file are read from its
@@ -47,9 +47,10 @@
 //! in `docs/adr/H<nn>-<slug>.md`, or a pin table line in another form.
 
 use crate::exit::{adr, cites, drift, read, records};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 const USAGE: &str = "usage: cargo xtask adr-lint [--trailers-only] --base <rev> [--root <dir>]";
 
@@ -336,6 +337,36 @@ fn git_out(root: &Path, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// [`git_out`] with `input` on its stdin.
+fn git_in(root: &Path, args: &[&str], input: &str) -> Result<String, String> {
+    let name = args.join(" ");
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot run git: {e}"))?;
+    let mut to = child.stdin.take().expect("the stdin of git is a pipe");
+    // git can write before it has read all: the write runs beside the read.
+    let (wrote, out) = std::thread::scope(|s| {
+        let w = s.spawn(move || to.write_all(input.as_bytes()));
+        let out = child.wait_with_output();
+        (w.join().expect("the write to git panicked"), out)
+    });
+    let out = out.map_err(|e| format!("git {name}: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "git {name}: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    wrote.map_err(|e| format!("git {name}: {e}"))?;
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
 /// One commit of the range.
 struct Commit {
     sha: String,
@@ -364,47 +395,114 @@ fn base_commit(root: &Path, base: &str) -> Result<String, String> {
 
 /// The commits of `<base_sha>..HEAD`, oldest first, with their trailers and the paths they touch.
 ///
-/// The sha list comes from `git rev-list` (hex lines only). Each commit's subject, trailers and
-/// paths come from git calls on that one sha, so no byte of a message or a path can start a new
-/// record or move a path to another commit (a single `git log` stream split on a marker byte let a
-/// file named 0x1e + an earlier sha take the paths after it to that commit).
+/// The sha list comes from `git rev-list` (hex lines only), and 2 git calls answer for all of
+/// them (a call for each commit took minutes). No byte of a message or a path can start a new
+/// record or move a path to another commit: the fields end in NUL, which no message holds, their
+/// number is checked, and in the raw diff a path stands only after its `:<modes>` field. (A
+/// `git log` stream split on a marker byte let a file named 0x1e + an earlier sha take the paths
+/// after it to that commit.)
 fn commits(root: &Path, base_sha: &str) -> Result<Vec<Commit>, String> {
     let range = format!("{base_sha}..HEAD");
-    let shas = git_out(root, &["rev-list", "--reverse", &range])?;
-    let mut list: Vec<Commit> = Vec::new();
-    for sha in shas.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        if sha.len() < 40 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(format!("git rev-list {range}: not a sha: {sha:?}"));
-        }
-        let subject = git_out(root, &["show", "-s", "--format=%s", sha, "--"])?
-            .trim_end_matches('\n')
-            .to_string();
-        // Trailer values split by NUL (a message given to `git commit` holds no NUL).
-        let adr = git_out(
-            root,
-            &[
-                "show",
-                "-s",
-                "--format=%(trailers:key=ADR,valueonly,unfold,separator=%x00)",
-                sha,
-                "--",
-            ],
-        )?
-        .split('\0')
+    let list = git_out(root, &["rev-list", "--reverse", &range])?;
+    let shas: Vec<&str> = list
+        .lines()
         .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .map(str::to_string)
+        .filter(|l| !l.is_empty())
         .collect();
-        let (paths, note) = commit_paths(root, sha)?;
-        list.push(Commit {
+    if let Some(sha) = shas
+        .iter()
+        .find(|s| s.len() < 40 || !s.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Err(format!("git rev-list {range}: not a sha: {sha:?}"));
+    }
+    if shas.is_empty() {
+        return Ok(Vec::new());
+    }
+    // An unfolded trailer value is one line, so a newline splits them.
+    let text = git_in(
+        root,
+        &[
+            "log",
+            "--no-walk=unsorted",
+            "--stdin",
+            "-z",
+            "--format=%P%x00%s%x00%(trailers:key=ADR,valueonly,unfold,separator=%x0A)",
+        ],
+        &(shas.join("\n") + "\n"),
+    )?;
+    let fields: Vec<&str> = text.split('\0').collect();
+    if fields.len() != 3 * shas.len() + 1 {
+        return Err(format!(
+            "git log {range}: {} fields for {} commits",
+            fields.len(),
+            shas.len()
+        ));
+    }
+    let single: Vec<&str> = (0..shas.len())
+        .filter(|i| fields[3 * i].split_whitespace().count() < 2)
+        .map(|i| shas[i])
+        .collect();
+    let mut paths = single_paths(root, &single)?;
+    let mut out = Vec::new();
+    for (sha, f) in shas.iter().zip(fields.chunks(3)) {
+        let parents: Vec<&str> = f[0].split_whitespace().collect();
+        let (paths, note) = if parents.len() < 2 {
+            (paths.remove(*sha).unwrap_or_default(), None)
+        } else {
+            merge_paths(root, sha, &parents)?
+        };
+        out.push(Commit {
             sha: sha.to_string(),
-            subject,
-            adr,
+            subject: f[1].to_string(),
+            adr: f[2]
+                .split('\n')
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
+                .collect(),
             paths,
             note,
         });
     }
-    Ok(list)
+    Ok(out)
+}
+
+/// The paths that each commit of `shas` (0 or 1 parents) adds, changes or deletes.
+fn single_paths(root: &Path, shas: &[&str]) -> Result<HashMap<String, Vec<String>>, String> {
+    let mut map: HashMap<String, Vec<String>> = HashMap::new();
+    if shas.is_empty() {
+        return Ok(map);
+    }
+    let raw = git_in(
+        root,
+        &[
+            "diff-tree",
+            "--stdin",
+            "--root",
+            "--raw",
+            "-z",
+            "-r",
+            "--no-renames",
+        ],
+        &(shas.join("\n") + "\n"),
+    )?;
+    // `<sha> NUL`, then `:<modes and ids> NUL <path> NUL` for each path.
+    let known: HashSet<&str> = shas.iter().copied().collect();
+    let mut at: Option<&mut Vec<String>> = None;
+    let mut it = raw.split('\0').peekable();
+    while let Some(t) = it.next() {
+        if t.starts_with(':') {
+            let (Some(list), Some(path)) = (at.as_mut(), it.next()) else {
+                return Err("git diff-tree --stdin: a path with no commit".into());
+            };
+            list.push(path.to_string());
+        } else if known.contains(t.trim()) {
+            at = Some(map.entry(t.trim().to_string()).or_default());
+        } else if !t.is_empty() || it.peek().is_some() {
+            return Err(format!("git diff-tree --stdin: not a commit: {t:?}"));
+        }
+    }
+    Ok(map)
 }
 
 /// The NUL-split paths of a `git diff-tree -z -r --name-only --no-renames <args> --` call.
@@ -432,7 +530,7 @@ fn diff_paths(root: &Path, args: &[&str]) -> Result<Vec<String>, String> {
 /// The paths that `sha` itself adds, changes or deletes, and a note for the report when a merge
 /// fell back to `--cc` or is an octopus merge.
 ///
-/// - A commit with 0 or 1 parents: its diff (`--root`: a root commit lists every path it adds).
+/// - A commit with 0 or 1 parents is no merge: [`single_paths`] gives its diff.
 /// - A merge of 2 parents: the paths where its tree differs from `git merge-tree --write-tree
 ///   <p1> <p2>` (git 2.38 or later), the tree a clean automatic merge gives. A clean merge whose
 ///   tree equals that tree touches nothing; a conflict resolution or any other change of the
@@ -445,12 +543,14 @@ fn diff_paths(root: &Path, args: &[&str]) -> Result<Vec<String>, String> {
 ///   split its own changes from what it merges in. It counts every path where its tree differs
 ///   from its first parent (all it brings in), and the note says so: an octopus merge that
 ///   brings in an H-row path needs its own trailer.
-fn commit_paths(root: &Path, sha: &str) -> Result<(Vec<String>, Option<String>), String> {
-    let parents_line = git_out(root, &["show", "-s", "--format=%P", sha, "--"])?;
-    let parents: Vec<&str> = parents_line.split_whitespace().collect();
+fn merge_paths(
+    root: &Path,
+    sha: &str,
+    parents: &[&str],
+) -> Result<(Vec<String>, Option<String>), String> {
     let short = &sha[..sha.len().min(12)];
-    match parents.as_slice() {
-        [] | [_] => Ok((diff_paths(root, &["--root", sha])?, None)),
+    match parents {
+        [] | [_] => Err(format!("{short} is no merge")),
         [p1, p2] => match merge_tree(root, p1, p2) {
             Ok(tree) => Ok((diff_paths(root, &[&tree, sha])?, None)),
             Err(e) => Ok((
@@ -610,6 +710,12 @@ mod tests {
         let (ok, out) = git_run(root, args, input);
         assert!(ok, "git {args:?}: {out}");
         out
+    }
+
+    /// The paths of the merge `sha`, as [`commits`] asks for them.
+    fn commit_paths(root: &Path, sha: &str) -> Result<(Vec<String>, Option<String>), String> {
+        let parents = git(root, &["show", "-s", "--format=%P", sha]);
+        merge_paths(root, sha, &parents.split_whitespace().collect::<Vec<_>>())
     }
 
     /// Runs git in `root` with `input` on its stdin: (exit 0, stdout trimmed or the whole output).
