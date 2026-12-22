@@ -2569,3 +2569,11 @@ unsafe fn dispatch_resumed(cx: &mut Cx, fi: &FunctionInfo, fp: *mut u64) -> u64 
     not_implemented(cx, "calling code of this dispatch kind");
     0
 }
+
+/// True while an isolate of the process has its human fast paths off: the one load of
+/// [`human_fast_paths`], for a T0 fast body, which makes no call (its cold body asks
+/// [`human_fast_paths`]). Not a GC point.
+#[inline(always)]
+pub(crate) fn any_fast_paths_off() -> bool {
+    ANY_OFF.load(std::sync::atomic::Ordering::Relaxed)
+}

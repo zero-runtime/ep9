@@ -11,7 +11,8 @@
 //!
 //! SetKeyedProperty object, key, slot (the value is the accumulator)
 //!  T0 = the object      a cell of kind ARRAY, else miss
-//!  IC word 2s (the key half)   its low 32 bits = the ShapeId of the object, else miss
+//!  IC word 2s (the key half)   its low 32 bits = the ShapeId of the object, else the shared
+//!                       routine for the hole (a site with many shapes, `templates/shared.rs`)
 //!  T1 = the key, then the same bounds and elements tests
 //!  the old element      the hole: miss
 //!  the value            an int32 (fits each Values kind, no barrier), else ELEMENTS_VALUE
@@ -49,6 +50,7 @@
 use ep9_bytecode::Instruction;
 use ep9_masm::Label;
 
+use super::shared::Near;
 use super::{Cold, Emitter};
 use crate::classes::Miss;
 use crate::ops::{Base, Cc, F, R};
@@ -93,11 +95,20 @@ impl Emitter<'_, '_> {
         let miss = self.miss(entry, insn)?;
         self.ops.ld_slot(R::T0, object)?;
         self.array(miss)?;
+        let next = self.label(insn.next_offset())?;
+        let shapes = self.near_stub(
+            insn.offset,
+            Some(key),
+            Some((R::T3, word)),
+            Near::ArrayStore,
+            next,
+            Some(miss),
+        );
         self.ops.ld_ic(R::T1, word)?;
         self.ops
             .ld(R::T2, Base::R(R::T0), i64::from(l.ic.shape_id_off))?;
         self.ops.cmp32(R::T1, R::T2)?;
-        self.ops.jcc(Cc::Ne, miss)?;
+        self.ops.jcc(Cc::Ne, shapes)?;
         self.ops.ld_slot(R::T1, key)?;
         self.ops.is_int32(R::T1, v.int32_tag, miss)?;
         self.element_cell(R::T1, miss)?;
@@ -198,11 +209,11 @@ impl Emitter<'_, '_> {
     }
 
     /// The offset of element 0 in an elements cell (and the test control).
-    fn elements_at(&self) -> u32 {
+    pub(super) fn elements_at(&self) -> u32 {
         self.req.layout.heap.elements_data + self.req.tests.slot_bias
     }
 
-    /// The value in T0 is a cell of kind ARRAY.
+    /// The value in T0 is a cell of kind ARRAY, else `miss`.
     fn array(&mut self, miss: Label) -> Result<(), Refusal> {
         let (v, h) = (self.req.layout.values, self.req.layout.heap);
         self.ops.is_cell(R::T0, v.not_cell_mask, miss)?;
@@ -212,7 +223,7 @@ impl Emitter<'_, '_> {
 
     /// T0 = the elements cell of the Array in T0, with the int32 in `key` below the length and
     /// the capacity. Changes T2 and, with the key in T1 or the accumulator, no other register.
-    fn element_cell(&mut self, key: R, miss: Label) -> Result<(), Refusal> {
+    pub(super) fn element_cell(&mut self, key: R, miss: Label) -> Result<(), Refusal> {
         let (v, h) = (self.req.layout.values, self.req.layout.heap);
         self.ops
             .ld(R::T2, Base::R(R::T0), i64::from(h.array_length))?;

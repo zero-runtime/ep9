@@ -1,0 +1,757 @@
+//! The shared routines (T1-SHARE): the long, less hot parts of the inline paths, 1 time per
+//! function and not 1 time per site.
+//!
+//! ```text
+//!  site (in line)   the first tests and the most common hit
+//!    | another case
+//!  stub (cold)      [T1 = the IC word]  near_call ROUTINE  j<hit> DONE  (falls into the miss block)
+//!                                          |      ^
+//!  ROUTINE (after the return seam)         v      | near_ret: Eq = a hit, Ne = a miss
+//!                   the tests and the work of the case; no table call, no frame access
+//! ```
+//!
+//! | Routine | In | A hit gives |
+//! |---|---|---|
+//! | [`Near::Load`] | T0 = the receiver, T3 = the key word, T1 = the value word | acc = the value |
+//! | [`Near::LoadPoly`] | T0 = the object, T2 = its ShapeId, T1 = the value word | acc |
+//! | [`Near::LoadHandler`] | T0 = the object, T1 = the handler of its shape | acc |
+//! | [`Near::Store`], [`Near::StorePoly`], [`Near::StoreHandler`] | the same, acc = the value | the store is done |
+//! | [`Near::Arith`] | T0 and acc = the operands, T1 = the hints | acc = the number |
+//! | [`Near::Compare`] | the same | acc = the boolean |
+//! | [`Near::Int32`] | acc = the operand (`pair`: T0 too), T1 = the hints | acc (and T0) = its ToInt32 |
+//! | [`Near::InstanceOf`] | T0 = the left operand, acc = the function, T1 and T2 = the key and value words | acc = the boolean |
+//! | [`Near::ArrayStore`] | T0 = an Array, T1 = the key, T3 = the key word, acc = the value | the store is done |
+//!
+//! The second most common case of a site (a method of a prototype, a field out of line, the length
+//! of an Array, a store of a value that is no int32, an operator on 2 doubles) has a cold block of
+//! the site in the first `SharedFacts::own_sites` sites of its kind ([`Own`]), and the routine after
+//! them: a small hot function pays no call for it, and a large one stays small.
+//!
+//! Rules:
+//! - **A miss changes nothing.** The accumulator, the frame and the heap are as before, so the
+//!   miss block of the site calls the T0 body, which does the whole instruction (rule I-2). The
+//!   temps have no meaning after a routine.
+//! - **No feedback write** (H38 R11). A routine takes a path only when T0 records nothing on it:
+//!   the hint bits of the pair are set already, or the T0 hit records nothing.
+//! - **No table call, no poll, no frame.** A routine is a leaf: the return address is in the link
+//!   register (aarch64; its caller value is in the native record) or in 1 native stack word
+//!   (x86-64). The unwind rows of the text have the native frame pointer as their base, so they
+//!   hold inside a routine too. So a routine is no GC point, and it needs no site of its own.
+//! - **The text of a function depends on its bytecode only**, as before: a routine is there when a
+//!   site can call it.
+//!
+//! **Named load.** The hits of `ep9_vm::ic::load_with`, test for test: 1 or 2 to 4 shapes, a field
+//! in the object or out of line, a field of a prototype, a missing property (`undefined`, while the
+//! validity cell of the chain is valid), the length of an Array or a string.
+//!
+//! **Named store.** The hits of `ep9_vm::ic::store_with`: an existing field, and the add of a field:
+//!
+//! ```text
+//!  T1 = a handler cell of the kind ADD, else miss
+//!  its validity cell            valid, or undefined (a site that defines, `ic::Handler::Add`)
+//!  T3 = its target shape        a cell, else miss (weak)
+//!  the value                    fits the representation of the last field of T3, else miss
+//!  the object T0                its gc_state is above the threshold, else miss: the write of the
+//!                               shape needs the barrier for every value (`ep9_heap::set_shape`)
+//!  T2 = the field               in the object: the 1st write
+//!                               out of line: the field store has room for it, and the barrier test
+//!                               of that cell for a value that is a cell; then the 1st write
+//!  the ShapeId of T0 = T3       the last write, 32 bits: the other half of the header has the
+//!                               gc_state byte
+//! ```
+//!
+//! The order of the 2 writes is the order of T0: the value, then the shape that names it. No GC
+//! point comes between them.
+//!
+//! **Equality.** The arms of `templates/number.rs`, and 2 strings: the same cell is equal; 2 atoms
+//! that are not the same cell are not (an atom is the only one of its text); 2 strings of another
+//! length are not. The rest (the text compare) misses.
+//!
+//! **ToInt32.** The operands of a bit operator that are numbers but not int32: the site goes on with
+//! its int32 path, which has no miss for the operators that use it (not `>>>`).
+//!
+//! **An Array at a site with many shapes.** The tail of `ep9_vm::keyed_ic::fast_set` for a
+//! megamorphic key half: a present element, a value that fits the elements kind, no frozen Array.
+//! In the record window T0 records the kind there, so the routine misses in it, as the inline
+//! keyed load does.
+//!
+//! **instanceof.** The hit of `ep9_vm::instance_ic`: the handler of the function, then at most
+//! [`WALK`] steps up the chain. T0 takes budget units after each full group of 8 steps; a longer
+//! walk misses, so a routine takes none.
+
+use ep9_bytecode::{Instruction, Opcode};
+use ep9_masm::Label;
+
+use super::{Cold, Emitter};
+use crate::classes::Miss;
+use crate::ops::{Base, Cc, F, FOp, R};
+use crate::request::Refusal;
+
+/// A kind of site whose first `SharedFacts::own_sites` sites have a cold block of their own for the
+/// second most common case.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Own {
+    /// `GetNamedPropertyStar`, the form of each method load: a field of a prototype, a field out of
+    /// line, the length of an Array.
+    Method,
+    /// `GetNamedProperty`: a field out of line, the length of an Array.
+    Load,
+    /// A named store: a value that is no int32.
+    Store,
+    /// An arithmetic or relational operator: 2 doubles.
+    Number,
+}
+
+/// The most steps of the chain walk of [`Near::InstanceOf`]: 1 group of `ep9_vm::instance_ic`.
+const WALK: u32 = 8;
+
+/// A shared routine (an entry of 1), the value of `Emitter::near`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Near {
+    /// A whole named load.
+    Load,
+    /// A named load at a site with another key.
+    LoadPoly,
+    /// A named load with its handler.
+    LoadHandler,
+    /// A whole named store.
+    Store,
+    /// A named store at a site with another key.
+    StorePoly,
+    /// A named store with its handler.
+    StoreHandler,
+    /// 2 numbers that are not 2 int32.
+    Arith(FOp),
+    /// 2 operands of a compare that are not 2 int32; `Eq` is `==`, `strict` is `===`.
+    Compare { cc: Cc, strict: bool },
+    /// The operand of a bit operator, or the 2 operands with `pair`, that are no int32.
+    Int32 { pair: bool },
+    /// `instanceof`.
+    InstanceOf,
+    /// A store to an Array at a megamorphic site.
+    ArrayStore,
+}
+
+impl Emitter<'_, '_> {
+    /// True for the first `SharedFacts::own_sites` sites of the kind `own`; 1 call per site.
+    pub(super) fn own_site(&mut self, own: Own) -> bool {
+        let n = &mut self.own_sites[own as usize];
+        *n += 1;
+        *n <= self.req.layout.shared.own_sites
+    }
+
+    /// The label of the routine `n`, which [`Emitter::routines`] then writes.
+    pub(super) fn near(&mut self, n: Near) -> Label {
+        if let Some((_, l)) = self.near.iter().find(|(m, _)| *m == n) {
+            return *l;
+        }
+        let l = self.new_label();
+        self.near.push((n, l));
+        l
+    }
+
+    /// A cold stub that calls `to` for the instruction at `off`, with the frame slot `slot` in T1
+    /// and an IC word in its register: a hit goes on at `done`, a miss at `miss`. With no `miss` the
+    /// caller pushes the miss block next ([`Emitter::miss_at`]).
+    pub(super) fn near_stub(
+        &mut self,
+        off: u32,
+        slot: Option<i64>,
+        word: Option<(R, u32)>,
+        to: Near,
+        done: Label,
+        miss: Option<Label>,
+    ) -> Label {
+        let label = self.new_label();
+        self.cold.push(Cold::Near {
+            label,
+            off,
+            slot,
+            word,
+            to,
+            done,
+            miss,
+        });
+        label
+    }
+
+    /// The block of [`Cold::Near`].
+    pub(super) fn near_block(
+        &mut self,
+        slot: Option<i64>,
+        word: Option<(R, u32)>,
+        to: Near,
+        done: Label,
+        miss: Option<Label>,
+    ) -> Result<(), Refusal> {
+        if let Some(s) = slot {
+            self.ops.ld_slot(R::T1, s)?;
+        }
+        if let Some((r, w)) = word {
+            self.ops.ld_ic(r, w)?;
+        }
+        let to = self.near(to);
+        self.ops.near_call(to)?;
+        self.ops.jcc(Cc::Eq, done)?;
+        if let Some(miss) = miss {
+            self.ops.jmp(miss)?;
+        }
+        Ok(())
+    }
+
+    /// The block of [`Cold::NearCases`]: `poly` comes here with the ShapeId of the object in T2,
+    /// `other` with its handler in T1.
+    pub(super) fn near_cases_block(
+        &mut self,
+        [poly, other]: [Label; 2],
+        value: u32,
+        [to_poly, to_other]: [Near; 2],
+        done: Label,
+        miss: Label,
+    ) -> Result<(), Refusal> {
+        self.ops.bind(poly)?;
+        self.ops.ld_ic(R::T1, value)?;
+        let l = self.near(to_poly);
+        self.ops.near_call(l)?;
+        self.ops.jcc(Cc::Eq, done)?;
+        self.ops.jmp(miss)?;
+        self.ops.bind(other)?;
+        let l = self.near(to_other);
+        self.ops.near_call(l)?;
+        Ok(self.ops.jcc(Cc::Eq, done)?)
+    }
+
+    /// The routines that the body of this function has called, and those that its cold blocks
+    /// `cold`, which come next, will call.
+    pub(super) fn routines(&mut self, cold: &[Cold]) -> Result<(), Refusal> {
+        for c in cold {
+            let to: &[Near] = match c {
+                Cold::Near { to, .. } => std::slice::from_ref(to),
+                Cold::NearCases { to, .. } => to,
+                _ => &[],
+            };
+            for &n in to {
+                self.near(n);
+            }
+        }
+        // The list stays: the cold blocks take their labels from it.
+        let near = self.near.clone();
+        if near.is_empty() {
+            return Ok(());
+        }
+        // No call, so no site needs a row of its own (as the shared tail, offset 0).
+        self.site(0)?;
+        let at = |n: Near| near.iter().find(|(m, _)| *m == n).map(|&(_, l)| l);
+        let load = [Near::Load, Near::LoadPoly, Near::LoadHandler].map(at);
+        if load != [None; 3] {
+            self.cases_routine(load, Self::load_body)?;
+        }
+        let store = [Near::Store, Near::StorePoly, Near::StoreHandler].map(at);
+        if store != [None; 3] {
+            self.cases_routine(store, Self::store_body)?;
+        }
+        for (n, l) in near {
+            match n {
+                Near::Arith(op) => self.routine(l, |e, done, miss| e.arith_body(op, done, miss))?,
+                Near::Compare { cc, strict } => {
+                    self.routine(l, |e, done, miss| e.compare_body(cc, strict, done, miss))?
+                }
+                Near::Int32 { pair } => {
+                    self.routine(l, |e, done, miss| e.int32_body(pair, done, miss))?
+                }
+                Near::ArrayStore => self.routine(l, Self::array_store_body)?,
+                Near::InstanceOf => self.routine(l, Self::instance_of_body)?,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// The routine at `l`: its pad, `body` with the labels of a hit and a miss, the 2 returns.
+    fn routine(
+        &mut self,
+        l: Label,
+        body: impl FnOnce(&mut Self, Label, Label) -> Result<(), Refusal>,
+    ) -> Result<(), Refusal> {
+        let (done, miss) = (self.new_label(), self.new_label());
+        self.ops.bind(l)?;
+        self.ops.near_pad()?;
+        body(self, done, miss)?;
+        self.returns(done, miss)
+    }
+
+    /// The 2 returns of a routine.
+    fn returns(&mut self, done: Label, miss: Label) -> Result<(), Refusal> {
+        self.ops.bind(done)?;
+        self.ops.near_ret(true)?;
+        self.ops.bind(miss)?;
+        Ok(self.ops.near_ret(false)?)
+    }
+
+    /// A routine of a named access with its 3 entries (a site, 2 to 4 shapes, a handler), each one
+    /// only when a site calls it; then `body` with the object in T0 and its handler in T1.
+    fn cases_routine(
+        &mut self,
+        [site, poly, handler]: [Option<Label>; 3],
+        body: fn(&mut Self, Label, Label) -> Result<(), Refusal>,
+    ) -> Result<(), Refusal> {
+        let (v, ic, h) = (
+            self.req.layout.values,
+            self.req.layout.ic,
+            self.req.layout.heap,
+        );
+        let (done, miss, found) = (self.new_label(), self.new_label(), self.new_label());
+        if let Some(l) = site {
+            self.ops.bind(l)?;
+            self.ops.near_pad()?;
+            self.ops.is_cell(R::T0, v.not_cell_mask, miss)?;
+            self.ops
+                .ld(R::T2, Base::R(R::T0), i64::from(ic.shape_id_off))?;
+            self.ops.cmp32(R::T3, R::T2)?;
+            self.ops.jcc(Cc::Eq, found)?;
+        }
+        if let Some(l) = poly {
+            self.ops.bind(l)?;
+            self.ops.near_pad()?;
+        }
+        if site.is_some() || poly.is_some() {
+            // A POLY_IC cell is the value half only under the key of a site with 2 to 4 shapes.
+            let kind = self.req.layout.shared.kind_poly;
+            self.ops.is_cell(R::T1, v.not_cell_mask, miss)?;
+            self.ops.is_kind(R::T1, h.kind_off, kind, miss)?;
+            self.ops.poly_case(R::T1, R::T2, ic.poly, miss)?;
+        }
+        if let Some(l) = handler {
+            self.ops.bind(l)?;
+            self.ops.near_pad()?;
+        }
+        self.ops.bind(found)?;
+        body(self, done, miss)?;
+        self.returns(done, miss)
+    }
+
+    /// acc = what the handler T1 gives for the object T0.
+    fn load_body(&mut self, done: Label, miss: Label) -> Result<(), Refusal> {
+        let l = self.req.layout;
+        let (v, ic, h, n) = (l.values, l.ic, l.heap, l.length);
+        let bias = self.req.tests.ic_bias;
+        let at = |off: u32| i64::from(off);
+        let (field, other, out_of_line) = (self.new_label(), self.new_label(), self.new_label());
+        self.ops.bind(field)?;
+        self.ops.smi_off(
+            R::T2,
+            R::T1,
+            ic.field.in_object,
+            ic.field,
+            v.int32_tag,
+            other,
+        )?;
+        self.ops.ld_off(R::Acc, R::T0, R::T2, ic.field, bias)?;
+        self.ops.near_ret(true)?;
+        self.ops.bind(other)?;
+        if let Some(p) = ic.proto {
+            // The kind and the state are int32 Values, as each word compared here.
+            debug_assert_eq!(p.valid >> 32, v.int32_tag >> 32);
+            self.ops.is_cell(R::T1, v.not_cell_mask, out_of_line)?;
+            let (string, go, holder) = (self.new_label(), self.new_label(), self.new_label());
+            // The 2 kinds with a hit here are the first ones (`SharedFacts::missing`). A getter,
+            // the common other kind, misses at once.
+            self.ops.ld(R::T3, Base::R(R::T1), at(p.kind))?;
+            self.ops.cmp32_imm(R::T3, l.shared.missing)?;
+            self.ops.jcc(Cc::Gt, miss)?;
+            self.ops.ld(R::T2, Base::R(R::T0), at(ic.shape_id_off))?;
+            self.ops.jz32(R::T2, string)?;
+            self.ops.bind(go)?;
+            self.ops.ld(R::T2, Base::R(R::T1), at(p.cell))?;
+            self.ops.is_cell(R::T2, v.not_cell_mask, miss)?;
+            self.ops.ld(R::T2, Base::R(R::T2), at(p.state))?;
+            self.ops.cmp32_imm(R::T2, p.valid as u32)?;
+            self.ops.jcc(Cc::Ne, miss)?;
+            self.ops.cmp32_imm(R::T3, p.proto_load)?;
+            self.ops.jcc(Cc::Eq, holder)?;
+            self.ops.mov_imm(R::Acc, v.undefined)?;
+            self.ops.jmp(done)?;
+            self.ops.bind(holder)?;
+            self.ops.ld(R::T0, Base::R(R::T1), at(p.holder))?;
+            self.ops.is_cell(R::T0, v.not_cell_mask, miss)?;
+            self.ops.ld(R::T1, Base::R(R::T1), at(p.location))?;
+            self.ops.jmp(field)?;
+            self.ops.bind(string)?;
+            self.ops.is_string(R::T0, h.kind_off, n.kind_last, miss)?;
+            self.ops.jmp(go)?;
+        }
+        self.ops.bind(out_of_line)?;
+        let (length, array) = (self.new_label(), self.new_label());
+        self.ops.smi_off(
+            R::T2,
+            R::T1,
+            ic.field.out_of_line,
+            ic.field,
+            v.int32_tag,
+            length,
+        )?;
+        self.ops.ld(R::T0, Base::R(R::T0), at(ic.object_slots))?;
+        self.ops.is_cell(R::T0, v.not_cell_mask, miss)?;
+        self.ops.ld_off(R::Acc, R::T0, R::T2, ic.field, bias)?;
+        self.ops.near_ret(true)?;
+        // The 2 length handlers have offset 0, so the whole payload is the kind.
+        self.ops.bind(length)?;
+        self.ops.is_int32(R::T1, v.int32_tag, miss)?;
+        self.ops.cmp32_imm(R::T1, n.string)?;
+        self.ops.jcc(Cc::Ne, array)?;
+        self.ops.is_string(R::T0, h.kind_off, n.kind_last, miss)?;
+        self.ops
+            .ld_len(R::Acc, R::T0, n.string_length, v.int32_tag)?;
+        self.length_done(bias, done)?;
+        self.ops.bind(array)?;
+        self.ops.cmp32_imm(R::T1, n.array)?;
+        self.ops.jcc(Cc::Ne, miss)?;
+        self.ops.ld(R::Acc, Base::R(R::T0), at(h.array_length))?;
+        self.length_done(bias, done)
+    }
+
+    /// The end of a length load: `bias` (a test control) makes the length longer.
+    pub(super) fn length_done(&mut self, bias: u32, done: Label) -> Result<(), Refusal> {
+        if bias != 0 {
+            self.ops.add_imm(R::Acc, bias)?;
+        }
+        Ok(self.ops.jmp(done)?)
+    }
+
+    /// Stores acc through the handler T1 for the object T0.
+    fn store_body(&mut self, _: Label, miss: Label) -> Result<(), Refusal> {
+        let l = self.req.layout;
+        let (v, ic, p) = (l.values, l.ic, l.shared);
+        let bias = self.req.tests.slot_bias;
+        let at = |off: u32| i64::from(off);
+        let [add, out_of_line, host, kind, cell] = [0; 5].map(|_| self.new_label());
+        self.ops.is_int32(R::T1, v.int32_tag, add)?;
+        // An odd kind is a field in the object.
+        self.ops.jz_bit(R::T1, 0, out_of_line)?;
+        self.ops.bind(host)?;
+        self.value_kinds(kind, cell)?;
+        self.ops.bind(cell)?;
+        self.barrier(R::T0, miss)?;
+        self.ops.bind(kind)?;
+        self.ops.kind_in(R::T1, R::T2, miss)?;
+        self.ops.st_field(R::Acc, R::T0, R::T1, ic.field, bias)?;
+        self.ops.near_ret(true)?;
+        self.ops.bind(out_of_line)?;
+        self.ops.ld(R::T0, Base::R(R::T0), at(ic.object_slots))?;
+        self.ops.is_cell(R::T0, v.not_cell_mask, miss)?;
+        self.ops.jmp(host)?;
+
+        // The add of a field.
+        self.ops.bind(add)?;
+        let Some(h) = ic.proto else {
+            return Ok(self.ops.jmp(miss)?);
+        };
+        let [chain, fits, shape, slots, write] = [0; 5].map(|_| self.new_label());
+        self.ops.is_cell(R::T1, v.not_cell_mask, miss)?;
+        self.ops.ld(R::T2, Base::R(R::T1), at(h.kind))?;
+        self.ops.cmp32_imm(R::T2, p.add)?;
+        self.ops.jcc(Cc::Ne, miss)?;
+        self.ops.ld(R::T2, Base::R(R::T1), at(h.cell))?;
+        self.ops.is_cell(R::T2, v.not_cell_mask, chain)?;
+        self.ops.ld(R::T2, Base::R(R::T2), at(h.state))?;
+        self.ops.cmp32_imm(R::T2, h.valid as u32)?;
+        self.ops.jcc(Cc::Ne, miss)?;
+        self.ops.bind(chain)?;
+        self.ops.ld(R::T3, Base::R(R::T1), at(h.holder))?;
+        self.ops.is_cell(R::T3, v.not_cell_mask, miss)?;
+        self.value_kinds(fits, fits)?;
+        self.ops.bind(fits)?;
+        self.ops.rep_in(R::T3, R::T2, p.last_field, miss)?;
+        self.barrier(R::T0, miss)?;
+        self.ops.ld(R::T2, Base::R(R::T1), at(h.location))?;
+        self.ops.jz_bit(R::T2, 0, slots)?;
+        self.ops.st_field(R::Acc, R::T0, R::T2, ic.field, bias)?;
+        self.ops.bind(shape)?;
+        self.ops.st32(R::T3, R::T0)?;
+        self.ops.near_ret(true)?;
+        self.ops.bind(slots)?;
+        self.ops.ld(R::T1, Base::R(R::T0), at(ic.object_slots))?;
+        self.ops.is_cell(R::T1, v.not_cell_mask, miss)?;
+        self.ops
+            .has_room(R::T1, R::T2, ic.field, p.slots_capacity, p.slots_data, miss)?;
+        self.ops.is_cell(R::Acc, v.not_cell_mask, write)?;
+        self.barrier(R::T1, miss)?;
+        self.ops.bind(write)?;
+        self.ops.st_field(R::Acc, R::T1, R::T2, ic.field, bias)?;
+        Ok(self.ops.jmp(shape)?)
+    }
+
+    /// The barrier test of a store into `host` (a test control leaves it out).
+    pub(super) fn barrier(&mut self, host: R, miss: Label) -> Result<(), Refusal> {
+        let s = self.req.layout.store;
+        if !self.req.tests.drop_barrier {
+            self.ops.barrier(host, s.heap_word, s.gc_state, miss)?;
+        }
+        Ok(())
+    }
+
+    /// T2 = the kinds of a smi field handler and the representations of a field
+    /// (`LastField::set_shift`) that hold the value in the accumulator; goes on at `cell` when it
+    /// is a cell, else at `other`.
+    fn value_kinds(&mut self, other: Label, cell: Label) -> Result<(), Refusal> {
+        let l = self.req.layout;
+        let (v, s, reps) = (l.values, l.store, l.shared.reps);
+        let number = self.new_label();
+        self.ops
+            .mov_imm(R::T2, self.kinds(&[s.number], reps.number))?;
+        self.ops
+            .is_no_number(R::Acc, l.number.double_offset, number)?;
+        self.ops.mov_imm(R::T2, self.kinds(&[s.heap], reps.heap))?;
+        self.ops.is_cell(R::Acc, v.not_cell_mask, other)?;
+        self.ops.jmp(cell)?;
+        self.ops.bind(number)?;
+        self.ops.is_int32(R::Acc, v.int32_tag, other)?;
+        self.ops
+            .mov_imm(R::T2, self.kinds(&[s.int32, s.number], reps.int32))?;
+        Ok(self.ops.jmp(other)?)
+    }
+
+    /// The set of field kinds that hold a value: the 2 plain ones, and each checked kind of
+    /// `checked` (in the object, and the next one: out of line), 1 bit per kind; `reps`: the
+    /// representations that hold it, from `LastField::set_shift` on.
+    pub(super) fn kinds(&self, checked: &[u32], reps: u32) -> u64 {
+        let f = self.req.layout.ic.field;
+        let plain = 1 << f.in_object | 1 << f.out_of_line;
+        let set = checked.iter().fold(plain, |set, k| set | 0b11 << k);
+        set | u64::from(reps) << self.req.layout.shared.last_field.set_shift
+    }
+
+    /// acc = T0 `op` acc for 2 numbers.
+    fn arith_body(&mut self, op: FOp, done: Label, miss: Label) -> Result<(), Refusal> {
+        self.two_doubles(self.req.layout.number.binary_hint, miss)?;
+        self.arith(op, done)
+    }
+
+    /// acc = whether T0 `cc` acc.
+    fn compare_body(
+        &mut self,
+        cc: Cc,
+        strict: bool,
+        done: Label,
+        miss: Label,
+    ) -> Result<(), Refusal> {
+        let v = self.req.layout.values;
+        let (yes, no) = (self.new_label(), self.new_label());
+        if cc == Cc::Eq {
+            self.eq_test(strict, yes, no, miss)?;
+        }
+        self.two_doubles(self.req.layout.number.compare_hint, miss)?;
+        self.ops.f_jcc(cc, F::F0, F::F1, yes)?;
+        self.ops.bind(no)?;
+        self.ops.mov_imm(R::Acc, v.false_)?;
+        self.ops.jmp(done)?;
+        self.ops.bind(yes)?;
+        Ok(self.ops.mov_imm(R::Acc, v.true_)?)
+    }
+
+    /// acc (and T0 with `pair`) = its ToInt32.
+    fn int32_body(&mut self, pair: bool, _: Label, miss: Label) -> Result<(), Refusal> {
+        let (tag, n) = (self.req.layout.values.int32_tag, self.req.layout.number);
+        self.ops
+            .jz_bit(R::T1, n.binary_hint.trailing_zeros(), miss)?;
+        // Nothing changes before the last miss.
+        self.ops.num_to_f(F::F0, R::Acc, n.double_offset, miss)?;
+        if pair {
+            self.ops.num_to_f(F::F1, R::T0, n.double_offset, miss)?;
+            self.ops.f_to_int32(R::T0, F::F1, tag, miss)?;
+        }
+        Ok(self.ops.f_to_int32(R::Acc, F::F0, tag, miss)?)
+    }
+
+    /// Element T1 of the Array T0 = acc, at a site whose key half (T3) is the hole.
+    fn array_store_body(&mut self, _: Label, miss: Label) -> Result<(), Refusal> {
+        let l = self.req.layout;
+        let (v, h, n, p) = (l.values, l.heap, l.number, l.shared);
+        let data = self.elements_at();
+        let at = |off: u32| i64::from(off);
+        let [doubles, value, store] = [0; 3].map(|_| self.new_label());
+        self.ops.cmp_imm(R::T3, v.hole)?;
+        self.ops.jcc(Cc::Ne, miss)?;
+        self.ops.ld(R::T3, Base::Cx, at(l.cx_budget))?;
+        self.ops.cmp_imm(R::T3, h.window_floor)?;
+        self.ops.jcc(Cc::Gt, miss)?;
+        self.ops.is_int32(R::T1, v.int32_tag, miss)?;
+        self.ops.shape_of(R::T3, R::T0, p.shape_cage)?;
+        self.ops.ld(R::T2, Base::R(R::T3), at(p.shape_flags))?;
+        self.ops.bits32(R::T2, R::T2, p.frozen_bit, 1)?;
+        self.ops.jnz(R::T2, miss)?;
+        self.ops.ld(R::T3, Base::R(R::T3), at(h.shape_counts))?;
+        self.element_cell(R::T1, miss)?;
+        self.ops
+            .is_kind(R::T0, h.kind_off, h.kind_elements, doubles)?;
+        self.ops.ld_elem(R::T2, R::T0, R::T1, data)?;
+        self.ops.cmp_imm(R::T2, v.hole)?;
+        self.ops.jcc(Cc::Eq, miss)?;
+        self.ops.is_int32(R::Acc, v.int32_tag, value)?;
+        self.ops.bind(store)?;
+        self.ops.st_elem(R::Acc, R::T0, R::T1, data)?;
+        self.ops.near_ret(true)?;
+        // Another value: the kind PACKED_ELEMENTS or HOLEY_ELEMENTS (bit 2 of the elements kind).
+        self.ops.bind(value)?;
+        self.ops
+            .jz_bit(R::T3, h.shape_elements_kind_shift + 2, miss)?;
+        self.ops.is_cell(R::Acc, v.not_cell_mask, store)?;
+        self.barrier(R::T0, miss)?;
+        self.ops.jmp(store)?;
+        self.ops.bind(doubles)?;
+        self.ops
+            .is_kind(R::T0, h.kind_off, h.kind_elements_double, miss)?;
+        self.ops.ld_elem(R::T2, R::T0, R::T1, data)?;
+        self.ops.cmp_imm(R::T2, h.double_hole)?;
+        self.ops.jcc(Cc::Eq, miss)?;
+        self.ops.num_to_f(F::F0, R::Acc, n.double_offset, miss)?;
+        self.ops
+            .f_to_raw(R::T2, F::F0, n.nan.wrapping_sub(n.double_offset))?;
+        Ok(self.ops.st_elem(R::T2, R::T0, R::T1, data)?)
+    }
+
+    /// acc = whether T0 is an instance of the function acc.
+    fn instance_of_body(&mut self, done: Label, miss: Label) -> Result<(), Refusal> {
+        let l = self.req.layout;
+        let (v, h, ic, i) = (l.values, l.heap, l.ic, l.shared.instance);
+        let at = |off: u32| i64::from(off);
+        let Some(p) = ic.proto else {
+            return Ok(self.ops.jmp(miss)?);
+        };
+        let [case, no, yes, next, plain] = [0; 5].map(|_| self.new_label());
+        self.ops.is_cell(R::Acc, v.not_cell_mask, miss)?;
+        self.ops.cmp(R::T1, R::Acc)?;
+        self.ops.jcc(Cc::Eq, case)?;
+        self.ops.is_cell(R::T2, v.not_cell_mask, miss)?;
+        self.ops
+            .is_kind(R::T2, h.kind_off, l.shared.kind_poly, miss)?;
+        // The whole word of each key: 2 functions of a cage can have the same low 32 bits.
+        let found = self.new_label();
+        for n in 0..ic.poly.count {
+            let key = ic.poly.cases + n * ic.poly.size;
+            self.ops.ld(R::T1, Base::R(R::T2), at(key))?;
+            self.ops
+                .ld(R::T3, Base::R(R::T2), at(key + ic.poly.handler))?;
+            self.ops.cmp(R::T1, R::Acc)?;
+            self.ops.jcc(Cc::Eq, found)?;
+        }
+        self.ops.jmp(miss)?;
+        self.ops.bind(found)?;
+        self.ops.mov(R::T2, R::T3)?;
+        self.ops.bind(case)?;
+        self.ops.is_cell(R::T2, v.not_cell_mask, miss)?;
+        // The shape of the function is the one of the handler (weak: a dead one is `undefined`).
+        self.ops.ld(R::T3, Base::R(R::T2), at(i.shape))?;
+        self.ops.ld(R::T1, Base::R(R::Acc), at(ic.shape_id_off))?;
+        self.ops.cmp32(R::T1, R::T3)?;
+        self.ops.jcc(Cc::Ne, miss)?;
+        self.ops.ld(R::T1, Base::R(R::T2), at(i.cell))?;
+        self.ops.is_cell(R::T1, v.not_cell_mask, miss)?;
+        self.ops.ld(R::T1, Base::R(R::T1), at(p.state))?;
+        self.ops.cmp32_imm(R::T1, p.valid as u32)?;
+        self.ops.jcc(Cc::Ne, miss)?;
+        let object = [h.kind_object, h.kind_object_last];
+        self.ops.is_cell(R::T0, v.not_cell_mask, no)?;
+        self.ops
+            .kind_outside(R::T0, h.kind_off, object[0], object[1], no)?;
+        // T1 = the `prototype` of the function: in the cell below its in-object capacity (T3), else
+        // in its field store.
+        let [in_object, prototype] = [0; 2].map(|_| self.new_label());
+        self.ops.ld(R::T1, Base::R(R::T2), at(i.field))?;
+        self.ops.ld(R::T3, Base::R(R::T3), at(h.shape_counts))?;
+        self.ops
+            .bits32(R::T3, R::T3, i.capacity_shift, i.capacity_bits)?;
+        let bias = self.req.tests.slot_bias;
+        self.ops.cmp32(R::T1, R::T3)?;
+        self.ops.jcc(Cc::Lo, in_object)?;
+        self.ops.sub32_ovf(R::T1, R::T1, R::T3, v.int32_tag, miss)?;
+        self.ops.ld(R::T3, Base::R(R::Acc), at(ic.object_slots))?;
+        self.ops.is_cell(R::T3, v.not_cell_mask, miss)?;
+        self.ops
+            .ld_elem(R::T1, R::T3, R::T1, l.shared.slots_data + bias)?;
+        self.ops.jmp(prototype)?;
+        self.ops.bind(in_object)?;
+        self.ops
+            .ld_elem(R::T1, R::Acc, R::T1, i.function_fields + bias)?;
+        self.ops.bind(prototype)?;
+        self.ops.is_cell(R::T1, v.not_cell_mask, miss)?;
+        self.ops
+            .kind_outside(R::T1, h.kind_off, object[0], object[1], miss)?;
+        // The chain of T0. The [[GetPrototypeOf]] of a proxy is a trap.
+        self.ops.mov_imm(R::T3, 0)?;
+        self.ops.bind(next)?;
+        let proxy = [i.kind_proxy, h.kind_proxy_callable];
+        self.ops
+            .kind_outside(R::T0, h.kind_off, proxy[0], proxy[1], plain)?;
+        self.ops.jmp(miss)?;
+        self.ops.bind(plain)?;
+        self.ops.shape_of(R::T2, R::T0, l.shared.shape_cage)?;
+        self.ops.ld(R::T0, Base::R(R::T2), at(i.shape_proto))?;
+        self.ops.cmp(R::T0, R::T1)?;
+        self.ops.jcc(Cc::Eq, yes)?;
+        self.ops.cmp_imm(R::T0, v.null)?;
+        self.ops.jcc(Cc::Eq, no)?;
+        self.ops.add_imm(R::T3, 1)?;
+        self.ops.cmp32_imm(R::T3, WALK)?;
+        self.ops.jcc(Cc::Ne, next)?;
+        self.ops.jmp(miss)?;
+        self.ops.bind(no)?;
+        self.ops.mov_imm(R::Acc, v.false_)?;
+        self.ops.jmp(done)?;
+        self.ops.bind(yes)?;
+        Ok(self.ops.mov_imm(R::Acc, v.true_)?)
+    }
+
+    /// `TestInstanceOf object, slot`: the whole hit is in the routine.
+    pub(super) fn instance_of(
+        &mut self,
+        insn: &Instruction<'_>,
+        miss: Miss,
+    ) -> Result<(), Refusal> {
+        let (key, value) = Self::ic_words(insn)?.ok_or(Refusal::Bytecode(insn.offset))?;
+        let entry = self.miss_entry(miss, insn)?;
+        let miss = self.miss(entry, insn)?;
+        let s = self.slot(insn.operand(0));
+        self.ops.ld_slot(R::T0, s)?;
+        self.ops.ld_ic(R::T1, key)?;
+        self.ops.ld_ic(R::T2, value)?;
+        let to = self.near(Near::InstanceOf);
+        self.ops.near_call(to)?;
+        Ok(self.ops.jcc(Cc::Ne, miss)?)
+    }
+
+    /// The form of a named access past the site cap (`IcFacts::sites_max`): the call of the whole
+    /// routine, with the entry of the family as its miss. It is smaller than a site with an
+    /// inline path by more than half. False (and no code) for an instruction with no such form.
+    pub(super) fn compact(&mut self, insn: &Instruction<'_>, entry: u32) -> Result<bool, Refusal> {
+        let to = match insn.opcode {
+            Opcode::GetNamedProperty | Opcode::GetNamedPropertyStar => Near::Load,
+            Opcode::SetNamedProperty | Opcode::DefineNamedOwnProperty => Near::Store,
+            _ => return Ok(false),
+        };
+        let Some(value) = self.hint_word(insn)? else {
+            return Ok(false);
+        };
+        let miss = self.miss(entry, insn)?;
+        let object = self.slot(insn.operand(0));
+        self.ops.ld_slot(R::T0, object)?;
+        self.ops.ld_ic(R::T3, value - 1)?;
+        self.ops.ld_ic(R::T1, value)?;
+        let to = self.near(to);
+        self.ops.near_call(to)?;
+        self.ops.jcc(Cc::Ne, miss)?;
+        if insn.opcode == Opcode::GetNamedPropertyStar {
+            let dst = self.slot(insn.operand(3));
+            self.ops.st_slot(R::Acc, dst)?;
+        }
+        Ok(true)
+    }
+
+    /// The IC word of the value half of the slot of `insn`, when a load through the data register
+    /// reaches it. `None` for each site of a request with no site allowed (a test control).
+    pub(super) fn hint_word(&self, insn: &Instruction<'_>) -> Result<Option<u32>, Refusal> {
+        let ic = self.req.layout.ic;
+        let word = Self::ic_words(insn)?.map(|(_, value)| value);
+        Ok(word.filter(|&w| w <= ic.cell_max && ic.sites_max != 0))
+    }
+}

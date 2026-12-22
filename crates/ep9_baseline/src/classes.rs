@@ -174,16 +174,8 @@ pub const fn class_of(op: Opcode) -> Class {
         | O::ShiftRightSmi
         | O::ShiftRightLogicalSmi => I(NUM),
         O::Mul | O::Div => I(NUM),
-        O::Mod
-        | O::Exp
-        | O::ShiftLeft
-        | O::ShiftRight
-        | O::ShiftRightLogical
-        | O::MulSmi
-        | O::DivSmi
-        | O::ModSmi
-        | O::ExpSmi
-        | O::Negate => F(N),
+        O::ShiftLeft | O::ShiftRight | O::ShiftRightLogical | O::Negate | O::MulSmi => I(NUM),
+        O::Mod | O::Exp | O::DivSmi | O::ModSmi | O::ExpSmi => F(N),
         O::LogicalNot => I(NONE),
         O::ToBooleanLogicalNot => I(Miss::Step),
         O::TypeOf => S,
@@ -197,7 +189,8 @@ pub const fn class_of(op: Opcode) -> Class {
         | O::TestGreaterThanOrEqual => I(NUM),
         O::TestNull | O::TestReferenceEqual | O::TestTypeOf => I(NONE),
         // The front end makes no TestUndetectable and no TestUndefined.
-        O::TestInstanceOf | O::TestIn | O::TestUndetectable | O::TestUndefined => S,
+        O::TestInstanceOf => I(Miss::Step),
+        O::TestIn | O::TestUndetectable | O::TestUndefined => S,
         // ---- conversions ----
         O::ToNumber | O::ToNumeric => I(Miss::Step),
         O::ToName | O::ToObject | O::ToString | O::ToBoolean => S,

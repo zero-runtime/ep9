@@ -44,10 +44,10 @@ function f1 normal name="f" parent=f0 outer_scope=scope0 flags=[simple-params] p
      12    Mov a0, r0                                   ; 0d fe 00
      15    JumpIfTrue @33                               ; 7f 12
      17    LdaSmi [2]                                   ; 04 02
-     19    TestEqualStrict r0, s1                       ; 4c 00 01
+     19    TestEqualStrict r0, s0                       ; 4c 00 00
      22    JumpIfTrue @39                               ; 7f 11
      24    LdaSmi [3]                                   ; 04 03
-     26    TestEqualStrict r0, s2                       ; 4c 00 02
+     26    TestEqualStrict r0, s0                       ; 4c 00 00
      29    JumpIfTrue @41                               ; 7f 0c
      31    Jump @36                                     ; 7e 05
      33 S> LdaConstant k1  ; k1 = String str2 "one"     ; 0a 01
@@ -57,9 +57,9 @@ function f1 normal name="f" parent=f0 outer_scope=scope0 flags=[simple-params] p
      39 S> Jump @54                                     ; 7e 0f
      41 S> LdaSmi [3]                                   ; 04 03
      43    StaCurrentContextSlot [0]                    ; 1b 00
-     45 S> CreateClosure k2, s3, #0x00  ; k2 = Function f2 ; 74 02 03 00
+     45 S> CreateClosure k2, s1, #0x00  ; k2 = Function f2 ; 74 02 01 00
      49    Star r2                                      ; 0c 02
-     51 E> CallUndefinedReceiver0 r2, s4                ; 64 02 04
+     51 E> CallUndefinedReceiver0 r2, s2                ; 64 02 02
      54    PopContext r1                                ; 14 01
      56 S> Ldar a0                                      ; 0b fe
      58    Return                                       ; 92
@@ -69,12 +69,10 @@ function f1 normal name="f" parent=f0 outer_scope=scope0 flags=[simple-params] p
       0 Scope scope2
       1 String str2 "one"
       2 Function f2
-  feedback (5):
+  feedback (3):
       0 CompareOp
-      1 CompareOp
-      2 CompareOp
-      3 CreateClosure
-      4 Call
+      1 CreateClosure
+      2 Call
   handlers (0):
   positions (8):
       0 S 16 (1:17)

@@ -1360,3 +1360,28 @@ impl Registry {
         self.no_elements.protos.borrow().len()
     }
 }
+
+/// The part of [`no_index_key_from`] that reads the fuse, with no panic path and no call, for the
+/// T0 keyed store (`keyed_ic::fast_set`): true if static fuse 11 is intact in the current realm.
+/// The caller compares the prototype of its receiver with the initial `%Array.prototype%`. Not a
+/// GC point.
+#[inline(always)]
+pub(crate) fn initial_intact(rt: &Runtime) -> bool {
+    const ENTRY: u32 =
+        layout::FUSE_ENTRIES + layout::FUSE_ENTRY_SIZE * NO_ELEMENTS_INITIAL_PROTOTYPES;
+    // UNDEFINED while the realm is made ([`realm_intact`]).
+    let Some(b) = rt
+        .root_checked(Root::RealmFuses)
+        .filter(|&b| b != crate::frame::UNDEFINED)
+    else {
+        return false;
+    };
+    // SAFETY: the root holds the live FUSE cell of the realm, whose entries are u32 words
+    // (`layout::FUSE_SIZE` covers each).
+    let w = unsafe { crate::ic::known_cell(b).field::<u32>(ENTRY as usize).read() };
+    debug_assert_eq!(
+        w == layout::FUSE_INTACT,
+        realm_intact(rt, NO_ELEMENTS_INITIAL_PROTOTYPES)
+    );
+    w == layout::FUSE_INTACT
+}

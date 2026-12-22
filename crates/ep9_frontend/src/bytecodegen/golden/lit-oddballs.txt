@@ -7,14 +7,13 @@ strings (0):
 scopes (1):
   scope0 script outer=- flags=[] slots=[]
 function f0 script name=- parent=- outer_scope=- flags=[] params=0 length=0 regs=0 range=0..32
-  code (7 bytes):
+  code (6 bytes):
       0 S> LdaNull                                      ; 06
       1 S> LdaTrue                                      ; 08
       2 S> LdaFalse                                     ; 09
-      3 S> LdaZero                                      ; 03
-      4    LdaUndefined                                 ; 05
-      5 S> LdaUndefined                                 ; 05
-      6    Return                                       ; 92
+      3 S> LdaUndefined                                 ; 05
+      4 S> LdaUndefined                                 ; 05
+      5    Return                                       ; 92
   constants (0):
   feedback (0):
   handlers (0):
@@ -23,4 +22,4 @@ function f0 script name=- parent=- outer_scope=- flags=[] params=0 length=0 regs
       1 S 6 (1:7)
       2 S 12 (1:13)
       3 S 19 (1:20)
-      5 S 27 (1:28)
+      4 S 27 (1:28)

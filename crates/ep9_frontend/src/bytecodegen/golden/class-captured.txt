@@ -13,32 +13,30 @@ scopes (5):
   scope3 function outer=scope1 flags=[strict] slots=[]
   scope4 function outer=scope3 flags=[strict] slots=[]
 function f0 script name=- parent=- outer_scope=- flags=[] params=0 length=0 regs=7 range=0..35
-  code (63 bytes):
+  code (60 bytes):
       0 S> CallRuntime DeclareGlobals, ()               ; 68 05 00 00 00
       5 S> CreateBlockContext k0  ; k0 = Scope scope1   ; 76 00
       7    PushContext r3                               ; 13 03
       9    LdaTheHole                                   ; 07
-     10    StaCurrentContextSlot [0]                    ; 1b 00
-     12    LdaTheHole                                   ; 07
-     13    Star r1                                      ; 0c 01
-     15 E> CreateClosure k1, s0, #0x00  ; k1 = Function f1 ; 74 01 00 00
-     19    Star r0                                      ; 0c 00
-     21 E> CallRuntime DefineClass, r0-r1               ; 68 04 00 00 02
-     26    Star r4                                      ; 0c 04
-     28    LdaConstant k2  ; k2 = String str1 "m"       ; 0a 02
-     30    Star r5                                      ; 0c 05
-     32 E> CreateClosure k3, s1, #0x00  ; k3 = Function f2 ; 74 03 01 00
-     36    Star r6                                      ; 0c 06
-     38 E> CallRuntime DefineClassMethod, r4-r6         ; 68 0f 00 04 03
-     43    Ldar r0                                      ; 0b 00
-     45    StaCurrentContextSlot [0]                    ; 1b 00
-     47    PopContext r3                                ; 14 03
-     49    LdaConstant k4  ; k4 = String str0 "A"       ; 0a 04
-     51    Mov r0, r1                                   ; 0d 00 01
-     54    Star r0                                      ; 0c 00
-     56 E> CallRuntime InitializeGlobal, r0-r1          ; 68 06 00 00 02
-     61    LdaUndefined                                 ; 05
-     62    Return                                       ; 92
+     10    Star r1                                      ; 0c 01
+     12 E> CreateClosure k1, s0, #0x00  ; k1 = Function f1 ; 74 01 00 00
+     16    Star r0                                      ; 0c 00
+     18 E> CallRuntime DefineClass, r0-r1               ; 68 04 00 00 02
+     23    Star r4                                      ; 0c 04
+     25    LdaConstant k2  ; k2 = String str1 "m"       ; 0a 02
+     27    Star r5                                      ; 0c 05
+     29 E> CreateClosure k3, s1, #0x00  ; k3 = Function f2 ; 74 03 01 00
+     33    Star r6                                      ; 0c 06
+     35 E> CallRuntime DefineClassMethod, r4-r6         ; 68 0f 00 04 03
+     40    Ldar r0                                      ; 0b 00
+     42    StaCurrentContextSlot [0]                    ; 1b 00
+     44    PopContext r3                                ; 14 03
+     46    LdaConstant k4  ; k4 = String str0 "A"       ; 0a 04
+     48    Mov r0, r1                                   ; 0d 00 01
+     51    Star r0                                      ; 0c 00
+     53 E> CallRuntime InitializeGlobal, r0-r1          ; 68 06 00 00 02
+     58    LdaUndefined                                 ; 05
+     59    Return                                       ; 92
   constants (5):
       0 Scope scope1
       1 Function f1
@@ -52,11 +50,11 @@ function f0 script name=- parent=- outer_scope=- flags=[] params=0 length=0 regs
   positions (7):
       0 S 0 (1:1)
       5 S 0 (1:1)
-     15 E 0 (1:1)
-     21 E 0 (1:1)
-     32 E 0 (1:1)
-     38 E 10 (1:11)
-     56 E 0 (1:1)
+     12 E 0 (1:1)
+     18 E 0 (1:1)
+     29 E 0 (1:1)
+     35 E 10 (1:11)
+     53 E 0 (1:1)
 function f1 class-constructor name="A" parent=f0 outer_scope=scope1 flags=[strict,simple-params] params=0 length=0 regs=0 range=0..35
   code (2 bytes):
       0 S> LdaUndefined                                 ; 05
@@ -80,14 +78,11 @@ function f2 method name="m" parent=f0 outer_scope=scope1 flags=[strict,simple-pa
   positions (1):
       0 S 16 (1:17)
 function f3 arrow name=- parent=f2 outer_scope=scope3 flags=[strict,simple-params] params=0 length=0 regs=0 range=23..30
-  code (5 bytes):
+  code (3 bytes):
       0 S> LdaImmutableCurrentContextSlot [0]           ; 19 00
-      2 E> ThrowReferenceErrorIfHole k0  ; k0 = String str0 "A" ; 94 00
-      4    Return                                       ; 92
-  constants (1):
-      0 String str0 "A"
+      2    Return                                       ; 92
+  constants (0):
   feedback (0):
   handlers (0):
-  positions (2):
+  positions (1):
       0 S 29 (1:30)
-      2 E 29 (1:30)

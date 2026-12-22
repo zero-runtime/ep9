@@ -12,7 +12,7 @@ scopes (3):
   scope1 function outer=scope0 flags=[needs-context] slots=["this":var]
   scope2 function outer=scope1 flags=[] slots=[]
 function f0 script name=- parent=- outer_scope=- flags=[] params=0 length=0 regs=2 range=0..31
-  code (33 bytes):
+  code (32 bytes):
       0 S> CallRuntime DeclareGlobals, ()               ; 68 05 00 00 00
       5 E> CreateFunctionContext k0, [1]  ; k0 = Scope scope1 ; 75 00 01
       8    PushContext r0                               ; 13 00
@@ -20,12 +20,11 @@ function f0 script name=- parent=- outer_scope=- flags=[] params=0 length=0 regs
      12    StaCurrentContextSlot [0]                    ; 1b 00
      14 S> CreateClosure k1, s0, #0x00  ; k1 = Function f1 ; 74 01 00 00
      18 E> StaGlobal k2, s1  ; k2 = String str0 "f"     ; 12 02 01
-     21 S> LdaImmutableCurrentContextSlot [0]           ; 19 00
-     23    Star r1                                      ; 0c 01
-     25    LdaSmi [1]                                   ; 04 01
-     27 E> SetNamedProperty r1, k3, s2  ; k3 = String str2 "x" ; 24 01 03 02
-     31    LdaUndefined                                 ; 05
-     32    Return                                       ; 92
+     21 S> LdaCurrentContextSlotStar [0], r1            ; 9f 00 01
+     24    LdaSmi [1]                                   ; 04 01
+     26 E> SetNamedProperty r1, k3, s2  ; k3 = String str2 "x" ; 24 01 03 02
+     30    LdaUndefined                                 ; 05
+     31    Return                                       ; 92
   constants (4):
       0 Scope scope1
       1 Function f1
@@ -42,7 +41,7 @@ function f0 script name=- parent=- outer_scope=- flags=[] params=0 length=0 regs
      14 S 4 (1:5)
      18 E 4 (1:5)
      21 S 20 (1:21)
-     27 E 20 (1:21)
+     26 E 20 (1:21)
 function f1 arrow name="f" parent=f0 outer_scope=scope1 flags=[simple-params] params=0 length=0 regs=0 range=8..18
   code (3 bytes):
       0 S> LdaImmutableCurrentContextSlot [0]           ; 19 00

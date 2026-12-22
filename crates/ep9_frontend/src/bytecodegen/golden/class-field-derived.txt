@@ -285,7 +285,7 @@ function f7 derived-constructor name="D" parent=f0 outer_scope=scope9 flags=[str
      14 S 155 (1:156)
      20 S 174 (1:175)
 function f8 arrow name="f" parent=f7 outer_scope=scope11 flags=[strict,simple-params] params=0 length=0 regs=4 range=159..172
-  code (37 bytes):
+  code (36 bytes):
       0 S> LdaImmutableCurrentContextSlot [0]           ; 19 00
       2    GetSuperConstructor r0                       ; 98 00
       4 E> ThrowIfNotSuperConstructor r0                ; 97 00
@@ -296,12 +296,11 @@ function f8 arrow name="f" parent=f7 outer_scope=scope11 flags=[strict,simple-pa
      17 E> ThrowSuperAlreadyCalledIfNotHole             ; 96
      18    Ldar r1                                      ; 0b 01
      20    StaCurrentContextSlot [2]                    ; 1b 02
-     22    LdaImmutableCurrentContextSlot [0]           ; 19 00
-     24    Star r2                                      ; 0c 02
-     26    Mov r1, r3                                   ; 0d 01 03
-     29 E> CallRuntime RunClassFieldsInitializer, r2-r3 ; 68 19 00 02 02
-     34    Ldar r1                                      ; 0b 01
-     36    Return                                       ; 92
+     22    LdaCurrentContextSlotStar [0], r2            ; 9f 00 02
+     25    Mov r1, r3                                   ; 0d 01 03
+     28 E> CallRuntime RunClassFieldsInitializer, r2-r3 ; 68 19 00 02 02
+     33    Ldar r1                                      ; 0b 01
+     35    Return                                       ; 92
   constants (0):
   feedback (1):
       0 Call
@@ -311,4 +310,4 @@ function f8 arrow name="f" parent=f7 outer_scope=scope11 flags=[strict,simple-pa
       4 E 165 (1:166)
       8 E 165 (1:166)
      17 E 165 (1:166)
-     29 E 165 (1:166)
+     28 E 165 (1:166)

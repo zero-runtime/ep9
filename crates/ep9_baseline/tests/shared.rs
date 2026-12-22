@@ -1,0 +1,158 @@
+//! The shared routines (`templates/shared.rs`) in the text.
+//!
+//! | Test | It shows |
+//! |---|---|
+//! | `a_routine_is_a_leaf` | aarch64, for each function of the corpus: a routine has no call (it would lose the return address), no access through the frame pointer or the data register, and ends in `ret` |
+//! | `each_routine_is_there_one_time` | 100 sites of 1 kind in 1 function have the routine text of 20 sites |
+//! | `the_sizes_of_the_site_forms` | the text bytes of a site with a block of its own, of one that calls the routine, and of a named access past the site cap |
+//! | `a_function_of_more_than_1_mib_finalizes` | text of more than 1 MiB, with a routine call in the body, in the cold blocks, and in both: each call reaches its routine (aarch64: `adr` reaches 1 MiB) |
+//! | `the_text_depends_on_the_bytecode_only` | 2 translations are the same |
+
+mod common;
+
+use common::{CORPUS, Jit, OWN_SITES, request, unit};
+use ep9_baseline::{Arch, CompileRequest, Control, DataReg, Translation, translate};
+use ep9_masm::finalize_jit;
+
+/// The translation of function 1 of `src` with `own_sites` and `sites_max`.
+fn text(src: &str, arch: Arch, own_sites: u32, sites_max: u32) -> Translation {
+    let u = unit(src);
+    let mut r = request(&u.functions[1], arch, DataReg::Vector);
+    r.layout.shared.own_sites = own_sites;
+    r.layout.ic.sites_max = sites_max;
+    translate(&r).expect("translates")
+}
+
+/// The text offsets of the shared routines of `t`.
+fn routines(t: &Translation) -> std::ops::Range<usize> {
+    let [start, end] = t.share.routines.map(|at| at as usize);
+    start..end
+}
+
+/// `function f(o, v) { ...; }` with `n` copies of the statement `site`.
+fn sites(site: &str, n: usize) -> String {
+    format!("function f(o, v) {{ {} }}", site.repeat(n))
+}
+
+#[test]
+fn a_routine_is_a_leaf() {
+    let mut words = 0;
+    for src in CORPUS {
+        for f in &unit(src).functions {
+            for control in [Control::Nested, Control::Threaded] {
+                let r = CompileRequest {
+                    control,
+                    ..request(f, Arch::A64, DataReg::Vector)
+                };
+                let t = translate(&r).expect("translates");
+                let near = routines(&t);
+                words += near.len() / 4;
+                let word = |at: usize| {
+                    let b = &t.desc.text[at..at + 4];
+                    u32::from_le_bytes(b.try_into().expect("a word"))
+                };
+                for at in near.clone().step_by(4) {
+                    let w = word(at);
+                    // `blr`, `bl`.
+                    let call = w & 0xffff_fc1f == 0xd63f_0000 || w >> 26 == 0b10_0101;
+                    assert!(!call, "a call at {at}: {w:#x}");
+                    // A load or a store (bits 25 to 27 = x100 or x110): the base is in bits 5 to 9.
+                    let memory = w >> 25 & 0b101 == 0b100;
+                    let base = w >> 5 & 31;
+                    assert!(!memory || ![26, 27, 31].contains(&base), "{at}: {w:#x}");
+                }
+                if !near.is_empty() {
+                    assert_eq!(word(near.end - 4), 0xd65f_03c0, "the last word is `ret`");
+                }
+            }
+        }
+    }
+    assert!(words > 10_000, "{words} words of routines");
+}
+
+#[test]
+fn each_routine_is_there_one_time() {
+    for site in [
+        "o.a;",
+        "o.a = v;",
+        "o - v;",
+        "o < v;",
+        "o === v;",
+        "o instanceof v;",
+        "o[1] = v;",
+        "o | v;",
+    ] {
+        for arch in [Arch::A64, Arch::X64] {
+            let len = |n| routines(&text(&sites(site, n), arch, OWN_SITES, 256)).len();
+            assert!(len(20) > 0, "{site} {arch:?}");
+            assert_eq!(len(20), len(100), "{site} {arch:?}");
+        }
+    }
+}
+
+#[test]
+fn the_sizes_of_the_site_forms() {
+    // The site; for aarch64 and x86-64: its bytes with a block of its own, with the routine, and
+    // past the site cap. The statement ends in the site, so nothing else is in the bytes.
+    let rows: [(&str, [u32; 3], [u32; 3]); 6] = [
+        ("o.a;", [176, 120, 60], [243, 161, 72]),
+        ("o.a();", [364, 236, 176], [487, 291, 202]),
+        ("o.a = v;", [208, 152, 64], [279, 190, 76]),
+        ("o - v;", [204, 88, 88], [296, 114, 114]),
+        ("o < v;", [172, 92, 92], [235, 111, 111]),
+        ("o === v;", [92, 92, 92], [111, 111, 111]),
+    ];
+    let got = rows.map(|(site, ..)| {
+        let size = |arch, own, max| {
+            let len = |n| text(&sites(site, n), arch, own, max).desc.text.len() as u32;
+            (len(40) - len(20)) / 20
+        };
+        let forms = |arch| {
+            [
+                size(arch, 1000, 1000),
+                size(arch, 0, 1000),
+                size(arch, 0, 1),
+            ]
+        };
+        (site, forms(Arch::A64), forms(Arch::X64))
+    });
+    assert_eq!(got, rows, "(site, aarch64, x86-64)");
+}
+
+#[test]
+fn a_function_of_more_than_1_mib_finalizes() {
+    // A named access past the site cap and `instanceof` call the routine in the body, an operator
+    // on 2 numbers in a cold block. The sum makes both parts of the text long, each below 1 MiB on
+    // aarch64.
+    for site in [
+        "o.a; v = v + o * v;",
+        "o.a = v; v = v + o * v;",
+        "o instanceof v; v = v + o * v;",
+        "v = (v | 0) + o * v;",
+    ] {
+        let u = unit(&sites(site, 6000));
+        for arch in [Arch::A64, Arch::X64] {
+            for control in [Control::Nested, Control::Threaded] {
+                let r = CompileRequest {
+                    control,
+                    ..request(&u.functions[1], arch, DataReg::Vector)
+                };
+                let t = translate(&r).expect("translates");
+                let len = t.desc.text.len();
+                let at = format!("{site} {arch:?} {control:?}: {len} bytes");
+                assert!(!routines(&t).is_empty() && len > 1 << 20, "{at}");
+                let code = finalize_jit(&t.desc, &Jit { at: 0x4000 });
+                assert!(code.is_ok(), "{at}: {:?}", code.err());
+            }
+        }
+    }
+}
+
+#[test]
+fn the_text_depends_on_the_bytecode_only() {
+    for arch in [Arch::A64, Arch::X64] {
+        let src = sites("o.a = v.b - 1; v[o.c] = o === v;", 30);
+        let [a, b] = [0; 2].map(|_| text(&src, arch, OWN_SITES, 256));
+        assert!(a.desc.text == b.desc.text && a.sites == b.sites, "{arch:?}");
+    }
+}

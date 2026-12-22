@@ -28,12 +28,7 @@ ics Construct 6
 ics CreateArrayLiteral 6
 ics CreateEmptyArrayLiteral 6
 ics CreateObjectLiteral 6
-ics DefineNamedOwnProperty 3
-ics SetKeyedProperty 6
-ics SetNamedProperty 3
-ics StaContextSlot 1
-ics StaCurrentContextSlot 0
-ics StaGlobal 5
+ics SetKeyedProperty 2
 ics TestInstanceOf 4
 sib BadOpcode 0
 sib CallAnyReceiver 4
@@ -52,12 +47,7 @@ sib Construct 6
 sib CreateArrayLiteral 6
 sib CreateEmptyArrayLiteral 6
 sib CreateObjectLiteral 6
-sib DefineNamedOwnProperty 3
 sib ExtraWide_cold 1
-sib SetKeyedProperty 6
-sib SetNamedProperty 3
-sib StaContextSlot 1
-sib StaCurrentContextSlot 0
-sib StaGlobal 5
+sib SetKeyedProperty 2
 sib TestInstanceOf 4
 sib Wide_cold 1

@@ -357,3 +357,58 @@ d61f0200 ; br x16
 d1004231 ; sub x17, x17, #0x10
 f100c23f ; cmp x17, #0x30
 54000022 ; b.hs 0x590 <.text+0x590>
+10000050 ; adr x16, 0x598 <.text+0x598>
+d63f0200 ; blr x16
+d503245f ; bti c
+eb1f03ff ; cmp xzr, xzr
+d65f03c0 ; ret
+ea1a035f ; tst x26, x26
+d65f03c0 ; ret
+b900012d ; str w13, [x9]
+b940012b ; ldr w11, [x9]
+925c6d31 ; and x17, x9, #0xfffffff000000000
+aa11016b ; orr x11, x11, x17
+f94019b1 ; ldr x17, [x13, #0x30]
+92402e31 ; and x17, x17, #0xfff
+f9400dac ; ldr x12, [x13, #0x18]
+8b11118c ; add x12, x12, x17, lsl #4
+f9400d91 ; ldr x17, [x12, #0x18]
+53047e31 ; lsr w17, w17, #4
+92400a31 ; and x17, x17, #0x7
+b27c0231 ; orr x17, x17, #0x10
+1ad12571 ; lsr w17, w11, w17
+f240023f ; tst x17, #0x1
+54000020 ; b.eq 0x5e8 <.text+0x5e8>
+f9400551 ; ldr x17, [x10, #0x8]
+531d7231 ; lsl w17, w17, #3
+91004231 ; add x17, x17, #0x10
+53047d6c ; lsr w12, w11, #4
+6b11019f ; cmp w12, w17
+54000022 ; b.hs 0x600 <.text+0x600>
+530c7d6d ; lsr w13, w11, #12
+92401dad ; and x13, x13, #0xff
+53007d6b ; lsr w11, w11, #0
+92400d6b ; and x11, x11, #0xf
+531c7d4b ; lsr w11, w10, #28
+1ac02131 ; lsl w17, w9, w0
+b24f3a20 ; orr x0, x17, #0xfffe000000000000
+1ac02931 ; asr w17, w9, w0
+b24f3a20 ; orr x0, x17, #0xfffe000000000000
+1ac02531 ; lsr w17, w9, w0
+f261023f ; tst x17, #0x80000000
+54000041 ; b.ne 0x634 <.text+0x634>
+b24f3a20 ; orr x0, x17, #0xfffe000000000000
+9e780011 ; fcvtzs x17, d0
+b100063f ; cmn x17, #0x1
+540000a6 ; b.vs 0x650 <.text+0x650>
+f100063f ; cmp x17, #0x1
+54000066 ; b.vs 0x650 <.text+0x650>
+53007e31 ; lsr w17, w17, #0
+b24f3a20 ; orr x0, x17, #0xfffe000000000000
+9e780031 ; fcvtzs x17, d1
+b100063f ; cmn x17, #0x1
+540000a6 ; b.vs 0x66c <.text+0x66c>
+f100063f ; cmp x17, #0x1
+54000066 ; b.vs 0x66c <.text+0x66c>
+53007e31 ; lsr w17, w17, #0
+b24f3a29 ; orr x9, x17, #0xfffe000000000000

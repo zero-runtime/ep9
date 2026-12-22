@@ -1572,11 +1572,13 @@ ep9_vm::layout::CALL_FRAME_RECEIVER :: const CALL_FRAME_RECEIVER: u32
 ep9_vm::layout::CALL_FRAME_RECEIVER_BIAS :: const CALL_FRAME_RECEIVER_BIAS: i16
 ep9_vm::layout::CALL_FRAME_REGISTERS :: const CALL_FRAME_REGISTERS: u32
 ep9_vm::layout::CALL_FRAME_T0 :: const CALL_FRAME_T0: u64
+ep9_vm::layout::COMPARE_HINT_ATOM :: const COMPARE_HINT_ATOM: u32
 ep9_vm::layout::COMPARE_HINT_BOOLEAN :: const COMPARE_HINT_BOOLEAN: u32
 ep9_vm::layout::COMPARE_HINT_NULLISH :: const COMPARE_HINT_NULLISH: u32
 ep9_vm::layout::COMPARE_HINT_NUMBER :: const COMPARE_HINT_NUMBER: u32
 ep9_vm::layout::COMPARE_HINT_OTHER :: const COMPARE_HINT_OTHER: u32
 ep9_vm::layout::COMPARE_HINT_RECEIVER :: const COMPARE_HINT_RECEIVER: u32
+ep9_vm::layout::COMPARE_HINT_STRING :: const COMPARE_HINT_STRING: u32
 ep9_vm::layout::COMPARE_HINT_SYMBOL :: const COMPARE_HINT_SYMBOL: u32
 ep9_vm::layout::CONTEXT_LENGTH :: const CONTEXT_LENGTH: u32
 ep9_vm::layout::CONTEXT_PREVIOUS :: const CONTEXT_PREVIOUS: u32
@@ -1597,6 +1599,9 @@ ep9_vm::layout::CX_STACK_LIMIT :: const CX_STACK_LIMIT: usize
 ep9_vm::layout::CX_TABLE :: const CX_TABLE: usize
 ep9_vm::layout::CX_TIER_OPS :: const CX_TIER_OPS: usize
 ep9_vm::layout::CX_UNIT_DATA :: const CX_UNIT_DATA: usize
+ep9_vm::layout::DESCRIPTORS_DETAILS :: const DESCRIPTORS_DETAILS: u32
+ep9_vm::layout::DESCRIPTOR_SIZE_LOG2 :: const DESCRIPTOR_SIZE_LOG2: u32
+ep9_vm::layout::DETAILS_REP_SHIFT :: const DETAILS_REP_SHIFT: u32
 ep9_vm::layout::DUMP_BYTES :: const DUMP_BYTES: u32
 ep9_vm::layout::ELEMENTS_CAPACITY :: const ELEMENTS_CAPACITY: u32
 ep9_vm::layout::ELEMENTS_DATA :: const ELEMENTS_DATA: u32
@@ -1626,6 +1631,8 @@ ep9_vm::layout::FI_SLOT_ENTRY :: const FI_SLOT_ENTRY: usize
 ep9_vm::layout::FI_SLOT_FORM :: const FI_SLOT_FORM: usize
 ep9_vm::layout::FI_SLOT_KIND :: const FI_SLOT_KIND: usize
 ep9_vm::layout::FI_VECTOR :: const FI_VECTOR: usize
+ep9_vm::layout::FLAGS_BYTE :: const FLAGS_BYTE: u32
+ep9_vm::layout::FLAG_ATOM_BIT :: const FLAG_ATOM_BIT: u32
 ep9_vm::layout::FP_ARGC :: const FP_ARGC: isize
 ep9_vm::layout::FP_BYTECODE_OFFSET :: const FP_BYTECODE_OFFSET: isize
 ep9_vm::layout::FP_CALLEE :: const FP_CALLEE: isize
@@ -1637,6 +1644,7 @@ ep9_vm::layout::FP_RECEIVER :: const FP_RECEIVER: isize
 ep9_vm::layout::FP_RETURN_PC :: const FP_RETURN_PC: isize
 ep9_vm::layout::FRAME_HEADER_WORDS :: const FRAME_HEADER_WORDS: usize
 ep9_vm::layout::FUNCTION_CONTEXT :: const FUNCTION_CONTEXT: usize
+ep9_vm::layout::FUNCTION_FIELDS :: const FUNCTION_FIELDS: u32
 ep9_vm::layout::FUNCTION_INFO :: const FUNCTION_INFO: usize
 ep9_vm::layout::FUSE_ENTRIES :: const FUSE_ENTRIES: u32
 ep9_vm::layout::FUSE_ENTRY_SIZE :: const FUSE_ENTRY_SIZE: u32
@@ -1649,12 +1657,17 @@ ep9_vm::layout::HEAP_BARRIER_THRESHOLD :: const HEAP_BARRIER_THRESHOLD: usize
 ep9_vm::layout::HEAP_TLAB_CURSOR :: const HEAP_TLAB_CURSOR: usize
 ep9_vm::layout::HEAP_TLAB_LIMIT :: const HEAP_TLAB_LIMIT: usize
 ep9_vm::layout::HOLE :: const HOLE: u64
+ep9_vm::layout::IC_HANDLER_ADD :: const IC_HANDLER_ADD: i32
 ep9_vm::layout::IC_HANDLER_CELL :: const IC_HANDLER_CELL: u32
 ep9_vm::layout::IC_HANDLER_GLOBAL :: const IC_HANDLER_GLOBAL: i32
 ep9_vm::layout::IC_HANDLER_KIND :: const IC_HANDLER_KIND: u32
 ep9_vm::layout::IC_HANDLER_LOCATION :: const IC_HANDLER_LOCATION: u32
+ep9_vm::layout::IC_HANDLER_MISSING :: const IC_HANDLER_MISSING: i32
 ep9_vm::layout::IC_HANDLER_PROTO_LOAD :: const IC_HANDLER_PROTO_LOAD: i32
 ep9_vm::layout::IC_HANDLER_REF :: const IC_HANDLER_REF: u32
+ep9_vm::layout::INSTANCEOF_CELL :: const INSTANCEOF_CELL: u32
+ep9_vm::layout::INSTANCEOF_FIELD :: const INSTANCEOF_FIELD: u32
+ep9_vm::layout::INSTANCEOF_SHAPE :: const INSTANCEOF_SHAPE: u32
 ep9_vm::layout::KEYED_KINDS_SET_SHIFT :: const KEYED_KINDS_SET_SHIFT: u32
 ep9_vm::layout::KIND_ARRAY :: const KIND_ARRAY: u8
 ep9_vm::layout::KIND_BIGINT :: const KIND_BIGINT: u8
@@ -1673,7 +1686,9 @@ ep9_vm::layout::KIND_LAST_VIEW :: const KIND_LAST_VIEW: u8
 ep9_vm::layout::KIND_MODULE :: const KIND_MODULE: u8
 ep9_vm::layout::KIND_OBJECT :: const KIND_OBJECT: u8
 ep9_vm::layout::KIND_OBJECT_LAST :: const KIND_OBJECT_LAST: u8
+ep9_vm::layout::KIND_POLY_IC :: const KIND_POLY_IC: u8
 ep9_vm::layout::KIND_PROPS_INDEXED :: const KIND_PROPS_INDEXED: u8
+ep9_vm::layout::KIND_PROXY :: const KIND_PROXY: u8
 ep9_vm::layout::KIND_PROXY_CALLABLE :: const KIND_PROXY_CALLABLE: u8
 ep9_vm::layout::KIND_SHAPE :: const KIND_SHAPE: u8
 ep9_vm::layout::KIND_STRING_LAST :: const KIND_STRING_LAST: u8
@@ -1698,6 +1713,9 @@ ep9_vm::layout::PROPS_INDEXED_ENTRIES :: const PROPS_INDEXED_ENTRIES: u32
 ep9_vm::layout::PROPS_INDEXED_ENTRY_SIZE :: const PROPS_INDEXED_ENTRY_SIZE: u32
 ep9_vm::layout::PROPS_INDEXED_INDEX :: const PROPS_INDEXED_INDEX: u32
 ep9_vm::layout::REALM_GLOBAL_LEXICAL :: const REALM_GLOBAL_LEXICAL: u32
+ep9_vm::layout::REPS_HEAP :: const REPS_HEAP: u32
+ep9_vm::layout::REPS_INT32 :: const REPS_INT32: u32
+ep9_vm::layout::REPS_NUMBER :: const REPS_NUMBER: u32
 ep9_vm::layout::RT_ADD :: const RT_ADD: usize
 ep9_vm::layout::RT_ALLOC_SITE :: const RT_ALLOC_SITE: usize
 ep9_vm::layout::RT_CALL_ANY :: const RT_CALL_ANY: usize
@@ -1762,12 +1780,18 @@ ep9_vm::layout::RuntimeTableTail :: impl core::fmt::Debug for RuntimeTableTail
 ep9_vm::layout::RuntimeTableTail :: impl core::marker::Send for RuntimeTableTail (auto)
 ep9_vm::layout::RuntimeTableTail :: impl core::marker::Sync for RuntimeTableTail (auto)
 ep9_vm::layout::SHAPE_CAGE_ALIGN :: const SHAPE_CAGE_ALIGN: u64
+ep9_vm::layout::SHAPE_CAPACITY_BITS :: const SHAPE_CAPACITY_BITS: u32
+ep9_vm::layout::SHAPE_CAPACITY_SHIFT :: const SHAPE_CAPACITY_SHIFT: u32
 ep9_vm::layout::SHAPE_COUNTS :: const SHAPE_COUNTS: u32
+ep9_vm::layout::SHAPE_COUNT_MASK :: const SHAPE_COUNT_MASK: u32
+ep9_vm::layout::SHAPE_DESCRIPTORS :: const SHAPE_DESCRIPTORS: u32
 ep9_vm::layout::SHAPE_ELEMENTS_KIND_SHIFT :: const SHAPE_ELEMENTS_KIND_SHIFT: u32
 ep9_vm::layout::SHAPE_FLAGS :: const SHAPE_FLAGS: u32
 ep9_vm::layout::SHAPE_FLAG_FROZEN :: const SHAPE_FLAG_FROZEN: i32
 ep9_vm::layout::SHAPE_FLAG_SEALED :: const SHAPE_FLAG_SEALED: i32
 ep9_vm::layout::SHAPE_ID_BYTE :: const SHAPE_ID_BYTE: u32
+ep9_vm::layout::SHAPE_PROTO :: const SHAPE_PROTO: u32
+ep9_vm::layout::SLOTS_CAPACITY :: const SLOTS_CAPACITY: u32
 ep9_vm::layout::SLOTS_DATA :: const SLOTS_DATA: u32
 ep9_vm::layout::SLOT_FORM_THREADED :: const SLOT_FORM_THREADED: u8
 ep9_vm::layout::SMI_ARRAY_LENGTH :: const SMI_ARRAY_LENGTH: i32

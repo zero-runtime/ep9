@@ -46,7 +46,7 @@
 //!
 //! | Flow | Fast bodies | Record (sibling: tail-called function) |
 //! |---|---|---|
-//! | `Record(Rec)` (constant bits) | the binary operators on a number pair that is not two int32s ([`NUMBER_PAIR`]) and an int32 `*`, `/` or `>>>` that leaves int32 ([`int32_pair_bits`]); an int32 `+`, `-`, `Inc` or `Dec` that overflows, on its overflow arm ([`INT32_OVERFLOW`], MODES-D16); `Inc`, `Dec`, `Negate`, `ToNumber`, `ToNumeric` on a double ([`NUMBER_OPERAND`]); the 4 relational compares on such a pair ([`NUMBER_COMPARE`]); `TestEqualStrict` on such a pair; `ForInPrepare` ([`for_in_bits`]) | [`record`] (`record_next::<PLACE>`: it reads the slot operand at its constant offset) |
+//! | `Record(Rec)` (constant bits) | the binary operators on a number pair that is not two int32s ([`NUMBER_PAIR`]) and an int32 `*`, `/` or `>>>` that leaves int32 ([`int32_pair_bits`]); an int32 `+`, `-`, `Inc` or `Dec` that overflows, on its overflow arm ([`INT32_OVERFLOW`], MODES-D16); `Inc`, `Dec`, `Negate`, `ToNumber`, `ToNumeric` on a double ([`NUMBER_OPERAND`]); the 4 relational compares on such a pair ([`NUMBER_COMPARE`]); `TestEqualStrict` on such a pair; `TestEqual` and `TestEqualStrict` on two cells of one kind whose bits decide ([`cell_pair`]); `TypeOf` ([`type_bits`]); `ForInPrepare` ([`for_in_bits`]) | [`record`] (`record_next::<PLACE>`: it reads the slot operand at its constant offset) |
 //! | `RecordPair(Pair)` | `TestEqual` with null or undefined on a side, `TestEqualStrict` on other pairs it finishes | [`record_pair`] = [`record_compare`] (`record_pair_next::<OP>`: it gets the pair; `TestEqual` first: [`nullish_pair_bits`]) |
 //! | `JumpRecordCall(t, slot)` | `call_fast` after its frame push, for a call in the window ([`call_window_after_unit`]) | [`record_call_pushed`] (`record_call_next`: in the callee's frame, from its header) |
 //!
@@ -712,7 +712,7 @@ fn type_of(v: u64) -> u32 {
 /// `typeof` (TypeOf slot): the operand's `TypeSet` bit.
 #[inline(always)]
 pub(crate) fn record_typeof(st: &mut St<'_>, s: FSlot, v: u64) {
-    add_bits_cold(st, s, type_of(v));
+    add_bits_cold(st, s, type_bits(v));
 }
 
 // ---- Call ----------------------------------------------------------------------------------
@@ -1130,9 +1130,13 @@ pub(crate) fn adds_bit(st: &St<'_>, s: FSlot, bits: u32) -> bool {
     let fi = core::ptr::with_exposed_provenance::<crate::unit::FunctionInfo>(a as usize);
     // SAFETY: header slot 4 of a live frame holds the native word of its FunctionInfo
     // (`St::info`), and `a` is the address that `native_addr` gives for it.
-    let Some(v) = feedback::vector(unsafe { &*fi }) else {
+    let fi = unsafe { &*fi };
+    // The vector word (NL-1, `feedback::link`): one load less than through the unit slot.
+    let v = fi.vector.get();
+    debug_assert_eq!(v, feedback::vector(fi).unwrap_or(UNDEFINED));
+    if v == UNDEFINED {
         return false;
-    };
+    }
     let old = value(v, s.0);
     debug_assert!(is_i32(old), "a profile slot holds an int32: {old:#x}");
     old as u32 & bits != bits
@@ -1201,4 +1205,101 @@ impl Pair {
     pub(crate) fn slot(self) -> FSlot {
         self.s
     }
+}
+
+// ---- two cells of one kind (CELL-PAIR) --------------------------------------------------------
+//
+// `===` of two symbols, two objects or two atoms is a compare of their bits. The handler had
+// that result after eight tests of the two words (int32, double, text, BigInt), and then
+// `interp::dsl::record_pair_next` found the class of each operand again. One read of each
+// header says it all when the two kind bytes are the same, which is the usual pair (a `switch`
+// over symbols or type names, `node === other`): the class of the kind is the class of the pair
+// (`compare_pair`: both operands have one class), and only a string has to look at its flags.
+
+/// What `===` of the pair `l`, `r` needs, for the fast bodies of `TestEqualStrict` and
+/// `TestEqual`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CellPair {
+    /// Two cells of one kind, equal if their bits are: the [`compare_bits`] of the pair.
+    Bits(u32),
+    /// Two strings with other bits that are not both atoms, or two BigInts with other bits:
+    /// their texts or their values decide.
+    Value,
+    /// Not two cells of one kind.
+    Other,
+}
+
+/// The [`CellPair`] of `l` and `r`. Not a GC point.
+#[inline(always)]
+pub(crate) fn cell_pair(l: u64, r: u64) -> CellPair {
+    // Both words have no tag bit exactly if both are cells (or 0, which no Value is).
+    if (l | r) & ep9_value::encoding::NOT_CELL_MASK != 0 {
+        return CellPair::Other;
+    }
+    // SAFETY: cell Values held by the VM are live (crate invariant, object.rs).
+    let (a, b) = unsafe { (cell_ptr(l).header(), cell_ptr(r).header()) };
+    let k = a.kind();
+    if k != b.kind() {
+        return CellPair::Other;
+    }
+    let mut class = KIND_CLASS[usize::from(k)];
+    if class == CompareHint::STRING {
+        if a.flags() & b.flags() & kinds::FLAG_ATOM != 0 {
+            // An atom is the only atom of its text (`atoms.rs`): the bits decide.
+            class = CompareHint::ATOM;
+        } else if l != r {
+            return CellPair::Value;
+        }
+    } else if class == CompareHint::BIGINT && l != r {
+        return CellPair::Value;
+    }
+    CellPair::Bits(u32::from(class.bits()))
+}
+
+// ---- the `TypeSet` bit of a value for the `TypeOf` fast body (TYPEOF-FAST) ----------------------
+
+/// The `TypeSet` bit of each cell kind byte: the classes of [`type_of`] (the oracle of
+/// `tests::handlers`) as one load.
+static KIND_TYPE: [TypeSet; 256] = {
+    let mut t = [TypeSet::OTHER_OBJECT; 256];
+    let mut k = 1;
+    while k <= 7 {
+        t[k] = TypeSet::STRING;
+        k += 1;
+    }
+    t[kinds::SYMBOL.get() as usize] = TypeSet::SYMBOL;
+    t[kinds::BIGINT.get() as usize] = TypeSet::BIGINT;
+    t[kinds::OBJECT.get() as usize] = TypeSet::PLAIN_OBJECT;
+    t[kinds::ARRAY.get() as usize] = TypeSet::ARRAY;
+    // `kinds::is_callable`.
+    t[kinds::FUNCTION.get() as usize] = TypeSet::FUNCTION;
+    t[kinds::BOUND_FUNCTION.get() as usize] = TypeSet::FUNCTION;
+    t[kinds::PROXY_CALLABLE.get() as usize] = TypeSet::FUNCTION;
+    t
+};
+
+/// The bit that [`record_typeof`] records for `v` ([`type_of`]), as a `Rec` holds it: a cell by
+/// one read of its kind byte and one table read.
+#[inline(always)]
+pub(crate) fn type_bits(v: u64) -> u32 {
+    let t = if kinds::is_cell_bits(v) {
+        // SAFETY: a cell Value held by the VM is live (crate invariant, object.rs).
+        KIND_TYPE[usize::from(unsafe { cell_ptr(v).header() }.kind())]
+    } else if is_i32(v) {
+        TypeSet::INT32
+    } else if is_number(v) {
+        TypeSet::DOUBLE
+    } else if v == UNDEFINED {
+        TypeSet::UNDEFINED
+    } else if v == NULL {
+        TypeSet::NULL
+    } else if is_bool(v) {
+        TypeSet::BOOLEAN
+    } else {
+        // The hole: the class [`type_of`] gives it.
+        TypeSet::OTHER_OBJECT
+    };
+    let bits = u32::from(t.bits());
+    debug_assert_eq!(bits, type_of(v));
+    bits
 }

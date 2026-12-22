@@ -28,7 +28,7 @@
 //! | G5 | `finally` uses a token register + a value register and a `SwitchOnSmi` dispatch (V8 model). Token 0 = rethrow, -1 = fall through. The pending message is saved around the finally block | Handler tables stay static; break/continue/return through finally work |
 //! | G6 | `for-of` wraps the whole loop in a try-finally with a `done` register (V8 `BuildFinalizeIteration`): the iterator is closed on break, return and throw from the body, never after `next()` fails | test262 iterator-close order |
 //! | G7 | `let` loops copy their context per iteration (CreatePerIterationEnvironment) only when the loop head scope has a context; registers need no copy | Spec semantics, no cost for uncaptured loops |
-//! | G8 | TDZ: a binding gets an explicit hole store at scope entry only if some reference checks it (or a dynamic lookup may reach it). Globals and module cells: the VM checks | Fewer stores; V8 rule |
+//! | G8 | TDZ: a binding gets an explicit hole store at scope entry only if some reference checks it (or a dynamic lookup may reach it). Globals and module cells: the VM checks. The scope pass says which references need a check (`scope/resolve.rs` T1 to T6); of those, one that comes after a check of the same binding on each way to it has none (`known.rs`) | Fewer stores and checks; V8 rule |
 //! | G9 | Runtime calls for what has no opcode: global init, direct eval, classes, super, accessors, object spread, `__proto__` (ABI 2 ids 6-18) | Opcode table unchanged |
 //! | G10 | A position entry before every instruction that may throw; statement positions at every statement | M0 exit 7 (`throw` prints file:line:col) |
 //! | G11 | Unsupported constructs fail the whole unit with [`CodegenError::Unsupported`] (async generators, `for await`, top-level `await`, class auto-accessors, decorators, ...) | No silent wrong code |
@@ -64,6 +64,7 @@ mod class_fields;
 mod expr;
 mod func;
 mod generator;
+mod known;
 mod literal;
 mod lookup;
 mod module;

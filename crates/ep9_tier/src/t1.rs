@@ -273,6 +273,9 @@ const IC_CELL_MAX: u32 = (8 * 4095 - layout::FEEDBACK_SLOTS) / 8;
 /// that 1 function takes of the code chunk. It goes up only with `CHUNK_LEN`: 1,024 sites need
 /// more than 512 KiB on x86-64 (the test `head_3b_the_site_cap_fits_the_code_space`).
 const IC_SITES_MAX: u32 = 256;
+/// The sites of 1 kind of a function with a cold block of their own (`SharedFacts::own_sites`): a
+/// tuning number.
+const OWN_SITES: u32 = 16;
 
 /// The VM layout of this build (the facts the translator bakes in). The one native-code feed
 /// of the native-word offset (H25 Rules; extref-lint `NATIVE_FEED`): the field init
@@ -428,6 +431,47 @@ pub(crate) fn layout() -> VmLayout {
             kind: layout::KIND_MODULE,
             environment: layout::MODULE_ENVIRONMENT,
             env_cells: layout::MODULE_ENV_CELLS,
+        },
+        shared: ep9_baseline::SharedFacts {
+            own_sites: OWN_SITES,
+            kind_poly: layout::KIND_POLY_IC,
+            missing: layout::IC_HANDLER_MISSING as u32,
+            add: layout::IC_HANDLER_ADD as u32,
+            slots_capacity: layout::SLOTS_CAPACITY,
+            slots_data: layout::SLOTS_DATA,
+            last_field: ep9_baseline::ops::LastField {
+                counts: layout::SHAPE_COUNTS,
+                count_mask: layout::SHAPE_COUNT_MASK,
+                descriptors: layout::SHAPE_DESCRIPTORS,
+                entry_shift: layout::DESCRIPTOR_SIZE_LOG2,
+                last: layout::DESCRIPTORS_DETAILS - (1 << layout::DESCRIPTOR_SIZE_LOG2),
+                rep_shift: layout::DETAILS_REP_SHIFT,
+                set_shift: 16,
+            },
+            reps: ep9_baseline::RepSets {
+                int32: layout::REPS_INT32,
+                number: layout::REPS_NUMBER,
+                heap: layout::REPS_HEAP,
+            },
+            shape_cage: layout::SHAPE_CAGE_ALIGN,
+            shape_flags: layout::SHAPE_FLAGS,
+            frozen_bit: layout::SHAPE_FLAG_FROZEN.trailing_zeros(),
+            instance: ep9_baseline::InstanceFacts {
+                cell: layout::INSTANCEOF_CELL,
+                shape: layout::INSTANCEOF_SHAPE,
+                field: layout::INSTANCEOF_FIELD,
+                function_fields: layout::FUNCTION_FIELDS,
+                capacity_shift: layout::SHAPE_CAPACITY_SHIFT,
+                capacity_bits: layout::SHAPE_CAPACITY_BITS,
+                shape_proto: layout::SHAPE_PROTO,
+                kind_proxy: layout::KIND_PROXY,
+            },
+            string: ep9_baseline::StringFacts {
+                flags_word: layout::FLAGS_BYTE & !3,
+                atom_bit: 8 * (layout::FLAGS_BYTE & 3) + layout::FLAG_ATOM_BIT,
+                atom_hint: layout::COMPARE_HINT_ATOM,
+                string_hint: layout::COMPARE_HINT_STRING,
+            },
         },
     }
 }

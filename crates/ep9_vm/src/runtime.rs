@@ -846,6 +846,21 @@ fn atom_slot(a: Atom) -> usize {
     }
 }
 
+impl Runtime {
+    /// [`Runtime::atom`] with no panic path, for a T0 fast body (`TypeOf`): `None` only if the
+    /// root table had no slot for `a`, which no table lacks.
+    #[inline(always)]
+    pub(crate) fn atom_checked(&self, a: Atom) -> Option<u64> {
+        self.shared.roots.get(atom_slot(a)).map(Cell::get)
+    }
+
+    /// [`Runtime::root`] with no panic path, for a T0 fast body (as [`Runtime::atom_checked`]).
+    #[inline(always)]
+    pub(crate) fn root_checked(&self, r: Root) -> Option<u64> {
+        self.shared.roots.get(root_slot(r)).map(Cell::get)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,0 +1,8 @@
+field: 0 1 2 3 4 5 
+second field: x0 x1 x2 x3 x4 x5 
+out of line: 20 20 20 20 20 20 
+missing: undefined undefined undefined undefined undefined undefined 
+missing then there: undefined undefined undefined 3 4 5 
+method: 1 2 3 4 5 6 
+proto field: const const const const const const 
+proto out of line: z11 z11 z11 z11 z11 z11

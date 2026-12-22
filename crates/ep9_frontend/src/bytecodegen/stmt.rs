@@ -3,10 +3,10 @@
 
 use ep9_bytecode::{FeedbackSlotKind, HandlerKind, Label, Register, RegisterList, RuntimeId};
 use oxc_ast::ast::{
-    BindingPattern, BlockStatement, CatchClause, Class, DoWhileStatement, ForInStatement,
-    ForOfStatement, ForStatement, ForStatementInit, ForStatementLeft, Function, IfStatement,
-    Statement, SwitchStatement, TryStatement, VariableDeclaration, VariableDeclarationKind,
-    WhileStatement, WithStatement,
+    BindingPattern, BlockStatement, CatchClause, Class, ConditionalExpression, DoWhileStatement,
+    Expression, ForInStatement, ForOfStatement, ForStatement, ForStatementInit, ForStatementLeft,
+    Function, IfStatement, Statement, SwitchStatement, TryStatement, VariableDeclaration,
+    VariableDeclarationKind, WhileStatement, WithStatement,
 };
 use oxc_span::GetSpan;
 
@@ -104,13 +104,13 @@ impl<'a> FnGen<'a, '_> {
             Statement::ReturnStatement(r) => {
                 self.stmt_pos(r.span);
                 match &r.argument {
-                    Some(e) => self.expr(e)?,
+                    Some(e) => self.return_value(e),
                     None => {
                         self.b.lda_undefined();
+                        self.perform(Command::Return);
+                        Ok(())
                     }
                 }
-                self.perform(Command::Return);
-                Ok(())
             }
             Statement::SwitchStatement(sw) => self.switch(sw, labels),
             Statement::ThrowStatement(t) => {
@@ -145,6 +145,30 @@ impl<'a> FnGen<'a, '_> {
                 self.unsupported("TypeScript declarations", s.span())
             }
         }
+    }
+
+    /// `return e`. If a return is only a `Return`, each arm of a conditional returns by itself:
+    /// that takes no `Jump`, and no more code.
+    pub(crate) fn return_value(&mut self, e: &'a Expression<'a>) -> Gen {
+        if let Expression::ConditionalExpression(c) = e.without_parentheses()
+            && self.returns_at_once()
+        {
+            self.enter(e.span())?;
+            let result = self.return_conditional(c);
+            self.leave();
+            return result;
+        }
+        self.expr(e)?;
+        self.perform(Command::Return);
+        Ok(())
+    }
+
+    fn return_conditional(&mut self, c: &'a ConditionalExpression<'a>) -> Gen {
+        let otherwise = self.b.new_label();
+        self.branch_if_false(&c.test, otherwise)?;
+        self.return_value(&c.consequent)?;
+        self.b.bind(otherwise);
+        self.return_value(&c.alternate)
     }
 
     // ---- Blocks and declarations ----
@@ -527,7 +551,6 @@ impl<'a> FnGen<'a, '_> {
         let recv = self.temp();
         let cache = self.temps(3);
         let index = self.temp();
-        let key = self.temp();
         self.for_head_rhs(scope, &f.right)?;
         let exit = self.b.new_label();
         self.b.jump_if_undefined_or_null(exit);
@@ -548,11 +571,17 @@ impl<'a> FnGen<'a, '_> {
             s,
         );
         self.b.jump_if_undefined(cont);
-        self.b.star(key);
         self.loop_target(labels, exit, cont);
         let result = (|| -> Gen {
+            let m = self.mark();
+            let key = self.temp();
+            self.b.star(key);
             let pushed = self.enter_scope(scope);
             self.for_head_assign(&f.left, key)?;
+            if !pushed {
+                // The body does not read the key: the optimizer needs no register for it.
+                self.release(m);
+            }
             self.statement(&f.body)?;
             self.exit_scope(scope, pushed);
             Ok(())
@@ -811,16 +840,29 @@ impl<'a> FnGen<'a, '_> {
         let result = (|| -> Gen {
             let case_labels: Vec<Label> = sw.cases.iter().map(|_| self.b.new_label()).collect();
             let mut default = None;
+            // One slot for all cases (V8): the values of a tag have one type, mostly.
+            let mut slot = None;
+            let mut bodies = 0;
             for (i, case) in sw.cases.iter().enumerate() {
                 match &case.test {
                     Some(test) => {
                         self.expr(test)?;
-                        let s = self.slot(FeedbackSlotKind::CompareOp);
-                        self.b
-                            .test_equal_strict(tag, s)
-                            .jump_if_true(case_labels[i]);
+                        let s = *slot.get_or_insert_with(|| self.slot(FeedbackSlotKind::CompareOp));
+                        self.b.test_equal_strict(tag, s);
+                        if case_is_far(sw.cases.len() - i - 1, bodies) {
+                            // Most cases do not match. A jump to a far place has a prefix, so
+                            // only the case that matches runs it.
+                            let next = self.b.new_label();
+                            self.b.jump_if_false(next).jump(case_labels[i]);
+                            self.b.bind(next);
+                        } else {
+                            self.b.jump_if_true(case_labels[i]);
+                        }
                     }
                     None => default = Some(i),
+                }
+                if let Some(first) = case.consequent.first() {
+                    bodies += case.span.end - first.span().start;
                 }
             }
             self.b.jump(default.map_or(exit, |d| case_labels[d]));
@@ -994,6 +1036,14 @@ pub(crate) struct UsingResource {
 pub(crate) struct UsingRegion {
     resources: Vec<UsingResource>,
     next: usize,
+}
+
+/// Whether the jump from the test of a case to its code is probably over more than 255 bytes, so
+/// that it has a prefix. Between them are the `tests` after it, each a load, a compare and a
+/// jump, and the code of the cases before it, which have `bodies` bytes of source. A wrong
+/// answer costs one short instruction or one prefix.
+fn case_is_far(tests: usize, bodies: u32) -> bool {
+    8 * tests + bodies as usize / 2 > 255
 }
 
 /// True for the kinds of a `using` or `await using` declaration.

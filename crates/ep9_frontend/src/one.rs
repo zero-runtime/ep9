@@ -53,6 +53,7 @@ use crate::bytecodegen::regopt::Scratch;
 use crate::bytecodegen::{Job, Parsed};
 use crate::l1::LimitScope;
 use crate::recognize::{self, Reason, Skipped, skeleton};
+use crate::regex_check::{self, Literals};
 use crate::scope::outer::{One, Outer, OuterScope, analyze_one};
 use crate::scope::{self, FunctionKind as Kind};
 use crate::{FrontEnd, SourceOpts, Strictness};
@@ -365,7 +366,8 @@ impl Work {
 
     fn run_in(self, allocator: &Allocator) -> Result<Made, Refused> {
         let text = self.text.as_str();
-        let facts = recognize::recognize_one(text, self.start + 1)
+        // The text around the function was checked before its unit had stubs.
+        let facts = recognize::recognize_one(text, self.start + 1, Literals::Checked)
             .map_err(|refused| Refused::Text(refused.why))?;
         // The recognizer bounds the height of the AST (R6), far below the caps of the full path.
         if !crate::l1::passes_fit(recognize::MAX_HEIGHT) {
@@ -376,8 +378,9 @@ impl Work {
         } else {
             Cow::Owned(skeleton::build(text, &facts))
         };
-        let parsed = crate::regex_check::parse(allocator, &blank, SourceType::script())
-            .map_err(|_| Refused::Parse)?;
+        let parsed =
+            regex_check::parse_with(allocator, &blank, SourceType::script(), Literals::Checked)
+                .map_err(|_| Refused::Parse)?;
         if parsed.fatal_error || parsed.diagnostics.has_errors() {
             return Err(Refused::Parse);
         }

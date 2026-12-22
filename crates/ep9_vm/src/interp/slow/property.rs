@@ -5,9 +5,9 @@
 //! 0x24 SetNamedProperty, 0x25 DefineNamedOwnProperty           miss: get_named, get_super, set_named
 //!                                                              = case (ic.rs), generic op, ic::record
 //! the other *Property opcodes                                  prop (generic only)
-//! 0x10 LdaGlobal, 0x11 LdaGlobalInsideTypeof, 0x12 StaGlobal    fast handler: ic::load_global /
-//!                                                              ic::store_global; miss: load_global,
-//!                                                              store_global
+//! 0x10 LdaGlobal, 0x11 LdaGlobalInsideTypeof, 0x12 StaGlobal    fast handler: ic::load_global_fast /
+//!                                                              ic::store_global_fast; miss:
+//!                                                              load_global, store_global
 //! ```
 //!
 //! The front of a miss (DICT-FRONT), before the frame record and the IC work:

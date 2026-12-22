@@ -1,0 +1,14 @@
+store: 0 1 2 3 4 5 
+store of a double: 0.5 1.5 2.5 3.5 4.5 5.5 
+store of an object: {k:0} {k:1} {k:2} {k:3} {k:4} {k:5} 
+store of all: 1 0.5 x null {k:4} -0 
+store out of line: 0 1 2 3 4 5 
+store 2 shapes: {b:1,a:0} {a:1} {b:1,a:2} {a:3} {b:1,a:4} {a:5} {b:1,a:6} {a:7} 
+add: 0 1 2 3 4 
+adds: 1 2 x 0.5 null {k:5} 
+setter: 0 1 2 3 4 5 
+store 6 shapes: 0 1 2 3 4 5 6 7 8 9 10 11 12 13 
+frozen: 1 1 1 1 1 1 
+store element: 0 1 2 3 4 5 
+store in 6 shapes: 0 x 2 x 4 x 6 x 8 x 10 x 
+store in a view: 0 60 120 180 240 44

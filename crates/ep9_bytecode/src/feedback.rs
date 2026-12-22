@@ -354,8 +354,8 @@ pub enum RuntimeId {
     /// store is in strict code). Returns `value`. (ABI 4.)
     StoreLookupSlotResolved = 31,
     /// `AsyncFunctionEnter(closure, receiver)`: the start of an async function (§27.7.5.1
-    /// AsyncFunctionStart): makes the async function object (a generator object in
-    /// async-function mode) and its promise. Returns the async function object. (ABI 5.)
+    /// AsyncFunctionStart): makes the async function object (a generator object in async-function
+    /// mode) and its promise and returns the object, or the promise alone (no await point). (ABI 5.)
     AsyncFunctionEnter = 32,
     /// `AsyncFunctionAwait(async, value)`: `Await(value)` (§27.7.5.3) in an async function:
     /// subscribes the resume of `async` to the promise of `value`. Returns undefined; the code

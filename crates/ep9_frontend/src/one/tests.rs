@@ -409,6 +409,17 @@ fn functions_of_a_unit_of_the_whole_text() {
     refused(fields, &[(field, 1), (Refused::Initializer, 1)]);
 }
 
+/// The regex literals of a function were checked at the eval (`regex_check::Literals`), so its
+/// first call takes each one, also one with more groups than the recognizer takes.
+#[test]
+fn regex_literals_were_checked_at_the_eval() {
+    let few = "function f(a) { return /[/(]\\/{2}/g.test(a) + a / 2 / 1; } f";
+    assert_eq!(all_alone(few).alone, 1);
+    let deep = format!("/{}a{}/", "(".repeat(300), ")".repeat(300));
+    let nested = format!("function f(a) {{ return () => {{ return {deep}.test(a); }}; }} f");
+    assert_eq!(all_alone(&nested).alone, 2);
+}
+
 /// The request itself.
 #[test]
 fn no_answer_for_other_units() {

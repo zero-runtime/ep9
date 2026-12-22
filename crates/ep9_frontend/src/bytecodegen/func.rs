@@ -537,8 +537,19 @@ impl<'a, 's> FnGen<'a, 's> {
         }
     }
 
+    /// `b` may be uninitialized here, as the scope pass says (`check`). Not if the VM checks it,
+    /// or a check of it has passed (`known.rs`).
+    fn needs_check(&self, b: BindingId, check: bool) -> bool {
+        check && !self.vm_checks_hole(b) && !self.b.known(b.0)
+    }
+
     /// The hole check after a load of `b`.
     pub(crate) fn hole_check(&mut self, b: BindingId) {
+        self.emit_hole_check(b);
+        self.b.set_known(b.0);
+    }
+
+    fn emit_hole_check(&mut self, b: BindingId) {
         let binding = self.binding(b);
         if binding.kind == BindingKind::This {
             self.b.throw_super_not_called_if_hole();
@@ -557,10 +568,14 @@ impl<'a, 's> FnGen<'a, 's> {
                 hole_check,
             } => {
                 self.load_binding_raw(binding, hops, inside_typeof);
-                if hole_check && !self.vm_checks_hole(binding) {
+                if self.needs_check(binding, hole_check) {
                     self.expr_pos(r.span.start);
                     self.hole_check(binding);
                 }
+            }
+            // X3 (expr.rs).
+            Resolution::Global if self.sa.name(r.name) == "undefined" => {
+                self.b.lda_undefined();
             }
             Resolution::Global => {
                 let k = self.name_const(r.name);
@@ -649,7 +664,7 @@ impl<'a, 's> FnGen<'a, 's> {
             _ => 0,
         };
         self.load_binding_raw(b, d, false);
-        if check && self.binding(b).tdz && !self.vm_checks_hole(b) {
+        if self.needs_check(b, check && self.binding(b).tdz) {
             self.hole_check(b);
         }
     }
@@ -679,14 +694,14 @@ impl<'a, 's> FnGen<'a, 's> {
                         return;
                     }
                     // The TDZ check (ReferenceError) comes before the TypeError.
-                    if hole_check {
+                    if self.needs_check(binding, hole_check) {
                         self.check_hole_keeping_acc(binding, hops, r.span.start);
                     }
                     self.expr_pos(r.span.start);
                     self.runtime(RuntimeId::ThrowConstAssignError, RegisterList::EMPTY);
                     return;
                 }
-                if hole_check {
+                if self.needs_check(binding, hole_check) {
                     self.check_hole_keeping_acc(binding, hops, r.span.start);
                 }
                 self.store_binding_raw(binding, hops);
@@ -824,6 +839,16 @@ impl<'a, 's> FnGen<'a, 's> {
             self.await_return_statement(self.last_stmt);
         }
         self.perform_now(cmd);
+    }
+
+    /// A `return` here is only a `Return` ([`Self::perform`] of `Command::Return`).
+    pub(crate) fn returns_at_once(&self) -> bool {
+        self.generator.is_none()
+            && !self.info.kind.is_derived_constructor()
+            && !self
+                .control
+                .iter()
+                .any(|c| matches!(c, Control::Finally { .. }))
     }
 
     /// Leave statements by `cmd`: pop contexts, run finally blocks, then jump or return. The
@@ -1216,8 +1241,7 @@ impl<'a, 's> FnGen<'a, 's> {
         self.prologue_and_params(&node.params)?;
         if let Some(expr) = node.get_expression() {
             self.b.set_statement_position(expr.span().start);
-            self.expr(expr)?;
-            self.b.return_();
+            self.return_value(expr)?;
         } else if let Some(body) = node.get_function_body() {
             self.statements(&body.statements)?;
             self.b.lda_undefined().return_();

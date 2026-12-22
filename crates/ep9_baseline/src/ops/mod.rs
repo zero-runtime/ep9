@@ -20,6 +20,9 @@
 //!           set_fp  jmp_at                   a jump to other T1 text with the record as it is, to
 //!           direct_entry_off                 the pad DE after the enter seam's record, or
 //!           resume_direct_off                the pad DP after a resume pad's record
+//!  shared   near_call  near_pad  near_ret    a leaf routine of this text; its result is a flag
+//!           st32  shape_of  rep_in  has_room the parts of an add of a field and of a chain walk
+//!           bits32  shift32  f_to_int32      a bit field; a shift by a register; ToInt32
 //! ```
 //!
 //! | Register | aarch64 | x86-64 |
@@ -28,7 +31,7 @@
 //! | the isolate register (`Cx`) | x28 | r15 |
 //! | the VM frame pointer | x26 | r13 |
 //! | the data register (D3) | x27 | r14 |
-//! | temps `T0`, `T1`, `T2` | x9, x10, x11 | r10, r8, r9 |
+//! | temps `T0`, `T1`, `T2`, `T3` | x9, x10, x11, x13 | r10, r8, r9, rsi |
 //! | op scratch (never a template value) | x12, x17 | r11, rcx |
 //! | call target | x16 | r11 |
 //! | table arguments `(cx, fp, off, v)` | x0, x1, w2, x3 | rdi, rsi, edx, rcx |
@@ -60,6 +63,8 @@ pub enum R {
     T1,
     /// Temp 2: x11 / r9.
     T2,
+    /// Temp 3: x13 / rsi (also a table argument, so it lives only between 2 table calls).
+    T3,
 }
 
 /// The base of a memory op.
@@ -481,6 +486,45 @@ pub trait Ops {
     /// Form T: the distance from a resume marker R to its direct pad DP, the second pad, which
     /// comes after the marker, the pad P and [`Ops::enter_record_t`]: 1 value for each target.
     fn resume_direct_off(&self) -> u32;
+
+    // The shared routines (`templates/shared.rs`).
+
+    /// Calls the routine at `l` of this text, which starts with [`Ops::near_pad`]. It changes no
+    /// template register: the call target and the link register (`adr x16, l; blr x16`) or 1
+    /// native stack word (`call rel32`).
+    fn near_call(&mut self, l: Label) -> OpResult;
+    /// The start of a routine that [`Ops::near_call`] calls (`bti c`; nothing on x86-64).
+    fn near_pad(&mut self) -> OpResult;
+    /// Returns from a routine with its result in the flags: `Eq` for a hit, `Ne` for a miss.
+    fn near_ret(&mut self, hit: bool) -> OpResult;
+    /// Stores the low 32 bits of `src` at `[base]`: the ShapeId half of the header of a cell. The
+    /// other half has the gc_state byte, which another thread can write.
+    fn st32(&mut self, src: R, base: R) -> OpResult;
+    /// `dst` = the shape cell of the object `object` (not `dst`): its ShapeId from the start of the
+    /// cage of the object. `cage` is the alignment of a cage, a power of 2 from 4 GiB on.
+    fn shape_of(&mut self, dst: R, object: R, cage: u64) -> OpResult;
+    /// Goes on if `set` has the bit `d.set_shift + r`, `r` the representation of the last field
+    /// of the shape cell `shape`; else `miss`.
+    fn rep_in(&mut self, shape: R, set: R, d: LastField, miss: Label) -> OpResult;
+    /// Goes on if the byte offset of the smi field handler `h` is below `data + 8 * capacity` of
+    /// the field store `slots` (its capacity is the int32 at `capacity`); else `miss`.
+    fn has_room(
+        &mut self,
+        slots: R,
+        h: R,
+        f: SmiField,
+        capacity: u32,
+        data: u32,
+        miss: Label,
+    ) -> OpResult;
+    /// `dst` = the `width` bits of `src` from bit `from` on (all of them below bit 32).
+    fn bits32(&mut self, dst: R, src: R, from: u32, width: u32) -> OpResult;
+    /// `dst = int32(a op b)` for 2 int32 Values, the count modulo 32. An unsigned shift whose
+    /// result is no int32 goes to `miss` with `dst`, `a` and `b` unchanged.
+    fn shift32(&mut self, op: ShiftOp, dst: R, a: R, b: R, tag: u64, miss: Label) -> OpResult;
+    /// `dst` = the int32 Value of ToInt32 of the double `f`; `miss` for a double outside int64 and,
+    /// on x86-64, for NaN.
+    fn f_to_int32(&mut self, dst: R, f: F, tag: u64, miss: Label) -> OpResult;
 }
 
 /// The stub byte at the start of a resume marker ([`Ops::marker`]): a return pc with this byte
@@ -564,4 +608,39 @@ pub struct NumberBits {
     pub offset: u64,
     /// The Value of NaN.
     pub nan: u64,
+}
+
+// ---- the ops of the shared routines ----
+
+/// Where the details word of the last field of a shape is ([`Ops::rep_in`]): the shape cell has
+/// its field count `n` in the low bits of the word at `counts` and its descriptors at
+/// `descriptors`; the details of field `n - 1` are `last` bytes into the descriptors plus
+/// `n << entry_shift`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LastField {
+    /// Shape cell: the word with the field count.
+    pub counts: u32,
+    /// The bits of the field count.
+    pub count_mask: u32,
+    /// Shape cell: the descriptors cell.
+    pub descriptors: u32,
+    /// The bytes of 1 descriptor, as a shift.
+    pub entry_shift: u32,
+    /// The details of descriptor `n - 1`, from the descriptors cell plus `n << entry_shift`.
+    pub last: u32,
+    /// The first bit of the representation (3 bits) in a details word.
+    pub rep_shift: u32,
+    /// The bit of representation 0 in a set of representations (a power of 2, 8 or 16).
+    pub set_shift: u32,
+}
+
+/// A shift by a register ([`Ops::shift32`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ShiftOp {
+    /// `a << b`.
+    Left,
+    /// `a >> b`.
+    Right,
+    /// `a >>> b`.
+    RightLogical,
 }

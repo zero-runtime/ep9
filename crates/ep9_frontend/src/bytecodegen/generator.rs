@@ -211,7 +211,7 @@ impl<'a> FnGen<'a, '_> {
         self.expr_pos(at);
         self.b
             .suspend_generator(object, regs, live, u32::try_from(id).unwrap_or(u32::MAX));
-        self.b.bind(label);
+        self.b.bind_resume(label);
         self.b.resume_generator(object, regs, live);
         Ok(())
     }

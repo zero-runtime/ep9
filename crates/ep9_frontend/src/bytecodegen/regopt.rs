@@ -28,7 +28,7 @@
 //! | O10 | After a terminator the state is "flushed" with no code: only a label (O6) reaches the next instruction | the state at that label is the flushed state of its jumps |
 //! | O11 | A new register whose set holds no value is materialized (its value is dead). A read of a register whose set has no materialized member is an internal error | a BytecodeGen bug (a read after release) must not compile |
 //! | O12 | The instruction that takes a carried statement position `o` (O9) gets a statement entry. Its source offset is its own expression position if one is pending (only an instruction of BytecodeGen and an emitted transfer take it), else the throw default if it can throw, else `o` | V8 `BytecodeArrayBuilder::AttachOrEmitDeferredSourceInfo`; the source offset that an instruction gives for a throw does not change (H24 R5) |
-//! | O13 | At an emitted `Star` from the accumulator, the builder fuses the last instruction (a producer of the family: `GetNamedProperty`, `LdaCurrentContextSlot`, `LdaContextSlot`) and the `Star` into one fused opcode if B1-B4 hold (`FunctionBuilder::fuse_star`). This is the one form in every build, table and preset | one dispatch per pair (STAR-DST, DL M11-P3-PICK; merged as the set of 3 opcodes, M11-P3, DL M11-P3-L16-VERDICT) |
+//! | O13 | At an emitted `Star` from the accumulator, the builder fuses the last instruction (a producer of the family: `GetNamedProperty`, `LdaCurrentContextSlot`, `LdaContextSlot` and the immutable forms of these two, which run the same code) and the `Star` into one fused opcode if B1-B4 hold (`FunctionBuilder::fuse_star`). This is the one form in every build, table and preset | one dispatch per pair (STAR-DST, DL M11-P3-PICK; merged as the set of 3 opcodes, M11-P3, DL M11-P3-L16-VERDICT) |
 //!
 //! With the optimizer off ([`Mode::Plain`]), the replay emits every event as recorded, so the
 //! output is the same as the output of a plain [`FunctionBuilder`]. The plain mode is the
@@ -51,6 +51,7 @@ use ep9_bytecode::{
     RuntimeId, ScopeId, TextId, TypeOfLiteral, UnitBuilder, UnitString, intern::IdMap,
 };
 
+use super::known::Known;
 use super::{CodegenError, build_error};
 
 /// One operand of a typed emitter.
@@ -337,6 +338,11 @@ pub(crate) struct Emitter {
     instructions: u32,
     /// Locals allocated now.
     top: u32,
+    /// No instruction yet since the last statement position.
+    statement_open: bool,
+    /// The bindings that a hole check has passed (`known.rs`), and the number of labels.
+    known: Known,
+    labels: usize,
 }
 
 /// The buffers of the emitter and its replay. The functions of a unit use the same ones, one
@@ -453,6 +459,9 @@ impl Emitter {
             base: 0,
             instructions: 0,
             top: 0,
+            statement_open: false,
+            known: Known::default(),
+            labels: 0,
         };
         if named > 0 {
             e.new_register_list(named);
@@ -610,6 +619,8 @@ impl Emitter {
         let (k, labels) = self.b.jump_table(len);
         for &l in &labels {
             self.s.rec.mark_label(l.index(), USED);
+            self.labels = l.index() + 1;
+            self.known.jump(l);
         }
         #[cfg(test)]
         let labels = if self.mode == Mode::Mutant(8) && len == 2 {
@@ -627,12 +638,32 @@ impl Emitter {
     // ---- Labels, handlers, positions (recorded) ----
 
     pub(crate) fn new_label(&mut self) -> Label {
-        self.b.new_label()
+        let label = self.b.new_label();
+        self.labels = label.index() + 1;
+        label
     }
 
-    /// Binds `label` to the next instruction (see [`FunctionBuilder::bind`]).
+    /// Binds `label` to the next instruction (see [`FunctionBuilder::bind`]). Each jump to it
+    /// is made already (but a `JumpLoop`), and so is the handler or the jump table with it.
     pub(crate) fn bind(&mut self, label: Label) {
+        self.known.bind(label);
         self.event(Ev::Bind(label));
+    }
+
+    /// [`Self::bind`] for the place where a suspended frame goes on: only the code before the
+    /// suspend point leads there (`known.rs` K5).
+    pub(crate) fn bind_resume(&mut self, label: Label) {
+        self.event(Ev::Bind(label));
+    }
+
+    /// Whether `binding` (a `BindingId`) is surely initialized here (`known.rs`).
+    pub(crate) fn known(&self, binding: u32) -> bool {
+        self.known.has(binding)
+    }
+
+    /// `binding` is initialized from here on: its hole check has passed.
+    pub(crate) fn set_known(&mut self, binding: u32) {
+        self.known.add(binding, self.labels);
     }
 
     /// A new label bound to the next instruction.
@@ -652,6 +683,7 @@ impl Emitter {
         context: Register,
         kind: HandlerKind,
     ) {
+        self.known.handler(start, target);
         let rec = &mut self.s.rec;
         rec.mark_label(start.index(), START);
         rec.mark_label(end.index(), END);
@@ -666,6 +698,7 @@ impl Emitter {
     }
 
     pub(crate) fn set_statement_position(&mut self, offset: u32) {
+        self.statement_open = true;
         self.event(Ev::Stmt(offset.wrapping_add(self.base)));
     }
 
@@ -676,6 +709,12 @@ impl Emitter {
     pub(crate) fn set_throw_position(&mut self, offset: Option<u32>) {
         self.number += 1;
         self.throw = offset.map_or(NO_THROW, |at| at.wrapping_add(self.base));
+    }
+
+    /// The next instruction takes a statement position, and with it the source offset of the
+    /// statement: an expression position before it is lost.
+    pub(crate) fn at_statement_start(&self) -> bool {
+        self.statement_open
     }
 
     /// Instructions recorded so far (before the optimizer).
@@ -719,6 +758,9 @@ impl Emitter {
         }
         if shape.label {
             rec.mark_label(words[0] as usize, USED);
+            if op != Opcode::JumpLoop {
+                self.known.jump_to(words[0] as usize);
+            }
         }
         self.event(Ev::Insn {
             op,
@@ -726,6 +768,7 @@ impl Emitter {
             words: [a, b, c, d, e],
         });
         self.instructions += 1;
+        self.statement_open = false;
     }
 
     // ---- Finish ----

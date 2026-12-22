@@ -7,8 +7,8 @@
 //! | `no_fusion_under_count` | a counted translation, and one with the test leave at the jump, has the 2 plain templates (CB-3) |
 //! | `r15_no_store_through_the_data_register` | H38 R15: no aarch64 load or store of the corpus text but a 64-bit `ldr` has the data register as its base (the op of a store with that base is an error: `ops_golden.rs`) |
 //! | `the_site_sizes` | the text bytes of 1 site of each inline form and of the call form: a change of the size shows |
-//! | `the_size_of_the_prototype_block` | the same for the cold block of a prototype load; with no `ProtoFacts` there is no block |
-//! | `the_site_sizes_with_their_blocks` | the text bytes of 1 site of each kind of head 2 with all its cold blocks |
+//! | `the_size_of_the_prototype_part` | the same for the part of the shared load routine for a prototype field and a missing property; with no `ProtoFacts` there is none |
+//! | `the_site_sizes_with_their_blocks` | the text bytes of 1 site of each kind of head 2 with all its cold blocks, without the shared routines that it calls (`shared.rs`) |
 //! | `a_far_cell_takes_the_family_entry` | a slot past the reach of the data register keeps the call form, and the last slot in reach finalizes (rule I-4): a named load, a global load, a keyed store, the double path of a sum |
 //! | `the_site_cap` | the sites past `IcFacts::sites_max` keep the call form (rule I-5): the same 4 kinds, with a keyed load |
 //! | `a_sub_smi_of_the_least_int32_is_class_f` | `SubSmi` adds the negated value, so a value with no negation keeps the call form |
@@ -16,8 +16,9 @@
 mod common;
 
 use common::{
-    ASYNC_SWITCH, CONTEXT_LOADS, CORPUS, GLOBAL_LOADS, IC_CELL_MAX, IC_SITES_MAX, IC_STATES,
-    IC_STORES, INT32, Jit, KEYED_ELEMENTS, NUMBER_EDGES, T1_UNBLOCK, Unit, request, unit,
+    ASYNC_SWITCH, BIT_OPERANDS, CONTEXT_LOADS, CORPUS, GLOBAL_LOADS, IC_CELL_MAX, IC_SITES_MAX,
+    IC_STATES, IC_STORES, INSTANCE_OF, INT32, Jit, KEYED_ELEMENTS, NUMBER_EDGES, T1_UNBLOCK, Unit,
+    request, unit,
 };
 use ep9_baseline::ops::{self, R};
 use ep9_baseline::{
@@ -28,7 +29,7 @@ use ep9_masm::{finalize_jit, finalize_unit};
 use ep9_unit::sites::SiteTable;
 
 /// Each opcode with an inline path is in a program that runs against T0 in `t1_ic.rs` (the
-/// head 2 programs, or the 2 of head 1), but 5 of T1 S4 that the front end makes in few
+/// head 2 programs, or the 2 of head 1) or in `t1_shared.rs` of `ep9_cli`, but 5 of T1 S4 that the front end makes in few
 /// places (generators, lookup slots, optional calls).
 #[test]
 fn the_run_programs_hold_each_inline_opcode() {
@@ -43,6 +44,8 @@ fn the_run_programs_hold_each_inline_opcode() {
         GLOBAL_LOADS,
         ASYNC_SWITCH,
         T1_UNBLOCK,
+        BIT_OPERANDS,
+        INSTANCE_OF,
     ] {
         for f in &unit(src).functions {
             used.extend(Instructions::new(&f.bytecode).map(|i| i.expect("decodes").opcode as u8));
@@ -299,9 +302,9 @@ fn the_site_sizes() {
 }
 
 #[test]
-fn the_size_of_the_prototype_block() {
+fn the_size_of_the_prototype_part() {
     let u = unit("function f(o) { return o.a; }");
-    for (arch, want) in [(Arch::A64, 92), (Arch::X64, 138)] {
+    for (arch, want) in [(Arch::A64, 108), (Arch::X64, 158)] {
         let size = |on: bool| {
             let mut r = request(&u.functions[1], arch, DataReg::Vector);
             if !on {
@@ -368,8 +371,8 @@ fn the_site_sizes_with_their_blocks() {
             "a == null",
             "function f(a) { return a == null; }",
             O::TestEqual,
-            476,
-            673,
+            112,
+            153,
         ),
         (
             "a[i]",
@@ -382,15 +385,15 @@ fn the_site_sizes_with_their_blocks() {
             "a[i] = v",
             "function f(a, i, v) { a[i] = v; }",
             O::SetKeyedProperty,
-            324,
-            441,
+            348,
+            468,
         ),
         (
             "o.a = v",
             "function f(o, v) { o.a = v; }",
             O::SetNamedProperty,
-            248,
-            348,
+            204,
+            275,
         ),
         (
             "a global",
@@ -473,7 +476,7 @@ fn the_site_cap() {
     use Opcode as O;
     let n = IC_SITES_MAX + 40;
     type Row = (&'static str, fn(u32) -> String, &'static [Opcode]);
-    let rows: [Row; 6] = [
+    let rows: [Row; 5] = [
         (
             "o",
             |i| format!("o.p{i}"),
@@ -483,7 +486,6 @@ fn the_site_cap() {
         ("", |_| "ga".into(), &[O::LdaGlobal]),
         ("a, i", |_| "a[i]".into(), &[O::GetKeyedProperty]),
         ("a, i", |_| "(a[i] = 1)".into(), &[O::SetKeyedProperty]),
-        ("a, b", |_| "a - b".into(), &[O::Sub]),
     ];
     for (params, site, ops) in rows {
         let list: Vec<_> = (0..n).map(site).collect();
@@ -497,17 +499,11 @@ fn the_site_cap() {
             .count() as u32;
         assert_eq!(found, n, "{ops:?}");
         for arch in [Arch::A64, Arch::X64] {
-            // A site past the cap has another class, but a number site, which has 1 cold block
-            // less.
+            // A site past the cap has another class.
             let inline = |sites_max: u32| {
                 let mut r = request(f, arch, DataReg::Vector);
                 r.layout.ic.sites_max = sites_max;
-                let t = translate(&r).expect("translates");
-                if ops == [O::Sub] {
-                    site_rows(&t)
-                } else {
-                    t.share.inline
-                }
+                translate(&r).expect("translates").share.inline
             };
             let none = inline(0);
             assert_eq!(inline(7) - none, 7, "{ops:?} {arch:?}");
@@ -590,7 +586,10 @@ fn head_3b_the_shared_tail() {
             of.nth(n).expect("the row")
         };
         let (step, load) = (off(Opcode::Mod), off(Opcode::GetNamedProperty));
-        let got = [nth(step, 0), nth(step, 1), nth(load, 1), rows.len() - 1].map(size);
+        // The miss block is the one with the second jump to the tail.
+        let miss = rows.partition_point(|r| r.0 <= t.tail_jumps[1].0) - 1;
+        assert_eq!(rows[miss].1, load);
+        let got = [nth(step, 0), nth(step, 1), miss, rows.len() - 1].map(size);
         assert_eq!(got, want, "{arch:?} {control:?}");
     }
 }

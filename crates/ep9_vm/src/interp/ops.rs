@@ -122,9 +122,12 @@ fn number(b: u64) -> Option<f64> {
     }
 }
 
-/// ToBoolean for the values that need no cell access.
+/// ToBoolean of `v`, or `None` for the cold path: a double, a BigInt and the hole. A cell costs
+/// one read of its kind byte (a symbol or an object is true, `conv::cell_truth`), a string
+/// its length too.
 #[inline(always)]
 pub(crate) fn fast_truthy(v: u64) -> Option<bool> {
+    use crate::conv::{CellTruth, cell_truth};
     // Bit `k` of FALSY is set when the immediate `k` is false, undefined or null. A bit test
     // instead of a `match`: LLVM makes no jump table, so the handler has no data in its code.
     const FALSY: u64 = (1 << FALSE) | (1 << UNDEFINED) | (1 << NULL);
@@ -135,6 +138,12 @@ pub(crate) fn fast_truthy(v: u64) -> Option<bool> {
         Some(false)
     } else if is_i32(v) {
         Some(i32_of(v) != 0)
+    } else if kinds::is_cell_bits(v) {
+        match cell_truth(kinds::cell_kind(v)) {
+            CellTruth::Always => Some(true),
+            CellTruth::ByLength => Some(object::str_len(v) != 0),
+            CellTruth::ByValue => None,
+        }
     } else {
         None
     }
@@ -403,13 +412,23 @@ fn ctx_load(st: &mut St<'_>, c: u64, i: CSlot, depth: u32) -> Flow {
     }
 }
 
+/// A context store. The slow path of the barrier is a call, so a store that takes it goes cold
+/// before it stores (`keepcall::context_set_quiet`), and [`ctx_store_cold`] does it.
 #[inline(always)]
 fn ctx_store(st: &mut St<'_>, c: u64, i: CSlot, depth: u32) -> Flow {
-    let rt = st.rt();
     let v = st.acc;
     match ctx_walk(c, depth) {
-        Some(c) if super::keepcall::context_set(rt, c, i.0, v) => Flow::Next,
+        Some(c) if super::keepcall::context_set_quiet(st.cx, c, i.0, v) => Flow::Next,
         _ => Flow::Cold,
+    }
+}
+
+/// The cold body of a context store: the store with the barrier, else [`ctx_cold`].
+#[inline(always)]
+fn ctx_store_cold(st: &mut St<'_>, c: u64, i: CSlot, depth: u32) -> Done {
+    match ctx_walk(c, depth) {
+        Some(c) if object::context_set(st.rt(), c, i.0, st.acc) => Done::Next,
+        _ => ctx_cold(st),
     }
 }
 
@@ -1057,7 +1076,7 @@ op!(LdaGlobalInsideTypeof(st, name: K, s: FSlot) {
 });
 op!(StaGlobal(st, name: K, s: FSlot) {
     let v = st.acc;
-    if ic::store_global(st.cx, st.info(), s.0, v) {
+    if ic::store_global_fast(st.cx, st.info(), s.0, v) {
         ic::ic_count!(hit, StoreGlobal);
         Flow::Next
     } else {
@@ -1065,6 +1084,10 @@ op!(StaGlobal(st, name: K, s: FSlot) {
         Flow::Cold
     }
 } cold {
+    // A hit that the fast body left (`ic::store_global_fast`).
+    if ic::store_global_logged(st.cx, st.info(), s.0, st.acc) {
+        return Done::Next;
+    }
     let n = st.constant(name);
     // With a vector, a miss that records a field case stores through it: one scan
     // (M2-P5-PLAN-D8). With none, no case is recorded: the generic path, with no extra call.
@@ -1113,11 +1136,17 @@ op!(LdaImmutableCurrentContextSlot(st, i: CSlot) {
 op!(StaContextSlot(st, context: R, i: CSlot, depth: Depth) {
     let c = st.reg(context);
     ctx_store(st, c, i, depth.0)
-} cold { ctx_cold(st) });
+} cold {
+    let c = st.reg(context);
+    ctx_store_cold(st, c, i, depth.0)
+});
 op!(StaCurrentContextSlot(st, i: CSlot) {
     let c = st.hdr(slot::CONTEXT);
     ctx_store(st, c, i, 0)
-} cold { ctx_cold(st) });
+} cold {
+    let c = st.hdr(slot::CONTEXT);
+    ctx_store_cold(st, c, i, 0)
+});
 // Dynamic scope lookup (sloppy direct eval, `with`): slow/lookup.rs (P2-LOOKUP).
 op!(LdaLookupSlot(st, name: K) { Flow::Cold } cold {
     let r = slow::lda_lookup_slot(st.cx, st.fp, st.pc, name.0, false);
@@ -1216,6 +1245,9 @@ op!(SetNamedProperty(st, object: R, name: K, s: FSlot) {
     }
 } cold {
     let (o, k, v) = (st.reg(object), st.constant(name), st.acc);
+    if ic::store_logged(st.rt(), st.info(), o, s.0, name.0, v, false) {
+        return Done::Next;
+    }
     let r = slow::property::set_named_k::<MH_V>(st.cx, st.fp, st.pc, o, k, v, s.0, false);
     st.result(r)
 });
@@ -1231,6 +1263,9 @@ op!(DefineNamedOwnProperty(st, object: R, name: K, s: FSlot) {
     }
 } cold {
     let (o, k, v) = (st.reg(object), st.constant(name), st.acc);
+    if ic::store_logged(st.rt(), st.info(), o, s.0, name.0, v, true) {
+        return Done::Next;
+    }
     let r = slow::property::set_named_k::<MH_V>(st.cx, st.fp, st.pc, o, k, v, s.0, true);
     st.result(r)
 });
@@ -1240,6 +1275,9 @@ op!(SetKeyedProperty(st, object: R, key: R, s: FSlot) {
     keyed_ic::fast_set(st, o, k, v, s)
 } cold {
     let (o, k, v) = (st.reg(object), st.reg(key), st.acc);
+    if keyed_ic::cold_front(st, o, k, v, s) {
+        return Done::Next;
+    }
     profile::record_keyed_cold(st, s, o, k);
     keyed_ic::cold_set(st, o, k, v)
 });
@@ -1432,7 +1470,16 @@ op!(LogicalNot(st) {
     st.acc = boolean(st.acc == FALSE);
     Done::Next
 });
-op!(TypeOf(st, s: FSlot) { Flow::Cold } cold {
+op!(TypeOf(st, s: FSlot) {
+    let (name, bits) = typeof_fast(st.acc);
+    match st.rt().atom_checked(name) {
+        Some(a) => {
+            st.acc = a;
+            Flow::Record(profile::Rec::new(s, bits))
+        }
+        None => Flow::Cold,
+    }
+} cold {
     profile::record_typeof(st, s, st.acc);
     st.acc = slow::type_of(st.cx, st.acc);
     Done::Next
@@ -1462,7 +1509,8 @@ op!(TestEqual(st, lhs: R, s: FSlot) {
         st.acc = boolean(nl && nr);
         return Flow::RecordPair(profile::Pair::new(s, l, r));
     }
-    Flow::Cold
+    // Two cells of one kind have one type, so `==` is `===` (IsLooselyEqual step 1).
+    cell_pair_flow(st, s, l, r).unwrap_or(Flow::Cold)
 } cold {
     let l = st.reg(lhs);
     profile::record_compare(st, s, l, st.acc);
@@ -1473,6 +1521,9 @@ op!(TestEqualStrict(st, lhs: R, s: FSlot) {
     if is_i32(l) && is_i32(r) {
         st.acc = boolean(l == r);
         return Flow::Next;
+    }
+    if let Some(f) = cell_pair_flow(st, s, l, r) {
+        return f;
     }
     if let (Some(x), Some(y)) = (number(l), number(r)) {
         st.acc = boolean(x == y);
@@ -1492,10 +1543,8 @@ op!(TestEqualStrict(st, lhs: R, s: FSlot) {
     {
         return Flow::Cold;
     }
-    // Two BigInt cells with other bits: equal by their value (the cold body).
-    if kinds::is_bigint(l) && kinds::is_bigint(r) {
-        return Flow::Cold;
-    }
+    // Two BigInts have one kind: `cell_pair_flow` has them.
+    debug_assert!(!(kinds::is_bigint(l) && kinds::is_bigint(r)));
     st.acc = FALSE;
     Flow::RecordPair(profile::Pair::new(s, l, r))
 } cold {
@@ -3440,69 +3489,23 @@ mod star_dst_branch_form {
     }
 }
 
-// ---- TO-BOOL' (SET-16 car 2, T'): the cell test of the ToBoolean cold bodies ----------------
+// ---- TO-BOOL': the ToBoolean cold bodies --------------------------------------------------------
 // At the file end: no line above moves (the `path:line` cites of docs/adr and docs/plan).
 
 /// The cold body of the 4 ToBoolean opcodes (`ToBoolean`, `ToBooleanLogicalNot`,
 /// `JumpIfToBooleanTrue`, `JumpIfToBooleanFalse`): ToBoolean of a value that [`fast_truthy`]
-/// did not answer (a double, a cell or the hole). Their fast bodies do not change, so the hot
-/// handler bytes are the bytes of the base (seam rule R-B).
-///
-/// T' (redesign r3 section 2.5): a cell whose kind is always true (a symbol or an object:
-/// `conv::cell_truth`) gives true with no call: one byte load (the kind byte), no write. Every
-/// other value (a double, a string, a BigInt, the hole) takes the `#[inline(never)]` call
-/// `slow::to_boolean`, as in the base; so does every value when a test turns the cell test
-/// off on its thread (`TO_BOOL_ARM_OFF`).
+/// did not answer (a double, a BigInt or the hole). The cell test that was here (T', redesign
+/// r3 section 2.5) is in the fast body: `if (node)` ran this body for each object.
 /// The same function runs in each cold body: the cold handlers, the match loop and
 /// `step_cold::<S>` (`Wide` and `ExtraWide`).
 #[inline(always)]
 pub(crate) fn to_bool_cold(v: u64) -> bool {
-    use crate::conv::{CellTruth, cell_truth};
-    // The cell test is explicit: `cell_kind` gives 0 for a value that is not a cell, and
-    // class 0 is `Always`.
-    if kinds::is_cell_bits(v)
-        && cell_truth(kinds::cell_kind(v)) == CellTruth::Always
-        && to_bool_arm_on()
-    {
-        #[cfg(test)]
-        TO_BOOL_ARM_HITS.with(|n| n.set(n.get() + 1));
-        to_bool_stats::arm();
-        true
-    } else {
-        slow::to_boolean(v)
-    }
+    slow::to_boolean(v)
 }
 
-/// The T' cell test is on in every build that is not a test.
-#[cfg(not(test))]
-#[inline(always)]
-const fn to_bool_arm_on() -> bool {
-    true
-}
-
-/// A test can turn the T' cell test off on its thread (`TO_BOOL_ARM_OFF`), to compare it with
-/// the base call in one process.
-#[cfg(test)]
-#[inline(always)]
-fn to_bool_arm_on() -> bool {
-    !TO_BOOL_ARM_OFF.get()
-}
-
-#[cfg(test)]
-thread_local! {
-    /// Tests: the hits of the T' cell test of [`to_bool_cold`] on this thread (the
-    /// `tails::WIDE_RUNS` form).
-    pub(crate) static TO_BOOL_ARM_HITS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
-    /// Tests: true turns the T' cell test of [`to_bool_cold`] off on this thread (every value
-    /// takes `slow::to_boolean`).
-    pub(crate) static TO_BOOL_ARM_OFF: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
-}
-
-/// The TO-BOOL counts of the route line (feature `ic-stats`; without it the functions are
+/// The TO-BOOL count of the route line (feature `ic-stats`; without it the function is
 /// empty). Per thread; one line to stderr when the thread ends:
-/// `ep9 ic-stats: to-boolean slow=N arm=N` (`slow` = the calls of `slow::to_boolean`; `arm` =
-/// the hits of the T' cell test). The line of the route TO-BOOL: `arm` is the number of calls
-/// of `slow::to_boolean` that T' removes.
+/// `ep9 ic-stats: to-boolean slow=N` (the calls of `slow::to_boolean`).
 pub(crate) mod to_bool_stats {
     /// Counts one call of `slow::ops_misc::to_boolean`; gives `v` back.
     #[inline(always)]
@@ -3512,33 +3515,23 @@ pub(crate) mod to_bool_stats {
         v
     }
 
-    /// Counts one hit of the T' cell test.
-    #[inline(always)]
-    pub(crate) fn arm() {
-        #[cfg(feature = "ic-stats")]
-        imp::COUNTS.with(|c| c.arm.set(c.arm.get() + 1));
-    }
-
     #[cfg(feature = "ic-stats")]
     mod imp {
         use core::cell::Cell;
 
         pub(super) struct Counts {
             pub(super) slow: Cell<u64>,
-            pub(super) arm: Cell<u64>,
         }
 
         impl Drop for Counts {
             fn drop(&mut self) {
-                let (slow, arm) = (self.slow.get(), self.arm.get());
-                eprintln!("ep9 ic-stats: to-boolean slow={slow} arm={arm}");
+                let slow = self.slow.get();
+                eprintln!("ep9 ic-stats: to-boolean slow={slow}");
             }
         }
 
         std::thread_local! {
-            pub(super) static COUNTS: Counts = const {
-                Counts { slow: Cell::new(0), arm: Cell::new(0) }
-            };
+            pub(super) static COUNTS: Counts = const { Counts { slow: Cell::new(0) } };
         }
     }
 }
@@ -3628,4 +3621,61 @@ pub(crate) mod k_side {
             st.result(r)
         }
     }
+}
+
+// ---- `===` and `==` of two cells of one kind (CELL-PAIR) --------------------------------------
+//
+// At the end of the file, so no cited line moves.
+
+/// The result and the record of `===` for two cells of one kind byte, or `None` for any other
+/// pair. Two symbols, two objects of one kind or two atoms: their bits decide (an atom is the
+/// only one of its text), and the record is the class of the kind, a constant of one table read
+/// (`profile::cell_pair`), so the exit is the plain record exit with its no-change test
+/// (`dsl::record_exit`), not the pair record of [`TestEqualStrict`]'s other arms. The cold body
+/// if a text or a BigInt value decides: nothing is changed then.
+#[inline(always)]
+fn cell_pair_flow(st: &mut St<'_>, s: FSlot, l: u64, r: u64) -> Option<Flow> {
+    match profile::cell_pair(l, r) {
+        profile::CellPair::Bits(bits) => {
+            st.acc = boolean(l == r);
+            Some(Flow::Record(profile::Rec::new(s, bits)))
+        }
+        profile::CellPair::Value => Some(Flow::Cold),
+        profile::CellPair::Other => None,
+    }
+}
+
+// ---- `typeof` with no call (TYPEOF-FAST) ------------------------------------------------------
+
+/// The atom of `typeof v` (`conv::type_of`) and the record bits of `v` (`profile::type_bits`: one
+/// `TypeSet` bit): the bit names the string, so one classification gives both.
+#[inline(always)]
+fn typeof_fast(v: u64) -> (crate::runtime::Atom, u32) {
+    use crate::runtime::Atom;
+    use ep9_facts::TypeSet;
+    let bits = profile::type_bits(v);
+    const fn bit(t: TypeSet) -> u32 {
+        t.bits() as u32
+    }
+    const INT32: u32 = bit(TypeSet::INT32);
+    const DOUBLE: u32 = bit(TypeSet::DOUBLE);
+    const UNDEFINED: u32 = bit(TypeSet::UNDEFINED);
+    const BOOLEAN: u32 = bit(TypeSet::BOOLEAN);
+    const STRING: u32 = bit(TypeSet::STRING);
+    const SYMBOL: u32 = bit(TypeSet::SYMBOL);
+    const BIGINT: u32 = bit(TypeSet::BIGINT);
+    const FUNCTION: u32 = bit(TypeSet::FUNCTION);
+    let name = match bits {
+        INT32 | DOUBLE => Atom::Number,
+        UNDEFINED => Atom::Undefined,
+        BOOLEAN => Atom::Boolean,
+        STRING => Atom::String,
+        SYMBOL => Atom::Symbol,
+        BIGINT => Atom::Bigint,
+        FUNCTION => Atom::Function,
+        // null and every other object.
+        _ => Atom::Object,
+    };
+    debug_assert!(name.id() == crate::conv::type_of(v).id());
+    (name, bits)
 }

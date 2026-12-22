@@ -63,6 +63,7 @@ use crate::bytecodegen::{
 };
 use crate::keep;
 use crate::recognize::{self, Skipped};
+use crate::regex_check::{self, Literals};
 use crate::scope::{self, EvalKind, PrivateKind};
 use crate::surrogate::Shim;
 use crate::{
@@ -459,7 +460,8 @@ impl Allow {
 
 /// Everything after the pre-scan, on the front-end worker: the checks and the scope pass,
 /// then `codegen`, which also gets the arena of the AST. With `skipped`, `source` is a skeleton
-/// text and the unit is of `skipped.text`; an error is then no error of the text.
+/// text and the unit is of `skipped.text`; an error is then no error of the text. The recognizer
+/// has checked its regex literals.
 fn on_worker<R>(
     source: &str,
     skipped: Option<&Skipped<'_>>,
@@ -474,7 +476,12 @@ fn on_worker<R>(
     let allocator = Allocator::default();
     // As crate::parse: oxc_parser, then the regex literal check (regex_check::parse). A
     // layer-1 stop is read before the diagnostics.
-    let mut parsed = match crate::regex_check::parse(&allocator, source, SourceType::script()) {
+    let literals = match skipped {
+        Some(_) => Literals::Checked,
+        None => Literals::Unknown,
+    };
+    let parsed = regex_check::parse_with(&allocator, source, SourceType::script(), literals);
+    let mut parsed = match parsed {
         Ok(parsed) => parsed,
         Err(stopped) => return Err(stopped.into_error(source).into()),
     };

@@ -26,7 +26,7 @@
 //! | R1 | Two answers only. `Ok`: every skipped body is certainly valid. `Err(NotSure)`: anything else. It never reports an error | Every error, its message and its position come from the full path |
 //! | R2 | It refuses each construct that it does not know in full ([`Reason`]), in sloppy and in strict code alike | The accept set must be a subset of the full path's; the tests check it against the full path on the corpus and on changed texts (`tests.rs`) |
 //! | R3 | The free names of a body are exact, not a superset | A name too many gives function 0 another context layout than the eager unit has (H04-Q2) |
-//! | R4 | oxc still checks all that is outside the skipped bodies | It parses the skeleton |
+//! | R4 | oxc still checks all that is outside the skipped bodies | It parses the skeleton. The regex literals there have the check of `regex_check.rs` from here |
 //! | R5 | Linear time: a hash probe bound, a bound on the reference visits, one scan for arrow heads | The text is input of a program |
 //! | R6 | Recursion of at most [`MAX_NEST`] levels, as many nested groups and classes in a regex literal, and an upper bound of the AST height of at most [`MAX_HEIGHT`] | An accepted text must pass the depth caps of the full path at the first call. `AST_CAP` holds by the bound. Layer 0 can count such a text as too deep (statements side by side), so there the recognizer decides (`eval.rs` `recognized`) |
 //!
@@ -40,6 +40,7 @@ use oxc_allocator::Allocator;
 
 use self::lex::{ArrowScan, Lexer};
 use self::names::{NameId, Names};
+use crate::regex_check::Literals;
 
 mod expr;
 mod lex;
@@ -312,6 +313,7 @@ struct Parser<'s> {
     eager: Vec<u32>,
     free: Vec<NameId>,
     text: &'s str,
+    literals: Literals,
     /// For the regex literals.
     arena: Option<Allocator>,
     regexes: u32,
@@ -327,16 +329,21 @@ struct Parser<'s> {
 ///
 /// [`NotSure`]: the text has an error, or something that the recognizer does not know.
 pub(crate) fn recognize(text: &str) -> Result<Recognized, NotSure> {
-    recognize_one(text, 0)
+    recognize_one(text, 0, Literals::Unknown)
 }
 
 /// [`recognize`] for a text around one function that is to compile (`one.rs`): each function,
 /// method or class constructor (by its class) that starts before `goal` has an eager body.
+/// `literals`: what is known of the regex literals of `text`.
 ///
 /// # Errors
 ///
 /// As [`recognize`].
-pub(crate) fn recognize_one(text: &str, goal: u32) -> Result<Recognized, NotSure> {
+pub(crate) fn recognize_one(
+    text: &str,
+    goal: u32,
+    literals: Literals,
+) -> Result<Recognized, NotSure> {
     if text.len() > (u32::MAX / 4) as usize {
         return Err(NotSure {
             why: Reason::Work,
@@ -372,6 +379,7 @@ pub(crate) fn recognize_one(text: &str, goal: u32) -> Result<Recognized, NotSure
         eager: Vec::new(),
         free: Vec::new(),
         text,
+        literals,
         arena: None,
         regexes: 0,
         why: None,

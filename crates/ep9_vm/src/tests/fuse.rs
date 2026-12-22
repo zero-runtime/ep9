@@ -1651,9 +1651,9 @@ fn push_store_and_read(cx: &mut crate::interp::Cx, inherited: Option<u64>) {
 /// The counting test: with fuse 6 intact no path asks fuse 11. Once a Proxy became a prototype
 /// (fuse 6 popped), each push, each store of a missing element (an append and a hole fill of an
 /// array, an element of a plain object) and each read of a hole takes the path with no walk,
-/// and `push_with_set` never runs. The keyed store handler's grow case still reads fuse 6 only
-/// (route E1-GROW), so it stores nothing there, with the right values. With an index key on
-/// `Array.prototype` every path walks again.
+/// and `push_with_set` never runs. The keyed store handler's grow case asks fuse 11 too (route
+/// E1-GROW), so it stores in place as before the Proxy. With an index key on `Array.prototype`
+/// every path walks again.
 #[test]
 fn push_stores_and_hole_reads_stay_fast_after_a_proxy_became_a_prototype() {
     for stress in [false, true] {
@@ -1677,14 +1677,16 @@ fn push_stores_and_hole_reads_stay_fast_after_a_proxy_became_a_prototype() {
             let (u, _) = super::ic::grow_program();
             let r = iso.with_cx_checkpoint(|cx| cx.run_script(u, "grow.js").map(|_| ()));
             assert!(r.is_ok(), "{r:?}");
-            assert_eq!(crate::keyed_ic::GROW_HITS.with(|c| c.get()), 0, "E1-GROW");
+            assert_eq!(crate::keyed_ic::GROW_HITS.with(|c| c.get()), 5, "E1-GROW");
             let a = iso.global_raw("r").unwrap().to_bits();
             assert_eq!(object::array_len(a), 8);
             for j in 0..8 {
                 assert_eq!(object::array_get(a, j), Some(int(10 * j as i32)), "r[{j}]");
             }
             let (hits, runs) = take_noelem_hits();
-            assert_eq!((hits[1], runs), (8, 0), "the 8 stores of the program");
+            // The 5 grow cases; the 2 that need capacity; the one with a kind transition, which
+            // asks in the grow case and again in the generic store.
+            assert_eq!((hits[1], runs), (9, 0), "the 8 stores of the program");
             let r = iso.with_cx(|cx| {
                 let cx = cx.inner();
                 let ap = cx.rt().root(Root::ArrayPrototype);

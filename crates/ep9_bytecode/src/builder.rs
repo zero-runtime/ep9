@@ -1732,7 +1732,8 @@ impl<'p> UnitStrings<'p> {
 impl FunctionBuilder {
     /// Rule O13 of the register optimizer: emits `Star dst` by fusing it into the last
     /// instruction, if the last instruction is a load of `family` (1: `GetNamedProperty`;
-    /// 2: also `LdaCurrentContextSlot` and `LdaContextSlot`) and these conditions hold:
+    /// 2: also `LdaCurrentContextSlot`, `LdaContextSlot` and their immutable forms, which
+    /// load the same way) and these conditions hold:
     ///
     /// - B1: an instruction was emitted, and its opcode is in `family`;
     /// - B2: no [`bind`](Self::bind) since that instruction (no label is on the `Star`, used or
@@ -1758,8 +1759,12 @@ impl FunctionBuilder {
         };
         let twin = match (last.opcode, family) {
             (Opcode::GetNamedProperty, 1 | 2) => Opcode::GetNamedPropertyStar,
-            (Opcode::LdaCurrentContextSlot, 2) => Opcode::LdaCurrentContextSlotStar,
-            (Opcode::LdaContextSlot, 2) => Opcode::LdaContextSlotStar,
+            (Opcode::LdaCurrentContextSlot | Opcode::LdaImmutableCurrentContextSlot, 2) => {
+                Opcode::LdaCurrentContextSlotStar
+            }
+            (Opcode::LdaContextSlot | Opcode::LdaImmutableContextSlot, 2) => {
+                Opcode::LdaContextSlotStar
+            }
             _ => return false,
         };
         if skip & 1 == 0 && self.bound_here {

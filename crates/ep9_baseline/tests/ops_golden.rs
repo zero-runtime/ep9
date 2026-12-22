@@ -6,7 +6,8 @@
 //! `golden/ops-<arch>.txt` (made by `scripts/t1-ops-golden.sh`, never by ep9 code).
 
 use ep9_baseline::ops::{
-    self, Arg, Base, Bit, Cc, F, FOp, NumberBits, OpError, OpResult, Ops, PolyFacts, R, SmiField,
+    self, Arg, Base, Bit, Cc, F, FOp, LastField, NumberBits, OpError, OpResult, Ops, PolyFacts, R,
+    ShiftOp, SmiField,
 };
 use ep9_masm::{Arch, JitEnv, Label, finalize_jit};
 
@@ -31,6 +32,16 @@ const NUMBER: NumberBits = NumberBits {
     tag: TAG,
     offset: 1 << 49,
     nan: 0x7ffa << 48,
+};
+/// The last field of a shape in the cases (OBJECT_LAYOUT).
+const LAST_FIELD: LastField = LastField {
+    counts: 48,
+    count_mask: 0xfff,
+    descriptors: 24,
+    entry_shift: 4,
+    last: 24,
+    rep_shift: 4,
+    set_shift: 16,
 };
 /// The table slot base of the cases (the inline table offset of VM_LAYOUT 2).
 const SLOT_BASE: i64 = 2192;
@@ -273,6 +284,29 @@ fn cases() -> Vec<Case> {
         ("jmp_at", |o, _| o.jmp_at(R::T0, 48)),
         ("jmp_at_acc", |o, _| o.jmp_at(R::Acc, 4095)),
         ("kind_outside", |o, l| o.kind_outside(R::Acc, 5, 16, 63, l)),
+        // The shared routines.
+        ("near_call", |o, l| o.near_call(l)),
+        ("near_pad", |o, _| o.near_pad()),
+        ("near_ret_hit", |o, _| o.near_ret(true)),
+        ("near_ret_miss", |o, _| o.near_ret(false)),
+        ("st32", |o, _| o.st32(R::T3, R::T0)),
+        ("shape_of", |o, _| o.shape_of(R::T2, R::T0, 64 << 30)),
+        ("rep_in", |o, l| o.rep_in(R::T3, R::T2, LAST_FIELD, l)),
+        ("has_room", |o, l| o.has_room(R::T1, R::T2, FIELD, 8, 16, l)),
+        ("bits32", |o, _| o.bits32(R::T3, R::T2, 12, 8)),
+        ("bits32_low", |o, _| o.bits32(R::T2, R::T2, 0, 4)),
+        ("bits32_top", |o, _| o.bits32(R::T2, R::T1, 28, 4)),
+        ("shift32_left", |o, l| {
+            o.shift32(ShiftOp::Left, R::Acc, R::T0, R::Acc, TAG, l)
+        }),
+        ("shift32_right", |o, l| {
+            o.shift32(ShiftOp::Right, R::Acc, R::T0, R::Acc, TAG, l)
+        }),
+        ("shift32_right_logical", |o, l| {
+            o.shift32(ShiftOp::RightLogical, R::Acc, R::T0, R::Acc, TAG, l)
+        }),
+        ("f_to_int32", |o, l| o.f_to_int32(R::Acc, F::F0, TAG, l)),
+        ("f_to_int32_f1", |o, l| o.f_to_int32(R::T0, F::F1, TAG, l)),
     ]
 }
 
@@ -427,8 +461,9 @@ fn the_direct_offsets_are_the_lengths_of_the_seams() {
 }
 
 /// H38 R15: the one op with a free base that stores refuses the data register and emits
-/// nothing; the shift ops refuse a count past 31, `mov_keep` an immediate past 31 bits, and
-/// `jmp_at` a distance past 4095.
+/// nothing; the shift ops refuse a count past 31, `mov_keep` an immediate past 31 bits, `jmp_at` a
+/// distance past 4095, `shape_of` a cage that a ShapeId leaves, and `bits32` bits past
+/// 31.
 #[test]
 fn the_ops_refuse_what_they_cannot_do() {
     for arch in [Arch::A64, Arch::X64] {
@@ -449,6 +484,14 @@ fn the_ops_refuse_what_they_cannot_do() {
             Err(OpError::Range),
             "{arch:?}"
         );
+        for cage in [1 << 31, (1 << 32) + 1] {
+            let r = o.shape_of(R::T2, R::T0, cage);
+            assert_eq!(r, Err(OpError::Range), "{arch:?} {cage}");
+        }
+        for (from, width) in [(0, 0), (28, 5), (32, 1)] {
+            let r = o.bits32(R::T2, R::T0, from, width);
+            assert_eq!(r, Err(OpError::Range), "{arch:?} {from} {width}");
+        }
         assert_eq!(o.asm().offset(), 0, "{arch:?}: a refused op emits nothing");
         o.sar32_imm(R::Acc, R::Acc, 31, TAG).expect("count 31");
         o.shr32_imm(R::Acc, R::Acc, 31, TAG, l).expect("count 31");

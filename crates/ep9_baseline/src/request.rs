@@ -17,7 +17,7 @@
 pub use ep9_bytecode::{Constant, Handler};
 pub use ep9_masm::Arch;
 
-use crate::ops::{PolyFacts, SmiField};
+use crate::ops::{LastField, PolyFacts, SmiField};
 
 /// The FunctionInfo flag bits that the translator reads (H14 header; `ep9_vm`
 /// `function_info::fi_flags`).
@@ -168,8 +168,10 @@ pub struct IcFacts {
     /// key of a slot, `2 * slot + 1` its value). A site past it keeps the call form.
     pub cell_max: u32,
     /// The most sites of one function that get the inline form, in bytecode order: the named and
-    /// global loads, the keyed accesses and the double paths, 1 count for all of them. The
-    /// others keep the call form (a limit of the text size).
+    /// global loads, the keyed accesses and the double paths of a site's own, 1 count for all of
+    /// them (a limit of the text size). A named access past it is a call of the shared routine
+    /// (`templates/shared.rs`), a number site past it has the shared double path; the others keep
+    /// the call form. 0: no site has an inline path or a shared one (a test control).
     pub sites_max: u32,
     /// The case cell of a site with 2 to 4 shapes.
     pub poly: PolyFacts,
@@ -262,6 +264,8 @@ pub struct VmLayout {
     pub generator: GeneratorFacts,
     /// The cell facts of `LdaModuleVariable`.
     pub module: ModuleFacts,
+    /// The facts of the shared routines.
+    pub shared: SharedFacts,
 }
 
 /// The test controls of a request (none in production code).
@@ -507,4 +511,87 @@ pub struct ModuleFacts {
     pub environment: u32,
     /// Module environment CONTEXT: the first module-cell box slot (`layout::MODULE_ENV_CELLS`, 3).
     pub env_cells: u32,
+}
+
+/// The facts of the shared routines (`templates/shared.rs`) that no other struct here has
+/// (OBJECT_LAYOUT, IC_LAYOUT and FACT_SCHEMA in `ep9_vm::layout`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SharedFacts {
+    /// The sites of 1 kind (`templates/shared.rs`, `Own`) of a function that keep the second most
+    /// common case in a cold block of their own. A tuning number, no layout fact.
+    pub own_sites: u32,
+    /// The kind id of a POLY_IC cell.
+    pub kind_poly: u8,
+    /// The handler kind of a load of a missing property. It and `ProtoFacts::proto_load` are the 2
+    /// least kinds.
+    pub missing: u32,
+    /// The handler kind of the add of a field: `ProtoFacts::holder` is its target shape and
+    /// `ProtoFacts::location` the new field.
+    pub add: u32,
+    /// Field store cell: the capacity (an int32 Value).
+    pub slots_capacity: u32,
+    /// Field store cell: field 0.
+    pub slots_data: u32,
+    /// Where the representation of the last field of a shape is.
+    pub last_field: LastField,
+    /// The representations that hold each class of value.
+    pub reps: RepSets,
+    /// The alignment of a cage: a shape cell is in the cage of its objects, at its ShapeId.
+    pub shape_cage: u64,
+    /// Shape cell: its flags (an int32 Value).
+    pub shape_flags: u32,
+    /// The bit of the flags for a frozen Array.
+    pub frozen_bit: u32,
+    /// The facts of `TestInstanceOf`.
+    pub instance: InstanceFacts,
+    /// The facts of a string in an equality test.
+    pub string: StringFacts,
+}
+
+/// The sets of field representations (`ep9_vm` `shape::rep`, 1 bit per number) that hold a value
+/// of each class.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct RepSets {
+    /// An int32.
+    pub int32: u32,
+    /// A double.
+    pub number: u32,
+    /// No number.
+    pub heap: u32,
+}
+
+/// The facts of an inline `TestInstanceOf` (`ep9_vm::instance_ic`): the handler cell, and the
+/// field of the function.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct InstanceFacts {
+    /// Handler cell: the validity cell.
+    pub cell: u32,
+    /// Handler cell: the shape of the function (weak).
+    pub shape: u32,
+    /// Handler cell: the field index of its `prototype` (an int32 Value).
+    pub field: u32,
+    /// Function cell: field 0.
+    pub function_fields: u32,
+    /// The first bit of the in-object capacity in the word `HeapFacts::shape_counts` of a shape.
+    pub capacity_shift: u32,
+    /// The bits of that capacity.
+    pub capacity_bits: u32,
+    /// Shape cell: the prototype of its objects.
+    pub shape_proto: u32,
+    /// The kind id of a proxy that is no function; the next one is
+    /// `HeapFacts::kind_proxy_callable`.
+    pub kind_proxy: u8,
+}
+
+/// The facts of 2 strings in an equality test.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct StringFacts {
+    /// A cell: the 4-byte part of its header that has the flags.
+    pub flags_word: u32,
+    /// The bit of the atom flag in that word.
+    pub atom_bit: u32,
+    /// CompareOp slot: 2 atoms.
+    pub atom_hint: u32,
+    /// CompareOp slot: 2 strings that are not 2 atoms.
+    pub string_hint: u32,
 }

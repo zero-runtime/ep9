@@ -7,7 +7,7 @@
 //! names of direct eval code are Dynamic, and its `this`, `new.target`, home object and callee
 //! are the caller's, looked up by name.
 
-use super::collect::{Builder, EvalSite};
+use super::collect::{Builder, EvalSite, Made};
 use super::{
     BindingId, BindingKind, BindingLocation, ContextReason, EvalKind, FrameSlot, FunctionId,
     ImplicitRef, NONE, NameId, RefId, RefKind, Resolution, ScopeId, ScopeKind,
@@ -321,7 +321,24 @@ impl Builder<'_> {
         }
     }
 
-    fn hole_check(&self, b: BindingId, function: FunctionId, at: u32) -> bool {
+    /// Whether a reference to `b` at `at` in `function` can run before the initialization of
+    /// `b`. V8 checks each reference from a closure. Here a closure needs no check if it is made
+    /// after the initialization, in the same environment:
+    ///
+    /// ```text
+    /// { f = () => x;  let x = 1;  g = () => x;  function h() { x } }
+    ///           ^check                     ^no check             ^check: made at the start of the block
+    /// ```
+    ///
+    /// | # | Rule | Why |
+    /// |---|---|---|
+    /// | T1 | In the function of `b`: a check before the end of the declaration, and in the whole scope of a `switch` | A scope is linear: a place after the declaration is reached only through it. A case can skip it |
+    /// | T2 | In another function: T1 for the place where the outermost function around the reference, inside the function of `b`, is made | All code of it runs later than that place, in an environment inside the one there. A binding does not become uninitialized again |
+    /// | T3 | A function declaration is made at the entry of the scope that holds it | So a declaration in the scope of `b` itself is checked. In an inner scope, it is made at the start of that scope |
+    /// | T4 | The inner name of a class needs no check in the methods, constructors and initializers of the class | The class gets its name after its methods are made and before its static elements run, and no code can reach the methods before (`bytecodegen/class.rs`) |
+    /// | T5 | In eval code each reference from a closure is checked | A function of a lazy unit compiles alone, from the scopes around it: no table has the place of a declaration (`scope/outer.rs` O3) |
+    /// | T6 | An import and `this` are always checked | Another module, or `super()`, initializes them |
+    fn hole_check(&self, b: BindingId, function: FunctionId, at: u32, eval: bool) -> bool {
         let binding = &self.bindings[b.index()];
         if !binding.tdz {
             return false;
@@ -330,9 +347,38 @@ impl Builder<'_> {
             return true;
         }
         let scope = &self.scopes[binding.scope.index()];
-        // V8 rule: skip the check only in the declaring function, in a linear scope, after the
-        // initializer. A closure may run before the initialization; a switch case may skip it.
-        scope.function != function || scope.kind == ScopeKind::Switch || at < binding.init_pos
+        let at = if scope.function == function {
+            at
+        } else if eval {
+            return true;
+        } else {
+            match self.made_at(b, function) {
+                Some(at) => at,
+                None => return binding.kind != BindingKind::ClassInner,
+            }
+        };
+        scope.kind == ScopeKind::Switch || at < binding.init_pos
+    }
+
+    /// T2 to T4: the place where the function of `b` makes the closure that `function` is, or is
+    /// in. `None`: at the entry of the scope of `b`, or by the class whose name `b` is.
+    fn made_at(&self, b: BindingId, function: FunctionId) -> Option<u32> {
+        let scope = self.bindings[b.index()].scope;
+        let owner = self.scopes[scope.index()].function;
+        let mut f = &self.functions[function.index()];
+        while f.parent != Some(owner) {
+            let parent = f
+                .parent
+                .expect("a function inside the function of the binding");
+            f = &self.functions[parent.index()];
+        }
+        let around = f.outer_scope.expect("a function inside a scope");
+        match self.fn_extra[f.id.index()].made {
+            Made::AtScopeEntry if around == scope => None,
+            Made::AtScopeEntry => Some(self.scopes[around.index()].span.start),
+            Made::ByClass if around == scope => None,
+            Made::ByClass | Made::InPlace => Some(f.span.start),
+        }
     }
 
     pub(super) fn resolve(&mut self, eval: Option<EvalKind>) {
@@ -457,7 +503,7 @@ impl Builder<'_> {
                         Resolution::Binding {
                             binding: b,
                             hops: 0,
-                            hole_check: self.hole_check(b, function, at),
+                            hole_check: self.hole_check(b, function, at, eval.is_some()),
                         }
                     }
                 }
