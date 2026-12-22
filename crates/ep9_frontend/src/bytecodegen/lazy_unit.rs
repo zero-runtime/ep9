@@ -258,8 +258,9 @@ pub(crate) fn read_notes(constants: &[Constant], mut slot: impl FnMut(u32, u32))
         match c {
             Constant::Number(n) if n.value() < 0.0 => flags |= -n.value() as u32,
             Constant::Number(n) => {
-                let n = n.value();
-                slot((n / NOTE_SLOTS) as u32, (n % NOTE_SLOTS) as u32);
+                // A whole number; not `%` on floats, which is `fmod` or an FMA (H36).
+                let n = n.value() as u64;
+                slot((n >> 32) as u32, n as u32);
             }
             _ => flags |= NOTE_NOT_ALONE,
         }
