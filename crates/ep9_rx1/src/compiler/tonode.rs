@@ -433,11 +433,12 @@ impl Compiler {
             Re::Alternative(nodes) => {
                 let rewritten = self.rewrite_assertion_sequence(nodes);
                 let count = rewritten.as_ref().map_or(nodes.len(), Vec::len);
+                let read_backward = self.read_backward;
                 let mut current = on_success;
                 // In the order of the nodes: the last to match first. A plain loop: a closure or
                 // a `for_each` puts its own frames on the native stack for each nesting level.
                 for i in 0..count {
-                    let at = if self.read_backward { i } else { count - 1 - i };
+                    let at = if read_backward { i } else { count - 1 - i };
                     let child = match &rewritten {
                         Some(terms) => &*terms[at],
                         None => &nodes[at],
