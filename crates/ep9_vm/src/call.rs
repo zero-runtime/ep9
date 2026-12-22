@@ -2607,6 +2607,8 @@ pub(crate) fn frame_args(argc: u32, params: u32) -> usize {
         }
     }
     n
+}
+
 // ---- the call of a getter or a setter (GETTER-CALL) ----------------------------------------------
 
 /// Call(`f`, `this`) of a getter (`arg` `None`) or Call(`f`, `this`, «`arg`») of a setter:
