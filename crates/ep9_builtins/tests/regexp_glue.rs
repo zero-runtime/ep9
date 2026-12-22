@@ -25,7 +25,10 @@ use std::cell::RefCell;
 use ep9_frontend::{CompileOptions, SourceOpts, Strictness};
 use ep9_heap::HeapConfig;
 use ep9_vm::abi::ObjectClass;
-use ep9_vm::{Args, Cx, IntrinsicId, Isolate, IsolateConfig, JsResult, Local, TerminateHandle};
+use ep9_vm::{
+    Args, BatchEnd, BuiltinId, Cx, IntrinsicId, Isolate, IsolateConfig, JsResult, Local,
+    MatchBatch, RegExpIds, RegExpUse, TerminateHandle,
+};
 
 thread_local! {
     static OUT: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
@@ -119,6 +122,105 @@ fn host_source_regexp<'s>(
     Ok(o.into())
 }
 
+/// `createRealm()`: the global object of a new realm.
+fn create_realm<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    _args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    Ok(cx.create_realm()?.into())
+}
+
+/// The ids that `uses` compares with: the same for each isolate.
+static IDS: std::sync::OnceLock<RegExpIds> = std::sync::OnceLock::new();
+
+/// `uses(rx)`: the letters of the uses for which `Cx::regexp_fast` lets a builtin skip the steps
+/// on `rx`: Exec, Test, Match, matchAll, Replace, Search, sPlit; then the flag bits and `lastIndex`.
+/// `uses(rx, global)`: the same, asked in the realm of `global` (from `createRealm`).
+/// `uses(0, ...functions)` first: the 16 builtin functions of [`RegExpIds`], in its order.
+fn uses<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    if args.len() > 2 {
+        if IDS.get().is_some() {
+            return Ok(Local::undefined());
+        }
+        let id = |i: usize| -> BuiltinId {
+            (0..BuiltinId::BLOCKS)
+                .flat_map(|b| (0..BuiltinId::PER_BLOCK).map(move |i| (b as u8, i as u16)))
+                .map(|(b, i)| BuiltinId::new(b, i))
+                .find(|&id| cx.is_builtin(args.get(i), id))
+                .unwrap_or_else(|| panic!("argument {i} is no builtin"))
+        };
+        let ids = RegExpIds {
+            exec: id(1),
+            flags: std::array::from_fn(|i| id(2 + i)),
+            species: id(11),
+            match_: id(12),
+            match_all: id(13),
+            replace: id(14),
+            search: id(15),
+            split: id(16),
+        };
+        IDS.set(ids).expect("set once");
+        return Ok(Local::undefined());
+    }
+    let ids = IDS.get().expect("the ids are set");
+    let rx = args.get(0);
+    let ask = |cx: &mut Cx<'s>| {
+        let mut out = String::new();
+        let mut state = None;
+        for (letter, u) in [
+            ('E', RegExpUse::Exec),
+            ('T', RegExpUse::Test),
+            ('M', RegExpUse::Match),
+            ('A', RegExpUse::MatchAll),
+            ('R', RegExpUse::Replace),
+            ('S', RegExpUse::Search),
+            ('P', RegExpUse::Split),
+        ] {
+            if let Some(f) = cx.regexp_fast(rx, ids, u) {
+                out.push(letter);
+                state = Some((f.flags(), f.last_index()));
+            }
+        }
+        if let Some((flags, last_index)) = state {
+            out.push_str(&format!(" {flags} {last_index}"));
+        }
+        Ok(out)
+    };
+    let out = match args.get(1).as_object() {
+        Some(global) => cx.with_realm(global, ask)?,
+        None => ask(cx)?,
+    };
+    Ok(cx.new_string(&out)?.value())
+}
+
+/// `batch(rx, s)`: the spans of the matches of `rx` in `s` from `Cx::regexp_exec_batch`, as text.
+fn batch<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let rx = args.get(0).as_object().expect("a RegExp");
+    let s = cx.to_string(args.get(1))?;
+    let (mut b, mut at, mut out) = (MatchBatch::new(), 0, Vec::new());
+    loop {
+        let end = cx.regexp_exec_batch(rx, s, at, &mut b)?;
+        out.extend((0..b.len()).map(|m| format!("{}-{}", b.whole(m).0, b.whole(m).1)));
+        match end {
+            BatchEnd::Done => break,
+            BatchEnd::More(next) => at = next,
+        }
+    }
+    Ok(cx.new_string(&out.join(" "))?.value())
+}
+
 /// The FASTDIFF Switch rows of the glue, in the order of a case's hit counts.
 const ROWS: [&str; 4] = [
     "regexp-literal",
@@ -131,12 +233,13 @@ const ROWS: [&str; 4] = [
 /// host functions `print` and `slotRegExp`) on its own thread: the printed lines, or the
 /// uncaught exception as "Name: message", and the hits of [`ROWS`] in the run (the counters
 /// are per thread). Then collects and verifies the heap.
-fn run(src: &'static str, on: bool, stress: bool) -> (Result<Vec<String>, String>, [u64; 4]) {
+fn run(src: &str, on: bool, stress: bool) -> (Result<Vec<String>, String>, [u64; 4]) {
+    let src = src.to_owned();
     std::thread::Builder::new()
         .stack_size(256 << 20)
         .spawn(move || {
             let unit = ep9_frontend::compile(
-                src,
+                &src,
                 SourceOpts::script(Strictness::Sloppy),
                 CompileOptions::default(),
             )
@@ -154,6 +257,9 @@ fn run(src: &'static str, on: bool, stress: bool) -> (Result<Vec<String>, String
             iso.register_host_function("print", 1, print);
             iso.register_host_function("slotRegExp", 0, slot_regexp);
             iso.register_host_function("hostSourceRegExp", 3, host_source_regexp);
+            iso.register_host_function("createRealm", 0, create_realm);
+            iso.register_host_function("uses", 1, uses);
+            iso.register_host_function("batch", 2, batch);
             OUT.with(|o| o.borrow_mut().clear());
             let _ = ep9_vm::internals::take_fastdiff_hits();
             let r = iso.with_cx_checkpoint(|cx| {
@@ -464,7 +570,8 @@ var s = 'a.c'; var A = new RegExp(s), B = new RegExp(s, 'i'), C = new RegExp(s, 
 print(ok, A.test('ABC'), B.test('ABC'), C.test('abc'), C.lastIndex);
 for (var i = 0; i < 2; i++) { try { new RegExp('('); } catch (e) { print(e.name); } }"#,
             &["600 false true true 3", "SyntaxError", "SyntaxError"],
-            [603, 601, 1203, 0],
+            // 603 objects, and the two that a SyntaxError drops: RegExpAlloc runs before the compile.
+            [605, 601, 1203, 0],
         ),
         (
             "the legacy static values after the glue paths",
@@ -966,4 +1073,303 @@ fn split_limit_zero_compiles_uncompiled_regexp_literal() {
     let slow = eval(false);
     assert_eq!(fast, Ok(vec!["SyntaxError 0".to_string()]));
     assert_eq!(fast, slow);
+}
+
+/// RegExp objects of one pattern, flags and realm share one slots cell in the VM. Nothing of it
+/// shows: `lastIndex` and own properties are per object, and `compile` changes one object only.
+/// Node v26's lines; plain, under GC stress, and with the fast paths off (no sharing).
+#[test]
+fn objects_of_one_pattern_share_nothing_that_shows() {
+    let src = r##"function f() { return /a(b)?/g; }
+var a = f(), b = f(), c = f();
+a.lastIndex = 1; b.x = 'own';
+print(a.test('ab ab'), a.lastIndex, b.lastIndex, c.lastIndex, 'x' in a, b.x);
+b.compile('q+', 'y');
+print(a.source, a.flags, b.source, b.flags, c.source, c.flags, f().source, f().flags);
+a.lastIndex = 0; print(b.exec("qqa")[0], b.lastIndex, a.exec('xxxab')[0], c.exec('ab')[1], f().exec('zab').index);
+c.compile('q+', 'y'); c.compile('(z)'); print(b.source, c.source, a.source, c.exec('yz')[1]);
+try { a.compile('('); } catch (e) { print(e.name); }
+print(a.source, a.flags, f().test('ab'), RegExp.lastMatch);
+class R extends RegExp {}
+var p = 'm(n)', plain = new RegExp(p), sub = new R(p), plain2 = new RegExp(p);
+plain.compile(p, 'g'); print(plain.flags, sub.flags, plain2.flags, new RegExp(p).flags, sub.exec('mn')[1]);
+var o = Reflect.construct(RegExp, [p, 'i'], Object); print(Object.getPrototypeOf(o) === Object.prototype, RegExp.prototype.exec.call(o, 'MN')[1]);
+var s = []; for (var i = 0; i < 40; i++) { var r = new RegExp('k' + i % 3 + '(.)', i % 2 ? 'g' : ''); s.push(r.exec('k0ak1bk2c')[1] + r.lastIndex); } print(s.join(''));
+var u = []; for (var i = 0; i < 3; i++) { var l = /(?<n>\d)\k<n>/d; u.push(l.exec('a11').indices.groups.n, l.hasIndices, l.lastIndex); } print(u.join());
+Object.freeze(a); var d = f(); d.lastIndex = 2; print(Object.isFrozen(a), Object.isFrozen(d), d.lastIndex, d.exec('abab').index);"##;
+    let want = [
+        "true 5 0 0 false own",
+        "a(b)? g q+ y a(b)? g a(b)? g",
+        "qq 2 ab b 1",
+        "q+ (z) a(b)? z",
+        "SyntaxError",
+        "a(b)? g true ab",
+        "g    n",
+        "true N",
+        "a0b6c0a3b0c9a0b6c0a3b0c9a0b6c0a3b0c9a0b6c0a3b0c9a0b6c0a3b0c9a0b6c0a3b0c9a0b6c0a3",
+        "1,2,true,0,1,2,true,0,1,2,true,0",
+        "true false 2 2",
+    ];
+    same_lines(src, &want);
+}
+
+/// The slots that are not the same for every object of a pattern: `[[LegacyFeaturesEnabled]]` (a
+/// subclass) and `[[Realm]]`. The lines are those of the legacy RegExp features proposal: a match
+/// of a subclass instance empties the static values, `compile` of one throws, and a match of an
+/// object of another realm changes nothing.
+#[test]
+fn a_subclass_and_a_realm_keep_their_own_slots() {
+    let src = r##"class R extends RegExp {}
+var p = 'm(n)', a = new RegExp(p), sub = new R(p), b = new RegExp(p);
+a.exec('mn'); print(RegExp.$1, RegExp.lastMatch);
+sub.exec('_mn'); try { print(RegExp.$1); } catch (e) { print(e.name); }
+b.exec('__mn'); print(RegExp.$1, RegExp.leftContext);
+try { sub.compile('a'); } catch (e) { print(e.name, sub.source); }
+a.compile('(o)'); print(a.source, b.source, sub.source);
+var G = createRealm(), here = new RegExp(p), there = new G.RegExp(p), here2 = new RegExp(p);
+print(there instanceof G.RegExp, there instanceof RegExp, here2 instanceof RegExp);
+there.exec('1mn'); print(RegExp.leftContext, G.RegExp.leftContext);
+RegExp.prototype.exec.call(there, '22mn'); print(RegExp.leftContext, G.RegExp.leftContext);
+here2.exec('333mn'); print(RegExp.leftContext, G.RegExp.leftContext);
+try { RegExp.prototype.compile.call(there, 'x'); } catch (e) { print(e.name, there.source); }"##;
+    let want = [
+        "n mn",
+        "TypeError",
+        "n __",
+        "TypeError m(n)",
+        "(o) m(n) m(n)",
+        "true false true",
+        "__ 1",
+        "__ 1",
+        "333 1",
+        "TypeError m(n)",
+    ];
+    same_lines(src, &want);
+}
+
+/// [`run`] in the three modes gives the lines `want`.
+fn same_lines(src: &'static str, want: &[&str]) {
+    let want: Vec<String> = want.iter().map(|l| l.to_string()).collect();
+    for (on, stress, what) in [
+        (true, false, "plain"),
+        (true, true, "GC stress"),
+        (false, false, "fast paths off"),
+    ] {
+        assert_eq!(run(src, on, stress).0, Ok(want.clone()), "{what}");
+    }
+}
+
+/// Which uses may skip the property steps (`Cx::regexp_fast`) after each change that user code
+/// can make to a RegExp, to its prototype chain or to %RegExp%. Each case runs with a check before
+/// the change (the VM then compares with what it kept) and without one, on a new isolate. A use
+/// that the change reaches must be gone: with it a builtin would skip user code.
+#[test]
+fn a_change_ends_the_fast_uses_it_reaches() {
+    const SETUP: &str = r##"var P = RegExp.prototype, y = Symbol;
+function getter(o, k) { return Object.getOwnPropertyDescriptor(o, k).get; }
+uses(0, P.exec, getter(P, 'flags'), getter(P, 'hasIndices'), getter(P, 'global'),
+  getter(P, 'ignoreCase'), getter(P, 'multiline'), getter(P, 'dotAll'), getter(P, 'unicode'),
+  getter(P, 'unicodeSets'), getter(P, 'sticky'), getter(RegExp, y.species),
+  P[y.match], P[y.matchAll], P[y.replace], P[y.search], P[y.split]);
+function f() { return null; }
+function def(o, k, d) { d.configurable = true; Object.defineProperty(o, k, d); }
+var r = /a/g, other = new RegExp('b', 'i');
+"##;
+    const ALL: &str = "ETMARSP 2 0";
+    const OTHER: &str = "ETMARSP 4 0";
+    // (the change, `uses(r)` after it, `uses(other)` after it). `~`: only the uses in front of it
+    // are fixed; the others can be gone or not (a fuse that popped stays popped).
+    let cases: &[(&str, &str, &str)] = &[
+        ("", ALL, OTHER),
+        // The receiver.
+        ("r.exec = f;", "", OTHER),
+        ("r.x = 1;", "", OTHER),
+        ("r.x = 1; delete r.x;", "~", OTHER),
+        ("r[y.match] = f;", "", OTHER),
+        ("Object.freeze(r);", "", OTHER),
+        ("Object.preventExtensions(r);", "~", OTHER),
+        (
+            "Object.defineProperty(r, 'lastIndex', { writable: false });",
+            "",
+            OTHER,
+        ),
+        ("r.lastIndex = 7;", "ETMARSP 2 7", OTHER),
+        ("r.lastIndex = -1;", "", OTHER),
+        ("r.lastIndex = 1.5;", "", OTHER),
+        ("r.lastIndex = '1';", "", OTHER),
+        ("r.lastIndex = { valueOf: f };", "", OTHER),
+        ("r.lastIndex = 1.5; r.lastIndex = 3;", "ETMARSP 2 3", OTHER),
+        ("Object.setPrototypeOf(r, { __proto__: P });", "", OTHER),
+        ("Object.setPrototypeOf(r, null);", "", OTHER),
+        ("class S extends RegExp {} r = new S('a');", "", OTHER),
+        ("r = {};", "", OTHER),
+        ("r = null;", "", OTHER),
+        // A receiver that is a prototype: its shape is of this object only.
+        ("var o = Object.create(r); o.x; uses(r);", "~", OTHER),
+        (
+            "var o = Object.create(r); o.x; uses(r); r.exec = f;",
+            "",
+            OTHER,
+        ),
+        (
+            "var o = Object.create(r); o.x; uses(r); r[y.split] = f;",
+            "",
+            OTHER,
+        ),
+        (
+            "var o = Object.create(r); o.x; uses(r); Object.freeze(r);",
+            "",
+            OTHER,
+        ),
+        // The values on the prototype: a store, then the first value again.
+        ("P.exec = f;", "E 2 0", "E 4 0"),
+        (
+            "var e = P.exec; P.exec = f; uses(r); P.exec = e;",
+            ALL,
+            OTHER,
+        ),
+        ("P[y.match] = f;", "ET~", "ET~"),
+        ("P.constructor = f;", "ETMRS 2 0", "ETMRS 4 0"),
+        (
+            "P.constructor = f; uses(r); P.constructor = RegExp;",
+            ALL,
+            OTHER,
+        ),
+        ("P.exec = P.test;", "E 2 0", "E 4 0"),
+        // The properties of the prototype chain.
+        ("delete P.exec;", "E 2 0", "E 4 0"),
+        ("def(P, 'exec', { get: f });", "E 2 0", "E 4 0"),
+        ("def(P, 'exec', { value: P.exec });", "ET~", "ET~"),
+        (
+            "def(P, 'exec', { get: f }); def(P, 'exec', { value: f });",
+            "E 2 0",
+            "E 4 0",
+        ),
+        ("def(P, 'global', { get: f });", "ET 2 0", "ET 4 0"),
+        ("def(P, 'flags', { get: f });", "ET 2 0", "ET 4 0"),
+        ("def(P, 'flags', { value: '' });", "ET 2 0", "ET 4 0"),
+        ("delete P.sticky;", "ET 2 0", "ET 4 0"),
+        ("P.more = 1;", "ET~", "ET~"),
+        ("Object.prototype.more = 1;", "ET~", "ET~"),
+        ("Object.setPrototypeOf(P, {});", "ET~", "ET~"),
+        // %RegExp%.
+        (
+            "def(RegExp, y.species, { get: f });",
+            "ETMRS 2 0",
+            "ETMRS 4 0",
+        ),
+        (
+            "def(RegExp, y.species, { value: RegExp });",
+            "ETMRS 2 0",
+            "ETMRS 4 0",
+        ),
+        ("delete RegExp[y.species];", "ETMRS 2 0", "ETMRS 4 0"),
+        ("RegExp.more = 1;", ALL, OTHER),
+        ("RegExp = f;", ALL, OTHER),
+    ];
+    for (n, &(change, want, want_other)) in cases.iter().enumerate() {
+        for (before, order) in [("", "cold"), ("uses(r); uses(other); uses(r);\n", "warm")] {
+            for (on, stress) in [(true, false), (true, true), (false, false)] {
+                // The slow runs: a few cases.
+                if (order == "cold" || n % 12 != 0) && (stress || !on) {
+                    continue;
+                }
+                let src = format!("{SETUP}{before}{change}\nprint(uses(r)); print(uses(other));");
+                let got = run(&src, on, stress).0.expect("no exception");
+                let what = format!("{change} ({order}, stress {stress})");
+                if !on {
+                    assert_eq!(got, ["", ""], "{what}: the fast paths are off");
+                    continue;
+                }
+                for (got, want) in got.iter().zip([want, want_other]) {
+                    match want.strip_suffix('~') {
+                        Some(front) => assert!(got.starts_with(front), "{what}: {got}"),
+                        None => assert_eq!(got, want, "{what}"),
+                    }
+                }
+            }
+        }
+    }
+    // Each symbol method ends its own use only.
+    for (name, letter) in [
+        ("match", 'M'),
+        ("matchAll", 'A'),
+        ("replace", 'R'),
+        ("search", 'S'),
+        ("split", 'P'),
+    ] {
+        for before in ["", "uses(r);\n"] {
+            let src = format!(
+                "{SETUP}{before}var m = P[y.{name}]; P[y.{name}] = f; print(uses(r));
+P[y.{name}] = m; print(uses(r)); P[y.{name}] = P.exec; print(uses(r));"
+            );
+            let less = ALL.replace(letter, "");
+            let want = vec![less.clone(), ALL.to_owned(), less];
+            assert_eq!(run(&src, true, false).0, Ok(want), "{name}");
+        }
+    }
+    // Three realms by turns. The builtin table knows the functions of the first realm only, so in
+    // the others no use that compares one is fast; a RegExp of another realm never is.
+    let src = format!(
+        "{SETUP}uses(r);
+var G = createRealm(), g = new G.RegExp('a', 'g'), H = createRealm(), h = new H.RegExp('a', 'g');
+def(G.RegExp.prototype, 'global', {{ get: f }});
+print(uses(g), uses(h), uses(r)); print(uses(g, G)); print(uses(h, H)); print(uses(r));
+print(uses(g, G)); print(uses(r, H)); print(uses(h, H)); def(P, 'global', {{ get: f }});
+print(uses(r)); print(uses(h, H)); H.RegExp.prototype.exec = P.exec; print(uses(h, H));"
+    );
+    let want = [
+        &format!("  {ALL}"),
+        "E 2 0",
+        "E 2 0",
+        ALL,
+        "E 2 0",
+        "",
+        "E 2 0",
+        "ET 2 0",
+        "E 2 0",
+        "E 2 0",
+    ];
+    for stress in [false, true] {
+        let got = run(&src, true, stress).0.expect("no exception");
+        assert_eq!(got, want, "stress {stress}");
+    }
+}
+
+/// The static values of %RegExp% (Annex B) after `Cx::regexp_exec_batch` are those of the last
+/// match of the same loop with `exec`: for less, exactly and more than one batch of 64, for a
+/// miss (they stay), for a subclass (they are gone), for ropes and for UTF-16.
+#[test]
+fn a_batch_leaves_the_static_values_of_its_last_match() {
+    let src = r##"function statics() {
+  try {
+    return [RegExp.input, RegExp.lastMatch, RegExp.lastParen, RegExp.leftContext,
+      RegExp.rightContext, RegExp.$1, RegExp.$2, RegExp.$9].join('|');
+  } catch (e) { return e.name; }
+}
+function loop(re, s) {
+  var m, out = [];
+  re.lastIndex = 0;
+  while ((m = re.exec(s))) {
+    out.push(m.index + '-' + (m.index + m[0].length));
+    if (m[0] === '') re.lastIndex += re.unicode && s.codePointAt(re.lastIndex) > 65535 ? 2 : 1;
+  }
+  return out.join(' ');
+}
+class Sub extends RegExp {}
+var x = 'x', n = 0, bad = 0, u = '\u{1f600}';
+for (var [re, s] of [
+  [/a/g, 'a'.repeat(63)], [/a/g, 'a'.repeat(64)], [/a/g, 'a'.repeat(65)], [/a/g, 'ba'.repeat(200)],
+  [/(a)(b)?/g, x + 'abaab' + x], [/(?<n>a)|(b)/g, 'zabz'], [/q/g, 'a'], [/a/g, ''],
+  [/(?:)/g, 'abc'], [/(?:)/gu, 'a' + u + 'b'], [/(?:)/g, 'a' + u + 'b'], [/a*/gy, 'aab'],
+  [/a/gy, 'aaba'], [/(a)(b)(c)(d)(e)(f)(g)(h)(i)/gi, 'abcdefghi ABCDEFGHI'], [/\u{1f600}/gu, u + u],
+  [new Sub('a', 'g'), 'aa'], [new Sub('q', 'g'), 'aa'], [/^/gm, 'a\nb\n'], [/\b/g, 'some words'],
+]) {
+  /(q)/.exec('pqr'); var a = loop(re, s), b = statics();
+  /(q)/.exec('pqr'); var c = batch(re, s), d = statics();
+  n++;
+  if (a !== c || b !== d) { bad++; print(re, a, c, b, d); }
+}
+print(n, bad); try { batch({}, 'a'); } catch (e) { print(e.name); }"##;
+    same_lines(src, &["19 0", "TypeError"]);
 }

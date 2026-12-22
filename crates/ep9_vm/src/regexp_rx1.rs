@@ -166,27 +166,52 @@ impl Backend for Rx1 {
         scratch: &mut Rx1Scratch,
         poll: &mut dyn FnMut() -> bool,
     ) -> ExecResult {
-        let (subject, start) = match input {
-            Input::Latin1(units) => (Subject::Latin1(units), start),
-            Input::Utf16(units) => {
-                // Unicode mode: a start inside a surrogate pair starts at the pair (V8;
-                // RegExpBuiltinExec reads "the character obtained from element lastIndex",
-                // ECMA-262 22.2.7.2 step 13). RX0 has the same rule.
-                let inside_pair = program.flags().either_unicode()
-                    && start > 0
-                    && start < units.len()
-                    && is_trail(units[start])
-                    && is_lead(units[start - 1]);
-                (Subject::Utf16(units), start - usize::from(inside_pair))
-            }
-        };
+        let (subject, start) = subject_of(program, input, start);
         let memory = scratch.memory.get_or_insert_with(Box::default);
-        match program.exec(subject, start, caps, memory, poll) {
-            Outcome::Match => ExecResult::Match,
-            Outcome::NoMatch => ExecResult::NoMatch,
-            Outcome::Interrupted => ExecResult::Interrupted,
-            Outcome::StackOverflow => ExecResult::StackOverflow,
-            Outcome::TooLarge => ExecResult::TooLarge,
+        result_of(program.exec(subject, start, caps, memory, poll))
+    }
+
+    #[inline]
+    fn exec_regs(
+        program: &Regex,
+        input: Input<'_>,
+        start: usize,
+        regs: &mut Vec<i32>,
+        scratch: &mut Rx1Scratch,
+        poll: &mut dyn FnMut() -> bool,
+    ) -> ExecResult {
+        let (subject, start) = subject_of(program, input, start);
+        let memory = scratch.memory.get_or_insert_with(Box::default);
+        result_of(program.exec_registers(subject, start, regs, memory, poll))
+    }
+}
+
+/// The subject of an exec and the unit it starts at (the start rule of the module doc).
+#[inline]
+fn subject_of<'a>(program: &Regex, input: Input<'a>, start: usize) -> (Subject<'a>, usize) {
+    match input {
+        Input::Latin1(units) => (Subject::Latin1(units), start),
+        Input::Utf16(units) => {
+            // Unicode mode: a start inside a surrogate pair starts at the pair (V8;
+            // RegExpBuiltinExec reads "the character obtained from element lastIndex",
+            // ECMA-262 22.2.7.2 step 13). RX0 has the same rule.
+            let inside_pair = program.flags().either_unicode()
+                && start > 0
+                && start < units.len()
+                && is_trail(units[start])
+                && is_lead(units[start - 1]);
+            (Subject::Utf16(units), start - usize::from(inside_pair))
         }
+    }
+}
+
+#[inline]
+fn result_of(outcome: Outcome) -> ExecResult {
+    match outcome {
+        Outcome::Match => ExecResult::Match,
+        Outcome::NoMatch => ExecResult::NoMatch,
+        Outcome::Interrupted => ExecResult::Interrupted,
+        Outcome::StackOverflow => ExecResult::StackOverflow,
+        Outcome::TooLarge => ExecResult::TooLarge,
     }
 }

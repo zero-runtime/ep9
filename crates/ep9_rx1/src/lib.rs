@@ -87,6 +87,7 @@
 #![deny(unsafe_code)]
 
 mod ast;
+mod atom;
 pub mod bytecode;
 mod charset;
 pub mod compiler;

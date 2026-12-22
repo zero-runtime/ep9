@@ -506,7 +506,9 @@ fn poll_rules() {
         }
     }
 
-    // A loop with no backtrack polls through its jump back: one tick per turn.
+    // A loop with no backtrack polls through its jump back: one tick per turn. (The
+    // register that counts the turns keeps the loop from the fused forms of `skip`, which do not
+    // go round.)
     let mut g = BytecodeGenerator::new(true);
     let top = g.new_label();
     let done = g.new_label();
@@ -514,6 +516,7 @@ fn poll_rules() {
     g.push_backtrack(fail);
     g.bind(top);
     g.check_position(0, Some(done));
+    g.advance_register(0, 1);
     g.advance_current_position(1);
     g.go_to(Some(top));
     g.bind(done);
@@ -553,6 +556,39 @@ fn poll_rules() {
         calls == 2
     });
     assert_eq!((outcome, calls), (Outcome::Interrupted, 2));
+
+    // So does the skip of a fused loop, with one set and with two.
+    let code = code_of("^a+", "", true);
+    let subject = vec![u16::from(b'a'); n];
+    let mut calls = 0;
+    let (got, _) = interpret(&code, &subject, 0, Limits::default(), &mut || {
+        calls += 1;
+        false
+    });
+    assert_eq!((got, calls), (Outcome::Match, 1 + 3), "the entry, and 3");
+    let mut calls = 0;
+    let (got, _) = interpret(&code, &subject, 0, Limits::default(), &mut || {
+        calls += 1;
+        calls == 2
+    });
+    assert_eq!((got, calls), (Outcome::Interrupted, 2));
+    // A set with no unit in it: no stop.
+    let set = crate::simd::scan::UnitSet {
+        low: [0; 32],
+        above_mask: 0,
+        above: 1,
+    };
+    for second in [None, Some((&subject[..], &set))] {
+        for stop_at in [1, 3, 4] {
+            let mut calls = 0;
+            let got = interpreter::skip_far(&subject[..], &set, second, &mut || {
+                calls += 1;
+                calls == stop_at
+            });
+            assert_eq!(got, (stop_at == 4).then_some(n));
+            assert_eq!(calls, stop_at.min(3));
+        }
+    }
 }
 
 #[test]
@@ -846,7 +882,8 @@ fn regex_code_is_a_fresh_build() {
                         Some(b) => Subject::Latin1(b),
                         None => Subject::Utf16(subject),
                     };
-                    re.exec(s, 0, &mut out, &mut scratch, &mut never);
+                    // With no shortcut: a plain text pattern makes no code of itself.
+                    re.exec_with(s, 0, &mut out, &mut scratch, &mut never, false);
                     checks += 1;
                     if re.code(one_byte) != fresh(one_byte).as_ref() {
                         report.push(format!(
@@ -1800,4 +1837,284 @@ fn exact_counted_loops_and_standard_escapes_match_regress() {
         Outcome::Interrupted
     );
     assert_eq!(calls, 3);
+}
+
+/// A plain text pattern runs as a text search: the same result as its code gives, for each
+/// form and start, with no code made.
+#[test]
+fn atom_path_matches_the_code() {
+    let subjects: Vec<Vec<u16>> = [
+        "",
+        "a",
+        "ab",
+        "aab",
+        "abab",
+        "xabcabcabx",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab",
+        "abcabcabcabcabcabcabcabcabcabcabcabdabc",
+        "\u{e9}t\u{e9} \u{e9}t\u{e9}s",
+        "\u{3b1}b\u{3b1}b",
+        "a.b a+b",
+        "\u{1f600}x\u{1f600}",
+    ]
+    .iter()
+    .map(|s| units(s))
+    .chain([vec![0xd83d], vec![0x61, 0xde00, 0xd83d, 0xde00]])
+    .collect();
+    let patterns = [
+        "a",
+        "b",
+        "ab",
+        "aab",
+        "abc",
+        "abcabd",
+        "aaab",
+        "\u{e9}",
+        "t\u{e9}",
+        "\u{3b1}b",
+        r"a\.b",
+        r"a\+b",
+        r"\ude00",
+        r"\ud83d\ude00",
+        "\u{1f600}",
+        "x",
+    ];
+    let (mut taken, mut runs) = (0, 0);
+    for pattern in patterns {
+        for f in ["", "g", "m", "s", "d", "u", "v", "i", "y", "iu"] {
+            let re = Regex::new(&units(pattern), flags(f)).expect("compiles");
+            let atom = re.has_code(true);
+            taken += usize::from(atom);
+            assert!(
+                !atom || !(f.contains('i') || f.contains('y')),
+                "/{pattern}/{f}"
+            );
+            // The text search makes no code.
+            regex_exec(&re, &units("cab"), true, 0, true);
+            assert_eq!(re.code(true).is_none(), atom, "/{pattern}/{f}");
+            for subject in &subjects {
+                for one_byte in [true, false] {
+                    if one_byte && !is_latin1(subject) {
+                        continue;
+                    }
+                    for start in 0..=subject.len() + 1 {
+                        let fast = regex_exec(&re, subject, one_byte, start, true);
+                        let slow = regex_exec(&re, subject, one_byte, start, false);
+                        assert_eq!(fast, slow, "/{pattern}/{f} {subject:x?} from {start}");
+                        runs += 1;
+                    }
+                }
+            }
+        }
+    }
+    // Each pattern of the list is text without i and y; in Unicode mode not the surrogates.
+    assert_eq!(taken, 16 * 5 + 13 * 2);
+    assert!(runs > 10_000, "{runs}");
+}
+
+/// The polls of the atom path: one at the entry, then one per 65,536 units, and near misses
+/// count by their length.
+#[test]
+fn atom_path_polls() {
+    let count = |pattern: &str, subject: &[u8], stop: usize| {
+        let re = Regex::new(&units(pattern), Flags::empty()).expect("compiles");
+        let (mut out, mut scratch, mut calls) = (Vec::new(), Scratch::default(), 0);
+        let outcome = re.exec(
+            Subject::Latin1(subject),
+            0,
+            &mut out,
+            &mut scratch,
+            &mut || {
+                calls += 1;
+                calls == stop
+            },
+        );
+        (outcome, calls)
+    };
+    let unit = interpreter::SCAN_POLL_UNITS as usize;
+    let mut text = vec![b'x'; 3 * unit + 10];
+    assert_eq!(count("ab", &text[..100], 0), (Outcome::NoMatch, 1));
+    assert_eq!(count("ab", &text, 0), (Outcome::NoMatch, 4));
+    assert_eq!(count("a", &text, 0), (Outcome::NoMatch, 4));
+    assert_eq!(count("ab", &text, 1), (Outcome::Interrupted, 1));
+    assert_eq!(count("ab", &text, 3), (Outcome::Interrupted, 3));
+    // A hit over the edge of a chunk.
+    for at in unit - 3..unit + 3 {
+        text[at..at + 3].copy_from_slice(b"abc");
+        let polls = 1 + usize::from(at >= unit);
+        assert_eq!(count("abc", &text, 0), (Outcome::Match, polls), "{at}");
+        text[at..at + 3].copy_from_slice(b"xxx");
+    }
+    // Each start is a near miss of 1,000 units: the polls follow the work, not the length.
+    let near = format!("{}y{}", "x".repeat(500), "x".repeat(499));
+    let (outcome, calls) = count(&near, &text[..10_000], 0);
+    assert_eq!(outcome, Outcome::NoMatch);
+    assert!((100..200).contains(&calls), "{calls}");
+}
+
+/// The fused loops ([`crate::interpreter::skip`]) against the runner, which reads the bytecode
+/// step by step: class loops, search loops and lead tests, on random texts of up to 130 units
+/// with units below and above 256, from many starts, one-byte and two-byte.
+#[test]
+fn fused_loops_match_the_runner() {
+    // splitmix64
+    struct Rng(u64);
+    impl Rng {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            ((z ^ (z >> 31)) % n as u64) as usize
+        }
+    }
+    const CLASSES: [&str; 20] = [
+        "a",
+        "[a-z]",
+        r"\w",
+        r"\d",
+        r"\s",
+        ".",
+        "[^\"]",
+        r"[\w\W]",
+        r"\S",
+        r"\D",
+        r"\W",
+        "[^a-y]",
+        "[aeiou]",
+        "[a-c\u{e9}]",
+        "[^\u{e9}]",
+        "[\u{2000}-\u{2fff}]",
+        "[a-c\u{100}-\u{200}]",
+        "[^\u{2028}b]",
+        "[^\\\\\\n\\r]",
+        "[!-/:-@]",
+    ];
+    // X is the class.
+    const FORMS: [&str; 34] = [
+        "^X+",
+        "X+b",
+        "X+$",
+        "(X)(X)x",
+        "X*?z",
+        "\"X*\"",
+        "^(?:X+ )*$",
+        "X{2,}y",
+        "foo|Xar|baz",
+        r"\bX+\b",
+        r"(X+)\1",
+        "(?<=X)b",
+        "ab|cX",
+        "(?:aX|bX)+",
+        "XX",
+        "Tom|SX|HuckX|Finn",
+        "[^X]*X",
+        "<X*?>",
+        "(?!X)[^]",
+        "(?:[^][^a])*X",
+        "(?:(?:[^][^a])*X)*",
+        "(?:[^\"]*X)*",
+        // Search loops that go over the stack.
+        "X*$",
+        "^X*|X*$",
+        "(X*)b$",
+        "(?:^|X)b",
+        "(X)?(b)z",
+        "(?:(a)|(X))b$",
+        "(?:(X)b|b(a))z",
+        "(^|X)+z$",
+        "(?=X*$)",
+        "(X|bb)*$",
+        "X*(a?)z",
+        r"X*?\bz",
+    ];
+    const FLAGS: [&str; 7] = ["", "i", "m", "s", "u", "y", "iu"];
+    const TEXTS: [&[u16]; 6] = [
+        &[0x61, 0x62, 0x20, 0x7a],
+        &[0x61, 0x61, 0x61, 0x61, 0x62, 0x78],
+        &[0x61, 0x39, 0x5f, 0x22, 0x0a, 0xe9, 0xff, 0x41, 0x6f, 0x66],
+        &[0x20, 0x09, 0xa0, 0x0d, 0x61],
+        &[
+            0x61, 0x2028, 0x100, 0x2029, 0x2000, 0x3000, 0x4e00, 0x20, 0x62,
+        ],
+        &[0x4e00, 0x4e01, 0xd83d, 0xde00, 0x161, 0x62],
+    ];
+    let ((runs, one, two), _) = guarded(std::time::Duration::from_secs(60), |progress| {
+        let mut r = Rng(0xF05E);
+        let (mut runs, mut one, mut two) = (0usize, 0usize, 0usize);
+        let mut scratch = (Vec::new(), BacktrackStack::new());
+        for class in CLASSES {
+            for form in FORMS {
+                let pattern = if form.contains("[^X]") {
+                    form.replace("[^X]*X", &format!("(?:(?!{class})[^])*{class}"))
+                } else {
+                    form.replace('X', class)
+                };
+                for f in ["", FLAGS[1 + r.below(FLAGS.len() - 1)]] {
+                    progress.start(|| format!("/{pattern}/{f}"));
+                    let u = units(&pattern);
+                    if parse(&u, flags(f)).is_err() {
+                        continue;
+                    }
+                    for one_byte in [true, false] {
+                        if one_byte && f.contains('u') && r.below(2) == 0 {
+                            continue;
+                        }
+                        let code = code_of(&pattern, f, one_byte);
+                        let ops = interpreter::decode::decode(&code);
+                        for _ in 0..24 {
+                            // Few kinds of units, so runs are long; mostly a short text.
+                            let text = TEXTS[r.below(if one_byte { 4 } else { TEXTS.len() })];
+                            let kinds = 1 + r.below(text.len());
+                            let longest = [12, 40, 131][r.below(3)];
+                            let n = r.below(longest);
+                            let subject: Vec<u16> = (0..n)
+                                .map(|_| {
+                                    let common = r.below(5) != 0;
+                                    text[if common { 0 } else { r.below(kinds) }]
+                                })
+                                .collect();
+                            for turn in 0..6 {
+                                let start = if turn == 0 { 0 } else { r.below(n + 1) };
+                                let Ok(expected) = runner::exec_at(&code, &subject, start, 200_000)
+                                else {
+                                    continue;
+                                };
+                                let (registers, stack) = &mut scratch;
+                                let limits = Limits::default();
+                                let outcome = if one_byte {
+                                    let s = latin1(&subject);
+                                    interpreter::run_ops(
+                                        &ops, &s, start, registers, stack, limits, &mut never,
+                                    )
+                                } else {
+                                    interpreter::run_ops(
+                                        &ops, &subject, start, registers, stack, limits, &mut never,
+                                    )
+                                };
+                                let got = (outcome == Outcome::Match)
+                                    .then(|| spans(registers, code.capture_count()));
+                                assert_eq!(
+                                    got,
+                                    expected,
+                                    "/{pattern}/{f} on \"{}\" from {start} (one-byte {one_byte})\n{}",
+                                    corpus::escape(&subject),
+                                    code.disassemble()
+                                );
+                                runs += 1;
+                            }
+                        }
+                        for sets in ops.skips.iter().filter_map(|s| s.made()) {
+                            one += usize::from(sets.second.is_none());
+                            two += usize::from(sets.second.is_some());
+                        }
+                    }
+                }
+            }
+        }
+        (runs, one, two)
+    });
+    println!("runs {runs}; loops with one set {one}, two {two}");
+    assert!(runs > 100_000, "{runs} runs");
+    assert!(one > 200 && two > 50, "{one} {two}");
 }

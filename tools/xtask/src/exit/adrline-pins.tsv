@@ -656,7 +656,14 @@ pin	H01-front-end-boundary.md	.github/workflows/ci.yml:1285-1286	.github/workflo
 # T1 S6 head 3b (2026-12-17): `mod strf` is `pub(crate)` now, so the first line of H19:29 changed in place (pin).
 pin	H19-strings.md	crates/ep9_vm/src/string.rs:73-76	crates/ep9_vm/src/string.rs	^pub\(crate\) mod strf \{$	0	^    pub const DATA: usize = 16;$	0
 # RX switch P5 (2026-12-18): CACHE_ENTRIES raised from 256 to 1024 (Cause D part 2, validatorjs), so regexp.rs:18 changes in place (doc 13:122 still names the per-isolate cache doc lines).
-pin	13-execution-modes.md	crates/ep9_vm/src/regexp.rs:18-19	crates/ep9_vm/src/regexp.rs	^//!   cache:   the last 1024 programs by \(source units, flag bits\), most recently used first$	0	^//!            \(Rc<Compiled> shared with the entries; no Value, no GC hook\)$	0
+pin	13-execution-modes.md	crates/ep9_vm/src/regexp.rs:18-19	crates/ep9_vm/src/regexp.rs	^//!   cache:   at most 1024 programs by \(source units, flag bits\); a clock picks the one that goes$	0	^//!            \(Rc<Compiled> shared with the entries; no Value, no GC hook\)$	0
+# RegExp matcher (2026-12-21): two review rows of 2026-12-15 cite the stack check before an exec as it was at the commit
+# that they name. The check is part of `with_engine` in regexp.rs now, so the old number stays with that commit.
+history	H27-compiler-features.md	crates/ep9_vm/src/regexp.rs:1475	| 1 Reviewer (RX1 step 5 PR 2 amendment: the 2026-12-15 fill row H27:129	cf92c7ca	^        if \!crate\:\:regexp_rx1\:\:native_stack_ok\(rt\) \{$
+history	H27-compiler-features.md	crates/ep9_vm/src/regexp.rs:1475	| 2 Codex (RX1 step 5 PR 2 amendment: the 2026-12-15 fill row H27:129	cf92c7ca	^        if \!crate\:\:regexp_rx1\:\:native_stack_ok\(rt\) \{$
+# The same change says in regexp.rs:18 how the cache picks the entry that goes, so the pin of that line has new text. A row of
+# 2026-12-18 cites the pin as it was.
+history	H27-compiler-features.md	tools/xtask/src/exit/adrline-pins.tsv:659	| 1 Reviewer (RX switch amendment	34d446ebc	the last 1024 programs by \\\(source units
 # RegExp and text builtins (2026-12-21): the `ForInNext` fast body takes a cached key now, so the last line of the
 # record point table of profile.rs changed in place (doc 13:119 still names the table).
 pin	13-execution-modes.md	crates/ep9_vm/src/profile.rs:47-70	crates/ep9_vm/src/profile.rs	^//! \| Flow \| Fast bodies \| Record 	0	^//! \| \[`record_for_in_next`\] \| the `ForInNext` cold body 	0

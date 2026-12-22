@@ -13,10 +13,11 @@
 //! `IrregexpInterpreter::MatchInternal` and `RawMatch`).
 //!
 //! ```text
+//! decode (decode.rs, once per code): the bytes -> a list of steps with their operands in place
 //! registers: all -1; backtrack stack: empty; position = start;
 //!   current character = the unit before the start ('\n' at 0)
-//! poll once, then loop: one match on the opcode at pc
-//!   the handler does the bytecode: pc moves to the next bytecode or to a jump target
+//! poll once, then loop: one match on the step at pc
+//!   the handler does the bytecode: pc moves to the next step or to a jump target
 //!   Succeed -> Match (registers 0 .. 2 * (captures + 1) hold the spans)
 //!   Fail -> NoMatch; a push past the stack cap -> StackOverflow; poll true -> Interrupted
 //! ```
@@ -33,21 +34,26 @@
 //! Registers and positions are `i32`, as V8's. The subject is shorter than `i32::MAX` units;
 //! position sums use wrapping (V8's release) or `i64` arithmetic, so a debug build never
 //! panics on an overflow that a release build would pass. The code must have passed
-//! [`verify()`]: then each decode reads a whole bytecode and each register exists. A fact the
+//! [`verify()`]: then the decode reads whole bytecodes and each register exists. A fact the
 //! check cannot see (the stack balance, the place an unchecked load reads) stays a code
 //! generator fact; a slice read out of range panics (V8 `SBXCHECK`), it never reads memory
 //! outside the subject.
 //!
 //! Later levers, not here: threaded dispatch and unchecked reads.
 
+pub(crate) mod decode;
+pub(crate) mod skip;
 pub(crate) mod stack;
 pub(crate) mod verify;
 
 pub use stack::{BacktrackStack, KEEP_BYTES, MAX_ENTRIES};
 pub use verify::{Bad, verify};
 
-use crate::bytecode::{BIT_TABLE_BYTES, Bytecode as B, Code, OperandType, StandardCharacterSet};
+use crate::bytecode::{BIT_TABLE_BYTES, Code, StandardCharacterSet};
+use crate::simd::scan::UnitSet;
 use crate::special_case::{self, Mode};
+use decode::{Case, Op, Ops, Until};
+use skip::Sets;
 
 /// The ticks (backtracks and jumps to a lower offset) between two polls: the value of
 /// RX0's `POLL_INTERVAL`.
@@ -103,6 +109,14 @@ mod private {
             limit: u32,
             table: &[u8; BIT_TABLE_BYTES],
         ) -> Option<usize>;
+        fn find_pair(hay: &[Self], gap: usize, a: Self, b: Self) -> Option<usize>;
+        fn find_in_set(hay: &[Self], set: &scan::UnitSet) -> Option<usize>;
+        fn find_in_sets(
+            at_a: &[Self],
+            at_b: &[Self],
+            a: &scan::UnitSet,
+            b: &scan::UnitSet,
+        ) -> Option<usize>;
     }
 
     impl Sealed for u8 {
@@ -129,6 +143,23 @@ mod private {
             table: &[u8; BIT_TABLE_BYTES],
         ) -> Option<usize> {
             scan::find_gt_or_not_bit_in_table_u8(hay, limit, table)
+        }
+        #[inline(always)]
+        fn find_pair(hay: &[u8], gap: usize, a: u8, b: u8) -> Option<usize> {
+            scan::find_pair_u8(hay, gap, a, b)
+        }
+        #[inline(always)]
+        fn find_in_set(hay: &[u8], set: &scan::UnitSet) -> Option<usize> {
+            scan::find_in_set_u8(hay, set)
+        }
+        #[inline(always)]
+        fn find_in_sets(
+            at_a: &[u8],
+            at_b: &[u8],
+            a: &scan::UnitSet,
+            b: &scan::UnitSet,
+        ) -> Option<usize> {
+            scan::find_in_sets_u8(at_a, at_b, a, b)
         }
     }
 
@@ -157,6 +188,23 @@ mod private {
         ) -> Option<usize> {
             scan::find_gt_or_not_bit_in_table_u16(hay, limit, table)
         }
+        #[inline(always)]
+        fn find_pair(hay: &[u16], gap: usize, a: u16, b: u16) -> Option<usize> {
+            scan::find_pair_u16(hay, gap, a, b)
+        }
+        #[inline(always)]
+        fn find_in_set(hay: &[u16], set: &scan::UnitSet) -> Option<usize> {
+            scan::find_in_set_u16(hay, set)
+        }
+        #[inline(always)]
+        fn find_in_sets(
+            at_a: &[u16],
+            at_b: &[u16],
+            a: &scan::UnitSet,
+            b: &scan::UnitSet,
+        ) -> Option<usize> {
+            scan::find_in_sets_u16(at_a, at_b, a, b)
+        }
     }
 }
 
@@ -168,6 +216,10 @@ pub trait Char: Copy + Eq + private::Sealed + 'static {
     const BITS: u32;
     /// The unit value.
     fn value(self) -> u32;
+    /// Two units as one word, the first one lowest (V8 `Load2Characters`).
+    fn word2(units: &[Self; 2]) -> u32;
+    /// Four units as one word (one-byte only, V8 `Load4Characters`).
+    fn word4(units: &[Self; 4]) -> u32;
 }
 
 impl Char for u8 {
@@ -176,6 +228,14 @@ impl Char for u8 {
     #[inline(always)]
     fn value(self) -> u32 {
         u32::from(self)
+    }
+    #[inline(always)]
+    fn word2(units: &[u8; 2]) -> u32 {
+        u32::from(u16::from_le_bytes(*units))
+    }
+    #[inline(always)]
+    fn word4(units: &[u8; 4]) -> u32 {
+        u32::from_le_bytes(*units)
     }
 }
 
@@ -186,40 +246,13 @@ impl Char for u16 {
     fn value(self) -> u32 {
         u32::from(self)
     }
-}
-
-// ---- operand reads (little-endian, as the generator writes them) -----------------------
-
-#[inline(always)]
-fn rd_u8(b: &[u8], at: usize) -> u8 {
-    b[at]
-}
-
-#[inline(always)]
-fn rd_i16(b: &[u8], at: usize) -> i32 {
-    i32::from(i16::from_le_bytes([b[at], b[at + 1]]))
-}
-
-#[inline(always)]
-fn rd_u16(b: &[u8], at: usize) -> u32 {
-    u32::from(u16::from_le_bytes([b[at], b[at + 1]]))
-}
-
-#[inline(always)]
-fn rd_i32(b: &[u8], at: usize) -> i32 {
-    i32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
-}
-
-#[inline(always)]
-fn rd_u32(b: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
-}
-
-#[inline(always)]
-fn rd_table(b: &[u8], at: usize) -> &[u8; BIT_TABLE_BYTES] {
-    b[at..]
-        .first_chunk::<BIT_TABLE_BYTES>()
-        .expect("verified bytecode bit table")
+    #[inline(always)]
+    fn word2(units: &[u16; 2]) -> u32 {
+        u32::from(units[0]) | (u32::from(units[1]) << 16)
+    }
+    fn word4(_: &[u16; 4]) -> u32 {
+        unreachable!("4 characters only one-byte")
+    }
 }
 
 /// True when the reader `$rd` reads operands of type `$ty` (the size and the sign).
@@ -246,6 +279,7 @@ macro_rules! reads {
         matches!($ty, OperandType::BitTable)
     };
 }
+pub(crate) use reads;
 
 // ---- subject reads -----------------------------------------------------------------------
 
@@ -256,20 +290,22 @@ fn at<C: Char>(s: &[C], index: i32) -> u32 {
     s[index as usize].value()
 }
 
+/// The `N` units at `index`, if all are in the subject (a negative index wraps to a huge one).
+#[inline(always)]
+fn units<C: Char, const N: usize>(s: &[C], index: i32) -> Option<&[C; N]> {
+    s.get(index as usize..)?.first_chunk::<N>()
+}
+
 /// V8 `Load2Characters`.
 #[inline(always)]
 fn load2<C: Char>(s: &[C], index: i32) -> u32 {
-    at(s, index) | (at(s, index.wrapping_add(1)) << C::BITS)
+    C::word2(units(s, index).expect("2 units in the subject"))
 }
 
 /// V8 `Load4Characters` (one-byte only; [`verify()`] refuses it in two-byte code).
 #[inline(always)]
 fn load4<C: Char>(s: &[C], index: i32) -> u32 {
-    debug_assert!(C::ONE_BYTE, "4 characters only one-byte");
-    at(s, index)
-        | (at(s, index.wrapping_add(1)) << 8)
-        | (at(s, index.wrapping_add(2)) << 16)
-        | (at(s, index.wrapping_add(3)) << 24)
+    C::word4(units(s, index).expect("4 units in the subject"))
 }
 
 /// Outcome of a bounds-hoisted chunked `SkipUntil*` scan.
@@ -463,6 +499,127 @@ fn in_bounds(current: i32, offset: i32, length: i32) -> bool {
     (index as u64) < (length as u64)
 }
 
+/// `units` units at `index` as one word: a read that the code knows to fit.
+#[inline(always)]
+fn load<C: Char>(s: &[C], index: i32, units: u8) -> u32 {
+    match units {
+        1 => at(s, index),
+        2 => load2(s, index),
+        _ => load4(s, index),
+    }
+}
+
+/// The last place that a load of `units` units at `cp` reads.
+#[inline(always)]
+fn last_place(cp: i16, units: i32) -> i32 {
+    i32::from(cp) + units - 1
+}
+
+/// The load op `op` at the position `current`; `None` if its bounds check fails.
+#[inline(always)]
+fn load_checked<C: Char>(s: &[C], current: i32, op: Op, length: i32) -> Option<u32> {
+    let (units, cp, bounds) = match op {
+        Op::Load1(cp) => (1, cp, last_place(cp, 1)),
+        Op::Load2(cp) => (2, cp, last_place(cp, 2)),
+        Op::Load4(cp) => (4, cp, last_place(cp, 4)),
+        Op::LoadChecked { units, cp, bounds } => (units, cp, bounds),
+        _ => unreachable!("a load"),
+    };
+    in_bounds(current, bounds, length).then(|| load(s, current.wrapping_add(i32::from(cp)), units))
+}
+
+/// The turns of the `turns` next turns of a loop with the stop units `sets` that change nothing:
+/// all of them, or those before the first turn with a stop unit. `None`: `poll` ends the run.
+#[inline(always)]
+fn skip_turns<C: Char>(
+    subject: &[C],
+    current: i32,
+    turns: usize,
+    sets: &Sets,
+    poll: &mut dyn FnMut() -> bool,
+) -> Option<usize> {
+    let view = |place: i32| {
+        let from = (current + place) as usize;
+        &subject[from..from + turns]
+    };
+    let first = view(sets.first.0);
+    if sets.second.is_none() {
+        // Most runs are short: a name, a number, some blanks.
+        for (i, c) in first.iter().take(SHORT_RUN).enumerate() {
+            if sets.first.1.has(c.value()) {
+                return Some(i);
+            }
+        }
+        if turns <= SHORT_RUN {
+            return Some(turns);
+        }
+    }
+    let second = sets.second.as_ref().map(|(place, set)| (view(*place), set));
+    skip_far(first, &sets.first.1, second, poll)
+}
+
+/// The units that [`skip_turns`] looks at one by one.
+const SHORT_RUN: usize = 8;
+
+/// [`skip_turns`] with the vector scanners, and a poll every [`SCAN_POLL_UNITS`].
+#[inline(never)]
+pub(crate) fn skip_far<C: Char>(
+    first: &[C],
+    set: &UnitSet,
+    second: Option<(&[C], &UnitSet)>,
+    poll: &mut dyn FnMut() -> bool,
+) -> Option<usize> {
+    let mut from = 0;
+    while from < first.len() {
+        let to = first.len().min(from + SCAN_POLL_UNITS as usize);
+        let found = match second {
+            Some((second, b)) => C::find_in_sets(&first[from..to], &second[from..to], set, b),
+            None => C::find_in_set(&first[from..to], set),
+        };
+        if let Some(i) = found {
+            return Some(from + i);
+        }
+        if to - from == SCAN_POLL_UNITS as usize && poll() {
+            return None;
+        }
+        from = to;
+    }
+    Some(first.len())
+}
+
+/// The bit of `c` modulo 128 in a table of two words.
+#[inline(always)]
+fn bit_of(c: u32, (lo, hi): (u64, u64)) -> bool {
+    let word = if c & 64 == 0 { lo } else { hi };
+    (word >> (c & 63)) & 1 != 0
+}
+
+/// The first unit of `units` that passes `until`.
+#[inline(always)]
+fn find<C: Char>(until: &Until, units: &[C]) -> Option<usize> {
+    match until {
+        Until::Char(c) => C::find_char(units, *c),
+        Until::CharAnd(c, mask) => C::find_char_and(units, *c, *mask),
+        Until::Chars(a, b) => C::find_char_or_char(units, *a, *b),
+        Until::InTable(table) => C::find_bit_in_table(units, table),
+        Until::GreaterOrNotInTable(limit, table) => {
+            C::find_gt_or_not_bit_in_table(units, *limit, table)
+        }
+    }
+}
+
+/// Whether the unit `c` passes `until`.
+#[inline(always)]
+fn passes(until: &Until, c: u32) -> bool {
+    match until {
+        Until::Char(x) => c == *x,
+        Until::CharAnd(x, mask) => c & mask == *x,
+        Until::Chars(a, b) => c == *a || c == *b,
+        Until::InTable(table) => check_bit_in_table(c, table),
+        Until::GreaterOrNotInTable(limit, table) => c > *limit || !check_bit_in_table(c, table),
+    }
+}
+
 /// V8 `CheckBitInTable`: the bit of `c` modulo 128.
 #[inline(always)]
 fn check_bit_in_table(c: u32, table: &[u8]) -> bool {
@@ -565,7 +722,8 @@ fn back_ref_matches_no_case<C: Char>(
     true
 }
 
-/// Runs `code` on `subject` from `start` (V8 `MatchInternal` then `RawMatch`).
+/// Runs `code` on `subject` from `start` (V8 `MatchInternal` then `RawMatch`): it decodes the
+/// code, then runs it once. [`crate::Regex`] keeps the decoded form.
 ///
 /// `registers` and `stack` are the caller's memory (cleared here; the buffers are reused).
 /// On [`Outcome::Match`] the registers `0 .. 2 * (code.capture_count() + 1)` hold the start
@@ -575,8 +733,8 @@ fn back_ref_matches_no_case<C: Char>(
 /// # Panics
 ///
 /// If the code is not for this unit type, `start` is past the end, the subject has
-/// `i32::MAX` units or more, or the code breaks a fact [`verify()`] does not check (a code
-/// generator bug).
+/// `i32::MAX` units or more, or the code breaks a fact [`verify()`] checks or cannot check (a
+/// code generator bug).
 pub fn run<C: Char>(
     code: &Code,
     subject: &[C],
@@ -586,23 +744,36 @@ pub fn run<C: Char>(
     limits: Limits,
     poll: &mut dyn FnMut() -> bool,
 ) -> Outcome {
-    assert_eq!(
-        code.one_byte(),
-        C::ONE_BYTE,
-        "the code is for this unit type"
-    );
+    let ops = decode::decode(code);
+    run_ops(&ops, subject, start, registers, stack, limits, poll)
+}
+
+/// [`run`] on the decoded form. (Not inline: an exec that the quick check ends must not pay for
+/// the frame of the loop.)
+#[inline(never)]
+pub(crate) fn run_ops<C: Char>(
+    code: &Ops,
+    subject: &[C],
+    start: usize,
+    registers: &mut Vec<i32>,
+    stack: &mut BacktrackStack,
+    limits: Limits,
+    poll: &mut dyn FnMut() -> bool,
+) -> Outcome {
+    assert_eq!(code.one_byte, C::ONE_BYTE, "the code is for this unit type");
     assert!(start <= subject.len(), "the start is in the subject");
     let length = i32::try_from(subject.len())
         .ok()
         .filter(|&l| l < i32::MAX)
         .expect("a subject shorter than i32::MAX units");
     registers.clear();
-    registers.resize(code.register_count() as usize, -1);
+    registers.resize(code.registers as usize, -1);
+    let registers = &mut registers[..];
     stack.clear();
     if poll() {
         return Outcome::Interrupted;
     }
-    let bytes = code.bytes();
+    let steps = &code.steps[..];
     let limit = limits.stack_entries;
     // The start fits: it is at most the length.
     let mut current = start as i32;
@@ -615,20 +786,7 @@ pub fn run<C: Char>(
     let mut pc = 0usize;
     let mut ticks = 0u32;
 
-    // Operand `$i` of the bytecode `$bc` at pc, read with `$rd`. The index and the reader
-    // are checked against the bytecode list at compile time.
-    macro_rules! op {
-        ($bc:ident, $i:literal, $rd:ident) => {{
-            const AT: usize = {
-                let ops = B::$bc.operands();
-                assert!($i < ops.len(), "an operand of the bytecode");
-                assert!(reads!($rd, ops[$i].1), "the reader of the operand type");
-                B::$bc.operand_offset($i)
-            };
-            $rd(bytes, pc + AT)
-        }};
-    }
-    // One backtrack or jump to a lower offset; a poll every POLL_INTERVAL of them.
+    // One backtrack or jump to a lower step; a poll every POLL_INTERVAL of them.
     macro_rules! tick {
         () => {{
             ticks += 1;
@@ -684,683 +842,306 @@ pub fn run<C: Char>(
                 continue 'run;
             }};
         }
-        // V8 ADVANCE then DISPATCH.
-        macro_rules! next {
-            ($bc:ident) => {{
-                pc += const { B::$bc.size() };
-                continue 'run;
-            }};
-        }
-        // The six back reference bytecodes (V8 handles them one by one, with the same form).
-        macro_rules! back_ref {
-            ($bc:ident, $backward:expr, $equal:expr) => {{
-                let r = op!($bc, 0, rd_u16) as usize;
-                let from = registers[r];
-                let len = registers[r + 1].wrapping_sub(from);
-                if from >= 0 && len > 0 {
-                    let here = if $backward {
-                        i64::from(current) - i64::from(len)
-                    } else {
-                        i64::from(current)
-                    };
-                    let fits = if $backward {
-                        here >= 0
-                    } else {
-                        here + i64::from(len) <= i64::from(length)
-                    };
-                    if !fits || !($equal)(from as usize, here as usize, len as usize) {
-                        jump!(op!($bc, 1, rd_u32));
-                    }
-                    set_current!(here as i32 + if $backward { 0 } else { len });
+        macro_rules! jump_if {
+            ($test:expr, $target:expr) => {{
+                if $test {
+                    jump!($target);
                 }
-                next!($bc)
             }};
         }
-        let Some(bc) = B::from_byte(bytes[pc]) else {
-            panic!("not a bytecode at {pc:#x} (unverified code)");
-        };
-        match bc {
-            B::Break => unreachable!("Break at {pc:#x} (unverified code)"),
-            B::PushCurrentPosition => {
-                push!(current);
-                next!(PushCurrentPosition)
+        // By reference: an op reads only its own operands.
+        let step = &steps[pc];
+        match step.op {
+            Op::PushPosition => push!(current),
+            // A step index: below the code length, so it fits an i32.
+            Op::PushBacktrack => push!(step.to as i32),
+            Op::PushRegister(r) => push!(registers[usize::from(r)]),
+            Op::SetRegister { r, v } => registers[usize::from(r)] = v,
+            Op::ClearRegisters { from, to } => {
+                registers[usize::from(from)..=usize::from(to)].fill(-1);
             }
-            B::PushBacktrack => {
-                // A jump target: below the code length, so it fits an i32.
-                push!(op!(PushBacktrack, 0, rd_u32) as i32);
-                next!(PushBacktrack)
+            Op::AdvanceRegister { r, by } => {
+                let r = &mut registers[usize::from(r)];
+                *r = r.wrapping_add(i32::from(by));
             }
-            B::PushRegister => {
-                // The stack check flag (operand 1) is not used by the interpreter.
-                push!(registers[op!(PushRegister, 0, rd_u16) as usize]);
-                next!(PushRegister)
+            Op::PositionToRegister { r, cp } => {
+                registers[usize::from(r)] = current.wrapping_add(i32::from(cp));
             }
-            B::SetRegister => {
-                registers[op!(SetRegister, 0, rd_u16) as usize] = op!(SetRegister, 1, rd_i32);
-                next!(SetRegister)
-            }
-            B::ClearRegisters => {
-                let from = op!(ClearRegisters, 0, rd_u16) as usize;
-                let to = op!(ClearRegisters, 1, rd_u16) as usize;
-                registers[from..=to].fill(-1);
-                next!(ClearRegisters)
-            }
-            B::AdvanceRegister => {
-                let r = op!(AdvanceRegister, 0, rd_u16) as usize;
-                registers[r] = registers[r].wrapping_add(op!(AdvanceRegister, 1, rd_i16));
-                next!(AdvanceRegister)
-            }
-            B::WriteCurrentPositionToRegister => {
-                let r = op!(WriteCurrentPositionToRegister, 0, rd_u16) as usize;
-                registers[r] = current.wrapping_add(op!(WriteCurrentPositionToRegister, 1, rd_i16));
-                next!(WriteCurrentPositionToRegister)
-            }
-            B::ReadCurrentPositionFromRegister => {
-                set_current!(registers[op!(ReadCurrentPositionFromRegister, 0, rd_u16) as usize]);
-                next!(ReadCurrentPositionFromRegister)
-            }
-            B::WriteStackPointerToRegister => {
-                registers[op!(WriteStackPointerToRegister, 0, rd_u16) as usize] = stack.sp();
-                next!(WriteStackPointerToRegister)
-            }
-            B::ReadStackPointerFromRegister => {
-                stack.set_sp(registers[op!(ReadStackPointerFromRegister, 0, rd_u16) as usize]);
-                next!(ReadStackPointerFromRegister)
-            }
-            B::PopCurrentPosition => {
-                set_current!(stack.pop());
-                next!(PopCurrentPosition)
-            }
-            B::Backtrack => {
+            Op::RegisterToPosition(r) => set_current!(registers[usize::from(r)]),
+            Op::StackToRegister(r) => registers[usize::from(r)] = stack.sp(),
+            Op::RegisterToStack(r) => stack.set_sp(registers[usize::from(r)]),
+            Op::PopPosition => set_current!(stack.pop()),
+            Op::Backtrack => {
                 // V8 HandleInterrupts at each backtrack (no backtrack limit in JavaScript).
                 tick!();
                 pc = stack.pop() as usize;
                 continue 'run;
             }
-            B::PopRegister => {
-                registers[op!(PopRegister, 0, rd_u16) as usize] = stack.pop();
-                next!(PopRegister)
+            Op::PopRegister(r) => registers[usize::from(r)] = stack.pop(),
+            Op::Fail => return Outcome::NoMatch,
+            Op::Succeed => return Outcome::Match,
+            Op::Advance(by) => set_current!(current.wrapping_add(i32::from(by))),
+            Op::GoTo => jump!(step.to),
+            Op::AdvanceGoTo(by) => {
+                set_current!(current.wrapping_add(i32::from(by)));
+                jump!(step.to)
             }
-            B::Fail => return Outcome::NoMatch,
-            B::Succeed => return Outcome::Match,
-            B::AdvanceCurrentPosition => {
-                set_current!(current.wrapping_add(op!(AdvanceCurrentPosition, 0, rd_i16)));
-                next!(AdvanceCurrentPosition)
-            }
-            B::GoTo => jump!(op!(GoTo, 0, rd_u32)),
-            B::AdvanceCpAndGoto => {
-                set_current!(current.wrapping_add(op!(AdvanceCpAndGoto, 0, rd_i16)));
-                jump!(op!(AdvanceCpAndGoto, 1, rd_u32))
-            }
-            B::CheckFixedLengthLoop => {
+            Op::FixedLengthLoop => {
                 if current == stack.peek() {
                     stack.pop();
-                    jump!(op!(CheckFixedLengthLoop, 0, rd_u32));
+                    jump!(step.to);
                 }
-                next!(CheckFixedLengthLoop)
             }
-            B::LoadCurrentCharacter => {
-                if !in_bounds(current, op!(LoadCurrentCharacter, 1, rd_i32), length) {
-                    jump!(op!(LoadCurrentCharacter, 2, rd_u32));
-                }
-                current_char = at(
-                    subject,
-                    current.wrapping_add(op!(LoadCurrentCharacter, 0, rd_i16)),
-                );
-                next!(LoadCurrentCharacter)
+            Op::Load1(cp) => match subject.get(current.wrapping_add(i32::from(cp)) as usize) {
+                Some(c) => current_char = c.value(),
+                None => jump!(step.to),
+            },
+            Op::Load2(cp) => match units(subject, current.wrapping_add(i32::from(cp))) {
+                Some(w) => current_char = C::word2(w),
+                None => jump!(step.to),
+            },
+            Op::Load4(cp) => match units(subject, current.wrapping_add(i32::from(cp))) {
+                Some(w) => current_char = C::word4(w),
+                None => jump!(step.to),
+            },
+            Op::LoadChecked { units, cp, bounds } => {
+                jump_if!(!in_bounds(current, bounds, length), step.to);
+                current_char = load(subject, current.wrapping_add(i32::from(cp)), units);
             }
-            B::LoadCurrentCharacterUnchecked => {
-                current_char = at(
-                    subject,
-                    current.wrapping_add(op!(LoadCurrentCharacterUnchecked, 0, rd_i16)),
-                );
-                next!(LoadCurrentCharacterUnchecked)
+            Op::LoadUnchecked { units, cp } => {
+                current_char = load(subject, current.wrapping_add(i32::from(cp)), units);
             }
-            B::Load2CurrentChars => {
-                if !in_bounds(current, op!(Load2CurrentChars, 1, rd_i32), length) {
-                    jump!(op!(Load2CurrentChars, 2, rd_u32));
-                }
-                current_char = load2(
-                    subject,
-                    current.wrapping_add(op!(Load2CurrentChars, 0, rd_i16)),
-                );
-                next!(Load2CurrentChars)
-            }
-            B::Load2CurrentCharsUnchecked => {
-                current_char = load2(
-                    subject,
-                    current.wrapping_add(op!(Load2CurrentCharsUnchecked, 0, rd_i16)),
-                );
-                next!(Load2CurrentCharsUnchecked)
-            }
-            B::Load4CurrentChars => {
-                if !in_bounds(current, op!(Load4CurrentChars, 1, rd_i32), length) {
-                    jump!(op!(Load4CurrentChars, 2, rd_u32));
-                }
-                current_char = load4(
-                    subject,
-                    current.wrapping_add(op!(Load4CurrentChars, 0, rd_i16)),
-                );
-                next!(Load4CurrentChars)
-            }
-            B::Load4CurrentCharsUnchecked => {
-                current_char = load4(
-                    subject,
-                    current.wrapping_add(op!(Load4CurrentCharsUnchecked, 0, rd_i16)),
-                );
-                next!(Load4CurrentCharsUnchecked)
-            }
-            B::Check4Chars => {
-                if op!(Check4Chars, 0, rd_u32) == current_char {
-                    jump!(op!(Check4Chars, 1, rd_u32));
-                }
-                next!(Check4Chars)
-            }
-            B::CheckCharacter => {
-                if op!(CheckCharacter, 0, rd_u16) == current_char {
-                    jump!(op!(CheckCharacter, 1, rd_u32));
-                }
-                next!(CheckCharacter)
-            }
-            B::CheckNot4Chars => {
-                if op!(CheckNot4Chars, 0, rd_u32) != current_char {
-                    jump!(op!(CheckNot4Chars, 1, rd_u32));
-                }
-                next!(CheckNot4Chars)
-            }
-            B::CheckNotCharacter => {
-                if op!(CheckNotCharacter, 0, rd_u16) != current_char {
-                    jump!(op!(CheckNotCharacter, 1, rd_u32));
-                }
-                next!(CheckNotCharacter)
-            }
-            B::AndCheck4Chars => {
-                if op!(AndCheck4Chars, 0, rd_u32) == current_char & op!(AndCheck4Chars, 1, rd_u32) {
-                    jump!(op!(AndCheck4Chars, 2, rd_u32));
-                }
-                next!(AndCheck4Chars)
-            }
-            B::CheckCharacterAfterAnd => {
-                let mask = op!(CheckCharacterAfterAnd, 1, rd_u32);
-                if op!(CheckCharacterAfterAnd, 0, rd_u16) == current_char & mask {
-                    jump!(op!(CheckCharacterAfterAnd, 2, rd_u32));
-                }
-                next!(CheckCharacterAfterAnd)
-            }
-            B::AndCheckNot4Chars => {
-                let mask = op!(AndCheckNot4Chars, 1, rd_u32);
-                if op!(AndCheckNot4Chars, 0, rd_u32) != current_char & mask {
-                    jump!(op!(AndCheckNot4Chars, 2, rd_u32));
-                }
-                next!(AndCheckNot4Chars)
-            }
-            B::CheckNotCharacterAfterAnd => {
-                let mask = op!(CheckNotCharacterAfterAnd, 1, rd_u32);
-                if op!(CheckNotCharacterAfterAnd, 0, rd_u16) != current_char & mask {
-                    jump!(op!(CheckNotCharacterAfterAnd, 2, rd_u32));
-                }
-                next!(CheckNotCharacterAfterAnd)
-            }
-            B::CheckNotCharacterAfterMinusAnd => {
-                let minus = op!(CheckNotCharacterAfterMinusAnd, 1, rd_u16);
-                let mask = op!(CheckNotCharacterAfterMinusAnd, 2, rd_u16);
+            Op::Is(chars) => jump_if!(current_char == chars, step.to),
+            Op::IsNot(chars) => jump_if!(current_char != chars, step.to),
+            Op::IsAfterAnd { chars, mask } => jump_if!(current_char & mask == chars, step.to),
+            Op::IsNotAfterAnd { chars, mask } => jump_if!(current_char & mask != chars, step.to),
+            Op::IsNotAfterMinusAnd { c, minus, mask } => {
                 // V8: `(current_char - minus) & mask` in uint32_t.
-                let v = current_char.wrapping_sub(minus) & mask;
-                if op!(CheckNotCharacterAfterMinusAnd, 0, rd_u16) != v {
-                    jump!(op!(CheckNotCharacterAfterMinusAnd, 3, rd_u32));
+                let v = current_char.wrapping_sub(u32::from(minus)) & u32::from(mask);
+                jump_if!(v != u32::from(c), step.to);
+            }
+            Op::InRange { from, last } => {
+                jump_if!(
+                    (u32::from(from)..=u32::from(last)).contains(&current_char),
+                    step.to
+                );
+            }
+            Op::NotInRange { from, last } => {
+                jump_if!(
+                    !(u32::from(from)..=u32::from(last)).contains(&current_char),
+                    step.to
+                );
+            }
+            Op::InTable(table) => {
+                jump_if!(bit_of(current_char, code.tables[table as usize]), step.to);
+            }
+            Op::Less(limit) => jump_if!(current_char < u32::from(limit), step.to),
+            Op::Greater(limit) => jump_if!(current_char > u32::from(limit), step.to),
+            Op::NotInClass(set) => {
+                jump_if!(!check_special_class_ranges::<C>(current_char, set), step.to);
+            }
+            Op::RegisterLess { r, v } => jump_if!(registers[usize::from(r)] < v, step.to),
+            Op::RegisterNotLess { r, v } => jump_if!(registers[usize::from(r)] >= v, step.to),
+            Op::RegisterIsPosition(r) => {
+                jump_if!(registers[usize::from(r)] == current, step.to);
+            }
+            // The six back reference bytecodes (V8 handles them one by one, with the same form).
+            Op::NotBackRef { r, case, backward } => {
+                let r = usize::from(r);
+                let from = registers[r];
+                let len = registers[r + 1].wrapping_sub(from);
+                if from >= 0 && len > 0 {
+                    let here = i64::from(current) - if backward { i64::from(len) } else { 0 };
+                    let fits = here >= 0 && here + i64::from(len) <= i64::from(length);
+                    let equal = fits && {
+                        let (from, here, len) = (from as usize, here as usize, len as usize);
+                        match case {
+                            Case::Exact => back_ref_matches(subject, from, here, len),
+                            Case::Ignore => {
+                                back_ref_matches_no_case(subject, from, here, len, false)
+                            }
+                            Case::IgnoreUnicode => {
+                                back_ref_matches_no_case(subject, from, here, len, true)
+                            }
+                        }
+                    };
+                    jump_if!(!equal, step.to);
+                    set_current!(here as i32 + if backward { 0 } else { len });
                 }
-                next!(CheckNotCharacterAfterMinusAnd)
             }
-            B::CheckCharacterInRange => {
-                let from = op!(CheckCharacterInRange, 0, rd_u16);
-                let to = op!(CheckCharacterInRange, 1, rd_u16);
-                if from <= current_char && current_char <= to {
-                    jump!(op!(CheckCharacterInRange, 2, rd_u32));
-                }
-                next!(CheckCharacterInRange)
-            }
-            B::CheckCharacterNotInRange => {
-                let from = op!(CheckCharacterNotInRange, 0, rd_u16);
-                let to = op!(CheckCharacterNotInRange, 1, rd_u16);
-                if from > current_char || current_char > to {
-                    jump!(op!(CheckCharacterNotInRange, 2, rd_u32));
-                }
-                next!(CheckCharacterNotInRange)
-            }
-            B::CheckBitInTable => {
-                if check_bit_in_table(current_char, op!(CheckBitInTable, 1, rd_table)) {
-                    jump!(op!(CheckBitInTable, 0, rd_u32));
-                }
-                next!(CheckBitInTable)
-            }
-            B::CheckCharacterLT => {
-                if current_char < op!(CheckCharacterLT, 0, rd_u16) {
-                    jump!(op!(CheckCharacterLT, 1, rd_u32));
-                }
-                next!(CheckCharacterLT)
-            }
-            B::CheckCharacterGT => {
-                if current_char > op!(CheckCharacterGT, 0, rd_u16) {
-                    jump!(op!(CheckCharacterGT, 1, rd_u32));
-                }
-                next!(CheckCharacterGT)
-            }
-            B::IfRegisterLT => {
-                let r = op!(IfRegisterLT, 0, rd_u16) as usize;
-                if registers[r] < op!(IfRegisterLT, 1, rd_i32) {
-                    jump!(op!(IfRegisterLT, 2, rd_u32));
-                }
-                next!(IfRegisterLT)
-            }
-            B::IfRegisterGE => {
-                let r = op!(IfRegisterGE, 0, rd_u16) as usize;
-                if registers[r] >= op!(IfRegisterGE, 1, rd_i32) {
-                    jump!(op!(IfRegisterGE, 2, rd_u32));
-                }
-                next!(IfRegisterGE)
-            }
-            B::IfRegisterEqPos => {
-                if registers[op!(IfRegisterEqPos, 0, rd_u16) as usize] == current {
-                    jump!(op!(IfRegisterEqPos, 1, rd_u32));
-                }
-                next!(IfRegisterEqPos)
-            }
-            B::CheckNotBackRef => back_ref!(CheckNotBackRef, false, |f, h, n| {
-                back_ref_matches(subject, f, h, n)
-            }),
-            B::CheckNotBackRefBackward => back_ref!(CheckNotBackRefBackward, true, |f, h, n| {
-                back_ref_matches(subject, f, h, n)
-            }),
-            B::CheckNotBackRefNoCaseUnicode => {
-                back_ref!(CheckNotBackRefNoCaseUnicode, false, |f, h, n| {
-                    back_ref_matches_no_case(subject, f, h, n, true)
-                })
-            }
-            B::CheckNotBackRefNoCase => back_ref!(CheckNotBackRefNoCase, false, |f, h, n| {
-                back_ref_matches_no_case(subject, f, h, n, false)
-            }),
-            B::CheckNotBackRefNoCaseUnicodeBackward => {
-                back_ref!(CheckNotBackRefNoCaseUnicodeBackward, true, |f, h, n| {
-                    back_ref_matches_no_case(subject, f, h, n, true)
-                })
-            }
-            B::CheckNotBackRefNoCaseBackward => {
-                back_ref!(CheckNotBackRefNoCaseBackward, true, |f, h, n| {
-                    back_ref_matches_no_case(subject, f, h, n, false)
-                })
-            }
-            B::CheckAtStart => {
-                if current.wrapping_add(op!(CheckAtStart, 0, rd_i16)) == 0 {
-                    jump!(op!(CheckAtStart, 1, rd_u32));
-                }
-                next!(CheckAtStart)
-            }
-            B::CheckNotAtStart => {
-                if current.wrapping_add(op!(CheckNotAtStart, 0, rd_i16)) != 0 {
-                    jump!(op!(CheckNotAtStart, 1, rd_u32));
-                }
-                next!(CheckNotAtStart)
-            }
-            B::SetCurrentPositionFromEnd => {
-                let by = op!(SetCurrentPositionFromEnd, 0, rd_i16);
+            Op::AtStart(cp) => jump_if!(current.wrapping_add(i32::from(cp)) == 0, step.to),
+            Op::NotAtStart(cp) => jump_if!(current.wrapping_add(i32::from(cp)) != 0, step.to),
+            Op::PositionFromEnd(by) => {
+                let by = i32::from(by);
                 if length - current > by {
                     set_current!(length.wrapping_sub(by));
                     current_char = at(subject, current.wrapping_sub(1));
                 }
-                next!(SetCurrentPositionFromEnd)
             }
-            B::CheckPosition => {
-                let pos = i64::from(current) + i64::from(op!(CheckPosition, 0, rd_i16));
-                if pos >= i64::from(length) || pos < 0 {
-                    jump!(op!(CheckPosition, 1, rd_u32));
+            Op::Outside(cp) => jump_if!(!in_bounds(current, i32::from(cp), length), step.to),
+            Op::ToEnd(cp) => {
+                if in_bounds(current, i32::from(cp), length) {
+                    set_current!(length - i32::from(cp));
                 }
-                next!(CheckPosition)
+                jump!(step.to)
             }
-            B::CheckSpecialClassRanges => {
-                let Some(set) =
-                    StandardCharacterSet::from_byte(op!(CheckSpecialClassRanges, 0, rd_u8))
-                else {
-                    panic!("not a standard set at {pc:#x} (unverified code)");
-                };
-                if !check_special_class_ranges::<C>(current_char, set) {
-                    jump!(op!(CheckSpecialClassRanges, 1, rd_u32));
-                }
-                next!(CheckSpecialClassRanges)
-            }
-            B::SkipUntilChar => {
-                let cp_offset = op!(SkipUntilChar, 0, rd_i16);
-                let advance_by = op!(SkipUntilChar, 1, rd_i16);
-                let character = op!(SkipUntilChar, 2, rd_u16);
-                let bounds = op!(SkipUntilChar, 3, rd_i32);
-                if let Some((read_start, steps)) =
-                    fast_scan_range(current, cp_offset, advance_by, bounds, length)
-                {
-                    match scan_chunked(subject, read_start, steps, poll, |chunk| {
-                        C::find_char(chunk, character)
-                    }) {
-                        ScanOutcome::Match(adv, ch) => {
-                            set_current!(current + adv);
-                            current_char = ch;
-                            jump!(op!(SkipUntilChar, 4, rd_u32));
+            Op::SkipLoad(i) => {
+                let skip = &code.skips[i as usize];
+                if let Some(sets) = skip.sets(code) {
+                    // The turns up to the last one before the end.
+                    let turns = length - sets.bounds - current - 1;
+                    if turns > 0 {
+                        match skip_turns(subject, current, turns as usize, sets, poll) {
+                            Some(turns) => set_current!(current + turns as i32),
+                            None => return Outcome::Interrupted,
                         }
-                        ScanOutcome::NoMatch(adv, ch) => {
-                            set_current!(current + adv);
-                            current_char = ch;
-                            jump!(op!(SkipUntilChar, 5, rd_u32));
-                        }
-                        ScanOutcome::Interrupted => return Outcome::Interrupted,
                     }
                 }
+                match load_checked(subject, current, skip.op, length) {
+                    Some(units) => current_char = units,
+                    None => jump!(step.to),
+                }
+            }
+            Op::SkipBack(i) => {
+                set_current!(current + 1);
+                if let Some(sets) = code.skips[i as usize].sets(code) {
+                    let turns = length - sets.bounds - current - 1;
+                    if turns > 1 {
+                        match skip_turns(subject, current, turns as usize, sets, poll) {
+                            // The last one runs: it writes the registers.
+                            Some(turns) => set_current!(current + turns.max(1) as i32 - 1),
+                            None => return Outcome::Interrupted,
+                        }
+                    }
+                }
+                jump!(step.to)
+            }
+            Op::Scan(i) => {
+                let scan = &code.scans[i as usize];
                 let mut scanned = 0u32;
-                while in_bounds(current, bounds, length) {
-                    current_char = at(subject, current.wrapping_add(cp_offset));
-                    if character == current_char {
-                        jump!(op!(SkipUntilChar, 4, rd_u32));
-                    }
-                    set_current!(current.wrapping_add(advance_by));
-                    scan_tick!(scanned);
-                }
-                jump!(op!(SkipUntilChar, 5, rd_u32))
-            }
-            B::SkipUntilCharAnd => {
-                let cp_offset = op!(SkipUntilCharAnd, 0, rd_i16);
-                let advance_by = op!(SkipUntilCharAnd, 1, rd_i16);
-                let character = op!(SkipUntilCharAnd, 2, rd_u16);
-                let mask = op!(SkipUntilCharAnd, 3, rd_u32);
-                let bounds = op!(SkipUntilCharAnd, 4, rd_i32);
-                if let Some((read_start, steps)) =
-                    fast_scan_range(current, cp_offset, advance_by, bounds, length)
+                let range = fast_scan_range(current, scan.cp, scan.by, scan.bounds, length);
+                let outcome = if let Some((read_start, steps)) = range {
+                    scan_chunked(subject, read_start, steps, poll, |c| find(&scan.until, c))
+                } else if let Until::InTable(table) = &scan.until
+                    && let Some((first_read, last_read, steps)) =
+                        fast_scan_strided_range(current, scan.cp, scan.by, scan.bounds, length)
                 {
-                    match scan_chunked(subject, read_start, steps, poll, |chunk| {
-                        C::find_char_and(chunk, character, mask)
-                    }) {
-                        ScanOutcome::Match(adv, ch) => {
-                            set_current!(current + adv);
-                            current_char = ch;
-                            jump!(op!(SkipUntilCharAnd, 5, rd_u32));
-                        }
-                        ScanOutcome::NoMatch(adv, ch) => {
-                            set_current!(current + adv);
-                            current_char = ch;
-                            jump!(op!(SkipUntilCharAnd, 6, rd_u32));
-                        }
-                        ScanOutcome::Interrupted => return Outcome::Interrupted,
-                    }
-                }
-                let mut scanned = 0u32;
-                while in_bounds(current, bounds, length) {
-                    current_char = at(subject, current.wrapping_add(cp_offset));
-                    if character == current_char & mask {
-                        jump!(op!(SkipUntilCharAnd, 5, rd_u32));
-                    }
-                    set_current!(current.wrapping_add(advance_by));
-                    scan_tick!(scanned);
-                }
-                jump!(op!(SkipUntilCharAnd, 6, rd_u32))
-            }
-            B::SkipUntilBitInTable => {
-                let cp_offset = op!(SkipUntilBitInTable, 0, rd_i16);
-                let advance_by = op!(SkipUntilBitInTable, 1, rd_i16);
-                let table = op!(SkipUntilBitInTable, 2, rd_table);
-                let bounds = op!(SkipUntilBitInTable, 3, rd_i32);
-                if let Some((read_start, steps)) =
-                    fast_scan_range(current, cp_offset, advance_by, bounds, length)
-                {
-                    match scan_chunked(subject, read_start, steps, poll, |chunk| {
-                        C::find_bit_in_table(chunk, table)
-                    }) {
-                        ScanOutcome::Match(adv, ch) => {
-                            set_current!(current + adv);
-                            current_char = ch;
-                            jump!(op!(SkipUntilBitInTable, 4, rd_u32));
-                        }
-                        ScanOutcome::NoMatch(adv, ch) => {
-                            set_current!(current + adv);
-                            current_char = ch;
-                            jump!(op!(SkipUntilBitInTable, 5, rd_u32));
-                        }
-                        ScanOutcome::Interrupted => return Outcome::Interrupted,
-                    }
-                }
-                if let Some((first_read, last_read, steps)) =
-                    fast_scan_strided_range(current, cp_offset, advance_by, bounds, length)
-                {
-                    let mut scanned = 0u32;
-                    match scan_strided_bit_table(
+                    let by = scan.by;
+                    scan_strided_bit_table(
                         subject,
                         first_read,
                         last_read,
                         steps,
-                        advance_by,
+                        by,
                         table,
                         &mut scanned,
                         poll,
-                    ) {
-                        ScanOutcome::Match(adv, ch) => {
-                            set_current!(current + adv);
-                            current_char = ch;
-                            jump!(op!(SkipUntilBitInTable, 4, rd_u32));
-                        }
-                        ScanOutcome::NoMatch(adv, ch) => {
-                            set_current!(current + adv);
-                            current_char = ch;
-                            jump!(op!(SkipUntilBitInTable, 5, rd_u32));
-                        }
-                        ScanOutcome::Interrupted => return Outcome::Interrupted,
+                    )
+                } else {
+                    while in_bounds(current, scan.bounds, length) {
+                        current_char = at(subject, current.wrapping_add(scan.cp));
+                        jump_if!(passes(&scan.until, current_char), scan.hit);
+                        set_current!(current.wrapping_add(scan.by));
+                        scan_tick!(scanned);
                     }
-                }
+                    jump!(scan.miss)
+                };
+                let (by, unit, to) = match outcome {
+                    ScanOutcome::Match(by, unit) => (by, unit, scan.hit),
+                    ScanOutcome::NoMatch(by, unit) => (by, unit, scan.miss),
+                    ScanOutcome::Interrupted => return Outcome::Interrupted,
+                };
+                set_current!(current + by);
+                current_char = unit;
+                jump!(to)
+            }
+            Op::Masked(i) => {
+                let m = &code.masked[i as usize];
                 let mut scanned = 0u32;
-                while in_bounds(current, bounds, length) {
-                    current_char = at(subject, current.wrapping_add(cp_offset));
-                    if check_bit_in_table(current_char, table) {
-                        jump!(op!(SkipUntilBitInTable, 4, rd_u32));
+                while in_bounds(current, m.bounds, length) {
+                    current_char = load4(subject, current.wrapping_add(m.cp));
+                    if m.both.0 == current_char & m.both.1 {
+                        for (chars, mask, to) in m.hits {
+                            jump_if!(chars == current_char & mask, to);
+                        }
                     }
-                    set_current!(current.wrapping_add(advance_by));
+                    set_current!(current.wrapping_add(m.by));
                     scan_tick!(scanned);
                 }
-                jump!(op!(SkipUntilBitInTable, 5, rd_u32))
+                jump!(m.miss)
             }
-            B::SkipUntilGtOrNotBitInTable => {
-                let cp_offset = op!(SkipUntilGtOrNotBitInTable, 0, rd_i16);
-                let advance_by = op!(SkipUntilGtOrNotBitInTable, 1, rd_i16);
-                let character = op!(SkipUntilGtOrNotBitInTable, 2, rd_u16);
-                let table = op!(SkipUntilGtOrNotBitInTable, 3, rd_table);
-                let bounds = op!(SkipUntilGtOrNotBitInTable, 4, rd_i32);
-                if let Some((read_start, steps)) =
-                    fast_scan_range(current, cp_offset, advance_by, bounds, length)
-                {
-                    match scan_chunked(subject, read_start, steps, poll, |chunk| {
-                        C::find_gt_or_not_bit_in_table(chunk, character, table)
-                    }) {
-                        ScanOutcome::Match(adv, ch) => {
-                            set_current!(current + adv);
-                            current_char = ch;
-                            jump!(op!(SkipUntilGtOrNotBitInTable, 5, rd_u32));
-                        }
-                        ScanOutcome::NoMatch(adv, ch) => {
-                            set_current!(current + adv);
-                            current_char = ch;
-                            jump!(op!(SkipUntilGtOrNotBitInTable, 6, rd_u32));
-                        }
-                        ScanOutcome::Interrupted => return Outcome::Interrupted,
-                    }
-                }
-                let mut scanned = 0u32;
-                while in_bounds(current, bounds, length) {
-                    current_char = at(subject, current.wrapping_add(cp_offset));
-                    if current_char > character || !check_bit_in_table(current_char, table) {
-                        jump!(op!(SkipUntilGtOrNotBitInTable, 5, rd_u32));
-                    }
-                    set_current!(current.wrapping_add(advance_by));
-                    scan_tick!(scanned);
-                }
-                jump!(op!(SkipUntilGtOrNotBitInTable, 6, rd_u32))
-            }
-            B::SkipUntilCharOrChar => {
-                let cp_offset = op!(SkipUntilCharOrChar, 0, rd_i16);
-                let advance_by = op!(SkipUntilCharOrChar, 1, rd_i16);
-                let char1 = op!(SkipUntilCharOrChar, 2, rd_u16);
-                let char2 = op!(SkipUntilCharOrChar, 3, rd_u16);
-                let bounds = op!(SkipUntilCharOrChar, 4, rd_i32);
-                if let Some((read_start, steps)) =
-                    fast_scan_range(current, cp_offset, advance_by, bounds, length)
-                {
-                    match scan_chunked(subject, read_start, steps, poll, |chunk| {
-                        C::find_char_or_char(chunk, char1, char2)
-                    }) {
-                        ScanOutcome::Match(adv, ch) => {
-                            set_current!(current + adv);
-                            current_char = ch;
-                            jump!(op!(SkipUntilCharOrChar, 5, rd_u32));
-                        }
-                        ScanOutcome::NoMatch(adv, ch) => {
-                            set_current!(current + adv);
-                            current_char = ch;
-                            jump!(op!(SkipUntilCharOrChar, 6, rd_u32));
-                        }
-                        ScanOutcome::Interrupted => return Outcome::Interrupted,
-                    }
-                }
-                let mut scanned = 0u32;
-                while in_bounds(current, bounds, length) {
-                    current_char = at(subject, current.wrapping_add(cp_offset));
-                    if char1 == current_char || char2 == current_char {
-                        jump!(op!(SkipUntilCharOrChar, 5, rd_u32));
-                    }
-                    set_current!(current.wrapping_add(advance_by));
-                    scan_tick!(scanned);
-                }
-                jump!(op!(SkipUntilCharOrChar, 6, rd_u32))
-            }
-            B::SkipUntilOneOfMasked => {
-                let cp_offset = op!(SkipUntilOneOfMasked, 0, rd_i16);
-                let advance_by = op!(SkipUntilOneOfMasked, 1, rd_i16);
-                let both_chars = op!(SkipUntilOneOfMasked, 2, rd_u32);
-                let both_mask = op!(SkipUntilOneOfMasked, 3, rd_u32);
-                let max_offset = op!(SkipUntilOneOfMasked, 4, rd_i32);
-                let chars1 = op!(SkipUntilOneOfMasked, 5, rd_u32);
-                let mask1 = op!(SkipUntilOneOfMasked, 6, rd_u32);
-                let chars2 = op!(SkipUntilOneOfMasked, 7, rd_u32);
-                let mask2 = op!(SkipUntilOneOfMasked, 8, rd_u32);
-                let mut scanned = 0u32;
-                while in_bounds(current, max_offset, length) {
-                    current_char = load4(subject, current.wrapping_add(cp_offset));
-                    if both_chars == current_char & both_mask {
-                        if chars1 == current_char & mask1 {
-                            jump!(op!(SkipUntilOneOfMasked, 9, rd_u32));
-                        }
-                        if chars2 == current_char & mask2 {
-                            jump!(op!(SkipUntilOneOfMasked, 10, rd_u32));
-                        }
-                    }
-                    set_current!(current.wrapping_add(advance_by));
-                    scan_tick!(scanned);
-                }
-                jump!(op!(SkipUntilOneOfMasked, 11, rd_u32))
-            }
-            B::SkipUntilOneOfMasked3 => {
-                let bc0_cp_offset = op!(SkipUntilOneOfMasked3, 0, rd_i16);
-                let bc0_advance_by = op!(SkipUntilOneOfMasked3, 1, rd_i16);
-                let bc0_table = op!(SkipUntilOneOfMasked3, 2, rd_table);
-                let bc1_bounds = op!(SkipUntilOneOfMasked3, 3, rd_i32);
-                let bc1_cp_offset = op!(SkipUntilOneOfMasked3, 5, rd_i16);
-                let bc2_characters = op!(SkipUntilOneOfMasked3, 6, rd_u32);
-                let bc2_mask = op!(SkipUntilOneOfMasked3, 7, rd_u32);
-                let bc3_by = op!(SkipUntilOneOfMasked3, 8, rd_i16);
-                let bc4_bounds = op!(SkipUntilOneOfMasked3, 9, rd_i32);
-                let bc4_cp_offset = op!(SkipUntilOneOfMasked3, 10, rd_i16);
-                let bc5_characters = op!(SkipUntilOneOfMasked3, 11, rd_u32);
-                let bc5_mask = op!(SkipUntilOneOfMasked3, 12, rd_u32);
-                let bc6_characters = op!(SkipUntilOneOfMasked3, 14, rd_u32);
-                let bc6_mask = op!(SkipUntilOneOfMasked3, 15, rd_u32);
-                let bc7_characters = op!(SkipUntilOneOfMasked3, 17, rd_u32);
-                let bc7_mask = op!(SkipUntilOneOfMasked3, 18, rd_u32);
+            Op::Masked3(i) => {
+                let m = &code.masked3[i as usize];
                 let mut scanned = 0u32;
                 loop {
                     // bc0: SkipUntilBitInTable (V8 checks the bounds with its cp_offset);
                     // on_match and on_no_match both go to bc1.
-                    if let Some((read_start, steps)) = fast_scan_range(
-                        current,
-                        bc0_cp_offset,
-                        bc0_advance_by,
-                        bc0_cp_offset,
-                        length,
-                    ) {
-                        match scan_chunked_with_scanned(
+                    let (cp, by) = (m.table_cp, m.table_by);
+                    let outcome = if let Some((read_start, steps)) =
+                        fast_scan_range(current, cp, by, cp, length)
+                    {
+                        Some(scan_chunked_with_scanned(
                             subject,
                             read_start,
                             steps,
                             &mut scanned,
                             poll,
-                            |chunk| C::find_bit_in_table(chunk, bc0_table),
-                        ) {
-                            ScanOutcome::Match(adv, ch) | ScanOutcome::NoMatch(adv, ch) => {
-                                set_current!(current + adv);
-                                current_char = ch;
-                            }
-                            ScanOutcome::Interrupted => return Outcome::Interrupted,
-                        }
-                    } else if let Some((first_read, last_read, steps)) = fast_scan_strided_range(
-                        current,
-                        bc0_cp_offset,
-                        bc0_advance_by,
-                        bc0_cp_offset,
-                        length,
-                    ) {
-                        match scan_strided_bit_table(
+                            |chunk| C::find_bit_in_table(chunk, &m.table),
+                        ))
+                    } else if let Some((first_read, last_read, steps)) =
+                        fast_scan_strided_range(current, cp, by, cp, length)
+                    {
+                        Some(scan_strided_bit_table(
                             subject,
                             first_read,
                             last_read,
                             steps,
-                            bc0_advance_by,
-                            bc0_table,
+                            by,
+                            &m.table,
                             &mut scanned,
                             poll,
-                        ) {
-                            ScanOutcome::Match(adv, ch) | ScanOutcome::NoMatch(adv, ch) => {
-                                set_current!(current + adv);
-                                current_char = ch;
-                            }
-                            ScanOutcome::Interrupted => return Outcome::Interrupted,
-                        }
+                        ))
                     } else {
-                        while in_bounds(current, bc0_cp_offset, length) {
-                            current_char = at(subject, current.wrapping_add(bc0_cp_offset));
-                            if check_bit_in_table(current_char, bc0_table) {
+                        while in_bounds(current, cp, length) {
+                            current_char = at(subject, current.wrapping_add(cp));
+                            if check_bit_in_table(current_char, &m.table) {
                                 break;
                             }
-                            set_current!(current.wrapping_add(bc0_advance_by));
+                            set_current!(current.wrapping_add(by));
                             scan_tick!(scanned);
                         }
+                        None
+                    };
+                    match outcome {
+                        Some(ScanOutcome::Match(by, unit) | ScanOutcome::NoMatch(by, unit)) => {
+                            set_current!(current + by);
+                            current_char = unit;
+                        }
+                        Some(ScanOutcome::Interrupted) => return Outcome::Interrupted,
+                        None => {}
                     }
                     // bc1: Load4CurrentChars.
-                    if !in_bounds(current, bc1_bounds, length) {
-                        jump!(op!(SkipUntilOneOfMasked3, 4, rd_u32));
-                    }
-                    current_char = load4(subject, current.wrapping_add(bc1_cp_offset));
+                    jump_if!(!in_bounds(current, m.first_bounds, length), m.miss);
+                    current_char = load4(subject, current.wrapping_add(m.first_cp));
                     // bc2: AndCheck4Chars, on_equal to bc4; bc4: Load4CurrentChars, on_failure
                     // to bc3.
-                    if bc2_characters == current_char & bc2_mask
-                        && in_bounds(current, bc4_bounds, length)
+                    if m.first.0 == current_char & m.first.1
+                        && in_bounds(current, m.then_bounds, length)
                     {
-                        current_char = load4(subject, current.wrapping_add(bc4_cp_offset));
-                        // bc5, bc6: AndCheck4Chars.
-                        if bc5_characters == current_char & bc5_mask {
-                            jump!(op!(SkipUntilOneOfMasked3, 13, rd_u32));
-                        }
-                        if bc6_characters == current_char & bc6_mask {
-                            jump!(op!(SkipUntilOneOfMasked3, 16, rd_u32));
-                        }
-                        // bc7: AndCheckNot4Chars; on_not_equal goes to bc3.
-                        if bc7_characters == current_char & bc7_mask {
-                            jump!(op!(SkipUntilOneOfMasked3, 19, rd_u32));
+                        current_char = load4(subject, current.wrapping_add(m.then_cp));
+                        // bc5, bc6: AndCheck4Chars. bc7: AndCheckNot4Chars; on_not_equal goes
+                        // to bc3.
+                        for (chars, mask, to) in m.hits {
+                            jump_if!(chars == current_char & mask, to);
                         }
                     }
                     // bc3: AdvanceCpAndGoto back to bc0.
-                    set_current!(current.wrapping_add(bc3_by));
+                    set_current!(current.wrapping_add(m.by));
                     scan_tick!(scanned);
                 }
             }
         }
+        // V8 ADVANCE then DISPATCH.
+        pc += 1;
     }
 }

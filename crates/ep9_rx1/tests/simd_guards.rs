@@ -19,8 +19,9 @@ use std::collections::BTreeMap;
 const SIMD_BODY_FILES: [&str; 1] = ["src/simd/scan.rs"];
 
 /// Maximum `unsafe` call sites allowed in `src/simd/scan.rs`:
-/// 6 char/and/or scanners × 4 (Sse2, Ssse3, Avx2, Neon) + 4 table/gt scanners × 3 (Ssse3, Avx2, Neon) = 36.
-const MAX_UNSAFE_CALLS: usize = 36;
+/// 6 char/and/or scanners × 4 (Sse2, Ssse3, Avx2, Neon) + 4 table/gt scanners × 3 (Ssse3, Avx2, Neon)
+/// + 2 pair scanners (the atom path) × 4 + 4 set scanners (the fused loops) × 3 = 56.
+const MAX_UNSAFE_CALLS: usize = 56;
 
 /// Exact cfg required above every `mod wasm` and `Body::Simd128 => wasm::..` item.
 const SIMD128_CFG: &str = r#"#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]"#;

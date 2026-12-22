@@ -201,6 +201,40 @@ pub trait Backend {
         scratch: &mut Self::Scratch,
         poll: &mut dyn FnMut() -> bool,
     ) -> ExecResult;
+
+    /// [`Backend::exec`] with the spans as plain words, so the VM can keep the buffer that the
+    /// engine wrote (no copy): on [`ExecResult::Match`], `regs` holds 2 words per group, the
+    /// start and the end in code units ([`span_at`] reads them). On another result `regs` is
+    /// unspecified. A backend with registers of this form overrides it.
+    fn exec_regs(
+        program: &Self::Program,
+        input: Input<'_>,
+        start: usize,
+        regs: &mut Vec<i32>,
+        scratch: &mut Self::Scratch,
+        poll: &mut dyn FnMut() -> bool,
+    ) -> ExecResult {
+        let mut caps = Vec::new();
+        let r = Self::exec(program, input, start, &mut caps, scratch, poll);
+        if r == ExecResult::Match {
+            regs.clear();
+            regs.extend(caps.iter().flat_map(|c| match c {
+                Some((s, e)) => [*s as i32, *e as i32],
+                None => [-1, -1],
+            }));
+        }
+        r
+    }
+}
+
+/// The span of group `i` in the words of [`Backend::exec_regs`]: `None` past the end, or if a
+/// word of the pair is negative (the group took no part).
+#[inline]
+pub fn span_at(regs: &[i32], i: usize) -> Option<Span> {
+    match regs.get(2 * i..2 * i + 2) {
+        Some(&[s, e]) if s >= 0 && e >= 0 => Some((s as usize, e as usize)),
+        _ => None,
+    }
 }
 
 // ---- RX0: regress 0.12.0 --------------------------------------------------------------------

@@ -299,7 +299,8 @@ fn literal_compiles_at_first_exec() {
             let i = ProgramTable::index_of(r0.bits()).expect("compiled by the exec");
             let again = cx.regexp_exec(r0, s, 2)?;
             assert_eq!(ProgramTable::index_of(r0.bits()), Some(i), "kept");
-            assert!(ProgramTable::index_of(r1.bits()).is_none());
+            // Objects of one literal share their slots, so the program too.
+            assert_eq!(ProgramTable::index_of(r1.bits()), Some(i));
             let flags = cx.slot(r0, ObjectClass::RegExp, slot::FLAGS)?;
             Ok((spans(&m), again.is_none(), cx.to_rust_string(flags)?))
         });
@@ -593,11 +594,18 @@ fn a_literal_in_a_loop_compiles_once() {
 #[test]
 fn initialize_replaces_the_program() {
     with_cx(true, |cx, rt| {
-        let r = re(cx, "a", "g");
+        let proto = cx.new_object().value();
+        let (p, f) = (cx.new_string("a").unwrap(), cx.new_string("g").unwrap());
+        let r = cx.regexp_create(proto, p, f).unwrap();
+        let other = cx.regexp_create(proto, p, f).unwrap();
         let i = ProgramTable::index_of(r.bits()).unwrap();
         let (p, f) = (cx.new_string("b+").unwrap(), cx.new_string("i").unwrap());
         cx.regexp_initialize(r, p, f).unwrap();
-        assert_eq!(ProgramTable::index_of(r.bits()), Some(i), "the same entry");
+        // A new slots cell with its own entry: another RegExp can share the old one.
+        assert_ne!(ProgramTable::index_of(r.bits()), Some(i), "a new entry");
+        assert_eq!(slot_text(cx, other, slot::SOURCE), "a");
+        assert_eq!(ProgramTable::index_of(other.bits()), Some(i));
+        assert_eq!(exec(cx, other, "aBB", 0), "0-1");
         assert_eq!(slot_text(cx, r, slot::SOURCE), "b+");
         assert_eq!(slot_text(cx, r, slot::FLAGS), "i");
         // 4 = i, plus 256 = [[LegacyFeaturesEnabled]] (kept).
