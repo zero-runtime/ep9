@@ -31,8 +31,8 @@
 //! - **Two places ask the cache.** The cold bodies of `GetKeyedProperty`, `SetKeyedProperty`,
 //!   `DefineKeyedOwnProperty` and `TestIn` (`keyed_ic.rs`) after `profile::record_keyed_cold`, so a
 //!   hit there makes no runtime call and the site records what it did before. And the runtime
-//!   calls, for the callers that do not run those bodies. The fast bodies do not ask: a case there
-//!   costs the Array path (`keyed_ic.rs`, "The view cases").
+//!   calls, for the callers that do not run those bodies. Of the fast bodies only that of
+//!   `GetKeyedProperty` asks, and only when there is nothing new to record ([`fast_load`]).
 //! - **A hit never throws.** An entry exists only after the own operation gave its normal result
 //!   for that shape and that name, so a wrong access (a missing name, a second add, a non-object, a
 //!   non-extensible object) finds no entry, or an entry that does not apply, and takes the own
@@ -40,7 +40,8 @@
 //! - **A hit does not allocate** (H16:103). An add whose new field has no room in the SLOTS cell
 //!   misses at both places (K13, H16:69). Then the runtime call ([`define`]) grows the cell and
 //!   stores through the same entry, as the miss path of a named add does ([`super::grow_add`]).
-//! - A private name never reads the prototype chain, so no case has a validity cell.
+//! - A private name never reads the prototype chain, so no case has a validity cell. A public symbol
+//!   key has only a `Load` case, of an own data property ([`load_symbol`]).
 //! - **No entry** for a proxy (an add asks its `isExtensible` trap), a module namespace or a
 //!   dictionary-mode object (every non-extensible object is one, OM-10). No `Define` entry for a
 //!   prototype-mode object (each add makes a new unique shape) and for a FUNCTION (a lazy
@@ -52,14 +53,17 @@
 //! - Every GC empties the table (H16 safety rule), so an entry keeps neither the symbol, the
 //!   shapes nor the ADD cell alive, and no entry outlives one of them.
 
-use super::{field_location, hk, is_i32, new_handler, read_field, smi, store_with};
-use crate::frame::{UNDEFINED, int32_bits, int32_of};
+use super::{field_location, hk, is_i32, known_cell, new_handler, smi, store_with};
+use crate::error::FrameRef;
+use crate::frame::{HOLE, UNDEFINED, int32_bits, int32_of};
+use crate::interp::Cx;
 use crate::kinds::{self as kind, is_cell_bits};
-use crate::object::attr;
+use crate::object::{attr, obj, rd};
 use crate::runtime::Runtime;
 use crate::shape;
 use crate::stub_cache::{self, PrivateOp};
 use crate::symbol;
+use crate::unit::FunctionInfo;
 
 /// The four accesses to a private name (the rows of the counts). `Has` reads `Load` entries.
 #[derive(Clone, Copy, Debug)]
@@ -169,13 +173,98 @@ fn gate(o: u64, k: u64) -> Option<u32> {
     (symbol::is_private_key(k) && is_cell_bits(o)).then(|| super::shape_id(o))
 }
 
-/// [`load`] in the `GetKeyedProperty` cold body; `k` is any key. Not a GC point.
+/// [`load`] or [`load_symbol`] in the `GetKeyedProperty` cold body; `k` is any key. Not a GC point.
 #[inline(always)]
 pub(crate) fn probe_load(rt: &Runtime, o: u64, k: u64) -> Option<u64> {
-    let id = gate(o, k)?;
+    let id = (kind::is_symbol(k) && is_cell_bits(o)).then(|| super::shape_id(o))?;
     let h = stub_cache::probe_private(rt, PrivateOp::Load, id, k)?;
     note_probe();
     load_hit(o, k, h)
+}
+
+/// The length of a one-byte `GetKeyedProperty` and the place of its slot operand in it.
+const GET_KEYED_LEN: usize = 3;
+const GET_KEYED_SLOT_AT: usize = 2;
+const _: () = {
+    let info = ep9_bytecode::Opcode::GetKeyedProperty.info();
+    assert!(info.size(ep9_bytecode::OperandScale::Single) == GET_KEYED_LEN);
+};
+
+/// [`load`] or [`load_symbol`] in the `GetKeyedProperty` fast body (KEYS); `o` and `k` are any
+/// values. The primary entry only, and only for the one-byte form. `None`: the cold body, which asks
+/// again ([`probe_load`]). No allocation, no call: not a GC point.
+///
+/// With type feedback a hit needs a site that has the bits of this access already
+/// (`profile::record_keyed_cold`: a symbol key, an Array or another object), because the fast body
+/// records nothing. So the record of a site is the same as with no fast path.
+///
+/// The x86-64 handler saves no register on entry (5 are free there) because few values are live at
+/// once: one test for both cells, no other use of the cell mask (`known_cell`), the operand, the
+/// frame and the runtime pointer read late, and the entry address in one register.
+///
+/// # Safety
+/// `pc` is a `GetKeyedProperty` of verified code that runs in the live top frame `fp`, and `next`
+/// is the start of the instruction after it.
+#[inline(always)]
+pub(crate) unsafe fn fast_load(
+    cx: &Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    next: *const u8,
+    o: u64,
+    k: u64,
+) -> Option<u64> {
+    if next != pc.wrapping_add(GET_KEYED_LEN) || !is_cell_bits(o | k) {
+        return None;
+    }
+    if !is_kind(k, kind::SYMBOL.get()) {
+        return None;
+    }
+    core::hint::cold_path();
+    // SAFETY: the block has no instructions. It may write memory, so the reads below stay below
+    // it: with the slot operand read on entry, the Array path has one value more live.
+    unsafe { core::arch::asm!("", options(nostack, preserves_flags)) };
+    if crate::profile::records(cx) {
+        // SAFETY: the slot operand of the one-byte form (caller contract).
+        let slot = unsafe { *pc.add(GET_KEYED_SLOT_AT) };
+        if !recorded(FrameRef(fp).info(), u32::from(slot), o) {
+            return None;
+        }
+    }
+    // SAFETY: as in [`is_kind`].
+    let id = unsafe { known_cell(o).header() }.shape_id().get();
+    let i = stub_cache::index_lean(id, k);
+    // SAFETY: the block has no instructions. It may read and write memory, so the runtime pointer
+    // is read after the index is known.
+    unsafe { core::arch::asm!("/* {0} */", in(reg) i, options(nostack, preserves_flags)) };
+    let h = stub_cache::probe_private_at(cx.rt(), i, PrivateOp::Load, id, k)?;
+    #[cfg(test)]
+    counts::FAST.with(|c| c.set(c.get() + 1));
+    load_hit(o, k, h)
+}
+
+/// True if the cell `b` has the kind `k`: [`kind::cell_kind`] with no test of the word.
+#[inline(always)]
+fn is_kind(b: u64, k: u8) -> bool {
+    // SAFETY: a cell Value held by the VM is live (crate invariant, object.rs).
+    unsafe { known_cell(b).header() }.kind() == k
+}
+
+/// True if the LoadKeyed slot `slot` of the vector of `fi` has the profile bits of a symbol key on
+/// the cell `o`. Not a GC point.
+#[inline(always)]
+pub(crate) fn recorded(fi: &FunctionInfo, slot: u32, o: u64) -> bool {
+    use crate::profile::keyed;
+    let Some((_, bits)) = super::word_entry(fi, slot) else {
+        return false;
+    };
+    let receiver = if is_kind(o, kind::ARRAY.get()) {
+        keyed::ARRAY
+    } else {
+        keyed::OBJECT
+    };
+    let want = keyed::SYMBOL | receiver;
+    bits as u32 & want == want
 }
 
 /// [`has`] in the `TestIn` cold body; `k` is any key. Not a GC point.
@@ -223,13 +312,32 @@ pub(crate) fn probe_define(rt: &Runtime, o: u64, k: u64, v: u64) -> bool {
 
 // ---- what a hit does, at both places -----------------------------------------------------------
 
-/// The value that the load case `h` gives for `o`.
+/// The value that the load case `h` gives for `o`: a hit.
 #[inline(always)]
 fn load_hit(o: u64, k: u64, h: u64) -> Option<u64> {
-    let v = read_field(o, int32_of(h));
-    debug_assert!(v.is_some() && v == own(o, k), "a stale private load entry");
-    note(Access::Load, Event::Hit);
+    let v = read_case(o, k, h);
+    if v.is_some() {
+        note(Access::Load, Event::Hit);
+    }
     v
+}
+
+/// The field of `o` that the load case `h` names. `None` for the hole: a lazy property of a
+/// namespace object has it until its first read (a public symbol only, [`load_symbol`]).
+#[inline(always)]
+fn read_case(o: u64, k: u64, h: u64) -> Option<u64> {
+    let loc = int32_of(h);
+    // A load entry names a field of `o` ([`fill_load`]), and an object with a field out of line has
+    // a SLOTS cell, so no word needs a test.
+    let at = if loc & smi::KIND_MASK == smi::FIELD_IN_OBJECT {
+        known_cell(o)
+    } else {
+        debug_assert_eq!(loc & smi::KIND_MASK, smi::FIELD_OUT_OF_LINE);
+        known_cell(rd(known_cell(o), obj::SLOTS))
+    };
+    let v = rd(at, (loc >> smi::SHIFT) as usize);
+    debug_assert_eq!(Some(v), own(o, k), "a stale private load entry");
+    (v != HOLE).then_some(v)
 }
 
 /// A load case says that `o` has `k`.
@@ -383,6 +491,8 @@ pub(crate) mod counts {
     thread_local! {
         /// The hits of the 4 cold bodies (`probe_*`); every other hit is one of a runtime call.
         pub(crate) static PROBES: Cell<u64> = const { Cell::new(0) };
+        /// The probes of the `GetKeyedProperty` fast body that found an entry (`fast_load`).
+        pub(crate) static FAST: Cell<u64> = const { Cell::new(0) };
     }
 
     #[inline(never)]
@@ -401,4 +511,41 @@ pub(crate) mod counts {
             (h.get(), m.get(), f.get())
         })
     }
+}
+
+/// The load of `this.#x` in a getter that the caller does not run (`accessor::direct_read`): the
+/// value of the object `o`'s own entry `k`, a private name or the hole, if the primary entry has
+/// the case. The key of the entry holds the operation and `k`, so `k` needs no test. No allocation,
+/// no call: not a GC point.
+#[inline(always)]
+pub(crate) fn load_this(rt: &Runtime, o: u64, k: u64) -> Option<u64> {
+    let h = stub_cache::probe_private(rt, PrivateOp::Load, super::shape_id(o), k)?;
+    load_hit(o, k, h)
+}
+
+/// `o[k]` for an own data property of the object `o` whose key is the public symbol `k`: from the
+/// cache, or else from the shape of `o`, which also puts the case in the cache. `None`: `o` has no
+/// such property in its storage, or it is an accessor, or the storage does not tell (a dictionary, a
+/// proxy, a namespace): the generic path. The case is a `Load` entry as that of a private name: its
+/// key is the symbol, and a shape says for good where a data property is (a delete or a new kind
+/// of property gives the object another shape). A symbol key is no index and no `length`, so no
+/// exotic object of those kinds answers it before its storage. No JS, not a GC point. Out of line,
+/// so `slow::prop` saves no register for it when the key is a string or a private name.
+#[inline(never)]
+pub(crate) fn load_symbol(rt: &Runtime, o: u64, k: u64) -> Option<u64> {
+    debug_assert!(kind::is_object(o) && kind::is_symbol(k) && !symbol::is_private_key(k));
+    // First, because a dictionary or a proxy never has a case.
+    let s = case_shape(o)?;
+    if let Some(h) = stub_cache::find_private(rt, PrivateOp::Load, s as u32, k) {
+        return load_hit(o, k, h);
+    }
+    let f = shape::lookup(rt, s, k)?;
+    if f.details.is_accessor() {
+        return None;
+    }
+    let h = field_location(s, usize::from(f.details.field()));
+    stub_cache::insert_private(rt, PrivateOp::Load, s as u32, k, h);
+    note(Access::Load, Event::Miss);
+    note(Access::Load, Event::Fill);
+    read_case(o, k, h)
 }

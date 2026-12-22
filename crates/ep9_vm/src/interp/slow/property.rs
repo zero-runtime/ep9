@@ -317,7 +317,11 @@ pub(crate) fn prop(
 ) -> u64 {
     // A private name (`#x`, symbol.rs) goes to the private paths (C7).
     let private = symbol::is_private_key(k);
-    if op == PropOp::GetKeyed && !private && is_object(o) && (is_symbol(k) || string::is_atom(k)) {
+    let symbol = is_symbol(k);
+    if op == PropOp::GetKeyed && !private && is_object(o) && (symbol || string::is_atom(k)) {
+        if symbol && let Some(x) = ic::private::load_symbol(cx.rt(), o, k) {
+            return x;
+        }
         // The storage has no `length` and no element: an Array gives them before the walk.
         if object::is_array(o)
             && let Some(x) = property::array_own(cx.rt(), o, k)
@@ -365,6 +369,19 @@ pub(crate) fn get_named(
     key: u64,
     slot: u32,
 ) -> u64 {
+    match ic::front(cx.rt(), info(fp), o, slot, key) {
+        Some(ic::Front::Dictionary) => get_named_dictionary(cx, fp, pc, o, key),
+        Some(ic::Front::Getter(g)) => match accessor::direct_read(cx.rt(), g, o) {
+            Some(v) => v,
+            None => get_cached(cx, fp, pc, g, o),
+        },
+        None => get_named_miss(cx, fp, pc, o, key, slot),
+    }
+}
+
+/// [`get_named`] with no answer from its front ([`ic::front`]). GC point.
+#[inline(never)]
+fn get_named_miss(cx: &mut Cx, fp: *mut u64, pc: *const u8, o: u64, key: u64, slot: u32) -> u64 {
     let rt = cx.rt();
     let vector = feedback::vector(info(fp));
     if dictionary_case_known(vector, slot, o) {
@@ -656,4 +673,15 @@ pub(crate) fn set_named_prefixed(
         return v;
     }
     set_named_miss(cx, fp, pc, o, key, v, slot, define)
+}
+
+/// The call of the getter `g` that the case of a named load gave ([`get_named`]): `Call(g, o)`, or
+/// undefined for a pair with no getter. GC point (JS runs): `g` and `o` go into the callee frame.
+#[inline(never)]
+fn get_cached(cx: &mut Cx, fp: *mut u64, pc: *const u8, g: u64, o: u64) -> u64 {
+    if g == UNDEFINED {
+        return UNDEFINED;
+    }
+    enter(cx, fp, pc);
+    crate::call::call_accessor(cx, g, o, None)
 }

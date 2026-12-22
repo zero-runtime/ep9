@@ -140,11 +140,19 @@ fn note_receiver(rt: &Runtime, v: u64, i: u32, o: u64, key: u64) {
 }
 
 /// `o[k]` (LoadKeyed slot `s`), after the array-only path of `GetKeyedProperty` missed (a
-/// hole, out of bounds, another receiver or key). Always cold: the view case is in the cold
-/// body ([`cold_get`]; here it made the x86-64 handler save 6 registers on entry, TA-X86-KEYED).
+/// hole, out of bounds, another receiver or key): a symbol key with a case in the stub cache
+/// (`ic::private::fast_load`), else cold. The view case is in the cold body ([`cold_get`]; here it
+/// made the x86-64 handler save 6 registers on entry, TA-X86-KEYED).
 #[inline(always)]
-pub(crate) fn fast_get(_st: &mut St<'_>, _o: u64, _k: u64, _s: FSlot) -> Flow {
-    Flow::Cold
+pub(crate) fn fast_get(st: &mut St<'_>, o: u64, k: u64, _s: FSlot) -> Flow {
+    // SAFETY: `st` is the state of this `GetKeyedProperty` (`St::new`).
+    match unsafe { private::fast_load(st.cx, st.fp, st.pc, st.next, o, k) } {
+        Some(v) => {
+            st.acc = v;
+            Flow::Next
+        }
+        None => Flow::Cold,
+    }
 }
 
 /// `o[k] = v` (StoreKeyed slot `s`): the fast case stores a present Array element in place,

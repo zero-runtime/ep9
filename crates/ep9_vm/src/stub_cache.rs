@@ -707,7 +707,7 @@ mod lean_stats {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub(crate) enum PrivateOp {
-    /// `o.#x`, the brand check of a private method or accessor, and a true `#x in o`.
+    /// `o.#x`, the brand check of a private method or accessor, a true `#x in o`; own `o[symbol]`.
     Load = 4,
     /// `o.#x = v`.
     Store = 5,
@@ -819,4 +819,26 @@ pub(crate) fn flush_for_test(rt: &Runtime) {
     let c = &rt.stub_cache;
     flush(&c.entries[..], &c.lean.base_used);
     c.lean.flush();
+}
+
+/// [`probe_private`] for the `GetKeyedProperty` fast body (`ic::private::fast_load`): the handler of
+/// primary entry `i` = [`index_lean`] (`id`, `name`) of the region of `op`, if it is the entry for
+/// them. The form of [`probe_at_lean`]. Never allocates, never calls.
+#[inline(always)]
+pub(crate) fn probe_private_at(
+    rt: &Runtime,
+    i: usize,
+    op: PrivateOp,
+    id: u32,
+    name: u64,
+) -> Option<u64> {
+    let mut e: *const LeanEntry = &rt.stub_cache.lean.primary[op.region()][i];
+    // SAFETY: as in `probe_at`: no instructions, `e` comes back unchanged, no memory access.
+    #[allow(clippy::pointers_in_nomem_asm_block)]
+    unsafe {
+        core::arch::asm!("/* {0} */", inout(reg) e, options(pure, nomem, nostack, preserves_flags))
+    };
+    // SAFETY: `e` is the address of entry `i` of the live region.
+    let e = unsafe { &*e };
+    e.holds(op.key(id), name).then(|| e.handler.get())
 }

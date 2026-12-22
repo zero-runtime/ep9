@@ -835,12 +835,17 @@ fn the_cached_path_and_the_own_path_agree() {
     });
 }
 
-/// The hits of the cold bodies on this thread; every other hit is one of a runtime call.
+/// The hits of the fast and cold bodies on this thread; every other hit is one of a runtime call.
 fn probes() -> u64 {
-    counts::PROBES.with(|c| c.get())
+    counts::PROBES.with(|c| c.get()) + fast()
 }
 
-/// U13: with an entry in the primary table, each keyed cold body gives the result with no runtime
+/// The hits of the `GetKeyedProperty` fast body on this thread.
+fn fast() -> u64 {
+    counts::FAST.with(|c| c.get())
+}
+
+/// U13: with an entry in the primary table, each keyed body gives the result with no runtime
 /// call, also in a `Wide` form. A case in the victim entry is for the runtime call, which moves it
 /// to the primary one. Other keys on the same receiver take the generic operation.
 #[test]
@@ -886,7 +891,8 @@ fn the_keyed_cold_bodies_hit_with_no_runtime_call() {
             p.did(&get, &[q, sym], Ok(UNDEFINED), NONE);
             p.did(&format!("set{wide}"), &[q, sym, int(3)], Ok(int(3)), NONE);
             p.did(&format!("has{wide}"), &[q, sym], Ok(TRUE), NONE);
-            p.did(&get, &[q, sym], Ok(int(3)), NONE);
+            // An own public symbol has a load case too, from the runtime call (U15).
+            p.did(&get, &[q, sym], Ok(int(3)), FILL);
             assert_eq!(probes(), n);
         }
     });
@@ -930,4 +936,60 @@ fn a_cold_body_hit_keeps_the_keyed_profile_bits() {
         profile_bits(p, keyed::SYMBOL | keyed::OBJECT);
     });
     each_with(Feedback::ICS_ONLY, |p| profile_bits(p, 0));
+}
+
+/// U15: `GetKeyedProperty` answers a private name in its fast body when the primary entry has the
+/// case and the site has nothing new to record: always in an isolate with no type feedback, else
+/// from the second access of a kind of receiver on. A name that the object does not have, a value
+/// that is no object, a symbol with no case and an empty cache take the cold body.
+#[test]
+fn the_fast_body_loads_a_private_name() {
+    for mode in [Feedback::FULL, Feedback::ICS_ONLY] {
+        each_with(mode, |p| {
+            let records = crate::exec::records(p.rt());
+            let k = p.name("#x");
+            let (o, q) = (p.object(1), p.object(1));
+            let a = object::new_array(p.rt(), 0);
+            for x in [o, q, a] {
+                p.def(x, k, int(4), if x == q { HIT } else { FILL });
+            }
+            // Fills the cases of both shapes from another site, so `get` has no record yet.
+            for x in [o, a] {
+                p.did("getWide", &[x, k], Ok(int(4)), FILL);
+            }
+            for (x, hit) in [
+                (o, !records),
+                (o, true),
+                (q, true),
+                (a, !records),
+                (a, true),
+                (q, true),
+            ] {
+                let n = fast();
+                p.get(x, k, int(4), HIT);
+                assert!(
+                    p.stress || fast() == n + u64::from(hit),
+                    "records {records}"
+                );
+            }
+            let n = fast();
+            let other = p.name("#y");
+            let sym = symbol::new_symbol(p.rt(), UNDEFINED);
+            assert!(p.call("get", &[q, other]).is_err());
+            assert!(p.call("get", &[int(1), k]).is_err());
+            assert_eq!(p.call("get", &[q, sym]), Ok(UNDEFINED));
+            stub_cache::flush_for_test(p.rt());
+            assert_eq!(p.call("get", &[q, k]), Ok(int(4)));
+            assert_eq!(fast(), n);
+            // A public symbol: an own data property has a case, an accessor and a deleted
+            // property (another shape) have none.
+            p.did("set", &[q, sym, int(6)], Ok(int(6)), NONE);
+            p.did("get", &[q, sym], Ok(int(6)), FILL);
+            p.did("get", &[q, sym], Ok(int(6)), HIT);
+            assert!(p.stress || fast() == n + 1);
+            props::own_delete(p.rt(), q, sym);
+            p.did("get", &[q, sym], Ok(UNDEFINED), NONE);
+            assert!(p.stress || fast() == n + 1);
+        });
+    }
 }
