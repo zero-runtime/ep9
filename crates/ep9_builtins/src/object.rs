@@ -30,6 +30,7 @@
 //! Owner of the templates: P3-BLTA (see `TEMPLATES.md`). Ids are append-only: definition `i`
 //! of [`DEFS`] is `BuiltinId::new(BLOCK, i)`, pinned by `tests/golden/ids-object.txt`.
 
+use ep9_vm::abi::OwnKind;
 use ep9_vm::{
     Args, BuiltinDef, BuiltinModule, Cx, IntrinsicDef, IntrinsicId, JsArray, JsKey, JsObject,
     JsResult, Local, ObjectProps, PropDef, PropKey, PropertyDescriptor, ScratchList,
@@ -970,6 +971,15 @@ fn enumerable_own_properties_static<'s>(
 ) -> JsResult<Local<'s>> {
     // 1. Let obj be ? ToObject(O).
     let obj = cx.to_object(o)?;
+    // OWN-WALK: steps 2-3 for a plain object, in one pass over its shape.
+    let own = match kind {
+        Kind::Key => OwnKind::Keys,
+        Kind::Value => OwnKind::Values,
+        Kind::KeyValue => OwnKind::Entries,
+    };
+    if let Some(a) = cx.own_enumerable(obj, own)? {
+        return Ok(a.value());
+    }
     // 2. Let list be ? EnumerableOwnProperties(obj, kind).
     let list = cx.scratch_list();
     enumerable_own_properties(cx, obj, kind, &list)?;
@@ -1054,6 +1064,10 @@ fn assign<'s>(
         }
         // i. Let from be ! ToObject(nextSource).
         let from = cx.to_object(next_source)?;
+        // OWN-WALK: steps ii-iii for a plain object, over its shape.
+        if cx.assign_own(to, from)? {
+            continue;
+        }
         // ii. Let keys be ? from.[[OwnPropertyKeys]]().
         let (keys, len) = own_keys(cx, from)?;
         // iii. For each element nextKey of keys, do

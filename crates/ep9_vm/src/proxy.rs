@@ -78,6 +78,7 @@ use core::cell::Cell;
 
 use ep9_value::Throw;
 
+use crate::abi::ready::{self, Name, Ready};
 use crate::call;
 use crate::conv::{Res, to_boolean, to_number};
 use crate::descriptor::Desc;
@@ -353,6 +354,8 @@ pub(crate) struct TrapCache {
     rows: [[TrapEntry; TRAP_ROW]; TRAP_ROWS],
     /// True if an entry was made since the last [`TrapCache::flush`].
     used: Cell<bool>,
+    /// The other facts of the builtins that hold up to the next GC (`abi/ready.rs`).
+    ready: Ready,
 }
 
 impl TrapCache {
@@ -363,6 +366,13 @@ impl TrapCache {
                 e.shape.set(0);
             }
         }
+        self.ready.flush();
+    }
+
+    /// The ready-made shapes and places of the builtins: empty after every GC too.
+    #[inline(always)]
+    pub(crate) fn ready(&self) -> &Ready {
+        &self.ready
     }
 
     /// The place of the entry of `name` for the handler shape `s`, and the ShapeId of `s`: the
@@ -593,33 +603,46 @@ fn is_compatible(extensible: bool, desc: &Desc, current: Option<&Desc>) -> bool 
 fn to_property_descriptor(cx: &mut Cx, o: u64) -> Res<Desc> {
     debug_assert!(is_object(o));
     let mut d = Desc::default();
+    // The 6 fields of an object literal, read at once with no JS run (`abi/ready.rs`).
+    let fields = ready::descriptor_fields(cx.rt(), o);
     for name in [
-        "enumerable",
-        "configurable",
-        "value",
-        "writable",
-        "get",
-        "set",
+        Name::Enumerable,
+        Name::Configurable,
+        Name::Value,
+        Name::Writable,
+        Name::Get,
+        Name::Set,
     ] {
-        // GC point: `o` and the values in `d` live in Rust locals.
-        let key = crate::atoms::intern_str(cx.rt(), name);
-        if !property::try_has_property(cx, o, key)? {
-            continue;
-        }
-        let v = property::get_from(cx, o, key)?;
+        let v = if let Some(f) = &fields {
+            match f.get(name) {
+                Some(v) => v,
+                None => continue,
+            }
+        } else {
+            // GC point: `o` and the values in `d` live in Rust locals.
+            let key = crate::atoms::intern_str(cx.rt(), name.text());
+            if !property::try_has_property(cx, o, key)? {
+                continue;
+            }
+            property::get_from(cx, o, key)?
+        };
         match name {
-            "enumerable" => d.enumerable = Some(to_boolean(v)),
-            "configurable" => d.configurable = Some(to_boolean(v)),
-            "value" => d.value = Some(v),
-            "writable" => d.writable = Some(to_boolean(v)),
+            Name::Enumerable => d.enumerable = Some(to_boolean(v)),
+            Name::Configurable => d.configurable = Some(to_boolean(v)),
+            Name::Value => d.value = Some(v),
+            Name::Writable => d.writable = Some(to_boolean(v)),
             _ => {
                 if v != UNDEFINED && !is_callable(v) {
-                    let which = if name == "get" { "Getter" } else { "Setter" };
+                    let which = if name == Name::Get {
+                        "Getter"
+                    } else {
+                        "Setter"
+                    };
                     let msg =
                         bounded_message(&[Text(which), Text(" must be a function: "), Key(v)]);
                     return Err(throw_error(cx, ErrorKind::TypeError, &msg));
                 }
-                if name == "get" {
+                if name == Name::Get {
                     d.get = Some(v);
                 } else {
                     d.set = Some(v);
@@ -641,6 +664,14 @@ fn to_property_descriptor(cx: &mut Cx, o: u64) -> Res<Desc> {
 /// FromPropertyDescriptor(desc) (§6.2.6.4): a new object (%Object.prototype%) with the
 /// present fields in the order value, writable, get, set, enumerable, configurable. GC point.
 fn from_property_descriptor(cx: &mut Cx, d: &Desc) -> Res<u64> {
+    if let Some(o) = ready::from_fields(
+        cx.rt(),
+        (d.value, d.writable),
+        (d.get, d.set),
+        (d.enumerable, d.configurable),
+    ) {
+        return Ok(o);
+    }
     let o = object::new_plain_object(cx.rt());
     let b = crate::conv::boolean;
     let fields = [

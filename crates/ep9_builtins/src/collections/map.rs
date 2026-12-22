@@ -24,7 +24,7 @@ pub(super) fn map_ctor<'s>(
     };
     // 2. Let map be ? OrdinaryCreateFromConstructor(NewTarget, "%Map.prototype%",
     //    « [[MapData]] »).
-    let proto = cx.get_prototype_from_constructor(nt, IntrinsicId::MapPrototype)?;
+    let proto = cx.prototype_of_new(nt, IntrinsicId::Map, IntrinsicId::MapPrototype)?;
     // 3. Set map.[[MapData]] to a new empty List.
     let map = cx.new_collection(proto, MAP);
     // 4-7. If iterable is undefined or null, return map; else let adder be ? Get(map, "set");
@@ -223,9 +223,15 @@ pub(super) fn for_each<'s>(
     }
     // 4-7. For each entry, in order, with the entries added during the walk: Perform
     //      ? Call(callbackfn, thisArg, « e.[[Value]], e.[[Key]], M »).
-    while let Some((key, value)) = cx.collection_next(&mut cursor) {
-        cx.call(callback, this_arg, &[value, key, this])?;
+    let mut entry = cx.collection_next(&mut cursor);
+    if entry.is_none() {
+        return Ok(Local::undefined());
+    }
+    let callback = cx.callback(callback, this_arg);
+    while let Some((key, value)) = entry {
+        cx.call_back(&callback, [value, key, this])?;
         cx.poll_interrupt()?;
+        entry = cx.collection_next(&mut cursor);
     }
     // 8. Return undefined.
     Ok(Local::undefined())

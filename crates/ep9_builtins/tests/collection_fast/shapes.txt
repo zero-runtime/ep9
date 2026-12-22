@@ -1,0 +1,156 @@
+plain lengthc=3,namec=bound f|true ; lengthc=3,namec=bound f|true ; lengthc=2,namec=bound f|true ; lengthc=0,namec=bound f|true
+arrow lengthc=2,namec=bound arrow|true ; lengthc=2,namec=bound arrow|true ; lengthc=1,namec=bound arrow|true ; lengthc=0,namec=bound arrow|true
+none lengthc=0,namec=bound none|true ; lengthc=0,namec=bound none|true ; lengthc=0,namec=bound none|true ; lengthc=0,namec=bound none|true
+method lengthc=1,namec=bound m|true ; lengthc=1,namec=bound m|true ; lengthc=0,namec=bound m|true ; lengthc=0,namec=bound m|true
+sym lengthc=0,namec=bound [sm]|true ; lengthc=0,namec=bound [sm]|true ; lengthc=0,namec=bound [sm]|true ; lengthc=0,namec=bound [sm]|true
+cls lengthc=1,namec=bound Q|true ; lengthc=1,namec=bound Q|true ; lengthc=0,namec=bound Q|true ; lengthc=0,namec=bound Q|true
+host lengthc=2,namec=bound max|true ; lengthc=2,namec=bound max|true ; lengthc=1,namec=bound max|true ; lengthc=0,namec=bound max|true
+bound lengthc=2,namec=bound bound f|true ; lengthc=2,namec=bound bound f|true ; lengthc=1,namec=bound bound f|true ; lengthc=0,namec=bound bound f|true
+gen lengthc=1,namec=bound g|true ; lengthc=1,namec=bound g|true ; lengthc=0,namec=bound g|true ; lengthc=0,namec=bound g|true
+asy lengthc=1,namec=bound as|true ; lengthc=1,namec=bound as|true ; lengthc=0,namec=bound as|true ; lengthc=0,namec=bound as|true
+getter lengthc=0,namec=bound get x|true ; lengthc=0,namec=bound get x|true ; lengthc=0,namec=bound get x|true ; lengthc=0,namec=bound get x|true
+proxy lengthc=3,namec=bound f|true ; lengthc=3,namec=bound f|true ; lengthc=2,namec=bound f|true ; lengthc=0,namec=bound f|true
+long lengthc=7,namec=bound long|true ; lengthc=7,namec=bound long|true ; lengthc=6,namec=bound long|true ; lengthc=3,namec=bound long|true
+rest lengthc=1,namec=bound rest|true ; lengthc=1,namec=bound rest|true ; lengthc=0,namec=bound rest|true ; lengthc=0,namec=bound rest|true
+uni lengthc=0,namec=bound éЖ|true ; lengthc=0,namec=bound éЖ|true ; lengthc=0,namec=bound éЖ|true ; lengthc=0,namec=bound éЖ|true
+noname lengthc=1,namec=bound |true ; lengthc=1,namec=bound |true ; lengthc=0,namec=bound |true ; lengthc=0,namec=bound |true
+nolen lengthc=0,namec=bound g|true ; lengthc=0,namec=bound g|true ; lengthc=0,namec=bound g|true ; lengthc=0,namec=bound g|true
+numname lengthc=1,namec=bound |true ; lengthc=1,namec=bound |true ; lengthc=0,namec=bound |true ; lengthc=0,namec=bound |true
+strlen lengthc=0,namec=bound |true ; lengthc=0,namec=bound |true ; lengthc=0,namec=bound |true ; lengthc=0,namec=bound |true
+dbl lengthc=2,namec=bound |true ; lengthc=2,namec=bound |true ; lengthc=1,namec=bound |true ; lengthc=0,namec=bound |true
+neg lengthc=0,namec=bound |true ; lengthc=0,namec=bound |true ; lengthc=0,namec=bound |true ; lengthc=0,namec=bound |true
+inf lengthc=Infinity,namec=bound |true ; lengthc=Infinity,namec=bound |true ; lengthc=Infinity,namec=bound |true ; lengthc=Infinity,namec=bound |true
+ninf lengthc=0,namec=bound |true ; lengthc=0,namec=bound |true ; lengthc=0,namec=bound |true ; lengthc=0,namec=bound |true
+nan lengthc=0,namec=bound |true ; lengthc=0,namec=bound |true ; lengthc=0,namec=bound |true ; lengthc=0,namec=bound |true
+huge lengthc=4294967296,namec=bound |true ; lengthc=4294967296,namec=bound |true ; lengthc=4294967295,namec=bound |true ; lengthc=4294967292,namec=bound |true
+get length
+get length
+get length
+get length
+getlen lengthc=4,namec=bound n|true ; lengthc=4,namec=bound n|true ; lengthc=3,namec=bound n|true ; lengthc=0,namec=bound n|true
+get name
+get name
+get name
+get name
+getname lengthc=1,namec=bound G|true ; lengthc=1,namec=bound G|true ; lengthc=0,namec=bound G|true ; lengthc=0,namec=bound G|true
+nullproto lengthc=1,namec=bound np|true ; lengthc=1,namec=bound np|true ; lengthc=0,namec=bound np|true ; lengthc=0,namec=bound np|true
+otherproto lengthc=1,namec=bound op|true ; lengthc=1,namec=bound op|true ; lengthc=0,namec=bound op|true ; lengthc=0,namec=bound op|true
+extra lengthc=0,namec=bound ex|true ; lengthc=0,namec=bound ex|true ; lengthc=0,namec=bound ex|true ; lengthc=0,namec=bound ex|true
+plain lengthc=3,namec=bound f|true ; lengthc=3,namec=bound f|true ; lengthc=2,namec=bound f|true ; lengthc=0,namec=bound f|true
+arrow lengthc=2,namec=bound arrow|true ; lengthc=2,namec=bound arrow|true ; lengthc=1,namec=bound arrow|true ; lengthc=0,namec=bound arrow|true
+none lengthc=0,namec=bound none|true ; lengthc=0,namec=bound none|true ; lengthc=0,namec=bound none|true ; lengthc=0,namec=bound none|true
+method lengthc=1,namec=bound m|true ; lengthc=1,namec=bound m|true ; lengthc=0,namec=bound m|true ; lengthc=0,namec=bound m|true
+sym lengthc=0,namec=bound [sm]|true ; lengthc=0,namec=bound [sm]|true ; lengthc=0,namec=bound [sm]|true ; lengthc=0,namec=bound [sm]|true
+cls lengthc=1,namec=bound Q|true ; lengthc=1,namec=bound Q|true ; lengthc=0,namec=bound Q|true ; lengthc=0,namec=bound Q|true
+host lengthc=2,namec=bound max|true ; lengthc=2,namec=bound max|true ; lengthc=1,namec=bound max|true ; lengthc=0,namec=bound max|true
+bound lengthc=2,namec=bound bound f|true ; lengthc=2,namec=bound bound f|true ; lengthc=1,namec=bound bound f|true ; lengthc=0,namec=bound bound f|true
+gen lengthc=1,namec=bound g|true ; lengthc=1,namec=bound g|true ; lengthc=0,namec=bound g|true ; lengthc=0,namec=bound g|true
+asy lengthc=1,namec=bound as|true ; lengthc=1,namec=bound as|true ; lengthc=0,namec=bound as|true ; lengthc=0,namec=bound as|true
+getter lengthc=0,namec=bound get x|true ; lengthc=0,namec=bound get x|true ; lengthc=0,namec=bound get x|true ; lengthc=0,namec=bound get x|true
+proxy lengthc=3,namec=bound f|true ; lengthc=3,namec=bound f|true ; lengthc=2,namec=bound f|true ; lengthc=0,namec=bound f|true
+long lengthc=7,namec=bound long|true ; lengthc=7,namec=bound long|true ; lengthc=6,namec=bound long|true ; lengthc=3,namec=bound long|true
+rest lengthc=1,namec=bound rest|true ; lengthc=1,namec=bound rest|true ; lengthc=0,namec=bound rest|true ; lengthc=0,namec=bound rest|true
+uni lengthc=0,namec=bound éЖ|true ; lengthc=0,namec=bound éЖ|true ; lengthc=0,namec=bound éЖ|true ; lengthc=0,namec=bound éЖ|true
+noname lengthc=1,namec=bound |true ; lengthc=1,namec=bound |true ; lengthc=0,namec=bound |true ; lengthc=0,namec=bound |true
+nolen lengthc=0,namec=bound g|true ; lengthc=0,namec=bound g|true ; lengthc=0,namec=bound g|true ; lengthc=0,namec=bound g|true
+numname lengthc=1,namec=bound |true ; lengthc=1,namec=bound |true ; lengthc=0,namec=bound |true ; lengthc=0,namec=bound |true
+strlen lengthc=0,namec=bound |true ; lengthc=0,namec=bound |true ; lengthc=0,namec=bound |true ; lengthc=0,namec=bound |true
+dbl lengthc=2,namec=bound |true ; lengthc=2,namec=bound |true ; lengthc=1,namec=bound |true ; lengthc=0,namec=bound |true
+neg lengthc=0,namec=bound |true ; lengthc=0,namec=bound |true ; lengthc=0,namec=bound |true ; lengthc=0,namec=bound |true
+inf lengthc=Infinity,namec=bound |true ; lengthc=Infinity,namec=bound |true ; lengthc=Infinity,namec=bound |true ; lengthc=Infinity,namec=bound |true
+ninf lengthc=0,namec=bound |true ; lengthc=0,namec=bound |true ; lengthc=0,namec=bound |true ; lengthc=0,namec=bound |true
+nan lengthc=0,namec=bound |true ; lengthc=0,namec=bound |true ; lengthc=0,namec=bound |true ; lengthc=0,namec=bound |true
+huge lengthc=4294967296,namec=bound |true ; lengthc=4294967296,namec=bound |true ; lengthc=4294967295,namec=bound |true ; lengthc=4294967292,namec=bound |true
+get length
+get length
+get length
+get length
+getlen lengthc=4,namec=bound n|true ; lengthc=4,namec=bound n|true ; lengthc=3,namec=bound n|true ; lengthc=0,namec=bound n|true
+get name
+get name
+get name
+get name
+getname lengthc=1,namec=bound G|true ; lengthc=1,namec=bound G|true ; lengthc=0,namec=bound G|true ; lengthc=0,namec=bound G|true
+nullproto lengthc=1,namec=bound np|true ; lengthc=1,namec=bound np|true ; lengthc=0,namec=bound np|true ; lengthc=0,namec=bound np|true
+otherproto lengthc=1,namec=bound op|true ; lengthc=1,namec=bound op|true ; lengthc=0,namec=bound op|true ; lengthc=0,namec=bound op|true
+extra lengthc=0,namec=bound ex|true ; lengthc=0,namec=bound ex|true ; lengthc=0,namec=bound ex|true ; lengthc=0,namec=bound ex|true
+object:1:2::2 object:1:::1 7 true TypeError TypeError bound bound f object:3:4::2 undefined
+true true  true true 0
+bound f length,name
+lengthc=3,namewc=z,qwec=1
+length=3,name=bound f
+object:7:1::2 bound f 2
+1 lengthc=2,namec=bound f
+lengthc=2,namec=bound f,zwec=1 lengthc=3,namec=bound f
+p=1/TypeError p=undefined/TypeError p=undefined/TypeError pwec=1/value,writable,enumerable,configurablevaluewec=1,writablewec=true,enumerablewec=true,configurablewec=true pcg=undefined/get,set,enumerable,configurablegetwec,setwec=undefined,enumerablewec=false,configurablewec=true pecs=undefined/get,set,enumerable,configurablegetwec=undefined,setwec,enumerablewec=true,configurablewec=true pc=undefined/get,set,enumerable,configurablegetwec=undefined,setwec=undefined,enumerablewec=false,configurablewec=true TypeError/TypeError TypeError/TypeError TypeError/TypeError TypeError/TypeError TypeError/TypeError pc=undefined/value,writable,enumerable,configurablevaluewec=undefined,writablewec=false,enumerablewec=false,configurablewec=true pc/value,writable,enumerable,configurablevaluewec,writablewec=false,enumerablewec=false,configurablewec=true pc=5/value,writable,enumerable,configurablevaluewec=5,writablewec=false,enumerablewec=false,configurablewec=true pc=6/value,writable,enumerable,configurablevaluewec=6,writablewec=false,enumerablewec=false,configurablewec=true pw=1/TypeError pe=3/TypeError pc=9/value,writable,enumerable,configurablevaluewec=9,writablewec=false,enumerablewec=false,configurablewec=true pc=vg/value,writable,enumerable,configurablevaluewec=vg,writablewec=false,enumerablewec=false,configurablewec=true RangeError: get/RangeError: get p=undefined/TypeError pc=4/value,writable,enumerable,configurablevaluewec=4,writablewec=false,enumerablewec=false,configurablewec=true p=undefined/TypeError TypeError/TypeError TypeError/undefined TypeError/TypeError TypeError/TypeError pc=1/value,writable,enumerable,configurablevaluewec=1,writablewec=false,enumerablewec=false,configurablewec=true
+p=1/TypeError p=undefined/TypeError p=undefined/TypeError pwec=1/value,writable,enumerable,configurablevaluewec=1,writablewec=true,enumerablewec=true,configurablewec=true pcg=undefined/get,set,enumerable,configurablegetwec,setwec=undefined,enumerablewec=false,configurablewec=true pecs=undefined/get,set,enumerable,configurablegetwec=undefined,setwec,enumerablewec=true,configurablewec=true pc=undefined/get,set,enumerable,configurablegetwec=undefined,setwec=undefined,enumerablewec=false,configurablewec=true TypeError/TypeError TypeError/TypeError TypeError/TypeError TypeError/TypeError TypeError/TypeError pc=undefined/value,writable,enumerable,configurablevaluewec=undefined,writablewec=false,enumerablewec=false,configurablewec=true pc/value,writable,enumerable,configurablevaluewec,writablewec=false,enumerablewec=false,configurablewec=true pc=5/value,writable,enumerable,configurablevaluewec=5,writablewec=false,enumerablewec=false,configurablewec=true pc=6/value,writable,enumerable,configurablevaluewec=6,writablewec=false,enumerablewec=false,configurablewec=true pw=1/TypeError pe=3/TypeError pc=9/value,writable,enumerable,configurablevaluewec=9,writablewec=false,enumerablewec=false,configurablewec=true pc=vg/value,writable,enumerable,configurablevaluewec=vg,writablewec=false,enumerablewec=false,configurablewec=true RangeError: get/RangeError: get p=undefined/TypeError pc=4/value,writable,enumerable,configurablevaluewec=4,writablewec=false,enumerablewec=false,configurablewec=true p=undefined/TypeError TypeError/TypeError TypeError/undefined TypeError/TypeError TypeError/TypeError pc=1/value,writable,enumerable,configurablevaluewec=1,writablewec=false,enumerablewec=false,configurablewec=true
+pe=1/TypeError pe=undefined/TypeError pe=undefined/TypeError pwec=1/value,writable,enumerable,configurablevaluewec=1,writablewec=true,enumerablewec=true,configurablewec=true pecg=undefined/get,set,enumerable,configurablegetwec,setwec=undefined,enumerablewec=true,configurablewec=true pecs=undefined/get,set,enumerable,configurablegetwec=undefined,setwec,enumerablewec=true,configurablewec=true pec=undefined/get,set,enumerable,configurablegetwec=undefined,setwec=undefined,enumerablewec=true,configurablewec=true TypeError/TypeError TypeError/TypeError TypeError/TypeError TypeError/TypeError TypeError/TypeError pec=undefined/value,writable,enumerable,configurablevaluewec=undefined,writablewec=false,enumerablewec=true,configurablewec=true pec/value,writable,enumerable,configurablevaluewec,writablewec=false,enumerablewec=true,configurablewec=true pec=5/value,writable,enumerable,configurablevaluewec=5,writablewec=false,enumerablewec=true,configurablewec=true pec=6/value,writable,enumerable,configurablevaluewec=6,writablewec=false,enumerablewec=true,configurablewec=true pwe=1/TypeError pe=3/TypeError pc=9/value,writable,enumerable,configurablevaluewec=9,writablewec=false,enumerablewec=false,configurablewec=true pec=vg/value,writable,enumerable,configurablevaluewec=vg,writablewec=false,enumerablewec=true,configurablewec=true RangeError: get/RangeError: get pe=undefined/TypeError pec=4/value,writable,enumerable,configurablevaluewec=4,writablewec=false,enumerablewec=true,configurablewec=true pe=undefined/TypeError TypeError/TypeError TypeError/undefined TypeError/TypeError TypeError/TypeError pec=1/value,writable,enumerable,configurablevaluewec=1,writablewec=false,enumerablewec=true,configurablewec=true
+pc=inherited/value,writable,enumerable,configurablevaluewec=inherited,writablewec=false,enumerablewec=false,configurablewec=true TypeError/TypeError
+p=1/TypeError TypeError/TypeError
+p=1/TypeError pcg=undefined/get,set,enumerable,configurablegetwec,setwec=undefined,enumerablewec=false,configurablewec=true
+5 value,writable,enumerable,configurable valuewec=i,writablewec=true,enumerablewec=true,configurablewec=true true true
+a value,writable,enumerable,configurable valuewec=1,writablewec=true,enumerablewec=true,configurablewec=true true true
+g get,set,enumerable,configurable getwec,setwec=undefined,enumerablewec=true,configurablewec=true true true
+s get,set,enumerable,configurable getwec=undefined,setwec,enumerablewec=true,configurablewec=true true true
+gs get,set,enumerable,configurable getwec,setwec,enumerablewec=true,configurablewec=true true true
+h value,writable,enumerable,configurable valuewec=hid,writablewec=false,enumerablewec=false,configurablewec=false true true
+Symbol(sm) value,writable,enumerable,configurable valuewec=2,writablewec=true,enumerablewec=true,configurablewec=true true true
+valuewec=0.5,enumerablewec=true,configurablewec=true,extrawec=1 valuewec=1,writablewec=true,enumerablewec=true,configurablewec=true undefined {"x":{"value":1,"writable":true,"enumerable":true,"configurable":true},"y":{"enumerable":true,"configurable":true}}
+valuewec=2,writablewec=true,enumerablewec=false,configurablewec=false valuewec=b,writablewec=false,enumerablewec=true,configurablewec=false valuewec=f,writablewec=false,enumerablewec=false,configurablewec=true xe=1,yg=undefined
+plain b,a,c 1,2,undefined b,1;a,2;c, first,b,a,c:0,1,2,undefined
+empty    first:0
+index 1,2,b y,x,1 1,y;2,x;b,1 1,2,first,b:y,x,0,1
+sym z 2 z,2 first,z,Symbol(sm):0,2
+hidden a 1 a,1 first,a:0,1
+acc a,g 1,G a,1;g,G first,a,g:0,1,G
+src 5,a,g,s,gs,late,gone,stay i,1,1,undefined,1,L,2 5,i;a,1;g,1;s,;gs,1;late,L;stay,2;added,1 5,first,a,g,s,gs,late,stay,added,Symbol(sm):i,0,1,1,undefined,1,L,2,1
+arr 0,2 1,3 0,1;2,3 0,2,first:1,3,0
+str 0,1 a,b 0,a;1,b 0,1,first:a,b,0
+num    first:0
+fn x 1 x,1 first,x:0,1
+dict enumerable,value,q0,q1,q2,q4,q5,q6,q7,q8,q9,q10,q11,q12,q13,q14,q15,q16,q17,q18,q19,q20,q21,q22,q23,q24,q25,q26,q27,q28,q29,q30,q31,q32,q33,q34,q35,q36,q37,q38,q39 1,3,0,1,2,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39 enumerable,1;value,3;q0,0;q1,1;q2,2;q4,4;q5,5;q6,6;q7,7;q8,8;q9,9;q10,10;q11,11;q12,12;q13,13;q14,14;q15,15;q16,16;q17,17;q18,18;q19,19;q20,20;q21,21;q22,22;q23,23;q24,24;q25,25;q26,26;q27,27;q28,28;q29,29;q30,30;q31,31;q32,32;q33,33;q34,34;q35,35;q36,36;q37,37;q38,38;q39,39 first,enumerable,value,q0,q1,q2,q4,q5,q6,q7,q8,q9,q10,q11,q12,q13,q14,q15,q16,q17,q18,q19,q20,q21,q22,q23,q24,q25,q26,q27,q28,q29,q30,q31,q32,q33,q34,q35,q36,q37,q38,q39:0,1,3,0,1,2,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39
+bare n 1 n,1 first,n:0,1
+inherit own 1 own,1 first,own:0,1
+frozen f 1 f,1 first,f:0,1
+nul TypeError TypeError TypeError first:0
+und TypeError TypeError TypeError first:0
+prox a,b 1,2 a,1;b,2 first,a,b:0,1,2
+wkey k 1 k,1 first,k:0,1
+args 0,1 p,q 0,p;1,q 0,1,first:p,q,0
+boxed 0,1 h,i 0,h;1,i 0,1,first:h,i,0
+g,g,g,late,late,late,ownKeys,gopd a,gopd b,ownKeys,gopd a,gopd b,ownKeys,gopd a,gopd b,ownKeys,gopd a,gopd b
+set a 1,set c new a,c,Symbol(sm) 4
+TypeError RangeError: get TypeError object 3 9,2,3 {"y":2}
+true a,b
+a,b,c a,b
+a,b a,b
+true 7
+12 12,12,12,18,1,38,NaN,NaN,10
+-12 -12,-12,-12,-18,-1,-38,NaN,NaN,-10
++7 7,7,7,7,NaN,7,NaN,NaN,7
+  42abc 42,42,42,273084,NaN,6825144,NaN,NaN,34
+0x1F 31,0,31,31,0,42819,NaN,NaN,0
+0 0,0,0,0,0,0,NaN,NaN,0
+-0 -0,-0,-0,-0,-0,-0,NaN,NaN,-0
+007 7,7,7,7,0,7,NaN,NaN,7
+ NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN
+  NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN
+abc NaN,NaN,NaN,2748,NaN,13368,NaN,NaN,NaN
+123456789012345 123456789012345,123456789012345,123456789012345,81985529205302080,1,6.496866212200521e+21,NaN,NaN,342391
+1234567890123456 1234567890123456,1234567890123456,1234567890123456,1311768467284833300,1,2.3388718363921876e+23,NaN,NaN,342391
+999999999999999 999999999999999,999999999999999,999999999999999,691752902764108200,NaN,5.684757935676001e+22,NaN,NaN,NaN
+9007199254740993 9007199254740992,9007199254740992,9007199254740992,10378291982571407000,NaN,1.9896986116031812e+24,NaN,NaN,NaN
+111111111111111111111111111111 1.111111111111111e+29,1.111111111111111e+29,1.111111111111111e+29,8.861519971899439e+34,1073741823,1.3963907994482643e+45,NaN,NaN,1.768485770407686e+26
+12.9 12,12,12,18,1,38,NaN,NaN,10
+1e3 1,1,1,483,1,1803,NaN,NaN,1
+ 5 5,5,5,5,NaN,5,NaN,NaN,5
+5Ж 5,5,5,5,NaN,5,NaN,NaN,5
+Ж NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN
+null NaN,NaN,NaN,NaN,NaN,1112745,NaN,NaN,NaN
+undefined NaN,NaN,NaN,NaN,NaN,86464843759093,NaN,NaN,NaN
+true NaN,NaN,NaN,NaN,NaN,1389110,NaN,NaN,NaN
+12 12,12,12,18,1,38,NaN,NaN,10
+- NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN
++ NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN
+0x NaN,0,NaN,NaN,0,33,NaN,NaN,0
+1_000 1,1,1,1,1,1,NaN,NaN,1
