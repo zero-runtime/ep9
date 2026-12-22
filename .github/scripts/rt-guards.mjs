@@ -22,7 +22,7 @@
 //   DEPS        dependencies: only path entries to ep9_builtins, ep9_bytecode, ep9_frontend,
 //               ep9_heap, ep9_vm, ep9_url (H40 rule A-2: "the 5 engine crates and ep9_url", DL
 //               URL-CRATE) and ep9_http (DL RT-NET-DEPS), and the exact registry pins
-//               oxc_resolver = "=11.24.3" (plan 07:20; stage 2) and tokio = { version =
+//               oxc_resolver = "=11.25.0" (plan 07:20; stage 2) and tokio = { version =
 //               "=1.54.2", features = ["net", "rt", "time"] } (plan 07:18; DL RT-NET-DEPS: the
 //               feature list of that row), no other feature list, no build-, dev- or target
 //               dependencies; no [features] value names tokio (tokio/x, tokio?/x, dep:tokio
@@ -103,7 +103,7 @@ const ALLOWED_DEPS = ['ep9_builtins', 'ep9_bytecode', 'ep9_frontend', 'ep9_heap'
 // The registry dependencies and their exact pins (stage 2: the package resolver of plan 07:20), in
 // one exact form each: a string pin, or the exact table with this key order (show() compares).
 const REGISTRY_DEPS = {
-  oxc_resolver: '=11.24.3',
+  oxc_resolver: '=11.25.0',
   // DL RT-NET-DEPS (MVP item W4-2): the POLL reactor, with the feature list of that row.
   tokio: { version: '=1.54.2', features: ['net', 'rt', 'time'] },
 };
@@ -878,8 +878,8 @@ const MUTANTS = [
   ['MEMBER', 'ownLocks', () => [`${URL_CRATE}/Cargo.lock`], 'an own lock'],
   ['MEMBER', 'ownLocks', () => [`${RT}/lock-extra.txt`], 'lock-extra.txt'],
   ['DEPS', 'rtToml', sub('\n[features]', '\nserde = "1"\n\n[features]'), 'a registry dependency'],
-  ['DEPS', 'rtToml', sub('oxc_resolver = "=11.24.3"', 'oxc_resolver = "11.24.3"'), 'a pin that is not exact'],
-  ['DEPS', 'rtToml', sub('oxc_resolver = "=11.24.3"', 'oxc_resolver = { version = "=11.24.3", features = ["yarn_pnp"] }'), 'a resolver feature list'],
+  ['DEPS', 'rtToml', sub('oxc_resolver = "=11.25.0"', 'oxc_resolver = "11.25.0"'), 'a pin that is not exact'],
+  ['DEPS', 'rtToml', sub('oxc_resolver = "=11.25.0"', 'oxc_resolver = { version = "=11.25.0", features = ["yarn_pnp"] }'), 'a resolver feature list'],
   ['DEPS', 'rtToml', sub('ep9_vm = { path = "../ep9_vm" }', 'ep9_vm = { path = "../ep9_vm", features = ["jit"] }'), 'a feature list'],
   ['DEPS', 'rtToml', sub('ep9_url = { path = "../ep9_url" }', 'ep9_url = { path = "../ep9_url", features = ["std"] }'), 'an ep9_url feature list'],
   ['DEPS', 'rtToml', sub('ep9_url = { path = "../ep9_url" }', 'ep9_url = { path = "../../crates/ep9_url" }'), 'an ep9_url path that is not ../ep9_url'],
