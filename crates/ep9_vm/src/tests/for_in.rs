@@ -270,15 +270,18 @@ fn a_seen_key_stays_hidden_after_a_trap_deletes_it_and_collects() {
 fn enumerate<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> (u64, String) {
     let a = property::for_in_enumerate(cx.inner(), o.bits()).unwrap();
     let (ty, n) = property::for_in_type(a, object::array_len(a));
-    assert!(ty == a || ty == shape::shape_of(o.bits()));
+    // The type is the array, the shape, or the validity cell after the shape.
+    let s = shape::shape_of(o.bits());
+    assert!(ty == a || ty == s || n > 0 && object::array_get(a, n) == Some(s));
     let keys = (0..n).map(|i| string::to_rust_string(object::array_get(a, i).unwrap()));
     (a, keys.collect::<Vec<_>>().join(","))
 }
 
 /// FOR-IN-KEYS: two objects of one shape get one key array, whose type is that shape. An object
 /// with an element, a prototype, a dictionary object, an Array, and an object under a prototype
-/// with an enumerable key or an element get an array of their own with no type. A change of a
-/// prototype and a collection end the entry; the array of a loop that runs lives on.
+/// with an element get an array of their own with no type. Under a prototype with an enumerable
+/// key the type is the validity cell. A change of a prototype and a collection end the entry; the
+/// array of a loop that runs lives on.
 #[test]
 fn the_key_cache_gives_one_array_per_shape_until_the_chain_changes() {
     let mut iso = isolate(config(Dispatch::DEFAULT, false));
@@ -313,8 +316,29 @@ fn the_key_cache_gives_one_array_per_shape_until_the_chain_changes() {
     assert!(cached(second) && second != first && k == "a,b");
     put(cx, proto_obj, &["p"]);
     let (a, k) = list(cx, x);
-    assert!(!cached(a) && k == "a,b,p");
+    assert!(cached(a) && k == "a,b,p");
+    assert_eq!(list(cx, x), (a, "a,b,p".into()));
+    // ForInNext on that array: with no lookup for the shape while the validity cell is valid.
+    let next = |o: u64, i: i32| {
+        let (ty, _) = property::for_in_type(a, object::array_len(a));
+        assert_ne!(ty, shape::shape_of(x));
+        let key = property::for_in_next_cached(o, ty, a, Local::int32(i).bits());
+        key.map(string::to_rust_string)
+    };
+    // (x86-64: always the cold body, whose lookup the entry answers)
+    let key = |k: &str| (!cfg!(target_arch = "x86_64")).then(|| k.to_string());
+    assert_eq!((next(x, 1), next(x, 2)), (key("b"), key("p")));
+    let has = |cx: &mut Cx<'_>, i: u32| {
+        let k = object::array_get(a, i).unwrap();
+        property::for_in_has(cx.inner(), x, k).unwrap()
+    };
+    assert!([0, 1, 2, 1, 0, 2].iter().all(|&i| has(cx, i)));
+    // Index 0, the shape, the validity cell, past the end, another shape.
+    assert_eq!([0, 3, 4, 5, -1].map(|i| next(x, i)), [const { None }; 5]);
+    assert_eq!(next(y, 1), None);
     assert!(cx.delete(proto_obj, "p").unwrap());
+    assert_eq!((next(x, 1), next(x, 2)), (None, None));
+    assert_eq!([0, 1, 2].map(|i| has(cx, i)), [true, true, false]);
     let (third, _) = list(cx, x);
     assert!(cached(third) && third != second);
     cx.set_index(proto_obj, 0, Local::int32(1), true).unwrap();
@@ -353,4 +377,51 @@ fn the_key_cache_gives_one_array_per_shape_until_the_chain_changes() {
     assert_eq!(next(x, ty, a, int(1)), None);
     assert_eq!(next(int(5), ty, a, int(1)), None);
     assert_eq!(next(e.bits(), ty, e.bits(), int(1)), None);
+}
+
+/// An `ownKeys` trap: takes the proxy out of the chain (`Object.setPrototypeOf(this.m, null)`), gives
+/// `this.m` the key `late` and returns `['x']`.
+fn leave_the_chain<'s>(
+    cx: &mut Cx<'s>,
+    this: Local<'s>,
+    _args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let h = this.as_object().expect("the handler");
+    let m = cx.get(h, "m")?.as_object().expect("the prototype");
+    assert!(cx.set_prototype_of(m, Local::null())?);
+    cx.set(m, "late", Local::int32(1), true)?;
+    let list = cx.new_array();
+    let x = cx.new_string("x")?;
+    cx.set_index(list, 0, x, true)?;
+    Ok(list.value())
+}
+
+/// FOR-IN-KEYS: a trap of a proxy on the chain takes that proxy out while the keys are collected.
+/// After the walk the chain is plain, but the keys are those of the chain before, so that walk
+/// makes no entry, with or without an enumerable key on the prototype. The next loop does.
+#[test]
+fn a_walk_whose_trap_changes_the_chain_makes_no_entry() {
+    each(|cx, rt| {
+        for (names, next) in [(&[][..], "a,late"), (&["p"][..], "a,p,late")] {
+            let h = cx.new_object();
+            let f: HostFn = leave_the_chain;
+            let trap: Local<'_> =
+                Local::from_bits(crate::realm::new_host_function(rt, f, "ownKeys", 0, false));
+            cx.set(h, "ownKeys", trap, true).unwrap();
+            let target = cx.new_object();
+            let px = cx.proxy_create(target, h).unwrap();
+            let m = cx.new_object_with_proto(px);
+            put(cx, m, names);
+            cx.set(h, "m", m, true).unwrap();
+            let o = cx.new_object_with_proto(m);
+            put(cx, o, &["a"]);
+            let (first, _) = enumerate(cx, o);
+            let ty = |a: u64| property::for_in_type(a, object::array_len(a)).0;
+            assert_eq!(ty(first), first, "no entry");
+            let (second, k) = enumerate(cx, o);
+            assert!(second != first && ty(second) != second);
+            assert_eq!(k, next);
+        }
+    });
 }

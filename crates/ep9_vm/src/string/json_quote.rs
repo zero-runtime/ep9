@@ -138,10 +138,11 @@ impl JsonText {
     }
 
     /// Appends `text`, one code unit per byte (Latin-1; ASCII in practice).
+    #[inline(always)]
     pub fn push_ascii(&mut self, text: &[u8]) {
         match &mut self.repr {
-            Repr::One(v) => v.extend_from_slice(text),
-            Repr::Two(v) => v.extend(text.iter().map(|&b| u16::from(b))),
+            Repr::One(v) => push_bytes(v, text),
+            Repr::Two(v) => push_wide(v, text),
         }
     }
 
@@ -213,6 +214,82 @@ impl JsonText {
         match &self.repr {
             Repr::One(v) => v.iter().map(|&b| u16::from(b)).collect(),
             Repr::Two(v) => v.clone(),
+        }
+    }
+}
+
+/// Appends `text` to `v`: a short one (the text of a member key, a number, a bracket) with
+/// [`copy_small`], not a call of `memcpy`.
+#[inline(always)]
+fn push_bytes(v: &mut Vec<u8>, text: &[u8]) {
+    let n = text.len();
+    if n > SMALL || v.capacity() - v.len() < n {
+        return push_long(v, text);
+    }
+    let len = v.len();
+    // SAFETY: `v` has room for `n` bytes from `len`, and `text` is a borrow of other memory; the
+    // copy initializes the `n` bytes.
+    unsafe {
+        copy_small(text.as_ptr(), v.as_mut_ptr().add(len), n);
+        v.set_len(len + n);
+    }
+}
+
+/// The least room that a text gets when it grows: most texts are short, so they grow once.
+const ROOM: usize = 256;
+
+/// [`push_bytes`] of a long text, or without room for it.
+#[cold]
+#[inline(never)]
+fn push_long(v: &mut Vec<u8>, text: &[u8]) {
+    v.reserve(text.len().max(ROOM));
+    v.extend_from_slice(text);
+}
+
+/// [`JsonText::push_ascii`] of a two-byte text.
+#[inline(never)]
+fn push_wide(v: &mut Vec<u16>, text: &[u8]) {
+    v.extend(text.iter().map(|&b| u16::from(b)));
+}
+
+/// The longest copy of [`copy_small`].
+pub(crate) const SMALL: usize = 32;
+
+/// Copies the `n` bytes at `s` to `d`, for `n` up to [`SMALL`]: one or two moves of a fixed size,
+/// which may overlap, inline. No byte needs a look, so this is the short form on each target.
+///
+/// # Safety
+/// `n <= SMALL`, `n` bytes at `s` are readable and `n` bytes at `d` writable, and the two do not
+/// overlap.
+#[inline(always)]
+pub(crate) unsafe fn copy_small(s: *const u8, d: *mut u8, n: usize) {
+    /// Copies the first and the last `size_of::<T>()` bytes of the `n` at `s` to `d`.
+    ///
+    /// # Safety
+    /// As [`copy_small`], with `size_of::<T>() <= n`. `T` is an integer or an array of bytes (any
+    /// bytes are a value).
+    #[inline(always)]
+    unsafe fn ends<T: Copy>(s: *const u8, d: *mut u8, n: usize) {
+        let k = n - size_of::<T>();
+        // SAFETY: the caller's bound; unaligned moves inside the `n` bytes.
+        unsafe {
+            let a = s.cast::<T>().read_unaligned();
+            let b = s.add(k).cast::<T>().read_unaligned();
+            d.cast::<T>().write_unaligned(a);
+            d.add(k).cast::<T>().write_unaligned(b);
+        }
+    }
+    debug_assert!(n <= SMALL);
+    // SAFETY: the caller's bound; each arm takes a type of at most `n` bytes and at least half of
+    // `n`, so all `n` bytes are written.
+    unsafe {
+        match n {
+            0 => {}
+            1 => d.write(*s),
+            2..=3 => ends::<u16>(s, d, n),
+            4..=7 => ends::<u32>(s, d, n),
+            8..=15 => ends::<u64>(s, d, n),
+            _ => ends::<[u8; 16]>(s, d, n),
         }
     }
 }
@@ -479,19 +556,52 @@ pub(crate) fn quote_latin1(k: Kernel, src: &[u8], out: &mut JsonText) {
     if k.0 == Path::Scalar {
         return reference(src, out);
     }
-    out.push_ascii(b"\"");
     let n = src.len();
-    match &mut out.repr {
-        Repr::One(v) => chunks(v, n, 0, |from, end, dst| {
-            // SAFETY: `chunks` gives from < end <= n and the reserve of the bound.
-            unsafe { k.run::<L1One>(src, from, end, dst) }
-        }),
-        Repr::Two(v) => chunks(v, n, 0, |from, end, dst| {
-            // SAFETY: as above.
-            unsafe { k.run::<L1Two>(src, from, end, dst) }
-        }),
+    let v = match &mut out.repr {
+        Repr::One(v) => v,
+        Repr::Two(v) => {
+            v.push(0x22);
+            chunks(v, n, 0, |from, end, dst| {
+                // SAFETY: `chunks` gives from < end <= n and the reserve of the bound.
+                unsafe { k.run::<L1Two>(src, from, end, dst) }
+            });
+            v.push(0x22);
+            return;
+        }
     };
-    out.push_ascii(b"\"");
+    // As `chunks`, with the two quotes in the reserve and the `set_len` of the first and of the
+    // last chunk: most strings are one short chunk.
+    let mut i = 0;
+    loop {
+        let end = (i + CHUNK).min(n);
+        let need = (end - i) * GROW + 2 + SLACK;
+        if v.capacity() - v.len() < need {
+            v.reserve(need.max(ROOM));
+        }
+        let mut len = v.len();
+        // SAFETY: the reserve has a quote, `(end - i) * GROW + SLACK` units for the body (it writes
+        // at most `(end - i) * GROW` that count) and a quote behind them. i < end <= n at the call.
+        // The quotes and the body initialize the units up to `len`.
+        unsafe {
+            let base = v.as_mut_ptr();
+            if i == 0 {
+                base.add(len).write(b'"');
+                len += 1;
+            }
+            if i < end {
+                let d = k.run::<L1One>(src, i, end, base.add(len));
+                debug_assert!(d.wrote <= (end - i) * GROW && d.i == end);
+                len += d.wrote;
+            }
+            if end == n {
+                base.add(len).write(b'"');
+                v.set_len(len + 1);
+                return;
+            }
+            v.set_len(len);
+        }
+        i = end;
+    }
 }
 
 /// Appends QuoteJSONString(`src`) of a UTF-16 source to `out`, by the body of `k`.

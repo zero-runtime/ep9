@@ -886,3 +886,36 @@ print('abc'.indexOf(), 'undefined'.indexOf(), 'a1b'.indexOf(1), 'abc'.lastIndexO
         ])
     );
 }
+
+/// `<`, `<=`, `>`, `>=` and `==` on strings by code unit (§7.2.13, §7.2.14): one-byte and two-byte
+/// texts, a rope, a slice, the same text in two cells, and operands that are not both strings (the
+/// general path, with its order of the conversions).
+#[test]
+fn the_relational_operators_order_strings_by_code_unit() {
+    assert_eq!(
+        common::run_both(
+            r#"
+            function ops(a, b) { return [a < b, a <= b, a > b, a >= b, a == b].map(Number).join(''); }
+            function pair(a, b) { return ops(a, b) + ' ' + ops(b, a); }
+            var w = '\u0100', x = 'abcdefghijkl', r = x; r += 'mnop'; r += 'q';
+            print(pair('a', 'b'), pair('a', 'a'), pair('', 'a'), pair('ab', 'a'), pair('B', 'a'));
+            print(pair('abcxef', 'abcdef'), pair('\xff', w), pair('a' + w, 'a\xff'), pair(w + 'a', w + 'b'), pair('\ud83d\ude00', '\uffff'));
+            print(pair(r, x + 'mnopq'), pair(r, x + 'mnoq'), pair(('--' + x + 'mnopq').slice(2), r), pair(r + w, r), pair('10', '9'));
+            print(pair('10', 9), pair('x', 9), pair('', 0), pair('2', 10n), pair(null, 'null'), pair(undefined, 'a'));
+            var log = [], o = function (n, v) { return { valueOf: function () { log.push(n); return v; } }; };
+            print(ops(o('l', 'a'), o('r', 'b')), log.join(''), ops(o('l', 'b'), 'a'), ops('a', o('r', 'a')));
+            try { 'a' < Symbol(); } catch (e) { print(e.name + ': ' + e.message); }
+            print(['b', 'a', w, 'ab', '', '\xe9', 'B'].sort(function (p, q) { return p < q ? -1 : p > q ? 1 : 0; }).map(escape).join());
+            "#
+        ),
+        lines(&[
+            "11000 00110 01011 01011 11000 00110 00110 11000 11000 00110",
+            "00110 11000 11000 00110 00110 11000 11000 00110 11000 00110",
+            "01011 01011 11000 00110 01011 01011 00110 11000 11000 00110",
+            "00110 11000 00000 00000 01011 01011 11000 00110 00000 00000 00000 00000",
+            "11000 lrlrlrlr 00110 01011",
+            "TypeError: Cannot convert a Symbol value to a number",
+            ",B,a,ab,b,%E9,%u0100",
+        ])
+    );
+}
