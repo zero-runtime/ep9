@@ -179,7 +179,7 @@ fn the_glue_caches_retain_live_entries_and_sweep_dead_ones() {
     );
     core::hint::black_box(p);
     // Dead pattern strings are swept from the glue on major GC (never left dangling).
-    // Insert 32 ephemeral patterns into the 256-slot direct-mapped glue table while keeping all
+    // Insert 32 ephemeral patterns into the direct-mapped glue table while keeping all
     // 32 rooted on the stack inside `below_a_pad` so no mid-loop minor GC sweeps them early, and
     // assert >= 16 distinct slots (P(< 16) < 10^-18 under SipHash) before scrubbing & collecting.
     below_a_pad(|| {
@@ -477,13 +477,15 @@ fn spans_up_to_four_stay_in_place() {
             assert_eq!(m.clone(), m, "{p}");
         }
     });
-    let four = [Some((0, 1)), None, Some((1, 2)), Some((2, 3))];
-    let five = [Some((0, 1)), None, Some((1, 2)), Some((2, 3)), Some((3, 4))];
-    assert!(matches!(Spans::of(&four), Spans::Inline(4, _)));
+    // The words of the engine: one negative word is enough for "took no part".
+    let four = [0, 1, -1, 7, 1, 2, 2, 3];
+    let five = [0, 1, 5, -1, 1, 2, 2, 3, 3, 4];
+    assert!(matches!(Spans::of(&four), Spans::Inline(8, _)));
     assert!(matches!(Spans::of(&five), Spans::Heap(_)));
-    assert_eq!(&*Spans::of(&four), &four[..]);
-    assert_eq!(&*Spans::of(&five), &five[..]);
-    assert_eq!(&*Spans::default(), &[][..]);
+    assert_eq!(Spans::of(&four).words(), [0, 1, -1, -1, 1, 2, 2, 3]);
+    assert_eq!(Spans::of(&five).words(), [0, 1, -1, -1, 1, 2, 2, 3, 3, 4]);
+    assert_eq!((Spans::of(&five).len(), Spans::of(&five).get(5)), (5, None));
+    assert_eq!(Spans::default().words(), [0i32; 0]);
 }
 
 #[test]
@@ -609,4 +611,95 @@ fn a_batch_is_the_global_loop() {
             assert_eq!(got, want, "/{p}/{f}");
         }
     });
+}
+
+/// An interrupt in a batch: the callback runs once and the matches are the same; a termination ends
+/// it with an error, with nothing found before it.
+#[test]
+fn a_batch_answers_an_interrupt() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    let mut iso = isolate(config(Dispatch::DEFAULT, false));
+    let batch = |iso: &mut Isolate| {
+        let mut b = MatchBatch::new();
+        let end = iso.with_cx(|cx| {
+            let proto = cx.new_object().value();
+            let r = re(cx, proto, "a", "g");
+            let s = cx.new_string(&"ab".repeat(100))?;
+            cx.regexp_exec_batch(r, s, 0, &mut b)
+        });
+        let spans: Vec<_> = (0..b.len()).map(|m| b.whole(m)).collect();
+        (end.ok(), spans)
+    };
+    let want = (
+        Some(BatchEnd::More(127)),
+        (0..64).map(|i| (2 * i, 2 * i + 1)).collect::<Vec<_>>(),
+    );
+    assert_eq!(batch(&mut iso), want);
+    let ran = Arc::new(AtomicU32::new(0));
+    let count = Arc::clone(&ran);
+    iso.interrupt_handle().request(Box::new(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+    }));
+    assert_eq!(batch(&mut iso), want);
+    assert_eq!(ran.load(Ordering::SeqCst), 1);
+    iso.terminate_handle().terminate();
+    assert_eq!(batch(&mut iso), (None, Vec::new()));
+}
+
+/// RegExp objects of one pattern string and flag set share their slots cell, so one program entry
+/// too: also across a GC while one of them lives; not with the fast paths off, and not after
+/// `compile` or the end of the legacy features of one of them.
+#[test]
+fn one_pattern_has_one_slots_cell() {
+    use crate::regexp::{ProgramTable, slot};
+    let mut iso = isolate(config(Dispatch::DEFAULT, false));
+    let p = crate::object::new_string(&iso.rt, "a(b)");
+    let make = |iso: &mut Isolate, f: &str| -> u64 {
+        iso.with_cx(|cx| {
+            let p: Local<'_> = Local::from_bits(p);
+            let (proto, f) = (cx.new_object(), cx.new_string(f)?);
+            Ok(cx
+                .regexp_create(proto, p.as_string().unwrap(), f)?
+                .value()
+                .bits())
+        })
+        .unwrap()
+    };
+    let entry = |r: u64| ProgramTable::index_of(r).unwrap();
+    let live = |iso: &Isolate| iso.rt.regexp_programs.live();
+    let a = make(&mut iso, "g");
+    let b = make(&mut iso, "g");
+    assert_eq!((entry(a), live(&iso)), (entry(b), 1));
+    let c = make(&mut iso, "i");
+    assert_ne!(entry(a), entry(c), "other flags");
+    for minor in [true, false] {
+        if minor {
+            iso.rt.heap.collect_minor();
+        } else {
+            iso.collect_garbage();
+        }
+        let d = make(&mut iso, "g");
+        assert_eq!((entry(d), live(&iso)), (entry(a), 2), "minor={minor}");
+    }
+    // The legacy bit of one object only: a new cell, a new entry, one program.
+    crate::regexp::disable_legacy_features(&iso.rt, b);
+    let bit =
+        |r: u64| crate::frame::int32_of(crate::object::slot_get(r, slot::RECORD)) & slot::LEGACY;
+    assert_eq!((bit(a), bit(b)), (slot::LEGACY, 0));
+    assert_ne!(entry(a), entry(b));
+    let own = entry(b);
+    crate::regexp::disable_legacy_features(&iso.rt, b);
+    assert_eq!(entry(b), own, "nothing to do the second time");
+    let n = iso.rt.regexp_programs.compiles();
+    iso.with_cx(|cx| {
+        cx.set_human_fast_paths(false);
+        Ok(())
+    })
+    .unwrap();
+    let e = make(&mut iso, "g");
+    assert_ne!(entry(e), entry(a), "the fast paths off");
+    assert_eq!(iso.rt.regexp_programs.compiles(), n, "one program");
+    core::hint::black_box((a, b, c, e, p));
+    iso.verify_heap().unwrap();
 }

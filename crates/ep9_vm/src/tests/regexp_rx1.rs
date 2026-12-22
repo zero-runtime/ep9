@@ -664,6 +664,22 @@ fn too_large_text() {
         ]
     });
     assert_eq!(out, [want.clone(), want.clone(), want]);
+    // A long text of more than a few different characters needs no code, as V8's atoms.
+    let p = "abc".repeat(40_000);
+    let out = with_cx(|cx, rt| {
+        let r = create(cx, rt, &p, "").expect("compiles");
+        let s = units(&format!("x{p}"));
+        let sticky = create(cx, rt, &p, "y").expect("compiles");
+        let y = exec_text(cx, rt, sticky, &units("b"));
+        [
+            exec_text(cx, rt, r, &units("b")),
+            exec_text(cx, rt, r, &s),
+            y,
+        ]
+    });
+    let y =
+        format!("SyntaxError: Invalid regular expression: /{p}/y: Regular expression too large");
+    assert_eq!(out, ["null".to_owned(), "1-120001".to_owned(), y]);
     // 30,000 fit.
     let out = with_cx(|cx, rt| {
         let r = create(cx, rt, &"a".repeat(30_000), "").expect("compiles");

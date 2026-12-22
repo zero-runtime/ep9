@@ -38,8 +38,8 @@ use crate::string::{self, JsStr};
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MatchRecord {
     captures: regexp::Spans,
-    /// `[[GroupName]]` of group `i` at `i - 1`; empty if no group has a name.
-    names: Names,
+    /// `[[GroupName]]` of group `i` at `i - 1`; `None` if no group has a name.
+    names: Option<Names>,
 }
 
 impl MatchRecord {
@@ -61,20 +61,20 @@ impl MatchRecord {
     /// The span of capture `i` (0 = the whole match), or `None` if it did not take part or
     /// `i` > [`MatchRecord::group_count`].
     pub fn get(&self, i: usize) -> Option<(usize, usize)> {
-        self.captures.get(i).copied().flatten()
+        self.captures.get(i)
     }
 
     /// True if a group of the pattern has a name (`(?<name>...)`): the match result then has
     /// a `groups` object (§22.2.7.2 step 29).
     pub fn has_group_names(&self) -> bool {
-        !self.names.is_empty()
+        self.names.is_some()
     }
 
     /// The `[[GroupName]]` of capture group `i` (1 = the first group) as UTF-16 code units, or
     /// `None` for an unnamed group, `i` = 0 or `i` > [`MatchRecord::group_count`]. With
     /// duplicate named groups (`(?<a>x)|(?<a>y)`) several groups have the same name.
     pub fn group_name(&self, i: usize) -> Option<&[u16]> {
-        let n = self.names.get(i.checked_sub(1)?)?;
+        let n = self.names.as_ref()?.get(i.checked_sub(1)?)?;
         n.as_deref()
     }
 }
@@ -313,7 +313,7 @@ impl<'s> Cx<'s> {
         }
         let s = s.into().bits();
         let indices = indices.map(|v| v.bits());
-        Ok(regexp::match_array(self.rt(), s, &m.captures, indices).map(Self::local))
+        Ok(regexp::match_array(self.rt(), s, m.captures.words(), indices).map(Self::local))
     }
 }
 
@@ -406,9 +406,9 @@ pub struct LastMatch {
 /// value for all batches of a loop.
 #[derive(Clone, Debug, Default)]
 pub struct MatchBatch {
-    /// `width` words per match: start and end of the whole match, then of each group;
-    /// `u32::MAX` for a group that took no part.
-    spans: Vec<u32>,
+    /// `width` words per match: start and end of the whole match, then of each group; a
+    /// negative word for a group that took no part.
+    spans: Vec<i32>,
     width: usize,
     named: bool,
 }
@@ -444,6 +444,7 @@ impl MatchBatch {
     }
 
     /// The span of the whole match `m`. Panics if `m` >= [`MatchBatch::len`].
+    #[inline]
     pub fn whole(&self, m: usize) -> (usize, usize) {
         let at = m * self.width;
         (self.spans[at] as usize, self.spans[at + 1] as usize)
@@ -451,10 +452,14 @@ impl MatchBatch {
 
     /// The span of group `g` of match `m` (0 = the whole match), or `None` if it took no part
     /// or `g` > [`MatchBatch::group_count`]. Panics if `m` >= [`MatchBatch::len`].
+    #[inline]
     pub fn get(&self, m: usize, g: usize) -> Option<(usize, usize)> {
-        let one = &self.spans[m * self.width..(m + 1) * self.width];
-        let (s, e) = (*one.get(2 * g)?, *one.get(2 * g + 1)?);
-        (s != u32::MAX && e != u32::MAX).then_some((s as usize, e as usize))
+        ep9_regexp::span_at(&self.spans[m * self.width..(m + 1) * self.width], g)
+    }
+
+    /// The spans of the last match, 2 words per group (empty for an empty batch).
+    pub(crate) fn last_words(&self) -> &[i32] {
+        &self.spans[self.spans.len().saturating_sub(self.width)..]
     }
 
     pub(crate) fn clear(&mut self) {
@@ -463,13 +468,12 @@ impl MatchBatch {
         self.named = false;
     }
 
-    pub(crate) fn push(&mut self, caps: &[Option<(usize, usize)>], named: bool) {
-        self.width = 2 * caps.len();
+    /// Adds the match with the spans `regs` (2 words per group).
+    #[inline]
+    pub(crate) fn push(&mut self, regs: &[i32], named: bool) {
+        self.width = regs.len();
         self.named = named;
-        for c in caps {
-            let (s, e) = c.map_or((u32::MAX, u32::MAX), |(s, e)| (s as u32, e as u32));
-            self.spans.extend([s, e]);
-        }
+        self.spans.extend_from_slice(regs);
     }
 }
 

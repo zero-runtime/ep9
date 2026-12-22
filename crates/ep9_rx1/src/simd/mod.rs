@@ -4,7 +4,8 @@
 //! ```text
 //!  table   leaf scanners (u8 and u16)                    bodies (+ scalar twin)
 //!  rx1     find_char, find_char_and, find_char_or_char,  swar sse2 ssse3 avx2 neon simd128
-//!          find_bit_in_table, find_gt_or_not_bit_in_table
+//!          find_bit_in_table, find_gt_or_not_bit_in_table,
+//!          find_pair, find_in_set, find_in_sets
 //!
 //!  test    x86-64   is_x86_feature_detected!("avx2"), ("ssse3"), ("sse2")
 //!          aarch64  is_aarch64_feature_detected!("neon") (little-endian targets)
@@ -1105,5 +1106,157 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// `find_in_set` and `find_in_sets` against [`scan::UnitSet::has`]: every body, all lengths
+    /// 0..=130, random sets with few, half and most of the units, and the three forms above 256.
+    #[test]
+    fn twin_sets() {
+        let mut r = Rng(0x5E75);
+        let set = |r: &mut Rng| {
+            let mut low = [0u8; 32];
+            let (a, b) = (r.next(), r.below(4));
+            for (i, byte) in low.iter_mut().enumerate() {
+                let (x, y) = (r.next() as u8, r.next() as u8);
+                *byte = match b {
+                    0 => u8::from(i == (a % 32) as usize) << (a >> 61),
+                    1 => x & y,
+                    2 => x,
+                    _ => x | y,
+                };
+            }
+            let (above_mask, above) = [(0, 0), (0, 1), (0xFF00, 0x2000)][r.below(3)];
+            scan::UnitSet {
+                low,
+                above_mask,
+                above,
+            }
+        };
+        for p in bodies_under_test() {
+            let name = p.body().name();
+            for n in 0..=if cfg!(miri) { 40 } else { 130usize } {
+                for _ in 0..if cfg!(miri) { 2 } else { 24 } {
+                    let (a, b) = (set(&mut r), set(&mut r));
+                    // Mostly units that are not in the set, so a hit is anywhere.
+                    let mut units = |s: &scan::UnitSet, wide: bool| -> Vec<u16> {
+                        let rare = r.below(n + 2);
+                        (0..n)
+                            .map(|_| {
+                                let mut c = 0;
+                                for _ in 0..=rare.min(20) {
+                                    c = match r.below(if wide { 4 } else { 1 }) {
+                                        0 => r.below(256),
+                                        1 => 0x2000 + r.below(256),
+                                        2 => 0x100 + r.below(0x300),
+                                        _ => r.below(0x1_0000),
+                                    } as u16;
+                                    if !s.has(u32::from(c)) {
+                                        break;
+                                    }
+                                }
+                                c
+                            })
+                            .collect()
+                    };
+                    let has = |s: &scan::UnitSet, c: u16| s.has(u32::from(c));
+                    for wide in [false, true] {
+                        let (x, y) = (units(&a, wide), units(&b, wide));
+                        let one = x.iter().position(|&c| has(&a, c));
+                        let two = (0..n).find(|&i| has(&a, x[i]) && has(&b, y[i]));
+                        assert_eq!(scan::find_in_set_u16_with(p, &x, &a), one, "{name} {x:?}");
+                        assert_eq!(
+                            scan::find_in_sets_u16_with(p, &x, &y, &a, &b),
+                            two,
+                            "{name} {x:?} {y:?}"
+                        );
+                        if !wide {
+                            let bytes = |v: &[u16]| v.iter().map(|&c| c as u8).collect::<Vec<_>>();
+                            let (x, y) = (bytes(&x), bytes(&y));
+                            assert_eq!(scan::find_in_set_u8_with(p, &x, &a), one, "{name} {x:?}");
+                            assert_eq!(
+                                scan::find_in_sets_u8_with(p, &x, &y, &a, &b),
+                                two,
+                                "{name} {x:?} {y:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        // Each unit alone, at each lane of the first vector.
+        let s = set(&mut r);
+        for p in bodies_under_test() {
+            for c in 0..=0x2200u16 {
+                let mut v = vec![c; 35];
+                let hit = s.has(u32::from(c)).then_some(0);
+                assert_eq!(scan::find_in_set_u16_with(p, &v, &s), hit, "{c:#x}");
+                if let Ok(c) = u8::try_from(c) {
+                    let v = vec![c; 35];
+                    assert_eq!(scan::find_in_set_u8_with(p, &v, &s), hit, "{c:#x}");
+                }
+                v.clear();
+            }
+        }
+    }
+
+    /// `find_pair` against the scalar body: every body, all lengths 0..=130, near misses (one of
+    /// the two units) at every place, a hit at every place and none.
+    #[test]
+    fn twin_pair() {
+        for p in bodies_under_test() {
+            let name = p.body().name();
+            let max = if cfg!(miri) { 40 } else { 130 };
+            for n in 0..=max {
+                let mut a = vec![0x2Eu8; n];
+                let mut b = vec![0x2Eu8; n];
+                // Near misses: `a` alone at even places, `b` alone at odd places.
+                for i in 0..n {
+                    if i % 2 == 0 {
+                        a[i] = 0xE9;
+                    } else {
+                        b[i] = 0x7F;
+                    }
+                }
+                let wide =
+                    |v: &[u8]| -> Vec<u16> { v.iter().map(|&x| 0x100 + u16::from(x)).collect() };
+                assert_eq!(
+                    scan::find_pair_u8_with(p, &a, &b, 0xE9, 0x7F),
+                    None,
+                    "{name} {n}"
+                );
+                assert_eq!(
+                    scan::find_pair_u16_with(p, &wide(&a), &wide(&b), 0x1E9, 0x17F),
+                    None,
+                    "{name} {n}"
+                );
+                for hit in 0..n {
+                    let (mut a, mut b) = (a.clone(), b.clone());
+                    // A second hit at the end: the first one counts.
+                    for at in [hit, n - 1] {
+                        (a[at], b[at]) = (0xE9, 0x7F);
+                    }
+                    assert_eq!(
+                        scan::find_pair_u8_with(p, &a, &b, 0xE9, 0x7F),
+                        Some(hit),
+                        "{name} {n}"
+                    );
+                    let (a, b) = (wide(&a), wide(&b));
+                    assert_eq!(
+                        scan::find_pair_u16_with(p, &a, &b, 0x1E9, 0x17F),
+                        Some(hit),
+                        "{name} {n}"
+                    );
+                    // Only the low byte matches: no hit.
+                    assert_eq!(scan::find_pair_u16_with(p, &a, &b, 0xE9, 0x7F), None);
+                }
+            }
+        }
+        // The entry points: the views of one subject.
+        let s = b"xaxbxxxxxxxxxxxxxxxxab";
+        assert_eq!(scan::find_pair_u8(s, 1, b'a', b'b'), Some(20));
+        assert_eq!(scan::find_pair_u8(s, 2, b'a', b'b'), Some(1));
+        assert_eq!(scan::find_pair_u8(s, 22, b'x', b'b'), None);
+        assert_eq!(scan::find_pair_u8(s, 40, b'x', b'b'), None);
+        assert_eq!(scan::find_pair_u8(s, 21, b'x', b'b'), Some(0));
     }
 }

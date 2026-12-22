@@ -66,6 +66,7 @@ impl BytecodeWriter {
 
     /// Starts a bytecode (V8 `EmitBytecode`): its bytes, zero but the code byte. Returns its
     /// place.
+    #[inline(always)]
     pub(crate) fn begin(&mut self, bc: Bytecode) -> usize {
         let pc = self.pc();
         self.buffer.resize(pc + bc.size(), 0);
@@ -77,6 +78,7 @@ impl BytecodeWriter {
     }
 
     /// Writes `value` as type `ty` at the absolute byte offset `at`.
+    #[inline(always)]
     pub(crate) fn put(&mut self, at: usize, ty: OperandType, value: i64) {
         match ty.size() {
             1 => {
@@ -255,7 +257,9 @@ impl BytecodeGenerator {
     }
 
     /// V8 `BytecodeWriter::Emit<bytecode>(args...)` with the generator's label rule: a
-    /// `None` target is the backtrack label.
+    /// `None` target is the backtrack label. (Inline: each caller names its bytecode, so the
+    /// operand places and types are constants there.)
+    #[inline(always)]
     fn emit(&mut self, bc: Bytecode, args: &[Arg<'_>]) {
         let ops = bc.operands();
         debug_assert_eq!(ops.len(), args.len(), "{}", bc.name());

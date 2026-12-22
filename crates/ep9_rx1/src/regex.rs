@@ -15,6 +15,7 @@
 //!                only if the bound can reach MAX_REGISTER (TooLarge shows here);
 //!                the Regex keeps only the parse
 //! exec         start > length                 -> NoMatch
+//!              plain text (atom.rs)           -> a text search, no code
 //!              first exec of this form        -> compile (this form) and assemble:
 //!                the subject is the frequency sample (128 units from the middle),
 //!                position_from_end from the tree, peephole on, debug verify; kept per form
@@ -29,12 +30,14 @@
 
 use std::cell::OnceCell;
 
+use crate::atom::Atom;
 use crate::bytecode::Code;
 use crate::compiler::{
     AssembleOptions, CompileOptions, FrequencyCollator, QuickCheckFilters, compile,
 };
 use crate::error::Error;
 use crate::flags::Flags;
+use crate::interpreter::decode::{Ops, decode};
 use crate::interpreter::{self, BacktrackStack, Limits, Outcome};
 use crate::parser::Pattern;
 
@@ -92,6 +95,8 @@ impl Scratch {
 #[derive(Debug)]
 struct Built {
     code: Code,
+    /// The decoded form of `code`: what runs.
+    ops: Ops,
     /// The one-byte filters (V8 `ComputeQuickCheckFilters`; empty for two-byte code).
     filters: QuickCheckFilters,
 }
@@ -107,6 +112,8 @@ pub struct Regex {
     pattern: Pattern,
     flags: Flags,
     source_length: usize,
+    /// The text of a pattern of plain text: it runs with no code.
+    atom: Option<Atom>,
     /// `[one-byte, two-byte]`.
     code: [OnceCell<Result<Built, Error>>; 2],
 }
@@ -131,6 +138,7 @@ impl Regex {
             )?;
         }
         Ok(Regex {
+            atom: Atom::of(&pattern, flags),
             pattern,
             flags,
             source_length: source.len(),
@@ -156,12 +164,16 @@ impl Regex {
         self.flags
     }
 
-    /// True when the code of this form is made (test and probe use).
+    /// True when an exec of this form does not make code first: the code is made, or the
+    /// pattern is plain text and needs none. Making code recurses; an exec of made code and a
+    /// text search do not.
+    #[inline]
     #[must_use]
     pub fn has_code(&self, one_byte: bool) -> bool {
-        self.code[if one_byte { ONE_BYTE } else { TWO_BYTE }]
-            .get()
-            .is_some()
+        self.atom.is_some()
+            || self.code[if one_byte { ONE_BYTE } else { TWO_BYTE }]
+                .get()
+                .is_some()
     }
 
     /// The code of one form, if made and valid (test and probe use).
@@ -193,7 +205,8 @@ impl Regex {
         self.exec_with(subject, start, out, scratch, poll, true)
     }
 
-    /// [`Regex::exec`], with the quick check filters on or off (the test of the filters).
+    /// [`Regex::exec`], with the ways around the interpreter (the text search, the quick check
+    /// filters) on or off: the tests compare the two.
     pub(crate) fn exec_with(
         &self,
         subject: Subject<'_>,
@@ -201,13 +214,66 @@ impl Regex {
         out: &mut Vec<Option<(usize, usize)>>,
         scratch: &mut Scratch,
         poll: &mut dyn FnMut() -> bool,
-        quick_check: bool,
+        shortcuts: bool,
     ) -> Outcome {
         out.clear();
+        let mut registers = std::mem::take(&mut scratch.registers);
+        let outcome = self.run(subject, start, &mut registers, scratch, poll, shortcuts);
+        if outcome == Outcome::Match {
+            out.extend(
+                registers
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&[s, e]| (s >= 0 && e >= 0).then_some((s as usize, e as usize))),
+            );
+        }
+        scratch.registers = registers;
+        outcome
+    }
+
+    /// [`Regex::exec`] with the spans left in the registers of the interpreter: on
+    /// [`Outcome::Match`], `registers` holds 2 words per group, the start and the end (a
+    /// negative word: the group took no part), and nothing after them. On any other outcome
+    /// `registers` is unspecified.
+    ///
+    /// # Panics
+    ///
+    /// As [`Regex::exec`].
+    #[inline]
+    pub fn exec_registers(
+        &self,
+        subject: Subject<'_>,
+        start: usize,
+        registers: &mut Vec<i32>,
+        scratch: &mut Scratch,
+        poll: &mut dyn FnMut() -> bool,
+    ) -> Outcome {
+        self.run(subject, start, registers, scratch, poll, true)
+    }
+
+    fn run(
+        &self,
+        subject: Subject<'_>,
+        start: usize,
+        registers: &mut Vec<i32>,
+        scratch: &mut Scratch,
+        poll: &mut dyn FnMut() -> bool,
+        shortcuts: bool,
+    ) -> Outcome {
         assert!(
             subject.len() < i32::MAX as usize,
             "a subject shorter than i32::MAX units"
         );
+        if let Some(atom) = &self.atom
+            && shortcuts
+            && start <= subject.len()
+        {
+            return match subject {
+                Subject::Latin1(units) => atom.exec_u8(units, start, registers, poll),
+                Subject::Utf16(units) => atom.exec_u16(units, start, registers, poll),
+            };
+        }
         // An exec that ends before the interpreter still polls once (the Backend contract).
         let mut early = |outcome| {
             if poll() {
@@ -224,15 +290,15 @@ impl Regex {
             Err(_) => return early(Outcome::TooLarge),
         };
         if let Subject::Latin1(units) = subject
-            && quick_check
+            && shortcuts
             && quick_check_rejects(&built.filters, units, start)
         {
             return early(Outcome::NoMatch);
         }
-        let Scratch { registers, stack } = scratch;
+        let stack = &mut scratch.stack;
         let outcome = match subject {
-            Subject::Latin1(units) => interpreter::run(
-                &built.code,
+            Subject::Latin1(units) => interpreter::run_ops(
+                &built.ops,
                 units,
                 start,
                 registers,
@@ -240,8 +306,8 @@ impl Regex {
                 Limits::default(),
                 poll,
             ),
-            Subject::Utf16(units) => interpreter::run(
-                &built.code,
+            Subject::Utf16(units) => interpreter::run_ops(
+                &built.ops,
                 units,
                 start,
                 registers,
@@ -251,17 +317,8 @@ impl Regex {
             ),
         };
         stack.trim();
-        if outcome == Outcome::Match {
-            // V8 CopyToOutputRegisters: the first 2 * (captures + 1) registers.
-            let groups = self.capture_count() + 1;
-            out.extend(
-                registers[..2 * groups]
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .map(|&[s, e]| (s >= 0 && e >= 0).then_some((s as usize, e as usize))),
-            );
-        }
+        // V8 CopyToOutputRegisters: the first 2 * (captures + 1) registers.
+        registers.truncate(2 * (self.capture_count() + 1));
         outcome
     }
 
@@ -294,7 +351,8 @@ impl Regex {
         } else {
             QuickCheckFilters::default()
         };
-        Ok(Built { code, filters })
+        let ops = decode(&code);
+        Ok(Built { code, ops, filters })
     }
 }
 

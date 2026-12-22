@@ -20,11 +20,10 @@
 //! reaches is kept after the fused bytecode (with every bytecode after it in the sequence),
 //! and every jump target is moved by the size change before it.
 
-use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use super::generator::BytecodeWriter;
-use super::{BIT_TABLE_BYTES, Bytecode, OperandType};
+use super::{BIT_TABLE_BYTES, BYTECODE_ALIGNMENT, Bytecode, OperandType};
 
 /// An operand: its offset in its bytecode and its type (V8 `OpInfo`).
 #[derive(Clone, Copy, Debug)]
@@ -96,6 +95,8 @@ impl SeqNode {
 /// V8 `BytecodePeepholeSequences`: the trie (node 0 is the root).
 struct Sequences {
     nodes: Vec<SeqNode>,
+    /// The bytecodes that start a sequence, one bit each.
+    starts: u128,
 }
 
 impl Sequences {
@@ -219,6 +220,7 @@ impl Sequences {
         use Bytecode as B;
         let mut s = Sequences {
             nodes: vec![SeqNode::default()],
+            starts: 0,
         };
         let root = 0;
 
@@ -587,9 +589,14 @@ impl Sequences {
             s.emit_offset_after_sequence(n, op(t, "fallthrough_jump_target"));
         }
 
+        for &(bc, _) in &s.nodes[root].children {
+            s.starts |= 1 << bc as u8;
+        }
         s
     }
 }
+
+const _: () = assert!(Bytecode::ALL.len() <= u128::BITS as usize);
 
 static SEQUENCES: LazyLock<Sequences> = LazyLock::new(Sequences::standard);
 
@@ -609,9 +616,11 @@ fn argument_value(bytecode: &[u8], at: usize, length: usize) -> i64 {
 }
 
 /// Longest peephole sequence matching `bytecode` starting at `start_pc` (node index in
-/// [`SEQUENCES`]), or `None` if no sequence matches.
-fn find_sequence(bytecode: &[u8], start_pc: usize) -> Option<usize> {
-    let seqs = &*SEQUENCES;
+/// `seqs`), or `None` if no sequence matches.
+fn find_sequence(seqs: &Sequences, bytecode: &[u8], start_pc: usize) -> Option<usize> {
+    if (seqs.starts >> bytecode[start_pc]) & 1 == 0 {
+        return None;
+    }
     let mut node = 0;
     let mut valid_seq_end = None;
     let mut current_pc = start_pc;
@@ -634,40 +643,40 @@ fn find_sequence(bytecode: &[u8], start_pc: usize) -> Option<usize> {
 
 /// V8 `BytecodePeephole`.
 struct Peephole<'a> {
+    seqs: &'static Sequences,
     src: &'a BytecodeWriter,
     dst: BytecodeWriter,
-    /// How many jumps go to each target (old offsets).
-    jump_usage_counts: BTreeMap<usize, i32>,
-    /// From each old offset on (the key), the delta to the new offset.
-    jump_destination_fixups: BTreeMap<i64, i64>,
+    /// How many jumps go to each 4-byte block (old offsets; V8 has a map).
+    jump_usage_counts: Vec<u32>,
+    /// From each old offset on (the key), the delta to the new offset. Sorted: the pass goes
+    /// forward, so each new key is above the others (V8 has a map).
+    jump_destination_fixups: Vec<(i64, i64)>,
     /// The first old place not yet copied.
     next_src_pc_to_emit: usize,
 }
 
 impl<'a> Peephole<'a> {
-    fn new(src: &'a BytecodeWriter) -> Peephole<'a> {
-        let mut jump_usage_counts = BTreeMap::new();
+    fn new(seqs: &'static Sequences, src: &'a BytecodeWriter) -> Peephole<'a> {
+        let mut jump_usage_counts = vec![0; src.pc() / BYTECODE_ALIGNMENT];
         for &(_, target) in &src.jump_edges {
-            *jump_usage_counts.entry(target).or_insert(0) += 1;
+            jump_usage_counts[target / BYTECODE_ALIGNMENT] += 1;
         }
-        // Sentinels at both ends.
-        let mut jump_destination_fixups = BTreeMap::new();
-        jump_destination_fixups.insert(-1, 0);
-        jump_destination_fixups.insert(src.pc() as i64, 0);
         Peephole {
+            seqs,
             src,
             dst: BytecodeWriter::with_capacity(src.buffer.len(), src.jump_edges.len()),
             jump_usage_counts,
-            jump_destination_fixups,
+            // A sentinel before the first place.
+            jump_destination_fixups: vec![(-1, 0)],
             next_src_pc_to_emit: 0,
         }
     }
 
     /// V8 `TryOptimizeSequence`: the length replaced at `start_pc` (0 for none).
     fn try_optimize_sequence(&mut self, start_pc: usize) -> usize {
-        match find_sequence(&self.src.buffer, start_pc) {
+        match find_sequence(self.seqs, &self.src.buffer, start_pc) {
             Some(end) => {
-                let last_node = &SEQUENCES.nodes[end];
+                let last_node = &self.seqs.nodes[end];
                 self.emit_optimization(start_pc, last_node);
                 last_node.sequence_length()
             }
@@ -692,11 +701,7 @@ impl<'a> Peephole<'a> {
 
         // The jumps from inside the sequence go away; the fused bytecode adds its own.
         for &(_, target) in src.edges_in(start_pc..seq_end) {
-            let count = self
-                .jump_usage_counts
-                .get_mut(&target)
-                .expect("a counted target");
-            *count -= 1;
+            self.jump_usage_counts[target / BYTECODE_ALIGNMENT] -= 1;
         }
 
         let optimized_start_pc = self.dst.pc();
@@ -721,7 +726,7 @@ impl<'a> Peephole<'a> {
                         OperandType::JumpTarget => {
                             let target = argument_value(&src.buffer, from, src_len);
                             let target = usize::try_from(target).expect("a jump target");
-                            *self.jump_usage_counts.entry(target).or_insert(0) += 1;
+                            self.jump_usage_counts[target / BYTECODE_ALIGNMENT] += 1;
                             self.dst.put_jump(at, target);
                         }
                         ty => {
@@ -751,13 +756,13 @@ impl<'a> Peephole<'a> {
         let mut fixup_length = bc.size() as i64 - sequence_length as i64;
 
         // A jump from outside into the old sequence keeps the bytecodes from its target on.
-        let candidate = self
-            .jump_usage_counts
-            .range(start_pc + 1..)
-            .find(|&(_, &count)| count != 0)
-            .map(|(&target, _)| target);
+        let inside = start_pc / BYTECODE_ALIGNMENT + 1..seq_end / BYTECODE_ALIGNMENT;
+        let candidate = inside
+            .into_iter()
+            .find(|&block| self.jump_usage_counts[block] != 0)
+            .map(|block| block * BYTECODE_ALIGNMENT);
         match candidate {
-            Some(destination) if destination < seq_end => {
+            Some(destination) => {
                 let mut preserve_from = destination;
                 // A jump in the kept part to a place in the sequence before it keeps that
                 // place too.
@@ -787,41 +792,33 @@ impl<'a> Peephole<'a> {
         }
     }
 
-    /// The fixup of the last key before `pos`.
+    /// The fixup of the last key, which is before `pos`.
     fn previous_fixup(&self, pos: i64) -> i64 {
-        *self
-            .jump_destination_fixups
-            .range(..pos)
-            .next_back()
-            .expect("the -1 sentinel")
-            .1
+        let &(key, fixup) = self.jump_destination_fixups.last().expect("the sentinel");
+        debug_assert!(key < pos, "the keys go up");
+        fixup
     }
 
     /// V8 `AddJumpDestinationFixup`.
     fn add_jump_destination_fixup(&mut self, fixup: i64, pos: i64) {
         let previous = self.previous_fixup(pos);
-        self.jump_destination_fixups.insert(pos, previous + fixup);
+        self.jump_destination_fixups.push((pos, previous + fixup));
     }
 
     /// V8 `SetJumpDestinationFixup`.
     fn set_jump_destination_fixup(&mut self, fixup: i64, pos: i64) {
         let previous = self.previous_fixup(pos);
-        self.jump_destination_fixups.entry(pos).or_insert(fixup);
         self.jump_destination_fixups
-            .entry(pos + 1)
-            .or_insert(previous);
+            .extend([(pos, fixup), (pos + 1, previous)]);
     }
 
     /// V8 `FixJumps`.
     fn fix_jumps(&mut self) {
         for i in 0..self.dst.jump_edges.len() {
             let (source, destination) = self.dst.jump_edges[i];
-            let delta = *self
-                .jump_destination_fixups
-                .range(..=destination as i64)
-                .next_back()
-                .expect("the -1 sentinel")
-                .1;
+            let fixups = &self.jump_destination_fixups;
+            let next = fixups.partition_point(|&(key, _)| key <= destination as i64);
+            let delta = fixups[next - 1].1;
             let fixed = usize::try_from(destination as i64 + delta).expect("a new place");
             debug_assert!(fixed < self.dst.pc());
             debug_assert!(
@@ -842,13 +839,14 @@ pub(crate) fn optimize(src: &mut BytecodeWriter) -> Option<BytecodeWriter> {
     if !src.has_advance_cp_and_goto {
         return None;
     }
+    let seqs = &*SEQUENCES;
     let length = src.pc();
     let mut old_pc = 0;
     let first = loop {
         if old_pc >= length {
             return None;
         }
-        if let Some(end_node) = find_sequence(&src.buffer, old_pc) {
+        if let Some(end_node) = find_sequence(seqs, &src.buffer, old_pc) {
             break (old_pc, end_node);
         }
         let bc = Bytecode::from_byte(src.buffer[old_pc]).expect("a valid bytecode");
@@ -856,8 +854,8 @@ pub(crate) fn optimize(src: &mut BytecodeWriter) -> Option<BytecodeWriter> {
     };
 
     src.sort_jump_edges();
-    let mut p = Peephole::new(src);
-    let first_node = &SEQUENCES.nodes[first.1];
+    let mut p = Peephole::new(seqs, src);
+    let first_node = &seqs.nodes[first.1];
     p.emit_optimization(first.0, first_node);
     old_pc = first.0 + first_node.sequence_length();
     while old_pc < length {
