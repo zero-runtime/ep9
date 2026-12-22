@@ -64,7 +64,7 @@ A cite with no mark is M (read in the file).
 
 | Rule | Check | From |
 |---|---|---|
-| 1. Only the loop calls `perform_microtask_checkpoint` | one call site in `crates/ep9_rt/src/turn.rs` (grep in CI); the VM throws when a JS frame is on the stack (`crates/ep9_vm/src/abi/jobs.rs:216-218`) | stage 1 |
+| 1. Only the loop calls `perform_microtask_checkpoint` | one call site in `crates/ep9_rt/src/turn.rs` (grep in CI); the VM throws when a JS frame is on the stack (`crates/ep9_vm/src/abi/jobs.rs:221-223`) | stage 1 |
 | 2. After each callback the nextTick list runs before promise jobs. A throw from a callback, a tick or a job with no `uncaughtException` listener ends the run with status 1: the runtime sets `process.exitCode` to 1 before the `exit` event, and the status is the low 8 bits of `process.exitCode` after that event, so an `exit` listener can change it (node's form); in the `--script` entry turn and for a termination from another thread the status is 1. No tick, job or callback behind it runs (node's form). From stage 3 a listener catches it and the jobs behind it still run [2026-12-17, MVP item W4-4: the `fetch` handler of `Ep9.serve` is an exception. Its throw, its rejected promise or a value that is no Response is answered with a 500 (no answer when the client left first) and reported on stderr. The run goes on, and an `uncaughtException` listener does not get it. A throw of a tick or a job in a request turn follows this rule.] | `ep9_rt` tests T1.2 (a), (b); e2e twins `turn/job_throw_ends_the_run.js`, `turn/callback_throw_ends_the_run.js`, `node/exit_code_after_uncaught.js`, `node/exit_code_after_rejection.js`; the code `crates/ep9_rt/src/turn.rs:209-241` (`failed`, `error_status`); expected output from node 24.22.1 | stage 1; the listener: stage 3 |
 | 3. No `Local`, `Args`, `Rest` or `Value` in `ep9_rt` heap memory, statics or thread-locals | `cargo xtask gc-lint crates/ep9_rt/src`; the debug on-stack check of `Local` | stage 1 |
 | 4. The callback slots of the keep table (`K.cb`, `K.ticks`) are empty when the loop ends. The require cache (`K.cjs`, node's `require.cache`) lives as long as the runtime | test T1.2 (d) | stage 1; the cache: stage 2 |
@@ -90,8 +90,8 @@ A cite with no mark is M (read in the file).
 | [P07] | The host hooks the runtime needs, and which are built | `docs/plan/07-runtime.md:36-48` |
 | [H20] | `Local` is stack-only (R2); part 2 takes appends as a fill; `IsolateConfig` and its pub fields are in the core | `docs/adr/H20-builtin-abi.md:129`, `:89`, `:88` |
 | [H10] | `Global<T>` is the precise root of the embedder and the runtime | `docs/adr/H10-rooting.md:23`, `:32` |
-| [code] | The checkpoint runs promise jobs, ClearKeptObjects and FinalizationRegistry cleanup; a throwing job leaves the rest queued | `crates/ep9_vm/src/abi/jobs.rs:200`, `:210-211` |
-| [code] | `ep9_vm` exports no `Global` type; `ep9_heap` has the handle table | `crates/ep9_vm/src/lib.rs:147-173`; `crates/ep9_heap/src/heap.rs:1294` |
+| [code] | The checkpoint runs promise jobs, ClearKeptObjects and FinalizationRegistry cleanup; a throwing job leaves the rest queued | `crates/ep9_vm/src/abi/jobs.rs:205`, `:215-216` |
+| [code] | `ep9_vm` exports no `Global` type; `ep9_heap` has the handle table | `crates/ep9_vm/src/lib.rs:147-173`; `crates/ep9_heap/src/heap.rs:1319` |
 | [code] | `import.meta` has no host hook | `crates/ep9_vm/src/module.rs:322-333` |
 | [code] | The 2-hook module host sets `text: None`; then a JSON import throws the not-implemented `Error` and a text import a `TypeError`. The 3-hook form exists, and the CLI uses it | `crates/ep9_vm/src/isolate.rs:508`, `:1012-1013`, `:1040-1054`; `crates/ep9_cli/src/run.rs:278-281` |
 | [V8] | The embedder picks the checkpoint policy; `Global`, synthetic modules and `CompileFunction` are embedder API | `E:v8/include/v8-microtask.h:28`; `E:v8/include/v8-persistent-handle.h:353`; `E:v8/include/v8-script.h:371`, `:983` |

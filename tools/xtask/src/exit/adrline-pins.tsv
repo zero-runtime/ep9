@@ -124,7 +124,7 @@ history	H16-ics-and-feedback.md	crates/ep9_facts/src/facts.rs:260-265	| 1 Review
 history	H16-ics-and-feedback.md	`:300-305`	| 1 Reviewer (M4-P0 addendum: the 2026-10-26 rewrite (version) row, IC_LAYOUT 1 -> 2; re-c	d1c350b	^pub struct CloneCase \{$	crates/ep9_facts/src/facts.rs
 history	H16-ics-and-feedback.md	crates/ep9_vm/src/object.rs:347	| 3 Verifier (M4-P2 amendment: the 2026-10-27 CacheIR global-store fill row, P2-ORCH-9)	2dbf2b0	^pub\(crate\) fn wr\(heap\: \&Heap\, c\: CellPtr\, off\: usize\, v\: u64\) \{$
 history	H36-fp-semantics.md	crates/ep9_math/src/exact.rs:745	| 3 Verifier	b34fd01	^    fn soft_fma_sticky_of_shifted_product\(\) \{$
-pin	H23-limits-and-failure-policy.md	crates/ep9_heap/src/heap.rs:113	crates/ep9_heap/src/heap.rs	^    pub near_limit\: Option<fn\(committed\: usize, limit\: usize\) \-> usize>,$	0
+pin	H23-limits-and-failure-policy.md	crates/ep9_heap/src/heap.rs:116	crates/ep9_heap/src/heap.rs	^    pub near_limit\: Option<fn\(committed\: usize, limit\: usize\) \-> usize>,$	0
 # M5-P0 integration fixer (ADRLINE of the M5-P0 merge head): two refs whose line text P0-VM5
 # changed in place (OBJECT_LAYOUT 5 added +32 to the ARRAY row; the IC hit path lost the epoch
 # argument), and one dated record row that keeps the native.rs lines of its commit.
@@ -675,3 +675,5 @@ pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/ops.rs:501	crates/
 pin	H03-ts-runtime-semantics.md	crates/ep9_bytecode/src/unit.rs:37	crates/ep9_bytecode/src/unit.rs	^/// \| 4 \| Runtime ids 	0
 # Wave 1 (2026-12-22): H20 names `get_own_property` by a line number that it had at a3fb67e5c too, for `get_index`.
 pin	H20-builtin-abi.md	crates/ep9_vm/src/property.rs:1788	crates/ep9_vm/src/property.rs	^pub\(crate\) fn get_own_property\(	0
+# Wave 2 (2026-12-22): H09 names `Heap::collect_minor` by a line number that it had at fc368e1b4 too, for another line.
+pin	H09-pages-and-side-metadata.md	crates/ep9_heap/src/heap.rs:995	crates/ep9_heap/src/heap.rs	^    pub fn collect_minor\(&self\) \{$	0
