@@ -12,13 +12,17 @@
 //!                                              promise cache: shapes of the current realm's
 //!                                              %Promise% ([`PromiseCache`])
 //!                                              settling_derived: a mark, not a root ([`js_on_stack`])
+//!                                              home realm: the realm of the derived promises
+//!                                              ([`Derived`])
 //!                                              resuming_await: a mark, no root ([`js_on_stack`])
 //!                                              closure slots: (address, length) -> FunctionInfo
 //!   agent:    the waiter-list agent (`ep9_platform::waiters::Agent`: inbox, [[CanBlock]])
 //!   closures: one FunctionInfo per (behaviour, name, length), boxed, never freed
 //!   tracker:  IsolateConfig::promise_rejection_tracker
 //!
-//! a Promise    SLOT_OBJECT, ObjectClass::Promise, slots [`promise`]
+//! a Promise    SLOT_OBJECT, ObjectClass::Promise, slots [`promise`]: 3
+//! a derived    the same with 6 slots ([`Derived`]): a promise that `then` made. It is its own
+//! promise      reaction, its own jobs and its own reaction on a thenable (SELF-REACTION)
 //! a record     SLOT_OBJECT, ObjectClass::PromiseReaction, null prototype; JS never sees one:
 //!              the state of a pair of resolving functions ([`resolving`]), the state of a
 //!              capability executor ([`executor`]), an entry of the rejected list
@@ -28,6 +32,8 @@
 //!              promise settles it becomes its own job (REACTION-IS-JOB)
 //! a job        such a reaction, or an ELEMENTS list of [`job::COUNT`] (one cell; JS never
 //!              sees one)
+//! an entry     what stands in a reaction list or in the queue: a derived promise, a reaction or
+//!              a job ([`Entry`])
 //! ```
 //!
 //! Every list is a chain of heap records (plan rule 8): no Rust `Vec` or `VecDeque` holds a
@@ -46,33 +52,85 @@ use ep9_heap::{CellPtr, Heap, Tracer};
 
 use crate::abi::{HostFn, ObjectClass, PromiseRejectionTracker};
 use crate::builtins::{self, BuiltinId, IntrinsicId};
-use crate::frame::{NULL, TRUE, UNDEFINED, int32_bits};
+use crate::frame::{NULL, UNDEFINED, int32_bits};
 use crate::kinds::{self as kind, cell_kind};
 use crate::runtime::{Atom, Runtime};
 use crate::unit::FunctionInfo;
 use crate::{object, shape};
 
 /// The internal slots of a Promise object (§27.2.6 table 89).
+///
+/// ```text
+///                  0 FLAGS   1 RESULT   2 REACTIONS          3 NEXT   4 HANDLER    5 ARGUMENT
+///   a promise      state     value      the newest entry
+///   a derived one  + role    value      the newest entry     next     onFulfilled  onRejected   WAIT
+///                                                            entry    handler      argument     a reaction job
+///                                                                     thenable     its `then`   THENABLE
+/// ```
 pub(crate) mod promise {
-    /// `[[PromiseState]]`: an int32, [`PENDING`], [`FULFILLED`] or [`REJECTED`].
-    pub const STATE: usize = 0;
+    /// An int32: the `[[PromiseState]]` in [`STATE_MASK`] ([`PENDING`], [`FULFILLED`] or
+    /// [`REJECTED`]), `[[PromiseIsHandled]]` ([`HANDLED`]), and the role of a derived promise
+    /// ([`ROLE_MASK`]).
+    pub const FLAGS: usize = 0;
     /// `[[PromiseResult]]`.
     pub const RESULT: usize = 1;
-    /// `[[PromiseFulfillReactions]]` and `[[PromiseRejectReactions]]`: the first reaction of
-    /// the chain ([`super::Reaction`]; undefined: none).
+    /// `[[PromiseFulfillReactions]]` and `[[PromiseRejectReactions]]`: the NEWEST entry of the
+    /// chain ([`super::Entry`]; undefined: none). Each entry's NEXT is the one that was added
+    /// before it (V8 `reactions_or_result`, which is reversed too), so an append reads no other
+    /// entry; `settle` turns the chain round.
     pub const REACTIONS: usize = 2;
     /// After a rejection with no handler: the promise's entry in the rejected list (undefined:
     /// none), so a handler unlinks it in O(1). It shares the slot of [`REACTIONS`], which a
     /// settled promise no longer uses (`settle` clears it before it sets this).
     pub const REJECTED_ENTRY: usize = 2;
-    /// The last reaction (undefined: none), for the append.
-    pub const REACTIONS_TAIL: usize = 3;
-    /// `[[PromiseIsHandled]]`: a boolean.
-    pub const IS_HANDLED: usize = 4;
-    pub const COUNT: usize = 5;
+    pub const COUNT: usize = 3;
+    /// A derived promise ([`super::Derived`]): the next entry of the list or of the queue that it
+    /// stands in (undefined: last), the entry [`super::job::NEXT`] of a cell.
+    pub const NEXT: usize = 3;
+    /// A derived promise: see the table.
+    pub const HANDLER: usize = 4;
+    /// A derived promise: see the table.
+    pub const ARGUMENT: usize = 5;
+    pub const DERIVED_COUNT: usize = 6;
+
     pub const PENDING: i32 = 0;
     pub const FULFILLED: i32 = 1;
     pub const REJECTED: i32 = 2;
+    /// The bits of the state in [`FLAGS`].
+    pub const STATE_MASK: i32 = 3;
+    /// `[[PromiseIsHandled]]` in [`FLAGS`].
+    pub const HANDLED: i32 = 1 << 2;
+    /// What a derived promise is for a list or for the queue now, in [`FLAGS`].
+    pub const ROLE_MASK: i32 = 7 << 4;
+    /// In no list and in no queue.
+    pub const NONE: i32 = 0;
+    /// The reaction of a pending promise, in its list. With HANDLER and ARGUMENT undefined it
+    /// only passes that promise's result on.
+    pub const WAIT: i32 = 1 << 4;
+    /// In the queue: NewPromiseReactionJob for the Fulfill half ([`super::job::FULFILL_REACTION`]).
+    pub const FULFILL: i32 = 2 << 4;
+    /// In the queue: the same for the Reject half.
+    pub const REJECT: i32 = 3 << 4;
+    /// In the queue: NewPromiseResolveThenableJob of the promise itself
+    /// ([`super::job::THENABLE`]).
+    pub const THENABLE: i32 = 4 << 4;
+    /// The role of a reaction job.
+    pub(crate) const fn reaction(reject: bool) -> i32 {
+        if reject { REJECT } else { FULFILL }
+    }
+}
+
+/// The slots cell of the promise `p` if it has the cells of a promise with at least `count`
+/// slots: a SLOT_OBJECT of class Promise (so no engine object of `array_buffer.rs`, which has
+/// another class) whose slots word is an ELEMENTS cell of that length. Any Value. An object keeps
+/// its slots cell and the cell its length, so the answer holds while `p` lives. Not a GC point.
+#[inline]
+fn promise_slots(p: u64, count: usize) -> Option<CellPtr> {
+    if object::slot_class(p) != Some(ObjectClass::Promise.id()) {
+        return None;
+    }
+    let s = object::rd(object::cell(p), object::slot_obj::SLOTS);
+    (cell_kind(s) == kind::ELEMENTS.get() && object::list_len(s) >= count).then(|| object::cell(s))
 }
 
 /// The fields of a promise ([`promise`]) behind one check of its cells (PROMISE-DIRECT): a
@@ -87,25 +145,22 @@ pub(crate) struct PromiseFields {
 }
 
 impl PromiseFields {
-    /// The fields of `p`. The direct path needs a SLOT_OBJECT of class Promise (so no engine
-    /// object of `array_buffer.rs`, which has another class) whose slots word is an ELEMENTS
-    /// cell of at least [`promise::COUNT`] entries. An embedder makes such objects too, with
-    /// any slot count and any slot values: for every other `p` each access goes through the
-    /// checked functions of `object.rs`, which panic as before. A promise keeps its slots
-    /// cell, so the check holds while `p` lives. Not a GC point.
+    /// The fields of `p`. The direct path needs the cells of a promise ([`promise_slots`]). An
+    /// embedder makes such objects too, with any slot count and any slot values: for a promise
+    /// with too few slots each access goes through the checked functions of `object.rs`, which
+    /// panic as before. Panics in every build if `p` is no promise: the flags have more than the
+    /// state, so a word of another object (a buffer's table index 5) can look like a settled
+    /// promise. Not a GC point.
     #[inline]
     pub fn of(p: u64) -> PromiseFields {
-        let mut slots = None;
-        if object::slot_class(p) == Some(ObjectClass::Promise.id()) {
-            let s = object::rd(object::cell(p), object::slot_obj::SLOTS);
-            if cell_kind(s) == kind::ELEMENTS.get() && object::list_len(s) >= promise::COUNT {
-                slots = Some(object::cell(s));
-            }
+        let slots = promise_slots(p, promise::COUNT);
+        if slots.is_none() {
+            check_class(p);
         }
         PromiseFields { promise: p, slots }
     }
 
-    /// Field `i`, a constant of [`promise`].
+    /// Field `i`, a constant of [`promise`] below [`promise::COUNT`].
     #[inline(always)]
     pub fn get(self, i: usize) -> u64 {
         debug_assert!(i < promise::COUNT);
@@ -115,7 +170,7 @@ impl PromiseFields {
         }
     }
 
-    /// Stores field `i`, a constant of [`promise`] (barriered).
+    /// Stores field `i`, a constant of [`promise`] below [`promise::COUNT`] (barriered).
     #[inline(always)]
     pub fn set(self, rt: &Runtime, i: usize, v: u64) {
         debug_assert!(i < promise::COUNT);
@@ -137,19 +192,335 @@ impl PromiseFields {
         object::slot_set(rt, self.promise, i, v);
     }
 
-    /// `[[PromiseState]]`: an int32. Panics in every build if it is not one (an object of class
+    /// [`promise::FLAGS`]. Panics in every build if it is not an int32 (an object of class
     /// Promise that an embedder made and did not fill).
     #[inline]
-    pub fn state(self) -> i32 {
-        crate::runtime::val(self.get(promise::STATE))
+    fn flags(self) -> i32 {
+        crate::runtime::val(self.get(promise::FLAGS))
             .as_int32()
             .expect("[[PromiseState]] is an int32")
     }
 
-    /// `[[PromiseIsHandled]]`.
-    #[inline(always)]
+    /// `[[PromiseState]]`. Panics in every build if the slot holds none of the 3 states.
+    #[inline]
+    pub fn state(self) -> i32 {
+        let s = self.flags() & promise::STATE_MASK;
+        if s == promise::STATE_MASK {
+            forged_state();
+        }
+        s
+    }
+
+    /// Makes the state of a pending promise `state`; the other flags stay.
+    #[inline]
+    pub fn set_state(self, rt: &Runtime, state: i32) {
+        let f = self.flags() & !promise::STATE_MASK | state;
+        self.set(rt, promise::FLAGS, int32_bits(f));
+    }
+
+    /// The newest entry of the list of a pending promise, or undefined, for the NEXT of a new
+    /// entry. Panics for a value that is no entry ([`Entry::from_field`]).
+    #[inline]
+    pub fn newest(self) -> u64 {
+        Entry::from_field(self.get(promise::REACTIONS)).map_or(UNDEFINED, Entry::bits)
+    }
+
+    /// `[[PromiseIsHandled]]`: false too if the slot holds no int32.
+    #[inline]
     pub fn is_handled(self) -> bool {
-        self.get(promise::IS_HANDLED) == TRUE
+        crate::runtime::val(self.get(promise::FLAGS))
+            .as_int32()
+            .is_some_and(|f| f & promise::HANDLED != 0)
+    }
+
+    /// Sets `[[PromiseIsHandled]]` to true. It reads the flags again: a tracker hook may have run
+    /// since the caller's last read.
+    #[inline]
+    pub fn set_handled(self, rt: &Runtime) {
+        let f = self.flags();
+        if f & promise::HANDLED == 0 {
+            self.set(rt, promise::FLAGS, int32_bits(f | promise::HANDLED));
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn check_class(p: u64) {
+    let is_promise = object::slot_class(p) == Some(ObjectClass::Promise.id());
+    assert!(
+        is_promise,
+        "a promise operation on an object that is no promise"
+    );
+}
+
+#[cold]
+#[inline(never)]
+fn forged_state() -> ! {
+    panic!("a forged promise state: the slot holds a value that the VM did not store")
+}
+
+/// A derived promise: the promise that `then` made for a promise of the home realm
+/// (`Cx::perform_promise_then_derived`), with [`promise::DERIVED_COUNT`] slots.
+///
+/// SELF-REACTION. Only one reaction ever resolves such a promise d, and d waits for one thing at a
+/// time. So d stands in the lists itself: no reaction cell and no job cell.
+///
+/// ```text
+///   d = p.then(f, r)
+///     p pending  ──> WAIT in p's list ──p settles──> FULFILL or REJECT in the queue
+///     p settled  ──────────────────────────────────> FULFILL or REJECT in the queue
+///   the job      NONE; calls f or r (undefined: passes the argument on), then resolves d:
+///     a plain value              ──> d is settled
+///     an object with a `then`    ──> THENABLE in the queue
+///   the job      NONE; the thenable is a plain promise t ──> WAIT in t's list, or in the queue
+///                (`Cx::thenable_job_shortcut`), with no handlers; else the spec steps
+/// ```
+///
+/// - d is in one list or in the queue at most: only the steps of the job that took d out of the
+///   queue put it into the next place (a [`Derived`] that they pass on), never a step that only
+///   knows the promise.
+/// - The capability is d with the resolving functions of the home realm
+///   ([`JobState::home_realm`]), which are not made (PROMISE-SPECIES-FAST).
+/// - A job clears NEXT, HANDLER and ARGUMENT when it starts, so a settled promise keeps no handler
+///   and no neighbour alive.
+/// - An embedder can write each slot (`Cx::set_slot`). So a value that leads to a load or a store
+///   is tested at each use: an entry of a list by [`Entry::from_field`], the head of the queue by
+///   `Cx::dequeue`. A handler that is not callable gives the TypeError of its call.
+#[derive(Clone, Copy)]
+pub(crate) struct Derived {
+    promise: u64,
+    /// Its slots cell, of [`promise::DERIVED_COUNT`] entries at least.
+    slots: CellPtr,
+}
+
+impl Derived {
+    /// `v` as a derived promise, if it has the cells of one. Any Value. Not a GC point.
+    #[inline]
+    pub fn of(v: u64) -> Option<Derived> {
+        let slots = promise_slots(v, promise::DERIVED_COUNT)?;
+        Some(Derived { promise: v, slots })
+    }
+
+    /// A new pending promise of the shape `s` (`PromiseCache::shape_for`) in the role `role`, with
+    /// its NEXT, HANDLER and ARGUMENT: its bits. The caller links it. GC point.
+    pub fn alloc(rt: &Runtime, s: u64, role: i32, next: u64, handler: u64, argument: u64) -> u64 {
+        // The order of the constants of `promise`.
+        let fields: [u64; promise::DERIVED_COUNT] = [
+            int32_bits(promise::PENDING | role),
+            UNDEFINED,
+            UNDEFINED,
+            next,
+            handler,
+            argument,
+        ];
+        object::new_slot_object_from(rt, s, ObjectClass::Promise.id(), fields)
+    }
+
+    pub fn promise(self) -> u64 {
+        self.promise
+    }
+
+    #[inline(always)]
+    fn get(self, i: usize) -> u64 {
+        debug_assert!(i < promise::DERIVED_COUNT);
+        object::rd(self.slots, object::elems::DATA + 8 * i)
+    }
+
+    #[inline(always)]
+    fn set(self, rt: &Runtime, i: usize, v: u64) {
+        debug_assert!(i < promise::DERIVED_COUNT);
+        object::wr(&rt.heap, self.slots, object::elems::DATA + 8 * i, v);
+    }
+
+    /// The flags; 0 for a value that is no int32, which is no role.
+    #[inline]
+    fn flags(self) -> i32 {
+        crate::runtime::val(self.get(promise::FLAGS))
+            .as_int32()
+            .unwrap_or(0)
+    }
+
+    #[inline]
+    fn role(self) -> i32 {
+        self.flags() & promise::ROLE_MASK
+    }
+
+    #[inline]
+    fn set_role(self, rt: &Runtime, role: i32) {
+        let f = self.flags() & !promise::ROLE_MASK | role;
+        self.set(rt, promise::FLAGS, int32_bits(f));
+    }
+
+    /// The start of its job: gives (role, HANDLER, ARGUMENT) and clears them. The promise is old if
+    /// it waited for long, and a minor GC keeps what a remembered old cell holds.
+    pub fn start(self, rt: &Runtime) -> (i32, u64, u64) {
+        let job = (
+            self.role(),
+            self.get(promise::HANDLER),
+            self.get(promise::ARGUMENT),
+        );
+        self.set_role(rt, promise::NONE);
+        self.set(rt, promise::HANDLER, UNDEFINED);
+        self.set(rt, promise::ARGUMENT, UNDEFINED);
+        job
+    }
+
+    /// The next role of a promise whose job runs ([`Derived::start`] gave its fields). The caller
+    /// links it. Not a GC point.
+    pub fn restart(self, rt: &Runtime, role: i32, next: u64, handler: u64, argument: u64) {
+        debug_assert!(self.role() == promise::NONE && self.get(promise::NEXT) == UNDEFINED);
+        self.set(rt, promise::NEXT, next);
+        self.set(rt, promise::HANDLER, handler);
+        self.set(rt, promise::ARGUMENT, argument);
+        self.set_role(rt, role);
+    }
+}
+
+/// A list with the entries of a job ([`job`]): an ELEMENTS cell of [`job::COUNT`] entries at least,
+/// which [`Entry::from_queue`] and [`Entry::from_field`] tested. A list keeps its length.
+#[derive(Clone, Copy)]
+pub(crate) struct JobCell(u64);
+
+impl JobCell {
+    /// Entry `i`, a constant of [`job`].
+    #[inline(always)]
+    pub fn get(self, i: usize) -> u64 {
+        debug_assert!(i < job::COUNT && object::list_len(self.0) >= job::COUNT);
+        object::rd(object::cell(self.0), object::elems::DATA + 8 * i)
+    }
+
+    /// Stores entry `i`, a constant of [`job`] (barriered).
+    #[inline(always)]
+    fn set(self, rt: &Runtime, i: usize, v: u64) {
+        debug_assert!(i < job::COUNT && object::list_len(self.0) >= job::COUNT);
+        let off = object::elems::DATA + 8 * i;
+        object::wr(&rt.heap, object::cell(self.0), off, v);
+    }
+}
+
+/// An entry of the reaction list of a promise, or of the job queue: 2 forms, each with a NEXT.
+#[derive(Clone, Copy)]
+pub(crate) enum Entry {
+    /// A [`Reaction`] or a job. In a reaction list: a reaction.
+    Cell(JobCell),
+    /// A derived promise.
+    Derived(Derived),
+}
+
+impl Entry {
+    /// The entry that a field of a reaction list holds (a promise's REACTIONS, or the NEXT of an
+    /// entry), or `None` for undefined. An embedder can write the slots of a promise
+    /// (`Cx::set_slot`), so every value that is no pending reaction ([`reaction::PENDING`]) and no
+    /// derived promise in the role WAIT panics in every build: a field of an entry is then always
+    /// inside its cell. Not a GC point.
+    #[inline]
+    pub fn from_field(v: u64) -> Option<Entry> {
+        if v == UNDEFINED {
+            return None;
+        }
+        if cell_kind(v) == kind::ELEMENTS.get() {
+            if object::list_len(v) != reaction::COUNT
+                || Reaction(v).get(reaction::KIND) != int32_bits(reaction::PENDING)
+            {
+                forged_reaction();
+            }
+            return Some(Entry::Cell(JobCell(v)));
+        }
+        match Derived::of(v) {
+            Some(d) if d.role() == promise::WAIT => Some(Entry::Derived(d)),
+            _ => forged_reaction(),
+        }
+    }
+
+    /// The job at the head of the queue: a list with the entries of a job, or a derived promise. The
+    /// NEXT of a derived promise is a slot, so this panics for any other value in every build.
+    /// `Cx::run_job` tests the kind. Not a GC point.
+    #[inline]
+    pub fn from_queue(v: u64) -> Entry {
+        if cell_kind(v) == kind::ELEMENTS.get() {
+            if object::list_len(v) < job::COUNT {
+                forged_reaction();
+            }
+            return Entry::Cell(JobCell(v));
+        }
+        match Derived::of(v) {
+            Some(d) => Entry::Derived(d),
+            None => forged_reaction(),
+        }
+    }
+
+    #[inline(always)]
+    pub fn bits(self) -> u64 {
+        match self {
+            Entry::Cell(c) => c.0,
+            Entry::Derived(d) => d.promise,
+        }
+    }
+
+    #[inline(always)]
+    pub fn next(self) -> u64 {
+        match self {
+            Entry::Cell(c) => c.get(job::NEXT),
+            Entry::Derived(d) => d.get(promise::NEXT),
+        }
+    }
+
+    #[inline(always)]
+    pub fn set_next(self, rt: &Runtime, v: u64) {
+        match self {
+            Entry::Cell(c) => c.set(rt, job::NEXT, v),
+            Entry::Derived(d) => d.set(rt, promise::NEXT, v),
+        }
+    }
+
+    /// Gives the NEXT of this entry and sets it to undefined, which is no cell (E1: no barrier).
+    #[inline(always)]
+    pub fn take_next(self) -> u64 {
+        let (c, i) = match self {
+            Entry::Cell(c) => (object::cell(c.0), job::NEXT),
+            Entry::Derived(d) => (d.slots, promise::NEXT),
+        };
+        let off = object::elems::DATA + 8 * i;
+        let next = object::rd(c, off);
+        object::init(c, off, UNDEFINED);
+        next
+    }
+
+    /// Makes this entry of a list the job of its Fulfill half, or of its Reject half with
+    /// `reject`, with `argument`. Its NEXT stays. The entry may be old, so each store of a cell
+    /// has its barrier. Not a GC point.
+    #[inline]
+    pub fn into_job(self, rt: &Runtime, reject: bool, argument: u64) {
+        match self {
+            Entry::Cell(c) => Reaction::from_job(c).into_job(rt, reject, argument),
+            Entry::Derived(d) => {
+                // HANDLER holds onFulfilled, and ARGUMENT onRejected, while it waits.
+                if reject {
+                    d.set(rt, promise::HANDLER, d.get(promise::ARGUMENT));
+                }
+                d.set(rt, promise::ARGUMENT, argument);
+                d.set_role(rt, promise::reaction(reject));
+            }
+        }
+    }
+
+    /// Makes the entry of a thenable job that runs a reaction on the thenable, with no handlers
+    /// (`Cx::wait_for`): in the list of the thenable before `next` (`half` = `None`), or as the job
+    /// of its Fulfill or Reject half (`Some(reject)`) with `argument`. A cell takes `home`, the
+    /// realm record of its capability; a derived promise has the home realm. The caller links it.
+    /// Not a GC point.
+    pub fn restart(self, rt: &Runtime, half: Option<bool>, home: u64, next: u64, argument: u64) {
+        match self {
+            Entry::Cell(c) => {
+                let kind = half.map_or(reaction::PENDING, job::reaction);
+                Reaction::from_job(c).restart(rt, kind, home, next, argument);
+            }
+            Entry::Derived(d) => {
+                let role = half.map_or(promise::WAIT, promise::reaction);
+                d.restart(rt, role, next, UNDEFINED, argument);
+            }
+        }
     }
 }
 
@@ -171,7 +542,7 @@ impl PromiseFields {
 pub(crate) mod reaction {
     /// The int32 [`PENDING`]: the tag that tells a reaction from a job and from any other
     /// value that an embedder stores into a slot of a promise
-    /// ([`super::Reaction::from_field`]). In a job: its kind, the same entry as
+    /// ([`super::Entry::from_field`]). In a job: its kind, the same entry as
     /// [`super::job::KIND`].
     pub const KIND: usize = 0;
     /// The value of [`KIND`]: no job kind.
@@ -187,8 +558,8 @@ pub(crate) mod reaction {
     pub const FINALLY: i32 = 1;
     /// The value of [`REJECT`] in the reaction of an element of a fast `Promise.all`.
     pub const ELEMENT: i32 = 2;
-    /// The next reaction of the promise (undefined: last). In a job: the next job of the
-    /// queue, the same entry as [`super::job::NEXT`].
+    /// The next entry of the list of the promise (undefined: last). In a job: the next job of
+    /// the queue, the same entry as [`super::job::NEXT`].
     pub const NEXT: usize = 4;
     /// `[[Handler]]` of the Fulfill reaction (undefined: empty).
     pub const ON_FULFILLED: usize = 5;
@@ -211,77 +582,67 @@ pub(crate) mod reaction {
 ///
 /// ```text
 ///   KIND      PROMISE RESOLVE REJECT  NEXT            ON_FULFILLED  ON_REJECTED
-///   PENDING   ...     ...     ...     next reaction   f             r             in the promise
+///   PENDING   ...     ...     ...     next entry      f             r             in the promise
 ///   job kind  ...     ...     ...     next job        f or r        value/reason  in the queue
 /// ```
 #[derive(Clone, Copy)]
 pub(crate) struct Reaction(u64);
 
 impl Reaction {
-    /// A new reaction with `capability` = `[promise, resolve, reject]` and the two handlers.
-    /// GC point.
-    pub fn new(rt: &Runtime, capability: [u64; 3], on_fulfilled: u64, on_rejected: u64) -> Self {
-        Self::make(rt, reaction::PENDING, capability, on_fulfilled, on_rejected)
-    }
-
-    /// The job of a new reaction of a promise that is settled already: [`Reaction::new`] and
-    /// [`Reaction::into_job`] in one step, with the handler of the half that runs. GC point.
-    pub fn new_job(
-        rt: &Runtime,
-        capability: [u64; 3],
-        reject: bool,
-        handler: u64,
-        argument: u64,
-    ) -> Self {
-        Self::make(rt, job::reaction(reject), capability, handler, argument)
-    }
-
-    /// A cell with these fields, in the order of the constants of [`reaction`].
+    /// A new cell with these fields, in the order of the constants of [`reaction`]: a pending
+    /// reaction (`kind` = [`reaction::PENDING`]) with the 2 handlers, or the job of a reaction of
+    /// a promise that is settled already (`kind` = [`job::reaction`]) with the handler of its half
+    /// and the argument. `capability` = `[promise, resolve, reject]`, `next` = its NEXT. GC point.
     #[inline]
-    fn make(rt: &Runtime, kind: i32, capability: [u64; 3], handler: u64, last: u64) -> Self {
+    pub fn make(
+        rt: &Runtime,
+        kind: i32,
+        capability: [u64; 3],
+        next: u64,
+        handler: u64,
+        last: u64,
+    ) -> Self {
         let [promise, resolve, reject] = capability;
         let kind = int32_bits(kind);
-        let fields: [u64; reaction::COUNT] =
-            [kind, promise, resolve, reject, UNDEFINED, handler, last];
+        let fields: [u64; reaction::COUNT] = [kind, promise, resolve, reject, next, handler, last];
         Reaction(object::new_list_of(rt, fields))
     }
 
     /// Makes this reaction the job of its Fulfill half, or of its Reject half with `reject`,
-    /// with `argument`. The caller has read [`reaction::NEXT`]: the queue uses it now. The
-    /// cell may be old, so each store has its barrier. Not a GC point.
-    pub fn into_job(self, rt: &Runtime, reject: bool, argument: u64) {
-        let handler = self.get(if reject {
-            reaction::ON_REJECTED
-        } else {
-            reaction::ON_FULFILLED
-        });
-        self.set(rt, reaction::HANDLER, handler);
+    /// with `argument`. The cell may be old, so each store has its barrier. Not a GC point.
+    fn into_job(self, rt: &Runtime, reject: bool, argument: u64) {
+        // HANDLER is the slot of ON_FULFILLED: the Fulfill half has its handler there already.
+        if reject {
+            self.set(rt, reaction::HANDLER, self.get(reaction::ON_REJECTED));
+        }
         self.set(rt, reaction::ARGUMENT, argument);
         self.set(rt, reaction::KIND, int32_bits(job::reaction(reject)));
     }
 
-    /// The reaction that the queued job `j` of kind [`job::reaction`] is.
-    pub fn from_job(j: u64) -> Reaction {
-        debug_assert!(object::list_len(j) == reaction::COUNT);
-        Reaction(j)
+    /// The cell of a THENABLE job that runs, as the reaction that its shortcut adds
+    /// (JOB-CELL-REUSE; `Cx::promise_resolve_thenable_job_in`): the capability is its promise A
+    /// ([`reaction::PROMISE`] is the same entry) with the realm record `home`, and it has no
+    /// handlers. `kind` and `last` are those of [`Reaction::make`]. The caller owns the cell: it
+    /// left the queue, and nothing else holds it. Not a GC point.
+    pub fn restart(self, rt: &Runtime, kind: i32, home: u64, next: u64, last: u64) {
+        const { assert!(reaction::PROMISE == job::A) }
+        debug_assert!(self.get(reaction::NEXT) == UNDEFINED);
+        debug_assert!(self.get(reaction::ON_FULFILLED) == UNDEFINED);
+        self.set(rt, reaction::KIND, int32_bits(kind));
+        self.set(rt, reaction::RESOLVE, home);
+        self.set(rt, reaction::REJECT, home);
+        self.set(rt, reaction::NEXT, next);
+        self.set(rt, reaction::ON_REJECTED, last);
     }
 
-    /// The reaction that a field holds (a promise's REACTIONS or REACTIONS_TAIL, or NEXT), or
-    /// `None` for undefined. An embedder can write the slots of a promise (`Cx::set_slot`), so
-    /// every other value panics in every build: a field of a reaction is then always inside
-    /// its cell. Not a GC point.
+    /// The reaction that `j` is: a job of kind [`job::reaction`] or [`job::THENABLE`], or an entry of
+    /// a reaction list. Panics in every build if the list has another length.
     #[inline]
-    pub fn from_field(v: u64) -> Option<Reaction> {
-        if v == UNDEFINED {
-            return None;
-        }
-        if cell_kind(v) != kind::ELEMENTS.get()
-            || object::list_len(v) != reaction::COUNT
-            || Reaction(v).get(reaction::KIND) != int32_bits(reaction::PENDING)
-        {
+    pub fn from_job(j: JobCell) -> Reaction {
+        if object::list_len(j.0) != reaction::COUNT {
             forged_reaction();
         }
-        Some(Reaction(v))
+        Reaction(j.0)
     }
 
     pub fn bits(self) -> u64 {
@@ -312,7 +673,8 @@ fn forged_reaction() -> ! {
 
 /// A queued job (HostEnqueuePromiseJob, §9.5.5): its kind, three operands and the next job,
 /// the entries of an ELEMENTS list (one cell, `object::list_get`; ASYNC-AWAIT-FAST: a job is
-/// made at each `await` step, and a slot object would be two cells).
+/// made at each `await` step, and a slot object would be two cells). A derived promise in the
+/// queue is a job too, with no such list ([`Entry`]).
 pub(crate) mod job {
     /// An int32: [`FULFILL_REACTION`], [`REJECT_REACTION`], [`THENABLE`], [`CALLBACK`],
     /// [`AWAIT`], [`FINALLY`] or [`SETTLE`].
@@ -329,7 +691,8 @@ pub(crate) mod job {
     /// itself ([`super::Reaction::into_job`]), with the fields of [`super::reaction`].
     pub const FULFILL_REACTION: i32 = 0;
     /// NewPromiseResolveThenableJob (§27.2.2.2): A = the promise to resolve, B = the thenable,
-    /// C = its `then`.
+    /// C = its `then`. Its list has [`super::reaction::COUNT`] entries: the job of the shortcut
+    /// makes it the reaction on the thenable ([`super::Reaction::restart`]).
     pub const THENABLE: i32 = 1;
     /// An embedder job (`Cx::enqueue_job`): A = the callback, B = its argument.
     pub const CALLBACK: i32 = 2;
@@ -561,6 +924,15 @@ impl PromiseCache {
                 .is_some_and(|(pair, f)| crate::accessor::getter(pair) == f)
     }
 
+    /// The function that the tables install as `Promise.prototype.then`, if the property holds it
+    /// now ([`PromiseCache::then_holds`]).
+    #[inline]
+    pub fn builtin_then(&self) -> Option<u64> {
+        Self::load(&self.proto, &self.proto_shape, &self.then)
+            .filter(|(v, f)| v == f)
+            .map(|(v, _)| v)
+    }
+
     /// True if `v` is the function that the tables install as `Promise.prototype.then` (whatever
     /// the property holds now).
     #[inline]
@@ -639,6 +1011,8 @@ struct JobRoots {
     async_waiters: Cell<u64>,
     /// The atom `then`, or undefined before its first use.
     then_key: Cell<u64>,
+    /// [`JobState::home_realm`].
+    home_realm: Cell<u64>,
     promise_cache: PromiseCache,
     /// The shape of a GENERATOR object with a null prototype ([`generator_shape`]), or undefined
     /// before its first use.
@@ -691,6 +1065,7 @@ impl JobRoots {
         t.visit_bits(self.async_modules.get());
         t.visit_bits(self.async_waiters.get());
         t.visit_bits(self.then_key.get());
+        t.visit_bits(self.home_realm.get());
         for c in self.promise_cache.roots() {
             t.visit_bits(c.get());
         }
@@ -743,6 +1118,7 @@ impl JobState {
             async_modules: Cell::new(UNDEFINED),
             async_waiters: Cell::new(UNDEFINED),
             then_key: Cell::new(UNDEFINED),
+            home_realm: Cell::new(UNDEFINED),
             promise_cache: PromiseCache::new(),
             generator_shape: Cell::new(UNDEFINED),
             settling_derived: Cell::new(false),
@@ -783,6 +1159,26 @@ impl JobState {
         &self.roots.promise_cache
     }
 
+    /// The realm of the derived promises ([`Derived`]): the first realm of the isolate, or
+    /// undefined before it made one. `then` makes them only in the realm of the tables' functions
+    /// (`Cx::promise_species_is_intrinsic`), so one realm is enough, and a derived promise needs
+    /// no slot for it. An embedder's call in another realm takes a reaction cell: this root must
+    /// not keep a realm that can be collected.
+    pub fn home_realm(&self) -> u64 {
+        self.roots.home_realm.get()
+    }
+
+    /// True if `realm`, the current realm, is the home realm. The first call in the realm that
+    /// `is_first` takes makes it so.
+    #[inline]
+    pub fn is_home_realm(&self, realm: u64, is_first: impl FnOnce() -> bool) -> bool {
+        let home = &self.roots.home_realm;
+        if home.get() == UNDEFINED && is_first() {
+            home.set(realm);
+        }
+        home.get() == realm
+    }
+
     /// The isolate's waiter-list agent.
     pub fn agent(&self) -> &ep9_platform::waiters::Agent {
         &self.agent
@@ -804,23 +1200,37 @@ impl JobState {
         self.roots.queue_tail.set(v);
     }
 
-    /// Appends the job cell `j` to the queue: every kind has its NEXT at [`job::NEXT`]. Not a
-    /// GC point.
+    /// Appends the job `j` to the queue ([`Entry`]). Not a GC point.
     pub fn push(&self, rt: &Runtime, j: u64) {
+        self.splice(rt, j, j);
+    }
+
+    /// Appends the jobs `first` .. `last`, which their NEXT entries link. Not a GC point.
+    pub fn splice(&self, rt: &Runtime, first: u64, last: u64) {
         let tail = self.queue_tail();
         if tail == UNDEFINED {
-            self.set_queue_head(j);
+            self.set_queue_head(first);
         } else {
-            object::list_set(rt, tail, job::NEXT, j);
+            Entry::from_queue(tail).set_next(rt, first);
         }
-        self.set_queue_tail(j);
+        self.set_queue_tail(last);
     }
 
     /// Drops every queued job (a termination: no job runs after it, as V8 drops its
-    /// microtask queue then).
+    /// microtask queue then). It cuts the chain: JS can hold a derived promise that stood in it,
+    /// and its NEXT would keep the jobs behind it. Not a GC point.
     pub fn clear_queue(&self) {
+        let mut j = self.queue_head();
         self.set_queue_head(UNDEFINED);
         self.set_queue_tail(UNDEFINED);
+        #[cfg(test)]
+        if NEGATIVE_CONTROL_UNTRACED_QUEUE.with(Cell::get) {
+            // The jobs may be freed cells.
+            j = UNDEFINED;
+        }
+        while j != UNDEFINED {
+            j = Entry::from_queue(j).take_next();
+        }
     }
 
     pub fn rejected_head(&self) -> u64 {

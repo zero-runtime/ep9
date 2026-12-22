@@ -104,12 +104,12 @@ const _: () = assert!(align_of::<Rx1Scratch>() == align_of::<Rx0Scratch>());
 
 /// The native stack that an RX1 compile, or an exec that makes code, may use, in bytes, in a
 /// debug build (larger frames). The probe test (`rx1_native_need_covers_the_deepest_patterns`)
-/// measures the deepest parse, node compile, code generation and drop: about 1.45 MB on
-/// ep9-arm64 (`alt-captures`, a capturing group of 2 alternatives under `*`, 255 deep). This
-/// value plus the 512 KiB that `isolate::margin_for` keeps below `native_limit` on a debug
-/// thread of 1 MiB or more holds it. A debug-only limit: a value above about 1.3 MiB would stop
-/// every RegExp compile on the 2 MiB threads of the debug tests, and on a debug thread under
-/// 1 MiB the margin is only 128 to 256 KiB.
+/// measures the deepest parse, node compile, code generation and drop: about 1.46 MB on arm64
+/// (`alt3-captures`, a capturing group of 4 alternatives under `*`, 255 deep). This value plus
+/// the 512 KiB that `isolate::margin_for` keeps below `native_limit` on a debug thread of 1 MiB
+/// or more holds it, with 64 KiB to spare. A debug-only limit: a value above about 1.3 MiB
+/// would stop every RegExp compile on the 2 MiB threads of the debug tests, and on a debug
+/// thread under 1 MiB the margin is only 128 to 256 KiB.
 #[cfg(debug_assertions)]
 pub(crate) const RX1_NATIVE_NEED: usize = 1 << 20;
 /// The native stack that an RX1 compile, or an exec that makes code, may use, in bytes, in a

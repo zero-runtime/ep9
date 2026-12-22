@@ -8,13 +8,24 @@
 #[path = "common/promises.rs"]
 mod promises;
 
-use promises::{SLACK, bytes_per, check, check_hook, check_terminations, check_tracker, run};
+use promises::{
+    SLACK, bytes_per, check, check_hook, check_terminations, check_tracker, compile, finish,
+    guarded, isolate, run, take_log,
+};
 
 /// `then`, `await` and the resolving functions on settled and pending promises: one reaction, 2
 /// and more reactions of one promise, values, thenables and errors of the handlers.
 #[test]
 fn the_jobs_of_promises_run_in_node_order() {
     check("order");
+}
+
+/// Chains of promises that `then` made (SELF-REACTION, `jobs::Derived` of `ep9_vm`: such a promise is
+/// its own reaction and its own jobs): handlers that give promises and thenables in each state,
+/// later handlers on the same promise, lookups that change between the jobs, 2 realms.
+#[test]
+fn the_jobs_of_derived_promises_run_in_node_order() {
+    check("derived");
 }
 
 /// User code changes `then`, `constructor` or `@@species`, on the prototypes, on %Promise% or on
@@ -28,6 +39,36 @@ fn a_changed_lookup_is_seen_after_the_fast_paths_ran() {
 #[test]
 fn promises_of_2_realms_keep_their_realm() {
     check("realms");
+}
+
+/// The switch turns each fast path of promises off at once, also when the cache of the lookups is
+/// full (`jobs::PromiseCache` of `ep9_vm`). `fastpath_diff.rs` cannot show that: it turns the switch
+/// off before the first promise, so no lookup fills the cache. The first resolve with a promise
+/// finds it empty: 19 hits of 20.
+#[test]
+fn the_switch_turns_the_fast_paths_off_with_a_full_cache() {
+    const SRC: &str = "(async function () { for (var i = 0, n = 0; i < 20; i++) n += await Promise.resolve(1).then(function (v) { return Promise.resolve(v); }); log(n); })();";
+    let hits = guarded(120, || {
+        let mut i = isolate(false, None);
+        let hits = [true, false, true].map(|on| {
+            let _ = ep9_vm::internals::take_fastdiff_hits();
+            i.with_cx_checkpoint(|cx| {
+                cx.set_human_fast_paths(on);
+                cx.run_script(compile(SRC), "switch.js").map(|_| ())
+            })
+            .expect("runs");
+            assert_eq!(take_log(), ["20"], "on {on}");
+            let mut hits = ep9_vm::internals::take_fastdiff_hits();
+            hits.retain(|(name, n)| name.starts_with("promise-") && *n > 0);
+            hits
+        });
+        finish(i);
+        hits
+    });
+    let [first, off, on] = hits;
+    assert_eq!(off, []);
+    let then_get = [first, on].map(|h| h.into_iter().find(|(name, _)| *name == "promise-then-get"));
+    assert_eq!(then_get.map(|h| h.map(|(_, n)| n)), [Some(19), Some(20)]);
 }
 
 /// The hook hears "reject" and "handle" at the same place between the jobs (§27.2.1.9).
@@ -78,6 +119,34 @@ fn the_tracker_hears_each_rejection_at_its_place() {
             "a handler that gives a rejected promise",
             "var q = Promise.reject('q'); show(Promise.resolve(1).then(function () { log('cb'); return q; }));",
             &["<reject q>", "cb", "<handle q>", "no q"],
+        ),
+        (
+            "a rejection that goes through a derived promise, which gets its handler later",
+            "var q = Promise.reject('q'), d = q.then(function () {}); log('sync'); micro(function () { micro(function () { log('late'); d.catch(function (e) { log('c', e); }); }); });",
+            &[
+                "<reject q>",
+                "<handle q>",
+                "sync",
+                "<reject q>",
+                "late",
+                "<handle q>",
+                "c q",
+            ],
+        ),
+        (
+            "2 derived promises that wait for a promise that rejects",
+            "var x = defer(); var s = Promise.resolve(); s.then(function () { return x.p; }); show(s.then(function () { return x.p; })); micro(function () { micro(function () { log('rej'); x.rej('x'); log('sync'); }); });",
+            &["rej", "sync", "<reject x>", "no x"],
+        ),
+        (
+            "a derived promise that gives itself",
+            "var d = Promise.resolve().then(function () { log('cb'); return d; }); micro(function () { micro(function () { d.then(null, function (e) { log('c', e.name); }); }); });",
+            &[
+                "cb",
+                "<reject TypeError: Chaining cycle detected for promise #<Promise>>",
+                "<handle TypeError: Chaining cycle detected for promise #<Promise>>",
+                "c TypeError",
+            ],
         ),
     ]);
 }
@@ -180,39 +249,46 @@ fn long_chains_run_and_the_heap_verifies() {
     }
 }
 
-/// The bytes of the cells of one step of each kind. A promise is 96 bytes (2 cells), a reaction
-/// 72 (1 cell, and then its own job) and any other job 56 (1 cell). A new promise also has its 2
-/// functions and their record (216). An async call also makes its generator (88) and the list of
-/// its registers (56): so an `await` of a settled promise is 56, and of a pending one 72.
+/// The bytes of the cells of one step of each kind. A promise is 80 bytes (2 cells), one that `then`
+/// made 104 (2 cells): it is its own reaction, its own jobs and its own reaction on a promise that
+/// its handler gives. Any other reaction is 72 (1 cell, and then its own job), and the job of an
+/// `await` 56 (1 cell). A new promise also has its 2 functions and their record (216). An async call
+/// also makes its generator (88) and the list of its registers (56): so an `await` of a settled
+/// promise is 56, and of a pending one 72.
 #[test]
 fn the_bytes_of_each_step() {
     let pending = "var res, p = new Promise(function (r) { res = r; });";
     for (name, most, src) in [
         (
             "a new promise",
-            312,
+            296,
             "var f = function () {}; for (var i = 0; i < N; i++) new Promise(f);",
         ),
         (
             "a then on a settled promise",
-            168,
+            104,
             "var p = Promise.resolve(1), f = function () {}; for (var i = 0; i < N; i++) p.then(f);",
         ),
         (
+            "a then whose handler gives a promise",
+            104,
+            "var p = Promise.resolve(1), f = function () { return p; }; for (var i = 0; i < N; i++) p.then(f);",
+        ),
+        (
             "a then on a pending promise",
-            168,
+            104,
             &format!(
                 "{pending} var f = function () {{}}; for (var i = 0; i < N; i++) p.then(f); res(1);"
             ),
         ),
         (
             "an async call that awaits a settled promise",
-            296,
+            280,
             "var p = Promise.resolve(1); async function f() { await p; } for (var i = 0; i < N; i++) f();",
         ),
         (
             "an async call that awaits a pending promise",
-            312,
+            296,
             &format!(
                 "{pending} async function f() {{ await p; }} for (var i = 0; i < N; i++) f(); res(1);"
             ),

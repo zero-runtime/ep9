@@ -2792,7 +2792,7 @@ pub(crate) fn install_group(rt: &Runtime, realm: u64, g: u8) {
 /// Whether `realm` is the first realm of the isolate: the one whose function objects the
 /// module slots hold (its %Function.prototype%, VM builtin 0.0, is in the slot). Not a GC
 /// point.
-fn is_first_realm(rt: &Runtime, realm: u64) -> bool {
+pub(crate) fn is_first_realm(rt: &Runtime, realm: u64) -> bool {
     let mods = rt.builtins.modules.borrow();
     let f = mods[0].functions[usize::from(crate::natives::vm::FUNCTION_PROTOTYPE)].bits();
     f != UNDEFINED && object::function_realm(f) == realm

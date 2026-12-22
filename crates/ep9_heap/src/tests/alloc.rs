@@ -651,7 +651,9 @@ fn shape_pages_stay_decommitted_after_adaptive_cache_expansion() {
 }
 
 /// F1 PAGE-POOL-GROW: allocating a large object via `Heap::alloc` evicts cached small pages
-/// above `MIN_CACHED_FREE_PAGES` so LOS commits do not stack RSS on top of the expanded cache.
+/// above `MIN_CACHED_FREE_PAGES` so LOS commits do not stack RSS on top of the expanded cache:
+/// one page per page of the object, or (WARM-PAGES) as many as keep the committed bytes at the
+/// bytes that the heap had in use before.
 #[test]
 #[cfg_attr(miri, ignore = "allocates > 8 MiB")]
 fn large_allocation_evicts_expanded_page_cache_above_floor() {
@@ -676,6 +678,8 @@ fn large_allocation_evicts_expanded_page_cache_above_floor() {
         assert_eq!(medium_garbage_until_gc(&heap, 4_000), 1);
         clear_stack();
         heap.finish_sweeping();
+        // Every chunk that the heap ever took: at most this many bytes were in use at the GC.
+        let peak = heap.inner.borrow().mem.high() * PAGE_SIZE;
         let cached_before = heap.inner.borrow().mem.cached_pages();
         let committed_before = heap.stats().committed_bytes;
         assert!(
@@ -686,17 +690,18 @@ fn large_allocation_evicts_expanded_page_cache_above_floor() {
         let big = new_node(&heap, 1, 130_000);
         let cached_after = heap.inner.borrow().mem.cached_pages();
         let committed_after = heap.stats().committed_bytes;
-        assert_eq!(
-            cached_before - cached_after,
-            4,
-            "4-chunk LOS must evict 4 cached pages above floor: {cached_before} -> {cached_after}"
+        let evicted = cached_before - cached_after;
+        assert!(
+            evicted == 4 || (evicted < 4 && committed_after <= peak),
+            "4-chunk LOS must evict 4 cached pages above floor, or fit in the {peak} bytes of the \
+             peak: {cached_before} -> {cached_after}, {committed_after} committed"
         );
         assert!(
             cached_after >= MIN_CACHED_FREE_PAGES,
             "offset eviction must stop at floor: {cached_after}"
         );
         assert!(
-            committed_after <= committed_before,
+            committed_after <= committed_before.max(peak),
             "LOS commit must not increase committed bytes above cached pool: {committed_before} -> {committed_after}"
         );
         black_box(big);
@@ -918,6 +923,7 @@ fn sub_page_large_object_burst_does_not_drain_adaptive_cache() {
         assert_eq!(medium_garbage_until_gc(&heap, 500), 1);
         clear_stack();
         assert!(heap.unswept_pages() >= 28);
+        let peak = heap.stats().committed_bytes;
         let mut roots = Vec::with_capacity(count);
         for i in 0..count {
             let c = new_node(&heap, i as u32 + 1, 1_500);
@@ -931,9 +937,16 @@ fn sub_page_large_object_burst_does_not_drain_adaptive_cache() {
         );
         heap.finish_sweeping();
         let cached = heap.inner.borrow().mem.cached_pages();
+        // The page cap keeps 31. WARM-PAGES keeps the 32nd page too when the pages and the burst
+        // are not more than the heap had in use at the GC.
         assert!(
-            (28..=31).contains(&cached),
-            "deferred sweep must retain ~31 cached pages, got {cached}"
+            (28..=32).contains(&cached),
+            "deferred sweep must retain 31 or 32 cached pages, got {cached}"
+        );
+        let committed = heap.stats().committed_bytes;
+        assert!(
+            cached <= 31 || committed <= peak,
+            "{committed} bytes committed, {peak} at the GC"
         );
         for g in roots {
             heap.drop_global(g);

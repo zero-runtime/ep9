@@ -444,7 +444,7 @@ fn scrub_stack() {
 
 /// Runs `made` with [`DEEP`] bytes of zeros between its frames and the caller's.
 #[inline(never)]
-fn below_a_pad<R>(made: impl FnOnce() -> R) -> R {
+pub(super) fn below_a_pad<R>(made: impl FnOnce() -> R) -> R {
     let mut pad = [0u8; DEEP];
     std::hint::black_box(&mut pad);
     let r = made();
@@ -483,7 +483,7 @@ fn job_records_alive(iso: &Isolate, jobs: [ep9_heap::WeakHandle; 3]) -> [bool; 3
 /// it never writes (on Win64 the home space it gives its callees) keeps what the last call at
 /// that depth left there (`tests/weakref.rs` `collect`: CI run 40733504045).
 #[inline(always)]
-fn collect(iso: &Isolate) {
+pub(super) fn collect(iso: &Isolate) {
     scrub_stack();
     gc_now(iso);
     scrub_stack();
@@ -600,7 +600,7 @@ fn then_atom_of_a_resolve(iso: &mut Isolate) -> ep9_heap::WeakHandle {
 
 /// True if the cell of `h` is alive. Read below a pad, from the handle table only.
 #[inline(never)]
-fn cell_alive(iso: &Isolate, h: ep9_heap::WeakHandle) -> bool {
+pub(super) fn cell_alive(iso: &Isolate, h: ep9_heap::WeakHandle) -> bool {
     below_a_pad(|| std::hint::black_box(iso.rt.heap.weak(h)).is_some())
 }
 
@@ -1100,16 +1100,17 @@ fn forged<'s>(cx: &mut Cx<'s>, what: &str) -> Local<'s> {
     }
 }
 
-/// REACTION-ONE-CELL: an embedder can store any value into the 2 list slots of a pending
-/// promise (`Cx::set_slot`). Every value that is not undefined and not a reaction panics in
-/// every build at the first use of the slot: `settle` reads the first reaction, a `then` the
-/// last one. So no word of another cell is taken for a field of a reaction, and no cell goes
-/// into the queue 2 times (REACTION-IS-JOB: a reaction loses its tag when it becomes a job).
+/// REACTION-ONE-CELL: an embedder can store any value into the list slot of a pending promise
+/// (`Cx::set_slot`). Every value that is not undefined and not a reaction panics in every build at
+/// the first use of the slot: `settle` and a `then` read the newest reaction. So no word of
+/// another cell is taken for a field of a reaction, and no cell goes into the queue 2 times
+/// (REACTION-IS-JOB: a reaction loses its tag when it becomes a job). The slots of a derived
+/// promise: `tests::promise_cells`.
 #[test]
 fn a_forged_reaction_slot_panics() {
-    use crate::jobs::promise;
+    let slot = crate::jobs::promise::REACTIONS;
     for what in FORGED {
-        for slot in [promise::REACTIONS, promise::REACTIONS_TAIL] {
+        for step in ["settle", "then"] {
             let text = on_big_stack(move || {
                 let mut iso = isolate(config(Dispatch::DEFAULT, false));
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1117,7 +1118,7 @@ fn a_forged_reaction_slot_panics() {
                         let p = cx.new_promise(Local::null());
                         let v = forged(cx, what);
                         cx.set_slot(p, crate::ObjectClass::Promise, slot, v)?;
-                        if slot == promise::REACTIONS {
+                        if step == "settle" {
                             cx.fulfill_promise(p, Local::int32(1));
                         } else {
                             cx.perform_promise_then(p, Local::undefined(), Local::null(), None);
@@ -1131,7 +1132,7 @@ fn a_forged_reaction_slot_panics() {
             assert!(
                 text.as_deref()
                     .is_some_and(|t| t.contains("a forged promise reaction")),
-                "slot {slot}, {what}: {text:?}"
+                "{step}, {what}: {text:?}"
             );
         }
     }
@@ -1148,9 +1149,10 @@ fn a_promise_with_too_few_slots_panics() {
     };
     let fulfill: Step = |cx, p| cx.fulfill_promise(p, Local::int32(1));
     for (slots, what, step) in [
-        (3, "then", then),
-        (4, "then", then),
-        (3, "fulfill", fulfill),
+        (1, "then", then),
+        (2, "then", then),
+        (1, "fulfill", fulfill),
+        (2, "fulfill", fulfill),
     ] {
         let text = on_big_stack(move || {
             let mut iso = isolate(config(Dispatch::DEFAULT, false));
@@ -1159,7 +1161,7 @@ fn a_promise_with_too_few_slots_panics() {
                     let class = crate::ObjectClass::Promise;
                     let p = cx.new_object_with_slots(Local::null(), class, slots);
                     let pending = Local::int32(crate::jobs::promise::PENDING);
-                    cx.set_slot(p, class, crate::jobs::promise::STATE, pending)?;
+                    cx.set_slot(p, class, crate::jobs::promise::FLAGS, pending)?;
                     step(cx, p);
                     Ok(())
                 });
@@ -1167,7 +1169,8 @@ fn a_promise_with_too_few_slots_panics() {
             .err()
             .and_then(|p| p.downcast_ref::<String>().cloned())
         });
-        let want = format!("internal slot {slots} out of range (the object has {slots})");
+        // REACTIONS, the last of the 3 slots, is the first one that a step reads after FLAGS.
+        let want = format!("internal slot 2 out of range (the object has {slots})");
         assert_eq!(text, Some(want), "{what} with {slots} slots");
     }
 }
@@ -1184,7 +1187,7 @@ fn not_called<'s>(
 
 /// What the guards of the promise fast paths read: %Promise% with its `@@species` getter, and
 /// %Promise.prototype% with `constructor` and `then`.
-static PROMISE_TABLE: BuiltinTable = BuiltinTable::new(
+pub(super) static PROMISE_TABLE: BuiltinTable = BuiltinTable::new(
     "promise",
     &[BuiltinModule {
         name: "promise",

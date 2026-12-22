@@ -17,8 +17,8 @@
 //! | `slot(o, class, i)`, `set_slot(o, class, i, v)` | RequireInternalSlot(O, slot) (§10.1.15), then read or write | TypeError if `o` is not an object of `class`; panics if `i` ≥ the object's slot count; on a buffer or a DataView that `abi/typed.rs` made (an engine object), `set_slot` panics, and `slot` for an engine word ([`Cx::set_slot`]) |
 //! | `object_class(v)` | "has a `[[PromiseState]]` internal slot" tests: IsPromise (§27.2.1.6), the builtinTag of `Object.prototype.toString` (§20.1.3.6) | none |
 //!
-//! The class decides what each slot index means; the builtin module of the class names its
-//! indices (P4: `[[PromiseState]]` = 0, ...). Slots hold Values only; they live in a heap
+//! The class decides what each slot index means; the module of the class names its indices
+//! ([`ObjectClass::Promise`]: slot 0 is a word of flags). Slots hold Values only; they live in a heap
 //! cell, never in Rust memory (plan rule 8), so a stored object or string survives every
 //! collection. Property code never touches the slots: `o.x = 1`, a dictionary move and
 //! PreventExtensions leave them as they are.
@@ -41,6 +41,9 @@ use crate::object;
 pub enum ObjectClass {
     /// A Promise instance: `[[PromiseState]]`, `[[PromiseResult]]`,
     /// `[[PromiseFulfillReactions]]`, `[[PromiseRejectReactions]]`, `[[PromiseIsHandled]]`.
+    /// Slot 0 is an int32 of flags with the state in its low 2 bits (0 pending, 1 fulfilled, 2
+    /// rejected). Read it with [`Cx::promise_state`] and [`Cx::promise_is_handled`]: a store
+    /// into the slot replaces all flags.
     Promise,
     /// A PromiseReaction Record (§27.2.1.2: `[[Capability]]`, `[[Type]]`, `[[Handler]]`),
     /// kept in a heap cell (plan rule 8). Made with a null prototype; JS never sees one.
