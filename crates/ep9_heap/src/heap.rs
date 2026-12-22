@@ -727,7 +727,7 @@ impl Heap {
                 return Ok(unsafe { self.init_tlab_cell(cur, kind) });
             }
         }
-        self.alloc_slow(kind, size)
+        self.alloc_slow(kind, size).ok_or(AllocError::OutOfMemory)
     }
 
     /// Allocates a cell of a [`Space::Shape`] kind in the shape region, as [`Heap::alloc`]
@@ -830,9 +830,17 @@ impl Heap {
         unsafe { CellPtr::from_raw(self.base.add(off).cast()) }
     }
 
+    /// The part of [`Heap::alloc`] that is not a bump of the TLAB cursor. `None`: out of memory.
+    ///
+    /// The result is one word, so it comes back in a register. A `Result<CellPtr, AllocError>` is
+    /// two words, and Win64 returns those through a slot in the caller's frame, where the tag is
+    /// one byte: the other 7 bytes of the word keep what an earlier frame left. The scan of the
+    /// stack (css.rs) then read a pointer to a live cell with its low byte zeroed, which named the
+    /// dead cell below it. On windows-x64 one dead node of the `splay` benchmark, and the 1.3 GB
+    /// that it led to, stayed alive that way.
     #[cold]
     #[inline(never)]
-    fn alloc_slow(&self, kind: KindId, size: usize) -> Result<CellPtr, AllocError> {
+    fn alloc_slow(&self, kind: KindId, size: usize) -> Option<CellPtr> {
         // A small cell that fits the TLAB hole past its filled part needs only the next fill
         // step (GCPAR3), and no GC trigger: the budget counted the whole hole when the TLAB
         // took it, so the GCs run where they ran before the step fill. GC stress counts every
@@ -845,7 +853,7 @@ impl Heap {
                 drop(inner);
                 // SAFETY: `alloc_in_tlab` returned free, committed memory of the main TLAB
                 // for a cell of `size`, already filled with `undefined`.
-                return Ok(unsafe { self.init_tlab_cell(addr, kind) });
+                return Some(unsafe { self.init_tlab_cell(addr, kind) });
             }
         }
         let mut collected = self.collect_if_triggered(size);
@@ -857,13 +865,13 @@ impl Heap {
                 Some((addr, Place::Tlab)) => {
                     // SAFETY: `alloc_in` returned free, committed memory of the main TLAB for
                     // a cell of `size`, already filled with `undefined`.
-                    return Ok(unsafe { self.init_tlab_cell(addr, kind) });
+                    return Some(unsafe { self.init_tlab_cell(addr, kind) });
                 }
                 Some((addr, place)) => {
                     let small = place == Place::Overflow;
                     // SAFETY: `alloc_in` returned free, committed memory of this heap for a
                     // cell of `size`: the overflow TLAB of a small page, or a new LOS cell area.
-                    return Ok(unsafe { self.init_cell(addr, kind, size, small) });
+                    return Some(unsafe { self.init_cell(addr, kind, size, small) });
                 }
                 None if !collected => {
                     self.collect();
@@ -875,7 +883,7 @@ impl Heap {
                 None if !asked && self.near_limit_raised() => {
                     asked = true;
                 }
-                None => return Err(AllocError::OutOfMemory),
+                None => return None,
             }
         }
     }
