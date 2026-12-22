@@ -31,6 +31,11 @@
 //!   its group and class nesting at `stack::REGEX_PER_GROUP` with the margin must fit the stack
 //!   above the limit, else the parse gives RangeError(StackLimit) (l1.rs).
 //!
+//! Once for each text (`Literals::Checked`): the recognizer (`recognize`) runs the same check on
+//! each literal of an eval text that it takes, so the parse of its skeleton does not run it
+//! again. No function of a lazy unit compiles from a text that was not checked, so neither the
+//! recognizer nor the parse of its first call (`one.rs`) does. Debug builds check again.
+//!
 //! Limits (the result is a SyntaxError in each case, as before):
 //! - After a fatal parse error, oxc gives an empty token list (and an empty AST). Then only
 //!   the parser errors are reported. Before, the regex errors in front of the fatal error
@@ -51,6 +56,14 @@ use oxc_span::{SourceType, Span};
 
 use crate::l1::L1Config;
 use crate::{CompileError, RangeError};
+
+/// What is known of the regex literals of a text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Literals {
+    Unknown,
+    /// The check took each one, in this text or in the one that it is a part of.
+    Checked,
+}
 
 /// Why [`parse`] gave no parse result.
 #[derive(Debug)]
@@ -125,6 +138,20 @@ pub(crate) fn parse<'a>(
     source: &'a str,
     source_type: SourceType,
 ) -> Result<ParserReturn<'a>, Stopped> {
+    parse_with(allocator, source, source_type, Literals::Unknown)
+}
+
+/// [`parse`], with no [`check`] of literals that are [`Literals::Checked`].
+///
+/// # Errors
+///
+/// As [`parse`].
+pub(crate) fn parse_with<'a>(
+    allocator: &'a Allocator,
+    source: &'a str,
+    source_type: SourceType,
+    literals: Literals,
+) -> Result<ParserReturn<'a>, Stopped> {
     // Regex literals: oxc_parser keeps the pattern text; `check` parses each one once (with
     // this option on, oxc parses a pattern again on each rescan of its text).
     let options = ParseOptions {
@@ -152,8 +179,15 @@ pub(crate) fn parse<'a>(
     if let Some(stop) = stack_stop(&parsed) {
         return Err(stop);
     }
-    check(source, &parsed.tokens, &mut parsed.diagnostics)
-        .map_err(|at| Stopped::StackLimit(Some(at)))?;
+    if literals == Literals::Unknown {
+        check(source, &parsed.tokens, &mut parsed.diagnostics)
+            .map_err(|at| Stopped::StackLimit(Some(at)))?;
+    } else if cfg!(debug_assertions) {
+        // A literal that does not fit this stack ends the check: no error of the text.
+        let mut errors = Vec::new();
+        let _ = check(source, &parsed.tokens, &mut errors);
+        debug_assert!(errors.is_empty(), "a checked literal: {errors:?}");
+    }
     Ok(parsed)
 }
 

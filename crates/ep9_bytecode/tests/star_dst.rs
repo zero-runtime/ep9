@@ -269,16 +269,21 @@ fn fuse_star_fuses_the_last_load() {
             is_statement: true,
         }]
     );
-    // Family 2 fuses the 2 context loads too; dst may be a parameter or the receiver.
+    // Family 2 fuses the context loads too, also of a slot that never changes; dst may be a
+    // parameter or the receiver.
     for (load, want) in [
         (0, "LdaCurrentContextSlotStar"),
         (1, "LdaContextSlotStar"),
         (2, "GetNamedPropertyStar"),
+        (3, "LdaCurrentContextSlotStar"),
+        (4, "LdaContextSlotStar"),
     ] {
         let (ok, f) = fused(|b| {
             match load {
                 0 => b.lda_current_context_slot(1),
                 1 => b.lda_context_slot(r(0), 1, 0),
+                3 => b.lda_immutable_current_context_slot(1),
+                4 => b.lda_immutable_context_slot(r(0), 1, 0),
                 _ => b.get_named_property(Register::RECEIVER, K, S),
             };
             star(b, Register::parameter(0), 2)
@@ -300,12 +305,12 @@ fn fuse_star_b1_needs_a_load_of_the_family() {
     let (ok, f) = fused(|b| star(b, r(1), 2));
     assert!(!ok);
     assert_eq!(ops(&f), ["Star", "LdaUndefined", "Return"]);
-    // Not a load of the set: LdaZero, an immutable context load, GetNamedPropertyFromSuper.
+    // Not a load of the set: LdaZero, a lookup by name, GetNamedPropertyFromSuper.
     for load in 0..3 {
         let (ok, f) = fused(|b| {
             match load {
                 0 => b.lda_zero(),
-                1 => b.lda_immutable_current_context_slot(1),
+                1 => b.lda_lookup_slot(K),
                 _ => b.get_named_property_from_super(r(0), K, S),
             };
             star(b, r(1), 2)
@@ -314,11 +319,13 @@ fn fuse_star_b1_needs_a_load_of_the_family() {
         assert_eq!(ops(&f)[1], "Star", "load {load}");
     }
     // Family 1 has no context form; family 0 fuses nothing.
-    for (family, load) in [(1, 0), (1, 1), (0, 2)] {
+    for (family, load) in [(1, 0), (1, 1), (1, 3), (1, 4), (0, 2)] {
         let (ok, f) = fused(|b| {
             match load {
                 0 => b.lda_current_context_slot(1),
                 1 => b.lda_context_slot(r(0), 1, 0),
+                3 => b.lda_immutable_current_context_slot(1),
+                4 => b.lda_immutable_context_slot(r(0), 1, 0),
                 _ => b.get_named_property(r(0), K, S),
             };
             star(b, r(1), family)

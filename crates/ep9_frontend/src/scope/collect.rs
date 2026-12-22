@@ -61,6 +61,21 @@ pub(super) struct FunctionExtra {
     pub(super) arguments_needed: bool,
     /// A `var arguments` in the function scope: it holds the arguments object.
     pub(super) arguments_var: Option<BindingId>,
+    /// When the closure of the function is made.
+    pub(super) made: Made,
+}
+
+/// When the closure of a function is made (the hole check rule in `resolve.rs`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Made {
+    /// Where the function stands.
+    #[default]
+    InPlace,
+    /// A declaration: at the entry of the scope around it.
+    AtScopeEntry,
+    /// A method, a constructor or an initializer of a class: where it stands, and nothing can
+    /// call it before the class has its name.
+    ByClass,
 }
 
 #[derive(Clone, Copy)]
@@ -900,6 +915,9 @@ impl<'a> Builder<'a> {
         info.is_async = it.r#async;
         info.is_generator = it.generator;
         info.is_static = is_static;
+        if it.r#type == FunctionType::FunctionDeclaration {
+            self.fn_extra[fid.index()].made = Made::AtScopeEntry;
+        }
         self.function_at.push((it.span.start, fid));
 
         let saved = self.enter_function(fid, scope, strict);
@@ -956,6 +974,7 @@ impl<'a> Builder<'a> {
         );
         self.new_function(fid, kind, span, true, Some(class_scope), scope, None);
         self.functions[fid.index()].is_static = is_static;
+        self.fn_extra[fid.index()].made = Made::ByClass;
         fid
     }
 
@@ -1707,10 +1726,12 @@ impl<'a> Visit<'a> for Builder<'a> {
                         MethodDefinitionKind::Get => FunctionKind::Getter,
                         MethodDefinitionKind::Set => FunctionKind::Setter,
                     };
+                    let method = FunctionId::of(self.functions.len());
                     if m.kind == MethodDefinitionKind::Constructor {
-                        constructor = Some(FunctionId::of(self.functions.len()));
+                        constructor = Some(method);
                     }
                     self.function(&m.value, kind, m.r#static);
+                    self.fn_extra[method.index()].made = Made::ByClass;
                 }
                 ClassElement::PropertyDefinition(p) => {
                     self.visit_decorators(&p.decorators);

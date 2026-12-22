@@ -37,83 +37,79 @@ function f0 script name=- parent=- outer_scope=- flags=[] params=0 length=0 regs
       5 E 0 (1:1)
      15 E 0 (1:1)
 function f1 normal name="f" parent=f0 outer_scope=scope0 flags=[simple-params] params=1 length=1 regs=13 range=0..65
-  code (171 bytes):
+  code (165 bytes):
       0 S> CreateBlockContext k0  ; k0 = Scope scope2   ; 76 00
       2    PushContext r4                               ; 13 04
-      4    LdaTheHole                                   ; 07
-      5    StaCurrentContextSlot [0]                    ; 1b 00
-      7    Ldar a0                                      ; 0b fe
-      9    PopContext r4                                ; 14 04
-     11 E> GetIterator a0, s0, s1                       ; 8f fe 00 01
-     15    Star r0                                      ; 0c 00
-     17 E> GetNamedPropertyStar r0, k1, s2, r1  ; k1 = String str2 "next" ; 9e 00 01 02 01
-     22    LdaCurrentContext                            ; 15
-     23    Mov a0, r5                                   ; 0d fe 05
-     26    Star r7                                      ; 0c 07
-     28    LdaTrue                                      ; 08
-     29    Star r2                                      ; 0c 02
-     31 E> CallProperty0 r1, r0, s3                     ; 60 01 00 03
-     35    Star r3                                      ; 0c 03
-     37    JumpIfJSReceiver @44                         ; 88 07
-     39 E> CallRuntime ThrowIteratorResultNotAnObject, r3 ; 68 01 00 03 01
-     44 E> GetNamedProperty r3, k2, s4  ; k2 = String str3 "done" ; 21 03 02 04
-     48    JumpIfToBooleanTrue @92                      ; 81 2c
-     50 E> GetNamedPropertyStar r3, k3, s5, r3  ; k3 = String str4 "value" ; 9e 03 03 05 03
-     55    LdaFalse                                     ; 09
-     56    Star r2                                      ; 0c 02
-     58 E> CreateBlockContext k0  ; k0 = Scope scope2   ; 76 00
-     60    PushContext r8                               ; 13 08
-     62    LdaTheHole                                   ; 07
-     63    StaCurrentContextSlot [0]                    ; 1b 00
-     65    Ldar r3                                      ; 0b 03
-     67    StaCurrentContextSlot [0]                    ; 1b 00
-     69 S> LdaCurrentContextSlot [0]                    ; 18 00
-     71    JumpIfToBooleanFalse @77                     ; 82 06
-     73 S> PopContext r8                                ; 14 08
-     75    Jump @92                                     ; 7e 11
-     77 S> CreateClosure k4, s6, #0x00  ; k4 = Function f2 ; 74 04 06 00
-     81    Star r9                                      ; 0c 09
-     83 E> CallUndefinedReceiver0 r9, s7                ; 64 09 07
-     86    PopContext r8                                ; 14 08
-     88    JumpLoop @28, [0], s8                        ; 7d 3c 00 08
-     92    LdaSmi [-1]                                  ; 04 ff
-     94    Star r5                                      ; 0c 05
-     96    Jump @103                                    ; 7e 07
-     98    Star r6                                      ; 0c 06
-    100    LdaZero                                      ; 03
-    101    Star r5                                      ; 0c 05
-    103    LdaTheHole                                   ; 07
-    104    SetPendingMessage                            ; 93
-    105    Star r9                                      ; 0c 09
-    107    Ldar r2                                      ; 0b 02
-    109    JumpIfTrue @156                              ; 7f 2f
-    111    LdaZero                                      ; 03
-    112    TestReferenceEqual r5                        ; 51 05
-    114    JumpIfTrue @139                              ; 7f 19
-    116 E> GetNamedProperty r0, k5, s9  ; k5 = String str5 "return" ; 21 00 05 09
-    120    JumpIfUndefinedOrNull @156                   ; 87 24
-    122    Star r10                                     ; 0c 0a
-    124 E> CallProperty0 r10, r0, s10                   ; 60 0a 00 0a
-    128    JumpIfJSReceiver @156                        ; 88 1c
-    130    Star r11                                     ; 0c 0b
-    132 E> CallRuntime ThrowIteratorResultNotAnObject, r11 ; 68 01 00 0b 01
-    137    Jump @156                                    ; 7e 13
-    139    LdaCurrentContext                            ; 15
-    140    Star r12                                     ; 0c 0c
-    142 E> GetNamedProperty r0, k5, s9  ; k5 = String str5 "return" ; 21 00 05 09
-    146    JumpIfUndefinedOrNull @156                   ; 87 0a
-    148    Star r10                                     ; 0c 0a
-    150 E> CallProperty0 r10, r0, s10                   ; 60 0a 00 0a
-    154    Jump @156                                    ; 7e 02
-    156    Ldar r9                                      ; 0b 09
-    158    SetPendingMessage                            ; 93
-    159    Ldar r5                                      ; 0b 05
-    161    SwitchOnSmi k6, [0]  ; k6 = JumpTable [+5]   ; 8a 06 00
-    164    Jump @169                                    ; 7e 05
-    166    Ldar r6                                      ; 0b 06
-    168 E> ReThrow                                      ; 91
-    169    LdaUndefined                                 ; 05
-    170    Return                                       ; 92
+      4    Ldar a0                                      ; 0b fe
+      6    PopContext r4                                ; 14 04
+      8 E> GetIterator a0, s0, s1                       ; 8f fe 00 01
+     12    Star r0                                      ; 0c 00
+     14 E> GetNamedPropertyStar r0, k1, s2, r1  ; k1 = String str2 "next" ; 9e 00 01 02 01
+     19    LdaCurrentContext                            ; 15
+     20    Mov a0, r5                                   ; 0d fe 05
+     23    Star r7                                      ; 0c 07
+     25    LdaTrue                                      ; 08
+     26    Star r2                                      ; 0c 02
+     28 E> CallProperty0 r1, r0, s3                     ; 60 01 00 03
+     32    Star r3                                      ; 0c 03
+     34    JumpIfJSReceiver @41                         ; 88 07
+     36 E> CallRuntime ThrowIteratorResultNotAnObject, r3 ; 68 01 00 03 01
+     41 E> GetNamedProperty r3, k2, s4  ; k2 = String str3 "done" ; 21 03 02 04
+     45    JumpIfToBooleanTrue @86                      ; 81 29
+     47 E> GetNamedPropertyStar r3, k3, s5, r3  ; k3 = String str4 "value" ; 9e 03 03 05 03
+     52    LdaFalse                                     ; 09
+     53    Star r2                                      ; 0c 02
+     55 E> CreateBlockContext k0  ; k0 = Scope scope2   ; 76 00
+     57    PushContext r8                               ; 13 08
+     59    Ldar r3                                      ; 0b 03
+     61    StaCurrentContextSlot [0]                    ; 1b 00
+     63 S> LdaCurrentContextSlot [0]                    ; 18 00
+     65    JumpIfToBooleanFalse @71                     ; 82 06
+     67 S> PopContext r8                                ; 14 08
+     69    Jump @86                                     ; 7e 11
+     71 S> CreateClosure k4, s6, #0x00  ; k4 = Function f2 ; 74 04 06 00
+     75    Star r9                                      ; 0c 09
+     77 E> CallUndefinedReceiver0 r9, s7                ; 64 09 07
+     80    PopContext r8                                ; 14 08
+     82    JumpLoop @25, [0], s8                        ; 7d 39 00 08
+     86    LdaSmi [-1]                                  ; 04 ff
+     88    Star r5                                      ; 0c 05
+     90    Jump @97                                     ; 7e 07
+     92    Star r6                                      ; 0c 06
+     94    LdaZero                                      ; 03
+     95    Star r5                                      ; 0c 05
+     97    LdaTheHole                                   ; 07
+     98    SetPendingMessage                            ; 93
+     99    Star r9                                      ; 0c 09
+    101    Ldar r2                                      ; 0b 02
+    103    JumpIfTrue @150                              ; 7f 2f
+    105    LdaZero                                      ; 03
+    106    TestReferenceEqual r5                        ; 51 05
+    108    JumpIfTrue @133                              ; 7f 19
+    110 E> GetNamedProperty r0, k5, s9  ; k5 = String str5 "return" ; 21 00 05 09
+    114    JumpIfUndefinedOrNull @150                   ; 87 24
+    116    Star r10                                     ; 0c 0a
+    118 E> CallProperty0 r10, r0, s10                   ; 60 0a 00 0a
+    122    JumpIfJSReceiver @150                        ; 88 1c
+    124    Star r11                                     ; 0c 0b
+    126 E> CallRuntime ThrowIteratorResultNotAnObject, r11 ; 68 01 00 0b 01
+    131    Jump @150                                    ; 7e 13
+    133    LdaCurrentContext                            ; 15
+    134    Star r12                                     ; 0c 0c
+    136 E> GetNamedProperty r0, k5, s9  ; k5 = String str5 "return" ; 21 00 05 09
+    140    JumpIfUndefinedOrNull @150                   ; 87 0a
+    142    Star r10                                     ; 0c 0a
+    144 E> CallProperty0 r10, r0, s10                   ; 60 0a 00 0a
+    148    Jump @150                                    ; 7e 02
+    150    Ldar r9                                      ; 0b 09
+    152    SetPendingMessage                            ; 93
+    153    Ldar r5                                      ; 0b 05
+    155    SwitchOnSmi k6, [0]  ; k6 = JumpTable [+5]   ; 8a 06 00
+    158    Jump @163                                    ; 7e 05
+    160    Ldar r6                                      ; 0b 06
+    162 E> ReThrow                                      ; 91
+    163    LdaUndefined                                 ; 05
+    164    Return                                       ; 92
   constants (7):
       0 Scope scope2
       1 String str2 "next"
@@ -135,36 +131,33 @@ function f1 normal name="f" parent=f0 outer_scope=scope0 flags=[simple-params] p
       9 LoadNamed
      10 Call
   handlers (2):
-        [23, 92) -> @98 context=r7 uncaught
-        [140, 154) -> @156 context=r12 caught
+        [20, 86) -> @92 context=r7 uncaught
+        [134, 148) -> @150 context=r12 caught
   positions (18):
       0 S 16 (1:17)
-     11 E 30 (1:31)
-     17 E 16 (1:17)
-     31 E 16 (1:17)
-     39 E 16 (1:17)
-     44 E 16 (1:17)
-     50 E 16 (1:17)
-     58 E 16 (1:17)
-     69 S 35 (1:36)
-     73 S 42 (1:43)
-     77 S 49 (1:50)
-     83 E 49 (1:50)
-    116 E 16 (1:17)
-    124 E 16 (1:17)
-    132 E 16 (1:17)
-    142 E 16 (1:17)
-    150 E 16 (1:17)
-    168 E 16 (1:17)
+      8 E 30 (1:31)
+     14 E 16 (1:17)
+     28 E 16 (1:17)
+     36 E 16 (1:17)
+     41 E 16 (1:17)
+     47 E 16 (1:17)
+     55 E 16 (1:17)
+     63 S 35 (1:36)
+     67 S 42 (1:43)
+     71 S 49 (1:50)
+     77 E 49 (1:50)
+    110 E 16 (1:17)
+    118 E 16 (1:17)
+    126 E 16 (1:17)
+    136 E 16 (1:17)
+    144 E 16 (1:17)
+    162 E 16 (1:17)
 function f2 arrow name=- parent=f1 outer_scope=scope3 flags=[simple-params] params=0 length=0 regs=0 range=50..57
-  code (5 bytes):
+  code (3 bytes):
       0 S> LdaCurrentContextSlot [0]                    ; 18 00
-      2 E> ThrowReferenceErrorIfHole k0  ; k0 = String str1 "x" ; 94 00
-      4    Return                                       ; 92
-  constants (1):
-      0 String str1 "x"
+      2    Return                                       ; 92
+  constants (0):
   feedback (0):
   handlers (0):
-  positions (2):
+  positions (1):
       0 S 56 (1:57)
-      2 E 56 (1:57)

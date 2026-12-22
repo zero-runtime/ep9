@@ -1,0 +1,152 @@
+# var-tdz-known: script (sloppy)
+# | function f() { function g(c) { x; x; if (c) { y; x; y; } else y; y; while (y) y; try { z; } catch { z; } return () => x; } let x = 1, y = 2, z = 3; return g; }
+; ep9 bytecode, ABI 7
+unit kind=script strict=false ts=none source_len=159 source=embedded hints=none
+source_hash=abbf71c3e78b5d7144731a7b253623b794312a713457d19429fb02e2075ca31d
+strings (5):
+  str0 "f"
+  str1 "x"
+  str2 "y"
+  str3 "z"
+  str4 "g"
+scopes (8):
+  scope0 script outer=- flags=[] slots=["f":function]
+  scope1 function outer=scope0 flags=[needs-context] slots=["x":let, "y":let, "z":let]
+  scope2 function outer=scope1 flags=[] slots=[]
+  scope3 block outer=scope2 flags=[] slots=[]
+  scope4 block outer=scope2 flags=[] slots=[]
+  scope5 catch outer=scope2 flags=[] slots=[]
+  scope6 block outer=scope5 flags=[] slots=[]
+  scope7 function outer=scope2 flags=[] slots=[]
+function f0 script name=- parent=- outer_scope=- flags=[] params=0 length=0 regs=2 range=0..159
+  code (22 bytes):
+      0 S> CallRuntime DeclareGlobals, ()               ; 68 05 00 00 00
+      5 E> CreateClosure k0, s0, #0x00  ; k0 = Function f1 ; 74 00 00 00
+      9    Star r1                                      ; 0c 01
+     11    LdaConstant k1  ; k1 = String str0 "f"       ; 0a 01
+     13    Star r0                                      ; 0c 00
+     15 E> CallRuntime InitializeGlobal, r0-r1          ; 68 06 00 00 02
+     20    LdaUndefined                                 ; 05
+     21    Return                                       ; 92
+  constants (2):
+      0 Function f1
+      1 String str0 "f"
+  feedback (1):
+      0 CreateClosure
+  handlers (0):
+  positions (3):
+      0 S 0 (1:1)
+      5 E 0 (1:1)
+     15 E 0 (1:1)
+function f1 normal name="f" parent=f0 outer_scope=scope0 flags=[simple-params] params=0 length=0 regs=2 range=0..159
+  code (37 bytes):
+      0 E> CreateFunctionContext k0, [3]  ; k0 = Scope scope1 ; 75 00 03
+      3    PushContext r1                               ; 13 01
+      5    LdaTheHole                                   ; 07
+      6    StaCurrentContextSlot [0]                    ; 1b 00
+      8    LdaTheHole                                   ; 07
+      9    StaCurrentContextSlot [1]                    ; 1b 01
+     11    LdaTheHole                                   ; 07
+     12    StaCurrentContextSlot [2]                    ; 1b 02
+     14 E> CreateClosure k1, s0, #0x00  ; k1 = Function f2 ; 74 01 00 00
+     18    Star r0                                      ; 0c 00
+     20 S> LdaSmi [1]                                   ; 04 01
+     22    StaCurrentContextSlot [0]                    ; 1b 00
+     24 S> LdaSmi [2]                                   ; 04 02
+     26    StaCurrentContextSlot [1]                    ; 1b 01
+     28 S> LdaSmi [3]                                   ; 04 03
+     30    StaCurrentContextSlot [2]                    ; 1b 02
+     32 S> Ldar r0                                      ; 0b 00
+     34    Return                                       ; 92
+     35    LdaUndefined                                 ; 05
+     36    Return                                       ; 92
+  constants (2):
+      0 Scope scope1
+      1 Function f2
+  feedback (1):
+      0 CreateClosure
+  handlers (0):
+  positions (6):
+      0 E 0 (1:1)
+     14 E 15 (1:16)
+     20 S 127 (1:128)
+     24 S 134 (1:135)
+     28 S 141 (1:142)
+     32 S 148 (1:149)
+function f2 normal name="g" parent=f1 outer_scope=scope1 flags=[simple-params] params=1 length=1 regs=2 range=15..122
+  code (62 bytes):
+      0 S> LdaCurrentContextSlot [0]                    ; 18 00
+      2 E> ThrowReferenceErrorIfHole k0  ; k0 = String str1 "x" ; 94 00
+      4 S> LdaCurrentContextSlot [0]                    ; 18 00
+      6 S> Ldar a0                                      ; 0b fe
+      8    JumpIfToBooleanFalse @20                     ; 82 0c
+     10 S> LdaCurrentContextSlot [1]                    ; 18 01
+     12 E> ThrowReferenceErrorIfHole k1  ; k1 = String str2 "y" ; 94 01
+     14 S> LdaCurrentContextSlot [0]                    ; 18 00
+     16 S> LdaCurrentContextSlot [1]                    ; 18 01
+     18    Jump @24                                     ; 7e 06
+     20 S> LdaCurrentContextSlot [1]                    ; 18 01
+     22 E> ThrowReferenceErrorIfHole k1  ; k1 = String str2 "y" ; 94 01
+     24 S> LdaCurrentContextSlot [1]                    ; 18 01
+     26 E> ThrowReferenceErrorIfHole k1  ; k1 = String str2 "y" ; 94 01
+     28 S> LdaCurrentContextSlot [1]                    ; 18 01
+     30    JumpIfToBooleanFalse @38                     ; 82 08
+     32 S> LdaCurrentContextSlot [1]                    ; 18 01
+     34    JumpLoop @28, [0], s0                        ; 7d 06 00 00
+     38 S> LdaCurrentContext                            ; 15
+     39    Star r0                                      ; 0c 00
+     41 S> LdaCurrentContextSlot [2]                    ; 18 02
+     43 E> ThrowReferenceErrorIfHole k2  ; k2 = String str3 "z" ; 94 02
+     45    Jump @55                                     ; 7e 0a
+     47    Star r1                                      ; 0c 01
+     49    LdaTheHole                                   ; 07
+     50    SetPendingMessage                            ; 93
+     51 S> LdaCurrentContextSlot [2]                    ; 18 02
+     53 E> ThrowReferenceErrorIfHole k2  ; k2 = String str3 "z" ; 94 02
+     55 S> CreateClosure k3, s1, #0x00  ; k3 = Function f3 ; 74 03 01 00
+     59    Return                                       ; 92
+     60    LdaUndefined                                 ; 05
+     61    Return                                       ; 92
+  constants (4):
+      0 String str1 "x"
+      1 String str2 "y"
+      2 String str3 "z"
+      3 Function f3
+  feedback (2):
+      0 JumpLoop
+      1 CreateClosure
+  handlers (1):
+        [39, 45) -> @47 context=r0 caught
+  positions (20):
+      0 S 31 (1:32)
+      2 E 31 (1:32)
+      4 S 34 (1:35)
+      6 S 37 (1:38)
+     10 S 46 (1:47)
+     12 E 46 (1:47)
+     14 S 49 (1:50)
+     16 S 52 (1:53)
+     20 S 62 (1:63)
+     22 E 62 (1:63)
+     24 S 65 (1:66)
+     26 E 65 (1:66)
+     28 S 68 (1:69)
+     32 S 78 (1:79)
+     38 S 81 (1:82)
+     41 S 87 (1:88)
+     43 E 87 (1:88)
+     51 S 100 (1:101)
+     53 E 100 (1:101)
+     55 S 105 (1:106)
+function f3 arrow name=- parent=f2 outer_scope=scope2 flags=[simple-params] params=0 length=0 regs=0 range=112..119
+  code (5 bytes):
+      0 S> LdaCurrentContextSlot [0]                    ; 18 00
+      2 E> ThrowReferenceErrorIfHole k0  ; k0 = String str1 "x" ; 94 00
+      4    Return                                       ; 92
+  constants (1):
+      0 String str1 "x"
+  feedback (0):
+  handlers (0):
+  positions (2):
+      0 S 118 (1:119)
+      2 E 118 (1:119)

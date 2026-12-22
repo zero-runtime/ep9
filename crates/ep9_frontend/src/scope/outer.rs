@@ -13,7 +13,7 @@
 //! |---|---|---|
 //! | O1 | A name that the function uses from outside is in a slot of an outer scope, or no scope of the text declares it (then the lookup is dynamic below a `with` or a sloppy direct eval, else global) | The compile of the unit saw every use, also in the skipped bodies (`recognize` R3) |
 //! | O2 | A slot whose name is no word of the text gets no binding: nothing here can use it. A walk that adds a binding to an outer scope has met a unit that breaks O1: no answer | The slots are of contexts that exist. The work for a short function does not grow with the names around it |
-//! | O3 | A binding of an outer scope belongs to another function, so a reference to it has a hole check exactly when the binding has a TDZ ([`super::Resolution::Binding`]). The mode of the slot tells it, but for a `Var` slot: the notes of the stub do (`lazy_unit.rs`) | Q2 |
+//! | O3 | A binding of an outer scope belongs to another function, and the code is eval code, so a reference to it has a hole check exactly when the binding has a TDZ (`resolve.rs` T5). The mode of the slot tells it, but for a `Var` slot: the notes of the stub do (`lazy_unit.rs`) | Q2 |
 
 use ep9_bytecode::{EVAL_EXT_BINDING, ScopeFlags, VariableMode};
 use oxc_ast::ast::{ArrowFunctionExpression, Class, Function};

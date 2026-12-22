@@ -1,0 +1,129 @@
+# op-number-operands: script (sloppy)
+# | function f(a) { return [a & 0xffffffff, a | 0x80000000, a ^ -1, a * -2, a % -3, a << -1, a | 0.5, a & 1e300, a ** -1, a / -0]; }
+; ep9 bytecode, ABI 7
+unit kind=script strict=false ts=none source_len=128 source=embedded hints=none
+source_hash=93fccf2d38aa0bf8b9f04503d1fbdd1b4d23bc4c41d7173a9bea0165dcfc43af
+strings (1):
+  str0 "f"
+scopes (2):
+  scope0 script outer=- flags=[] slots=["f":function]
+  scope1 function outer=scope0 flags=[] slots=[]
+function f0 script name=- parent=- outer_scope=- flags=[] params=0 length=0 regs=2 range=0..128
+  code (22 bytes):
+      0 S> CallRuntime DeclareGlobals, ()               ; 68 05 00 00 00
+      5 E> CreateClosure k0, s0, #0x00  ; k0 = Function f1 ; 74 00 00 00
+      9    Star r1                                      ; 0c 01
+     11    LdaConstant k1  ; k1 = String str0 "f"       ; 0a 01
+     13    Star r0                                      ; 0c 00
+     15 E> CallRuntime InitializeGlobal, r0-r1          ; 68 06 00 00 02
+     20    LdaUndefined                                 ; 05
+     21    Return                                       ; 92
+  constants (2):
+      0 Function f1
+      1 String str0 "f"
+  feedback (1):
+      0 CreateClosure
+  handlers (0):
+  positions (3):
+      0 S 0 (1:1)
+      5 E 0 (1:1)
+     15 E 0 (1:1)
+function f1 normal name="f" parent=f0 outer_scope=scope0 flags=[simple-params] params=1 length=1 regs=3 range=0..128
+  code (147 bytes):
+      0 S> CreateArrayLiteral k0, s0, #0x01  ; k0 = ArrayBoilerplate [_, _, _, _, _, _, _, _, _, _] ; 6d 00 00 01
+      4    Star r0                                      ; 0c 00
+      6    LdaZero                                      ; 03
+      7    Star r1                                      ; 0c 01
+      9    Ldar a0                                      ; 0b fe
+     11 E> BitwiseAndSmi [-1], s2                       ; 3e ff 02
+     14 E> StaInArrayLiteral r0, r1, s1                 ; 28 00 01 01
+     18    LdaSmi [1]                                   ; 04 01
+     20    Star r1                                      ; 0c 01
+     22    Ldar a0                                      ; 0b fe
+     24 E> BitwiseOrSmi.ExtraWide [-2147483648], s3     ; 02 3c 00 00 00 80 03 00 00 00
+     34 E> StaInArrayLiteral r0, r1, s1                 ; 28 00 01 01
+     38    LdaSmi [2]                                   ; 04 02
+     40    Star r1                                      ; 0c 01
+     42    Ldar a0                                      ; 0b fe
+     44 E> BitwiseXorSmi [-1], s4                       ; 3d ff 04
+     47 E> StaInArrayLiteral r0, r1, s1                 ; 28 00 01 01
+     51    LdaSmi [3]                                   ; 04 03
+     53    Star r1                                      ; 0c 01
+     55    Ldar a0                                      ; 0b fe
+     57 E> MulSmi [-2], s5                              ; 38 fe 05
+     60 E> StaInArrayLiteral r0, r1, s1                 ; 28 00 01 01
+     64    LdaSmi [4]                                   ; 04 04
+     66    Star r1                                      ; 0c 01
+     68    Ldar a0                                      ; 0b fe
+     70 E> ModSmi [-3], s6                              ; 3a fd 06
+     73 E> StaInArrayLiteral r0, r1, s1                 ; 28 00 01 01
+     77    LdaSmi [5]                                   ; 04 05
+     79    Star r1                                      ; 0c 01
+     81    LdaSmi [-1]                                  ; 04 ff
+     83 E> ShiftLeft a0, s7                             ; 33 fe 07
+     86 E> StaInArrayLiteral r0, r1, s1                 ; 28 00 01 01
+     90    LdaSmi [6]                                   ; 04 06
+     92    Star r1                                      ; 0c 01
+     94    LdaConstant k1  ; k1 = Number 0.5            ; 0a 01
+     96 E> BitwiseOr a0, s8                             ; 30 fe 08
+     99 E> StaInArrayLiteral r0, r1, s1                 ; 28 00 01 01
+    103    LdaSmi [7]                                   ; 04 07
+    105    Star r1                                      ; 0c 01
+    107    LdaConstant k2  ; k2 = Number 1e300          ; 0a 02
+    109 E> BitwiseAnd a0, s9                            ; 32 fe 09
+    112 E> StaInArrayLiteral r0, r1, s1                 ; 28 00 01 01
+    116    LdaSmi [8]                                   ; 04 08
+    118    Star r1                                      ; 0c 01
+    120    LdaSmi [-1]                                  ; 04 ff
+    122 E> Exp a0, s10                                  ; 2f fe 0a
+    125 E> StaInArrayLiteral r0, r1, s1                 ; 28 00 01 01
+    129    LdaSmi [9]                                   ; 04 09
+    131    Star r1                                      ; 0c 01
+    133    LdaConstant k3  ; k3 = Number -0.0           ; 0a 03
+    135 E> Div a0, s11                                  ; 2d fe 0b
+    138 E> StaInArrayLiteral r0, r1, s1                 ; 28 00 01 01
+    142    Ldar r0                                      ; 0b 00
+    144    Return                                       ; 92
+    145    LdaUndefined                                 ; 05
+    146    Return                                       ; 92
+  constants (4):
+      0 ArrayBoilerplate [_, _, _, _, _, _, _, _, _, _]
+      1 Number 0.5
+      2 Number 1e300
+      3 Number -0.0
+  feedback (12):
+      0 Literal
+      1 StoreInArrayLiteral
+      2 BinaryOp
+      3 BinaryOp
+      4 BinaryOp
+      5 BinaryOp
+      6 BinaryOp
+      7 BinaryOp
+      8 BinaryOp
+      9 BinaryOp
+     10 BinaryOp
+     11 BinaryOp
+  handlers (0):
+  positions (21):
+      0 S 16 (1:17)
+     11 E 24 (1:25)
+     14 E 23 (1:24)
+     24 E 40 (1:41)
+     34 E 23 (1:24)
+     44 E 56 (1:57)
+     47 E 23 (1:24)
+     57 E 64 (1:65)
+     60 E 23 (1:24)
+     70 E 72 (1:73)
+     73 E 23 (1:24)
+     83 E 80 (1:81)
+     86 E 23 (1:24)
+     96 E 89 (1:90)
+     99 E 23 (1:24)
+    109 E 98 (1:99)
+    112 E 23 (1:24)
+    122 E 109 (1:110)
+    125 E 23 (1:24)
+    135 E 118 (1:119)
+    138 E 23 (1:24)

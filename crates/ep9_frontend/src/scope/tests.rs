@@ -14,6 +14,13 @@ fn script(src: &str) -> ScopeAnalysis {
     run(src, SourceOpts::script(Strictness::Sloppy))
 }
 
+/// Indirect eval code.
+fn eval_analysis(src: &str) -> ScopeAnalysis {
+    let opts = SourceOpts::script(Strictness::Sloppy);
+    with_front_end(src, opts, |fe| analyze_eval(fe, EvalKind::Indirect, None))
+        .unwrap_or_else(|e| panic!("{e}\n{src}"))
+}
+
 fn strict(src: &str) -> ScopeAnalysis {
     run(src, SourceOpts::script(Strictness::Strict))
 }
@@ -437,14 +444,132 @@ fn with_does_not_affect_this() {
 
 #[test]
 fn tdz_checks_follow_the_v8_position_rule() {
-    let a = script("function f() { x; let x = 1; x; return () => x; }");
-    assert_eq!(a.hole_checks("x"), vec![true, false, true]);
+    let a = script("function f() { x; let x = 1; x; }");
+    assert_eq!(a.hole_checks("x"), vec![true, false]);
     let a = script("function f() { let y = y; }");
     assert_eq!(a.hole_checks("y"), vec![true]);
     let a = script("function f() { const c = 1, d = c; }");
     assert_eq!(a.hole_checks("c"), vec![false]);
     let a = script("function f() { var v; v; }");
     assert_eq!(a.hole_checks("v"), vec![false]);
+}
+
+/// T2 to T6 of `hole_check` (resolve.rs): a closure needs a check if it can run before the
+/// initialization.
+#[test]
+fn closures_check_by_the_place_where_they_are_made() {
+    let checks = |src: &str, name: &str, want: &[bool]| {
+        let a = script(src);
+        assert_eq!(a.hole_checks(name), want, "{src}\n{a}");
+    };
+    // T2: before, in and after the declaration, and in a function inside the closure.
+    checks("{ f = () => x; let x = 1; }", "x", &[true]);
+    checks("{ let x = () => x; }", "x", &[true]);
+    checks("{ let x = 1; f = () => x; }", "x", &[false]);
+    checks(
+        "{ let x = 1; f = function g() { return () => x; }; }",
+        "x",
+        &[false],
+    );
+    checks(
+        "{ f = function g() { return () => x; }; let x = 1; }",
+        "x",
+        &[true],
+    );
+    checks(
+        "{ let x = 1; ({ m() { x }, get a() { return x; } }); }",
+        "x",
+        &[false, false],
+    );
+    checks(
+        "{ let { a, b = () => a } = {}; () => a; }",
+        "a",
+        &[true, false],
+    );
+    // A closure in the case of a switch, and in a block of a case.
+    checks(
+        "{ switch (v) { case 0: let x = 1; case 1: f = () => x; } }",
+        "x",
+        &[true],
+    );
+    checks(
+        "{ switch (v) { case 0: { let x = 1; f = () => x; } } }",
+        "x",
+        &[false],
+    );
+    // Loop heads: the right side is in the TDZ, the body and the update are not.
+    checks(
+        "for (let x of (() => x, [])) { () => x; }",
+        "x",
+        &[true, false],
+    );
+    checks(
+        "for (let i = () => i, j = () => i; ; k = () => i) {}",
+        "i",
+        &[true, false, false],
+    );
+    // Parameters, and the body around them.
+    checks(
+        "function f(a = () => b, b, c = () => b) { return () => b; }",
+        "b",
+        &[true, false, false],
+    );
+    checks("function f(a = 1) { function g() { a } }", "a", &[false]);
+    // T3: a declaration in the block of the binding, in a block after it, and in one before.
+    checks("{ let x = 1; function f() { x } }", "x", &[true]);
+    checks("{ let x = 1; { function f() { x } } }", "x", &[false]);
+    checks("{ { function f() { x } } let x = 1; }", "x", &[true]);
+    checks("{ let x = 1; function f() { (() => x)() } }", "x", &[true]);
+    checks(
+        "{ let x = 1; if (x) function f() { x } }",
+        "x",
+        &[false, false],
+    );
+    // T4: class names, inside and outside.
+    checks(
+        "{ class C { m() { C } static s() { C } x = C; static y = C; static { C } } }",
+        "C",
+        &[false, false, false, false, false],
+    );
+    checks(
+        "{ class C { constructor() { C } #p() { return () => C; } } }",
+        "C",
+        &[false, false],
+    );
+    checks("{ class C { [(() => C)()]() {} } }", "C", &[true]);
+    checks("{ class C { [{ m() { C } }]() {} } }", "C", &[true]);
+    checks("{ class C extends (() => C) {} }", "C", &[true]);
+    checks("{ class C { m() { C } } () => C; }", "C", &[false, false]);
+    checks("{ f = () => C; class C {} }", "C", &[true]);
+    checks(
+        "{ let y = 1; class C { m() { y } x = y; } }",
+        "y",
+        &[false, false],
+    );
+    checks(
+        "{ class C { m() { y } x = () => y; } let y = 1; }",
+        "y",
+        &[true, true],
+    );
+    // T6: `this` of a derived constructor.
+    checks(
+        "class C extends D { constructor() { super(); () => this; } }",
+        "this",
+        &[true, true],
+    );
+}
+
+/// T5: in eval code a reference from a closure is checked, as in a unit of one function.
+#[test]
+fn eval_code_checks_each_reference_from_a_closure() {
+    for (src, want) in [
+        ("{ let x = 1; x; f = () => x; }", vec![false, true]),
+        ("{ class C { m() { C } } }", vec![true]),
+    ] {
+        let name = if src.contains("class") { "C" } else { "x" };
+        let a = eval_analysis(src);
+        assert_eq!(a.hole_checks(name), want, "{src}\n{a}");
+    }
 }
 
 #[test]
@@ -490,10 +615,10 @@ fn non_simple_parameters_have_a_tdz() {
 
 #[test]
 fn catch_patterns_have_a_tdz() {
-    // In the pattern: checked. In the body: not. In a closure: checked.
+    // In the pattern: checked, also in a closure. In the body: not.
     let a = script("function f() { try {} catch ({ a = a, b = () => a }) { a; () => a; } }");
     assert!(a.the("a").tdz);
-    assert_eq!(a.hole_checks("a"), vec![true, true, false, true]);
+    assert_eq!(a.hole_checks("a"), vec![true, true, false, false]);
     let a = script("function f() { try {} catch ([a = b, b]) { b; } }");
     assert_eq!(a.hole_checks("b"), vec![true, false]);
     // A plain catch parameter is initialized at once.

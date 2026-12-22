@@ -127,6 +127,26 @@ const CASES: &[(&str, Mode, &str)] = &[
         Sloppy,
         "function f(a) { return [a === null, a !== null, a == null]; }",
     ),
+    (
+        "op-literal-left",
+        Sloppy,
+        "function f(a, o) { return [0 < a, 1 >= a, null === a, 'x' == a, 'object' == typeof a, 2 * a, 1 + a, 3 & o.x]; } if (null == g) g(); if (1 < f.x) g();",
+    ),
+    (
+        "op-number-operands",
+        Sloppy,
+        "function f(a) { return [a & 0xffffffff, a | 0x80000000, a ^ -1, a * -2, a % -3, a << -1, a | 0.5, a & 1e300, a ** -1, a / -0]; }",
+    ),
+    (
+        "op-undefined",
+        Sloppy,
+        "function f(a) { return [undefined, typeof undefined, a === undefined, void 0 === a, void a]; } function g(undefined) { return undefined; } with (f) undefined;",
+    ),
+    (
+        "op-effect",
+        Sloppy,
+        "function f(a, b) { a && b(); a || b(); a ?? b(); a ? b() : b(1); a && (b = 1); (a == 1 || b) && b(); a, b(); }",
+    ),
     // ---- assignment and update ----
     (
         "assign-simple",
@@ -163,6 +183,16 @@ const CASES: &[(&str, Mode, &str)] = &[
         "var-tdz",
         Sloppy,
         "function f() { x; let x = 1; return () => x; }",
+    ),
+    (
+        "var-tdz-closure",
+        Sloppy,
+        "function f() { const a = 1; const g = () => a; function h() { return a; } { function k() { return a; } } class C { m() { return C; } } return [g, h, C]; }",
+    ),
+    (
+        "var-tdz-known",
+        Sloppy,
+        "function f() { function g(c) { x; x; if (c) { y; x; y; } else y; y; while (y) y; try { z; } catch { z; } return () => x; } let x = 1, y = 2, z = 3; return g; }",
     ),
     (
         "var-tdz-loop",
@@ -249,6 +279,21 @@ const CASES: &[(&str, Mode, &str)] = &[
         "function f(a, b) { if (a) return 1; else if (b && a) return 2; else { return 3; } }",
     ),
     (
+        "ctl-if-compare",
+        Sloppy,
+        "function f(a, b) { if (a != b) b(); if (a !== b) b(); if (!(a == b)) b(); if (a < b) b(); if (!(a < b)) b(); if (a, b) b(); if ('string' != typeof a) b(); return !(a !== b); }",
+    ),
+    (
+        "ctl-if-nullish",
+        Sloppy,
+        "function f(a, b) { if (a == null) b(); if (a != null) b(); if (null == a) b(); if (a === null) b(); if (a !== null) b(); if (a === undefined) b(); if (a !== void 0) b(); if (typeof a == 'undefined') b(); while (a != undefined) a = a.b; }",
+    ),
+    (
+        "ctl-return-conditional",
+        Sloppy,
+        "function f(a, b) { return a ? b : (b ? 1 : a); } var g = a => a ? 1 : 2; function h(a) { try { return a ? 1 : 2; } finally { a(); } } class C extends f { constructor(a) { return a ? super() : a; } }",
+    ),
+    (
         "ctl-while",
         Sloppy,
         "function f(a) { while (a) { a--; if (a == 3) continue; if (a == 1) break; } }",
@@ -277,6 +322,11 @@ const CASES: &[(&str, Mode, &str)] = &[
         "ctl-switch",
         Sloppy,
         "function f(a) { switch (a) { case 1: return 'one'; default: a = 0; case 2: { break; } case 3: let z = 3; (() => z)(); } return a; }",
+    ),
+    (
+        "ctl-switch-far",
+        Sloppy,
+        "function f(a, g) { switch (a) { case 0: g('0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789'); case 1: return g; default: case 2: return a; } }",
     ),
     (
         "ctl-try-catch",
@@ -820,8 +870,11 @@ pub(crate) fn regopt_differences(src: &str, opts: SourceOpts) -> Vec<String> {
     };
     // STAR-DST (rule O13): the optimized unit through the expansion, so a fused instruction
     // equals its pair (the default fuses the set; the expansion gives each pair back).
-    let opt = star_dst_expand_unit(opt.unit());
-    let (p, o) = (plain.unit(), &opt);
+    let (plain, opt) = (
+        star_dst_expand_unit(plain.unit()),
+        star_dst_expand_unit(opt.unit()),
+    );
+    let (p, o) = (&plain, &opt);
     let mut out = Vec::new();
     // Guard v2 (LDAR-ELIDE, M11-P0): plain against the merged mode. A binding load may be
     // missing only if T1 (arm 0 against the merged mode) proves it dead, and a statement entry
@@ -1049,6 +1102,64 @@ fn throwing_instructions_have_positions() {
         missing.len(),
         missing.join("\n")
     );
+}
+
+/// A part of a statement whose value nobody reads, and a test, give fewer instructions than a
+/// value, but an error in them has the same place: the source offset of the first instruction of
+/// this opcode is at the `@` (`FnGen::expr_unused`, `Leaf`, X4).
+#[test]
+fn errors_keep_their_place_in_effects_and_tests() {
+    use Opcode::LdaGlobalInsideTypeof as TypeofGlobal;
+    use Opcode::{GetNamedProperty, Inc, LdaGlobal, StaGlobal, ToNumeric};
+    let cases: &[(Opcode, &str)] = &[
+        // No value, but the position of the value: the `(`.
+        (StaGlobal, "a && @(g = 1);"),
+        (StaGlobal, "a ? @(g = 1) : 0;"),
+        (StaGlobal, "@(g = 1) || a;"),
+        (StaGlobal, "!@(g = 1) || a;"),
+        (StaGlobal, "a && (@(g = 1) || (null ?? a));"),
+        (StaGlobal, "a && (a, @(g = 1));"),
+        (StaGlobal, "if (a, @(g = 1)) a;"),
+        (StaGlobal, "return a ? @(g = 1) : 2;"),
+        (StaGlobal, "a && @++g;"),
+        (ToNumeric, "a && @(b++);"),
+        (Inc, "a && @b++;"),
+        // A whole statement and a test: the start without the `(`.
+        (StaGlobal, "(@g = 1);"),
+        (StaGlobal, "a, @g = 1;"),
+        (StaGlobal, "if (a && (@g = 1)) a;"),
+        (StaGlobal, "++@g;"),
+        // The first instruction of a statement has the position of the statement.
+        (LdaGlobal, "true && @nope;"),
+        (LdaGlobal, "false || @nope;"),
+        (LdaGlobal, "null == @nope;"),
+        (GetNamedProperty, "1 < b.@x;"),
+        (LdaGlobal, "@return nope ? 1 : 2;"),
+        // `typeof` of a script-level `let`, which has no position of its own: the start of the
+        // side of the compare that the literal stands before, else the start of the compare.
+        (TypeofGlobal, "a && ('undefined' == @typeof x);"),
+        (TypeofGlobal, "if (a && 'undefined' != @typeof x) a;"),
+        (TypeofGlobal, "if (a && 'number' === @(typeof x)) a;"),
+        (TypeofGlobal, "a && @(typeof x == 'undefined');"),
+        (TypeofGlobal, "if (a && @typeof x != 'undefined') a;"),
+        (TypeofGlobal, "return [!@(typeof x == 'undefined')];"),
+        (TypeofGlobal, "return [!('number' !== @typeof x)];"),
+    ];
+    for &(op, marked) in cases {
+        let before = "'use strict'; let x; function f(a, b) { ";
+        let want = before.len() + marked.find('@').unwrap();
+        let src = format!("{before}{} }}", marked.replace('@', ""));
+        let unit = compile_case(Sloppy, &src).unwrap();
+        let f = &unit.unit().functions[1];
+        let at = ep9_bytecode::Instructions::new(&f.bytecode)
+            .map(|insn| insn.expect("verified code decodes"))
+            .find(|insn| insn.opcode == op)
+            .expect(marked)
+            .offset;
+        let entry = f.positions.iter().find(|p| p.bytecode_offset == at);
+        let found = entry.map(|p| p.source_offset as usize);
+        assert_eq!(found, Some(want), "{marked}");
+    }
 }
 
 /// Every golden case has a consistent context chain (static check, see `ctx_check`).
@@ -1472,7 +1583,8 @@ show("c15 p.x = this; this.a", () => c15({}));
 /// Route LDAR-A1-MOV-TEXT (reduced from lebab f3179): an owed `Ldar i` comes before a `Mov`
 /// that the replay makes for an operand (the key of `u[e++] = i`), and the next instruction
 /// (`SetKeyedProperty`) reads the accumulator. Rule O2 emits the owed load before that `Mov`.
-const LDAR_MOV: &str = "function mv(n, i) { var e = 0, u = []; i && (u[e++] = i); return u; }";
+/// The value of `u[e++] = i` is used (`n =`), so `i` is loaded again after it.
+const LDAR_MOV: &str = "function mv(n, i) { var e = 0, u = []; n = i && (u[e++] = i); return u; }";
 
 /// One unit per arm, from one scope analysis.
 fn arm_units(src: &str, opts: SourceOpts, arms: &[Arm]) -> Vec<VerifiedUnit> {
@@ -1619,16 +1731,16 @@ fn ldar_elide_expected_texts() {
     let want1 = format!(
         "{head}9 JumpIfToBooleanFalse @34\n11 Ldar r1\n13 Ldar r0\n15 E> ToNumeric s1\n\
          17 Star r4\n19 E> Inc s1\n21 Star r0\n23 Ldar a1\n25 Mov r4, r3\n\
-         28 E> SetKeyedProperty r1, r3, s2\n32 Ldar a1\n34 S> Ldar r1\n36 Return\n\
-         37 LdaUndefined\n38 Return\n| 0 S 24 (1:25)\n| 3 S 31 (1:32)\n| 7 S 39 (1:40)\n\
-         | 15 E 47 (1:48)\n| 19 E 47 (1:48)\n| 28 E 45 (1:46)\n| 34 S 58 (1:59)"
+         28 E> SetKeyedProperty r1, r3, s2\n32 Ldar a1\n34 Star a0\n36 S> Ldar r1\n38 Return\n\
+         39 LdaUndefined\n40 Return\n| 0 S 24 (1:25)\n| 3 S 31 (1:32)\n| 7 S 39 (1:40)\n\
+         | 15 E 51 (1:52)\n| 19 E 51 (1:52)\n| 28 E 49 (1:50)\n| 36 S 62 (1:63)"
     );
     let want2 = format!(
         "{head}9 JumpIfToBooleanFalse @32\n11 Ldar r0\n13 E> ToNumeric s1\n15 Star r4\n\
          17 E> Inc s1\n19 Star r0\n21 Ldar a1\n23 Mov r4, r3\n\
-         26 E> SetKeyedProperty r1, r3, s2\n30 Ldar a1\n32 S> Ldar r1\n34 Return\n\
-         35 LdaUndefined\n36 Return\n| 0 S 24 (1:25)\n| 3 S 31 (1:32)\n| 7 S 39 (1:40)\n\
-         | 13 E 47 (1:48)\n| 17 E 47 (1:48)\n| 26 E 45 (1:46)\n| 32 S 58 (1:59)"
+         26 E> SetKeyedProperty r1, r3, s2\n30 Ldar a1\n32 Star a0\n34 S> Ldar r1\n36 Return\n\
+         37 LdaUndefined\n38 Return\n| 0 S 24 (1:25)\n| 3 S 31 (1:32)\n| 7 S 39 (1:40)\n\
+         | 13 E 51 (1:52)\n| 17 E 51 (1:52)\n| 26 E 49 (1:50)\n| 34 S 62 (1:63)"
     );
     for ((arm, unit), want) in ["arm 1", "arm 2"].iter().zip(&units).zip([want1, want2]) {
         let got = arm_listing(unit, "mv");
@@ -1881,8 +1993,8 @@ pub(crate) fn ldar_elision_differences(src: &str, opts: SourceOpts, arm: Arm) ->
     };
     // STAR-DST (rule O13): the arm through the expansion (a fused instruction equals its pair;
     // the arm-2 default fuses the set; the expansion gives each pair back).
-    let expanded = star_dst_expand_unit(units[1].unit());
-    let (u0, un) = (units[0].unit(), &expanded);
+    let [u0, un] = [0, 1].map(|i| star_dst_expand_unit(units[i].unit()));
+    let (u0, un) = (&u0, &un);
     if u0.functions.len() != un.functions.len() {
         rep.differences.push("function counts differ".into());
         return rep;
@@ -2419,7 +2531,7 @@ fn ldar_elision_statement_cases() {
                function s3(x) { this; while (x) { x = 0; } }\n\
                function s4() { this; try { s4(); } catch (e) {} }\n\
                function s5() { this; }\n\
-               class B {} class D extends B { constructor() { super(); this; this.a; } }\n\
+               class B {} class D extends B { constructor(c) { if (c) super(); this; } }\n\
                function s7() { return () => { this.a; }; }\n\
                function s8(p) { switch (p) { case 1: p = 2; break; case 2: return p; } }\n";
     for arm in [Arm::Arm1, Arm::Arm2] {
@@ -2457,8 +2569,8 @@ fn ldar_elision_statement_cases() {
             has(u, "s5", "0 S> LdaUndefined\n1 Return\n| 0 S 181 (5:17)"),
             "{arm}"
         );
-        // A derived constructor reads `this` with a hole check (the load is live); an arrow
-        // reads it from a context slot (no `Ldar`).
+        // A derived constructor reads `this` with a hole check if `super()` may not have run (the
+        // load is live); an arrow reads it from a context slot (no `Ldar`).
         assert_eq!(arm_listing(u, "D"), arm_listing(&units[1], "D"), "{arm}");
         assert!(has(
             u,
@@ -2548,6 +2660,25 @@ fn star_family_load(op: Opcode, family: u8) -> bool {
         Opcode::LdaCurrentContextSlot | Opcode::LdaContextSlot => family >= 2,
         _ => false,
     }
+}
+
+/// `u` with `LdaContextSlot` for `LdaImmutableContextSlot`, and the same for the current context:
+/// a fused load does not say that its slot never changes, so its pair has the plain form.
+pub(crate) fn plain_context_loads(u: &ep9_bytecode::CompiledUnit) -> ep9_bytecode::CompiledUnit {
+    let mut x = u.clone();
+    for (f, from) in x.functions.iter_mut().zip(&u.functions) {
+        for insn in ep9_bytecode::Instructions::new(&from.bytecode) {
+            let insn = insn.expect("verified code decodes");
+            let plain = match insn.opcode {
+                Opcode::LdaImmutableContextSlot => Opcode::LdaContextSlot,
+                Opcode::LdaImmutableCurrentContextSlot => Opcode::LdaCurrentContextSlot,
+                _ => continue,
+            };
+            let prefix = usize::from(insn.scale != ep9_bytecode::OperandScale::Single);
+            f.bytecode[insn.offset as usize + prefix] = plain as u8;
+        }
+    }
+    x
 }
 
 /// One instruction of an expansion: the opcode, the operand values and, for a jump, the index
@@ -2699,12 +2830,12 @@ pub(crate) fn star_dst_expand(f: &ep9_bytecode::Function) -> (ep9_bytecode::Func
     (g, map)
 }
 
-/// `u` with every function expanded ([`star_dst_expand`]); `u` itself with no fused
-/// instruction. The H24 R4 guard and LDAR-ELIDE T1 read the optimized unit through it, so they
+/// `u` with every function expanded ([`star_dst_expand`]) and [`plain_context_loads`]. The
+/// H24 R4 guard and LDAR-ELIDE T1 read the optimized unit through it, so they
 /// hold with the fused default (rule O13 in [`super::regopt::DEFAULT`]; a fused instruction
 /// equals its pair).
 pub(crate) fn star_dst_expand_unit(u: &ep9_bytecode::CompiledUnit) -> ep9_bytecode::CompiledUnit {
-    let mut x = u.clone();
+    let mut x = plain_context_loads(u);
     for f in &mut x.functions {
         *f = star_dst_expand(f).0;
     }
@@ -2779,6 +2910,7 @@ fn star_dst_compare(
     family: u8,
 ) -> StarReport {
     use ep9_bytecode::OperandScale;
+    let (u0, un) = (&plain_context_loads(u0), &plain_context_loads(un));
     let mut rep = StarReport::default();
     if u0.functions.len() != un.functions.len() {
         rep.differences.push("function counts differ".into());
@@ -3035,9 +3167,9 @@ fn star_dst_differential() {
     // octane-typescript dump has none either). A lost fusion moves a pair from `fused` to
     // "other", so both counts are pinned: a change of the cases or of codegen updates them.
     let want: std::collections::BTreeMap<&str, usize> = [
-        ("GetNamedPropertyStar", 245),
+        ("GetNamedPropertyStar", 246),
         ("LdaContextSlotStar", 1),
-        ("LdaCurrentContextSlotStar", 46),
+        ("LdaCurrentContextSlotStar", 51),
     ]
     .into();
     assert_eq!(fused, want, "the fused instructions");

@@ -34,49 +34,47 @@ function f0 script name=- parent=- outer_scope=- flags=[] params=0 length=0 regs
       5 E 0 (1:1)
      15 E 0 (1:1)
 function f1 normal name="f" parent=f0 outer_scope=scope0 flags=[simple-params] params=0 length=0 regs=5 range=0..104
-  code (93 bytes):
+  code (90 bytes):
       0 S> CreateEmptyArrayLiteral s0                   ; 6e 00
       2    Star r0                                      ; 0c 00
       4 S> CreateBlockContext k0  ; k0 = Scope scope2   ; 76 00
       6    PushContext r1                               ; 13 01
-      8    LdaTheHole                                   ; 07
+      8 S> LdaZero                                      ; 03
       9    StaCurrentContextSlot [0]                    ; 1b 00
-     11 S> LdaZero                                      ; 03
-     12    StaCurrentContextSlot [0]                    ; 1b 00
-     14    LdaCurrentContext                            ; 15
-     15    PopContext r1                                ; 14 01
-     17    Star r2                                      ; 0c 02
-     19 E> CreateBlockContext k0  ; k0 = Scope scope2   ; 76 00
-     21    PushContext r1                               ; 13 01
-     23    LdaContextSlot r2, [0], [0]                  ; 16 02 00 00
-     27    StaCurrentContextSlot [0]                    ; 1b 00
-     29    LdaCurrentContextSlotStar [0], r2            ; 9f 00 02
-     32    LdaSmi [3]                                   ; 04 03
-     34 E> TestLessThan r2, s1                          ; 4d 02 01
-     37    JumpIfFalse @86                              ; 80 31
-     39 S> GetNamedPropertyStar r0, k1, s2, r2  ; k1 = String str2 "push" ; 9e 00 01 02 02
-     44 E> CreateClosure k2, s3, #0x00  ; k2 = Function f2 ; 74 02 03 00
-     48    Star r4                                      ; 0c 04
-     50 E> CallProperty1 r2, r0, r4, s4                 ; 61 02 00 04 04
-     55 S> LdaCurrentContextSlot [0]                    ; 18 00
-     57    JumpIfToBooleanFalse @61                     ; 82 04
-     59 S> Jump @61                                     ; 7e 02
-     61    LdaCurrentContext                            ; 15
-     62    PopContext r1                                ; 14 01
-     64    Star r2                                      ; 0c 02
-     66 E> CreateBlockContext k0  ; k0 = Scope scope2   ; 76 00
-     68    PushContext r1                               ; 13 01
-     70    LdaContextSlot r2, [0], [0]                  ; 16 02 00 00
-     74    StaCurrentContextSlot [0]                    ; 1b 00
-     76    LdaCurrentContextSlot [0]                    ; 18 00
-     78 E> Inc s5                                       ; 42 05
-     80    StaCurrentContextSlot [0]                    ; 1b 00
-     82    JumpLoop @29, [0], s6                        ; 7d 35 00 06
-     86    PopContext r1                                ; 14 01
-     88 S> Ldar r0                                      ; 0b 00
-     90    Return                                       ; 92
-     91    LdaUndefined                                 ; 05
-     92    Return                                       ; 92
+     11    LdaCurrentContext                            ; 15
+     12    PopContext r1                                ; 14 01
+     14    Star r2                                      ; 0c 02
+     16 E> CreateBlockContext k0  ; k0 = Scope scope2   ; 76 00
+     18    PushContext r1                               ; 13 01
+     20    LdaContextSlot r2, [0], [0]                  ; 16 02 00 00
+     24    StaCurrentContextSlot [0]                    ; 1b 00
+     26    LdaCurrentContextSlotStar [0], r2            ; 9f 00 02
+     29    LdaSmi [3]                                   ; 04 03
+     31 E> TestLessThan r2, s1                          ; 4d 02 01
+     34    JumpIfFalse @83                              ; 80 31
+     36 S> GetNamedPropertyStar r0, k1, s2, r2  ; k1 = String str2 "push" ; 9e 00 01 02 02
+     41 E> CreateClosure k2, s3, #0x00  ; k2 = Function f2 ; 74 02 03 00
+     45    Star r4                                      ; 0c 04
+     47 E> CallProperty1 r2, r0, r4, s4                 ; 61 02 00 04 04
+     52 S> LdaCurrentContextSlot [0]                    ; 18 00
+     54    JumpIfToBooleanFalse @58                     ; 82 04
+     56 S> Jump @58                                     ; 7e 02
+     58    LdaCurrentContext                            ; 15
+     59    PopContext r1                                ; 14 01
+     61    Star r2                                      ; 0c 02
+     63 E> CreateBlockContext k0  ; k0 = Scope scope2   ; 76 00
+     65    PushContext r1                               ; 13 01
+     67    LdaContextSlot r2, [0], [0]                  ; 16 02 00 00
+     71    StaCurrentContextSlot [0]                    ; 1b 00
+     73    LdaCurrentContextSlot [0]                    ; 18 00
+     75 E> Inc s5                                       ; 42 05
+     77    StaCurrentContextSlot [0]                    ; 1b 00
+     79    JumpLoop @26, [0], s6                        ; 7d 35 00 06
+     83    PopContext r1                                ; 14 01
+     85 S> Ldar r0                                      ; 0b 00
+     87    Return                                       ; 92
+     88    LdaUndefined                                 ; 05
+     89    Return                                       ; 92
   constants (3):
       0 Scope scope2
       1 String str2 "push"
@@ -93,26 +91,23 @@ function f1 normal name="f" parent=f0 outer_scope=scope0 flags=[simple-params] p
   positions (13):
       0 S 19 (1:20)
       4 S 27 (1:28)
-     11 S 36 (1:37)
-     19 E 27 (1:28)
-     34 E 43 (1:44)
-     39 S 59 (1:60)
-     44 E 64 (1:65)
-     50 E 59 (1:60)
-     55 S 74 (1:75)
-     59 S 81 (1:82)
-     66 E 27 (1:28)
-     78 E 50 (1:51)
-     88 S 93 (1:94)
+      8 S 36 (1:37)
+     16 E 27 (1:28)
+     31 E 43 (1:44)
+     36 S 59 (1:60)
+     41 E 64 (1:65)
+     47 E 59 (1:60)
+     52 S 74 (1:75)
+     56 S 81 (1:82)
+     63 E 27 (1:28)
+     75 E 50 (1:51)
+     85 S 93 (1:94)
 function f2 arrow name=- parent=f1 outer_scope=scope3 flags=[simple-params] params=0 length=0 regs=0 range=64..71
-  code (5 bytes):
+  code (3 bytes):
       0 S> LdaCurrentContextSlot [0]                    ; 18 00
-      2 E> ThrowReferenceErrorIfHole k0  ; k0 = String str1 "i" ; 94 00
-      4    Return                                       ; 92
-  constants (1):
-      0 String str1 "i"
+      2    Return                                       ; 92
+  constants (0):
   feedback (0):
   handlers (0):
-  positions (2):
+  positions (1):
       0 S 70 (1:71)
-      2 E 70 (1:71)

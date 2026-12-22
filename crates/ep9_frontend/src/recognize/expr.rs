@@ -11,6 +11,7 @@ use super::lex::{PREC, T, TemplatePart};
 use super::names::{ARGUMENTS as ARGUMENTS_NAME, EVAL};
 use super::stmt::{Accessor, Shape};
 use super::{Context, Gram, HOME_OBJECT, NEW_TARGET, NameId, Parser, Reason, SUPER_CALL, THIS};
+use crate::regex_check::Literals;
 
 /// What an expression can still become.
 pub(super) type Ex = u8;
@@ -421,14 +422,16 @@ impl Parser<'_> {
         if !self.lx.regex() {
             return self.unexpected();
         }
-        let arena = self.arena.get_or_insert_default();
-        self.regexes += 1;
-        if self.regexes.is_multiple_of(64) {
-            arena.reset();
-        }
-        let (start, end) = (self.lx.start, self.lx.end());
-        if !crate::regex_check::check_one(arena, self.text, start, end, super::MAX_NEST) {
-            return self.fail(Reason::Regex);
+        if self.literals == Literals::Unknown {
+            let arena = self.arena.get_or_insert_default();
+            self.regexes += 1;
+            if self.regexes.is_multiple_of(64) {
+                arena.reset();
+            }
+            let (start, end) = (self.lx.start, self.lx.end());
+            if !crate::regex_check::check_one(arena, self.text, start, end, super::MAX_NEST) {
+                return self.fail(Reason::Regex);
+            }
         }
         self.lx.next();
         Ok(())

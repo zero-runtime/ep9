@@ -35,10 +35,10 @@ function f0 script name=- parent=- outer_scope=- flags=[] params=0 length=0 regs
       5 E 0 (1:1)
      15 E 0 (1:1)
 function f1 normal name="g" parent=f0 outer_scope=scope0 flags=[generator,simple-params] params=1 length=1 regs=5 range=0..133
-  code (162 bytes):
+  code (159 bytes):
       0    LdaNewTarget                                 ; 0f
       1    Star r1                                      ; 0c 01
-      3    SwitchOnGeneratorState r1, k0  ; k0 = JumpTable [+21, +98] ; 99 01 00
+      3    SwitchOnGeneratorState r1, k0  ; k0 = JumpTable [+21, +95] ; 99 01 00
       6    LdaCurrentFunction                           ; 0e
       7    Star r2                                      ; 0c 02
       9    Mov <this>, r3                               ; 0d ff 03
@@ -55,57 +55,55 @@ function f1 normal name="g" parent=f0 outer_scope=scope0 flags=[generator,simple
      43    Return                                       ; 92
      44 S> CreateBlockContext k2  ; k2 = Scope scope2   ; 76 02
      46    PushContext r2                               ; 13 02
-     48    LdaTheHole                                   ; 07
+     48 S> LdaZero                                      ; 03
      49    StaCurrentContextSlot [0]                    ; 1b 00
-     51 S> LdaZero                                      ; 03
-     52    StaCurrentContextSlot [0]                    ; 1b 00
-     54    LdaCurrentContext                            ; 15
-     55    PopContext r2                                ; 14 02
-     57    Star r3                                      ; 0c 03
-     59 E> CreateBlockContext k2  ; k2 = Scope scope2   ; 76 02
-     61    PushContext r2                               ; 13 02
-     63    LdaContextSlot r3, [0], [0]                  ; 16 03 00 00
-     67    StaCurrentContextSlot [0]                    ; 1b 00
-     69    LdaCurrentContextSlotStar [0], r3            ; 9f 00 03
-     72    Ldar a0                                      ; 0b fe
-     74 E> TestLessThan r3, s0                          ; 4d 03 00
-     77    JumpIfFalse @158                             ; 80 51
-     79 S> CreateClosure k3, s1, #0x00  ; k3 = Function f2 ; 74 03 01 00
-     83    Star r0                                      ; 0c 00
-     85 S> LdaFalse                                     ; 09
-     86    Star r4                                      ; 0c 04
-     88    Mov r0, r3                                   ; 0d 00 03
-     91 E> CallRuntime CreateIterResultObject, r3-r4    ; 68 03 00 03 02
-     96 E> SuspendGenerator r1, r0-r2, [1]              ; 9a 01 00 03 01
-    101    ResumeGenerator r1, r0-r2                    ; 9b 01 00 03
-    105    Star r3                                      ; 0c 03
-    107 E> CallRuntime GeneratorGetResumeMode, r1       ; 68 14 00 01 01
-    112    SwitchOnSmi k4, [0]  ; k4 = JumpTable [+9, +6] ; 8a 04 00
+     51    LdaCurrentContext                            ; 15
+     52    PopContext r2                                ; 14 02
+     54    Star r3                                      ; 0c 03
+     56 E> CreateBlockContext k2  ; k2 = Scope scope2   ; 76 02
+     58    PushContext r2                               ; 13 02
+     60    LdaContextSlot r3, [0], [0]                  ; 16 03 00 00
+     64    StaCurrentContextSlot [0]                    ; 1b 00
+     66    LdaCurrentContextSlotStar [0], r3            ; 9f 00 03
+     69    Ldar a0                                      ; 0b fe
+     71 E> TestLessThan r3, s0                          ; 4d 03 00
+     74    JumpIfFalse @155                             ; 80 51
+     76 S> CreateClosure k3, s1, #0x00  ; k3 = Function f2 ; 74 03 01 00
+     80    Star r0                                      ; 0c 00
+     82 S> LdaFalse                                     ; 09
+     83    Star r4                                      ; 0c 04
+     85    Mov r0, r3                                   ; 0d 00 03
+     88 E> CallRuntime CreateIterResultObject, r3-r4    ; 68 03 00 03 02
+     93 E> SuspendGenerator r1, r0-r2, [1]              ; 9a 01 00 03 01
+     98    ResumeGenerator r1, r0-r2                    ; 9b 01 00 03
+    102    Star r3                                      ; 0c 03
+    104 E> CallRuntime GeneratorGetResumeMode, r1       ; 68 14 00 01 01
+    109    SwitchOnSmi k4, [0]  ; k4 = JumpTable [+9, +6] ; 8a 04 00
+    112    Ldar r3                                      ; 0b 03
+    114 E> Throw                                        ; 90
     115    Ldar r3                                      ; 0b 03
-    117 E> Throw                                        ; 90
+    117    Return                                       ; 92
     118    Ldar r3                                      ; 0b 03
-    120    Return                                       ; 92
-    121    Ldar r3                                      ; 0b 03
-    123    JumpIfToBooleanFalse @127                    ; 82 04
-    125 S> Jump @133                                    ; 7e 08
-    127 S> Jump @158                                    ; 7e 1f
-    129    JumpLoop @85, [1], s2                        ; 7d 2c 01 02
-    133    LdaCurrentContext                            ; 15
-    134    PopContext r2                                ; 14 02
-    136    Star r3                                      ; 0c 03
-    138 E> CreateBlockContext k2  ; k2 = Scope scope2   ; 76 02
-    140    PushContext r2                               ; 13 02
-    142    LdaContextSlot r3, [0], [0]                  ; 16 03 00 00
-    146    StaCurrentContextSlot [0]                    ; 1b 00
-    148    LdaCurrentContextSlot [0]                    ; 18 00
-    150 E> Inc s3                                       ; 42 03
-    152    StaCurrentContextSlot [0]                    ; 1b 00
-    154    JumpLoop @69, [0], s4                        ; 7d 55 00 04
-    158    PopContext r2                                ; 14 02
-    160    LdaUndefined                                 ; 05
-    161    Return                                       ; 92
+    120    JumpIfToBooleanFalse @124                    ; 82 04
+    122 S> Jump @130                                    ; 7e 08
+    124 S> Jump @155                                    ; 7e 1f
+    126    JumpLoop @82, [1], s2                        ; 7d 2c 01 02
+    130    LdaCurrentContext                            ; 15
+    131    PopContext r2                                ; 14 02
+    133    Star r3                                      ; 0c 03
+    135 E> CreateBlockContext k2  ; k2 = Scope scope2   ; 76 02
+    137    PushContext r2                               ; 13 02
+    139    LdaContextSlot r3, [0], [0]                  ; 16 03 00 00
+    143    StaCurrentContextSlot [0]                    ; 1b 00
+    145    LdaCurrentContextSlot [0]                    ; 18 00
+    147 E> Inc s3                                       ; 42 03
+    149    StaCurrentContextSlot [0]                    ; 1b 00
+    151    JumpLoop @66, [0], s4                        ; 7d 55 00 04
+    155    PopContext r2                                ; 14 02
+    157    LdaUndefined                                 ; 05
+    158    Return                                       ; 92
   constants (5):
-      0 JumpTable [+21, +98]
+      0 JumpTable [+21, +95]
       1 JumpTable [+9, +6]
       2 Scope scope2
       3 Function f2
@@ -123,28 +121,25 @@ function f1 normal name="g" parent=f0 outer_scope=scope0 flags=[generator,simple
      30 E 0 (1:1)
      40 E 0 (1:1)
      44 S 24 (1:25)
-     51 S 33 (1:34)
-     59 E 24 (1:25)
-     74 E 40 (1:41)
-     79 S 58 (1:59)
-     85 S 86 (1:87)
-     91 E 90 (1:91)
-     96 E 90 (1:91)
-    107 E 90 (1:91)
-    117 E 90 (1:91)
-    125 S 99 (1:100)
-    127 S 115 (1:116)
-    138 E 24 (1:25)
-    150 E 47 (1:48)
+     48 S 33 (1:34)
+     56 E 24 (1:25)
+     71 E 40 (1:41)
+     76 S 58 (1:59)
+     82 S 86 (1:87)
+     88 E 90 (1:91)
+     93 E 90 (1:91)
+    104 E 90 (1:91)
+    114 E 90 (1:91)
+    122 S 99 (1:100)
+    124 S 115 (1:116)
+    135 E 24 (1:25)
+    147 E 47 (1:48)
 function f2 arrow name="f" parent=f1 outer_scope=scope3 flags=[simple-params] params=0 length=0 regs=0 range=62..69
-  code (5 bytes):
+  code (3 bytes):
       0 S> LdaCurrentContextSlot [0]                    ; 18 00
-      2 E> ThrowReferenceErrorIfHole k0  ; k0 = String str1 "i" ; 94 00
-      4    Return                                       ; 92
-  constants (1):
-      0 String str1 "i"
+      2    Return                                       ; 92
+  constants (0):
   feedback (0):
   handlers (0):
-  positions (2):
+  positions (1):
       0 S 68 (1:69)
-      2 E 68 (1:69)

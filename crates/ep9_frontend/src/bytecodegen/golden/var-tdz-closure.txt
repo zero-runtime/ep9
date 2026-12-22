@@ -1,0 +1,183 @@
+# var-tdz-closure: script (sloppy)
+# | function f() { const a = 1; const g = () => a; function h() { return a; } { function k() { return a; } } class C { m() { return C; } } return [g, h, C]; }
+; ep9 bytecode, ABI 7
+unit kind=script strict=false ts=none source_len=154 source=embedded hints=none
+source_hash=7dc6ea3e0b2ab8caebbe46b34e64aee267dada3e427a25faaf75c56cc95d3330
+strings (7):
+  str0 "f"
+  str1 "a"
+  str2 "C"
+  str3 "m"
+  str4 "g"
+  str5 "h"
+  str6 "k"
+scopes (9):
+  scope0 script outer=- flags=[] slots=["f":function]
+  scope1 function outer=scope0 flags=[needs-context] slots=["a":const]
+  scope2 function outer=scope1 flags=[] slots=[]
+  scope3 function outer=scope1 flags=[] slots=[]
+  scope4 block outer=scope1 flags=[] slots=[]
+  scope5 function outer=scope4 flags=[] slots=[]
+  scope6 class outer=scope1 flags=[needs-context,strict] slots=["C":const]
+  scope7 function outer=scope6 flags=[strict] slots=[]
+  scope8 function outer=scope6 flags=[strict] slots=[]
+function f0 script name=- parent=- outer_scope=- flags=[] params=0 length=0 regs=2 range=0..154
+  code (22 bytes):
+      0 S> CallRuntime DeclareGlobals, ()               ; 68 05 00 00 00
+      5 E> CreateClosure k0, s0, #0x00  ; k0 = Function f1 ; 74 00 00 00
+      9    Star r1                                      ; 0c 01
+     11    LdaConstant k1  ; k1 = String str0 "f"       ; 0a 01
+     13    Star r0                                      ; 0c 00
+     15 E> CallRuntime InitializeGlobal, r0-r1          ; 68 06 00 00 02
+     20    LdaUndefined                                 ; 05
+     21    Return                                       ; 92
+  constants (2):
+      0 Function f1
+      1 String str0 "f"
+  feedback (1):
+      0 CreateClosure
+  handlers (0):
+  positions (3):
+      0 S 0 (1:1)
+      5 E 0 (1:1)
+     15 E 0 (1:1)
+function f1 normal name="f" parent=f0 outer_scope=scope0 flags=[simple-params] params=0 length=0 regs=13 range=0..154
+  code (117 bytes):
+      0 E> CreateFunctionContext k0, [1]  ; k0 = Scope scope1 ; 75 00 01
+      3    PushContext r5                               ; 13 05
+      5    LdaTheHole                                   ; 07
+      6    StaCurrentContextSlot [0]                    ; 1b 00
+      8 E> CreateClosure k1, s0, #0x00  ; k1 = Function f3 ; 74 01 00 00
+     12    Star r1                                      ; 0c 01
+     14 S> LdaSmi [1]                                   ; 04 01
+     16    StaCurrentContextSlot [0]                    ; 1b 00
+     18 S> CreateClosure k2, s1, #0x00  ; k2 = Function f2 ; 74 02 01 00
+     22    Star r0                                      ; 0c 00
+     24 E> CreateClosure k3, s2, #0x00  ; k3 = Function f4 ; 74 03 02 00
+     28    Star r4                                      ; 0c 04
+     30 S> Ldar r4                                      ; 0b 04
+     32    Star r3                                      ; 0c 03
+     34 S> CreateBlockContext k4  ; k4 = Scope scope6   ; 76 04
+     36    PushContext r9                               ; 13 09
+     38    LdaTheHole                                   ; 07
+     39    Star r7                                      ; 0c 07
+     41 E> CreateClosure k5, s3, #0x00  ; k5 = Function f5 ; 74 05 03 00
+     45    Star r6                                      ; 0c 06
+     47 E> CallRuntime DefineClass, r6-r7               ; 68 04 00 06 02
+     52    Star r10                                     ; 0c 0a
+     54    LdaConstant k6  ; k6 = String str3 "m"       ; 0a 06
+     56    Star r11                                     ; 0c 0b
+     58 E> CreateClosure k7, s4, #0x00  ; k7 = Function f6 ; 74 07 04 00
+     62    Star r12                                     ; 0c 0c
+     64 E> CallRuntime DefineClassMethod, r10-r12       ; 68 0f 00 0a 03
+     69    Ldar r6                                      ; 0b 06
+     71    StaCurrentContextSlot [0]                    ; 1b 00
+     73    PopContext r9                                ; 14 09
+     75    Star r2                                      ; 0c 02
+     77 S> CreateArrayLiteral k8, s5, #0x01  ; k8 = ArrayBoilerplate [_, _, _] ; 6d 08 05 01
+     81    Star r6                                      ; 0c 06
+     83    LdaZero                                      ; 03
+     84    Star r7                                      ; 0c 07
+     86    Ldar r0                                      ; 0b 00
+     88 E> StaInArrayLiteral r6, r7, s6                 ; 28 06 07 06
+     92    LdaSmi [1]                                   ; 04 01
+     94    Star r7                                      ; 0c 07
+     96    Ldar r1                                      ; 0b 01
+     98 E> StaInArrayLiteral r6, r7, s6                 ; 28 06 07 06
+    102    LdaSmi [2]                                   ; 04 02
+    104    Star r7                                      ; 0c 07
+    106    Ldar r2                                      ; 0b 02
+    108 E> StaInArrayLiteral r6, r7, s6                 ; 28 06 07 06
+    112    Ldar r6                                      ; 0b 06
+    114    Return                                       ; 92
+    115    LdaUndefined                                 ; 05
+    116    Return                                       ; 92
+  constants (9):
+      0 Scope scope1
+      1 Function f3
+      2 Function f2
+      3 Function f4
+      4 Scope scope6
+      5 Function f5
+      6 String str3 "m"
+      7 Function f6
+      8 ArrayBoilerplate [_, _, _]
+  feedback (7):
+      0 CreateClosure
+      1 CreateClosure
+      2 CreateClosure
+      3 CreateClosure
+      4 CreateClosure
+      5 Literal
+      6 StoreInArrayLiteral
+  handlers (0):
+  positions (15):
+      0 E 0 (1:1)
+      8 E 47 (1:48)
+     14 S 21 (1:22)
+     18 S 34 (1:35)
+     24 E 76 (1:77)
+     30 S 76 (1:77)
+     34 S 105 (1:106)
+     41 E 105 (1:106)
+     47 E 105 (1:106)
+     58 E 105 (1:106)
+     64 E 115 (1:116)
+     77 S 135 (1:136)
+     88 E 142 (1:143)
+     98 E 142 (1:143)
+    108 E 142 (1:143)
+function f2 arrow name="g" parent=f1 outer_scope=scope1 flags=[simple-params] params=0 length=0 regs=0 range=38..45
+  code (3 bytes):
+      0 S> LdaImmutableCurrentContextSlot [0]           ; 19 00
+      2    Return                                       ; 92
+  constants (0):
+  feedback (0):
+  handlers (0):
+  positions (1):
+      0 S 44 (1:45)
+function f3 normal name="h" parent=f1 outer_scope=scope1 flags=[simple-params] params=0 length=0 regs=0 range=47..73
+  code (7 bytes):
+      0 S> LdaImmutableCurrentContextSlot [0]           ; 19 00
+      2 E> ThrowReferenceErrorIfHole k0  ; k0 = String str1 "a" ; 94 00
+      4    Return                                       ; 92
+      5    LdaUndefined                                 ; 05
+      6    Return                                       ; 92
+  constants (1):
+      0 String str1 "a"
+  feedback (0):
+  handlers (0):
+  positions (2):
+      0 S 62 (1:63)
+      2 E 69 (1:70)
+function f4 normal name="k" parent=f1 outer_scope=scope4 flags=[simple-params] params=0 length=0 regs=0 range=76..102
+  code (5 bytes):
+      0 S> LdaImmutableCurrentContextSlot [0]           ; 19 00
+      2    Return                                       ; 92
+      3    LdaUndefined                                 ; 05
+      4    Return                                       ; 92
+  constants (0):
+  feedback (0):
+  handlers (0):
+  positions (1):
+      0 S 91 (1:92)
+function f5 class-constructor name="C" parent=f1 outer_scope=scope6 flags=[strict,simple-params] params=0 length=0 regs=0 range=105..134
+  code (2 bytes):
+      0 S> LdaUndefined                                 ; 05
+      1    Return                                       ; 92
+  constants (0):
+  feedback (0):
+  handlers (0):
+  positions (1):
+      0 S 105 (1:106)
+function f6 method name="m" parent=f1 outer_scope=scope6 flags=[strict,simple-params] params=0 length=0 regs=0 range=115..132
+  code (5 bytes):
+      0 S> LdaImmutableCurrentContextSlot [0]           ; 19 00
+      2    Return                                       ; 92
+      3    LdaUndefined                                 ; 05
+      4    Return                                       ; 92
+  constants (0):
+  feedback (0):
+  handlers (0):
+  positions (1):
+      0 S 121 (1:122)
