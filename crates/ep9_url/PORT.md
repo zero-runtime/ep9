@@ -86,7 +86,8 @@ classifier header in `tools/url-ref/compare.mjs` points here). Read from the 6 d
 checkout, `git log v4.0.0..v4.1.1`), then measured once on probes of each class: node v24.22.2
 (it reports ada 4.0.0) against ada C++ v4.0.0 and v4.1.1, each built from its tag with the std
 regex provider. node and ada 4.0.0 gave the same result on every probe. The port follows
-v4.1.1. No line is in the code of U6a; each is in the code of U6b (last column). The U6b
+v4.1.1, but for the last line, which is a later fix (the port follows the standard there, not node: a
+decision of the URL review, 2026-12-23). No line is in the code of U6a; each is in the code of U6b (last column). The U6b
 goldens hold a probe of each but #1309 (the `x` patterns of `tests/support/pattern_compile.rs`);
 the unit test throwing_provider_errors_pass_through of `pattern/mod.rs` checks #1309 with a
 provider that fails, and U6c the class with ep9's engine (below the table).
@@ -99,6 +100,7 @@ provider that fails, and U6c the class with ep9's engine (below the table).
 | #1329 | a group whose prefix is longer than `/` (`{/9*}`, `/a{/9*}?`, `/a{/ab:id}?`) | the pathname property drops the braces (`/9*`, `/a/9*?`, `/a/ab:id?`), so a pattern made from it matches other URLs (`/a{/9*}?` on `https://example.com/a`: false; `/a{/ab:id}?` on `.../a`: false, on `.../a/ab`: true) | the braces stay, and the pattern made from the property matches as the first (`/a{/9*}?` on `.../a`: true; `/a{/ab:id}?` on `.../a`: true, on `.../a/ab`: false). The first pattern's results are the same on both sides | U6b: generate_pattern_string (url_pattern_helpers.cpp, `pattern/component.rs`) |
 | #1351 | (a) protocol `\:` or `\:?`; (b) an opaque pathname that starts with `//` (`{protocol: "foo", pathname: "//x/y"}`, `//x/../y`); (c) a `'` in a search (`q='x'`) | (a) TypeError (undefined behaviour in the C++ of 4.0.0; node threw); (b) `/y`; (c) the search stays `q='x'`, and `test("https://h/?q='x'")` is false | (a) TypeError: no visible change; (b) the pathname as given; (c) `q=%27x%27`, and `test` is true | U6b: canonicalize_protocol, canonicalize_opaque_pathname, canonicalize_search (url_pattern_helpers.cpp, `pattern/canonicalize.rs`) |
 | #1309 | an error of the regex engine in exec or test (probe: `{pathname: "/((?:a\|ab)*)"}`, test and exec on `/` + 10,000,000 `a` + `X`; ada's own test uses a provider that throws) | test and exec throw a RangeError ("Maximum call stack size exceeded"): node's regex provider gives no match with the V8 exception pending | the provider's error passes out of test and exec (R38 section 7, item 2): the same class shows when the ep9 RegExp raises; it depends on the engine, so U6c checks it | U6b: the regex provider and fast_test (url_pattern_regex.h, url_pattern-inl.h; `pattern/regex.rs`, `pattern/component.rs`) |
+| #1376 (after v4.1.1: not in the pin; ada 4.1.1 gives what node gives) | an init input whose search (its own, or that of its `baseURL`) still starts with `?` after the process step: `??x`, and `\t?x`, as the canonicalizer drops tabs and newlines after the cut | the process step cuts one `?` and `test` and `exec` cut one more: `{search: "\\?"}`: `test({search: "??"})` is false, and `exec` gives null; `{search: "*"}` on `{search: "??x"}`: `search.input` is `x` | one `?` is cut, as in the standard and in ada's test init_search_preserves_leading_question_mark: `test` is true and `search.input` is `?`; `?x` on the second. A string input (`https://h/??`) gives the same on all sides | `UrlPatternMatchInput::parts` (`pattern/mod.rs`): the commit takes the 2 cuts out of url_pattern::test and match |
 
 #1309 with ep9's RegExp engine (U6c, unit tests of `crates/ep9_rt/src/web/url_pattern.rs`): an
 error of the engine in a match passes out of `test` and `exec` as it is (a throw of
@@ -110,6 +112,22 @@ difference of the engine, not of the port. A regex that the engine refuses is a 
 `urlpatterntestdata.json` shows a K7 difference: node v24.22.1 (ada 4.0.0) passes them all (its
 WPT status file lists no failure; M on v24.22.2 too), ada v4.1.1 too, and so does `ep9rt`
 (`crates/ep9_rt/tests/urlpattern.rs`).
+
+## Past ada in the URLPattern code
+
+Places where the port does less work than ada v4.1.1 for the same answers. The goldens of U6b keep
+ada's form: their engine has `RegexProvider::STEPS` false, so each component that ada gives a regex
+has one there, with ada's source.
+
+| Lever | ada v4.1.1 | Port | Why the answers are equal, and the proof |
+|---|---|---|---|
+| PU2 | each component is compiled, also the 6 or 7 that the pattern does not name (their value is `*`) | the pattern `*` is a component made at compile time of the crate, with no allocation (`UrlPatternComponent::wildcard`) | a compile of `*` gives this component with every option set, and asks its canonicalizer only for the empty string: unit test a_wildcard_is_the_component_of_a_compile |
+| PU3 | EMPTY, EXACT_MATCH and FULL_WILDCARD have no regex; any other component has one | a component type more, STEPS (`pattern/steps.rs`): a list of texts and groups for each part list whose regular expression has one way at most to match any input (`/users/:id`, `/a/:b/c/:d`, `/static/*`, `/:file.json`, `/users/:id?`, `/files/:path*`, `*.example.com`, with ignoreCase too). The condition is the table of the module docs | with one way to match, the order in which an engine tries the ways cannot be seen: unit test steps_give_what_the_regular_expression_gives (random pairs against a matcher that tries all ways), and steps_give_what_the_regexp_engine_gives of `ep9_rt` (random pairs against ep9's RegExp engine: `test`, and `exec` with the groups, their order and the undefined ones) |
+| PU3, 2 visible edges | a match can end in an error of the engine (#1309): V8's backtrack stack on a very long input | a component with steps has no engine, so it gives the answer. A pattern with more than 64 parts or 4,096 bytes of text keeps its regex, so a limit of the engine on the pattern (captures, program size) refuses the same patterns | the 2 limits: unit test the_condition |
+| PU2, parser | a hash set of the names, the segment wildcard regexp for each parse, a token list that grows | the names of up to 16 parts are compared one by one; the regexp is made only for a regexp token; the token list has its size at the start | the same tokens, parts and duplicate names: the goldens of U6a and U6b, unit test duplicate_names |
+
+`test` and `match` share the first half that ada writes twice (`UrlPatternMatchInput`), and the groups
+of `match_components` borrow from the inputs; ada copies each into the result.
 
 ## The U6a goldens
 
@@ -220,4 +238,4 @@ the tag outside the repo: no C++ in the repo, plan 11 D9):
 | `src/url_pattern_list.cpp` | 1152 | fc6db30ffcd4671e05124f2fb72c72627ac3299d | out | - | - | - | url_pattern_list |
 | `src/url_pattern_list_compiler.h` | 141 | d89755d37c30096d92bb3b797722c04e3757ee5e | out | - | - | - | url_pattern_list |
 | `src/url_pattern_regex.cpp` | 87 | 42321eb8275f65a66cc4b8ee3154e7533199788a | out | - | - | - | the std regex provider |
-| (not in ada) | - | - | new | `transcode.rs`; `simd/mod.rs`; `href.rs` | U1a; U5b | ported | Latin-1 and UTF-16 to UTF-8, for the VM string boundary (U1a); the run-time test, the pick, the force (`EP9_SIMD`), the report and the twin tests of the 4 SIMD body tables (U5b, R38 section 5.2); the href buffer of a `Url`, inline up to 126 bytes (lever UP-29, DL URL-SPEED-HREF; ada: a `std::string`) |
+| (not in ada) | - | - | new | `transcode.rs`; `simd/mod.rs`; `href.rs`; `pattern/steps.rs` | U1a; U5b | ported | Latin-1 and UTF-16 to UTF-8, for the VM string boundary (U1a); the run-time test, the pick, the force (`EP9_SIMD`), the report and the twin tests of the 4 SIMD body tables (U5b, R38 section 5.2); the href buffer of a `Url`, inline up to 126 bytes (lever UP-29, DL URL-SPEED-HREF; ada: a `std::string`); the URLPattern components with no regular expression (section "Past ada in the URLPattern code") |

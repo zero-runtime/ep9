@@ -121,3 +121,27 @@ print('clone plain', JSON.stringify(structuredClone({ p: Object.create(URLPatter
 const url = require('url');
 print('node:url', url.URLPattern === URLPattern, d(url, 'URLPattern'),
   Object.keys(url).filter((k) => ['URL', 'URLPattern', 'URLSearchParams'].includes(k)).join());
+
+// Routes: most need no RegExp in ep9 (crates/ep9_url, pattern/steps.rs); the 4 before the last do.
+const show = (r) => (r === null ? 'null' : [r.protocol, r.hostname, r.pathname, r.search]
+  .map((c) => `${c.input} {${Object.keys(c.groups).sort().map((k) => `${k}: ${c.groups[k]}`).join()}}`).join(' '));
+for (const [pattern, ...urls] of [
+  [{ pathname: '/users/:id' }, '/users/1', '/users/', '/users', '/users/1/', '/users/a%2Fb', '/users/é€', '/USERS/1', '//users/1'],
+  [{ pathname: '/a/:b/c/:d' }, '/a/1/c/2', '/a//c/2', '/a/1/c/', '/a/1/c/2?x#y'],
+  [{ pathname: '/static/*' }, '/static/', '/static/a//b/', '/static', '/static/../static/x'],
+  [{ pathname: '/users/:id?' }, '/users', '/users/', '/users/1', '/users/1/2'],
+  [{ pathname: '/files/:path*' }, '/files', '/files/a/b', '/files/a//b', '/files/a/'],
+  [{ pathname: '/files/:path+' }, '/files', '/files/a', '/files/a/b/c'],
+  [{ pathname: '/:file.json' }, '/a.json', '/.json', '/a/b.json', '/a.json.json'],
+  [{ pathname: '/a/*.css' }, '/a/.css', '/a/b/c.css', '/a/css'],
+  [{ protocol: 'http{s}?', hostname: '*.example.com', pathname: '/{x/}?' }, '/', '/x/', '/x'],
+  [{ hostname: ':sub.example.com', search: 'q=:q' }, '/?q=1&r=2', '/?q=', '/?q'],
+  [{ pathname: '/:a-:b' }, '/1-2-3', '/1-'],
+  [{ pathname: '/:name.:ext?' }, '/a.b', '/a.', '/a.b.c'],
+  [{ pathname: '/*/:id' }, '/a/b/c', '//c', '/c'],
+  [{ pathname: '/{:a/}?b' }, '/b', '/x/b'],
+  [{ pathname: '/Items/:id', search: 'Q=*' }, '/iTEMS/Ab?q=1', '/items/?q='],
+]) {
+  const q = new URLPattern(pattern, { ignoreCase: 'search' in pattern });
+  for (const url of urls) print('route', q.pathname, url, q.test(`https://a.example.com${url}`), show(q.exec(url, 'https://a.example.com')));
+}
