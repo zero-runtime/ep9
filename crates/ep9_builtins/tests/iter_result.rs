@@ -215,8 +215,9 @@ type Case = (&'static str, &'static str, &'static [&'static str], u64);
 
 /// Runs each case on, off and under GC stress, and checks the lines (node's) and the exact
 /// hits of each run (0 with the fast paths off): one for each result that §7.4.14 makes, the ones
-/// that a helper or a constructor reads from an inner iterator too. It reports every wrong
-/// case, then fails.
+/// that a helper or a constructor reads from an inner iterator too. A built-in that reads the values
+/// of an Array makes none (ITER-DIRECT, `ep9_vm` abi/iter.rs), as `new Float64Array([1.5, 2])` of
+/// `typed`. It reports every wrong case, then fails.
 fn check(cases: &[Case]) {
     let mut bad = Vec::new();
     for &(name, src, want, hits) in cases {
@@ -293,7 +294,7 @@ fn each_maker_gives_a_new_plain_object_with_value_and_done() {
                 "value=undefined wec, done=true wec",
                 "value=undefined wec, done=true wec",
             ],
-            7,
+            4,
         ),
         (
             "map",
@@ -585,7 +586,7 @@ fn each_maker_gives_a_new_plain_object_with_value_and_done() {
                 "helperFlatMap 1,\"f\" [1,\"f\"] [1,\"f\"] 1 \"f\"",
                 "generator \"y\" [\"y\"] [\"y\"] \"y\" undefined",
             ],
-            194,
+            179,
         ),
     ];
     check(cases);
@@ -830,7 +831,7 @@ fn user_shapes_and_a_changed_object_prototype_do_not_change_a_result() {
                 "helperFlatMap value=1 wec, done=false wec | value=\"f\" wec, done=false wec",
                 "generator value=\"y\" wec, done=false wec | value=\"r\" wec, done=true wec",
             ],
-            43,
+            40,
         ),
         (
             "read-only data properties on Object.prototype",
@@ -851,7 +852,7 @@ fn user_shapes_and_a_changed_object_prototype_do_not_change_a_result() {
                 "helperFlatMap value=1 wec, done=false wec | value=\"f\" wec, done=false wec",
                 "generator value=\"y\" wec, done=false wec | value=\"r\" wec, done=true wec",
             ],
-            43,
+            40,
         ),
         (
             "Object.prototype is frozen",
@@ -872,7 +873,7 @@ fn user_shapes_and_a_changed_object_prototype_do_not_change_a_result() {
                 "helperFlatMap value=1 wec, done=false wec | value=\"f\" wec, done=false wec",
                 "generator value=\"y\" wec, done=false wec | value=\"r\" wec, done=true wec",
             ],
-            43,
+            40,
         ),
         (
             "Object.prototype changes between 2 results",
@@ -938,7 +939,7 @@ fn a_result_belongs_to_the_realm_of_its_maker() {
                 "map ABABAB ABABAB ABABAB",
                 "set ABABAB ABABAB ABABAB",
             ],
-            144,
+            135,
         ),
         (
             "made in one realm, called from the other, 3 times in turns: matchAll helperMap helperFilter helperTake helperDrop helperFlatMap generator",
@@ -1028,7 +1029,7 @@ fn a_result_belongs_to_the_realm_of_its_maker() {
                 "matchAll B A A B",
                 "helperMap B A A B",
             ],
-            38,
+            35,
         ),
         (
             "yield of a generator of the other realm",

@@ -62,6 +62,7 @@ pub use heap::{AllocError, GcStats, Heap, HeapConfig, VerifyMode};
 pub use memory::HeapError;
 pub use phase::{GcKindStats, GcPhase, GcPhaseStats, gc_phase_stats, set_gc_phase_stats};
 pub use roots::{GlobalHandle, RootId, RootStrength, ScratchRoots, WeakHandle};
+pub use trace::RootPass;
 pub use trace::{Tracer, WeakVisitor};
 pub use verify::{
     E2_CHECK_UNDER_GC_STRESS, E2Check, VerifyError, VerifyReport, e2_check_init, e2_check_mode,
