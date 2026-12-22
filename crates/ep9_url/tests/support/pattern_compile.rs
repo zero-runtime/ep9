@@ -131,8 +131,8 @@ const EX: Option<&[u8]> = Some(b"https://example.com");
 /// K7 lines"), the rules of `parse_url_pattern_impl` (no protocol and no base, an init with a
 /// base, the default port, the IPv6 hostname, the options, the special scheme test of a
 /// REGEXP protocol), the base URL steps of "process a URLPatternInit", and the input paths of
-/// `exec` and `test` (no base, a base that does not parse, an init with a base, the `?` of a
-/// search cut twice, the 3 component types that skip the regex).
+/// `exec` and `test` (no base, a base that does not parse, an init with a base, the `??` of a
+/// search on a pattern that does not match it, the 3 component types that skip the regex).
 const EXTRA_PATTERNS: &[ExtraPattern] = &[
     ExtraPattern {
         pattern: X::S(b"https://example.com/:id(\\d+)"),
@@ -681,6 +681,8 @@ impl Fake {
 impl RegexProvider for Fake {
     type Regex = usize;
     type Error = Infallible;
+    /// ada's form: the golden holds the regex of each component.
+    const STEPS: bool = false;
 
     fn create(&mut self, pattern: &str, ignore_case: bool) -> Result<Option<usize>, Infallible> {
         let index = self.sources.len();
@@ -798,6 +800,7 @@ fn cmp_text(c: &UrlPatternComponent<usize>, fake: &Fake) -> String {
         UrlPatternComponentType::ExactMatch => "EXACT_MATCH",
         UrlPatternComponentType::FullWildcard => "FULL_WILDCARD",
         UrlPatternComponentType::Regexp => "REGEXP",
+        UrlPatternComponentType::Steps => "STEPS",
     };
     let names: Vec<String> = c.group_name_list.iter().map(|n| q(n)).collect();
     let re = match c.regexp {

@@ -140,7 +140,8 @@ impl<'a> Tokenizer<'a> {
         Tokenizer {
             input,
             policy,
-            token_list: Vec::new(),
+            // A token stands for 1 byte or more, but the end token. A long input grows the list.
+            token_list: Vec::with_capacity(input.len().min(63) + 1),
             index: 0,
             next_index: 0,
             code_point: 0,

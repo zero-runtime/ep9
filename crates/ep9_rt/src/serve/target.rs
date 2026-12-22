@@ -6,6 +6,8 @@
 //!  target http://… or https://…     the href of the parsed target
 //!  target /…   the host and the target need no parse  ─► "http://" + host + target   (no parse)
 //!                the host of the request before: its "http://" + host is still there (Href)
+//!                a % too: a parse keeps it, so the text is the href when nothing else in the
+//!                target and in the host is a thing that a parse changes (percent_needs_no_parse)
 //!              else the href of the parsed text; the parse must not change the host
 //!  any other target (*, a:80)       refused
 //!  refused: a backslash in the path, an encoded dot segment, a host that the parse changes, a
@@ -25,6 +27,8 @@ pub(super) struct Href {
     text: String,
     /// `text` starts with this many bytes of `http://` and a [`plain_host`]; 0: it does not.
     origin: usize,
+    /// A parse leaves that host as it is ([`fixed_host`]).
+    fixed: bool,
 }
 
 impl Href {
@@ -64,13 +68,49 @@ fn plain_host(host: &[u8]) -> bool {
     name_ok && port_ok
 }
 
+/// Whether a parse leaves the [`plain_host`] `host` as it is. False for a last label that starts
+/// with a digit (the host can be an IPv4 address, which a parse changes or refuses: `127.1`), but
+/// for an address in its one form (`127.0.0.1`); and for a label of punycode, which a parse decodes.
+fn fixed_host(host: &[u8]) -> bool {
+    let name = host.split(|&b| b == b':').next().unwrap_or_default();
+    if name.windows(4).any(|w| w == b"xn--") {
+        return false;
+    }
+    let last = name.strip_suffix(b".").unwrap_or(name);
+    match last.rsplit(|&b| b == b'.').next() {
+        Some([first, ..]) if !first.is_ascii_digit() => true,
+        _ => {
+            let mut parts = 0;
+            name.split(|&b| b == b'.').all(|part| {
+                parts += 1;
+                match part {
+                    [b'0'] => true,
+                    [b'1'..=b'9', rest @ ..]
+                        if rest.len() < 3 && rest.iter().all(u8::is_ascii_digit) =>
+                    {
+                        part.iter().fold(0, |n, b| n * 10 + u32::from(b - b'0')) < 256
+                    }
+                    _ => false,
+                }
+            }) && parts == 4
+        }
+    }
+}
+
 /// A byte of a target that can start a dot segment.
 const DOT: u8 = 1;
 /// A byte of a target that needs a parse.
 const ODD: u8 = 2;
+/// `%`: hono parses such a target. A parse keeps the byte.
+const PERCENT: u8 = 4;
+/// `?`: the query starts here, or before.
+const QUERY: u8 = 8;
+/// `'`: a parse makes it `%27` in a query.
+const QUOTE: u8 = 16;
 
-/// The class of each byte of a target. 0 or [`DOT`]: the byte stays as it is in the path, the query
-/// and the fragment of an href, and does not need a look at its neighbours (`reValidRequestUrl`).
+/// The class of each byte of a target. Not [`ODD`] and not [`PERCENT`]: the byte stays as it is in
+/// the path, the query and the fragment of an href, and only a [`DOT`] needs a look at its
+/// neighbours (`reValidRequestUrl`).
 const CLASS: [u8; 256] = {
     let mut table = [0; 256];
     let mut rest: &mut [u8] = &mut table;
@@ -78,7 +118,10 @@ const CLASS: [u8; 256] = {
     while let [slot, tail @ ..] = rest {
         *slot = match b {
             b'.' => DOT,
-            b'!' | b'#' | b'$' | b'&'..=b';' | b'=' | b'?'..=b'[' | b']' | b'_' => 0,
+            b'%' => PERCENT,
+            b'?' => QUERY,
+            b'\'' => QUOTE,
+            b'!' | b'#' | b'$' | b'&'..=b';' | b'=' | b'@'..=b'[' | b']' | b'_' => 0,
             b'a'..=b'z' | b'~' => 0,
             _ => ODD,
         };
@@ -88,12 +131,26 @@ const CLASS: [u8; 256] = {
     table
 };
 
-/// Whether `target` is the end of an href as it is.
-fn plain_target(target: &[u8]) -> bool {
-    let seen = target.iter().fold(0, |seen, &b| {
+/// The classes of the bytes of `target`, joined.
+fn classes(target: &[u8]) -> u8 {
+    target.iter().fold(0, |seen, &b| {
         seen | CLASS.get(usize::from(b)).copied().unwrap_or(ODD)
-    });
-    seen & ODD == 0 && (seen & DOT == 0 || !dot_segment(target))
+    })
+}
+
+/// Whether hono takes `target` (its classes: `seen`) as the end of an href as it is.
+fn plain_target(target: &[u8], seen: u8) -> bool {
+    seen & (ODD | PERCENT) == 0 && (seen & DOT == 0 || !dot_segment(target))
+}
+
+/// Whether a parse leaves `target` (its classes: `seen`) as it is, with a `%` in it. hono parses
+/// each target with a `%`, and a parse keeps a `%` and what is behind it, also `%27` and `%zz`. What
+/// it changes: an [`ODD`] byte, a dot segment (the encoded ones are refused before: [`check_path`])
+/// and a `'` in the query, which is `%27` in the href.
+fn percent_needs_no_parse(target: &[u8], seen: u8) -> bool {
+    seen & ODD == 0
+        && seen & (QUERY | QUOTE) != QUERY | QUOTE
+        && (seen & DOT == 0 || !dot_segment(target))
 }
 
 /// Whether a segment of `target` is `.` or `..` (`reDotSegment`).
@@ -168,7 +225,11 @@ fn parse(out: &mut String) -> Result<(), BadTarget> {
 /// Writes the URL of a request for `target` on `host` (the `Host` value) to `href`. No
 /// allocation on the fast path when `href` has the room.
 pub(super) fn url_of(host: &[u8], target: &[u8], href: &mut Href) -> Result<(), BadTarget> {
-    let Href { text: out, origin } = href;
+    let Href {
+        text: out,
+        origin,
+        fixed,
+    } = href;
     if target.first() != Some(&b'/') {
         *origin = 0;
         out.clear();
@@ -186,13 +247,18 @@ pub(super) fn url_of(host: &[u8], target: &[u8], href: &mut Href) -> Result<(), 
         out.push_str(SCHEME);
         push(out, host);
         *origin = if plain_host(host) { out.len() } else { 0 };
+        *fixed = *origin > 0 && fixed_host(host);
     }
     if *origin > 0 {
         push(out, target);
-        if plain_target(target) {
+        let seen = classes(target);
+        if plain_target(target, seen) {
             return Ok(());
         }
         check_path(target)?;
+        if *fixed && percent_needs_no_parse(target, seen) {
+            return Ok(());
+        }
         *origin = 0;
         return parse(out);
     }
@@ -220,14 +286,22 @@ pub(super) fn url_of(host: &[u8], target: &[u8], href: &mut Href) -> Result<(), 
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+    #![allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing
+    )]
 
-    use super::{BadTarget, CLASS, DOT, Href, ODD, url_of};
+    use super::{
+        BadTarget, CLASS, DOT, Href, ODD, PERCENT, QUERY, QUOTE, fixed_host, parse, plain_host,
+        url_of,
+    };
 
     fn url(host: &str, target: &[u8]) -> Option<String> {
         let mut out = Href {
             text: "old".to_string(),
-            origin: 0,
+            ..Href::default()
         };
         url_on(&mut out, host, target)
     }
@@ -240,7 +314,7 @@ mod tests {
         }
     }
 
-    /// The bytes of `reValidRequestUrl`, and the dot.
+    /// The bytes of `reValidRequestUrl`, and the ones with a class of their own.
     #[test]
     fn the_classes_of_the_bytes() {
         for (b, &class) in (0..=255).zip(&CLASS) {
@@ -249,15 +323,22 @@ mod tests {
                 b'!' | b'#' | b'$' | b'&'..=b';' | b'=' | b'?'..=b'[' | b']' | b'_' | b'a'..=b'z'
                     | b'~'
             );
-            let dot = u8::from(b == b'.') * DOT;
-            assert_eq!(class, if plain { dot } else { ODD }, "{b}");
+            let want = match b {
+                b'.' => DOT,
+                b'?' => QUERY,
+                b'\'' => QUOTE,
+                b'%' => PERCENT,
+                _ if plain => 0,
+                _ => ODD,
+            };
+            assert_eq!(class, want, "{b}");
         }
     }
 
     /// The expected texts are the output of `buildUrl` of `@hono/node-server` 2.1.13 on node.
     #[test]
     fn the_url_of_a_request() {
-        let cases: [(&str, &[u8], Option<&str>); 34] = [
+        let cases: [(&str, &[u8], Option<&str>); 55] = [
             // No parse.
             ("127.0.0.1:3000", b"/", Some("http://127.0.0.1:3000/")),
             (
@@ -282,6 +363,44 @@ mod tests {
             ("h:3000", b"/a?/%2e%2e/b", Some("http://h:3000/a?/%2e%2e/b")),
             ("h:3000", b"/\xe9", Some("http://h:3000/%C3%A9")),
             ("h:3000", b"/%2ea", Some("http://h:3000/%2ea")),
+            // A `%`, with no parse (where hono parses) and with one.
+            (
+                "h:3000",
+                b"/a%20b?q=%41%zz&%",
+                Some("http://h:3000/a%20b?q=%41%zz&%"),
+            ),
+            (
+                "h:3000",
+                b"/%C3%a9/%2F?#%",
+                Some("http://h:3000/%C3%a9/%2F?#%"),
+            ),
+            ("h:3000", b"/%27'?q=%27", Some("http://h:3000/%27'?q=%27")),
+            (
+                "h:3000",
+                b"/%27?q='%27'",
+                Some("http://h:3000/%27?q=%27%27%27"),
+            ),
+            ("h:3000", b"/%20?q#'", Some("http://h:3000/%20?q#'")),
+            ("h:3000", b"//x//%20", Some("http://h:3000//x//%20")),
+            ("h:3000", b"//%2e%2e/%20", None),
+            (
+                "h:3000",
+                b"/%2e%2e%2e/.%2ex",
+                Some("http://h:3000/%2e%2e%2e/.%2ex"),
+            ),
+            ("h:3000", b"/a/../%20", Some("http://h:3000/%20")),
+            ("h:3000", b"/%20/.", Some("http://h:3000/%20/")),
+            ("h:3000", b"/%20?/../", Some("http://h:3000/%20?/../")),
+            ("h:3000", b"/%20\xe9", Some("http://h:3000/%20%C3%A9")),
+            ("h:3000", b"/%20\\", None),
+            ("h:3000", b"/%20?\\", Some("http://h:3000/%20?\\")),
+            ("127.0.0.1:3000", b"/%20", Some("http://127.0.0.1:3000/%20")),
+            ("127.1:3000", b"/%20", Some("http://127.0.0.1:3000/%20")),
+            ("0x7f.1:3000", b"/%20", Some("http://127.0.0.1:3000/%20")),
+            ("127.0.0.01", b"/%20", Some("http://127.0.0.1/%20")),
+            ("1.2.3.256", b"/%20", None),
+            ("xn--a:3000", b"/", Some("http://xn--a:3000/")),
+            ("xn--a:3000", b"/%20", Some("http://xn--a:3000/%20")),
             // A parse of the host.
             ("h:80", b"/", Some("http://h/")),
             ("h:443", b"/", Some("http://h:443/")),
@@ -336,5 +455,147 @@ mod tests {
         }
         assert_eq!(url("h:3000", b""), None);
         assert_eq!(url("h:3000", b"http://h/%2e%2e/"), None);
+    }
+
+    /// The numbers of a small generator (the same ones in each run).
+    struct Numbers(u64);
+
+    impl Numbers {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % n as u64) as usize
+        }
+
+        /// Up to `most` of `parts`, joined.
+        fn text(&mut self, parts: &[&str], most: usize) -> String {
+            (0..self.below(most + 1))
+                .map(|_| parts[self.below(parts.len())])
+                .collect()
+        }
+    }
+
+    /// A host that [`fixed_host`] takes is the host of the href of a parse.
+    #[test]
+    fn a_parse_leaves_a_fixed_host_as_it_is() {
+        let parts = [
+            ".",
+            ".",
+            "0",
+            "1",
+            "9",
+            "25",
+            "255",
+            "256",
+            "0x",
+            "x",
+            "a",
+            "f",
+            "-",
+            "--",
+            "_",
+            "xn",
+            "xn--",
+            "com",
+            "localhost",
+            "127.0.0.1",
+            "10.",
+        ];
+        let mut numbers = Numbers(0x9E37_79B9_7F4A_7C15);
+        let (mut fixed, mut other) = (0, 0);
+        for _ in 0..60_000 {
+            let mut host = numbers.text(&parts, 6);
+            host.push_str(["", ":3000", ":59999"][numbers.below(3)]);
+            if !plain_host(host.as_bytes()) {
+                continue;
+            }
+            let href = format!("http://{host}/");
+            let mut parsed = href.clone();
+            let same = parse(&mut parsed).is_ok() && parsed == href;
+            if fixed_host(host.as_bytes()) {
+                assert!(same, "{host}: {parsed}");
+                fixed += 1;
+            } else {
+                other += 1;
+            }
+        }
+        assert!(fixed > 10_000 && other > 10_000, "{fixed} {other}");
+        for host in [
+            "localhost",
+            "127.0.0.1:3000",
+            "a.example",
+            "a.b.",
+            "0.0.0.0",
+            "a_b",
+        ] {
+            assert!(fixed_host(host.as_bytes()), "{host}");
+        }
+        for host in [
+            "127.1",
+            "1",
+            "a.1",
+            "1.2.3.4.",
+            "1.2.3.256",
+            "a.0x1",
+            ".",
+            "a..",
+            "a.xn--b",
+        ] {
+            assert!(!fixed_host(host.as_bytes()), "{host}");
+        }
+    }
+
+    /// The rule of hono for a target with a `%` on a host that it takes: the checks of the target,
+    /// then the href of a parse.
+    fn percent_by_parse(host: &str, target: &[u8]) -> Option<String> {
+        super::check_path(target).ok()?;
+        let mut text = format!("http://{host}");
+        super::push(&mut text, target);
+        parse(&mut text).ok()?;
+        Some(text)
+    }
+
+    /// 200,000 targets with a `%`: the URL is the one of a parse.
+    #[test]
+    fn a_percent_gives_the_url_of_a_parse() {
+        let parts = [
+            "%", "%2", "%20", "%27", "%2e", "%2E", "%2f", "%zz", "%C3%A9", ".", "..", "/", "/",
+            "/", "//", "?", "#", "'", "\\", "a", "users", "Z", "0", "=", "&", ";", ":", "@", "[",
+            "]", "~", "+", "|", "^", "`", "{", "\"", "<", " ", "\t", "\u{e9}", "http://",
+        ];
+        let hosts = [
+            "h",
+            "h.example:3000",
+            "127.0.0.1:3000",
+            "127.1:3000",
+            "1.2.3.256",
+            "xn--a",
+        ];
+        let mut numbers = Numbers(0x2545_F491_4F6C_DD1D);
+        let mut out = Href::default();
+        let (mut seen, mut kept) = (0, 0);
+        while seen < 200_000 {
+            // Mostly plain parts, so that many targets need no parse.
+            let few = if numbers.below(4) == 0 {
+                parts.len()
+            } else {
+                33
+            };
+            let target = format!("/{}", numbers.text(&parts[..few], 9));
+            if !target.contains('%') {
+                continue;
+            }
+            seen += 1;
+            let host = hosts[numbers.below(hosts.len())];
+            let got = url_on(&mut out, host, target.as_bytes());
+            assert_eq!(
+                got,
+                percent_by_parse(host, target.as_bytes()),
+                "{host} {target}"
+            );
+            kept += u32::from(out.origin > 0 && got.is_some());
+        }
+        assert!(kept > 20_000, "{kept}");
     }
 }

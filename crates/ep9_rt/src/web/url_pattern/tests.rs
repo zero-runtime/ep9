@@ -8,10 +8,13 @@
 //!   grouped_part_keeps_braces_without_prefix_option and
 //!   grouped_part_keeps_braces_with_longer_prefix, file_protocol_matches_special_scheme and
 //!   string_input_without_base_must_parse_alone (with the base too), on [`Engine`] as ada's run
-//!   on its std regex provider.
+//!   on its std regex provider; init_search_preserves_leading_question_mark of ada after v4.1.1.
+//! - `steps_*`: the components with no RegExp (`pattern/steps.rs` of `ep9_url`) against the same
+//!   patterns with one.
 //! - `engine_*`: the flags (`vs`, `vis`), the null prototype, a refused regex, the nesting cap
 //!   of a regexp group, and the error of the engine that passes out of a match (ada #1309: a
 //!   throw of `Cx::regexp_exec`, and a termination in a long match).
+//! - `make_*`: the arguments of a constructor that the fast copy of an array does not give.
 //! - `slab_*`: the ids, and the entry of a collected instance freed by the registry.
 #![allow(
     clippy::unwrap_used,
@@ -26,10 +29,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use ep9_url::pattern::{
-    UrlPattern, UrlPatternComponentResult, UrlPatternError, UrlPatternInit, UrlPatternInput,
-    UrlPatternOptions, UrlPatternResult,
+    RegexProvider, UrlPattern, UrlPatternComponentResult, UrlPatternError, UrlPatternInit,
+    UrlPatternInput, UrlPatternOptions, UrlPatternResult,
 };
-use ep9_vm::{Cx, JsObject, JsResult, Local};
+use ep9_vm::{Cx, JsObject, JsResult, Local, Throw};
 
 use super::{Engine, Patterns, Stored};
 use crate::options::{ClockKind, Entry, EntryKind, RuntimeOptions, Stdio};
@@ -116,10 +119,10 @@ fn init(pairs: &[(&str, &str)]) -> UrlPatternInit {
     i
 }
 
-/// A pattern made with the engine (the slab form: `UrlPattern<Stored>`) and its RegExp array.
+/// A pattern made with the engine (the slab form: `UrlPattern<Stored>`) and its RegExp list.
 struct Made<'s> {
     p: UrlPattern<Stored>,
-    regexps: Local<'s, JsObject>,
+    list: Option<Local<'s, JsObject>>,
 }
 
 impl<'s> Made<'s> {
@@ -129,16 +132,11 @@ impl<'s> Made<'s> {
         base: Option<&[u8]>,
         options: Option<&UrlPatternOptions>,
     ) -> Option<Self> {
-        let regexps: Local<'s, JsObject> = cx.new_array().into();
-        let mut engine = Engine {
-            cx,
-            regexps,
-            next: 0,
-        };
+        let mut engine = Engine::new(cx);
         match UrlPattern::new(&mut engine, input, base, options) {
             Ok(p) => Some(Made {
                 p: p.with_provider(),
-                regexps,
+                list: engine.list,
             }),
             Err(UrlPatternError::Type) => None,
             Err(UrlPatternError::Regex(_)) => panic!("the engine threw"),
@@ -161,11 +159,7 @@ impl<'s> Made<'s> {
         input: UrlPatternInput<'_>,
         base: Option<&[u8]>,
     ) -> Option<UrlPatternResult> {
-        let mut engine = Engine {
-            cx,
-            regexps: self.regexps,
-            next: 0,
-        };
+        let mut engine = Engine::of(cx, self.list);
         match self.p.exec(&mut engine, input, base) {
             Ok(r) => r,
             Err(_) => panic!("exec failed"),
@@ -173,11 +167,7 @@ impl<'s> Made<'s> {
     }
 
     fn test(&self, cx: &mut Cx<'s>, input: UrlPatternInput<'_>, base: Option<&[u8]>) -> bool {
-        let mut engine = Engine {
-            cx,
-            regexps: self.regexps,
-            next: 0,
-        };
+        let mut engine = Engine::of(cx, self.list);
         match self.p.test(&mut engine, input, base) {
             Ok(r) => r,
             Err(_) => panic!("test failed"),
@@ -343,6 +333,249 @@ fn ada_string_input_without_base_must_parse_alone() {
     });
 }
 
+/// ada `init_search_preserves_leading_question_mark` (after v4.1.1, #1376; the K7 line of
+/// `crates/ep9_url/PORT.md`), whole: one `?` is cut from the search of an init.
+#[test]
+fn ada_init_search_preserves_leading_question_mark() {
+    with_cx(|cx| {
+        let m = Made::from_init(cx, &[("search", "\\?")]);
+        for input in [
+            init(&[("search", "??")]),
+            init(&[("baseURL", "https://example.com/path??")]),
+        ] {
+            let input = UrlPatternInput::Init(&input);
+            let r = m.exec(cx, input, None).expect("a match");
+            assert_eq!(r.search.input, b"?");
+            assert!(m.test(cx, input, None));
+        }
+        Ok(())
+    });
+}
+
+// ---- the steps against the engine --------------------------------------------------------------
+
+/// The engine with ada's form of a pattern: a RegExp for each component that is not empty, one
+/// fixed text or one `*`.
+struct RegExpOnly<'a, 's>(Engine<'a, 's>);
+
+impl RegexProvider for RegExpOnly<'_, '_> {
+    type Regex = u32;
+    type Error = Throw;
+    const STEPS: bool = false;
+
+    fn create(&mut self, pattern: &str, ignore_case: bool) -> Result<Option<u32>, Throw> {
+        self.0.create(pattern, ignore_case)
+    }
+
+    fn search(&mut self, input: &str, re: &u32) -> Result<Option<Vec<Option<String>>>, Throw> {
+        self.0.search(input, re)
+    }
+
+    fn is_match(&mut self, input: &str, re: &u32) -> Result<bool, Throw> {
+        self.0.is_match(input, re)
+    }
+}
+
+/// A small generator of numbers (the same ones in each run).
+struct Numbers(u64);
+
+impl Numbers {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % n as u64) as usize
+    }
+
+    fn one<'a>(&mut self, of: &[&'a str]) -> &'a str {
+        of[self.below(of.len())]
+    }
+}
+
+/// A random pattern of a pathname, hostname or search, near the ones that have steps.
+fn random_pattern(r: &mut Numbers, key: &str) -> String {
+    let texts: &[&str] = match key {
+        "pathname" => &[
+            "/", "/", "/a", "/b", "/users", "/A", "/é", "/%2f", ".json", "-", "x", "//", "/.",
+        ],
+        "hostname" => &["a", "example", ".com", ".", "b", "-", "é"],
+        _ => &["a", "=", "&", "q=", "A", "é", "%20", "'", "/"],
+    };
+    let mut out = String::new();
+    let n = 1 + r.below(4);
+    for i in 0..n {
+        let end = if i + 1 == n {
+            r.one(&["", "", "?", "*", "+"])
+        } else {
+            r.one(&["", "", "", "", "", "", "", "?"])
+        };
+        let text = r.one(texts);
+        match r.below(8) {
+            0..=2 => out.push_str(text),
+            3 | 4 => {
+                let slash = if key == "pathname" { "/" } else { "" };
+                out.push_str(&format!("{slash}:n{i}{end}"));
+            }
+            5 => out.push_str(&format!("{{{text}:n{i}}}{end}")),
+            6 => out.push_str(&format!("{{{text}*}}{end}")),
+            _ => out.push_str(&format!("{{{text}}}{end}")),
+        }
+    }
+    out
+}
+
+/// A random value for a pattern: the texts of the pattern with values for its groups, or random
+/// text; sometimes in other case.
+fn random_value(r: &mut Numbers, pattern: &str) -> String {
+    const VALUES: &[&str] = &[
+        "1",
+        "42",
+        "é",
+        "%2f",
+        "%2F",
+        "a.b",
+        "",
+        "x/y",
+        "//",
+        "/",
+        "€",
+        "a b",
+        "A",
+        ".json",
+        ".",
+        "\u{1F600}",
+    ];
+    let mut out = String::new();
+    if r.below(5) == 0 {
+        for _ in 0..r.below(6) {
+            out.push_str(r.one(&[
+                "/", "a", "/b", ".com", "=", "/users", "-", "é", "?", "example.",
+            ]));
+        }
+        return out;
+    }
+    let mut chars = pattern.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            ':' => {
+                while chars.next_if(|c| c.is_alphanumeric()).is_some() {}
+                out.push_str(r.one(VALUES));
+            }
+            '*' => out.push_str(r.one(VALUES)),
+            '{' | '}' | '?' | '+' => {}
+            c => out.push(c),
+        }
+    }
+    match r.below(10) {
+        0 => out.push('/'),
+        1 => out = out.to_uppercase(),
+        2 => out = out.replace("/a", ""),
+        _ => {}
+    }
+    out
+}
+
+/// Lever PU3: `test` and `exec` with steps give what they give with a RegExp for each component
+/// (ep9's engine), on random pairs of a pattern and an input: the answer, the inputs, the groups,
+/// their order and the ones that are undefined. 24,000 pairs in a debug build, 160,000 in a
+/// release build.
+#[test]
+fn steps_give_what_the_regexp_engine_gives() {
+    let pairs = if cfg!(debug_assertions) {
+        24_000
+    } else {
+        160_000
+    };
+    with_cx(|cx| {
+        let mut r = Numbers(0x2545_F491_4F6C_DD1D);
+        let (mut seen, mut matched, mut undefined, mut without) = (0, 0, 0, 0);
+        while seen < pairs {
+            let key = r.one(&["pathname", "pathname", "pathname", "hostname", "search"]);
+            let text = random_pattern(&mut r, key);
+            let mut fields = vec![(key, text.as_str())];
+            if r.below(4) == 0 {
+                fields.push((
+                    "protocol",
+                    r.one(&["http{s}?", "https", ":p", "data", "h*"]),
+                ));
+            }
+            let options = UrlPatternOptions {
+                ignore_case: r.below(3) == 0,
+            };
+            let pattern = init(&fields);
+            let pattern = UrlPatternInput::Init(&pattern);
+            let steps = Made::new(cx, pattern, None, Some(&options));
+            let mut engine = RegExpOnly(Engine::new(&mut *cx));
+            let regexp = match UrlPattern::new(&mut engine, pattern, None, Some(&options)) {
+                Ok(p) => Some((p.with_provider::<Stored>(), engine.0.list)),
+                Err(UrlPatternError::Type) => None,
+                Err(UrlPatternError::Regex(t)) => return Err(t),
+            };
+            let (Some(steps), Some((regexp, list))) = (&steps, &regexp) else {
+                assert_eq!(steps.is_some(), regexp.is_some(), "{fields:?}");
+                continue;
+            };
+            assert_eq!(steps.p.get_pathname(), regexp.get_pathname());
+            assert_eq!(steps.p.get_hostname(), regexp.get_hostname());
+            assert_eq!(steps.p.get_search(), regexp.get_search());
+            assert_eq!(steps.p.has_regexp_groups(), regexp.has_regexp_groups());
+            // The pairs of a pattern with no RegExp count.
+            if steps.list.is_some() || list.is_none() {
+                continue;
+            }
+            without += 1;
+            for _ in 0..8 {
+                let value = random_value(&mut r, &text);
+                let protocol = r.one(&["https", "http", "data", "h"]);
+                let as_init = init(&[(key, value.as_str()), ("protocol", protocol)]);
+                let as_url = match key {
+                    "pathname" => format!("{protocol}://example.com{value}"),
+                    "hostname" => format!("{protocol}://{value}/p"),
+                    _ => format!("{protocol}://example.com/p?{value}"),
+                };
+                let input = if r.below(2) == 0 {
+                    UrlPatternInput::Init(&as_init)
+                } else {
+                    UrlPatternInput::String(as_url.as_bytes())
+                };
+                let mut engine = RegExpOnly(Engine::of(&mut *cx, *list));
+                let want_test = match regexp.test(&mut engine, input, None) {
+                    Ok(answer) => answer,
+                    Err(_) => panic!("{fields:?} on {input:?}: test failed"),
+                };
+                let want_exec = match regexp.exec(&mut engine, input, None) {
+                    Ok(result) => result,
+                    Err(_) => panic!("{fields:?} on {input:?}: exec failed"),
+                };
+                assert_eq!(
+                    steps.test(cx, input, None),
+                    want_test,
+                    "{fields:?} on {input:?}"
+                );
+                let got = steps.exec(cx, input, None);
+                assert_eq!(got, want_exec, "{fields:?} on {input:?}");
+                assert_eq!(got.is_some(), want_test, "{fields:?} on {input:?}");
+                seen += 1;
+                if let Some(result) = got {
+                    matched += 1;
+                    let groups = [&result.pathname, &result.hostname, &result.search];
+                    undefined += groups
+                        .iter()
+                        .flat_map(|c| &c.groups)
+                        .filter(|(_, v)| v.is_none())
+                        .count();
+                }
+            }
+        }
+        // Many answers of each kind, on many patterns.
+        assert!(matched > seen / 5 && matched < seen, "{matched} of {seen}");
+        assert!(undefined > seen / 200, "{undefined} undefined groups");
+        assert!(without > seen / 10, "{without} patterns");
+        println!("{seen} pairs, {matched} match, {undefined} undefined groups, {without} patterns");
+        Ok(())
+    });
+}
+
 // ---- the engine ------------------------------------------------------------------------------
 
 /// Decision 3: the flags `vs`, or `vis` with `ignoreCase`; a null prototype. A regex that the
@@ -350,30 +583,27 @@ fn ada_string_input_without_base_must_parse_alone() {
 #[test]
 fn engine_flags_prototype_and_a_refused_regex() {
     with_cx(|cx| {
-        let regexps: Local<'_, JsObject> = cx.new_array().into();
-        let mut engine = Engine {
-            cx: &mut *cx,
-            regexps,
-            next: 0,
-        };
-        use ep9_url::pattern::RegexProvider as _;
-        assert_eq!(engine.create("^a$", false).ok(), Some(Some(0)));
-        assert_eq!(engine.create("^A$", true).ok(), Some(Some(1)));
+        let mut engine = Engine::new(&mut *cx);
+        assert_eq!(engine.create("^a$", false).ok(), Some(Some(1)));
+        assert_eq!(engine.create("^A$", true).ok(), Some(Some(2)));
         assert_eq!(engine.create("[z-a]", false).ok(), Some(None));
         assert_eq!(engine.create("\\p{Foo}", false).ok(), Some(None));
         // `v` mode: a class with a reserved double punctuator is a syntax error there.
         assert_eq!(engine.create("[a&&&b]", false).ok(), Some(None));
-        assert_eq!(engine.create("^.$", false).ok(), Some(Some(2)));
+        assert_eq!(engine.create("^.$", false).ok(), Some(Some(3)));
         assert_eq!(
-            engine.search("\n", &2).ok(),
+            engine.search("\n", &3).ok(),
             Some(Some(vec![])),
             "s: . matches \\n"
         );
-        assert_eq!(engine.is_match("a", &1).ok(), Some(true), "i");
-        assert_eq!(engine.is_match("a", &0).ok(), Some(true));
-        assert_eq!(engine.is_match("A", &0).ok(), Some(false));
+        assert_eq!(engine.is_match("a", &2).ok(), Some(true), "i");
+        assert_eq!(engine.is_match("a", &1).ok(), Some(true));
+        assert_eq!(engine.is_match("A", &1).ok(), Some(false));
+        let list = engine.list.expect("the list of the RegExp objects");
+        // Index 0 is the place of the slab id.
+        assert!(cx.get_index(list, 0)?.is_undefined());
         let check = cx.evaluate_script(
-            "globalThis.__flags = (a) => a.map((r) => Object.getPrototypeOf(r) === null && \
+            "globalThis.__flags = (a) => a.slice(1).map((r) => Object.getPrototypeOf(r) === null && \
              ['global', 'ignoreCase', 'multiline', 'dotAll', 'unicode', 'unicodeSets', 'sticky'] \
              .filter((k) => Object.getOwnPropertyDescriptor(RegExp.prototype, k).get.call(r)) \
              .join(' ')).join();",
@@ -382,7 +612,7 @@ fn engine_flags_prototype_and_a_refused_regex() {
         check?;
         let g = cx.global();
         let f = cx.get(g, "__flags")?;
-        let r = cx.call(f, Local::undefined(), &[regexps.into()])?;
+        let r = cx.call(f, Local::undefined(), &[list.into()])?;
         assert_eq!(
             cx.to_rust_string(r)?,
             "dotAll unicodeSets,ignoreCase dotAll unicodeSets,dotAll unicodeSets"
@@ -396,21 +626,15 @@ fn engine_flags_prototype_and_a_refused_regex() {
 #[test]
 fn engine_captures_of_a_non_ascii_input() {
     with_cx(|cx| {
-        use ep9_url::pattern::RegexProvider as _;
-        let regexps: Local<'_, JsObject> = cx.new_array().into();
-        let mut engine = Engine {
-            cx: &mut *cx,
-            regexps,
-            next: 0,
-        };
-        assert_eq!(engine.create("^(.)(.)(x)?(.)$", false).ok(), Some(Some(0)));
-        let got = engine.search("é𝒳z", &0).ok().flatten();
+        let mut engine = Engine::new(&mut *cx);
+        assert_eq!(engine.create("^(.)(.)(x)?(.)$", false).ok(), Some(Some(1)));
+        let got = engine.search("é𝒳z", &1).ok().flatten();
         let want = [Some("é"), Some("𝒳"), None, Some("z")];
         assert_eq!(
             got,
             Some(want.iter().map(|g| g.map(str::to_owned)).collect())
         );
-        assert_eq!(engine.search("ab", &0).ok(), Some(None));
+        assert_eq!(engine.search("ab", &1).ok(), Some(None));
         // The same pattern made through ep9_url: its pathname is percent-encoded first.
         let m = Made::from_init(cx, &[("pathname", "/:a/(.*)")]);
         let i = init(&[("pathname", "/é𝒳/z€")]);
@@ -434,14 +658,11 @@ fn engine_a_throw_of_the_engine_passes_out() {
     with_cx(|cx| {
         let m = Made::from_init(cx, &[("pathname", "/foo/(bar)")]);
         let not_regexp = cx.new_object();
-        cx.create_data_property_index_or_throw(m.regexps, 0, not_regexp)?;
+        let list = m.list.expect("the list of the RegExp objects");
+        cx.create_data_property_index_or_throw(list, 1, not_regexp)?;
         let i = init(&[("pathname", "/foo/bar")]);
         for exec in [false, true] {
-            let mut engine = Engine {
-                cx: &mut *cx,
-                regexps: m.regexps,
-                next: 0,
-            };
+            let mut engine = Engine::of(&mut *cx, m.list);
             let t = if exec {
                 m.p.exec(&mut engine, UrlPatternInput::Init(&i), None).err()
             } else {
@@ -588,6 +809,35 @@ fn engine_a_patch_of_regexp_prototype_takes_no_part() {
     let (out, joined) = run_code(code, |_, _| (), |_| ());
     assert_eq!(joined.map(|(s, ())| s), Some(0), "{out}");
     assert_eq!(out, "true B\n");
+}
+
+// ---- the arguments of the constructor ----------------------------------------------------------
+
+/// `n.make` reads each argument that `Cx::dense_items` does not copy: it copies none of an array of
+/// doubles, and none at all with the human fast paths off.
+#[test]
+fn make_reads_the_arguments_that_the_copy_leaves_out() {
+    let code = "const t = (...a) => {\n\
+          try { const p = new URLPattern(...a); return p.hostname + p.pathname; } catch (e) { return e.code; }\n\
+        };\n\
+        print(t(), t('/x', 'https://a/'), t({ pathname: '/y' }, {}), t('/z', 'https://a/', {}, 4));\n\
+        print(t(1.5), t(1, 2.5), t(1.5, 2.5, 3.5), t({}, 0.5), t('https://a/', undefined, 0.5));\n";
+    let want = format!(
+        "** a/x */y a/z\n{}\n",
+        ["ERR_INVALID_ARG_TYPE"; 5].join(" ")
+    );
+    for on in [true, false] {
+        let set = move |rt: &mut Runtime, on: bool| {
+            let done = rt.isolate().with_cx(|cx| {
+                cx.set_human_fast_paths(on);
+                Ok(())
+            });
+            assert!(done.is_ok());
+        };
+        let (out, joined) = run_code(code, move |rt, _| set(rt, on), move |rt| set(rt, true));
+        assert_eq!(joined.map(|(s, ())| s), Some(0), "{on}: {out}");
+        assert_eq!(out, want, "{on}");
+    }
 }
 
 // ---- the slab --------------------------------------------------------------------------------

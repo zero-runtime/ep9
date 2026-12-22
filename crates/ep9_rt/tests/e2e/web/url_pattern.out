@@ -60,3 +60,55 @@ clone DataCloneError|25|Cannot clone object of unsupported type.||false
 clone DataCloneError|25|Cannot clone object of unsupported type.||false
 clone plain {"p":{}}
 node:url true function/undefined/undefined/true/true/true URL,URLPattern,URLSearchParams
+route /users/:id /users/1 true https {0: https} a.example.com {0: a.example.com} /users/1 {id: 1}  {0: }
+route /users/:id /users/ false null
+route /users/:id /users false null
+route /users/:id /users/1/ false null
+route /users/:id /users/a%2Fb true https {0: https} a.example.com {0: a.example.com} /users/a%2Fb {id: a%2Fb}  {0: }
+route /users/:id /users/é€ true https {0: https} a.example.com {0: a.example.com} /users/%C3%A9%E2%82%AC {id: %C3%A9%E2%82%AC}  {0: }
+route /users/:id /USERS/1 false null
+route /users/:id //users/1 false null
+route /a/:b/c/:d /a/1/c/2 true https {0: https} a.example.com {0: a.example.com} /a/1/c/2 {b: 1,d: 2}  {0: }
+route /a/:b/c/:d /a//c/2 false null
+route /a/:b/c/:d /a/1/c/ false null
+route /a/:b/c/:d /a/1/c/2?x#y true https {0: https} a.example.com {0: a.example.com} /a/1/c/2 {b: 1,d: 2} x {0: x}
+route /static/* /static/ true https {0: https} a.example.com {0: a.example.com} /static/ {0: }  {0: }
+route /static/* /static/a//b/ true https {0: https} a.example.com {0: a.example.com} /static/a//b/ {0: a//b/}  {0: }
+route /static/* /static false null
+route /static/* /static/../static/x true https {0: https} a.example.com {0: a.example.com} /static/x {0: x}  {0: }
+route /users/:id? /users true https {0: https} a.example.com {0: a.example.com} /users {id: undefined}  {0: }
+route /users/:id? /users/ false null
+route /users/:id? /users/1 true https {0: https} a.example.com {0: a.example.com} /users/1 {id: 1}  {0: }
+route /users/:id? /users/1/2 false null
+route /files/:path* /files true https {0: https} a.example.com {0: a.example.com} /files {path: undefined}  {0: }
+route /files/:path* /files/a/b true https {0: https} a.example.com {0: a.example.com} /files/a/b {path: a/b}  {0: }
+route /files/:path* /files/a//b false null
+route /files/:path* /files/a/ false null
+route /files/:path+ /files false null
+route /files/:path+ /files/a true https {0: https} a.example.com {0: a.example.com} /files/a {path: a}  {0: }
+route /files/:path+ /files/a/b/c true https {0: https} a.example.com {0: a.example.com} /files/a/b/c {path: a/b/c}  {0: }
+route /:file.json /a.json true https {0: https} a.example.com {0: a.example.com} /a.json {file: a}  {0: }
+route /:file.json /.json false null
+route /:file.json /a/b.json false null
+route /:file.json /a.json.json true https {0: https} a.example.com {0: a.example.com} /a.json.json {file: a.json}  {0: }
+route /a/*.css /a/.css true https {0: https} a.example.com {0: a.example.com} /a/.css {0: }  {0: }
+route /a/*.css /a/b/c.css true https {0: https} a.example.com {0: a.example.com} /a/b/c.css {0: b/c}  {0: }
+route /a/*.css /a/css false null
+route /{x/}? / true https {} a.example.com {0: a} / {}  {0: }
+route /{x/}? /x/ true https {} a.example.com {0: a} /x/ {}  {0: }
+route /{x/}? /x false null
+route * /?q=1&r=2 true https {0: https} a.example.com {sub: a} / {0: /} q=1&r=2 {q: 1&r=2}
+route * /?q= false null
+route * /?q false null
+route /:a-:b /1-2-3 true https {0: https} a.example.com {0: a.example.com} /1-2-3 {a: 1,b: 2-3}  {0: }
+route /:a-:b /1- false null
+route /:name.:ext? /a.b true https {0: https} a.example.com {0: a.example.com} /a.b {ext: b,name: a}  {0: }
+route /:name.:ext? /a. true https {0: https} a.example.com {0: a.example.com} /a. {ext: undefined,name: a}  {0: }
+route /:name.:ext? /a.b.c true https {0: https} a.example.com {0: a.example.com} /a.b.c {ext: b.c,name: a}  {0: }
+route /*/:id /a/b/c true https {0: https} a.example.com {0: a.example.com} /a/b/c {0: a/b,id: c}  {0: }
+route /*/:id //c true null
+route /*/:id /c false null
+route /{:a/}?b /b true https {0: https} a.example.com {0: a.example.com} /b {a: undefined}  {0: }
+route /{:a/}?b /x/b true https {0: https} a.example.com {0: a.example.com} /x/b {a: x}  {0: }
+route /Items/:id /iTEMS/Ab?q=1 true https {0: https} a.example.com {0: a.example.com} /iTEMS/Ab {id: Ab} q=1 {0: 1}
+route /Items/:id /items/?q= false null

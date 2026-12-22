@@ -234,15 +234,18 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
   `crates/ep9_url` (ada-url v4.1.1):
 
   ```text
-  new URLPattern(a, b, c) ─► n.make(regexps, argc, a, b, c) ─► UrlPattern::new(Engine) ─► id
-     Engine (the regex provider): Cx::regexp_create(null, source, "vs" | "vis") ─► regexps[i]
-  p.exec(a, b), p.test(a, b) ─► n.exec / n.test(id, regexps, argc, a, b) ─► Cx::regexp_exec
-  getters ─► n.get(id, 0..8)       a collected instance ─► FinalizationRegistry ─► n.free(id)
+  new URLPattern(a, b, c) ─► n.make([a, b, c]) ─► UrlPattern::new(Engine) ─► state
+     state: the id, or [id, RegExp, ..] when a component needs a RegExp object
+     Engine (the regex provider): Cx::regexp_create(null, source, "vs" | "vis") ─► list[i]
+  p.test(a, b) ─► n.test(state, a, b)
+  p.exec(a, b) ─► n.exec(state, a, b) ─► 17 values ─► result(values)
+  getters ─► n.get(state, 0..8)    a collected instance ─► FinalizationRegistry ─► n.free(id)
   ```
 
 - State (research 38 section 7, decision 4): HH-8, the host data slot, is not built, so a
   pattern lives in a slab of the runtime (`Shared::patterns`, Rust data by id, rule G-8); the
-  instance keeps the id and the JS array of its RegExp objects in private fields, and a
+  instance keeps its state in one private field: the id, or an array of the id and its RegExp
+  objects (most patterns have none: `pattern/steps.rs` of ep9_url). A
   FinalizationRegistry frees the slab entry after a GC collected the instance (RK-13: memory of
   a pattern stays until that callback runs; route URLPATTERN-HOSTDATA moves the state to HH-8).
   A private field on the global object keeps the registry (user code can drop every holder of
@@ -268,6 +271,8 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
   not have, hold here too):
   - the keys of a `groups` object with 2 or more names are in the order of the group names
     (node's come from a C++ `unordered_map`);
+  - an init input whose search still starts with `?` after the process step (`??x`) keeps that
+    `?`, as the standard and ada after v4.1.1 (#1376) do; node cuts it;
   - a patch of `RegExp.prototype.exec` takes no part (node's RegExp objects call it; decision
     3), and a match leaves the legacy RegExp statics as they were (`RegExp.$1` to `$9`,
     `lastMatch`, `input`, `leftContext`, ...; node's matches set them);
