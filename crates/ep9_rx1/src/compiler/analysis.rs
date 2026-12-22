@@ -88,13 +88,7 @@ fn is_standard(class: &super::node::ClassNode) -> bool {
             || compare_ranges(ranges, WORD_RANGES)
             || compare_inverse_ranges(ranges, WORD_RANGES)
     };
-    if charset::is_canonical(&class.ranges) {
-        check(&class.ranges)
-    } else {
-        let mut ranges = class.ranges.clone();
-        charset::canonicalize(&mut ranges);
-        check(&ranges)
-    }
+    check(&charset::canonical(&class.ranges))
 }
 
 /// V8 `TextNode::MakeCaseIndependent`.

@@ -1812,3 +1812,6 @@ mod json_parse;
 pub use self::regexp::{BatchEnd, LastMatch, MatchBatch, RegExpFast, RegExpIds, RegExpUse};
 // STRING-PIECES (H20 part 2, `strings.rs`): the span of an undefined piece.
 pub use self::strings::NO_SPAN;
+// HOST-FORMS (H20 part 2; H40 HH-10): the fields of a plain object and the byte runs of a buffer
+// for the host functions of `ep9_rt`.
+mod host_forms;

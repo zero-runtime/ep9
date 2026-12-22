@@ -820,7 +820,7 @@ fn stack_use(bytes: usize, f: &mut dyn FnMut()) -> usize {
 /// `nesting_cap_body`), and long sequences and alternations for the code generator's
 /// recursion (at most 100 levels) and its successors. The cap counts groups only, so
 /// `alt-stars` and `alt-captures` put 4 tree nodes on each counted level (quantifier, group,
-/// disjunction, alternative): the deepest tree the cap allows.
+/// disjunction, alternative), as does `alt3-captures`: the deepest tree the cap allows.
 fn deep_patterns() -> Vec<(&'static str, String)> {
     let n = ep9_rx1::MAX_NESTING - 1;
     let nest = |open: &str, mid: &str, close: &str, k: usize| {
@@ -834,6 +834,8 @@ fn deep_patterns() -> Vec<(&'static str, String)> {
         ("lazy", nest("(?:a", "b", ")+?", n)),
         ("alt-stars", nest("(?:a|b", "c", ")*", n)),
         ("alt-captures", nest("(a|b", "c", ")*", n)),
+        // More than 2 alternatives: the compiler rewrites the list first.
+        ("alt3-captures", nest("(a|xy|xz|b", "c", ")*", n)),
         ("lookahead", nest("(?=", "a", ")", n)),
         ("lookbehind", nest("(?<=", "a", ")", n)),
         ("negative", nest("(?!", "a", ")", n)),
@@ -890,10 +892,12 @@ enum ProbeEvent {
 
 /// The bytes that `RX1_NATIVE_NEED` must hold for the probe: the value itself in release. In
 /// debug, also the 512 KiB that `isolate::margin_for` keeps below `native_limit` on a debug
-/// thread of 1 MiB or more (a debug-only limit: see the doc of `RX1_NATIVE_NEED`).
+/// thread of 1 MiB or more (a debug-only limit: see the doc of `RX1_NATIVE_NEED`), less 64 KiB
+/// to spare: the frames of one host are up to 3% larger than those of another, so a larger
+/// frame in the recursion of the compiler fails here before it fails on one host only.
 fn probe_budget() -> usize {
     if cfg!(debug_assertions) {
-        RX1_NATIVE_NEED + crate::isolate::margin_for(1 << 20, true)
+        RX1_NATIVE_NEED + crate::isolate::margin_for(1 << 20, true) - (64 << 10)
     } else {
         RX1_NATIVE_NEED
     }

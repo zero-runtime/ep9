@@ -1758,3 +1758,173 @@ fn own_keys_reads_each_target_key_through_the_key_list_read() {
         });
     }
 }
+
+// ---- the trap cache (TRAP-CACHE) ----------------------------------------------------------------
+
+/// `get`: its first argument, the target.
+fn return_target<'s>(
+    _cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    Ok(args.get(0))
+}
+
+/// The entries of the trap cache: one per (handler shape, trap) after a use, for a trap in an
+/// own data field and for one that no object on the chain has; none for a trap that an
+/// accessor, a dictionary-mode handler, an inherited property or a proxy handler gives. A
+/// collection empties the cache, and the answers stay the same before and after it.
+#[test]
+fn the_trap_cache_keeps_own_fields_and_missing_traps_until_a_collection() {
+    with_cx(false, |cx, rt| {
+        let cached = || rt.shape_cache.traps().len();
+        let key = atom(rt, "x");
+        let target = cx.new_object();
+        cx.set(target, "x", Local::int32(1), true).unwrap();
+        let f = host_fn(rt, return_target, "f");
+        let proxy_of = |cx: &mut Cx<'_>, h: Local<'_, JsObject>| {
+            proxy::proxy_create(cx.inner(), target.bits(), h.bits()).unwrap()
+        };
+        let get = |cx: &mut Cx<'_>, p: u64| property::get(cx.inner(), p, key).unwrap();
+        rt.heap.collect();
+        assert_eq!(cached(), 0);
+
+        // An own field, in the object and in the SLOTS cell (9 fields before it).
+        let h = cx.new_object();
+        cx.set(h, "get", f, true).unwrap();
+        let far = cx.new_object();
+        for i in 0..9 {
+            cx.set(far, format!("f{i}").as_str(), Local::int32(i), true)
+                .unwrap();
+        }
+        cx.set(far, "get", f, true).unwrap();
+        let (p, pf) = (proxy_of(cx, h), proxy_of(cx, far));
+        for p in [p, pf, p, pf] {
+            assert_eq!(get(cx, p), target.bits());
+        }
+        assert_eq!(cached(), 2);
+        // No trap: undefined from the cache, and a trap on %Object.prototype% ends it.
+        assert!(property::try_has_property(cx.inner(), p, key).unwrap());
+        assert_eq!(cached(), 3);
+        assert!(property::try_has_property(cx.inner(), p, key).unwrap());
+        let op = Local::<JsObject>::from_bits(object::proto_of(h.bits()));
+        cx.set(op, "has", host_fn(rt, false_trap, "has"), true)
+            .unwrap();
+        assert!(!has_unchecked(cx, rt, h), "the new trap answers");
+        assert!(property::delete(cx.inner(), op.bits(), atom(rt, "has"), true).unwrap());
+        assert!(has_unchecked(cx, rt, h));
+
+        // A collection empties it.
+        rt.heap.collect();
+        assert_eq!(cached(), 0);
+        assert_eq!(get(cx, p), target.bits());
+        assert_eq!(cached(), 1);
+
+        // No entry: a handler in dictionary mode, an inherited trap, a proxy as the handler.
+        let slow = cx.new_object();
+        cx.set(slow, "a", f, true).unwrap();
+        cx.set(slow, "get", f, true).unwrap();
+        assert!(property::delete(cx.inner(), slow.bits(), atom(rt, "a"), true).unwrap());
+        assert!(shape::is_dictionary(shape::shape_of(slow.bits())));
+        let child = cx.new_object_with_proto(h);
+        let through = new_proxy(cx, h);
+        for handler in [slow, child, through] {
+            let p = proxy_of(cx, handler);
+            let before = cached();
+            assert_eq!(get(cx, p), target.bits());
+            assert_eq!(get(cx, p), target.bits());
+            // `through` asks its own handler `{}` for a `get` trap: one "no trap" entry.
+            let own = usize::from(handler.bits() == through.bits());
+            assert_eq!(cached(), before + own);
+        }
+    });
+}
+
+/// A trap that the cache does not know costs one walk over the handler's chain, not two: an
+/// inherited one (a handler that is a class instance) at every use, a missing one after a change
+/// of any prototype.
+#[test]
+fn an_uncached_trap_costs_one_walk() {
+    fn lookups(f: impl FnOnce()) -> u64 {
+        use crate::shape_cache::stats::{ABSENT, FOUND, MISS, get};
+        let n = || get(FOUND) + get(ABSENT) + get(MISS);
+        let before = n();
+        f();
+        n() - before
+    }
+    with_cx(false, |cx, rt| {
+        let key = atom(rt, "x");
+        let target = cx.new_object();
+        cx.set(target, "x", Local::int32(1), true).unwrap();
+        let f = host_fn(rt, return_target, "f");
+        let own = cx.new_object();
+        cx.set(own, "get", f, true).unwrap();
+        // instance -> S.prototype -> M.prototype -> B.prototype, which has the trap.
+        let base = cx.new_object();
+        cx.set(base, "get", f, true).unwrap();
+        let mut inst = base;
+        for name in ["set", "has", "field"] {
+            inst = cx.new_object_with_proto(inst);
+            cx.set(inst, name, Local::int32(0), true).unwrap();
+        }
+        let proxy_of = |cx: &mut Cx<'_>, h: Local<'_, JsObject>| {
+            proxy::proxy_create(cx.inner(), target.bits(), h.bits()).unwrap()
+        };
+        let read = |cx: &mut Cx<'_>, p: u64, want: u64| {
+            lookups(|| assert_eq!(property::get(cx.inner(), p, key).unwrap(), want))
+        };
+        let (p_own, p_inst) = (proxy_of(cx, own), proxy_of(cx, inst));
+        for p in [p_own, p_inst] {
+            read(cx, p, target.bits());
+        }
+        let get = atom(rt, "get");
+        let walk = lookups(|| {
+            property::get_from(cx.inner(), inst.bits(), get).unwrap();
+        });
+        assert_eq!(walk, 4, "one lookup per object");
+        let cached = read(cx, p_own, target.bits());
+        let inherited = read(cx, p_inst, target.bits());
+        assert!(
+            inherited <= cached + walk,
+            "{inherited} lookups; {cached} with a cached trap, {walk} for one walk"
+        );
+
+        // No trap: the entry ends with a change of any prototype, then one walk finds it again.
+        let empty = cx.new_object();
+        let none = cx.new_object_with_proto(empty);
+        let p = proxy_of(cx, none);
+        read(cx, p, crate::frame::int32_bits(1));
+        let cached = read(cx, p, crate::frame::int32_bits(1));
+        let walk = lookups(|| {
+            property::get_from(cx.inner(), none.bits(), get).unwrap();
+        });
+        cx.set(base, "more", f, true).unwrap();
+        let again = read(cx, p, crate::frame::int32_bits(1));
+        assert!(
+            again > cached && again <= cached + walk,
+            "{again} lookups; {cached} from the cache, {walk} for one walk"
+        );
+        assert_eq!(read(cx, p, crate::frame::int32_bits(1)), cached);
+    });
+}
+
+/// A `has` trap that answers false.
+fn false_trap<'s>(
+    _cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    _args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    Ok(Local::from_bits(crate::conv::boolean(false)))
+}
+
+/// `"x" in new Proxy({ x: 1 }, handler)` for a target whose `x` is configurable, so a trap may
+/// answer false.
+fn has_unchecked<'s>(cx: &mut Cx<'s>, rt: &Runtime, handler: Local<'s, JsObject>) -> bool {
+    let target = cx.new_object();
+    cx.set(target, "x", Local::int32(1), true).unwrap();
+    let p = proxy::proxy_create(cx.inner(), target.bits(), handler.bits()).unwrap();
+    let key = atom(rt, "x");
+    property::try_has_property(cx.inner(), p, key).unwrap()
+}

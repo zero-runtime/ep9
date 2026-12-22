@@ -1,0 +1,48 @@
+true 5 true 6 a,p1,n {"value":6,"writable":true,"enumerable":true,"configurable":true}
+true 1
+TypeError: Cannot assign to read only property 'n' of object '#<Object>' false fixed
+TypeError: Cannot set property n of #<Object> which has only a getter false got
+false got 4,true
+RangeError: no 5
+true 6 {"value":6,"writable":true,"enumerable":true,"configurable":true}
+proxy true proxy true 2 p0,0,false
+refuse TypeError: 'set' on proxy: trap returned falsish for property 'n' false undefined 
+plainProxy true plainProxy true 2 
+args true args true 2 
+array true array true 2 
+view true view true 2 
+text true text true 2 
+fn true fn true 2 
+none true none true 2 
+TypeError: Cannot add property n, object is not extensible false undefined
+true static object
+3 4 TypeError
+p1k0k1k2k3k4k5k6k7k8k97
+true 42 {"value":42,"writable":true,"enumerable":false,"configurable":true}
+1 undefined 3.5 undefined 4 string
+inherited undefined
+undefined
+undefined 1
+2 2 undefined undefined undefined
+getter true 1 2
+6 1.5 8 1
+last 4294967295 undefined
+2 5 2
+9 2 b 3
+345
+one:v two:v one:v one,3 3
+mid mid
+mid 2
+one:v
+own two:v
+one:v
+accessor one accessor two
+3
+3
+3
+TypeError
+one:v
+from a proxy true
+3 3
+one:v
+x12x45x78x1011x1314x1617x1920x2223

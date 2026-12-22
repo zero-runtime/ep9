@@ -25,6 +25,9 @@ pub(super) fn exec<'s>(
     args: Args<'s>,
     _new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
+    if let Some(r) = fast::exec_direct(cx, this, args.get(0), RegExpUse::Exec) {
+        return Ok(r);
+    }
     // (ToString of a String runs no JS, and the receiver check is part of `fast::ask`)
     if let Some((r, s, f)) = fast::ask_for_string(cx, args.get(0), this, RegExpUse::Exec) {
         return fast::exec(cx, r, s, f);
@@ -58,6 +61,9 @@ pub(super) fn test<'s>(
     args: Args<'s>,
     _new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
+    if let Some(hit) = fast::test_direct(cx, this, args.get(0)) {
+        return Ok(Local::boolean(hit));
+    }
     if let Some((r, s, f)) = fast::ask_for_string(cx, args.get(0), this, RegExpUse::Test) {
         return Ok(Local::boolean(fast::test(cx, r, s, f)?));
     }

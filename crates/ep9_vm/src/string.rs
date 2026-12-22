@@ -243,7 +243,11 @@ impl<'a> JsStr<'a> {
     /// Rust text; a lone surrogate becomes U+FFFD.
     pub fn to_string_lossy(self) -> String {
         match self {
-            JsStr::Latin1(b) => b.iter().map(|&c| char::from(c)).collect(),
+            JsStr::Latin1(b) => match core::str::from_utf8(b) {
+                // (UTF-8 text of Latin-1 units is the same text only if it is ASCII)
+                Ok(t) if t.is_ascii() => t.to_owned(),
+                _ => b.iter().map(|&c| char::from(c)).collect(),
+            },
             JsStr::Utf16(u) => String::from_utf16_lossy(u),
         }
     }
@@ -300,6 +304,11 @@ impl Eq for JsStr<'_> {}
 /// Code-unit order (IsLessThan on strings, §7.2.13).
 impl Ord for JsStr<'_> {
     fn cmp(&self, other: &Self) -> core::cmp::Ordering {
+        match (self, other) {
+            (JsStr::Latin1(a), JsStr::Latin1(b)) => return a.cmp(b),
+            (JsStr::Utf16(a), JsStr::Utf16(b)) => return a.cmp(b),
+            _ => {}
+        }
         let n = self.len().min(other.len());
         for i in 0..n {
             match self.at(i).cmp(&other.at(i)) {
@@ -857,6 +866,18 @@ pub(crate) fn concat(rt: &Runtime, a: u64, b: u64) -> Option<u64> {
     }
     // Both parts are shorter than MIN_CONS_LENGTH, so they are flat (SEQ); `write_flat`
     // reads any kind anyway.
+    if cell_kind(a) == 1 && cell_kind(b) == 1 {
+        // GC point: `a` and `b` are in this frame (the views are taken after it).
+        return Some(new_latin1_with(rt, len, |d| {
+            let (d1, d2) = d.split_at_mut(la);
+            if let (JsStr::Latin1(x), JsStr::Latin1(y)) =
+                (seq_units(cell(a), false), seq_units(cell(b), false))
+            {
+                copy_short(d1, x);
+                copy_short(d2, y);
+            }
+        }));
+    }
     let two = is_two_byte(a) || is_two_byte(b);
     let c = alloc_string(rt, len, two);
     // SAFETY: the new cell has room for `len` units of its encoding at +16 (alloc_string);
@@ -1644,4 +1665,25 @@ pub(crate) fn new_latin1_with(rt: &Runtime, len: usize, fill: impl FnOnce(&mut [
     // memory, and no other reference to the cell exists yet.
     fill(unsafe { core::slice::from_raw_parts_mut(c.field::<u8>(strf::DATA), len) });
     c.to_value().to_bits()
+}
+
+/// Copies `src` to `dst` (the same length, below [`MIN_CONS_LENGTH`]) with one or two moves of a
+/// fixed size that may overlap, not a call of `memcpy`: the parts of a short [`concat()`].
+#[inline(always)]
+fn copy_short(dst: &mut [u8], src: &[u8]) {
+    let n = src.len();
+    debug_assert!(n == dst.len() && n < MIN_CONS_LENGTH && MIN_CONS_LENGTH <= 16);
+    macro_rules! ends {
+        ($k:literal) => {{
+            dst[..$k].copy_from_slice(&src[..$k]);
+            dst[n - $k..].copy_from_slice(&src[n - $k..]);
+        }};
+    }
+    match n {
+        8.. => ends!(8),
+        4..=7 => ends!(4),
+        2..=3 => ends!(2),
+        1 => dst[0] = src[0],
+        0 => {}
+    }
 }

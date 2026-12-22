@@ -121,6 +121,64 @@ pub(crate) fn get_with_receiver(cx: &mut Cx, mut o: u64, key: u64, receiver: u64
     }
 }
 
+/// The first property `key` on the chain from the object `o`, read from the property storage
+/// only: (value or ACCESSOR_PAIR, attributes), `(undefined, 0)` if no object on the chain has
+/// it. `None` if the storage does not tell: a kind whose hooks answer keys (`exotic::is_hooked`:
+/// a proxy, an arguments object, a view), a name or an index that an exotic own property may
+/// have (`exotic.rs`), a lazy namespace key. Then the caller takes [`get_with_receiver`], which
+/// gives the same answer for every other object. `key` is an atom or a symbol. No JS, no
+/// allocation, not a GC point (DICT-FRONT, `interp/slow/property.rs`).
+///
+/// A stored property is the own property for every kind that is not hooked: `exotic::get`
+/// answers before the storage only for keys that the storage of that object cannot have
+/// (`length` of an Array or a String wrapper, an index with an element, a lazy `prototype`).
+#[inline(always)]
+pub(crate) fn stored_get(rt: &Runtime, mut o: u64, key: u64) -> Option<(u64, i32)> {
+    debug_assert!(is_object(o) && key::probe(key) == Probe::Bits);
+    loop {
+        let k = kind::cell_kind(o);
+        if exotic::is_hooked(k) {
+            return None;
+        }
+        match props::own_value_or_proto(rt, o, key, Probe::Bits) {
+            Ok((HOLE, a)) if a & attr::ACCESSOR == 0 => return None,
+            Ok(hit) => return Some(hit),
+            Err(_) if may_be_exotic(rt, k, o, key) => return None,
+            Err(NULL) => return Some((UNDEFINED, 0)),
+            Err(p) => o = p,
+        }
+    }
+}
+
+/// The value of `length` or of the element `key` of the Array `a`, as `exotic::get` gives it.
+/// `None` for any other key and for an index that the dense store does not have. `key` is an atom
+/// or a symbol. No JS, no allocation, not a GC point.
+#[inline(always)]
+pub(crate) fn array_own(rt: &Runtime, a: u64, key: u64) -> Option<u64> {
+    debug_assert!(is_array(a) && key::probe(key) == Probe::Bits);
+    if key == rt.atom(Atom::Length) {
+        return Some(num(f64::from(object::array_len(a))));
+    }
+    object::array_get(a, array_index_of(key)?)
+}
+
+/// True if the object `o` of the kind `k` (not a hooked one) may have the own property `key`
+/// though its property storage has none: an element, `length` of an Array, `length` or an index
+/// of a String wrapper, the lazy `prototype` of a function. Not a GC point.
+#[inline(always)]
+pub(crate) fn may_be_exotic(rt: &Runtime, k: u8, o: u64, key: u64) -> bool {
+    if k == kind::OBJECT.get() && !object::has_elements_cell(o) {
+        return false;
+    }
+    if k == kind::FUNCTION.get() && key == rt.atom(Atom::Prototype) {
+        return true;
+    }
+    if k == kind::ARRAY.get() || k == kind::PRIMITIVE_WRAPPER.get() {
+        return key == rt.atom(Atom::Length) || array_index_of(key).is_some();
+    }
+    object::has_elements_cell(o) && array_index_of(key).is_some()
+}
+
 /// The value of the first property `key` on the chain from the object `o` if it is a data
 /// property; `None` for an accessor (its getter does not run) or no property. For engine
 /// text that must run no JS: an error's "Name: message" header (`error::error_header`, made
@@ -308,6 +366,26 @@ pub(crate) fn set(cx: &mut Cx, base: u64, key: u64, v: u64, strict: bool) -> Res
         return fail(cx, base, base, key, strict);
     }
     set_primitive(cx, base, key, v, strict)
+}
+
+/// [`set`] on the object `o` for a key that `o` is known not to have, in its storage or as an
+/// exotic own property ([`may_be_exotic`]). It is the rest of [`set`] past the search in `o`
+/// (§10.1.9.2 step 1): the `[[Set]]` of the prototype, or a new property if there is none. `o` is
+/// of a kind with no `[[Set]]` hook. GC point (a setter or a trap runs JS): the values live in
+/// Rust locals.
+pub(crate) fn set_absent(cx: &mut Cx, o: u64, key: u64, v: u64, strict: bool) -> Res<()> {
+    debug_assert!(!exotic::is_hooked(kind::cell_kind(o)));
+    debug_assert!(!may_be_exotic(cx.rt(), kind::cell_kind(o), o, key));
+    let p = object::proto_of(o);
+    let done = if p == NULL {
+        define_on_receiver(cx, o, key, v)?
+    } else {
+        set_with_receiver(cx, p, key, v, o)?
+    };
+    if done {
+        return Ok(());
+    }
+    fail(cx, o, o, key, strict)
 }
 
 /// [`set`] on a primitive `base` (or undefined / null: TypeError). Kept out of line so `set`

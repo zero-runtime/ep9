@@ -1023,6 +1023,8 @@ abi: impl<'s> Cx<'s> :: pub fn regexp_exec_last(&mut self, impl Into<Local<'s>>,
 abi: impl<'s> Cx<'s> :: pub fn regexp_fast(&mut self, impl Into<Local<'s>>, &RegExpIds, RegExpUse) -> Option<RegExpFast>
 abi: impl<'s> Cx<'s> :: pub fn regexp_last_array(&mut self, impl Into<Local<'s, JsString>>) -> JsResult<Option<Local<'s, JsArray>>>
 abi: impl<'s> Cx<'s> :: pub fn regexp_last_span(&self, usize) -> Option<(usize, usize)>
+abi: impl<'s> Cx<'s> :: pub fn regexp_exec_direct(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>, &'static RegExpIds, RegExpUse) -> Option<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub fn regexp_test_direct(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>, &'static RegExpIds) -> Option<bool>
 path: ep9_vm::BatchEnd = abi::BatchEnd
 path: ep9_vm::LastMatch = abi::LastMatch
 path: ep9_vm::MatchBatch = abi::MatchBatch
@@ -1051,3 +1053,9 @@ path: ep9_vm::NO_SPAN = abi::NO_SPAN
 path: ep9_vm::abi::NO_SPAN
 embed (not core): pub fn prepare_process()
 path: ep9_vm::prepare_process = set_arm_init::prepare_process
+abi: impl<'s> Cx<'s> :: pub fn dense_items(&self, impl Into<Local<'s>>, u64, &mut [Local<'s>]) -> usize
+abi: impl<'s> Cx<'s> :: pub fn own_data_fields(&self, impl Into<Local<'s, JsObject>>, &mut [(Local<'s, JsKey>, Local<'s>)]) -> Option<usize>
+abi: impl<'s> Cx<'s> :: pub fn read_buffer_bytes(&mut self, impl Into<Local<'s>>, u64, u64, &mut Vec<u8>) -> JsResult<()>
+abi: impl<'s> Cx<'s> :: pub fn write_buffer_bytes(&mut self, impl Into<Local<'s>>, u64, &[u8]) -> JsResult<()>
+abi: impl<'s> Cx<'s> :: pub fn string_ascii_case(&mut self, impl Into<Local<'s, JsString>>, bool) -> Option<Local<'s, JsString>>
+abi: impl<'s> Cx<'s> :: pub fn string_of_unit(&mut self, u16) -> Local<'s, JsString>

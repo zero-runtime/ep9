@@ -1699,3 +1699,57 @@ pub(crate) fn is_same_shared_block(rt: &Runtime, a: u64, b: u64) -> bool {
     let shared = |v| buffer_class(rt, v) == Some(ObjectClass::SharedArrayBuffer);
     shared(a) && shared(b) && shared_block(rt, a).serial() == shared_block(rt, b).serial()
 }
+
+// ---- byte runs between a store and Rust memory (`abi/host_forms.rs`) --------------------------
+
+/// Appends the bytes `[index, index + count)` of the buffer `b` to `out`; no byte is no access, so
+/// `b` is not looked at then. Not a GC point.
+pub(crate) fn read_bytes(
+    rt: &Runtime,
+    b: u64,
+    index: u64,
+    count: u64,
+    out: &mut Vec<u8>,
+) -> BufResult<()> {
+    if count == 0 {
+        return Ok(());
+    }
+    let n = usize::try_from(count)
+        .map_err(|_| Fail::Range("Offset is outside the bounds of the buffer"))?;
+    let src = checked_range(rt, b, index, n)?;
+    out.reserve(n);
+    let dst = out.spare_capacity_mut().as_mut_ptr().cast::<u8>();
+    if is_shared(b) {
+        // SAFETY: `src` was checked against the live store, and `dst` has room for `n` bytes that
+        // only this call can reach; `copy_racy` reads the shared bytes outside the Rust model
+        // (TA-D11).
+        unsafe { shared_mem::copy_racy(dst, src, n) };
+    } else {
+        // SAFETY: `src` was checked against the live, non-shared store, and `dst` is `n` bytes of
+        // spare capacity of `out`, which is no part of a store.
+        unsafe { core::ptr::copy_nonoverlapping(src, dst, n) };
+    }
+    // SAFETY: the `n` bytes after the old length are written (above) and inside the capacity.
+    unsafe { out.set_len(out.len() + n) };
+    Ok(())
+}
+
+/// Writes `bytes` to the buffer `b` from byte `index` on; no byte is no access, as [`read_bytes`].
+/// Not a GC point.
+pub(crate) fn write_bytes(rt: &Runtime, b: u64, index: u64, bytes: &[u8]) -> BufResult<()> {
+    if bytes.is_empty() {
+        return Ok(());
+    }
+    let n = bytes.len();
+    let dst = checked_range(rt, b, index, n)?;
+    if is_shared(b) {
+        // SAFETY: `dst` was checked against the live store and `bytes` is a Rust slice of `n`
+        // bytes; `copy_racy` writes the shared bytes outside the Rust model (TA-D11).
+        unsafe { shared_mem::copy_racy(dst, bytes.as_ptr(), n) };
+    } else {
+        // SAFETY: `dst` was checked against the live, non-shared store, and `bytes` is a Rust
+        // slice, which is no part of a store.
+        unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, n) };
+    }
+    Ok(())
+}

@@ -1,0 +1,38 @@
+any | set | false
+any | set | false
+any | set | TypeError: 'has' on proxy: trap returned falsish for property 'a' which exists in the proxy target as non-configurable
+TypeError: 'get' on proxy: property 'a' is a read-only and non-configurable data property on the proxy target but the proxy did not return its actual value (expected '1' but got 'any') | TypeError: 'set' on proxy: trap returned truish for property 'a' which exists in the proxy target as a non-configurable and non-writable data property with a different value | TypeError: 'has' on proxy: trap returned falsish for property 'a' which exists in the proxy target as non-configurable
+any | set | TypeError: 'has' on proxy: trap returned falsish for property 'a' which exists in the proxy target as non-configurable
+any | set | false
+any | TypeError: 'set' on proxy: trap returned truish for property 'a' which exists in the proxy target as a non-configurable and non-writable accessor property without a setter | TypeError: 'has' on proxy: trap returned falsish for property 'a' which exists in the proxy target as non-configurable
+TypeError: 'get' on proxy: property 'a' is a non-configurable accessor property on the proxy target and does not have a getter function, but the trap did not return 'undefined' (got 'any') | set | TypeError: 'has' on proxy: trap returned falsish for property 'a' which exists in the proxy target as non-configurable
+any | set | false
+any | set | TypeError: 'has' on proxy: trap returned falsish for property 'a' but the proxy target is not extensible
+any | set | false
+TypeError: 'get' on proxy: property 'a' is a read-only and non-configurable data property on the proxy target but the proxy did not return its actual value (expected '1' but got 'any') | TypeError: 'set' on proxy: trap returned truish for property 'a' which exists in the proxy target as a non-configurable and non-writable data property with a different value | TypeError: 'has' on proxy: trap returned falsish for property 'a' which exists in the proxy target as non-configurable
+TypeError: 'get' on proxy: property 'Symbol(s)' is a read-only and non-configurable data property on the proxy target but the proxy did not return its actual value (expected '1' but got 'any') | TypeError: 'set' on proxy: trap returned truish for property 'Symbol(s)' which exists in the proxy target as a non-configurable and non-writable data property with a different value | TypeError: 'has' on proxy: trap returned falsish for property 'Symbol(s)' which exists in the proxy target as non-configurable
+any | set | false
+any | set | false
+any | set | false
+any | set | TypeError: 'has' on proxy: trap returned falsish for property 'length' which exists in the proxy target as non-configurable
+TypeError: 'get' on proxy: property '0' is a read-only and non-configurable data property on the proxy target but the proxy did not return its actual value (expected '1' but got 'any') | TypeError: 'set' on proxy: trap returned truish for property '0' which exists in the proxy target as a non-configurable and non-writable data property with a different value | TypeError: 'has' on proxy: trap returned falsish for property '0' which exists in the proxy target as non-configurable
+any | set | false
+TypeError: 'get' on proxy: property 'length' is a read-only and non-configurable data property on the proxy target but the proxy did not return its actual value (expected '2' but got 'any') | TypeError: 'set' on proxy: trap returned truish for property 'length' which exists in the proxy target as a non-configurable and non-writable data property with a different value | TypeError: 'has' on proxy: trap returned falsish for property 'length' which exists in the proxy target as non-configurable
+any | set | TypeError: 'has' on proxy: trap returned falsish for property '1' which exists in the proxy target as non-configurable
+TypeError: 'get' on proxy: property '5' is a read-only and non-configurable data property on the proxy target but the proxy did not return its actual value (expected '5' but got 'any') | TypeError: 'set' on proxy: trap returned truish for property '5' which exists in the proxy target as a non-configurable and non-writable data property with a different value | TypeError: 'has' on proxy: trap returned falsish for property '5' which exists in the proxy target as non-configurable any | set | false
+TypeError: 'get' on proxy: property '0' is a read-only and non-configurable data property on the proxy target but the proxy did not return its actual value (expected 'a' but got 'any') | TypeError: 'set' on proxy: trap returned truish for property '0' which exists in the proxy target as a non-configurable and non-writable data property with a different value | TypeError: 'has' on proxy: trap returned falsish for property '0' which exists in the proxy target as non-configurable
+TypeError: 'get' on proxy: property 'length' is a read-only and non-configurable data property on the proxy target but the proxy did not return its actual value (expected '2' but got 'any') | TypeError: 'set' on proxy: trap returned truish for property 'length' which exists in the proxy target as a non-configurable and non-writable data property with a different value | TypeError: 'has' on proxy: trap returned falsish for property 'length' which exists in the proxy target as non-configurable
+any | set | false
+any | set | TypeError: 'has' on proxy: trap returned falsish for property 'prototype' which exists in the proxy target as non-configurable
+any | set | false
+any | set | false
+any | set | false
+any | set | false
+any | set | false
+any | set | false
+TypeError: 'get' on proxy: property 'a' is a read-only and non-configurable data property on the proxy target but the proxy did not return its actual value (expected '1' but got 'any') | TypeError: 'set' on proxy: trap returned truish for property 'a' which exists in the proxy target as a non-configurable and non-writable data property with a different value | TypeError: 'has' on proxy: trap returned falsish for property 'a' which exists in the proxy target as non-configurable
+TypeError: 'get' on proxy: property '3' is a read-only and non-configurable data property on the proxy target but the proxy did not return its actual value (expected '3' but got 'any') | TypeError: 'set' on proxy: trap returned truish for property '3' which exists in the proxy target as a non-configurable and non-writable data property with a different value | TypeError: 'has' on proxy: trap returned falsish for property '3' which exists in the proxy target as non-configurable
+any | set | false
+any | set | false
+TypeError: 'get' on proxy: property 'a' is a read-only and non-configurable data property on the proxy target but the proxy did not return its actual value (expected '1' but got '2')
+2

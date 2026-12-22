@@ -18,9 +18,12 @@
 //!  n.headersMethods, n.copyList             headers.rs (builtin Headers.prototype methods with
 //!                                           direct index scans and CoW detach; dense list copy)
 //!  n.wellFormed                             headers.rs (the USVString step of a string)
+//!  n.headerRecord, n.sortedList             list.rs (a header list from a plain record, and the
+//!                                           sort-and-combine view of a list)
 //!  n.requestUrl                             request.rs (the URL of a Request, over ep9_url)
-//!  n.encode, n.decode, n.utf8               encoding.rs (UTF-8 bytes of a string, the text of
-//!                                           bytes; n.utf8 is the id of UTF-8 for n.decode)
+//!  n.textSource, n.sourceText,              body.rs (a string body, the text of a body, the
+//!  n.bufferSource                           bytes of a BufferSource)
+//!  n.encode                                 encoding.rs (the UTF-8 bytes of a string)
 //!  n.requestHeaders                         src/serve.rs (the header list of a request of
 //!                                           Ep9.serve; R40 W4-4)
 //!  n.isURLSearchParams                      the brand check of the record of lib/url.js (a
@@ -30,13 +33,17 @@
 //! The state of each object is in JS (a private field); Rust keeps no JS value (H40 rule 3).
 //! Every read of `K.mods` checks its value: a broken entry is a `TypeError` (H40 rule 9).
 
+mod body;
 mod headers;
+mod list;
 mod request;
 #[cfg(test)]
 mod tests;
 
 use ep9_vm::{Args, Cx, HostFn, JsObject, JsResult, Local, PropertyDescriptor};
 
+pub(super) use self::headers::well_formed;
+pub(crate) use self::list::ListBuilder;
 use crate::keep;
 use crate::node::{global_value, object_of, run_lib, set_lazy};
 
@@ -44,7 +51,7 @@ use crate::node::{global_value, object_of, run_lib, set_lazy};
 pub(crate) const RECORD: &str = "ep9:fetch";
 
 /// The host functions of `lib/fetch.js`: name, `length`, function.
-const TABLE: [(&str, u32, HostFn); 11] = [
+const TABLE: [(&str, u32, HostFn); 15] = [
     ("headerName", 1, headers::host_header_name),
     ("headerValue", 1, headers::host_header_value),
     ("wideAt", 1, headers::host_wide_at),
@@ -52,9 +59,13 @@ const TABLE: [(&str, u32, HostFn); 11] = [
     ("wellFormed", 1, headers::host_well_formed),
     ("headersMethods", 1, headers::host_headers_methods),
     ("copyList", 1, headers::host_copy_list),
+    ("headerRecord", 2, list::host_header_record),
+    ("sortedList", 1, list::host_sorted_list),
     ("requestUrl", 2, request::host_request_url),
+    ("textSource", 1, body::host_text_source),
+    ("sourceText", 1, body::host_source_text),
+    ("bufferSource", 2, body::host_buffer_source),
     ("encode", 1, super::encoding::host_encode),
-    ("decode", 4, super::encoding::host_decode),
     ("requestHeaders", 1, crate::serve::host_request_headers),
 ];
 
@@ -62,8 +73,6 @@ const TABLE: [(&str, u32, HostFn); 11] = [
 /// `K.mods["ep9:fetch"]`).
 pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
     let n = object_of(cx, &TABLE, k.into())?;
-    let utf8 = Local::number(f64::from(super::encoding::UTF8_ID));
-    cx.create_data_property_or_throw(n, "utf8", utf8)?;
     // The brand check of a URLSearchParams body: the record of lib/url.js, read from K (user
     // code can write it, so a broken entry is a TypeError).
     let url_record = keep::mods_get(cx, k, super::url::RECORD)?.and_then(|r| r.as_object());

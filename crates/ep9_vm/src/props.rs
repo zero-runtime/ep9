@@ -106,10 +106,18 @@ pub(crate) fn new_props(rt: &Runtime, cap: usize) -> CellPtr {
     c
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Tests: how many times [`dict_find`] searched a table on this thread.
+    pub(crate) static DICT_FINDS: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+}
+
 /// Where `key` is in the table of `o` (dictionary mode): the table and the byte offset of the
 /// entry. A PROPS_INDEXED table answers from its index (`props_index::find`); a PROPS table
 /// is scanned. Not a GC point.
 fn dict_find(o: u64, key: u64, how: Probe) -> Option<(CellPtr, usize)> {
+    #[cfg(test)]
+    DICT_FINDS.with(|c| c.set(c.get() + 1));
     let p = table_of(o)?;
     if let Some(hit) = props_index::find(p, key, how) {
         return hit.map(|i| (p, props_index::entry(i)));
@@ -210,6 +218,17 @@ fn field_ref(o: u64, s: u64, f: usize) -> (CellPtr, usize) {
         let sl = cell(rd(c, obj::SLOTS));
         debug_assert!(f - cap < rd_i32(sl, slf::CAPACITY) as usize);
         (sl, slf::DATA + 8 * (f - cap))
+    }
+}
+
+/// Where field `f` of the objects with the fast shape `s` lives: (in the SLOTS cell, byte
+/// offset), the pair that [`field_ref`] resolves for one object. Not a GC point.
+pub(crate) fn field_place(s: u64, f: usize) -> (bool, usize) {
+    let (cap, k) = shape::field_layout(s);
+    if f < cap {
+        (false, obj::FIXED + 8 * (object::fixed_count(k) + f))
+    } else {
+        (true, slf::DATA + 8 * (f - cap))
     }
 }
 
@@ -398,6 +417,38 @@ pub(crate) fn own_store_if_writable(
         Hit::Dict(p, e) => wr(&rt.heap, p, e + 8, v),
     }
     Some(true)
+}
+
+/// What [`dictionary_store`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DictStore {
+    /// The value is stored.
+    Done,
+    /// Nothing is stored: the own property is an accessor with this ACCESSOR_PAIR.
+    Accessor(u64),
+    /// Nothing is stored: the table has no property `key`.
+    Absent,
+    /// Nothing is stored: the property is read-only.
+    ReadOnly,
+}
+
+/// `o.key = v` (OrdinarySet with `o` as the receiver) on the dictionary-mode object `o`, if its
+/// table has the key as a writable data property. `key` is an atom or a symbol. Not a GC point.
+#[inline]
+pub(crate) fn dictionary_store(rt: &Runtime, o: u64, key: u64, v: u64) -> DictStore {
+    debug_assert!(shape::is_dictionary(shape::shape_of(o)) && key::probe(key) == Probe::Bits);
+    let Some((p, e)) = dict_find(o, key, Probe::Bits) else {
+        return DictStore::Absent;
+    };
+    let attrs = rd_i32(p, e + 16);
+    if attrs & object::attr::ACCESSOR != 0 {
+        return DictStore::Accessor(rd(p, e + 8));
+    }
+    if attrs & object::attr::WRITABLE == 0 {
+        return DictStore::ReadOnly;
+    }
+    wr(&rt.heap, p, e + 8, v);
+    DictStore::Done
 }
 
 /// [`own_replace`] with a classified probe. The property must be a data property (an

@@ -562,6 +562,39 @@ const INVENTORY: &[FastPath] = &[
                the callee's frame; off: GetMethod, and a decoded call site with an argument \
                buffer",
     },
+    // ---- the builtins lane: ASCII text and Number arguments (guard forms) ----
+    FastPath {
+        id: "locale-compare-ascii",
+        site: "crates/ep9_intl/src/collator.rs locale_compare_ascii (from ep9_builtins \
+               string/proto.rs locale_compare)",
+        off: Off::Guard,
+        what: "String.prototype.localeCompare of two printable ASCII texts with no locales and \
+               no options, when the default locale has the root order of ASCII: a table, no \
+               collator",
+    },
+    FastPath {
+        id: "parse-int-number",
+        site: "crates/ep9_builtins/src/number.rs parse_int_of_number",
+        off: Off::Guard,
+        what: "parseInt of a Number whose text has no exponent, radix undefined, 0 or 10: the \
+               integer part, no text",
+    },
+    FastPath {
+        id: "ascii-case",
+        site: "crates/ep9_vm/src/abi/strings.rs string_ascii_case (from ep9_builtins \
+               string/case.rs convert)",
+        off: Off::Guard,
+        what: "toLowerCase and toUpperCase of a one-byte ASCII string: a byte loop, or the \
+               string itself",
+    },
+    FastPath {
+        id: "from-char-code-one",
+        site: "crates/ep9_vm/src/abi/strings.rs string_of_unit (from ep9_builtins string.rs \
+               from_char_code)",
+        off: Off::Guard,
+        what: "String.fromCharCode of one argument: the single-character table for a Latin-1 \
+               unit, no unit list",
+    },
 ];
 
 /// Prints `typeof this`, the count and the joined arguments (the forwarded callee).
@@ -3364,6 +3397,111 @@ const CASES: &[Case] = &[
               Object.defineProperty(P, 'constructor', { get: function () { out.push('ctor'); return Promise; }, configurable: true }); show('f', Promise.all([one, two])); back();\n\
               then0.call(t, function () { print(out.join()); });",
         spec: None,
+    },
+    // ---- locale-compare-ascii ----
+    Case {
+        path: "locale-compare-ascii",
+        name: "all pairs of a word list: case, digits, punctuation, lengths, ropes, slices, \
+               control units, Latin-1, two-byte units",
+        src: "var w = ['', ' ', 'a', 'A', 'b', 'B', 'ab', 'aB', 'Ab', 'AB', 'a b', 'a-b', 'a_b', 'co-op', 'coop', 'CO-OP', '0', '9', '10', '1a', 'a1', 'a10', 'a2', '!', '~', '$1', '+1', '-1', '#', '\\'', '\"', 'z', 'Z', 'zz', '\\t', 'a\\tb', 'a\\nb', '\\u0000', 'a\\u0000', '\\u007f', '\\u00e9', 'e', 'E', 'ez', '\\u00c9', 'ss', '\\u00df', '\\u0105', '\\ud800', '\\u4e2d', 'resume', 'r\\u00e9sum\\u00e9', 'Resume'];\n\
+              var x = 'the quick brown fox'; w.push(x + ' jumps', x + ' Jumps', (x + x).substring(4, 30), x.substring(4), 'quick brown fox', x);\n\
+              var out = []; for (var a of w) for (var b of w) out.push(a.localeCompare(b));\n\
+              print(out.join()); print(w.slice().sort(function (a, b) { return a.localeCompare(b); }).map(escape).join('|'));",
+        spec: Some(
+            "var w = ['', ' ', 'a', 'A', 'b', 'B', 'ab', 'aB', 'Ab', 'AB', 'a b', 'a-b', 'a_b', 'co-op', 'coop', 'CO-OP', '0', '9', '10', '1a', 'a1', 'a10', 'a2', '!', '~', '$1', '+1', '-1', '#', '\\'', '\"', 'z', 'Z', 'zz', '\\t', 'a\\tb', 'a\\nb', '\\u0000', 'a\\u0000', '\\u007f', '\\u00e9', 'e', 'E', 'ez', '\\u00c9', 'ss', '\\u00df', '\\u0105', '\\ud800', '\\u4e2d', 'resume', 'r\\u00e9sum\\u00e9', 'Resume'];\n\
+             var x = 'the quick brown fox'; w.push(x + ' jumps', x + ' Jumps', (x + x).substring(4, 30), x.substring(4), 'quick brown fox', x);\n\
+             var out = []; for (var a of w) for (var b of w) out.push(a.localeCompare(b, undefined, {}));\n\
+             print(out.join()); print(w.slice().sort(function (a, b) { return a.localeCompare(b, undefined, {}); }).map(escape).join('|'));",
+        ),
+    },
+    Case {
+        path: "locale-compare-ascii",
+        name: "the order of the conversions and their errors",
+        src: "var log = []; function o(n, v) { return { toString: function () { log.push(n); if (v === null) throw new RangeError(n); return v; } }; }\n\
+              var f = String.prototype.localeCompare;\n\
+              print(f.call(o('this', 'b'), o('that', 'a')), f.call(12, 9), f.call(true, 'TRUE'), 'undefined'.localeCompare());\n\
+              for (var c of [[null, 'a'], [undefined, 'a'], [o('t', null), o('u', null)], ['a', o('u', null)], [Symbol(), 'a'], ['a', Symbol()]])\n\
+                try { print(f.call(c[0], c[1])); } catch (e) { print(e.name, e.message); }\n\
+              print(log.join());",
+        spec: Some(
+            "var log = []; function o(n, v) { return { toString: function () { log.push(n); if (v === null) throw new RangeError(n); return v; } }; }\n\
+             var f = String.prototype.localeCompare;\n\
+             print(f.call(o('this', 'b'), o('that', 'a'), undefined, {}), f.call(12, 9, undefined, {}), f.call(true, 'TRUE', undefined, {}), 'undefined'.localeCompare(undefined, undefined, {}));\n\
+             for (var c of [[null, 'a'], [undefined, 'a'], [o('t', null), o('u', null)], ['a', o('u', null)], [Symbol(), 'a'], ['a', Symbol()]])\n\
+               try { print(f.call(c[0], c[1], undefined, {})); } catch (e) { print(e.name, e.message); }\n\
+             print(log.join());",
+        ),
+    },
+    // ---- parse-int-number ----
+    Case {
+        path: "parse-int-number",
+        name: "each edge of the Number range, both signs, with each radix form",
+        src: "var v = [0, -0, 1, 2147483647, 2147483648, 0.5, 0.999999999999999, 0.9999999999999999, 1.5, 1.9999999999999998, 1e-5, 1e-6, 0.0000010000000000000002, 9.999999999999999e-7, 1e-7, 5e-324, 123456.789, 4503599627370495.5, 4503599627370496.5, 9007199254740991, 9007199254740992, 9007199254740994, 1152921504606847000, 123456789012345680000, 999999999999999900000, 1e21, 1.5e21, 1e300, 1.7976931348623157e308, Infinity, NaN], out = [];\n\
+              function sh(x) { return Object.is(x, -0) ? '-0' : String(x); }\n\
+              for (var x of v) for (var y of [x, -x]) { out.push(sh(parseInt(y)), sh(parseInt(y, 10)), sh(parseInt(y, 0)), sh(parseInt(y, undefined)), sh(parseInt(y, 16)), sh(parseInt(y, 2)), sh(parseInt(y, 37)), sh(parseInt(y, '10')), sh(parseInt(y, 4294967306))); }\n\
+              print(out.join());",
+        spec: Some(
+            "var v = [0, -0, 1, 2147483647, 2147483648, 0.5, 0.999999999999999, 0.9999999999999999, 1.5, 1.9999999999999998, 1e-5, 1e-6, 0.0000010000000000000002, 9.999999999999999e-7, 1e-7, 5e-324, 123456.789, 4503599627370495.5, 4503599627370496.5, 9007199254740991, 9007199254740992, 9007199254740994, 1152921504606847000, 123456789012345680000, 999999999999999900000, 1e21, 1.5e21, 1e300, 1.7976931348623157e308, Infinity, NaN], out = [];\n\
+             function sh(x) { return Object.is(x, -0) ? '-0' : String(x); }\n\
+             for (var x of v) for (var y of [x, -x]) { y = String(y); out.push(sh(parseInt(y)), sh(parseInt(y, 10)), sh(parseInt(y, 0)), sh(parseInt(y, undefined)), sh(parseInt(y, 16)), sh(parseInt(y, 2)), sh(parseInt(y, 37)), sh(parseInt(y, '10')), sh(parseInt(y, 4294967306))); }\n\
+             print(out.join());",
+        ),
+    },
+    Case {
+        path: "parse-int-number",
+        name: "generated doubles of every size, and radix values that run user code",
+        src: "var seed = 12345, out = [], h = 0; function rnd() { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; }\n\
+              for (var i = 0; i < 4000; i++) { var x = (rnd() - 0.5) * Math.pow(10, Math.floor(rnd() * 34) - 8); var r = parseInt(x); h = (h * 31 + r % 1000003 + (Object.is(r, -0) ? 7 : 0)) % 1000000007; if (i % 200 === 0) out.push(x, r); }\n\
+              print(h, out.join()); var log = [];\n\
+              print(parseInt(12.5, { valueOf: function () { log.push('r'); return 10; } }), log.join());\n\
+              try { parseInt(1, Symbol()); } catch (e) { print(e.name); } try { parseInt(1, 1n); } catch (e) { print(e.name); }",
+        spec: Some(
+            "var seed = 12345, out = [], h = 0; function rnd() { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; }\n\
+             for (var i = 0; i < 4000; i++) { var x = (rnd() - 0.5) * Math.pow(10, Math.floor(rnd() * 34) - 8); var r = parseInt('' + x); h = (h * 31 + r % 1000003 + (Object.is(r, -0) ? 7 : 0)) % 1000000007; if (i % 200 === 0) out.push(x, r); }\n\
+             print(h, out.join()); var log = [];\n\
+             print(parseInt('12.5', { valueOf: function () { log.push('r'); return 10; } }), log.join());\n\
+             try { parseInt('1', Symbol()); } catch (e) { print(e.name); } try { parseInt('1', 1n); } catch (e) { print(e.name); }",
+        ),
+    },
+    // ---- ascii-case ----
+    Case {
+        path: "ascii-case",
+        name: "every ASCII unit, every length to 40, ropes, slices, Latin-1 and two-byte text",
+        src: "var all = ''; for (var c = 0; c < 128; c++) all += String.fromCharCode(c); var w = ['', 'a', 'A', '[', '@', '`', '{', '\\u00c0', '\\u00e9', '\\u00b5', '\\u00df', '\\u0130', 'A\\u03a3', 'I\\u0307', all, all + all, all.substring(60, 100), 'x' + all];\n\
+              for (var n = 1; n <= 40; n++) w.push('aZ@[`{09zA'.repeat(4).substring(0, n), 'q'.repeat(n), 'Q'.repeat(n - 1) + 'q');\n\
+              print(w.map(function (s) { return escape(s.toLowerCase() + '/' + s.toUpperCase()); }).join());",
+        spec: Some(
+            "var all = ''; for (var c = 0; c < 128; c++) all += String.fromCharCode(c); var w = ['', 'a', 'A', '[', '@', '`', '{', '\\u00c0', '\\u00e9', '\\u00b5', '\\u00df', '\\u0130', 'A\\u03a3', 'I\\u0307', all, all + all, all.substring(60, 100), 'x' + all];\n\
+             for (var n = 1; n <= 40; n++) w.push('aZ@[`{09zA'.repeat(4).substring(0, n), 'q'.repeat(n), 'Q'.repeat(n - 1) + 'q');\n\
+             print(w.map(function (s) { return escape((s + '\\u4e2d').toLowerCase().slice(0, -1) + '/' + (s + '\\u4e2d').toUpperCase().slice(0, -1)); }).join());",
+        ),
+    },
+    Case {
+        path: "ascii-case",
+        name: "receivers: the conversion runs once, and its errors",
+        src: "var log = [], L = String.prototype.toLowerCase, U = String.prototype.toUpperCase; var o = { toString: function () { log.push('s'); return 'Ab'; } };\n\
+              print(L.call(o), U.call(o), L.call(true), U.call(null === null), L.call(1e21), U.call([1, 'x']), log.join());\n\
+              for (var t of [null, undefined, Symbol(), { toString: function () { throw new EvalError('t'); } }]) try { print(L.call(t)); } catch (e) { print(e.name, e.message); }",
+        spec: Some(
+            "var log = [], g = function (n) { return function () { var t = this; return String.prototype[n].call({ toString: function () { return String(t) + '\\u4e2d'; } }).slice(0, -1); }; }, L = g('toLowerCase'), U = g('toUpperCase'); var o = { toString: function () { log.push('s'); return 'Ab'; } };\n\
+             print(L.call(o), U.call(o), L.call(true), U.call(null === null), L.call(1e21), U.call([1, 'x']), log.join());\n\
+             for (var t of [null, undefined, Symbol(), { toString: function () { throw new EvalError('t'); } }]) try { print(String.prototype.toLowerCase.call(t)); } catch (e) { print(e.name, e.message); }",
+        ),
+    },
+    // ---- from-char-code-one ----
+    Case {
+        path: "from-char-code-one",
+        name: "each unit kind, the ToUint16 edges and the conversions",
+        src: "var out = [], log = []; var v = [0, 65, 127, 128, 255, 256, 0xd800, 0xffff, 65536, 65601, -1, -65471, 65.9, -0.5, NaN, Infinity, 4294967361, 1e21, '66', null, undefined, true, { valueOf: function () { log.push('v'); return 67; } }];\n\
+              for (var x of v) { var s = String.fromCharCode(x); out.push(s.length + ':' + s.charCodeAt(0)); } print(out.join(), log.join());\n\
+              for (var t of [Symbol(), 1n, { valueOf: function () { throw new EvalError('t'); } }]) try { String.fromCharCode(t); } catch (e) { print(e.name, e.message); }\n\
+              print(String.fromCharCode().length, String.fromCharCode(65) === 'A', ({ A: 1 })[String.fromCharCode(65)]);",
+        spec: Some(
+            "var out = [], log = []; var v = [0, 65, 127, 128, 255, 256, 0xd800, 0xffff, 65536, 65601, -1, -65471, 65.9, -0.5, NaN, Infinity, 4294967361, 1e21, '66', null, undefined, true, { valueOf: function () { log.push('v'); return 67; } }];\n\
+             for (var x of v) { var s = String.fromCharCode(x, 90).slice(0, 1); out.push(s.length + ':' + s.charCodeAt(0)); } print(out.join(), log.join());\n\
+             for (var t of [Symbol(), 1n, { valueOf: function () { throw new EvalError('t'); } }]) try { String.fromCharCode(t, 90); } catch (e) { print(e.name, e.message); }\n\
+             print(String.fromCharCode().length, String.fromCharCode(65, 90).slice(0, 1) === 'A', ({ A: 1 })[String.fromCharCode(65, 90).slice(0, 1)]);",
+        ),
     },
 ];
 

@@ -890,6 +890,23 @@ fn mix_is_keyed_siphash13_of_the_key_bits() {
     }
 }
 
+/// INT-HASH: `mix` of a small int32 key is read from the process table after its first use. It is
+/// the SipHash value then too, on both sides of the bound of the table (4,096), and a second
+/// thread reads the same value.
+#[test]
+fn mix_of_a_small_int_key_is_its_siphash_at_every_use() {
+    let check = || {
+        for i in (-3..40).chain(4090..4100).chain([i32::MIN, i32::MAX]) {
+            let k = crate::frame::int32_bits(i);
+            for _ in 0..3 {
+                assert_eq!(table::mix(k), keyed_sip13(&[k]) as u32, "key {i}");
+            }
+        }
+    };
+    check();
+    std::thread::spawn(check).join().unwrap();
+}
+
 /// The bucket of each live entry of the table `t` (a walk of each bucket chain in the cell,
 /// as `table::find` walks it), as (key, bucket) pairs, and the longest chain.
 fn chain_walk(t: u64) -> (Vec<(u64, usize)>, usize) {

@@ -45,6 +45,8 @@
 //!              domainToASCII(d) ─► n.domainToASCII(d) ─► string ("" on failure)
 //!              domainToUnicode(d) ─► n.domainToUnicode(d) ─► string ("" on failure)
 //!              getURLOrigin(s) ─► n.getOrigin(s) ─► string | undefined
+//!              the getters ─► n.slice(href, from, to); a URLSearchParams ─► n.parseParams(s),
+//!                      n.toUSVString(s) (url_params.rs)
 //!              x[util.inspect.custom](depth, opts) ─► n.inspect(obj, opts) (util.inspect)
 //!  out: the array of 9 numbers that lib/url.js keeps in its closure (node's urlComponents, a
 //!       Uint32Array there; a plain array was the fastest of 3 forms, lib/url.js):
@@ -77,6 +79,7 @@ use std::cell::RefCell;
 use ep9_url::Url;
 use ep9_vm::{Args, Cx, HostFn, JsObject, JsResult, JsStr, JsString, Local, PropertyDescriptor};
 
+use super::url_params;
 use crate::keep;
 use crate::node::{object_of, path_resolve, process::platform, run_lib};
 
@@ -94,7 +97,7 @@ const COMPONENTS: usize = 9;
 const SCRATCH_KEEP: usize = 64 * 1024;
 
 /// The host functions of `lib/url.js`: name, `length`, function.
-const TABLE: [(&str, u32, HostFn); 10] = [
+const TABLE: [(&str, u32, HostFn); 13] = [
     ("parse", 3, host_parse),
     ("canParse", 2, host_can_parse),
     ("update", 4, host_update),
@@ -102,6 +105,9 @@ const TABLE: [(&str, u32, HostFn); 10] = [
     ("domainToASCII", 1, host_domain_to_ascii),
     ("domainToUnicode", 1, host_domain_to_unicode),
     ("getOrigin", 1, host_get_origin),
+    ("parseParams", 1, url_params::host_parse_params),
+    ("slice", 3, url_params::host_slice),
+    ("toUSVString", 1, url_params::host_to_usv_string),
     ("inspect", 2, crate::node::util_inspect),
     ("resolvePosix", 0, path_resolve::<false>),
     ("resolveWin32", 0, path_resolve::<true>),

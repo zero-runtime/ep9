@@ -249,9 +249,19 @@ impl Regex {
         scratch: &mut Scratch,
         poll: &mut dyn FnMut() -> bool,
     ) -> Outcome {
+        // Most execs find their code made, and many of them end at the quick check.
+        if self.atom.is_none()
+            && start <= subject.len()
+            && subject.len() < i32::MAX as usize
+            && let Some(Ok(built)) = self.code[subject.form()].get()
+        {
+            return self.run_built(built, subject, start, registers, scratch, poll, true);
+        }
         self.run(subject, start, registers, scratch, poll, true)
     }
 
+    /// [`Regex::exec`] in general: plain text, an exec that makes the code, a start past the end.
+    #[inline(never)]
     fn run(
         &self,
         subject: Subject<'_>,
@@ -285,15 +295,35 @@ impl Regex {
         if start > subject.len() {
             return early(Outcome::NoMatch);
         }
-        let built = match self.code[subject.form()].get_or_init(|| self.build(subject)) {
-            Ok(built) => built,
-            Err(_) => return early(Outcome::TooLarge),
-        };
+        match self.code[subject.form()].get_or_init(|| self.build(subject)) {
+            Ok(built) => self.run_built(built, subject, start, registers, scratch, poll, shortcuts),
+            Err(_) => early(Outcome::TooLarge),
+        }
+    }
+
+    /// An exec of made code, from a `start` that is in the subject.
+    #[allow(clippy::too_many_arguments)]
+    #[inline]
+    fn run_built(
+        &self,
+        built: &Built,
+        subject: Subject<'_>,
+        start: usize,
+        registers: &mut Vec<i32>,
+        scratch: &mut Scratch,
+        poll: &mut dyn FnMut() -> bool,
+        shortcuts: bool,
+    ) -> Outcome {
         if let Subject::Latin1(units) = subject
             && shortcuts
             && quick_check_rejects(&built.filters, units, start)
         {
-            return early(Outcome::NoMatch);
+            // An exec that ends before the interpreter still polls once (the Backend contract).
+            return if poll() {
+                Outcome::Interrupted
+            } else {
+                Outcome::NoMatch
+            };
         }
         let stack = &mut scratch.stack;
         let outcome = match subject {
@@ -357,6 +387,7 @@ impl Regex {
 }
 
 /// V8 `RegExpData::QuickCheckRejects`: true when no match can start at `index`.
+#[inline]
 pub(crate) fn quick_check_rejects(
     filters: &QuickCheckFilters,
     subject: &[u8],

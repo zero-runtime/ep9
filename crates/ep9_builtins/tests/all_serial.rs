@@ -7,6 +7,8 @@
 
 #[path = "array.rs"]
 mod array;
+#[path = "async_noawait.rs"]
+mod async_noawait;
 #[path = "await_fast.rs"]
 mod await_fast;
 #[path = "charcode_arm.rs"]
@@ -37,5 +39,7 @@ mod promise_finally_fast;
 mod promise_resolve_fast;
 #[path = "regexp_glue.rs"]
 mod regexp_glue;
+#[path = "regexp_one_call.rs"]
+mod regexp_one_call;
 #[path = "thenable_job_fast.rs"]
 mod thenable_job_fast;

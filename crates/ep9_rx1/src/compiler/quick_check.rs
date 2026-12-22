@@ -20,7 +20,7 @@
 //! ```
 
 use crate::charset;
-use crate::special_case;
+use crate::special_case::{self, Letters};
 
 use super::Program;
 use super::node::{
@@ -223,8 +223,8 @@ fn smear_bits_right(mut v: u32) -> u32 {
 
 impl Program {
     /// V8 `TextNode::GetCaseIndependentLetters` for the node flags `flags`.
-    pub(crate) fn case_independent_letters(&self, c: u16, flags: crate::Flags) -> Vec<u16> {
-        special_case::case_independent_letters(c, flags.either_unicode(), self.one_byte())
+    pub(crate) fn case_independent_letters(&self, c: u16, flags: crate::Flags) -> Letters {
+        special_case::letters(c, flags.either_unicode(), self.one_byte())
     }
 
     /// V8 `Node::GetQuickCheckDetails`: fills `details` from `filled_in` on, for a match
@@ -407,9 +407,8 @@ impl Program {
                     }
                 }
                 TextElementKind::Class(cr) => {
-                    let mut ranges = cr.ranges.clone();
                     // Canonical ranges: the perfect test below sums their sizes.
-                    charset::canonicalize(&mut ranges);
+                    let ranges = charset::canonical(&cr.ranges);
                     let pos = details.position_mut(filled_in);
                     if cr.negated || ranges.is_empty() {
                         // No useful mask for a negated class (or an empty one).

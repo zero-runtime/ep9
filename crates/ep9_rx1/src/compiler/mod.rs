@@ -517,7 +517,8 @@ pub(crate) struct Compiler {
 impl Compiler {
     fn new(capture_count: u32, flags: Flags, options: CompileOptions) -> Compiler {
         let mut c = Compiler {
-            nodes: Vec::new(),
+            // Room for a short pattern.
+            nodes: Vec::with_capacity(32),
             accept: NodeId(0),
             // V8 JSRegExp::RegistersForCaptureCount.
             next_register: (capture_count + 1) * 2,

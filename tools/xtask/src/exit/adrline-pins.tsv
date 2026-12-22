@@ -673,3 +673,5 @@ pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/ops.rs:501	crates/
 # CODE-LOAD stage 2: H03 names the ABI 4 row of `ABI_VERSION` by a line number that it had at 5d6faa3 too, for
 # another line.
 pin	H03-ts-runtime-semantics.md	crates/ep9_bytecode/src/unit.rs:37	crates/ep9_bytecode/src/unit.rs	^/// \| 4 \| Runtime ids 	0
+# Wave 1 (2026-12-22): H20 names `get_own_property` by a line number that it had at a3fb67e5c too, for `get_index`.
+pin	H20-builtin-abi.md	crates/ep9_vm/src/property.rs:1788	crates/ep9_vm/src/property.rs	^pub\(crate\) fn get_own_property\(	0

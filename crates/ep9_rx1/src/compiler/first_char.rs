@@ -106,9 +106,8 @@ impl Builder<'_> {
                     TextElementKind::Class(cr) => {
                         // The analysis added the case equivalents: the ranges are complete.
                         if cr.negated {
-                            let mut positive = cr.ranges.clone();
-                            charset::canonicalize(&mut positive);
-                            self.out.extend(charset::negate(&positive));
+                            self.out
+                                .extend(charset::negate(&charset::canonical(&cr.ranges)));
                         } else {
                             self.out.extend(cr.ranges.iter().copied());
                         }

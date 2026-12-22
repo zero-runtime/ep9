@@ -100,6 +100,32 @@ pub fn is_canonical(ranges: &[CharacterRange]) -> bool {
     ranges.windows(2).all(|w| w[0].to + 1 < w[1].from)
 }
 
+/// The canonical list of the characters in `ranges`: the list itself (no copy) when it is
+/// canonical, as almost every list of a parsed pattern is.
+#[inline]
+#[must_use]
+pub(crate) fn canonical(ranges: &[CharacterRange]) -> std::borrow::Cow<'_, [CharacterRange]> {
+    if is_canonical(ranges) {
+        return ranges.into();
+    }
+    let mut ranges = ranges.to_vec();
+    canonicalize(&mut ranges);
+    ranges.into()
+}
+
+/// The part of a canonical list that a Latin-1 subject can hold ([`clamp_to_one_byte`]), with no
+/// copy when no range goes past U+00FF.
+pub(crate) fn clamped_to_one_byte(
+    ranges: std::borrow::Cow<'_, [CharacterRange]>,
+) -> std::borrow::Cow<'_, [CharacterRange]> {
+    if ranges.last().is_none_or(|r| r.to() <= 0xff) {
+        return ranges;
+    }
+    let mut ranges = ranges.into_owned();
+    clamp_to_one_byte(&mut ranges);
+    ranges.into()
+}
+
 /// Sorts `ranges` and merges the ranges that overlap or touch (V8 `Canonicalize`; V8 inserts
 /// each range into a sorted prefix, which gives the same list).
 pub fn canonicalize(ranges: &mut Vec<CharacterRange>) {

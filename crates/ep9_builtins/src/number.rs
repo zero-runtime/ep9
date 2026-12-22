@@ -841,6 +841,9 @@ fn parse_int<'s>(
     args: Args<'s>,
     _new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
+    if let Some(r) = parse_int_of_number(args.get(0), args.get(1)) {
+        return Ok(r);
+    }
     // 1. Let inputString be ? ToString(string).
     let (flat, len) = flat_string(cx, args.get(0))?;
     // 6. Let R be ℝ(? ToInt32(radix)). (Before the scan: it may run JS, so the scan reads
@@ -848,6 +851,41 @@ fn parse_int<'s>(
     let r = cx.to_int32(args.get(1))?;
     let s = Units { cx, flat, len };
     Ok(Local::number(parse_int_units(&s, r)))
+}
+
+/// parseInt(x, radix) for a Number x whose text has no exponent and a radix of 10 (undefined, 0
+/// or 10), with no text made; else `None`.
+///
+/// ```text
+/// x an int32               its text is its digits: x (parseInt(-0) is not here: -0 is a double)
+/// 1 <= |x| < 10^21         "digits[.digits]": the integer part of the text. The text reads back
+///                          as x, and an integer between the text and x would read back as x too
+///                          but is a double of its own: so both have the same integer part
+/// 10^-6 <= |x| < 1         "0.digits": 0, and -0 for a negative x (step 15.a)
+/// others                   an exponent ("1e-7" gives 1), "0" for -0, NaN, Infinity: the text
+/// ```
+fn parse_int_of_number<'s>(x: Local<'s>, radix: Local<'s>) -> Option<Local<'s>> {
+    if !(radix.is_undefined() || matches!(radix.as_int32(), Some(0 | 10))) {
+        return None;
+    }
+    if x.as_int32().is_some() {
+        return Some(x);
+    }
+    let x = x.as_number()?;
+    let abs = x.abs();
+    if (1.0..1e21).contains(&abs) {
+        // A double from 2^53 is an integer.
+        let whole = if abs < 9_007_199_254_740_992.0 {
+            (x as i64) as f64
+        } else {
+            x
+        };
+        Some(Local::number(whole))
+    } else if (1e-6..1.0).contains(&abs) {
+        Some(Local::number(0.0f64.copysign(x)))
+    } else {
+        None
+    }
 }
 
 /// The value of digit `u` in `radix`, if it is one.

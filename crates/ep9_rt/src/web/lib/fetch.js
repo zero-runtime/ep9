@@ -44,11 +44,22 @@
 //                     direct index scans on `s[0]`, and copy-on-write detach before mutation)
 //   n.copyList(list)  dense copy of an even-length header list (immune to `Array.prototype`
 //                     index setters)
+//   n.headerRecord(v, type)  the header list of the plain object v of string data properties,
+//                     each name and value checked and normal, and with a string `type` a
+//                     content-type if it has none; undefined for any other v: nothing was read
+//                     then, so the steps of convertRecord and normalizeList follow
+//   n.sortedList(list)  the sort-and-combine view of a header list, flat and new; undefined: the
+//                     steps of sortAndCombine follow
+//   n.textSource(s)   the string body s: reads s[Symbol.asyncIterator] (undefined when that is
+//                     truthy), then as n.wellFormed
+//   n.sourceText(src)   the text of a body source: a string source with no leading U+FEFF and no
+//                     lone surrogate is its own text; else UTF-8 decoded (undici's
+//                     utf8DecodeBytes: a leading BOM is dropped, then the decoder drops one more)
+//   n.bufferSource(v, copy)   true for an ArrayBuffer or a TypedArray on one, with `copy` a new
+//                     Uint8Array of its bytes; undefined for a DataView; else null
 //   n.requestUrl(s, any)  the href of the URL s (s itself when equal); 0 when s does not
 //                     parse; 1 when it has a user name or password and `any` is false
 //   n.encode(s)       a Uint8Array of exact size with the UTF-8 bytes of s (web/encoding.rs)
-//   n.decode(bytes, n.utf8, 0, 0)   { text, state }: the UTF-8 text; a BOM is dropped, a bad
-//                     byte is U+FFFD (web/encoding.rs)
 //   n.isURLSearchParams(v)  the brand check of the record of web/lib/url.js
 //   n.requestHeaders(rid)  the header list of the request `rid` of Ep9.serve (src/serve.rs); a
 //                     TypeError after its answer was sent
@@ -63,7 +74,7 @@
 //
 //  Headers   #s = [list, sorted, flags]
 //                   list: [name0, value0, name1, value1, ...]   names lower case, in order
-//                   sorted: null | [[name, value], ...]         the sort-and-combine view: made
+//                   sorted: null | [name0, value0, ...]         the sort-and-combine view: made
 //                                                               at the first iteration, dropped
 //                                                               at any change
 //                   flags: bit 0 = shared (CoW), bit 1 = may contain an empty value ''
@@ -98,7 +109,6 @@
 (function (n) {
   'use strict';
 
-  const ArrayBufferIsView = ArrayBuffer.isView;
   const JSONParse = JSON.parse;
   const JSONStringify = JSON.stringify;
   const MathAbs = Math.abs;
@@ -118,7 +128,6 @@
   const RangeErrorCtor = RangeError;
   const StringCtor = String;
   const StringPrototypeCharCodeAt = String.prototype.charCodeAt;
-  const StringPrototypeSlice = String.prototype.slice;
   const StringPrototypeToUpperCase = String.prototype.toUpperCase;
   const SymbolAsyncIterator = Symbol.asyncIterator;
   const SymbolIterator = Symbol.iterator;
@@ -126,20 +135,13 @@
   const TypeErrorCtor = TypeError;
   const Uint8ArrayCtor = Uint8Array;
   const call = Function.prototype.call.bind(Function.prototype.call);
-  const StringPrototypeIsWellFormed = String.prototype.isWellFormed;
   const getterOf = (o, k) => ObjectGetOwnPropertyDescriptor(o, k).get;
-  const ArrayBufferPrototypeGetByteLength = getterOf(ArrayBuffer.prototype, 'byteLength');
   const DataViewPrototype = DataView.prototype;
   const DataViewPrototypeGetBuffer = getterOf(DataViewPrototype, 'buffer');
   const DataViewPrototypeGetByteLength = getterOf(DataViewPrototype, 'byteLength');
   const DataViewPrototypeGetByteOffset = getterOf(DataViewPrototype, 'byteOffset');
   const TypedArrayPrototype = ObjectGetPrototypeOf(Uint8Array.prototype);
   const TypedArrayPrototypeGetBuffer = getterOf(TypedArrayPrototype, 'buffer');
-  const TypedArrayPrototypeGetByteLength = getterOf(TypedArrayPrototype, 'byteLength');
-  const TypedArrayPrototypeGetByteOffset = getterOf(TypedArrayPrototype, 'byteOffset');
-  const TypedArrayPrototypeGetLength = getterOf(TypedArrayPrototype, 'length');
-  const TypedArrayPrototypeGetSymbolToStringTag = getterOf(TypedArrayPrototype, Symbol.toStringTag);
-  const TypedArrayPrototypeSet = TypedArrayPrototype.set;
   // %IteratorPrototype%: the prototype of the prototype of an array iterator.
   const IteratorPrototype = ObjectGetPrototypeOf(ObjectGetPrototypeOf([][SymbolIterator]()));
 
@@ -214,10 +216,12 @@
   // The `[list, sorted, flags]` cell that the next `new Headers(kConstruct)` adopts.
   let adoptBox = null;
   // Side-channel output of `convertHeadersInit` and `shareOwnerList`, read immediately by the
-  // caller before any user code can run: `lastShared` is true iff the returned list is an
-  // already-normalized CoW-shared list from a Headers, and `lastFlags` carries its flags.
-  let lastShared = false;
+  // caller before any user code can run: the flags of the returned list when its names and values
+  // are checked and normal (a CoW-shared list of a Headers, a list of n.headerRecord), else
+  // kUnchecked: `normalizeList` comes later. `lastTyped`: n.headerRecord saw to the content type.
+  const kUnchecked = -1;
   let lastFlags = 0;
+  let lastTyped = false;
   // Hook of the Headers static block: `#s` of a Headers, or null for any other value.
   let headersStateOrNull;
 
@@ -226,10 +230,11 @@
   }
 
   // HeadersInit (webidl.converters.HeadersInit) to a flat list [name, value, ...] of
-  // ByteStrings (not yet checked as header names and values unless `lastShared` is true). A pair
+  // ByteStrings (not yet checked as header names and values when `lastFlags` is kUnchecked). A pair
   // that is not 2 long is [kBadPair, length] in its place: fill throws there, after all
-  // conversions, as undici.
-  function convertHeadersInit(v, prefix, argument) {
+  // conversions, as undici. `type` (or null) is the content type of a body: a list that
+  // n.headerRecord makes has it already (`lastTyped`).
+  function convertHeadersInit(v, prefix, argument, type) {
     if (!isObject(v)) {
       throw exception('Headers constructor', 'Argument 1 could not be converted to one of: sequence<sequence<ByteString>>, record<ByteString, ByteString>.');
     }
@@ -245,32 +250,42 @@
           for (let i = 1; i < list.length; i += 2) {
             if (list[i] === '') {
               const out = combineList(list);
-              lastShared = false;
-              lastFlags = 0;
+              lastFlags = kUnchecked;
+              lastTyped = false;
               return out;
             }
           }
-          // If a hole getter mutated `s` during the scan, an earlier slot may now hold ''.
+          // If a hole getter mutated `s` during the scan, an earlier slot may now hold '', or the
+          // list is another one.
           if (s[0] !== list || ((s[2] ^ f0) & ~kFlagShared) !== 0) {
-            const out = combineList(list);
-            lastShared = false;
-            lastFlags = 0;
+            const out = combineList(s[0]);
+            lastFlags = kUnchecked;
+            lastTyped = false;
             return out;
           }
         }
         const flags = s[2] | kFlagShared;
         s[2] = flags;
-        lastShared = true;
         lastFlags = flags & kFlagBits;
+        lastTyped = false;
         return list;
       }
     }
-    const out = typeof iterator === 'function'
-      ? convertSequence(v, iterator, prefix, argument)
-      : convertRecord(v, prefix, argument);
-    // Reset after user iterators/getters so re-entrant `new Headers(other)` cannot leak `true`.
-    lastShared = false;
-    lastFlags = 0;
+    let out;
+    if (typeof iterator === 'function') {
+      out = convertSequence(v, iterator, prefix, argument);
+    } else {
+      out = n.headerRecord(v, type);
+      if (out !== undefined) {
+        lastFlags = 0;
+        lastTyped = type !== null;
+        return out;
+      }
+      out = convertRecord(v, prefix, argument);
+    }
+    // Set after user iterators/getters so re-entrant `new Headers(other)` cannot leak its flags.
+    lastFlags = kUnchecked;
+    lastTyped = false;
     return out;
   }
 
@@ -473,35 +488,29 @@
     return out;
   }
 
-  // undici headersListSortAndCombine: [name, value] pairs sorted by name, the values of a name
-  // joined, each set-cookie value its own pair (in the order of the list).
+  // undici headersListSortAndCombine, flat: the pairs sorted by name, the values of a name joined,
+  // each set-cookie value its own pair (in the order of the list). Kept in s[1].
   function sortAndCombine(s) {
-    if (s[1] !== null) return s[1];
     const list = s[0];
-    const out = [];
-    for (let i = 0; i < list.length; i += 2) {
-      const name = list[i];
-      const value = list[i + 1];
-      let found = -1;
-      if (name !== 'set-cookie') {
-        for (let j = 0; j < out.length; j++) {
-          if (out[j][0] === name) {
-            found = j;
-            break;
-          }
-        }
-      }
-      if (found === -1) {
-        // Insertion in name order; a set-cookie pair goes after the ones before it.
-        let at = out.length;
-        while (at > 0 && out[at - 1][0] > name) at--;
-        for (let k = out.length; k > at; k--) out[k] = out[k - 1];
-        out[at] = [name, value];
-      } else {
-        out[found][1] = out[found][1] + (name === 'cookie' ? '; ' : ', ') + value;
-      }
-    }
+    let out = n.sortedList(list);
+    if (out === undefined) out = sortSlow(list);
     s[1] = out;
+    return out;
+  }
+
+  // The steps of n.sortedList for the lists that it does not take.
+  function sortSlow(list) {
+    const pairs = combineList(list);
+    const out = [];
+    for (let i = 0; i < pairs.length; i += 2) {
+      const name = pairs[i];
+      // Insertion in name order; a set-cookie pair goes after the ones before it.
+      let at = out.length;
+      while (at > 0 && out[at - 2] > name) at -= 2;
+      for (let k = out.length - 1; k >= at; k--) out[k + 2] = out[k];
+      out[at] = name;
+      out[at + 1] = pairs[i + 1];
+    }
     return out;
   }
 
@@ -638,11 +647,11 @@
       throw new TypeErrorCtor("Failed to execute 'forEach' on 'Headers': parameter 1 is not of type 'Function'.");
     }
     // As undici: an iterator that reads the sorted view again at each step.
-    for (let i = 0; ; i++) {
-      const pairs = sortAndCombine(s);
+    for (let i = 0; ; i += 2) {
+      let pairs = s[1];
+      if (pairs === null) pairs = sortAndCombine(s);
       if (i >= pairs.length) break;
-      const pair = pairs[i];
-      call(callbackfn, thisArg, pair[1], pair[0], self);
+      call(callbackfn, thisArg, pairs[i + 1], pairs[i], self);
     }
   }
 
@@ -655,13 +664,16 @@
         adoptBox = null;
         return;
       }
+      const s = [null, null, 0];
       if (init === undefined) {
-        this.#s = [[], null, 0];
-        return;
+        s[0] = [];
+      } else {
+        const list = convertHeadersInit(init, 'Headers constructor', 'init', null);
+        const flags = lastFlags;
+        s[2] = flags === kUnchecked ? normalizeList(list) : flags;
+        s[0] = list;
       }
-      const list = convertHeadersInit(init, 'Headers constructor', 'init');
-      const flags = lastShared ? lastFlags : normalizeList(list);
-      this.#s = [list, null, flags];
+      this.#s = s;
     }
 
     static {
@@ -759,7 +771,9 @@
 
   // A Headers sharing a `[list, sorted, flags]` cell with `owner` (no back-pointer to `owner`).
   function adoptHeaders(owner) {
-    const box = [owner.hlist, null, owner.hflags];
+    const box = [null, null, 0];
+    box[0] = owner.hlist;
+    box[2] = owner.hflags;
     adoptBox = box;
     const h = new Headers(kConstruct);
     owner.hbox = box;
@@ -786,12 +800,20 @@
             throw new TypeErrorCtor("'next' called on an object that does not implement interface Headers Iterator.");
           }
           const index = st.index;
-          const pairs = sortAndCombine(st.target);
+          const target = st.target;
+          let pairs = target[1];
+          if (pairs === null) pairs = sortAndCombine(target);
           if (index >= pairs.length) return { value: undefined, done: true };
-          const pair = pairs[index];
-          st.index = index + 1;
+          st.index = index + 2;
           const kind = st.kind;
-          const value = kind === 0 ? pair[0] : kind === 1 ? pair[1] : [pair[0], pair[1]];
+          let value;
+          if (kind === 2) {
+            value = [null, null];
+            value[0] = pairs[index];
+            value[1] = pairs[index + 1];
+          } else {
+            value = pairs[index + kind];
+          }
           return { value, done: false };
         },
       });
@@ -829,42 +851,18 @@
     return call(PromiseResolve, PromiseCtor, v);
   }
 
-  // node's util.types.isArrayBuffer (a SharedArrayBuffer is not one).
-  function isArrayBuffer(v) {
-    try {
-      call(ArrayBufferPrototypeGetByteLength, v);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
   // webidl.is.BufferSource (an ArrayBuffer, or a view on one): null when `v` is not one. Else
-  // `v`, or with `copy` the getCopyOfBytesHeldByBufferSource step: a new Uint8Array.
+  // true, or with `copy` the getCopyOfBytesHeldByBufferSource step: a new Uint8Array.
   function bufferSource(v, copy) {
-    let buffer = v;
-    let offset = 0;
-    let length;
-    if (isArrayBuffer(v)) {
-      length = call(ArrayBufferPrototypeGetByteLength, v);
-    } else if (ArrayBufferIsView(v)) {
-      if (call(TypedArrayPrototypeGetSymbolToStringTag, v) !== undefined) {
-        buffer = call(TypedArrayPrototypeGetBuffer, v);
-        offset = call(TypedArrayPrototypeGetByteOffset, v);
-        length = call(TypedArrayPrototypeGetByteLength, v);
-      } else {
-        buffer = call(DataViewPrototypeGetBuffer, v);
-        offset = call(DataViewPrototypeGetByteOffset, v);
-        length = call(DataViewPrototypeGetByteLength, v);
-      }
-      if (!isArrayBuffer(buffer)) return null;
-    } else {
-      return null;
-    }
-    if (!copy) return v;
-    const out = new Uint8ArrayCtor(length);
-    if (length !== 0) call(TypedArrayPrototypeSet, out, new Uint8ArrayCtor(buffer, offset, length));
-    return out;
+    const r = n.bufferSource(v, copy);
+    if (r !== undefined) return r;
+    // A DataView: its getters throw when it is detached or out of bounds.
+    const buffer = call(DataViewPrototypeGetBuffer, v);
+    const offset = call(DataViewPrototypeGetByteOffset, v);
+    const length = call(DataViewPrototypeGetByteLength, v);
+    if (n.bufferSource(buffer, false) !== true) return null;
+    if (!copy) return true;
+    return n.bufferSource(new Uint8ArrayCtor(buffer, offset, length), true);
   }
 
   // webidl.converters.USVString
@@ -967,31 +965,12 @@
   function bytesOf(src) {
     if (src === null) return new Uint8ArrayCtor(0);
     if (typeof src === 'string') return n.encode(src);
-    const out = new Uint8ArrayCtor(call(TypedArrayPrototypeGetLength, src));
-    call(TypedArrayPrototypeSet, out, src);
-    return out;
+    return n.bufferSource(src, true);
   }
 
-  // undici utf8DecodeBytes: a leading BOM is dropped, then the decoder drops one more.
-  function decodeText(bytes) {
-    if (call(TypedArrayPrototypeGetLength, bytes) === 0) return '';
-    const text = n.decode(bytes, n.utf8, 0, 0).text;
-    if (text.length !== 0 && call(StringPrototypeCharCodeAt, text, 0) === 0xfeff) {
-      return call(StringPrototypeSlice, text, 1);
-    }
-    return text;
-  }
-
-  // The text of a body source: a string source with no leading U+FEFF and no lone surrogate is
-  // its own UTF-8 text.
+  // The text of a body source.
   function textOf(src) {
-    if (src === null) return '';
-    if (typeof src === 'string') {
-      if (src.length === 0) return src;
-      if (call(StringPrototypeCharCodeAt, src, 0) !== 0xfeff && call(StringPrototypeIsWellFormed, src)) return src;
-      return decodeText(n.encode(src));
-    }
-    return decodeText(src);
+    return src === null ? '' : n.sourceText(src);
   }
 
   // undici consumeBody after the brand check: a settled promise of the body as `kind` (0
@@ -1110,16 +1089,10 @@
 
   // The record that the next `new Response(kConstruct)` adopts.
   let adoptResponse = null;
-  // Hook of the static block: the state of the object `v` when it is a Response, else null.
-  let responseStateOf;
-
-  function newResponseState(hlist, hflags) {
-    return {
-      status: 200, statusText: '', type: 'default',
-      src: null, used: false, hs: null, h: null,
-      hlist, hflags, hbox: null, headers: null,
-    };
-  }
+  // The record of the Response `v` for Ep9.serve (web/lib/serve.js), its body marked as read; null
+  // when `v` is not a Response. A body that was read, or is locked, is a TypeError. One read of
+  // the private field; no throw for a promise (an async handler gives one for each request).
+  let takeResponse;
 
   function newResponse(s) {
     adoptResponse = s;
@@ -1138,25 +1111,6 @@
     return x % 65536;
   }
 
-  // webidl.converters.ResponseInit (keys in sorted order: headers, status, statusText), into
-  // the record `s`: hlist is the converted (not yet checked unless shared) list when headers is
-  // given, else stays null until initResponse. `s` must be a new record.
-  function readResponseInit(s, init) {
-    if (init != null && !isObject(init)) {
-      throw exception(undefined, `Expected ${init} to be one of: Null, Undefined, Object.`);
-    }
-    const o = init == null ? kNoInit : init;
-    let v = o.headers;
-    if (v !== undefined) {
-      s.hlist = convertHeadersInit(v, undefined, 'undefined.headers');
-      s.hflags = lastFlags;
-    }
-    v = o.status;
-    if (v !== undefined) s.status = unsignedShort(v);
-    v = o.statusText;
-    if (v !== undefined && v !== '') s.statusText = byteString(v, undefined, 'undefined.statusText');
-  }
-
   // undici isValidReasonPhrase
   function isReasonPhrase(text) {
     for (let i = 0; i < text.length; i++) {
@@ -1166,37 +1120,9 @@
     return true;
   }
 
-  // undici initializeResponse over the converted init in `s`: the status range, the status
-  // text, the headers (fill), then for a body the null-body status check and the content type.
-  function initResponse(s, hasBody, type) {
-    const status = s.status;
-    if (status < 200 || status > 599) {
-      throw new RangeErrorCtor('init["status"] must be in the range of 200 to 599, inclusive.');
-    }
-    const text = s.statusText;
-    if (text !== '' && !isReasonPhrase(text)) throw new TypeErrorCtor('Invalid statusText');
-    let list = s.hlist;
-    if (list === null) {
-      list = [];
-      s.hlist = list;
-    } else if ((s.hflags & kFlagShared) === 0) {
-      s.hflags = normalizeList(list);
-    }
-    if (hasBody) {
-      if (status === 101 || status === 204 || status === 205 || status === 304) {
-        throw exception('Response constructor', `Invalid response status code ${status}`);
-      }
-      if (type !== null && !hasName(list, 'content-type')) {
-        if ((s.hflags & kFlagShared) !== 0) {
-          list = n.copyList(list);
-          s.hlist = list;
-          s.hflags &= ~kFlagShared;
-        }
-        list[list.length] = 'content-type';
-        list[list.length] = type;
-      }
-    }
-  }
+  // The body of the constructor call of Response.json: its data is in `jsonData`.
+  const kJson = {};
+  let jsonData;
 
   class Response {
     #s;
@@ -1207,38 +1133,139 @@
         adoptResponse = null;
         return;
       }
-      // The state of a body that is a handle: read once, no user code runs. A getter of the init
-      // can read or cancel the body, so its flags are tested after readResponseInit.
-      const hs = body === null ? null : handleStateOf(body);
-      if (hs === null && body !== null) body = convertBody(body, 'Response', 'body');
-      const s = newResponseState(null, 0);
-      readResponseInit(s, init);
+      const s = {
+        status: 200, statusText: '', type: 'default',
+        src: null, used: false, hs: null, h: null,
+        hlist: null, hflags: 0, hbox: null, headers: null,
+      };
+      // webidl.converters.BodyInit: `src` for a string body, `hs` for a handle; the source of any
+      // other body is made after the init is read. `type` is the content type that the body needs.
+      let src = null;
+      let hs = null;
+      let type = null;
+      let data;
+      if (typeof body === 'string') {
+        src = n.textSource(body);
+        if (src === undefined) throw notInMvp('ReadableStream');
+        if (init === undefined) {
+          // Status 200 and one header: no step below can throw or run code.
+          s.src = src;
+          s.hlist = ['content-type', kTextPlain];
+          this.#s = s;
+          return;
+        }
+        type = kTextPlain;
+      } else if (body === kJson) {
+        data = jsonData;
+        jsonData = undefined;
+        type = 'application/json';
+      } else if (body !== null) {
+        // The state of a handle is read once, no user code runs. A getter of the init can read or
+        // cancel the body, so its flags are tested after the init is read.
+        hs = handleStateOf(body);
+        if (hs === null) {
+          body = convertBody(body, 'Response', 'body');
+          if (typeof body === 'string') {
+            src = body;
+            type = kTextPlain;
+          }
+        }
+      }
+      // webidl.converters.ResponseInit (keys in sorted order: headers, status, statusText).
+      let status = 200;
+      let text = '';
+      let list = null;
+      let flags = 0;
+      let typed = false;
+      if (init !== undefined && init !== null) {
+        if (typeof init !== 'object' && typeof init !== 'function') {
+          throw exception(undefined, `Expected ${init} to be one of: Null, Undefined, Object.`);
+        }
+        let v = init.headers;
+        if (v !== undefined) {
+          list = convertHeadersInit(v, undefined, 'undefined.headers', type);
+          flags = lastFlags;
+          typed = lastTyped;
+        }
+        v = init.status;
+        if (v !== undefined) status = unsignedShort(v);
+        v = init.statusText;
+        if (v !== undefined && v !== '') text = byteString(v, undefined, 'undefined.statusText');
+      }
       if (hs !== null) {
         if (hs.disturbed || hs.locked) throw new TypeErrorCtor('Response body object should not be disturbed or locked');
-        initResponse(s, true, null);
-        s.src = hs.src;
+        src = hs.src;
         s.hs = hs;
         s.h = body;
-      } else if (body === null) {
-        initResponse(s, false, null);
-      } else {
-        const src = extractSource(body);
-        initResponse(s, true, contentTypeOf(body, src));
-        s.src = src;
+      } else if (body === kJson) {
+        src = JSONStringify(data);
+        if (src === undefined) throw new TypeErrorCtor('Value is not JSON serializable');
+        // undici reads init.status of a null init here: the engine's TypeError (node: V8's).
+        if (init === null) throw new TypeErrorCtor("Cannot read properties of null (reading 'status')");
+      } else if (body !== null && src === null) {
+        src = extractSource(body);
+        if (typeof src === 'string') type = kFormType;
       }
+      // undici initializeResponse: the status range, the status text, the headers (fill), then for
+      // a body the null-body status check and the content type.
+      if (status < 200 || status > 599) {
+        throw new RangeErrorCtor('init["status"] must be in the range of 200 to 599, inclusive.');
+      }
+      if (text !== '' && !isReasonPhrase(text)) throw new TypeErrorCtor('Invalid statusText');
+      if (list !== null && flags === kUnchecked) flags = normalizeList(list);
+      if (body !== null) {
+        if (status === 101 || status === 204 || status === 205 || status === 304) {
+          throw exception('Response constructor', `Invalid response status code ${status}`);
+        }
+        if (list === null) {
+          list = type === null ? [] : ['content-type', type];
+        } else if (type !== null && !typed && !hasName(list, 'content-type')) {
+          if ((flags & kFlagShared) !== 0) {
+            list = n.copyList(list);
+            flags &= ~kFlagShared;
+          }
+          list[list.length] = 'content-type';
+          list[list.length] = type;
+        }
+      } else if (list === null) {
+        list = [];
+      }
+      s.status = status;
+      s.statusText = text;
+      s.src = src;
+      s.hlist = list;
+      s.hflags = flags;
       this.#s = s;
     }
 
     static {
       // The prototype check first: it answers for nearly every object without a private name.
       const ResponsePrototype = this.prototype;
-      responseStateOf = (v) => {
+      takeResponse = (v) => {
+        if (v === null || (typeof v !== 'object' && typeof v !== 'function')) return null;
         if (ObjectGetPrototypeOf(v) !== ResponsePrototype && !(#s in v)) return null;
+        let s;
         try {
-          return v.#s;
+          s = v.#s;
         } catch {
           return null;
         }
+        // unusable(s), then take(s).
+        if (s.src !== null) {
+          const hs = s.hs;
+          if (hs !== null ? hs.locked || hs.disturbed : s.used) {
+            throw new TypeErrorCtor('Response body object should not be disturbed or locked');
+          }
+          if (hs !== null) {
+            hs.disturbed = true;
+            hs.locked = true;
+          } else {
+            s.used = true;
+          }
+        }
+        const box = s.hbox;
+        if (box !== null) s.hlist = box[0];
+        return s;
       };
 
       const statics = ObjectGetOwnPropertyDescriptors({
@@ -1247,15 +1274,8 @@
         },
         json(data, init = undefined) {
           argumentLengthCheck(arguments.length, 1, 'Response.json');
-          const s = newResponseState(null, 0);
-          if (init !== null) readResponseInit(s, init);
-          const text = JSONStringify(data);
-          if (text === undefined) throw new TypeErrorCtor('Value is not JSON serializable');
-          // undici reads init.status of a null init here: the engine's TypeError (node: V8's).
-          if (init === null) throw new TypeErrorCtor("Cannot read properties of null (reading 'status')");
-          initResponse(s, true, 'application/json');
-          s.src = text;
-          return newResponse(s);
+          jsonData = data;
+          return new Response(kJson, init);
         },
         redirect(url, status = 302) {
           throw notInMvp('Response.redirect');
@@ -1358,11 +1378,11 @@
           if (unusable(s)) throw exception('Response.clone', 'Body has already been consumed.');
           teeBody(s);
           const hlist = shareOwnerList(s);
-          const c = newResponseState(hlist, lastFlags);
-          c.status = s.status;
-          c.statusText = s.statusText;
-          c.src = s.src;
-          return newResponse(c);
+          return newResponse({
+            status: s.status, statusText: s.statusText, type: 'default',
+            src: s.src, used: false, hs: null, h: null,
+            hlist, hflags: lastFlags, hbox: null, headers: null,
+          });
         },
         blob() {
           try {
@@ -1422,19 +1442,6 @@
       };
       ObjectDefineProperties(this.prototype, members);
     }
-  }
-
-  // The record of the Response `v` for Ep9.serve (web/lib/serve.js), its body marked as read; null
-  // when `v` is not a Response. A body that was read, or is locked, is a TypeError. One read of
-  // the private field; no throw for a promise (an async handler gives one for each request).
-  function takeResponse(v) {
-    if (!isObject(v)) return null;
-    const s = responseStateOf(v);
-    if (s === null) return null;
-    if (unusable(s)) throw new TypeErrorCtor('Response body object should not be disturbed or locked');
-    if (s.src !== null) take(s);
-    if (s.hbox !== null) s.hlist = s.hbox[0];
-    return s;
   }
 
   // ---- Request (undici lib/web/fetch/request.js) ----------------------------------------------
@@ -1549,11 +1556,9 @@
       const duplex = v === undefined ? undefined : enumOption(v, 'duplex', kDuplexes);
       v = o.headers;
       let headers;
-      let headersShared = false;
       let headersFlags = 0;
       if (v !== undefined) {
-        headers = convertHeadersInit(v, undefined, 'undefined.headers');
-        headersShared = lastShared;
+        headers = convertHeadersInit(v, undefined, 'undefined.headers', null);
         headersFlags = lastFlags;
       }
       v = o.integrity;
@@ -1631,7 +1636,7 @@
       let hflags = 0;
       if (headers !== undefined) {
         hlist = headers;
-        hflags = headersShared ? headersFlags : normalizeList(hlist);
+        hflags = headersFlags === kUnchecked ? normalizeList(hlist) : headersFlags;
       } else if (inputS !== null) {
         requestList(inputS);
         hlist = shareOwnerList(inputS);

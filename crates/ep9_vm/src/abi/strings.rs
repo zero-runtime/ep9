@@ -8,6 +8,8 @@
 //! Cx::push_substrings       pieces of one string into a new Array   split, match
 //! Cx::string_splice         one string with some spans replaced     replace
 //! Cx::string_concat         a + b for two strings                   concat
+//! Cx::string_ascii_case     the case mapping of an ASCII string     toLowerCase, toUpperCase
+//! Cx::string_of_unit        the string of one code unit             fromCharCode
 //! ```
 //!
 //! The two searches flatten both strings (the only GC point before the search), then read the
@@ -293,6 +295,85 @@ impl<'s> Cx<'s> {
         }
         put(s, last, n);
         self.json_text_finish(out)
+    }
+
+    /// The case mapping of `s` (to upper case if `upper`, else to lower case) if `s` is a
+    /// one-byte string of ASCII characters only: each letter maps alone there (Unicode
+    /// UnicodeData; SpecialCasing has no ASCII entry). `s` itself if no letter changes. `None`
+    /// for any other string: the caller runs the full mapping. No JS. A GC point.
+    ///
+    /// ```
+    /// # use ep9_vm::{Isolate, IsolateConfig};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// let r = iso
+    ///     .with_cx(|cx| {
+    ///         let (s, e) = (cx.new_string("Ab1")?, cx.new_string("\u{e9}")?);
+    ///         let r = cx.string_ascii_case(s, false).expect("ASCII");
+    ///         Ok((cx.to_rust_string(r)?, cx.string_ascii_case(e, true).is_none()))
+    ///     })
+    ///     .unwrap();
+    /// assert_eq!(r, ("ab1".to_string(), true));
+    /// ```
+    pub fn string_ascii_case(
+        &mut self,
+        s: impl Into<Local<'s, JsString>>,
+        upper: bool,
+    ) -> Option<Local<'s, JsString>> {
+        let s = s.into();
+        // GC points: `s` lives in this frame, and a rope holds its flat form.
+        let flat = string::flatten(self.cx, s.bits());
+        let first = if upper { b'a' } else { b'A' };
+        let changes = |b: u8| b.wrapping_sub(first) < 26;
+        let (n, one) = {
+            let JsStr::Latin1(text) = string::view(self.cx, flat) else {
+                return None;
+            };
+            // No early exit: a vector loop.
+            let (all, any) = text
+                .iter()
+                .fold((0, false), |(all, any), &b| (all | b, any | changes(b)));
+            if !all.is_ascii() {
+                return None;
+            }
+            if !any {
+                return Some(s);
+            }
+            (text.len(), text[0])
+        };
+        let rt = self.rt();
+        if n == 1 {
+            return Some(Self::local(string::single_char(rt, one ^ 0x20)));
+        }
+        let made = string::new_latin1_with(rt, n, |out| {
+            if let JsStr::Latin1(text) = string::view(self.cx, flat) {
+                for (o, &b) in out.iter_mut().zip(text) {
+                    *o = b ^ (u8::from(changes(b)) << 5);
+                }
+            }
+        });
+        Some(Self::local(made))
+    }
+
+    /// The string of the one code unit `unit`: the atom of a Latin-1 unit (no new cell after
+    /// its first use, as `s[i]` gives it), else a new string. A GC point; no JS.
+    ///
+    /// ```
+    /// # use ep9_vm::{Isolate, IsolateConfig};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// let r = iso
+    ///     .with_cx(|cx| {
+    ///         let s = cx.string_of_unit(0x41);
+    ///         cx.to_rust_string(s)
+    ///     })
+    ///     .unwrap();
+    /// assert_eq!(r, "A");
+    /// ```
+    pub fn string_of_unit(&mut self, unit: u16) -> Local<'s, JsString> {
+        let rt = self.rt();
+        Self::local(match u8::try_from(unit) {
+            Ok(c) => string::single_char(rt, c),
+            Err(_) => string::new_string_utf16(rt, &[unit]),
+        })
     }
 
     /// The string-concatenation of `a` and `b`, as `a + b` makes it (a long result is a rope).

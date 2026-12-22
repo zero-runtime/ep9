@@ -2,6 +2,8 @@
 //! `regexp-batch`).
 //!
 //! ```text
+//! rx.test(s), rx.exec(s), s.match(rx)  Cx::regexp_test_direct, Cx::regexp_exec_direct: all in one
+//!     │                 call, for a RegExp whose code is made. None: nothing is done, go on
 //! s.match(rx), rx.exec(s), ...
 //!   Cx::regexp_fast(rx, use) ── None ──> the spec steps (symbols.rs, proto.rs, iter.rs)
 //!     │ Some(flags, lastIndex): each Get and Call of the operation up to the next user code
@@ -73,6 +75,25 @@ pub(crate) fn ask_for_string<'s>(
 ) -> Option<(Local<'s, JsObject>, Local<'s, JsString>, RegExpFast)> {
     let (rx, s) = (pattern.as_object()?, this.as_string()?);
     Some((rx, s, ask(cx, rx, u)?))
+}
+
+/// `rx.test(s)` in one VM call (`Cx::regexp_test_direct`), for any two Values. `None`: nothing
+/// is done.
+#[inline]
+pub(crate) fn test_direct<'s>(cx: &mut Cx<'s>, rx: Local<'s>, s: Local<'s>) -> Option<bool> {
+    cx.regexp_test_direct(rx, s, &IDS)
+}
+
+/// `rx.exec(s)`, or `s.match(rx)` with no g flag, in one VM call (`Cx::regexp_exec_direct`), for
+/// any two Values. `None`: nothing is done.
+#[inline]
+pub(crate) fn exec_direct<'s>(
+    cx: &mut Cx<'s>,
+    rx: Local<'s>,
+    s: Local<'s>,
+    u: RegExpUse,
+) -> Option<Local<'s>> {
+    cx.regexp_exec_direct(rx, s, &IDS, u)
 }
 
 /// Whether `lastIndex` takes part in RegExpBuiltinExec: the flags have g or y.

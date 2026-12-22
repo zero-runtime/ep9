@@ -25,8 +25,8 @@
 //! Realms (M3-P1 REALMS, H22): an isolate holds N realms. Each is a REALM record (realm.rs);
 //! the current realm's values are the roots, and a cross-realm call switches them
 //! (`realm::switch`, V8-A10). The embedder API is in `abi/realm.rs` (`Cx::create_realm`,
-//! `Cx::with_realm`, `Cx::evaluate_script_in`). Async functions (M3-P1 ASYNC): an async
-//! function's state is a GENERATOR object in `MODE_ASYNC_FUNCTION`, and the runtime ids 32-35
+//! `Cx::with_realm`, `Cx::evaluate_script_in`). Async functions (M3-P1 ASYNC): the state is a
+//! GENERATOR object in `MODE_ASYNC_FUNCTION` if the body has an await point; the ids 32-35
 //! are in `interp/slow/async_fn.rs`. Each resume after `await` is one promise reaction job
 //! (`generator::resume_async_function`), so an `await` adds no native recursion.
 //!
@@ -242,3 +242,7 @@ pub use abi::{BatchEnd, LastMatch, MatchBatch, RegExpFast, RegExpIds, RegExpUse}
 pub use abi::NO_SPAN;
 // The process state of the first isolate, for an embedder that hashes before it (`set_arm_init.rs`).
 pub use set_arm_init::prepare_process;
+
+// The answers of the local time zone lookup, per thread: `tz_offsets.rs`, for `abi/time.rs`.
+// Here, after the cited lines above, so their line numbers stay.
+mod tz_offsets;

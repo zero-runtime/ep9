@@ -24,27 +24,30 @@
 //!  n.headersMethods(env)  returns { append, delete, get, has, set, forEach } as non-constructor
 //!                       builtin closures (`Args::len()` is free: no `CreateUnmappedArguments`).
 //!                       Each checks the `#s` brand via `env[0]`, handles the common string path
-//!                       by direct even-index `Cx::get_index` scans (0 VM-stack copy, 0 JS string
+//!                       by scans of the elements of the list (`Cx::dense_items`; 0 JS string
 //!                       allocation for mixed-case lookup/overwrite/delete up to 64 chars) with
 //!                       copy-on-write detach on mutation, and delegates non-string, missing-arg,
-//!                       multi-value `get`, or invalid inputs to `env[1..7]` with the exact `argc`.
-//!  n.copyList(list)     dense index copy of an even-length header list using
-//!                       `Cx::create_data_property_index_or_throw` (immune to `Array.prototype`
-//!                       index setters)
+//!                       multi-value `get`, or invalid inputs, and a list with a hole, to
+//!                       `env[1..7]` with the exact `argc`.
+//!  n.copyList(list)     a copy of an even-length header list (immune to `Array.prototype` index
+//!                       setters)
 //! ```
 //!
 //! Each function flattens its string (a GC point), then reads a view of its units
 //! (`Cx::json_units`); the view ends before a new string is made (the gc-lint rule). A Latin-1
 //! or ASCII UTF-16 name of at most 64 chars gets its lower case in a buffer on the Rust stack.
 //!
-//! No JS runs on the fast path for a list with no hole: mutators define their elements with
-//! `Cx::create_data_property_index_or_throw`, so a setter that user code put on `Array.prototype`
-//! is not called. A list can have a hole when user code changed `Array.prototype` before the lib
-//! made the list; `Cx::get_index` reads a hole through the prototype chain as JS does.
+//! No JS runs on a fast path after its brand check, so what it read stays true until it writes:
+//! mutators define their elements with `Cx::create_data_property_index_or_throw`, so a setter that
+//! user code put on `Array.prototype` is not called. A list can have a hole when user code changed
+//! `Array.prototype` before the lib made the list. JS reads a hole through the prototype chain,
+//! which can run a getter: `Cx::dense_items` stops there, and the lib takes the steps.
 
 use std::borrow::Cow;
 
 use ep9_vm::{Args, Cx, HostFn, JsArray, JsResult, JsStr, JsString, Local};
+
+use super::list::ListBuilder;
 
 /// The class of a header name.
 #[derive(Debug, PartialEq, Eq)]
@@ -147,7 +150,9 @@ pub(super) fn value_class<T: Copy + Into<u32>>(units: &[T]) -> ValueClass {
         .rposition(|&u| !is_http_space(code(u)))
         .map_or(start, |i| i + 1);
     let inner = units.get(start..end).unwrap_or_default();
-    if inner.iter().any(|&u| matches!(code(u), 0x00 | 0x0A | 0x0D)) {
+    // No early exit: the loop is done in vectors.
+    let bad = |bad: bool, &u: &T| bad | matches!(code(u), 0x00 | 0x0A | 0x0D);
+    if inner.iter().fold(false, bad) {
         return ValueClass::Bad;
     }
     if start == 0 && end == units.len() {
@@ -177,7 +182,11 @@ enum Out<'t> {
 }
 
 /// The string argument 0, or a `TypeError` (lib/fetch.js passes strings only).
-fn string_arg<'s>(cx: &mut Cx<'s>, args: &Args<'s>, what: &str) -> JsResult<Local<'s, JsString>> {
+pub(super) fn string_arg<'s>(
+    cx: &mut Cx<'s>,
+    args: &Args<'s>,
+    what: &str,
+) -> JsResult<Local<'s, JsString>> {
     match args.get(0).as_string() {
         Some(s) => Ok(s),
         None => Err(cx.throw_type_error(&format!("ep9_rt: n.{what} needs a string"))),
@@ -185,7 +194,7 @@ fn string_arg<'s>(cx: &mut Cx<'s>, args: &Args<'s>, what: &str) -> JsResult<Loca
 }
 
 /// The normal form of a header name or value, or the number that the lib gets in its place.
-enum Normal<'s> {
+pub(super) enum Normal<'s> {
     Text(Local<'s, JsString>),
     Number(f64),
 }
@@ -231,7 +240,7 @@ fn value_out<T: Copy + Into<u32>>(units: &[T]) -> Out<'static> {
 }
 
 /// The normal form of the header name `s`.
-fn normal_name<'s>(cx: &mut Cx<'s>, s: Local<'s, JsString>) -> JsResult<Normal<'s>> {
+pub(super) fn normal_name<'s>(cx: &mut Cx<'s>, s: Local<'s, JsString>) -> JsResult<Normal<'s>> {
     let flat = cx.flatten(s)?;
     let mut few = [0u8; 64];
     // The view ends here: no allocation while it lives (a name over 64 chars makes a String).
@@ -251,7 +260,7 @@ fn normal_name<'s>(cx: &mut Cx<'s>, s: Local<'s, JsString>) -> JsResult<Normal<'
 }
 
 /// The normal form of the header value `s`.
-fn normal_value<'s>(cx: &mut Cx<'s>, s: Local<'s, JsString>) -> JsResult<Normal<'s>> {
+pub(super) fn normal_value<'s>(cx: &mut Cx<'s>, s: Local<'s, JsString>) -> JsResult<Normal<'s>> {
     let flat = cx.flatten(s)?;
     // The view ends here: no allocation while it lives.
     let out = match cx.json_units(flat) {
@@ -353,14 +362,9 @@ fn bump_gen(flags: u32) -> u32 {
     flags.wrapping_add(FLAG_GEN_STEP) & FLAG_MASK
 }
 
-/// An even JS array length (`0..=u32::MAX`), else `None`.
-fn list_len_even(v: Local<'_>) -> Option<u64> {
-    let n = v.as_number()?;
-    let len = n as u64;
-    // Integers test the parity: a float `%` by a power of 2 becomes a fused multiply-add or a
-    // call of `fmod` (H36; fp-check).
-    ((0.0..=f64::from(u32::MAX)).contains(&n) && len as f64 == n && len.is_multiple_of(2))
-        .then_some(len)
+/// The length of `list` when it is even, else `None`.
+fn list_len_even<'s>(cx: &Cx<'s>, list: Local<'s, JsArray>) -> Option<u64> {
+    cx.array_length(list).filter(|len| len.is_multiple_of(2))
 }
 
 /// A normalized header name ready for matching against `list` without forcing a JS string
@@ -463,101 +467,112 @@ fn matches_target<'s>(
     }
 }
 
-/// Where a name is in a flat list when scanning for uniqueness (`get`, `set`).
-enum Find {
-    /// The index of the only pair of the name.
-    At(u64),
-    /// The name appears at least twice; the index of its first pair.
-    Multiple(u64),
-    /// No pair has the name.
-    Absent,
-    /// An even index is not a string (delegate to JS).
-    No,
+/// How many items of a list a scan or a copy has on the Rust stack at once (few: a list is short,
+/// and each slot is written before the read).
+const CHUNK: usize = 8;
+
+/// The places of a name in a flat list: the index of its first pair, and whether it has more.
+struct Found {
+    first: Option<u64>,
+    more: bool,
 }
 
-/// Where the first occurrence of a name is in a flat list (`has`, `delete`).
-enum FindFirst {
-    /// The index of the first pair of the name.
-    At(u64),
-    /// No pair has the name.
-    Absent,
-    /// An even index is not a string (delegate to JS).
-    No,
-}
-
-/// Scans only even indices `0, 2, ...` directly via `Cx::get_index` (no VM-stack copy). Stops
-/// early as soon as a second hit or a non-string name is seen.
-fn find_in_array<'s>(
+/// Looks for `target` among the names (the even indices) of `list`, up to the second pair of that
+/// name, or to the first with `one`. `None` when an item is a hole or a name is no string: the lib
+/// takes the steps then. No JS runs.
+fn find_name<'s>(
     cx: &mut Cx<'s>,
     list: Local<'s, JsArray>,
     len: u64,
     target: &NameTarget<'s, '_>,
-) -> JsResult<Find> {
-    let mut hit = Find::Absent;
-    let mut i = 0;
-    while i < len {
+    one: bool,
+) -> JsResult<Option<Found>> {
+    let mut found = Found {
+        first: None,
+        more: false,
+    };
+    let mut items = [Local::undefined(); CHUNK];
+    let mut from = 0;
+    while from < len {
         cx.poll_interrupt()?;
-        let Some(other) = cx.get_index(list, i)?.as_string() else {
-            return Ok(Find::No);
+        let Some(items) = chunk_of(cx, list, from, len, &mut items) else {
+            return Ok(None);
         };
-        if matches_target(cx, other, target)? {
-            match hit {
-                Find::Absent => hit = Find::At(i),
-                Find::At(first) => return Ok(Find::Multiple(first)),
-                Find::Multiple(_) | Find::No => {}
+        for (i, [name, _]) in items.as_chunks::<2>().0.iter().enumerate() {
+            let Some(name) = name.as_string() else {
+                return Ok(None);
+            };
+            if matches_target(cx, name, target)? {
+                if found.first.is_some() {
+                    found.more = true;
+                    return Ok(Some(found));
+                }
+                found.first = Some(from + 2 * i as u64);
+                if one {
+                    return Ok(Some(found));
+                }
             }
         }
-        i += 2;
+        from += items.len() as u64;
     }
-    Ok(hit)
+    Ok(Some(found))
 }
 
-/// Scans only even indices `0, 2, ...` directly via `Cx::get_index`, stopping at the very first
-/// match (or non-string name).
-fn find_first_in_array<'s>(
-    cx: &mut Cx<'s>,
+/// The next items of `list` from index `from` on (at most [`CHUNK`], and all before `len`), or
+/// `None` when one of them is a hole.
+fn chunk_of<'a, 's>(
+    cx: &Cx<'s>,
     list: Local<'s, JsArray>,
+    from: u64,
     len: u64,
-    target: &NameTarget<'s, '_>,
-) -> JsResult<FindFirst> {
-    let mut i = 0;
-    while i < len {
-        cx.poll_interrupt()?;
-        let Some(other) = cx.get_index(list, i)?.as_string() else {
-            return Ok(FindFirst::No);
-        };
-        if matches_target(cx, other, target)? {
-            return Ok(FindFirst::At(i));
-        }
-        i += 2;
-    }
-    Ok(FindFirst::Absent)
+    items: &'a mut [Local<'s>; CHUNK],
+) -> Option<&'a [Local<'s>]> {
+    let count = usize::try_from(len - from).map_or(CHUNK, |rest| rest.min(CHUNK));
+    let items = items.get_mut(..count)?;
+    (cx.dense_items(list, from, items) == count).then_some(&*items)
 }
 
-/// Copies `0..len` of `list` into a fresh `Array` via `create_array_from_list` for the first 64
-/// elements (one exact-size allocation, avoiding repeated backing-array growth) and
-/// `create_data_property_index_or_throw` for any overflow (immune to `Array.prototype` index
-/// setters, zero Rust heap allocations).
+/// A new array with the items `0..len` of `list`, then `more` (immune to index setters of
+/// `Array.prototype`). A hole of `list` is read through the prototype chain, as JS does.
 fn copy_array<'s>(
     cx: &mut Cx<'s>,
     list: Local<'s, JsArray>,
     len: u64,
+    more: &[Local<'s>],
 ) -> JsResult<Local<'s, JsArray>> {
-    const STACK_CAP: usize = 64;
-    let first = (len as usize).min(STACK_CAP);
-    let mut few = [Local::undefined(); STACK_CAP];
-    for (i, slot) in few.iter_mut().take(first).enumerate() {
-        cx.poll_interrupt()?;
-        *slot = cx.get_index(list, i as u64)?;
+    if let Some(copy) = copy_dense(cx, list, len, more)? {
+        return Ok(copy);
     }
-    let slice = few.get(..first).unwrap_or_default();
-    let out = cx.create_array_from_list(slice)?;
-    for i in (first as u64)..len {
+    let mut out = ListBuilder::new();
+    for i in 0..len {
         cx.poll_interrupt()?;
-        let v = cx.get_index(list, i)?;
-        cx.create_data_property_index_or_throw(out, i, v)?;
+        let item = cx.get_index(list, i)?;
+        out.extend(cx, &[item])?;
     }
-    Ok(out)
+    out.extend(cx, more)?;
+    out.finish(cx)
+}
+
+/// [`copy_array`] of a list with no hole, so no JS runs; `None` when there is one.
+fn copy_dense<'s>(
+    cx: &mut Cx<'s>,
+    list: Local<'s, JsArray>,
+    len: u64,
+    more: &[Local<'s>],
+) -> JsResult<Option<Local<'s, JsArray>>> {
+    let mut out = ListBuilder::new();
+    let mut items = [Local::undefined(); CHUNK];
+    let mut from = 0;
+    while from < len {
+        cx.poll_interrupt()?;
+        let Some(items) = chunk_of(cx, list, from, len, &mut items) else {
+            return Ok(None);
+        };
+        out.extend(cx, items)?;
+        from += items.len() as u64;
+    }
+    out.extend(cx, more)?;
+    out.finish(cx).map(Some)
 }
 
 /// `n.copyList(list)`: dense index copy of a flat header list.
@@ -570,10 +585,10 @@ pub(super) fn host_copy_list<'s>(
     let Some(list) = args.get(0).as_array() else {
         return Err(cx.throw_type_error("ep9_rt: n.copyList needs an array"));
     };
-    let Some(len) = list_len_even(cx.get(list, "length")?) else {
+    let Some(len) = list_len_even(cx, list) else {
         return Err(cx.throw_type_error("ep9_rt: n.copyList needs an even array"));
     };
-    copy_array(cx, list, len).map(Into::into)
+    copy_array(cx, list, len, &[]).map(Into::into)
 }
 
 /// Extracts the `env` array from the active host method's closure data.
@@ -601,153 +616,141 @@ fn headers_state<'s>(
     Err(cx.throw_type_error("Illegal invocation"))
 }
 
-/// Reads the header list array and its validated even length from `s`.
-fn read_list<'s>(
-    cx: &mut Cx<'s>,
-    s: Local<'s, JsArray>,
-) -> JsResult<Option<(Local<'s, JsArray>, u64)>> {
-    let Some(list) = cx.get_index(s, STATE_LIST)?.as_array() else {
-        return Ok(None);
-    };
-    let Some(len) = list_len_even(cx.get(list, "length")?) else {
-        return Ok(None);
-    };
-    Ok(Some((list, len)))
-}
-
-fn state_flags<'s>(cx: &mut Cx<'s>, s: Local<'s, JsArray>) -> JsResult<u32> {
-    Ok(cx
-        .get_index(s, STATE_FLAGS)?
-        .as_number()
-        .map_or(0, |n| n as u32))
-}
-
-/// Whether `s` has undergone no mutation (same generation bits, same `list` identity, same
-/// `list.length`) since `flags0` was read (guards against a hole getter mutating `s` during a
-/// scan or copy, including net-zero length changes).
-fn state_unchanged<'s>(
-    cx: &mut Cx<'s>,
+/// What the 3 slots of a `Headers` state array `s` hold, read at once. It stays true until this
+/// file writes to `s`: no fast path runs JS after the read.
+struct HeadersState<'s> {
     s: Local<'s, JsArray>,
     list: Local<'s, JsArray>,
+    /// The length of `list`, even.
     len: u64,
-    flags0: u32,
-) -> JsResult<bool> {
-    let cur_flags = state_flags(cx, s)?;
-    Ok(((cur_flags ^ flags0) & !FLAG_SHARED) == 0
-        && cx.get_index(s, STATE_LIST)?.is_same_bits(&list)
-        && cx.get(list, "length")?.as_number() == Some(len as f64))
+    /// Whether a sorted view is kept.
+    sorted: bool,
+    flags: u32,
 }
 
-/// Copy-on-write detach: if `s` shares its header list with another holder (`FLAG_SHARED`),
-/// copies `list` into a fresh array and updates `s` before the caller mutates it. Returns `None`
-/// if a hole getter mutated `s` during `copy_array` (the caller must not clobber `s` and falls
-/// back to the JS slow path).
-fn detach_if_shared<'s>(
-    cx: &mut Cx<'s>,
-    s: Local<'s, JsArray>,
-    list: Local<'s, JsArray>,
-    len: u64,
-    flags0: u32,
-) -> JsResult<Option<Local<'s, JsArray>>> {
-    let flags = state_flags(cx, s)?;
-    if (flags & FLAG_SHARED) == 0 {
-        return Ok(Some(list));
+/// The state in `s`, or `None` when a slot does not hold what it should (the lib takes the steps).
+fn read_state<'s>(cx: &Cx<'s>, s: Local<'s, JsArray>) -> Option<HeadersState<'s>> {
+    let mut slots = [Local::undefined(); 3];
+    if cx.dense_items(s, STATE_LIST, &mut slots) != slots.len() {
+        return None;
     }
-    let copy = copy_array(cx, list, len)?;
-    if !state_unchanged(cx, s, list, len, flags0)? {
-        return Ok(None);
+    let [list, sorted, flags] = slots;
+    let list = list.as_array()?;
+    Some(HeadersState {
+        s,
+        list,
+        len: list_len_even(cx, list)?,
+        sorted: !sorted.is_null(),
+        flags: flags.as_number()? as u32,
+    })
+}
+
+impl<'s> HeadersState<'s> {
+    fn is_shared(&self) -> bool {
+        self.flags & FLAG_SHARED != 0
     }
-    let cur_flags = state_flags(cx, s)?;
-    let next_flags = bump_gen(cur_flags & !FLAG_SHARED);
-    cx.create_data_property_index_or_throw(s, STATE_LIST, copy)?;
-    cx.create_data_property_index_or_throw(s, STATE_FLAGS, Local::number(f64::from(next_flags)))?;
-    Ok(Some(copy))
-}
 
-/// Clears the cached sorted view, bumps the mutation generation counter, and records
-/// `FLAG_HAS_EMPTY` if `empty_val` is true.
-fn finish_mutation<'s>(cx: &mut Cx<'s>, s: Local<'s, JsArray>, empty_val: bool) -> JsResult<()> {
-    cx.create_data_property_index_or_throw(s, STATE_SORTED, Local::null())?;
-    let flags = state_flags(cx, s)?;
-    let next = bump_gen(if empty_val {
-        flags | FLAG_HAS_EMPTY
-    } else {
-        flags
-    });
-    cx.create_data_property_index_or_throw(s, STATE_FLAGS, Local::number(f64::from(next)))?;
-    Ok(())
-}
-
-/// Range and snapshot generation for [`stage_and_compact`].
-struct CompactSpan {
-    write_from: u64,
-    read_from: u64,
-    len: u64,
-    flags0: u32,
-}
-
-/// Stages every kept `(name, value)` pair from `span.read_from..span.len` (dropping matches of
-/// `target`) into a stack buffer before mutating `list`, then atomically validates
-/// `state_unchanged`, detaches if CoW-shared, writes `replace` (if `Some((idx, val))`) plus the
-/// staged pairs, truncates `list.length`, and calls [`finish_mutation`].
-///
-/// Returns `Ok(false)` without modifying `list` if `span.len - span.read_from > 64` or if a hole
-/// getter mutated `s` during any read (the caller then delegates to the JS slow path).
-fn stage_and_compact<'s>(
-    cx: &mut Cx<'s>,
-    s: Local<'s, JsArray>,
-    list: Local<'s, JsArray>,
-    span: CompactSpan,
-    target: &NameTarget<'s, '_>,
-    replace: Option<(u64, Local<'s, JsString>)>,
-) -> JsResult<bool> {
-    const STACK_CAP: usize = 64;
-    if span.len.saturating_sub(span.read_from) > STACK_CAP as u64 {
-        return Ok(false);
-    }
-    let mut kept = [Local::undefined(); STACK_CAP];
-    let mut count = 0usize;
-    let mut r = span.read_from;
-    while r < span.len {
-        cx.poll_interrupt()?;
-        let k = cx.get_index(list, r)?;
-        let drop_it = match k.as_string() {
-            Some(ks) => matches_target(cx, ks, target)?,
-            None => false,
-        };
-        if !drop_it {
-            let v = cx.get_index(list, r + 1)?;
-            let Some(k_slot) = kept.get_mut(count) else {
-                return Ok(false);
-            };
-            *k_slot = k;
-            let Some(v_slot) = kept.get_mut(count + 1) else {
-                return Ok(false);
-            };
-            *v_slot = v;
-            count += 2;
+    /// The end of a change: `list` is the list of this state now (its own one, or a new array),
+    /// `empty` tells that a new value is empty. The sorted view goes, and the change counter goes
+    /// on.
+    fn commit(
+        &self,
+        cx: &mut Cx<'s>,
+        list: Option<Local<'s, JsArray>>,
+        empty: bool,
+    ) -> JsResult<()> {
+        let mut flags = self.flags;
+        if let Some(list) = list {
+            cx.create_data_property_index_or_throw(self.s, STATE_LIST, list)?;
+            flags &= !FLAG_SHARED;
         }
-        r += 2;
+        if empty {
+            flags |= FLAG_HAS_EMPTY;
+        }
+        if self.sorted {
+            cx.create_data_property_index_or_throw(self.s, STATE_SORTED, Local::null())?;
+        }
+        let flags = Local::number(f64::from(bump_gen(flags)));
+        cx.create_data_property_index_or_throw(self.s, STATE_FLAGS, flags)
     }
-    if !state_unchanged(cx, s, list, span.len, span.flags0)? {
-        return Ok(false);
+
+    /// Adds the pair (`name`, `value`) at the end. False (nothing changed) when a shared list has
+    /// a hole: the lib copies it then, and sees what a getter of the hole did.
+    fn append(
+        &self,
+        cx: &mut Cx<'s>,
+        name: Local<'s, JsString>,
+        value: Local<'s, JsString>,
+    ) -> JsResult<bool> {
+        let list = if self.is_shared() {
+            let copy = copy_dense(cx, self.list, self.len, &[name.into(), value.into()])?;
+            if copy.is_none() {
+                return Ok(false);
+            }
+            copy
+        } else {
+            cx.create_data_property_index_or_throw(self.list, self.len, name)?;
+            cx.create_data_property_index_or_throw(self.list, self.len + 1, value)?;
+            None
+        };
+        self.commit(cx, list, cx.string_len(value) == 0)?;
+        Ok(true)
     }
-    let Some(list) = detach_if_shared(cx, s, list, span.len, span.flags0)? else {
-        return Ok(false);
-    };
-    // No `cx.get_index` runs after this point: all writes are own data properties + length shrink.
-    let mut empty_val = false;
-    if let Some((at, value)) = replace {
-        cx.create_data_property_index_or_throw(list, at, value)?;
-        empty_val = cx.string_len(value) == 0;
+
+    /// Gives the only pair of a name, at `at`, the value `value`. False (nothing changed) when a
+    /// shared list has a hole.
+    fn replace(&self, cx: &mut Cx<'s>, at: u64, value: Local<'s, JsString>) -> JsResult<bool> {
+        let list = if self.is_shared() {
+            let copy = copy_dense(cx, self.list, self.len, &[])?;
+            if copy.is_none() {
+                return Ok(false);
+            }
+            copy
+        } else {
+            None
+        };
+        let to = list.unwrap_or(self.list);
+        cx.create_data_property_index_or_throw(to, at + 1, value)?;
+        self.commit(cx, list, cx.string_len(value) == 0)?;
+        Ok(true)
     }
-    for (offset, &el) in kept.iter().take(count).enumerate() {
-        cx.create_data_property_index_or_throw(list, span.write_from + offset as u64, el)?;
+
+    /// Takes the pairs of the name `target` away, in a new list; with `value`, the first of them, at
+    /// `first`, stays and gets that value. False (nothing changed) when an item is a hole.
+    fn remove(
+        &self,
+        cx: &mut Cx<'s>,
+        target: &NameTarget<'s, '_>,
+        first: u64,
+        value: Option<Local<'s, JsString>>,
+    ) -> JsResult<bool> {
+        let mut out = ListBuilder::new();
+        let mut items = [Local::undefined(); CHUNK];
+        let mut from = 0;
+        while from < self.len {
+            cx.poll_interrupt()?;
+            let Some(items) = chunk_of(cx, self.list, from, self.len, &mut items) else {
+                return Ok(false);
+            };
+            for (i, pair) in items.as_chunks::<2>().0.iter().enumerate() {
+                let Some(name) = pair[0].as_string() else {
+                    return Ok(false);
+                };
+                if !matches_target(cx, name, target)? {
+                    out.extend(cx, pair)?;
+                } else if let Some(value) = value
+                    && from + 2 * i as u64 == first
+                {
+                    out.extend(cx, &[name.into(), value.into()])?;
+                }
+            }
+            from += items.len() as u64;
+        }
+        let list = out.finish(cx)?;
+        let empty = value.is_some_and(|value| cx.string_len(value) == 0);
+        self.commit(cx, Some(list), empty)?;
+        Ok(true)
     }
-    let new_len = span.write_from + count as u64;
-    let _ = cx.set(list, "length", Local::number(new_len as f64), true)?;
-    finish_mutation(cx, s, empty_val)?;
-    Ok(true)
 }
 
 /// `Headers.prototype.append(name, value)`.
@@ -763,15 +766,10 @@ fn host_headers_append<'s>(
         && let (Some(name_in), Some(val_in)) = (args.get(0).as_string(), args.get(1).as_string())
         && let Normal::Text(name) = normal_name(cx, name_in)?
         && let Normal::Text(value) = normal_value(cx, val_in)?
-        && let Some((list, len)) = read_list(cx, s)?
+        && let Some(state) = read_state(cx, s)
+        && state.append(cx, name, value)?
     {
-        let flags0 = state_flags(cx, s)?;
-        if let Some(list) = detach_if_shared(cx, s, list, len, flags0)? {
-            cx.create_data_property_index_or_throw(list, len, name)?;
-            cx.create_data_property_index_or_throw(list, len + 1, value)?;
-            finish_mutation(cx, s, cx.string_len(value) == 0)?;
-            return Ok(Local::undefined());
-        }
+        return Ok(Local::undefined());
     }
     let slow = cx.get_index(env, ENV_SLOW_APPEND)?;
     cx.call(
@@ -800,27 +798,14 @@ fn host_headers_delete<'s>(
     {
         let mut buf = [0u8; 64];
         if let Some(target) = normal_name_target(cx, name_in, &mut buf)?
-            && let Some((list, len)) = read_list(cx, s)?
-        {
-            let flags0 = state_flags(cx, s)?;
-            let found = find_first_in_array(cx, list, len, &target)?;
-            if state_unchanged(cx, s, list, len, flags0)? {
-                match found {
-                    FindFirst::Absent => return Ok(Local::undefined()),
-                    FindFirst::At(first) => {
-                        let span = CompactSpan {
-                            write_from: first,
-                            read_from: first + 2,
-                            len,
-                            flags0,
-                        };
-                        if stage_and_compact(cx, s, list, span, &target, None)? {
-                            return Ok(Local::undefined());
-                        }
-                    }
-                    FindFirst::No => {}
-                }
+            && let Some(state) = read_state(cx, s)
+            && let Some(found) = find_name(cx, state.list, state.len, &target, true)?
+            && match found.first {
+                None => true,
+                Some(first) => state.remove(cx, &target, first, None)?,
             }
+        {
+            return Ok(Local::undefined());
         }
     }
     let slow = cx.get_index(env, ENV_SLOW_DELETE)?;
@@ -845,13 +830,14 @@ fn host_headers_get<'s>(
     {
         let mut buf = [0u8; 64];
         if let Some(target) = normal_name_target(cx, name_in, &mut buf)?
-            && let Some((list, len)) = read_list(cx, s)?
+            && let Some(state) = read_state(cx, s)
+            && let Some(found) = find_name(cx, state.list, state.len, &target, false)?
+            && !found.more
         {
-            match find_in_array(cx, list, len, &target)? {
-                Find::Absent => return Ok(Local::null()),
-                Find::At(i) => return cx.get_index(list, i + 1),
-                Find::Multiple(_) | Find::No => {}
-            }
+            return match found.first {
+                None => Ok(Local::null()),
+                Some(at) => cx.get_index(state.list, at + 1),
+            };
         }
     }
     let slow = cx.get_index(env, ENV_SLOW_GET)?;
@@ -876,13 +862,10 @@ fn host_headers_has<'s>(
     {
         let mut buf = [0u8; 64];
         if let Some(target) = normal_name_target(cx, name_in, &mut buf)?
-            && let Some((list, len)) = read_list(cx, s)?
+            && let Some(state) = read_state(cx, s)
+            && let Some(found) = find_name(cx, state.list, state.len, &target, true)?
         {
-            match find_first_in_array(cx, list, len, &target)? {
-                FindFirst::Absent => return Ok(Local::boolean(false)),
-                FindFirst::At(_) => return Ok(Local::boolean(true)),
-                FindFirst::No => {}
-            }
+            return Ok(Local::boolean(found.first.is_some()));
         }
     }
     let slow = cx.get_index(env, ENV_SLOW_HAS)?;
@@ -908,42 +891,19 @@ fn host_headers_set<'s>(
         let mut buf = [0u8; 64];
         if let Some(target) = normal_name_target(cx, name_in, &mut buf)?
             && let Normal::Text(value) = normal_value(cx, val_in)?
-            && let Some((list, len)) = read_list(cx, s)?
+            && let Some(state) = read_state(cx, s)
+            && let Some(found) = find_name(cx, state.list, state.len, &target, false)?
         {
-            let flags0 = state_flags(cx, s)?;
-            let found = find_in_array(cx, list, len, &target)?;
-            if state_unchanged(cx, s, list, len, flags0)? {
-                match found {
-                    Find::At(i) => {
-                        if let Some(list) = detach_if_shared(cx, s, list, len, flags0)? {
-                            cx.create_data_property_index_or_throw(list, i + 1, value)?;
-                            finish_mutation(cx, s, cx.string_len(value) == 0)?;
-                            return Ok(Local::undefined());
-                        }
-                    }
-                    Find::Absent => {
-                        let name = target.into_js_string(cx)?;
-                        if let Some(list) = detach_if_shared(cx, s, list, len, flags0)? {
-                            cx.create_data_property_index_or_throw(list, len, name)?;
-                            cx.create_data_property_index_or_throw(list, len + 1, value)?;
-                            finish_mutation(cx, s, cx.string_len(value) == 0)?;
-                            return Ok(Local::undefined());
-                        }
-                    }
-                    Find::Multiple(first) => {
-                        let span = CompactSpan {
-                            write_from: first + 2,
-                            read_from: first + 2,
-                            len,
-                            flags0,
-                        };
-                        if stage_and_compact(cx, s, list, span, &target, Some((first + 1, value)))?
-                        {
-                            return Ok(Local::undefined());
-                        }
-                    }
-                    Find::No => {}
+            let done = match found.first {
+                None => {
+                    let name = target.into_js_string(cx)?;
+                    state.append(cx, name, value)?
                 }
+                Some(at) if !found.more => state.replace(cx, at, value)?,
+                Some(first) => state.remove(cx, &target, first, Some(value))?,
+            };
+            if done {
+                return Ok(Local::undefined());
             }
         }
     }
@@ -994,7 +954,7 @@ pub(super) fn host_headers_methods<'s>(
     let Some(env) = args.get(0).as_array() else {
         return Err(cx.throw_type_error("ep9_rt: n.headersMethods needs an array"));
     };
-    if cx.get(env, "length")?.as_number() != Some(ENV_LEN as f64) {
+    if cx.array_length(env) != Some(ENV_LEN) {
         return Err(cx.throw_type_error("ep9_rt: n.headersMethods needs 8 functions"));
     }
     for i in 0..ENV_LEN {
@@ -1020,7 +980,7 @@ pub(super) fn host_headers_methods<'s>(
 }
 
 /// The index of the first lone surrogate of `units`.
-fn lone_surrogate(units: &[u16]) -> Option<usize> {
+pub(super) fn lone_surrogate(units: &[u16]) -> Option<usize> {
     let mut i = 0;
     while let Some(&u) = units.get(i) {
         match u {
@@ -1040,6 +1000,14 @@ pub(super) fn host_well_formed<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let s = string_arg(cx, &args, "wellFormed")?;
+    Ok(well_formed(cx, s)?.into())
+}
+
+/// `s` itself when it has no lone surrogate, else a new string with U+FFFD for each.
+pub(in crate::web) fn well_formed<'s>(
+    cx: &mut Cx<'s>,
+    s: Local<'s, JsString>,
+) -> JsResult<Local<'s, JsString>> {
     let flat = cx.flatten(s)?;
     // The view ends here: no allocation while it lives.
     let fixed = match cx.json_units(flat) {
@@ -1055,8 +1023,8 @@ pub(super) fn host_well_formed<'s>(
         JsStr::Latin1(_) | JsStr::Utf16(_) => None,
     };
     match fixed {
-        Some(units) => Ok(cx.new_string_utf16(&units)?.into()),
-        None => Ok(s.into()),
+        Some(units) => cx.new_string_utf16(&units),
+        None => Ok(s),
     }
 }
 

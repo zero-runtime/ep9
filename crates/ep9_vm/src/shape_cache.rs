@@ -44,7 +44,8 @@
 //! - It is always on: the merge head has no switch (ALLOC-SET design 3.1). Tests can bypass it
 //!   on one thread (`without`).
 //! - The JSON table of the shapes (`shape_cache/json.rs`, JSON-KEY-FAST) hangs on it: it is
-//!   keyed by ShapeId too and has the same rule, empty after every GC.
+//!   keyed by ShapeId too and has the same rule, empty after every GC. So does the trap cache of
+//!   the proxies (`proxy.rs`, TRAP-CACHE).
 //!
 //! Counters (tests, debug builds and feature `ic-stats`; none in a release build): calls,
 //! hits (found, absent), misses, `Content` probes, scans, inserts, flushes by cause, shadow
@@ -120,6 +121,8 @@ struct Side {
     used: Cell<bool>,
     /// The JSON table of the shapes (JSON-KEY-FAST).
     json: json::JsonShapes,
+    /// Where the proxy handlers keep their traps (TRAP-CACHE, `proxy.rs`).
+    traps: crate::proxy::TrapCache,
 }
 
 impl ShapeCache {
@@ -139,8 +142,15 @@ impl ShapeCache {
         heap.add_weak_source(move |_| {
             empty(&e[..], &s.used, Cause::Gc);
             s.json.flush();
+            s.traps.flush();
         });
         ShapeCache { entries, side }
+    }
+
+    /// The trap cache of the isolate (`proxy.rs`): keyed by ShapeId too, empty after every GC.
+    #[inline(always)]
+    pub(crate) fn traps(&self) -> &crate::proxy::TrapCache {
+        &self.side.traps
     }
 
     /// The number of entries in use (tests).

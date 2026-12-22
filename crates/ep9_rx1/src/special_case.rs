@@ -178,16 +178,59 @@ pub(crate) fn needs_desugaring_for_ignore_case(c: u32, flags: Flags) -> bool {
 /// are not here (the parser desugars such characters into classes).
 #[must_use]
 pub fn case_independent_letters(c: u16, unicode: bool, one_byte_subject: bool) -> Vec<u16> {
+    letters(c, unicode, one_byte_subject).to_vec()
+}
+
+/// The most code units that match one another under `i`: U+0398, U+03B8, U+03D1 and U+03F4, for one.
+/// (A test asks for every code unit.)
+const MAX_LETTERS: usize = 4;
+
+/// The code units of [`letters`], in place: the compiler asks for every character of a text many
+/// times.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Letters {
+    units: [u16; MAX_LETTERS],
+    len: u8,
+}
+
+impl Letters {
+    #[inline]
+    fn push(&mut self, c: u16) {
+        self.units[usize::from(self.len)] = c;
+        self.len += 1;
+    }
+}
+
+impl std::ops::Deref for Letters {
+    type Target = [u16];
+
+    #[inline]
+    fn deref(&self) -> &[u16] {
+        &self.units[..usize::from(self.len)]
+    }
+}
+
+/// [`case_independent_letters`] with no list on the heap.
+#[inline]
+pub(crate) fn letters(c: u16, unicode: bool, one_byte_subject: bool) -> Letters {
     const MAX_ASCII: u16 = 0x7f;
     // In Latin-1 subjects, Unicode-only ASCII fold targets (U+017F for 's'/'S', U+212A for
     // 'k'/'K') are above U+00FF and filtered out, so ASCII folds identically in both modes.
     if (!unicode || one_byte_subject) && c <= MAX_ASCII {
+        let mut out = Letters::default();
         let upper = c & !0x20;
         if (u16::from(b'A')..=u16::from(b'Z')).contains(&upper) {
-            return vec![upper, upper | 0x20];
+            out.push(upper);
+            out.push(upper | 0x20);
+        } else {
+            out.push(c);
         }
-        return vec![c];
+        return out;
     }
+    letters_in_tables(c, unicode, one_byte_subject)
+}
+
+fn letters_in_tables(c: u16, unicode: bool, one_byte_subject: bool) -> Letters {
     let mut set = vec![CharacterRange::singleton(u32::from(c))];
     close_over(
         &mut set,
@@ -197,7 +240,7 @@ pub fn case_independent_letters(c: u16, unicode: bool, one_byte_subject: bool) -
             Mode::NonUnicode
         },
     );
-    let mut out = Vec::new();
+    let mut out = Letters::default();
     for r in set {
         for cu in r.from()..=r.to() {
             if one_byte_subject && cu > 0xff {

@@ -57,7 +57,11 @@
 //   well-formed, as node makes them from UTF-8), so invalidURLFromBinding() below makes that
 //   error here, after the call (n.pathToFileURL gives undefined for a path that does not parse
 //   and false for a UNC host that does not: node's error has the host as base only then; and
-//   invalidURLOfGetOrigin() for n.getOrigin). `n` also holds n.inspect, the builtin of
+//   invalidURLOfGetOrigin() for n.getOrigin). 3 more host functions do string steps in one call
+//   (web/url_params.rs): n.parseParams(qs) is parseParams for a string that is ASCII or has no
+//   '+' and no '%' (undefined for the others: its steps are below), n.slice(v, from, to) is
+//   String.prototype.slice.call(v, from, to), and n.toUSVString(s) is String.prototype.toWellFormed.
+//   `n` also holds n.inspect, the builtin of
 //   util.inspect (node/util.rs; node: require('internal/util/inspect').inspect), n.resolvePosix
 //   and n.resolveWin32, the builtins of path.posix.resolve and path.win32.resolve
 //   (node/path.rs; node: require('path')), and n.platform, node's process.platform (node:
@@ -1469,7 +1473,7 @@
     let endsAt = st.href.length;
     if (st.hasHash) endsAt = st.hash_start;
     if (endsAt - st.search_start <= 1) return '';
-    return call(StringPrototypeSlice, st.href, st.search_start, endsAt);
+    return n.slice(st.href, st.search_start, endsAt);
   }
 
   function getSearchFromParams(st) {
@@ -1633,12 +1637,13 @@
 
         // readonly
         get origin() {
-          const protocol = call(StringPrototypeSlice, this.#context.href, 0, this.#context.protocol_end);
+          const st = this.#context;
+          const protocol = n.slice(st.href, 0, st.protocol_end);
 
           // node: "Check if scheme_type is not `NOT_SPECIAL`"
-          if (this.#context.scheme_type !== 1) {
+          if (st.scheme_type !== 1) {
             // node: "Check if scheme_type is `FILE`"
-            if (this.#context.scheme_type === 6) {
+            if (st.scheme_type === 6) {
               return 'null';
             }
             return `${protocol}//${this.host}`;
@@ -1664,7 +1669,8 @@
         },
 
         get protocol() {
-          return call(StringPrototypeSlice, this.#context.href, 0, this.#context.protocol_end);
+          const st = this.#context;
+          return n.slice(st.href, 0, st.protocol_end);
         },
 
         set protocol(value) {
@@ -1676,8 +1682,9 @@
         },
 
         get username() {
-          if (this.#context.protocol_end + 2 < this.#context.username_end) {
-            return call(StringPrototypeSlice, this.#context.href, this.#context.protocol_end + 2, this.#context.username_end);
+          const st = this.#context;
+          if (st.protocol_end + 2 < st.username_end) {
+            return n.slice(st.href, st.protocol_end + 2, st.username_end);
           }
           return '';
         },
@@ -1691,8 +1698,9 @@
         },
 
         get password() {
-          if (this.#context.host_start - this.#context.username_end > 0) {
-            return call(StringPrototypeSlice, this.#context.href, this.#context.username_end + 1, this.#context.host_start);
+          const st = this.#context;
+          if (st.host_start - st.username_end > 0) {
+            return n.slice(st.href, st.username_end + 1, st.host_start);
           }
           return '';
         },
@@ -1706,16 +1714,17 @@
         },
 
         get host() {
-          let startsAt = this.#context.host_start;
-          if (this.#context.href[startsAt] === '@') {
+          const st = this.#context;
+          let startsAt = st.host_start;
+          if (st.href[startsAt] === '@') {
             startsAt++;
           }
           // node: "If we have an empty host, then the space between components.host_end and
           // components.pathname_start may be occupied by /."
-          if (startsAt === this.#context.host_end) {
+          if (startsAt === st.host_end) {
             return '';
           }
-          return call(StringPrototypeSlice, this.#context.href, startsAt, this.#context.pathname_start);
+          return n.slice(st.href, startsAt, st.pathname_start);
         },
 
         set host(value) {
@@ -1727,12 +1736,13 @@
         },
 
         get hostname() {
-          let startsAt = this.#context.host_start;
+          const st = this.#context;
+          let startsAt = st.host_start;
           // node: "host_start might be "@" if the URL has credentials"
-          if (this.#context.href[startsAt] === '@') {
+          if (st.href[startsAt] === '@') {
             startsAt++;
           }
-          return call(StringPrototypeSlice, this.#context.href, startsAt, this.#context.host_end);
+          return n.slice(st.href, startsAt, st.host_end);
         },
 
         set hostname(value) {
@@ -1744,8 +1754,9 @@
         },
 
         get port() {
-          if (this.#context.hasPort) {
-            return `${this.#context.port}`;
+          const st = this.#context;
+          if (st.hasPort) {
+            return `${st.port}`;
           }
           return '';
         },
@@ -1759,13 +1770,14 @@
         },
 
         get pathname() {
+          const st = this.#context;
           let endsAt;
-          if (this.#context.hasSearch) {
-            endsAt = this.#context.search_start;
-          } else if (this.#context.hasHash) {
-            endsAt = this.#context.hash_start;
+          if (st.hasSearch) {
+            endsAt = st.search_start;
+          } else if (st.hasHash) {
+            endsAt = st.hash_start;
           }
-          return call(StringPrototypeSlice, this.#context.href, this.#context.pathname_start, endsAt);
+          return n.slice(st.href, st.pathname_start, endsAt);
         },
 
         set pathname(value) {
@@ -1815,10 +1827,11 @@
         },
 
         get hash() {
-          if (!this.#context.hasHash || (this.#context.href.length - this.#context.hash_start <= 1)) {
+          const st = this.#context;
+          if (!st.hasHash || (st.href.length - st.hash_start <= 1)) {
             return '';
           }
-          return call(StringPrototypeSlice, this.#context.href, this.#context.hash_start);
+          return n.slice(st.href, st.hash_start);
         },
 
         set hash(value) {
@@ -1951,9 +1964,7 @@
   });
 
   function toUSVString(value) {
-    return typeof value === 'string' ?
-      call(StringPrototypeToWellFormed, value) :
-      call(StringPrototypeToWellFormed, `${value}`);
+    return n.toUSVString(typeof value === 'string' ? value : `${value}`);
   }
 
   function unescapeFormComponent(s) {
@@ -2001,6 +2012,9 @@
   // application/x-www-form-urlencoded parser
   // Ref: https://url.spec.whatwg.org/#concept-urlencoded-parser
   function parseParams(qs) {
+    const list = n.parseParams(qs);
+    if (list !== undefined) return list;
+    // A string that is not ASCII, with a '+' or a '%'.
     const len = qs.length;
     let i = qs[0] === '?' ? 1 : 0;
     if (i >= len) {

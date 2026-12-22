@@ -18,7 +18,7 @@
 //! - `domain_*`: `n.domainToASCII` and `n.domainToUnicode` (node's hostname setter on `ws://x`).
 //! - `origin_*`: `n.getOrigin`.
 //! - `node_url_*`: the `node:url` object of the record, and a broken record.
-//! - R39 ticket A-1: the host object keeps its 10 functions in both builds; the default build
+//! - R39 ticket A-1: the host object keeps its 13 functions in both builds; the default build
 //!   has no global `ep9UrlBench`; with the cargo feature `url-bench`, `mod bench` tests its 4
 //!   steps (`bench.rs`) against `n.parse`.
 //! - R39 ticket A-3 P0: the 9 numbers on each holder form (the Set of each index in order with
@@ -665,16 +665,16 @@ fn node_url_object_and_a_broken_record() {
 }
 
 #[test]
-fn the_host_object_has_its_10_functions_and_platform() {
+fn the_host_object_has_its_13_functions_and_platform() {
     // The URL table does not change with the url-bench feature (R39 ticket A-1): the host object
-    // `n` of lib/url.js has the 10 functions of `TABLE` and `platform`, in both builds.
+    // `n` of lib/url.js has the 13 functions of `TABLE` and `platform`, in both builds.
     with_n(|cx, _k, n| {
         let names = eval(cx, "(o) => Object.getOwnPropertyNames(o).sort().join()")?;
         let names = cx.call(names, Local::undefined(), &[n.into()])?;
         assert_eq!(
             text(cx, names)?,
-            "canParse,domainToASCII,domainToUnicode,getOrigin,inspect,parse,pathToFileURL,\
-             platform,resolvePosix,resolveWin32,update"
+            "canParse,domainToASCII,domainToUnicode,getOrigin,inspect,parse,parseParams,\
+             pathToFileURL,platform,resolvePosix,resolveWin32,slice,toUSVString,update"
         );
         Ok(())
     });
