@@ -2,7 +2,7 @@
 
 use super::lex::T;
 use super::names::ARGUMENTS as ARGUMENTS_NAME;
-use super::{ARGUMENTS, Context, FnFacts, Gram, Label, NameId, Parser, Reason};
+use super::{ClassNode, Context, Gram, LATER, Label, NameId, Parser, Reason};
 
 /// Where a declaration stands.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -36,6 +36,10 @@ pub(super) enum Accessor {
 
 /// The form of a function that is no arrow function.
 pub(super) struct Shape {
+    /// Its first byte ([`super::Node::start`]).
+    pub(super) start: u32,
+    /// The pass is for the compile of this function alone ([`Parser::goal`]).
+    pub(super) goal: bool,
     pub(super) generator: bool,
     pub(super) accessor: Accessor,
     /// A method, an accessor or a constructor: `super.x`, and no parameter twice.
@@ -44,8 +48,8 @@ pub(super) struct Shape {
     pub(super) derived_constructor: bool,
     /// The name of a function expression.
     pub(super) own_name: Option<NameId>,
-    /// Its body is not skipped ([`super::Recognized::eager`]).
-    pub(super) eager: bool,
+    /// It is probably called at once ([`super::Recognized::eager`]).
+    pub(super) hinted: bool,
 }
 
 /// What a later `"use strict"` needs to know of a parameter list.
@@ -567,6 +571,7 @@ impl Parser<'_> {
     }
 
     fn function_declaration(&mut self, place: Place) -> Gram {
+        let start = self.lx.start;
         self.lx.next();
         let generator = self.star();
         if self.lx.kind != T::Ident {
@@ -579,17 +584,21 @@ impl Parser<'_> {
         };
         self.binding_name(kind)?;
         self.function(Shape {
+            start,
+            goal: start == self.goal,
             generator,
             accessor: Accessor::No,
             method: false,
             derived_constructor: false,
             own_name: None,
-            eager: false,
-        })
+            hinted: false,
+        })?;
+        Ok(())
     }
 
     pub(super) fn function_expression(&mut self) -> Gram {
-        let eager = self.is_eager(self.lx.start);
+        let start = self.lx.start;
+        let (hinted, goal) = (start == self.hint, start == self.goal);
         self.lx.next();
         let generator = self.star();
         let mut own_name = None;
@@ -598,18 +607,20 @@ impl Parser<'_> {
             if id <= ARGUMENTS_NAME {
                 return self.fail(Reason::EvalOrArguments);
             }
-            own_name = Some(id);
+            own_name = (!goal || !self.declaration).then_some(id);
             self.lx.next();
         }
         self.function(Shape {
+            start,
+            goal,
             generator,
             accessor: Accessor::No,
             method: false,
             derived_constructor: false,
             own_name,
-            eager,
+            hinted,
         })?;
-        self.hinted = eager;
+        self.hinted = hinted;
         Ok(())
     }
 
@@ -621,9 +632,13 @@ impl Parser<'_> {
         star
     }
 
-    /// The parameters and the body of a function that is no arrow function, from its `(` on.
-    pub(super) fn function(&mut self, shape: Shape) -> Gram {
+    /// The parameters and the body of a function that is no arrow function, from its `(` on. Gives
+    /// its node.
+    pub(super) fn function(&mut self, shape: Shape) -> Gram<u32> {
         let around = self.cx;
+        let cold = self.cold(shape.start, shape.hinted);
+        let root = self.root(cold, shape.goal);
+        let stub = root != LATER && cold != root;
         self.cx = Context {
             strict: around.strict,
             // A `yield` in the parameters is an error, also in those of a generator.
@@ -634,9 +649,11 @@ impl Parser<'_> {
             super_call: shape.derived_constructor,
             in_loop: false,
             in_switch: false,
-            compiled: shape.eager,
+            cold,
+            root,
             labels: self.labels.len() as u32,
             uses: 0,
+            placed: 0,
         };
         let f = self.names.open_function(shape.own_name);
         let list = self.parameters()?;
@@ -652,34 +669,19 @@ impl Parser<'_> {
         // The facts are of the body alone: oxc reads the parameters.
         self.cx.uses = 0;
         self.cx.generator = shape.generator;
-        let skipped = !self.skipping && !shape.eager;
-        self.skipping |= skipped;
-        let body_open = self.lx.start;
-        if shape.eager {
-            self.eager.push(body_open);
+        if stub {
+            self.cx.root = LATER;
         }
+        let node = self.open_node(shape.start, self.lx.start, false);
+        self.nodes[node as usize].placed = around.placed > shape.start;
         self.expect(T::LBrace)?;
-        let keep_to = self.function_statements(list.simple, list.repeats)?;
-        let body_close = self.lx.start;
-        let from = self.free.len() as u32;
-        let free = if skipped { Some(&mut self.free) } else { None };
-        let closed = self.names.close_function(f, false, free);
-        if self.named(closed)? {
-            self.cx.uses |= ARGUMENTS;
+        if let Some(keep_to) = self.function_statements(list.simple, list.repeats)? {
+            self.nodes[node as usize].keep_to = keep_to;
         }
-        if skipped {
-            self.skipping = false;
-            self.functions.push(FnFacts {
-                body_open,
-                body_close,
-                keep_to: keep_to.unwrap_or(body_open + 1),
-                uses: self.cx.uses,
-                free: from..self.free.len() as u32,
-            });
-        }
+        self.close_node(node, f, self.lx.end(), stub || shape.goal)?;
         self.cx = around;
         self.lx.next();
-        Ok(())
+        Ok(node)
     }
 
     /// The directives and statements of a function body, up to its `}`. With a `"use strict"`
@@ -700,7 +702,7 @@ impl Parser<'_> {
     pub(super) fn class(&mut self, declaration: bool) -> Gram {
         let around_step = self.enter()?;
         let strict = core::mem::replace(&mut self.cx.strict, true);
-        let eager = self.lx.start < self.goal;
+        let start = self.lx.start;
         self.lx.next();
         let mut name = None;
         if self.lx.kind == T::Ident {
@@ -725,14 +727,20 @@ impl Parser<'_> {
             self.value(e)?;
         }
         self.expect(T::LBrace)?;
-        let mut constructor = false;
+        let mut constructor = None;
         while self.lx.kind != T::RBrace {
             if self.lx.kind == T::Semi {
                 self.lx.next();
             } else {
-                self.class_element(derived, eager, &mut constructor)?;
+                self.class_element(derived, start == self.goal, &mut constructor)?;
             }
         }
+        self.classes.push(ClassNode {
+            start,
+            end: self.lx.end(),
+            constructor,
+            placed: self.cx.placed > start,
+        });
         let closed = self.names.close(around);
         self.named(closed)?;
         self.cx.strict = strict;
@@ -740,9 +748,10 @@ impl Parser<'_> {
         self.leave(around_step)
     }
 
-    /// A method, an accessor or the constructor of a class.
-    /// `eager`: the constructor has an eager body.
-    fn class_element(&mut self, derived: bool, eager: bool, constructor: &mut bool) -> Gram {
+    /// A method, an accessor or the constructor of a class. `goal`: the pass is for the compile of
+    /// that constructor. `constructor`: its node.
+    fn class_element(&mut self, derived: bool, goal: bool, constructor: &mut Option<u32>) -> Gram {
+        let mut start = self.lx.start;
         let mut is_static = false;
         // The word that is the name of the element after all: `static() {}`, `get() {}`.
         let mut named = false;
@@ -751,7 +760,7 @@ impl Parser<'_> {
             match self.lx.kind {
                 T::LParen => named = true,
                 T::LBrace => return self.fail(Reason::StaticBlock),
-                _ => is_static = true,
+                _ => (is_static, start) = (true, self.lx.start),
             }
         }
         let mut accessor = Accessor::No;
@@ -801,17 +810,23 @@ impl Parser<'_> {
         }
         if is_constructor {
             let plain = accessor == Accessor::No && !generator;
-            if !plain || core::mem::replace(constructor, true) {
+            if !plain || constructor.is_some() {
                 return self.fail(Reason::ClassElement);
             }
         }
-        self.function(Shape {
+        let node = self.function(Shape {
+            start,
+            goal: start == self.goal || (goal && is_constructor),
             generator,
             accessor,
             method: true,
             derived_constructor: is_constructor && derived,
             own_name: None,
-            eager: is_constructor && eager,
-        })
+            hinted: false,
+        })?;
+        if is_constructor {
+            *constructor = Some(node);
+        }
+        Ok(())
     }
 }

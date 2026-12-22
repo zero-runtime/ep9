@@ -38,9 +38,9 @@
 use std::collections::VecDeque;
 
 use ep9_bytecode::{
-    BLANK_NAME, CodeKind, CompiledUnit, Constant, FunctionBuilder, FunctionCode, FunctionId,
-    FunctionMeta, Instructions, Opcode, OpcodeFlags, RuntimeId, ScopeId, StringId, UnitBuilder,
-    UnitString, VariableMode, VerifiedUnit, is_stub,
+    BLANK_NAME, CodeKind, CompiledUnit, Constant, FunctionCode, FunctionId, FunctionMeta,
+    Instructions, Opcode, OpcodeFlags, RuntimeId, ScopeId, StringId, UnitBuilder, UnitString,
+    VariableMode, VerifiedUnit, is_stub,
 };
 
 use super::regopt::Scratch;
@@ -208,28 +208,17 @@ fn then_stubs<'a>(
             jobs.extend(children);
             code
         } else {
-            stub(job_meta(cx, &job), &notes.for_function(sa, id))?
+            FunctionCode::stub(job_meta(cx, &job), &notes.for_function(sa, id))
         };
         unit.set_function(FunctionId(id.0), code);
     }
     for (i, d) in done.iter_mut().enumerate() {
         if !std::mem::replace(d, true) {
             let meta = function_meta(cx, &sa.functions()[i], None, None);
-            unit.set_function(FunctionId(i as u32), stub(meta, &[])?);
+            unit.set_function(FunctionId(i as u32), FunctionCode::stub(meta, &[]));
         }
     }
     Ok(())
-}
-
-/// The stub of a function that the unit does not compile (L2): `LdaUndefined; Throw`.
-fn stub(meta: FunctionMeta, notes: &[f64]) -> Result<FunctionCode, CodegenError> {
-    let mut b = FunctionBuilder::new(meta);
-    for &note in notes {
-        b.number_constant(note);
-    }
-    b.lda_undefined();
-    b.throw();
-    b.finish().map_err(build_error)
 }
 
 /// The notes of the stubs of a unit (L8): what a compile of the function alone (`one.rs`) needs
@@ -399,7 +388,7 @@ pub(crate) fn generate_one(
     super::add_scopes(&mut unit, sa, code, one.around);
     cx.scratch.set(Some(one.scratch.for_unit(&mut unit)));
     let entry = FunctionMeta::entry(code, one.strict, unit.source_len());
-    unit.set_function(FunctionId(0), stub(entry, &[])?);
+    unit.set_function(FunctionId(0), FunctionCode::stub(entry, &[]));
     let mut done = vec![false; sa.functions().len()];
     done[0] = true;
     let (id, code, jobs) = gen_with_meta(&cx, parsed, one.job, meta).map_err(|e| *e)?;

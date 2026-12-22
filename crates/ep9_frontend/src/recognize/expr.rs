@@ -289,6 +289,7 @@ impl Parser<'_> {
                 return self.fail(Reason::NewTarget);
             }
             self.cx.uses |= NEW_TARGET;
+            self.cx.placed = self.lx.start;
             self.lx.next();
             self.leave(around)?;
             return Ok(0);
@@ -318,6 +319,7 @@ impl Parser<'_> {
 
     /// `super.x`, `super[x]`, or (`may_call`) `super(..)`.
     fn super_expression(&mut self, may_call: bool) -> Gram<Ex> {
+        self.cx.placed = self.lx.start;
         self.lx.next();
         match self.lx.kind {
             T::Dot | T::LBracket if self.cx.super_property => {
@@ -601,16 +603,20 @@ impl Parser<'_> {
     /// The parameters and the body of a method of an object literal.
     fn method(&mut self, start: u32, generator: bool, accessor: Accessor) -> Gram {
         self.function(Shape {
+            start,
+            goal: start == self.goal,
             generator,
             accessor,
             method: true,
             derived_constructor: false,
             own_name: None,
-            eager: start < self.goal,
-        })
+            hinted: false,
+        })?;
+        Ok(())
     }
 
     fn yield_expression(&mut self, no_in: bool) -> Gram<Ex> {
+        self.cx.placed = self.lx.start;
         self.lx.next();
         if self.lx.nl
             || matches!(
@@ -638,37 +644,36 @@ impl Parser<'_> {
     fn arrow_of_one(&mut self, no_in: bool) -> Gram<Ex> {
         let around = self.cx;
         let f = self.names.open_function(None);
-        self.arrow_context();
+        let node = self.arrow_context();
         let id = self.intern()?;
         if id <= ARGUMENTS_NAME {
             return self.fail(Reason::EvalOrArguments);
         }
         self.names.declare_parameter(id);
         self.lx.next();
-        self.arrow_body(around, f, true, no_in)
+        self.arrow_body(node, around, f, true, no_in)
     }
 
     /// `(..) => ..`.
     fn arrow_of_list(&mut self, no_in: bool) -> Gram<Ex> {
         let around = self.cx;
         let f = self.names.open_function(None);
-        self.arrow_context();
+        let node = self.arrow_context();
         let list = self.parameters()?;
         if list.repeats {
             return self.fail(Reason::Parameters);
         }
-        self.arrow_body(around, f, list.simple, no_in)
+        self.arrow_body(node, around, f, list.simple, no_in)
     }
 
     /// An arrow function keeps `this`, `super`, `new.target` and `arguments` of the function
-    /// around it.
-    fn arrow_context(&mut self) {
-        let eager = self.is_eager(self.lx.start);
-        if eager {
-            self.eager.push(self.lx.start);
-        }
+    /// around it. Gives its node.
+    fn arrow_context(&mut self) -> u32 {
+        let start = self.lx.start;
+        let cold = self.cold(start, start == self.hint);
         self.cx = Context {
-            compiled: eager,
+            cold,
+            root: self.root(cold, start == self.goal),
             generator: false,
             returns: true,
             in_loop: false,
@@ -676,10 +681,12 @@ impl Parser<'_> {
             labels: self.labels.len() as u32,
             ..self.cx
         };
+        self.open_node(start, start, true)
     }
 
     fn arrow_body(
         &mut self,
+        node: u32,
         around: Context,
         f: super::names::Function,
         simple: bool,
@@ -697,10 +704,12 @@ impl Parser<'_> {
         } else {
             self.assign(no_in)?;
         }
-        let closed = self.names.close_function(f, true, None);
-        self.named(closed)?;
+        // The code around an arrow function compiles it, so only its own compile needs its names.
+        let needed = self.nodes[node as usize].start == self.goal;
+        self.close_node(node, f, self.lx.prev_end, needed)?;
         self.cx = Context {
             uses: self.cx.uses,
+            placed: self.cx.placed,
             ..around
         };
         Ok(0)
