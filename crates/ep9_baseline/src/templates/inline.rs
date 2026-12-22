@@ -10,12 +10,15 @@
 //! | `SwitchOnSmi`, `SwitchOnGeneratorState` | direct-branch decision tree (`templates/switch.rs`, up to 256 entries) | `step1` |
 //! | `Add`, `AddSmi`, `Inc`, `Sub`, `SubSmi`, `Dec` | int32 add or subtract with the overflow test | `family_number` |
 //! | `Add`, `Sub`, `Mul`, `Div` and the compares on other numbers, `Mul` on 2 int32, `x == null` | `templates/number.rs` | `family_number` |
-//! | `BitwiseOr`, `BitwiseXor`, `BitwiseAnd`, their Smi forms, `BitwiseNot` | 1 logic operation on 2 int32 | `family_number` |
-//! | `ShiftLeftSmi`, `ShiftRightSmi`, `ShiftRightLogicalSmi` | int32 shift by the count modulo 32; a `>>> 0` of a negative value misses (the result is no int32) | `family_number` |
+//! | `BitwiseOr`, `BitwiseXor`, `BitwiseAnd`, their Smi forms, `BitwiseNot` | 1 logic operation on 2 int32; the ToInt32 of a double first (`templates/shared.rs`) | `family_number` |
+//! | `ShiftLeftSmi`, `ShiftRightSmi`, `ShiftRightLogicalSmi` | int32 shift by the count modulo 32 (`<<` and `>>`: the ToInt32 of a double first); a `>>> 0` of a negative value misses (the result is no int32) | `family_number` |
+//! | `ShiftLeft`, `ShiftRight`, `ShiftRightLogical` | the same for 2 int32; a `>>>` whose result is no int32 misses | `family_number` |
+//! | `MulSmi`, `Negate` | the product with the constant, with -1 (`templates/number.rs`) | `family_number` |
+//! | `TestInstanceOf` | the cached hit (`templates/shared.rs`) | `step1` |
 //! | `TestLessThan`, `TestGreaterThan`, `TestLessThanOrEqual`, `TestGreaterThanOrEqual`, `TestEqual`, `TestEqualStrict` | int32 compare | `family_number` |
 //! | `LdaConstant`, the context loads, `LogicalNot`, `TestNull`, .. , `ToNumeric` | `templates/value.rs` | by opcode |
-//! | `GetNamedProperty`, `GetNamedPropertyStar` | a data field of the object or of a prototype (`templates/ic.rs`) | `family_access` |
-//! | `SetNamedProperty`, `DefineNamedOwnProperty` | an existing data field of the object (`templates/store.rs`) | `family_access` |
+//! | `GetNamedProperty`, `GetNamedPropertyStar` | a data field of the object or of a prototype, a missing property (`templates/ic.rs`) | `family_access` |
+//! | `SetNamedProperty`, `DefineNamedOwnProperty` | an existing data field of the object, or a new one (`templates/store.rs`) | `family_access` |
 //! | `LdaGlobal`, `LdaGlobalInsideTypeof` | a field of the global object or a lexical binding (`templates/ic.rs`) | `family_access` |
 //! | `GetKeyedProperty`, `SetKeyedProperty` | a present element of an Array (`templates/elements.rs`) | `step1` |
 //!
@@ -39,10 +42,11 @@
 use ep9_bytecode::{Instruction, Opcode, decode_at};
 use ep9_masm::Label;
 
-use super::number::NumberOp;
+use super::number::{Lhs, NumberOp};
+use super::shared::Near;
 use super::{Cold, Emitter};
 use crate::classes::Miss;
-use crate::ops::{Base, Bit, Cc, FOp, R};
+use crate::ops::{Base, Bit, Cc, FOp, R, ShiftOp};
 use crate::request::Refusal;
 
 impl Emitter<'_, '_> {
@@ -166,6 +170,8 @@ impl Emitter<'_, '_> {
             O::Sub => self.number_arith(insn, miss, FOp::Sub)?,
             O::Mul => self.number_arith(insn, miss, FOp::Mul)?,
             O::Div => self.number_arith(insn, miss, FOp::Div)?,
+            O::Negate => self.product(insn, miss, -1)?,
+            O::MulSmi => self.product(insn, miss, insn.operand(0) as i32)?,
             O::AddSmi | O::Inc | O::SubSmi | O::Dec => {
                 let miss = self.int32_acc(miss, insn)?;
                 let imm = match insn.opcode {
@@ -179,7 +185,7 @@ impl Emitter<'_, '_> {
                 self.ops.add32_imm_ovf(R::Acc, R::Acc, imm, tag, miss)?;
             }
             O::BitwiseOr | O::BitwiseXor | O::BitwiseAnd => {
-                self.int32_pair(miss, insn)?;
+                self.int32_operands(miss, insn, true)?;
                 let op = match insn.opcode {
                     O::BitwiseOr => Bit::Or,
                     O::BitwiseXor => Bit::Xor,
@@ -188,7 +194,7 @@ impl Emitter<'_, '_> {
                 self.ops.bit32(op, R::Acc, R::T0, R::Acc, tag)?;
             }
             O::BitwiseOrSmi | O::BitwiseXorSmi | O::BitwiseAndSmi | O::BitwiseNot => {
-                self.int32_acc(miss, insn)?;
+                self.int32_operands(miss, insn, false)?;
                 let (op, imm) = match insn.opcode {
                     O::BitwiseOrSmi => (Bit::Or, insn.operand(0) as i32),
                     O::BitwiseXorSmi => (Bit::Xor, insn.operand(0) as i32),
@@ -198,13 +204,30 @@ impl Emitter<'_, '_> {
                 self.ops.bit32_imm(op, R::Acc, R::Acc, imm, tag)?;
             }
             O::ShiftLeftSmi | O::ShiftRightSmi | O::ShiftRightLogicalSmi => {
-                let miss = self.int32_acc(miss, insn)?;
+                let miss = if insn.opcode == O::ShiftRightLogicalSmi {
+                    self.int32_acc(miss, insn)?
+                } else {
+                    self.int32_operands(miss, insn, false)?
+                };
                 let n = insn.operand(0) as u32 & 31;
                 match insn.opcode {
                     O::ShiftLeftSmi => self.ops.shl32_imm(R::Acc, R::Acc, n, tag)?,
                     O::ShiftRightSmi => self.ops.sar32_imm(R::Acc, R::Acc, n, tag)?,
                     _ => self.ops.shr32_imm(R::Acc, R::Acc, n, tag, miss)?,
                 }
+            }
+            O::ShiftLeft | O::ShiftRight | O::ShiftRightLogical => {
+                let miss = if insn.opcode == O::ShiftRightLogical {
+                    self.int32_pair(miss, insn)?
+                } else {
+                    self.int32_operands(miss, insn, true)?
+                };
+                let op = match insn.opcode {
+                    O::ShiftLeft => ShiftOp::Left,
+                    O::ShiftRight => ShiftOp::Right,
+                    _ => ShiftOp::RightLogical,
+                };
+                self.ops.shift32(op, R::Acc, R::T0, R::Acc, tag, miss)?;
             }
             O::TestLessThan
             | O::TestGreaterThan
@@ -219,7 +242,11 @@ impl Emitter<'_, '_> {
                     O::TestGreaterThanOrEqual => Cc::Ge,
                     _ => Cc::Eq,
                 };
-                self.number_pair(insn, miss, NumberOp::Compare { cc })?;
+                if cc == Cc::Eq && self.null_test(insn, miss)? {
+                    return Ok(());
+                }
+                let lhs = Lhs::Slot(self.slot(insn.operand(0)));
+                self.number_pair(insn, miss, lhs, NumberOp::Compare { cc })?;
                 self.ops.cmp32(R::T0, R::Acc)?;
                 self.bool_result(insn, cc)?;
             }
@@ -228,6 +255,7 @@ impl Emitter<'_, '_> {
             O::LdaGlobal | O::LdaGlobalInsideTypeof => self.global_load(insn, miss)?,
             O::GetKeyedProperty => self.keyed_load(insn, miss)?,
             O::SetKeyedProperty => self.keyed_store(insn, miss)?,
+            O::TestInstanceOf => self.instance_of(insn, miss)?,
             O::SwitchOnSmi => self.switch_on_smi(insn)?,
             O::SwitchOnGeneratorState => self.switch_on_generator_state(insn, miss)?,
             // Every other opcode of class I: a class table row with no template here is a
@@ -262,6 +290,37 @@ impl Emitter<'_, '_> {
         let s = self.slot(insn.operand(0));
         self.ops.ld_slot(R::T0, s)?;
         self.ops.is_int32_pair(R::T0, R::Acc, tag, miss)?;
+        Ok(miss)
+    }
+
+    /// T0 = the left operand with `pair`; each operand (the accumulator is the other one) is an
+    /// int32, or a double whose ToInt32 the shared routine puts in its place. For a bit operator
+    /// that has no miss after these tests: a miss after them would see the converted operand.
+    fn int32_operands(
+        &mut self,
+        miss: Miss,
+        insn: &Instruction<'_>,
+        pair: bool,
+    ) -> Result<Label, Refusal> {
+        let entry = self.miss_entry(miss, insn)?;
+        let (miss, go) = (self.new_label(), self.new_label());
+        let hints = self.hint_word(insn)?.map(|w| (R::T1, w));
+        let other = if hints.is_some() {
+            let to = Near::Int32 { pair };
+            self.near_stub(insn.offset, None, hints, to, go, None)
+        } else {
+            miss
+        };
+        self.miss_at(miss, entry, insn)?;
+        let tag = self.req.layout.values.int32_tag;
+        if pair {
+            let s = self.slot(insn.operand(0));
+            self.ops.ld_slot(R::T0, s)?;
+            self.ops.is_int32_pair(R::T0, R::Acc, tag, other)?;
+        } else {
+            self.ops.is_int32(R::Acc, tag, other)?;
+        }
+        self.ops.bind(go)?;
         Ok(miss)
     }
 
@@ -399,6 +458,12 @@ pub(crate) const TEMPLATED: &[Opcode] = &[
     Opcode::TestReferenceEqual,
     Opcode::TestTypeOf,
     Opcode::JumpIfJSReceiver,
+    Opcode::ShiftLeft,
+    Opcode::ShiftRight,
+    Opcode::ShiftRightLogical,
+    Opcode::Negate,
+    Opcode::MulSmi,
+    Opcode::TestInstanceOf,
 ];
 
 #[cfg(test)]

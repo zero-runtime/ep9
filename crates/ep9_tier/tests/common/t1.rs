@@ -62,6 +62,11 @@ pub struct Plan {
     pub count: bool,
     /// The control form of the code (default: form N). Windows makes form N for either.
     pub control: Control,
+    /// Another number of the sites with an inline path (`IcFacts::sites_max`): the named accesses
+    /// after them are the call of the shared routine.
+    pub sites_max: Option<u32>,
+    /// Another number of the sites with a cold block of their own (`SharedFacts::own_sites`).
+    pub own_sites: Option<u32>,
 }
 
 impl Default for Plan {
@@ -78,6 +83,8 @@ impl Default for Plan {
             drop_barrier: false,
             count: true,
             control: Control::Nested,
+            sites_max: None,
+            own_sites: None,
         }
     }
 }
@@ -129,6 +136,9 @@ pub static HOOKS: TierHooks = TierHooks {
 /// The limits of the library producer (`src/t1.rs`).
 const IC_CELL_MAX: u32 = (8 * 4095 - l::FEEDBACK_SLOTS) / 8;
 const IC_SITES_MAX: u32 = 256;
+/// The sites of 1 kind of a function with a cold block of their own (`SharedFacts::own_sites`): a
+/// tuning number.
+const OWN_SITES: u32 = 16;
 
 /// The VM layout of this build (the facts the translator bakes in).
 pub fn layout() -> VmLayout {
@@ -282,6 +292,47 @@ pub fn layout() -> VmLayout {
             environment: l::MODULE_ENVIRONMENT,
             env_cells: l::MODULE_ENV_CELLS,
         },
+        shared: ep9_baseline::SharedFacts {
+            own_sites: OWN_SITES,
+            kind_poly: l::KIND_POLY_IC,
+            missing: l::IC_HANDLER_MISSING as u32,
+            add: l::IC_HANDLER_ADD as u32,
+            slots_capacity: l::SLOTS_CAPACITY,
+            slots_data: l::SLOTS_DATA,
+            last_field: ep9_baseline::ops::LastField {
+                counts: l::SHAPE_COUNTS,
+                count_mask: l::SHAPE_COUNT_MASK,
+                descriptors: l::SHAPE_DESCRIPTORS,
+                entry_shift: l::DESCRIPTOR_SIZE_LOG2,
+                last: l::DESCRIPTORS_DETAILS - (1 << l::DESCRIPTOR_SIZE_LOG2),
+                rep_shift: l::DETAILS_REP_SHIFT,
+                set_shift: 16,
+            },
+            reps: ep9_baseline::RepSets {
+                int32: l::REPS_INT32,
+                number: l::REPS_NUMBER,
+                heap: l::REPS_HEAP,
+            },
+            shape_cage: l::SHAPE_CAGE_ALIGN,
+            shape_flags: l::SHAPE_FLAGS,
+            frozen_bit: l::SHAPE_FLAG_FROZEN.trailing_zeros(),
+            instance: ep9_baseline::InstanceFacts {
+                cell: l::INSTANCEOF_CELL,
+                shape: l::INSTANCEOF_SHAPE,
+                field: l::INSTANCEOF_FIELD,
+                function_fields: l::FUNCTION_FIELDS,
+                capacity_shift: l::SHAPE_CAPACITY_SHIFT,
+                capacity_bits: l::SHAPE_CAPACITY_BITS,
+                shape_proto: l::SHAPE_PROTO,
+                kind_proxy: l::KIND_PROXY,
+            },
+            string: ep9_baseline::StringFacts {
+                flags_word: l::FLAGS_BYTE & !3,
+                atom_bit: 8 * (l::FLAGS_BYTE & 3) + l::FLAG_ATOM_BIT,
+                atom_hint: l::COMPARE_HINT_ATOM,
+                string_hint: l::COMPARE_HINT_STRING,
+            },
+        },
     }
 }
 
@@ -429,6 +480,8 @@ fn on_hot(cx: &mut TierCx<'_>, f: FunctionRef<'_>, _: HotReason) {
     if plan.flip_bool {
         std::mem::swap(&mut lay.values.true_, &mut lay.values.false_);
     }
+    lay.ic.sites_max = plan.sites_max.unwrap_or(lay.ic.sites_max);
+    lay.shared.own_sites = plan.own_sites.unwrap_or(lay.shared.own_sites);
     let control = control_here(plan.control);
     let req = CompileRequest {
         bytecode: f.bytecode(),

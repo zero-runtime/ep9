@@ -13,8 +13,8 @@ use ep9_masm::enc::x64::{
 use ep9_masm::{Arch, Assembler, Form, Label, Target};
 
 use super::{
-    Arg, Base, Bit, Cc, F, FOp, NumberBits, OpError, OpResult, Ops, PolyFacts, R, SmiField,
-    UnwindReg, UnwindRow, count32, small, top_run,
+    Arg, Base, Bit, Cc, F, FOp, LastField, NumberBits, OpError, OpResult, Ops, PolyFacts, R,
+    ShiftOp, SmiField, UnwindReg, UnwindRow, count32, small, top_run,
 };
 
 /// The isolate register.
@@ -40,6 +40,7 @@ const fn reg(r: R) -> Reg {
         R::T0 => R10,
         R::T1 => R8,
         R::T2 => R9,
+        R::T3 => RSI,
     }
 }
 
@@ -909,6 +910,149 @@ impl Ops for X64 {
     fn resume_direct_off(&self) -> u32 {
         // The marker 1, the pad 4, the record 14, the arguments 9 bytes.
         1 + 4 + 14 + 9
+    }
+
+    fn near_call(&mut self, l: Label) -> OpResult {
+        // The unwind rows of the text have rbp as their base, so the return address below rsp
+        // changes none of them.
+        let i = e::call_rel32(0)?;
+        let field = i.field().ok_or(OpError::Range)?;
+        self.asm
+            .x64(i.as_bytes(), field, Form::X64Rel32, Target::Local(l))?;
+        Ok(())
+    }
+
+    fn near_pad(&mut self) -> OpResult {
+        Ok(())
+    }
+
+    fn near_ret(&mut self, hit: bool) -> OpResult {
+        // The frame pointer is never 0.
+        self.put(if hit {
+            e::cmp_r32(RAX, RAX)
+        } else {
+            e::test(FP, FP)
+        });
+        self.put(e::ret());
+        Ok(())
+    }
+
+    fn st32(&mut self, src: R, base: R) -> OpResult {
+        let i = e::mov_store(Mem::new(reg(base), 0), reg(src));
+        let n = i.as_bytes().len();
+        let mut b = [0; 15];
+        b[..n].copy_from_slice(i.as_bytes());
+        // The same instruction without REX.W stores 32 bits.
+        debug_assert!(b[0] & 0xf8 == 0x48 && b[1] == 0x89);
+        b[0] &= !8;
+        self.asm.put(&b[..n]);
+        Ok(())
+    }
+
+    fn shape_of(&mut self, dst: R, object: R, cage: u64) -> OpResult {
+        debug_assert!(dst != object);
+        // The id has 32 bits, so it stays inside the cage.
+        if !cage.is_power_of_two() || cage < 1 << 32 {
+            return Err(OpError::Range);
+        }
+        let low = cage.trailing_zeros() as u8;
+        self.put(e::mov_rr(S0, reg(object)));
+        self.put_r(e::shr_ri(S0, low))?;
+        self.put_r(e::shl_ri(S0, low))?;
+        self.put(e::mov_load32(reg(dst), Mem::new(reg(object), 0)));
+        self.put(e::or(reg(dst), S0));
+        Ok(())
+    }
+
+    fn rep_in(&mut self, shape: R, set: R, d: LastField, miss: Label) -> OpResult {
+        let at = |n: u32| small(u64::from(n));
+        self.put(e::mov_load32(S0, Mem::new(reg(shape), at(d.counts)?)));
+        self.put(e::and_r32_ri(S0, at(d.count_mask)?));
+        self.put_r(e::shl_ri(S0, d.entry_shift as u8))?;
+        self.put(e::mov_load(S1, Mem::new(reg(shape), at(d.descriptors)?)));
+        let details = e::MemX {
+            base: S1,
+            index: S0,
+            shift: 0,
+            disp: at(d.last)?,
+        };
+        self.put_r(e::mov_load_x(S0, details))?;
+        self.put_r(e::shr_r32_ri(S0, d.rep_shift as u8))?;
+        self.put(e::and_r32_ri(S0, 7));
+        self.put(e::or_ri(S0, at(d.set_shift)?));
+        // The carry is the bit: no carry is "above or equal".
+        self.put(e::bt_r32(reg(set), S0));
+        self.jcc(Cc::Hs, miss)
+    }
+
+    fn has_room(
+        &mut self,
+        slots: R,
+        h: R,
+        f: SmiField,
+        capacity: u32,
+        data: u32,
+        miss: Label,
+    ) -> OpResult {
+        let m = Mem::new(reg(slots), small(u64::from(capacity))?);
+        self.put(e::mov_load32(S0, m));
+        self.put_r(e::shl_r32_ri(S0, 3))?;
+        self.put(e::add_r32_ri(S0, small(u64::from(data))?));
+        self.put(e::mov_r32(S1, reg(h)));
+        self.put_r(e::shr_r32_ri(S1, f.shift as u8))?;
+        self.put(e::cmp_r32(S1, S0));
+        self.jcc(Cc::Hs, miss)
+    }
+
+    fn bits32(&mut self, dst: R, src: R, from: u32, width: u32) -> OpResult {
+        if width == 0 || from + width > 32 {
+            return Err(OpError::Range);
+        }
+        self.put(e::mov_r32(reg(dst), reg(src)));
+        if from != 0 {
+            self.put_r(e::shr_r32_ri(reg(dst), from as u8))?;
+        }
+        if from + width < 32 {
+            self.put(e::and_r32_ri(reg(dst), small((1 << width) - 1)?));
+        }
+        Ok(())
+    }
+
+    fn shift32(&mut self, op: ShiftOp, dst: R, a: R, b: R, tag: u64, miss: Label) -> OpResult {
+        // `shl r11d, cl` and so on: S1 is rcx, and the CPU takes the count modulo 32.
+        debug_assert!(S0 == R11 && S1 == RCX);
+        self.put(e::mov_r32(S1, reg(b)));
+        self.put(e::mov_r32(S0, reg(a)));
+        self.asm.put(match op {
+            ShiftOp::Left => &[0x41, 0xd3, 0xe3],
+            ShiftOp::Right => &[0x41, 0xd3, 0xfb],
+            ShiftOp::RightLogical => &[0x41, 0xd3, 0xeb],
+        });
+        if op == ShiftOp::RightLogical {
+            self.put(e::test_r32(S0, S0));
+            self.jcc_raw(Cond::S, miss)?;
+        }
+        self.box_int32(dst, tag)
+    }
+
+    fn f_to_int32(&mut self, dst: R, f: F, tag: u64, miss: Label) -> OpResult {
+        // cvttsd2si r11, xmm: a double outside int64 and NaN give the least int64, the one value
+        // whose compare with 1 overflows.
+        self.asm.put(&[0xf2, 0x4c, 0x0f, 0x2c, 0xd8 | Self::low(f)]);
+        self.put(e::cmp_ri(S0, 1));
+        self.jcc_raw(Cond::O, miss)?;
+        self.put(e::mov_r32(S0, S0));
+        self.box_int32(dst, tag)
+    }
+}
+
+impl X64 {
+    /// The number of the register of `f`.
+    fn low(f: F) -> u8 {
+        match f {
+            F::F0 => 0,
+            F::F1 => 1,
+        }
     }
 }
 

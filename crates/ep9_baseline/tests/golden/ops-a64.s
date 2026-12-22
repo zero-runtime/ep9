@@ -538,3 +538,80 @@ sub x17, x17, #16
 cmp x17, #48
 b.hs .Lkind_outside
 .Lkind_outside:
+// op near_call
+adr x16, .Lnear_call
+blr x16
+.Lnear_call:
+// op near_pad
+bti c
+// op near_ret_hit
+cmp xzr, xzr
+ret
+// op near_ret_miss
+tst x26, x26
+ret
+// op st32
+str w13, [x9]
+// op shape_of
+ldr w11, [x9]
+and x17, x9, #0xfffffff000000000
+orr x11, x11, x17
+// op rep_in
+ldr x17, [x13, #48]
+and x17, x17, #0xfff
+ldr x12, [x13, #24]
+add x12, x12, x17, lsl #4
+ldr x17, [x12, #24]
+lsr w17, w17, #4
+and x17, x17, #7
+orr x17, x17, #16
+lsr w17, w11, w17
+tst x17, #1
+b.eq .Lrep_in
+.Lrep_in:
+// op has_room
+ldr x17, [x10, #8]
+lsl w17, w17, #3
+add x17, x17, #16
+lsr w12, w11, #4
+cmp w12, w17
+b.hs .Lhas_room
+.Lhas_room:
+// op bits32
+lsr w13, w11, #12
+and x13, x13, #0xff
+// op bits32_low
+lsr w11, w11, #0
+and x11, x11, #0xf
+// op bits32_top
+lsr w11, w10, #28
+// op shift32_left
+lsl w17, w9, w0
+orr x0, x17, #0xfffe000000000000
+// op shift32_right
+asr w17, w9, w0
+orr x0, x17, #0xfffe000000000000
+// op shift32_right_logical
+lsr w17, w9, w0
+tst x17, #0x80000000
+b.ne .Lshift32_right_logical
+orr x0, x17, #0xfffe000000000000
+.Lshift32_right_logical:
+// op f_to_int32
+fcvtzs x17, d0
+cmn x17, #1
+b.vs .Lf_to_int32
+cmp x17, #1
+b.vs .Lf_to_int32
+lsr w17, w17, #0
+orr x0, x17, #0xfffe000000000000
+.Lf_to_int32:
+// op f_to_int32_f1
+fcvtzs x17, d1
+cmn x17, #1
+b.vs .Lf_to_int32_f1
+cmp x17, #1
+b.vs .Lf_to_int32_f1
+lsr w17, w17, #0
+orr x9, x17, #0xfffe000000000000
+.Lf_to_int32_f1:

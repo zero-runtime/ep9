@@ -54,6 +54,9 @@ pub struct Share {
     /// The text bytes of each [`TextClass`]: in the instruction order, in the miss blocks, in
     /// the other cold blocks. The 3 columns of all classes add up to the text.
     pub text: [[u32; 3]; TextClass::COUNT],
+    /// The text offsets of the first and past the last byte of the shared routines (equal with
+    /// none). Their bytes count for [`TextClass::Other`], in the other cold blocks.
+    pub routines: [u32; 2],
 }
 
 impl Share {

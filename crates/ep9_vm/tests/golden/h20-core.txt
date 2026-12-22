@@ -416,6 +416,7 @@ embed (not core): pub const ARRAY_LENGTH: i32
 embed (not core): pub const ARRAY_LENGTH: u32
 embed (not core): pub const BUILTIN_ABI_VERSION: u32
 embed (not core): pub const COLD_OPCODES: usize
+embed (not core): pub const COMPARE_HINT_ATOM: u32
 embed (not core): pub const CONTEXT_LENGTH: u32
 embed (not core): pub const CONTEXT_PREVIOUS: u32
 embed (not core): pub const CONTEXT_SCOPE: u32
@@ -431,6 +432,9 @@ embed (not core): pub const CX_STACK_LIMIT: usize
 embed (not core): pub const CX_TABLE: usize
 embed (not core): pub const CX_UNIT_DATA: usize
 embed (not core): pub const DEOPT_META_VERSION: u32
+embed (not core): pub const DESCRIPTORS_DETAILS: u32
+embed (not core): pub const DESCRIPTOR_SIZE_LOG2: u32
+embed (not core): pub const DETAILS_REP_SHIFT: u32
 embed (not core): pub const DUMP_BYTES: u32
 embed (not core): pub const ELEMENTS_CAPACITY: u32
 embed (not core): pub const ELEMENTS_DATA: u32
@@ -467,6 +471,7 @@ embed (not core): pub const FP_RETURN_PC: isize
 embed (not core): pub const FRAME_HEADER_WORDS: usize
 embed (not core): pub const FRAME_VERSION: u32
 embed (not core): pub const FUNCTION_CONTEXT: usize
+embed (not core): pub const FUNCTION_FIELDS: u32
 embed (not core): pub const FUNCTION_INFO: isize
 embed (not core): pub const FUNCTION_INFO: usize
 embed (not core): pub const FUSE_ENTRIES: u32
@@ -476,6 +481,9 @@ embed (not core): pub const FUSE_SIZE: u32
 embed (not core): pub const HOLE: u32
 embed (not core): pub const HOLE: u64
 embed (not core): pub const IC_LAYOUT_VERSION: u32
+embed (not core): pub const INSTANCEOF_CELL: u32
+embed (not core): pub const INSTANCEOF_FIELD: u32
+embed (not core): pub const INSTANCEOF_SHAPE: u32
 embed (not core): pub const KEYED_KINDS_SET_SHIFT: u32
 embed (not core): pub const KIND_ARRAY: u8
 embed (not core): pub const KIND_BYTE: u32
@@ -486,6 +494,7 @@ embed (not core): pub const KIND_ELEMENTS_DOUBLE: u8
 embed (not core): pub const KIND_FUSE: u8
 embed (not core): pub const KIND_OBJECT: u8
 embed (not core): pub const KIND_PROPS_INDEXED: u8
+embed (not core): pub const KIND_PROXY: u8
 embed (not core): pub const KIND_SHAPE: u8
 embed (not core): pub const NATIVE_WORD_OFFSET: u64
 embed (not core): pub const NO_CODE: u8
@@ -514,9 +523,15 @@ embed (not core): pub const RT_STACK_OVERFLOW: usize
 embed (not core): pub const RT_THROW: usize
 embed (not core): pub const RT_UNWIND: usize
 embed (not core): pub const SHAPE_CAGE_ALIGN: u64
+embed (not core): pub const SHAPE_CAPACITY_BITS: u32
+embed (not core): pub const SHAPE_CAPACITY_SHIFT: u32
 embed (not core): pub const SHAPE_COUNTS: u32
+embed (not core): pub const SHAPE_COUNT_MASK: u32
+embed (not core): pub const SHAPE_DESCRIPTORS: u32
 embed (not core): pub const SHAPE_ELEMENTS_KIND_SHIFT: u32
 embed (not core): pub const SHAPE_ID_BYTE: u32
+embed (not core): pub const SHAPE_PROTO: u32
+embed (not core): pub const SLOTS_CAPACITY: u32
 embed (not core): pub const SLOTS_DATA: u32
 embed (not core): pub const SMI_ARRAY_LENGTH: i32
 embed (not core): pub const SMI_FIELD_IN_OBJECT: i32
@@ -887,10 +902,13 @@ embed (not core): pub const CX_RT_INLINE: usize
 embed (not core): pub const CX_TIER_OPS: usize
 embed (not core): pub const FI_CONSTS: usize
 embed (not core): pub const FI_VECTOR: usize
+embed (not core): pub const FLAGS_BYTE: u32
+embed (not core): pub const FLAG_ATOM_BIT: u32
 embed (not core): pub const HEAP_BARRIER_THRESHOLD: usize
 embed (not core): pub const HEAP_TLAB_CURSOR: usize
 embed (not core): pub const HEAP_TLAB_LIMIT: usize
 embed (not core): pub const HOTNESS_MAX: u32
+embed (not core): pub const IC_HANDLER_ADD: i32
 embed (not core): pub const RT_INLINE_CAP: usize
 embed (not core): pub struct Registered<'r> { .. }
 embed (not core): pub struct TierCx<'t> { .. }
@@ -937,6 +955,7 @@ embed (not core): pub const RT_CALL_PUSH: usize
 embed (not core): pub const IC_HANDLER_CELL: u32
 embed (not core): pub const IC_HANDLER_KIND: u32
 embed (not core): pub const IC_HANDLER_LOCATION: u32
+embed (not core): pub const IC_HANDLER_MISSING: i32
 embed (not core): pub const IC_HANDLER_PROTO_LOAD: i32
 embed (not core): pub const IC_HANDLER_REF: u32
 embed (not core): pub const VALIDITY_STATE: u32
@@ -946,10 +965,14 @@ embed (not core): pub const BINARY_HINT_NUMBER: u32
 embed (not core): pub const COMPARE_HINT_NULLISH: u32
 embed (not core): pub const COMPARE_HINT_NUMBER: u32
 embed (not core): pub const COMPARE_HINT_RECEIVER: u32
+embed (not core): pub const COMPARE_HINT_STRING: u32
 embed (not core): pub const CX_REALM: usize
 embed (not core): pub const IC_HANDLER_GLOBAL: i32
 embed (not core): pub const PROFILE_WINDOW_FLOOR: i64
 embed (not core): pub const REALM_GLOBAL_LEXICAL: u32
+embed (not core): pub const REPS_HEAP: u32
+embed (not core): pub const REPS_INT32: u32
+embed (not core): pub const REPS_NUMBER: u32
 embed (not core): #[derive(Clone, Copy, Debug)] pub struct LazyEvalHooks { one line per pub field }
 embed (not core): #[derive(Clone, Debug, PartialEq, Eq)] pub struct LazyUnit { one line per pub field }
 embed (not core): LazyEvalHooks field 00: pub compile_eval: fn(source: &str, ctx: &EvalContext) -> LazyCompileResult
@@ -987,6 +1010,7 @@ embed (not core): pub const STUB_RESUME_NATIVE: u8
 embed (not core): pub fn call_frame_counts() -> [u64; 9]
 embed (not core): pub const FI_SLOT_FORM: usize
 embed (not core): pub const KIND_OBJECT_LAST: u8
+embed (not core): pub const KIND_POLY_IC: u8
 embed (not core): pub const SLOT_FORM_THREADED: u8
 embed (not core): impl<'t> FunctionRef<'t> :: pub fn constants(self) -> &'t [ep9_bytecode::Constant]
 embed (not core): pub const GEN_STATE: u32

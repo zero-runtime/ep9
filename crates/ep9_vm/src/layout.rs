@@ -819,3 +819,69 @@ const _: () = assert!(
         && ELEMENTS_KIND_HOLEY_ELEMENTS & 4 != 0
         && SHAPE_ELEMENTS_KIND_SHIFT + 2 <= 30
 );
+
+// ---- T1 shared routines: the add of a field, `instanceof`, 2 strings ----
+// Appended at the end, so no line above moves. Facts that exist already: no version moves.
+// `tests::layout_shared` proves them on live cells.
+/// IC_LAYOUT. Kind id of a POLY_IC cell (`kinds::POLY_IC`).
+pub const KIND_POLY_IC: u8 = crate::kinds::POLY_IC.get();
+/// IC_LAYOUT. IC_HANDLER cell [`IC_HANDLER_KIND`]: no object on the chain has the property, so the
+/// load gives undefined while the validity cell is valid (`ic::hk::MISSING`).
+pub const IC_HANDLER_MISSING: i32 = crate::ic::hk::MISSING;
+// No kind is 0 or below, so a kind up to this one is a prototype load or a missing property.
+const _: () = assert!(crate::ic::hk::PROTO_LOAD == 1 && IC_HANDLER_MISSING == 2);
+/// IC_LAYOUT. IC_HANDLER cell [`IC_HANDLER_KIND`]: a store adds the field at
+/// [`IC_HANDLER_LOCATION`] and gives the object the shape at [`IC_HANDLER_REF`] (weak); the
+/// validity cell is undefined at a site that defines (`ic::hk::ADD`, `ic::Handler::Add`).
+pub const IC_HANDLER_ADD: i32 = crate::ic::hk::ADD;
+/// OBJECT_LAYOUT. SLOTS cell: the capacity, an int32 Value (`shape::slf::CAPACITY`).
+pub const SLOTS_CAPACITY: u32 = crate::shape::slf::CAPACITY as u32;
+/// OBJECT_LAYOUT. The bits of [`SHAPE_COUNTS`] with the field count of a fast shape
+/// (`shape.rs` `COUNT_MASK`, a private constant).
+pub const SHAPE_COUNT_MASK: u32 = 0xfff;
+/// OBJECT_LAYOUT. The first bit of [`SHAPE_COUNTS`] with the in-object capacity (`shape.rs`
+/// `CAPACITY_SHIFT`, a private constant).
+pub const SHAPE_CAPACITY_SHIFT: u32 = 12;
+/// OBJECT_LAYOUT. The bits of the in-object capacity at [`SHAPE_CAPACITY_SHIFT`].
+pub const SHAPE_CAPACITY_BITS: u32 = 8;
+/// OBJECT_LAYOUT. Shape cell: the prototype of its objects (`shape.rs` `shf::PROTO`, a private
+/// module).
+pub const SHAPE_PROTO: u32 = 8;
+/// OBJECT_LAYOUT. Fast shape cell: its DESCRIPTORS cell (`shape.rs` `shf::DESCRIPTORS`, a private
+/// module).
+pub const SHAPE_DESCRIPTORS: u32 = 24;
+/// OBJECT_LAYOUT. DESCRIPTORS cell: the details word (an int32 Value) of descriptor 0.
+pub const DESCRIPTORS_DETAILS: u32 = 40;
+/// OBJECT_LAYOUT. The bytes of 1 descriptor, as a shift.
+pub const DESCRIPTOR_SIZE_LOG2: u32 = 4;
+/// OBJECT_LAYOUT. The first of the 3 bits of a details word with the representation of the field
+/// (`shape::rep`).
+pub const DETAILS_REP_SHIFT: u32 = crate::shape::rep::SHIFT;
+/// OBJECT_LAYOUT. The set of representations (bit `r` for `shape::rep` `r`) that hold an int32.
+pub const REPS_INT32: u32 =
+    1 << crate::shape::rep::INT32 | 1 << crate::shape::rep::DOUBLE | 1 << crate::shape::rep::ANY;
+/// OBJECT_LAYOUT. The set of representations that hold a double.
+pub const REPS_NUMBER: u32 = 1 << crate::shape::rep::DOUBLE | 1 << crate::shape::rep::ANY;
+/// OBJECT_LAYOUT. The set of representations that hold a value that is no number.
+pub const REPS_HEAP: u32 = 1 << crate::shape::rep::HEAP | 1 << crate::shape::rep::ANY;
+/// IC_LAYOUT. INSTANCEOF handler cell: the validity cell (`instance_ic::io::CELL`).
+pub const INSTANCEOF_CELL: u32 = crate::instance_ic::io::CELL as u32;
+/// IC_LAYOUT. INSTANCEOF handler cell: the shape of the function, weak (`instance_ic::io::SHAPE`).
+pub const INSTANCEOF_SHAPE: u32 = crate::instance_ic::io::SHAPE as u32;
+/// IC_LAYOUT. INSTANCEOF handler cell: the field index of the `prototype` of the function, an int32
+/// Value (`instance_ic::io::FIELD`).
+pub const INSTANCEOF_FIELD: u32 = crate::instance_ic::io::FIELD as u32;
+/// OBJECT_LAYOUT. FUNCTION cell: its in-object field 0.
+pub const FUNCTION_FIELDS: u32 = (obj::FIXED + 8 * fun::FIXED) as u32;
+/// OBJECT_LAYOUT. Kind id of a proxy that is no function (`kinds::PROXY`);
+/// [`KIND_PROXY_CALLABLE`] is the next one.
+pub const KIND_PROXY: u8 = crate::kinds::PROXY.get();
+const _: () = assert!(KIND_PROXY + 1 == KIND_PROXY_CALLABLE);
+/// OBJECT_LAYOUT. The byte offset in a cell of its 16 flag bits (`Word0::FLAGS_OFFSET`).
+pub const FLAGS_BYTE: u32 = ep9_value::Word0::FLAGS_OFFSET as u32;
+/// OBJECT_LAYOUT. The flag bit of a string that is an atom (`kinds::FLAG_ATOM`).
+pub const FLAG_ATOM_BIT: u32 = crate::kinds::FLAG_ATOM.trailing_zeros();
+/// FACT_SCHEMA. CompareOp slot: 2 atoms (`CompareHint::ATOM`).
+pub const COMPARE_HINT_ATOM: u32 = ep9_facts::CompareHint::ATOM.bits() as u32;
+/// FACT_SCHEMA. CompareOp slot: 2 strings that are not 2 atoms (`CompareHint::STRING`).
+pub const COMPARE_HINT_STRING: u32 = ep9_facts::CompareHint::STRING.bits() as u32;

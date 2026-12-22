@@ -10,7 +10,7 @@
 //! | the site table parses, its pcs are inside the code, each instruction start has its pc, and each table call maps to the bytecode offset it passes (a call of the shared tail to 0; each jump to the tail to the offset that it sets) | R9 |
 //! | the unwind rows are in text order and inside the text | the record of the enter and return seams |
 //! | the static share of the corpus (printed with `--nocapture`): each instruction has 1 class | the share report (section 10, static form) |
-//! | form T (the CALL car): the same round trip; the entry is `bti jc`; the call sequence (`adr`, marker R, pad P) passes `check_text`, and `check_pads` for its piece; text leaves by jumps only (no `ret`) | the S4 design :164, :166 |
+//! | form T (the CALL car): the same round trip; the entry is `bti jc`; the call sequence (`adr`, marker R, pad P) passes `check_text`, and `check_pads` for its piece; text leaves by jumps only (`ret` ends a shared routine and nothing else) | the S4 design :164, :166 |
 
 mod common;
 
@@ -330,7 +330,8 @@ fn form_t_call_sequence_checks() {
 }
 
 /// Form T text leaves by jumps only (the S4 design :166): each epilogue (a remember row to a
-/// restore row) ends in the exit jump (`br x16` / `jmp r11`), and no aarch64 word is a `ret`.
+/// restore row) ends in the exit jump (`br x16` / `jmp r11`), and no aarch64 word outside the shared
+/// routines, whose caller is the text itself, is a `ret`.
 #[test]
 fn form_t_never_returns_by_ret() {
     for arch in [Arch::A64, Arch::X64] {
@@ -357,9 +358,12 @@ fn form_t_never_returns_by_ret() {
             );
         }
         if arch == Arch::A64 {
+            let [start, end] = t.share.routines.map(|at| at as usize);
+            let near = start..end;
             for (i, w) in text.chunks(4).enumerate() {
                 let w = u32::from_le_bytes(w.try_into().expect("a word"));
-                assert_ne!(w & 0xffff_fc1f, 0xd65f_0000, "aarch64 `ret` at {}", 4 * i);
+                let ret = w & 0xffff_fc1f == 0xd65f_0000;
+                assert!(!ret || near.contains(&(4 * i)), "`ret` at {}", 4 * i);
             }
         }
     }

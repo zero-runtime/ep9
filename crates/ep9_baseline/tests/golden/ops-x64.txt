@@ -414,3 +414,72 @@ e9 03 00 00 00 ; jmp 0x6bd <.text+0x6bd>
 49 83 eb 10 ; sub r11, 0x10
 49 83 fb 30 ; cmp r11, 0x30
 0f 83 00 00 00 00 ; jae 0x709 <.text+0x709>
+e8 00 00 00 00 ; call 0x70e <.text+0x70e>
+39 c0 ; cmp eax, eax
+c3 ; ret
+4d 85 ed ; test r13, r13
+c3 ; ret
+41 89 32 ; mov dword ptr [r10], esi
+4d 89 d3 ; mov r11, r10
+49 c1 eb 24 ; shr r11, 0x24
+49 c1 e3 24 ; shl r11, 0x24
+45 8b 0a ; mov r9d, dword ptr [r10]
+4d 09 d9 ; or r9, r11
+44 8b 5e 30 ; mov r11d, dword ptr [rsi + 0x30]
+41 81 e3 ff 0f 00 00 ; and r11d, 0xfff
+49 c1 e3 04 ; shl r11, 0x4
+48 8b 4e 18 ; mov rcx, qword ptr [rsi + 0x18]
+4e 8b 5c 19 18 ; mov r11, qword ptr [rcx + r11 + 0x18]
+41 c1 eb 04 ; shr r11d, 0x4
+41 83 e3 07 ; and r11d, 0x7
+49 83 cb 10 ; or r11, 0x10
+45 0f a3 d9 ; bt r9d, r11d
+0f 83 00 00 00 00 ; jae 0x757 <.text+0x757>
+45 8b 58 08 ; mov r11d, dword ptr [r8 + 0x8]
+41 c1 e3 03 ; shl r11d, 0x3
+41 83 c3 10 ; add r11d, 0x10
+44 89 c9 ; mov ecx, r9d
+c1 e9 04 ; shr ecx, 0x4
+44 39 d9 ; cmp ecx, r11d
+0f 83 00 00 00 00 ; jae 0x772 <.text+0x772>
+44 89 ce ; mov esi, r9d
+c1 ee 0c ; shr esi, 0xc
+81 e6 ff 00 00 00 ; and esi, 0xff
+45 89 c9 ; mov r9d, r9d
+41 83 e1 0f ; and r9d, 0xf
+45 89 c1 ; mov r9d, r8d
+41 c1 e9 1c ; shr r9d, 0x1c
+89 c1 ; mov ecx, eax
+45 89 d3 ; mov r11d, r10d
+41 d3 e3 ; shl r11d, cl
+48 c7 c0 00 00 fe ff ; mov rax, -0x20000
+48 c1 e0 20 ; shl rax, 0x20
+4c 09 d8 ; or rax, r11
+89 c1 ; mov ecx, eax
+45 89 d3 ; mov r11d, r10d
+41 d3 fb ; sar r11d, cl
+48 c7 c0 00 00 fe ff ; mov rax, -0x20000
+48 c1 e0 20 ; shl rax, 0x20
+4c 09 d8 ; or rax, r11
+89 c1 ; mov ecx, eax
+45 89 d3 ; mov r11d, r10d
+41 d3 eb ; shr r11d, cl
+45 85 db ; test r11d, r11d
+0f 88 0e 00 00 00 ; js 0x7d7 <.text+0x7d7>
+48 c7 c0 00 00 fe ff ; mov rax, -0x20000
+48 c1 e0 20 ; shl rax, 0x20
+4c 09 d8 ; or rax, r11
+f2 4c 0f 2c d8 ; cvttsd2si r11, xmm0
+49 83 fb 01 ; cmp r11, 0x1
+0f 80 11 00 00 00 ; jo 0x7f7 <.text+0x7f7>
+45 89 db ; mov r11d, r11d
+48 c7 c0 00 00 fe ff ; mov rax, -0x20000
+48 c1 e0 20 ; shl rax, 0x20
+4c 09 d8 ; or rax, r11
+f2 4c 0f 2c d9 ; cvttsd2si r11, xmm1
+49 83 fb 01 ; cmp r11, 0x1
+0f 80 11 00 00 00 ; jo 0x817 <.text+0x817>
+45 89 db ; mov r11d, r11d
+49 c7 c2 00 00 fe ff ; mov r10, -0x20000
+49 c1 e2 20 ; shl r10, 0x20
+4d 09 da ; or r10, r11

@@ -19,6 +19,9 @@ use ep9_vm::layout as l;
 pub const IC_CELL_MAX: u32 = (32_760 - l::FEEDBACK_SLOTS) / 8;
 /// See [`IC_CELL_MAX`].
 pub const IC_SITES_MAX: u32 = 256;
+/// The sites of 1 kind of a function with a cold block of their own (`SharedFacts::own_sites`): a
+/// tuning number.
+pub const OWN_SITES: u32 = 16;
 
 /// The VM layout of this build.
 pub fn layout() -> VmLayout {
@@ -172,6 +175,47 @@ pub fn layout() -> VmLayout {
             environment: l::MODULE_ENVIRONMENT,
             env_cells: l::MODULE_ENV_CELLS,
         },
+        shared: ep9_baseline::SharedFacts {
+            own_sites: OWN_SITES,
+            kind_poly: l::KIND_POLY_IC,
+            missing: l::IC_HANDLER_MISSING as u32,
+            add: l::IC_HANDLER_ADD as u32,
+            slots_capacity: l::SLOTS_CAPACITY,
+            slots_data: l::SLOTS_DATA,
+            last_field: ep9_baseline::ops::LastField {
+                counts: l::SHAPE_COUNTS,
+                count_mask: l::SHAPE_COUNT_MASK,
+                descriptors: l::SHAPE_DESCRIPTORS,
+                entry_shift: l::DESCRIPTOR_SIZE_LOG2,
+                last: l::DESCRIPTORS_DETAILS - (1 << l::DESCRIPTOR_SIZE_LOG2),
+                rep_shift: l::DETAILS_REP_SHIFT,
+                set_shift: 16,
+            },
+            reps: ep9_baseline::RepSets {
+                int32: l::REPS_INT32,
+                number: l::REPS_NUMBER,
+                heap: l::REPS_HEAP,
+            },
+            shape_cage: l::SHAPE_CAGE_ALIGN,
+            shape_flags: l::SHAPE_FLAGS,
+            frozen_bit: l::SHAPE_FLAG_FROZEN.trailing_zeros(),
+            instance: ep9_baseline::InstanceFacts {
+                cell: l::INSTANCEOF_CELL,
+                shape: l::INSTANCEOF_SHAPE,
+                field: l::INSTANCEOF_FIELD,
+                function_fields: l::FUNCTION_FIELDS,
+                capacity_shift: l::SHAPE_CAPACITY_SHIFT,
+                capacity_bits: l::SHAPE_CAPACITY_BITS,
+                shape_proto: l::SHAPE_PROTO,
+                kind_proxy: l::KIND_PROXY,
+            },
+            string: ep9_baseline::StringFacts {
+                flags_word: l::FLAGS_BYTE & !3,
+                atom_bit: 8 * (l::FLAGS_BYTE & 3) + l::FLAG_ATOM_BIT,
+                atom_hint: l::COMPARE_HINT_ATOM,
+                string_hint: l::COMPARE_HINT_STRING,
+            },
+        },
     }
 }
 
@@ -234,6 +278,11 @@ pub const CORPUS: &[&str] = &[
     DIRECT_CALLS,
     ASYNC_SWITCH,
     T1_UNBLOCK,
+    BIT_OPERANDS,
+    OPERAND_KINDS,
+    ADD_FIELDS,
+    INSTANCE_OF,
+    ELEMENT_SITES,
 ];
 
 /// The int32 program of the e2e corpus and of the run tests of `ep9_tier` (T1 S6).
@@ -261,6 +310,20 @@ pub const ASYNC_SWITCH: &str = include_str!("../../../ep9_cli/tests/e2e/async/as
 /// T1 Core Unblock program (class constructors, truthy, TestTypeOf, TestEqualStrict, context ops,
 /// non-int32 SetKeyedProperty).
 pub const T1_UNBLOCK: &str = include_str!("../../../ep9_cli/tests/e2e/scope/t1-core-unblock.js");
+
+/// The programs of the shared routines (`templates/shared.rs`), of the e2e corpus and of
+/// `t1_shared.rs` of `ep9_cli`: ToInt32, shifts by a register and products with a constant.
+pub const BIT_OPERANDS: &str = include_str!("../../../ep9_cli/tests/e2e/arith/bit-operands.js");
+/// Equality tests with every kind of operand.
+pub const OPERAND_KINDS: &str =
+    include_str!("../../../ep9_cli/tests/e2e/equality/operand-kinds.js");
+/// Named stores that add a field.
+pub const ADD_FIELDS: &str = include_str!("../../../ep9_cli/tests/e2e/objects/add-fields.js");
+/// `instanceof`.
+pub const INSTANCE_OF: &str =
+    include_str!("../../../ep9_cli/tests/e2e/objects/instance-of-sites.js");
+/// Keyed stores at sites with many shapes, and TypedArrays.
+pub const ELEMENT_SITES: &str = include_str!("../../../ep9_cli/tests/e2e/arrays/element-sites.js");
 
 /// The table slot of entry `id` (K4).
 fn slot(id: u32) -> Option<i64> {

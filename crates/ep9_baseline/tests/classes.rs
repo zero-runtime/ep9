@@ -126,6 +126,12 @@ fn the_inline_subset_is_named() {
         O::TestReferenceEqual,
         O::TestTypeOf,
         O::JumpIfJSReceiver,
+        O::ShiftLeft,
+        O::ShiftRight,
+        O::ShiftRightLogical,
+        O::MulSmi,
+        O::Negate,
+        O::TestInstanceOf,
     ];
     let mut got: Vec<Opcode> = all()
         .into_iter()

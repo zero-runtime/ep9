@@ -4,12 +4,18 @@
 //!  text    enter seam   pad, the native record, the stack check, the data register, acc = undefined
 //!          body         per instruction: its label, its site, [leave_at], [count], its template
 //!          return seam  the shared epilogue (leave_record)
+//!          routines     per function: the parts of the inline paths that its sites share
 //!          cold blocks  per site: an inline miss, a step result 0, a poll, a throw, the overflow
+//!          tail         per function: the end of each step result 0
 //! ```
+//!
+//! The routines are between the 2 long parts, because both call them: so a call crosses 1 of the
+//! parts and not both (aarch64: `adr` and `b.cond` reach 1 MiB).
 //!
 //! | Block | Code |
 //! |---|---|
 //! | step result 0 (`Zero`) | for a jump with 1 target: if `out_fp == fp` and `out_pc == code + target`, take the accumulator and jump; else the shared tail of the function (`templates/tail.rs`): the leave seam with the accumulator of `Cx.out_acc` |
+//! | another case (`Near`, `NearCases`) | the call of a shared routine (`templates/shared.rs`); a hit goes on in the body, a miss falls into the next block |
 //! | inline miss (`Miss`) | the family entry or `step1` with the accumulator; not 0: resume at the next instruction; 0: as `Zero` |
 //! | poll (`Poll`) | `poll_loop(slot)`; not 0: jump to the loop head; 0: the throw seam |
 //! | throw seam (`Throw`) | `acc = unwind_frame(off)` (the walk stops at this frame), then the leave seam |
@@ -40,8 +46,8 @@ mod elements;
 mod ic;
 mod inline;
 mod number;
-mod poly;
 mod seam;
+mod shared;
 mod step;
 mod store;
 mod switch;
@@ -59,8 +65,9 @@ use crate::ops::{
 use crate::request::{CompileRequest, Control, DataReg, Refusal};
 use crate::translate::{CallSite, Share, TextClass};
 use number::NumberOp;
+use shared::Near;
 
-/// A cold block, emitted after the return seam.
+/// A cold block, emitted after the return seam and the shared routines.
 #[derive(Clone, Copy, Debug)]
 enum Cold {
     /// A step result 0 of the instruction at `off`; `jump` is its 1 static target.
@@ -77,34 +84,44 @@ enum Cold {
         next: u32,
         jump: Option<u32>,
     },
-    /// A named load whose handler is no in-object field (it is in T1, the object in T0): a
-    /// prototype load sets T0 = the holder and T1 = its field, then goes on at `field`; an
-    /// out-of-line field is loaded here, then goes on at `done`. Everything else goes to `miss`.
-    Field {
+    /// The call of the shared routine `to` (`templates/shared.rs`), with the frame slot `slot` in
+    /// T1 and an IC word in its register: a hit goes on at `done`, a miss at `miss`, or with none it
+    /// falls into the `Miss` block that comes next.
+    Near {
         label: Label,
         off: u32,
-        field: Label,
+        slot: Option<i64>,
+        word: Option<(R, u32)>,
+        to: Near,
+        done: Label,
+        miss: Option<Label>,
+    },
+    /// The 2 other cases of a named access: `poly` (the ShapeId of the object in T2 is not the one
+    /// of the site) and `other` (its handler in T1 is not the one of the inline path). `value` is
+    /// the IC word of the handler, `to` the 2 entries of the shared routine; then as `Near`.
+    NearCases {
+        poly: Label,
+        other: Label,
+        off: u32,
+        value: u32,
+        to: [Near; 2],
         done: Label,
         miss: Label,
     },
-    /// A named access at a site with 2 to 4 cases: T1 = the handler of the case of the ShapeId in
-    /// T2, then `handler`. `value` is the IC word of the case cell.
-    Poly {
+    /// A named load whose handler (in T1, the object in T0) is no field in the object: a field out
+    /// of line, the length of an Array, and with `method` a prototype load, which goes on at `field`
+    /// with T0 = the holder and T1 = its field. The rest goes to `other`.
+    Field {
         label: Label,
         off: u32,
-        value: u32,
-        handler: Label,
+        method: bool,
+        field: Label,
+        done: Label,
+        other: Label,
         miss: Label,
     },
-    /// A named store whose field is out of line: T0 = the field store of T0, then `host`.
-    StoreSlots {
-        label: Label,
-        off: u32,
-        host: Label,
-        miss: Label,
-    },
-    /// A named store of a value that is no int32: T2 = the field kinds that hold it, the
-    /// barrier test for a cell, then `kind`.
+    /// A named store of a value that is no int32: T2 = the field kinds that hold it, the barrier
+    /// test for a cell, then `kind`.
     StoreValue {
         label: Label,
         off: u32,
@@ -196,6 +213,12 @@ pub(crate) struct Emitter<'r, 'a> {
     /// The sites that [`Emitter::take_site`] gave an inline path, of each kind (the limit
     /// `IcFacts::sites_max`).
     ic_sites: u32,
+    /// The sites of each kind that got a cold path of their own (`SharedFacts::own_sites`).
+    own_sites: [u32; 4],
+    /// The opcode before the instruction in the text.
+    last: Option<Opcode>,
+    /// The shared routines that a site calls, with their labels (`templates/shared.rs`).
+    near: Vec<(Near, Label)>,
 }
 
 /// The emit error of an op, as a refusal.
@@ -226,6 +249,9 @@ impl<'r, 'a> Emitter<'r, 'a> {
             tail: None,
             tail_jumps: Vec::new(),
             ic_sites: 0,
+            own_sites: [0; 4],
+            last: None,
+            near: Vec::new(),
         }
     }
 
@@ -436,6 +462,13 @@ impl<'r, 'a> Emitter<'r, 'a> {
     /// instruction.
     fn miss(&mut self, entry: u32, insn: &Instruction<'_>) -> Result<Label, Refusal> {
         let label = self.new_label();
+        self.miss_at(label, entry, insn)?;
+        Ok(label)
+    }
+
+    /// [`Emitter::miss`] with its label: right after a `Near` or `NearCases` block, which falls
+    /// into it.
+    fn miss_at(&mut self, label: Label, entry: u32, insn: &Instruction<'_>) -> Result<(), Refusal> {
         let next = insn.next_offset();
         self.label(next)?;
         self.cold.push(Cold::Miss {
@@ -445,7 +478,7 @@ impl<'r, 'a> Emitter<'r, 'a> {
             next,
             jump: insn.jump_target(),
         });
-        Ok(label)
+        Ok(())
     }
 
     /// The feedback slot operand of `insn`.
@@ -466,6 +499,7 @@ impl<'r, 'a> Emitter<'r, 'a> {
         for item in ep9_bytecode::Instructions::new(code) {
             let insn = item.map_err(|(at, _)| Refusal::Bytecode(at))?;
             let class = TextClass::of(insn.opcode, self.instruction(&insn)?);
+            self.last = Some(insn.opcode);
             self.share.sites[class as usize] += 1;
             from = self.text_since(from, class, 0);
         }
@@ -484,8 +518,18 @@ impl<'r, 'a> Emitter<'r, 'a> {
         from = self.text_since(from, TextClass::Other, 0);
         let cold = std::mem::take(&mut self.cold);
         let text = std::mem::take(&mut self.cold_text);
+        let start = self.ops.asm().offset();
+        self.routines(&cold)?;
+        self.share.routines = [start, self.ops.asm().offset()];
+        from = self.text_since(from, TextClass::Other, 2);
+        let mut falls = false;
         for (c, class) in cold.into_iter().zip(text) {
-            let column = if matches!(c, Cold::Miss { .. }) { 1 } else { 2 };
+            let miss = matches!(c, Cold::Miss { .. });
+            if falls && !miss {
+                return Err(Refusal::Emit);
+            }
+            falls = matches!(c, Cold::Near { miss: None, .. } | Cold::NearCases { .. });
+            let column = if miss { 1 } else { 2 };
             self.cold_block(c)?;
             from = self.text_since(from, class, column);
         }
@@ -578,7 +622,9 @@ impl<'r, 'a> Emitter<'r, 'a> {
             Class::Inline(miss) => self.inline(insn, miss)?,
             Class::Family(f) => {
                 let entry = self.family_entry(f);
-                self.step_call(entry, insn)?;
+                if !self.compact(insn, entry)? {
+                    self.step_call(entry, insn)?;
+                }
             }
             Class::Step => self.step_call(self.req.layout.rt.step1, insn)?,
             Class::Seam(s) => self.seam(insn, s)?,
@@ -637,6 +683,7 @@ impl<'r, 'a> Emitter<'r, 'a> {
                     Class::Step
                 }
             }
+            Opcode::TestInstanceOf if self.hint_word(insn)?.is_none() => Class::Step,
             Opcode::SwitchOnSmi | Opcode::SwitchOnGeneratorState if !self.switch_inline(insn) => {
                 Class::Step
             }
@@ -686,37 +733,46 @@ impl<'r, 'a> Emitter<'r, 'a> {
                 self.ops.jnz(R::Acc, resume)?;
                 self.zero(off, jump)?;
             }
-            Cold::Field {
+            Cold::Near {
                 label,
                 off,
-                field,
+                slot,
+                word,
+                to,
                 done,
                 miss,
             } => {
                 self.ops.bind(label)?;
                 self.site(off)?;
-                self.field_block(field, done, miss)?;
+                self.near_block(slot, word, to, done, miss)?;
             }
-            Cold::Poly {
-                label,
+            Cold::NearCases {
+                poly,
+                other,
                 off,
                 value,
-                handler,
+                to,
+                done,
                 miss,
             } => {
-                self.ops.bind(label)?;
                 self.site(off)?;
-                self.poly_block(value, handler, miss)?;
+                self.near_cases_block([poly, other], value, to, done, miss)?;
             }
-            Cold::StoreSlots {
+            Cold::Field {
                 label,
                 off,
-                host,
+                method,
+                field,
+                done,
+                other,
                 miss,
             } => {
                 self.ops.bind(label)?;
                 self.site(off)?;
-                self.store_slots_block(host, miss)?;
+                if method {
+                    self.proto_block(field, other, miss)?;
+                }
+                self.field_block(done, other, miss)?;
             }
             Cold::StoreValue {
                 label,

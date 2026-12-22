@@ -598,3 +598,94 @@ sub r11, 16
 cmp r11, 48
 {disp32} jae .Lkind_outside
 .Lkind_outside:
+# op near_call
+call .Lnear_call
+.Lnear_call:
+# op near_pad
+# op near_ret_hit
+cmp eax, eax
+ret
+# op near_ret_miss
+test r13, r13
+ret
+# op st32
+mov dword ptr [r10], esi
+# op shape_of
+mov r11, r10
+shr r11, 36
+shl r11, 36
+mov r9d, dword ptr [r10]
+or r9, r11
+# op rep_in
+mov r11d, dword ptr [rsi + 48]
+and r11d, 4095
+shl r11, 4
+mov rcx, qword ptr [rsi + 24]
+mov r11, qword ptr [rcx + r11 + 24]
+shr r11d, 4
+and r11d, 7
+or r11, 16
+bt r9d, r11d
+{disp32} jae .Lrep_in
+.Lrep_in:
+# op has_room
+mov r11d, dword ptr [r8 + 8]
+shl r11d, 3
+add r11d, 16
+mov ecx, r9d
+shr ecx, 4
+cmp ecx, r11d
+{disp32} jae .Lhas_room
+.Lhas_room:
+# op bits32
+mov esi, r9d
+shr esi, 12
+and esi, 255
+# op bits32_low
+mov r9d, r9d
+and r9d, 15
+# op bits32_top
+mov r9d, r8d
+shr r9d, 28
+# op shift32_left
+mov ecx, eax
+mov r11d, r10d
+shl r11d, cl
+mov rax, -131072
+shl rax, 32
+or rax, r11
+# op shift32_right
+mov ecx, eax
+mov r11d, r10d
+sar r11d, cl
+mov rax, -131072
+shl rax, 32
+or rax, r11
+# op shift32_right_logical
+mov ecx, eax
+mov r11d, r10d
+shr r11d, cl
+test r11d, r11d
+{disp32} js .Lshift32_right_logical
+mov rax, -131072
+shl rax, 32
+or rax, r11
+.Lshift32_right_logical:
+# op f_to_int32
+cvttsd2si r11, xmm0
+cmp r11, 1
+{disp32} jo .Lf_to_int32
+mov r11d, r11d
+mov rax, -131072
+shl rax, 32
+or rax, r11
+.Lf_to_int32:
+# op f_to_int32_f1
+cvttsd2si r11, xmm1
+cmp r11, 1
+{disp32} jo .Lf_to_int32_f1
+mov r11d, r11d
+mov r10, -131072
+shl r10, 32
+or r10, r11
+.Lf_to_int32_f1:

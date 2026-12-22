@@ -4,14 +4,14 @@
 //! x0-x3 (the Rust ABI of the T0 handlers) and leaves with `br x16`.
 
 use ep9_masm::enc::a64::{
-    self as e, Cond, EncError, PairMode, Reg, SP, Shift, X0, X1, X2, X3, X9, X10, X11, X12, X16,
-    X17, X26, X27, X28, X29, X30, XZR,
+    self as e, Cond, EncError, PairMode, Reg, SP, Shift, X0, X1, X2, X3, X9, X10, X11, X12, X13,
+    X16, X17, X26, X27, X28, X29, X30, XZR,
 };
 use ep9_masm::{Arch, Assembler, Form, Label, Target};
 
 use super::{
-    Arg, Base, Bit, Cc, F, FOp, NumberBits, OpError, OpResult, Ops, PolyFacts, R, STUB_RESUME,
-    SmiField, UnwindReg, UnwindRow, count32, halves, small, top_run,
+    Arg, Base, Bit, Cc, F, FOp, LastField, NumberBits, OpError, OpResult, Ops, PolyFacts, R,
+    STUB_RESUME, ShiftOp, SmiField, UnwindReg, UnwindRow, count32, halves, small, top_run,
 };
 
 /// The isolate register.
@@ -43,6 +43,7 @@ const fn reg(r: R) -> Reg {
         R::T0 => X9,
         R::T1 => X10,
         R::T2 => X11,
+        R::T3 => X13,
     }
 }
 
@@ -868,6 +869,141 @@ impl Ops for A64 {
     fn resume_direct_off(&self) -> u32 {
         // The marker 1, the pad 1, the record 4, the arguments 3 instructions.
         4 * (1 + 1 + 4 + 3)
+    }
+
+    fn near_call(&mut self, l: Label) -> OpResult {
+        // `adr` and not `bl`: the text check of a unit has no `bl` to a local label. x30 is in the
+        // native record, so it is free here.
+        self.asm
+            .a64(e::adr(CALL, 0)?, Form::A64Adr21, Target::Local(l))?;
+        self.put(e::blr(CALL))
+    }
+
+    fn near_pad(&mut self) -> OpResult {
+        self.asm.pad();
+        Ok(())
+    }
+
+    fn near_ret(&mut self, hit: bool) -> OpResult {
+        if hit {
+            self.put(e::cmp(XZR, XZR, Shift::NONE))?;
+        } else {
+            // The frame pointer is never 0.
+            self.put(e::tst(FP, FP, Shift::NONE))?;
+        }
+        self.put(Ok(e::ret()))
+    }
+
+    fn st32(&mut self, src: R, base: R) -> OpResult {
+        self.raw(raw::STR_W, reg(src), reg(base))
+    }
+
+    fn shape_of(&mut self, dst: R, object: R, cage: u64) -> OpResult {
+        debug_assert!(dst != object);
+        // The id has 32 bits, so it stays inside the cage.
+        if !cage.is_power_of_two() || cage < 1 << 32 {
+            return Err(OpError::Range);
+        }
+        self.raw(raw::LDR_W, reg(dst), reg(object))?;
+        self.put(e::and_imm(S0, reg(object), cage.wrapping_neg()))?;
+        self.put(e::orr(reg(dst), reg(dst), S0, Shift::NONE))
+    }
+
+    fn rep_in(&mut self, shape: R, set: R, d: LastField, miss: Label) -> OpResult {
+        self.put(e::ldr(S0, reg(shape), i64::from(d.counts)))?;
+        self.put(e::and_imm(S0, S0, u64::from(d.count_mask)))?;
+        self.put(e::ldr(S1, reg(shape), i64::from(d.descriptors)))?;
+        self.put(e::add(S1, S1, S0, Shift::Lsl(d.entry_shift)))?;
+        self.put(e::ldr(S0, S1, i64::from(d.last)))?;
+        self.put(e::lsr_w_imm(S0, S0, d.rep_shift))?;
+        self.put(e::and_imm(S0, S0, 7))?;
+        self.put(e::orr_imm(S0, S0, u64::from(d.set_shift)))?;
+        self.put(e::lsrv_w(S0, reg(set), S0))?;
+        self.put(e::tst_bit(S0, 0))?;
+        self.jcc(Cc::Eq, miss)
+    }
+
+    fn has_room(
+        &mut self,
+        slots: R,
+        h: R,
+        f: SmiField,
+        capacity: u32,
+        data: u32,
+        miss: Label,
+    ) -> OpResult {
+        self.put(e::ldr(S0, reg(slots), i64::from(capacity)))?;
+        self.put(e::lsl_w_imm(S0, S0, 3))?;
+        self.put(e::add_imm(S0, S0, data, false))?;
+        self.put(e::lsr_w_imm(S1, reg(h), f.shift))?;
+        self.put(e::cmp_w(S1, S0))?;
+        self.jcc(Cc::Hs, miss)
+    }
+
+    fn bits32(&mut self, dst: R, src: R, from: u32, width: u32) -> OpResult {
+        if width == 0 || from + width > 32 {
+            return Err(OpError::Range);
+        }
+        self.put(e::lsr_w_imm(reg(dst), reg(src), from))?;
+        if from + width == 32 {
+            return Ok(());
+        }
+        self.put(e::and_imm(reg(dst), reg(dst), (1 << width) - 1))
+    }
+
+    fn shift32(&mut self, op: ShiftOp, dst: R, a: R, b: R, tag: u64, miss: Label) -> OpResult {
+        let op_word = match op {
+            ShiftOp::Left => raw::LSLV_W,
+            ShiftOp::Right => raw::ASRV_W,
+            ShiftOp::RightLogical => raw::LSRV_W,
+        };
+        self.raw(op_word | reg(b).code() << 16, S0, reg(a))?;
+        if op == ShiftOp::RightLogical {
+            self.put(e::tst_bit(S0, 31))?;
+            self.jcc(Cc::Ne, miss)?;
+        }
+        self.box_int32(dst, tag)
+    }
+
+    fn f_to_int32(&mut self, dst: R, f: F, tag: u64, miss: Label) -> OpResult {
+        self.asm
+            .put32(raw::FCVTZS_XD | Self::low(f) << 5 | S0.code());
+        // A double outside int64 gives the largest or the least int64: only for them, + 1 and - 1
+        // overflow. NaN gives 0.
+        self.put(e::adds_imm(XZR, S0, 1, false))?;
+        self.b_cond(Cond::Vs, miss)?;
+        self.put(e::subs_imm(XZR, S0, 1, false))?;
+        self.b_cond(Cond::Vs, miss)?;
+        self.put(e::lsr_w_imm(S0, S0, 0))?;
+        self.box_int32(dst, tag)
+    }
+}
+
+/// The instruction words of the shared routines that `ep9_masm` has no encoder for: the operand
+/// fields are 0 (`rd` or `rt` in bits 0 to 4, `rn` in bits 5 to 9, `rm` from bit 16), and a load
+/// or a store has the offset 0. `tests/ops_golden.rs` holds each one against `llvm-mc`.
+mod raw {
+    pub(super) const STR_W: u32 = 0xb900_0000;
+    pub(super) const LDR_W: u32 = 0xb940_0000;
+    pub(super) const FCVTZS_XD: u32 = 0x9e78_0000;
+    pub(super) const LSLV_W: u32 = 0x1ac0_2000;
+    pub(super) const LSRV_W: u32 = 0x1ac0_2400;
+    pub(super) const ASRV_W: u32 = 0x1ac0_2800;
+}
+
+impl A64 {
+    /// The word `op` ([`raw`]) with `rd` or `rt`, and `rn`.
+    fn raw(&mut self, op: u32, rt: Reg, rn: Reg) -> OpResult {
+        self.asm.put32(op | rn.code() << 5 | rt.code());
+        Ok(())
+    }
+
+    /// The number of the register of `f`.
+    fn low(f: F) -> u32 {
+        match f {
+            F::F0 => 0,
+            F::F1 => 1,
+        }
     }
 }
 

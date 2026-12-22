@@ -1,0 +1,53 @@
+field: 0 1 2 3 4 5 
+second field: x0 x1 x2 x3 x4 x5 
+out of line: 20 20 20 20 20 20 
+missing: undefined undefined undefined undefined undefined undefined 
+missing then there: undefined undefined undefined 3 4 5 
+method: 1 2 3 4 5 6 
+proto field: const const const const const const 
+proto out of line: z11 z11 z11 z11 z11 z11 
+getter: 0 2 4 6 8 10 
+array length: 0 1 2 3 4 5 
+string length: 0 1 2 3 4 5 
+string method: b b b 
+2 shapes: 0 1 2 3 4 5 6 7 
+4 shapes: 0 1 undefined up 4 5 undefined up 8 9 
+6 shapes: 0 1 2 3 4 5 6 7 8 9 10 11 12 13 
+lengths: 2 3 5 0 2 3 5 0 2 3 
+no object: 1 undefined undefined undefined undefined throws TypeError throws TypeError 
+store: 0 1 2 3 4 5 
+store of a double: 0.5 1.5 2.5 3.5 4.5 5.5 
+store of an object: {k:0} {k:1} {k:2} {k:3} {k:4} {k:5} 
+store of all: 1 0.5 x null {k:4} -0 
+store out of line: 0 1 2 3 4 5 
+store 2 shapes: {b:1,a:0} {a:1} {b:1,a:2} {a:3} {b:1,a:4} {a:5} {b:1,a:6} {a:7} 
+add: 0 1 2 3 4 
+adds: 1 2 x 0.5 null {k:5} 
+setter: 0 1 2 3 4 5 
+store 6 shapes: 0 1 2 3 4 5 6 7 8 9 10 11 12 13 
+frozen: 1 1 1 1 1 1 
+int32: -3 -2 -1 0 1 2 
+doubles: -2.5 -1.5 -0.5 0.5 1.5 2.5 
+product: -0 -1.5 -5 -10.5 -18 -27.5 
+quotient: 0 0.5 1 1.5 2 2.5 
+sum: 1 1.5 a2 2147483650 4 1e+300 
+by 3: 0 1.5 3 4.5 6 7.5 
+minus: -0 -0.5 -1 -1.5 -2 -2.5 
+less: true true false false false false 
+if less: 1 1 2 2 2 2 
+equal: true true true true true false 
+strictly: true true true false false false 
+null: false true false true false false 
+or: 6 1000000006 2000000006 -1294967290 -294967290 705032710 
+shift: 0 2 8 24 64 160 
+zero shift: 0 2147483647 1073741823 536870911 268435455 134217727 
+or 0: 0 1000000000 2000000000 -1294967296 -294967296 705032704 
+not: -1 -1000000001 -2000000001 1294967295 294967295 -705032705 
+instanceof: false true false true false true 
+element: 1 b 0.5 undefined {} undefined 
+double element: 1.5 2.5 undefined 3 undefined undefined 
+view element: 1 2.5 3 undefined undefined undefined 
+store element: 0 1 2 3 4 5 
+store in 6 shapes: 0 x 2 x 4 x 6 x 8 x 10 x 
+store in a view: 0 60 120 180 240 44 
+-350,-350 350,350 350,350 350,350 1050,1050 350,350 1750,1750 350,350
