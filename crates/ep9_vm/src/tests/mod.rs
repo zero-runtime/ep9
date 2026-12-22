@@ -432,3 +432,6 @@ mod jobs_quiet;
 mod layout_shared;
 // The fast bodies of the hot T0 handlers against the generic operations. At the file end.
 mod handlers;
+
+// NAME-LOOKUP-CACHE (`lookup_cache.rs`): at the file end, so no cited line above moves.
+mod lookup_cache;

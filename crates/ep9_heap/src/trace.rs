@@ -132,6 +132,8 @@ pub struct Tracer<'h> {
     /// their bytes. Not in [`Tracer::pushed_cells`]: their mark bits were set before the GC.
     pub(crate) retraced_cells: usize,
     pub(crate) retraced_bytes: usize,
+    /// S1 minor GC: a fixed root range that holds only old cells is not visited (roots.rs).
+    pub(crate) skip_fixed: bool,
 }
 
 /// The card table of one large object (S1, remembered.rs): one byte per [`CARD_SIZE`] bytes
@@ -233,6 +235,32 @@ impl<'h> Tracer<'h> {
             young_strict: false,
             retraced_cells: 0,
             retraced_bytes: 0,
+            skip_fixed: false,
+        }
+    }
+
+    /// The slots of a fixed root range that a minor GC skips. With the checks on, each cell must
+    /// be old (its mark bit was set before this GC); a young one means that the owner stored into
+    /// the range after [`crate::Heap::fix_root_range`], and it is visited all the same.
+    #[inline]
+    pub(crate) fn check_fixed(&mut self, slots: &[Slot]) {
+        if self.check {
+            self.check_fixed_slots(slots);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn check_fixed_slots(&mut self, slots: &[Slot]) {
+        for s in slots {
+            let bits = s.bits();
+            if bits != 0 && is_cell_bits(bits) && !is_marked(self.mem, bits as usize) {
+                self.error(format_args!(
+                    "fixed root range holds the young cell {:#x} (a store after fix_root_range)",
+                    bits as usize
+                ));
+            }
+            self.visit(s);
         }
     }
 

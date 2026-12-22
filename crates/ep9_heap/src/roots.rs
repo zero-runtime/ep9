@@ -161,6 +161,14 @@ enum Entry {
         slots: NonNull<[Slot]>,
         strength: RootStrength,
     },
+    /// A strong range that its owner has filled ([`Roots::fix`]): no slot changes any more.
+    /// `old`: a GC visited it since then, so every cell in it was marked and is old (marks are
+    /// sticky; a cell never gets young again, also after a GC that a panic stopped, heap.rs
+    /// `UnmarkOnUnwind`). A minor GC then skips it.
+    Fixed {
+        slots: NonNull<[Slot]>,
+        old: bool,
+    },
 }
 
 #[derive(Default)]
@@ -199,12 +207,32 @@ impl Roots {
         }
     }
 
+    /// The owner of the strong range `id` stores no more into it: from the next GC on, a minor GC
+    /// need not look at it ([`Entry::Fixed`]). False if `id` is no strong range.
+    pub(crate) fn fix(&mut self, id: RootId) -> bool {
+        // The newest entries are at the end, and a unit fixes its range right after its load.
+        let entry = self.entries.iter_mut().rev().find(|(i, _)| *i == id.0);
+        let Some((_, e)) = entry else {
+            return false;
+        };
+        let Entry::Range {
+            slots,
+            strength: RootStrength::Strong,
+        } = *e
+        else {
+            return false;
+        };
+        *e = Entry::Fixed { slots, old: false };
+        true
+    }
+
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.entries.len()
     }
 
-    /// Strong ranges and strong sources. In verify mode, weak ranges too.
+    /// Strong ranges and strong sources. In verify mode, weak ranges too. A minor GC
+    /// ([`Tracer::skip_fixed`]) skips the fixed ranges that hold old cells only.
     pub(crate) fn visit_strong(&mut self, t: &mut Tracer<'_>, verify: bool) {
         for (_, e) in &mut self.entries {
             match e {
@@ -219,6 +247,18 @@ impl Roots {
                         // initialized until the range is removed. Slots are atomics, so a
                         // shared reference is fine while the owner also writes them.
                         t.visit_slots(unsafe { slots.as_ref() });
+                    }
+                }
+                Entry::Fixed { slots, old } => {
+                    t.context = Context::Root("fixed root range");
+                    // SAFETY: as for `Entry::Range`.
+                    let slots = unsafe { slots.as_ref() };
+                    if t.skip_fixed && *old {
+                        t.check_fixed(slots);
+                    } else {
+                        t.visit_slots(slots);
+                        // Not in a verify, which marks nothing.
+                        *old |= !verify;
                     }
                 }
                 Entry::WeakSource(_) => {}

@@ -187,10 +187,10 @@ impl LoadedUnit {
         // until it drops (`Runtime::units` only grows), and it declares `heap` before `units`,
         // so the heap and its range table drop before the box. The slice holds `undefined` now
         // and Value bits later (never 0).
-        unsafe {
+        let range = unsafe {
             rt.heap
-                .add_root_range(NonNull::from(&lu.slots[..]), RootStrength::Strong);
-        }
+                .add_root_range(NonNull::from(&lu.slots[..]), RootStrength::Strong)
+        };
         // Every unit string is an atom (H19): one cell per text in the isolate, so a name
         // from two units, or from a unit and ToPropertyKey, is one key (bits compare).
         for (i, s) in lu.unit.strings[..names].iter().enumerate() {
@@ -224,6 +224,10 @@ impl LoadedUnit {
             }
             pool += f.constants.len();
         }
+        // SAFETY: the 2 loops above are the only stores into the slots (`string` and
+        // `FunctionInfo::constant` read them), so from here on no slot changes.
+        let fixed = unsafe { rt.heap.fix_root_range(range) };
+        debug_assert!(fixed, "the range of the unit is a strong range");
         // A raw pointer straight from the box (`&raw const`, no shared reborrow): the writes to
         // `lu.infos` and `lu.context_scopes` below go through the box, and a `&*lu` pointer would
         // be frozen and lose its permission at the first one (Miri, Tree Borrows).

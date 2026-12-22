@@ -296,6 +296,9 @@ pub struct Heap {
     pub(crate) scratch_depth: Cell<u32>,
     _not_send: PhantomData<*mut ()>,
     external: ExternalBytes,
+    /// The kinds whose cells hold raw text from [`Heap::RAW_TEXT_OFFSET`] on ([`Heap::set_raw_text`]),
+    /// one bit per kind byte.
+    raw_text: Cell<[u64; 4]>,
 }
 
 const _: () = {
@@ -557,6 +560,8 @@ impl Heap {
     /// Offset of the cage base (a `usize`), which is also the shape-region base: JIT and AOT
     /// slow paths decode a ShapeId as `[heap + CAGE_BASE_OFFSET] + id`.
     pub const CAGE_BASE_OFFSET: usize = 24;
+    /// Where the text of a cell of a raw text kind starts ([`Heap::set_raw_text`]).
+    pub const RAW_TEXT_OFFSET: usize = 16;
 
     /// Reserves the cage and creates an empty heap for the current thread.
     pub fn new(config: HeapConfig) -> Result<Heap, HeapError> {
@@ -652,6 +657,7 @@ impl Heap {
             scratch_depth: Cell::new(0),
             _not_send: PhantomData,
             external: ExternalBytes::default(),
+            raw_text: Cell::new([0; 4]),
         })
     }
 
@@ -951,7 +957,23 @@ impl Heap {
         unsafe { CellPtr::from_raw(p.cast()) }
     }
 
-    /// Writes word0, pre-fills the other words with `undefined`, and sets the VO bit.
+    /// Says that the cells of `kind` hold raw text from [`Heap::RAW_TEXT_OFFSET`] on, and that its trace
+    /// function visits nothing. A new **large** cell of the kind then comes with its text not
+    /// written (STR-FILL): the words between the first 16 bytes and the last word hold 0 or what a
+    /// freed object left there. The last word holds `undefined`, so the bytes after the text are
+    /// defined. Small cells stay filled.
+    ///
+    /// Nobody sees the unwritten text if the caller of [`Heap::alloc`] writes all of it before
+    /// the next GC point and before it hands out the cell. The GC never reads it: the kind traces
+    /// nothing, the size of a large object is in its header, and a sweep only frees it.
+    pub fn set_raw_text(&self, kind: KindId) {
+        let mut bits = self.raw_text.get();
+        bits[usize::from(kind.get() / 64)] |= 1 << (kind.get() % 64);
+        self.raw_text.set(bits);
+    }
+
+    /// Writes word0, pre-fills the other words with `undefined` (but the text of a large cell of a
+    /// raw text kind, [`Heap::set_raw_text`]), and sets the VO bit.
     ///
     /// # Safety
     /// `[addr, addr + size)` is committed memory of this heap that holds no cell: a TLAB hole
@@ -962,13 +984,25 @@ impl Heap {
         // bounds of the provenance of `base`.
         let p = unsafe { self.base.add(addr - self.hot.cage_base) };
         let w = p.cast::<u64>();
+        let words = size / 8;
+        let raw = !small
+            && words > 3
+            && self.raw_text.get()[usize::from(kind.get() / 64)] >> (kind.get() % 64) & 1 != 0;
+        let fill = if raw {
+            Self::RAW_TEXT_OFFSET / 8
+        } else {
+            words
+        };
         // SAFETY: the caller guarantees `size` bytes of unused, committed, 8-aligned memory.
         // No reference to it exists yet; the GC reads it only after the VO bit is set below.
         unsafe {
             w.cast::<Word0>()
                 .write(Word0::new(ShapeId::new(0), gc_state::WHITE, kind.get(), 0));
-            for i in 1..size / 8 {
+            for i in 1..fill {
                 w.add(i).write(VALUE_UNDEFINED);
+            }
+            if raw {
+                w.add(words - 1).write(VALUE_UNDEFINED);
             }
         }
         if small {
@@ -1028,6 +1062,14 @@ impl Heap {
     pub(crate) fn collect_with_words(&self, words: &[usize]) {
         let lo = words.as_ptr().addr();
         self.collect_phased(Scan::Words(lo, lo + words.len() * 8), GcReq::TRIM_MAJOR);
+    }
+
+    /// [`Heap::collect_with_words`] as the budget runs a GC: it trims nothing (tests only).
+    #[cfg(test)]
+    pub(crate) fn collect_auto_with_words(&self, minor: bool, words: &[usize]) {
+        let lo = words.as_ptr().addr();
+        let kind = if minor { GcKind::Minor } else { GcKind::Major };
+        self.collect_phased(Scan::Words(lo, lo + words.len() * 8), GcReq::auto(kind));
     }
 
     /// [`Heap::collect_with_words`] as a minor GC (tests only).
@@ -1123,6 +1165,7 @@ impl Heap {
             } else {
                 Tracer::new(&inner.mem, &inner.kinds, Mode::Mark, stack, weak)
             };
+            t.skip_fixed = minor;
             clock.enter(crate::phase::GcPhase::Roots);
             let stack_words = match scan {
                 #[cfg(not(miri))]
@@ -1383,6 +1426,19 @@ impl Heap {
     /// removes this range. No slot holds the bits 0.
     pub unsafe fn add_root_range(&self, slots: NonNull<[Slot]>, strength: RootStrength) -> RootId {
         self.roots.borrow_mut().add_range(slots, strength)
+    }
+
+    /// The owner of the strong range `id` ([`Heap::add_root_range`]) has filled it. The next GC
+    /// visits it once more; from then on a minor GC skips it, because a cell that lived through a
+    /// GC is old. A major GC visits it each time. For a range that is written once, as the names
+    /// and constants of a loaded unit: a program that loads many units would else pay for all of
+    /// them at each minor GC. False if `id` is no strong range.
+    ///
+    /// # Safety
+    /// No slot of the range gets another value after this call, until the range is removed: a
+    /// young cell stored there would be freed. (GCs that verify check it.)
+    pub unsafe fn fix_root_range(&self, id: RootId) -> bool {
+        self.roots.borrow_mut().fix(id)
     }
 
     /// Removes a root source, weak source or range. False if the id is unknown.
@@ -1690,7 +1746,11 @@ impl Inner {
         let total = LARGE_CELL_OFFSET.checked_add(size)?;
         let chunks = total.div_ceil(PAGE_SIZE);
         let committed = total.next_multiple_of(self.mem.os_page());
-        let idx = self.mem.alloc_large(chunks, committed)?;
+        // The range that the last GC freed, if it fits (LARGE-KEEP): its pages are there already.
+        let idx = match self.mem.take_kept_large(chunks, committed) {
+            Some(idx) => idx,
+            None => self.mem.alloc_large(chunks, committed)?,
+        };
         let base = self.mem.chunk_base(idx);
         // SAFETY: the chunk run was just committed for this object and nothing else uses it.
         let large = unsafe { Large::init(base, idx as u32, chunks as u32, size, committed) };
@@ -1858,7 +1918,7 @@ impl Inner {
     fn sweep_before_out_of_memory(&mut self) -> bool {
         let cached_before = self.mem.cached_bytes();
         self.mem.trim_cache();
-        let trimmed = self.mem.cached_bytes() < cached_before;
+        let trimmed = self.mem.release_kept_large() || self.mem.cached_bytes() < cached_before;
         let queued = !self.sweep_queue.is_empty()
             || !self.shape_sweep_queue.is_empty()
             || self.concurrent.0.is_some();
@@ -1877,6 +1937,7 @@ impl Inner {
     fn update_page_cache(&mut self, trim: bool, budget: usize) {
         if trim {
             self.mem.trim_cache();
+            self.mem.release_kept_large();
             return;
         }
         self.mem.update_keep_peak();
@@ -2418,6 +2479,8 @@ impl Inner {
     /// keeps them). Returns the number of large objects kept.
     fn sweep_large(&mut self) -> usize {
         let heads: Vec<usize> = self.mem.large_heads().collect();
+        // LARGE-KEEP: a range that no allocation of this GC cycle took goes to the OS.
+        self.mem.release_kept_large();
         let mut kept = 0;
         // Sticky marks: a kept large object stays marked (old).
         let keep = u8::from(self.s.generational);
@@ -2432,9 +2495,22 @@ impl Inner {
             let (size, committed) = (h.size, h.committed);
             self.stats.freed_cells += 1;
             self.stats.freed_bytes += size as u64;
+            if self.s.zap {
+                // SAFETY: the object is unmarked (below), and its cell is `size` committed bytes,
+                // a multiple of 8. A kept range must not show its old cells to a stale access.
+                unsafe {
+                    core::slice::from_raw_parts_mut(
+                        large.cell_ptr().cast::<u64>().as_ptr(),
+                        size / 8,
+                    )
+                    .fill(ZAP_WORD);
+                }
+            }
             // SAFETY: the object is unmarked: no root and no live cell reaches it. Its memory
-            // is decommitted, so a stale access faults instead of reading old data.
-            unsafe { self.mem.free_large(idx, committed) };
+            // is decommitted, so a stale access faults instead of reading old data; or it is kept
+            // for the next large object (a stale access reads old bytes, and zapped ones in the
+            // builds that zap).
+            unsafe { self.mem.keep_or_free_large(idx, committed) };
         }
         kept
     }
