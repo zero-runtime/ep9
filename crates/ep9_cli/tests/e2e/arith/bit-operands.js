@@ -1,3 +1,4 @@
+// stress-every: 7
 // The bit operators, the shifts by a register, `* n` and unary minus with every kind of operand
 // (the shared routines of T1; `t1_shared.rs` of ep9_cli runs this program too). `s` = the site
 // sees 2 int32 first, `d` = it sees a double first, `x` = it sees an operand of another type.

@@ -1,3 +1,4 @@
+// stress-every: 7
 // Conditions in each place that takes one: `if`, `while`, `&&`, `||`, `?:`, `!`, a returned
 // `?:` and a plain value give the same answer, and evaluate the operands once and in order.
 var log = '';

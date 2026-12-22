@@ -1,3 +1,4 @@
+// stress-every: 7
 // An operator with a number literal on either side gives what it gives for a variable.
 var log = [];
 var values = [

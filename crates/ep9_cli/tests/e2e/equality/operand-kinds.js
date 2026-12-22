@@ -1,3 +1,4 @@
+// stress-every: 7
 // `==`, `===`, `!=` and `!==` with every pair of operand kinds, as a value and in a condition (the
 // shared routines of T1; `t1_shared.rs` of ep9_cli runs this program too). Each site first sees 1
 // kind of pair a few times, then all pairs.

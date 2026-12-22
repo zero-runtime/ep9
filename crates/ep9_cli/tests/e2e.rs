@@ -9,6 +9,8 @@
 //! directives   exit: N        expected exit status (default 0)
 //!              stderr: TEXT   stderr contains TEXT (repeatable)
 //!              error-at: L:C  the uncaught error is reported at line L, UTF-16 column C
+//!              stress-every: N  the stress run collects before every Nth allocation, not before
+//!                               each one (a program with tens of thousands of allocations)
 //! ```
 //!
 //! `expected_outputs_match_node` checks every `.out` file, exit status and `error-at` against
@@ -52,6 +54,7 @@ struct Directives {
     exit: i32,
     stderr: Vec<String>,
     error_at: Option<String>,
+    stress_every: Option<u32>,
 }
 
 fn directives(src: &str) -> Directives {
@@ -68,6 +71,9 @@ fn directives(src: &str) -> Directives {
             "exit" => d.exit = value.trim().parse().expect("exit: <number>"),
             "stderr" => d.stderr.push(value.to_string()),
             "error-at" => d.error_at = Some(value.trim().to_string()),
+            "stress-every" => {
+                d.stress_every = Some(value.trim().parse().expect("stress-every: <number>"));
+            }
             _ => {}
         }
     }
@@ -212,7 +218,11 @@ fn programs_pass_under_gc_stress() {
     let files = programs();
     let total = AtomicUsize::new(0);
     let failures = par_check(&files, |f| {
-        let (mut errs, out) = check_run(f, "gc-stress", &["--gc-stress", "--gc-stats"]);
+        let every = std::fs::read_to_string(f)
+            .ok()
+            .and_then(|src| directives(&src).stress_every);
+        let stress = every.map_or("--gc-stress".to_string(), |n| format!("--gc-stress={n}"));
+        let (mut errs, out) = check_run(f, "gc-stress", &[&stress, "--gc-stats"]);
         // A program with an early error never gets an isolate, so it has no GC stats.
         let early_error = std::fs::read_to_string(f)
             .is_ok_and(|src| directives(&src).stderr.iter().any(|s| s == "SyntaxError"));
@@ -351,10 +361,13 @@ fn expected_outputs_match_node() {
 
 #[test]
 fn directive_parsing() {
-    let d = directives("// exit: 1\n// stderr: a: b\n// error-at: 3:4\nprint(1);\n// exit: 9\n");
+    let d = directives(
+        "// exit: 1\n// stderr: a: b\n// error-at: 3:4\n// stress-every: 7\nprint(1);\n// exit: 9\n",
+    );
     assert_eq!(d.exit, 1);
     assert_eq!(d.stderr, ["a: b"]);
     assert_eq!(d.error_at.as_deref(), Some("3:4"));
+    assert_eq!(d.stress_every, Some(7));
     assert_eq!(
         node_error_at(
             "Uncaught Error: x\n/t/a.js:7\n\nError: x\n    at f (/t/a.js:7:9)\n",
