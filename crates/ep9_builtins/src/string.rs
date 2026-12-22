@@ -45,6 +45,8 @@ mod case;
 pub(crate) mod pattern;
 mod proto;
 
+pub use case::to_lowercase;
+
 use ep9_vm::{
     Args, Atom, BuiltinDef, BuiltinModule, Cx, IntrinsicDef, IntrinsicId, IntrinsicValue, JsResult,
     JsString, JsSymbol, Local, ObjectProps, PrimitiveType, PropAttrs, PropDef, PropKey,

@@ -19,6 +19,8 @@
     clippy::unreachable
 )]
 
+use ep9_builtins::string::to_lowercase;
+
 /// The byte at `i`, or 0 past the end (0 is not a separator, a letter, `:` or `.`: the
 /// comparisons of node's `NaN` past the end are all false, and so are these).
 fn at(b: &[u8], i: usize) -> u8 {
@@ -177,8 +179,7 @@ pub(crate) fn resolve(parts: &[String], cx: &Cwd<'_>) -> String {
             let p = (cx.drive_cwd)(&device)
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| cx.cwd.to_string());
-            if sl(&p, 0, 2).to_lowercase() != device.to_lowercase() && at(p.as_bytes(), 2) == b'\\'
-            {
+            if to_lowercase(sl(&p, 0, 2)) != to_lowercase(&device) && at(p.as_bytes(), 2) == b'\\' {
                 format!("{device}\\")
             } else {
                 p
@@ -222,7 +223,7 @@ pub(crate) fn resolve(parts: &[String], cx: &Cwd<'_>) -> String {
         if !dev.is_empty() {
             if device.is_empty() {
                 device = dev;
-            } else if dev.to_lowercase() != device.to_lowercase() {
+            } else if to_lowercase(&dev) != to_lowercase(&device) {
                 // Another device: this part does not apply.
                 continue;
             }
@@ -416,8 +417,8 @@ pub(crate) fn relative(from: &str, to: &str, cx: &Cwd<'_>) -> String {
     if from_orig == to_orig {
         return String::new();
     }
-    let from_low = from_orig.to_lowercase();
-    let to_low = to_orig.to_lowercase();
+    let from_low = to_lowercase(&from_orig);
+    let to_low = to_lowercase(&to_orig);
     if from_low == to_low {
         return String::new();
     }
@@ -437,7 +438,7 @@ pub(crate) fn relative(from: &str, to: &str, cx: &Cwd<'_>) -> String {
         let i = fs
             .iter()
             .zip(ts.iter())
-            .take_while(|(a, b)| a.to_lowercase() == b.to_lowercase())
+            .take_while(|(a, b)| to_lowercase(a) == to_lowercase(b))
             .count();
         let rest = ts.get(i..).unwrap_or_default().join("\\");
         if i == 0 {

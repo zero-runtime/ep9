@@ -1353,7 +1353,7 @@ jobs:
     steps:
       - run: git config --global core.autocrlf false && git config --global core.longpaths true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # tsrs's rust-toolchain.toml names the same channel as ours (D8); sync-tsrs.sh runs cargo +<it>.
+      # tsrs's rust-toolchain.toml names its own channel; sync-tsrs.sh runs cargo +<it> (rustup installs it).
       - uses: ./.github/actions/setup-rust
       - name: Sync tsrs (pin + patches)
         run: |

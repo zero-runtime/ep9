@@ -350,9 +350,9 @@ mod tests {
                 }
                 let p = places(info.opcode, scale);
                 let prefix = usize::from(scale != OperandScale::Single);
-                for i in 0..info.operands.len() {
+                for (i, &at) in p.at[..info.operands.len()].iter().enumerate() {
                     assert_eq!(
-                        usize::from(p.at[i]),
+                        usize::from(at),
                         prefix + info.operand_offset(i, scale),
                         "{} operand {i} at {scale:?}",
                         info.name

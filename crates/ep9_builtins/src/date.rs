@@ -428,40 +428,74 @@ macro_rules! getter {
     };
 }
 
-getter!(/// Date.prototype.getDate ( ) (§21.4.4.2).
-    get_date, true, date_from_time);
-getter!(/// Date.prototype.getDay ( ) (§21.4.4.3).
-    get_day, true, math::week_day);
-getter!(/// Date.prototype.getFullYear ( ) (§21.4.4.4).
-    get_full_year, true, year_from_time);
-getter!(/// Date.prototype.getHours ( ) (§21.4.4.5).
-    get_hours, true, math::hour_from_time);
-getter!(/// Date.prototype.getMilliseconds ( ) (§21.4.4.6).
-    get_milliseconds, true, math::ms_from_time);
-getter!(/// Date.prototype.getMinutes ( ) (§21.4.4.7).
-    get_minutes, true, math::min_from_time);
-getter!(/// Date.prototype.getMonth ( ) (§21.4.4.8).
-    get_month, true, month_from_time);
-getter!(/// Date.prototype.getSeconds ( ) (§21.4.4.9).
-    get_seconds, true, math::sec_from_time);
-getter!(/// Date.prototype.getUTCDate ( ) (§21.4.4.12).
-    get_utc_date, false, date_from_time);
-getter!(/// Date.prototype.getUTCDay ( ) (§21.4.4.13).
-    get_utc_day, false, math::week_day);
-getter!(/// Date.prototype.getUTCFullYear ( ) (§21.4.4.14).
-    get_utc_full_year, false, year_from_time);
-getter!(/// Date.prototype.getUTCHours ( ) (§21.4.4.15).
-    get_utc_hours, false, math::hour_from_time);
-getter!(/// Date.prototype.getUTCMilliseconds ( ) (§21.4.4.16).
-    get_utc_milliseconds, false, math::ms_from_time);
-getter!(/// Date.prototype.getUTCMinutes ( ) (§21.4.4.17).
-    get_utc_minutes, false, math::min_from_time);
-getter!(/// Date.prototype.getUTCMonth ( ) (§21.4.4.18).
-    get_utc_month, false, month_from_time);
-getter!(/// Date.prototype.getUTCSeconds ( ) (§21.4.4.19).
-    get_utc_seconds, false, math::sec_from_time);
-getter!(/// Date.prototype.getYear ( ) (§B.2.3.1): YearFromTime(LocalTime(t)) - 1900.
-    get_year, true, |t| year_from_time(t) - 1900.0);
+getter! {
+    /// Date.prototype.getDate ( ) (§21.4.4.2).
+    get_date, true, date_from_time
+}
+getter! {
+    /// Date.prototype.getDay ( ) (§21.4.4.3).
+    get_day, true, math::week_day
+}
+getter! {
+    /// Date.prototype.getFullYear ( ) (§21.4.4.4).
+    get_full_year, true, year_from_time
+}
+getter! {
+    /// Date.prototype.getHours ( ) (§21.4.4.5).
+    get_hours, true, math::hour_from_time
+}
+getter! {
+    /// Date.prototype.getMilliseconds ( ) (§21.4.4.6).
+    get_milliseconds, true, math::ms_from_time
+}
+getter! {
+    /// Date.prototype.getMinutes ( ) (§21.4.4.7).
+    get_minutes, true, math::min_from_time
+}
+getter! {
+    /// Date.prototype.getMonth ( ) (§21.4.4.8).
+    get_month, true, month_from_time
+}
+getter! {
+    /// Date.prototype.getSeconds ( ) (§21.4.4.9).
+    get_seconds, true, math::sec_from_time
+}
+getter! {
+    /// Date.prototype.getUTCDate ( ) (§21.4.4.12).
+    get_utc_date, false, date_from_time
+}
+getter! {
+    /// Date.prototype.getUTCDay ( ) (§21.4.4.13).
+    get_utc_day, false, math::week_day
+}
+getter! {
+    /// Date.prototype.getUTCFullYear ( ) (§21.4.4.14).
+    get_utc_full_year, false, year_from_time
+}
+getter! {
+    /// Date.prototype.getUTCHours ( ) (§21.4.4.15).
+    get_utc_hours, false, math::hour_from_time
+}
+getter! {
+    /// Date.prototype.getUTCMilliseconds ( ) (§21.4.4.16).
+    get_utc_milliseconds, false, math::ms_from_time
+}
+getter! {
+    /// Date.prototype.getUTCMinutes ( ) (§21.4.4.17).
+    get_utc_minutes, false, math::min_from_time
+}
+getter! {
+    /// Date.prototype.getUTCMonth ( ) (§21.4.4.18).
+    get_utc_month, false, month_from_time
+}
+getter! {
+    /// Date.prototype.getUTCSeconds ( ) (§21.4.4.19).
+    get_utc_seconds, false, math::sec_from_time
+}
+getter! {
+    /// Date.prototype.getYear ( ) (§B.2.3.1): YearFromTime(LocalTime(t)) - 1900.
+    get_year, true, |t| year_from_time(t) - 1900.0
+}
 
 /// Date.prototype.getTime ( ) (§21.4.4.10) and Date.prototype.valueOf ( ) (§21.4.4.44).
 fn get_time<'s>(
@@ -590,34 +624,62 @@ macro_rules! setter {
     };
 }
 
-setter!(/// Date.prototype.setDate ( date ) (§21.4.4.20).
-    set_date, Set::Date, true);
-setter!(/// Date.prototype.setFullYear ( year [ , month [ , date ] ] ) (§21.4.4.21).
-    set_full_year, Set::FullYear, true);
-setter!(/// Date.prototype.setHours ( hour [ , min [ , sec [ , ms ] ] ] ) (§21.4.4.22).
-    set_hours, Set::Hours, true);
-setter!(/// Date.prototype.setMilliseconds ( ms ) (§21.4.4.23).
-    set_milliseconds, Set::Ms, true);
-setter!(/// Date.prototype.setMinutes ( min [ , sec [ , ms ] ] ) (§21.4.4.24).
-    set_minutes, Set::Minutes, true);
-setter!(/// Date.prototype.setMonth ( month [ , date ] ) (§21.4.4.25).
-    set_month, Set::Month, true);
-setter!(/// Date.prototype.setSeconds ( sec [ , ms ] ) (§21.4.4.26).
-    set_seconds, Set::Seconds, true);
-setter!(/// Date.prototype.setUTCDate ( date ) (§21.4.4.28).
-    set_utc_date, Set::Date, false);
-setter!(/// Date.prototype.setUTCFullYear ( year [ , month [ , date ] ] ) (§21.4.4.29).
-    set_utc_full_year, Set::FullYear, false);
-setter!(/// Date.prototype.setUTCHours ( hour [ , min [ , sec [ , ms ] ] ] ) (§21.4.4.30).
-    set_utc_hours, Set::Hours, false);
-setter!(/// Date.prototype.setUTCMilliseconds ( ms ) (§21.4.4.31).
-    set_utc_milliseconds, Set::Ms, false);
-setter!(/// Date.prototype.setUTCMinutes ( min [ , sec [ , ms ] ] ) (§21.4.4.32).
-    set_utc_minutes, Set::Minutes, false);
-setter!(/// Date.prototype.setUTCMonth ( month [ , date ] ) (§21.4.4.33).
-    set_utc_month, Set::Month, false);
-setter!(/// Date.prototype.setUTCSeconds ( sec [ , ms ] ) (§21.4.4.34).
-    set_utc_seconds, Set::Seconds, false);
+setter! {
+    /// Date.prototype.setDate ( date ) (§21.4.4.20).
+    set_date, Set::Date, true
+}
+setter! {
+    /// Date.prototype.setFullYear ( year [ , month [ , date ] ] ) (§21.4.4.21).
+    set_full_year, Set::FullYear, true
+}
+setter! {
+    /// Date.prototype.setHours ( hour [ , min [ , sec [ , ms ] ] ] ) (§21.4.4.22).
+    set_hours, Set::Hours, true
+}
+setter! {
+    /// Date.prototype.setMilliseconds ( ms ) (§21.4.4.23).
+    set_milliseconds, Set::Ms, true
+}
+setter! {
+    /// Date.prototype.setMinutes ( min [ , sec [ , ms ] ] ) (§21.4.4.24).
+    set_minutes, Set::Minutes, true
+}
+setter! {
+    /// Date.prototype.setMonth ( month [ , date ] ) (§21.4.4.25).
+    set_month, Set::Month, true
+}
+setter! {
+    /// Date.prototype.setSeconds ( sec [ , ms ] ) (§21.4.4.26).
+    set_seconds, Set::Seconds, true
+}
+setter! {
+    /// Date.prototype.setUTCDate ( date ) (§21.4.4.28).
+    set_utc_date, Set::Date, false
+}
+setter! {
+    /// Date.prototype.setUTCFullYear ( year [ , month [ , date ] ] ) (§21.4.4.29).
+    set_utc_full_year, Set::FullYear, false
+}
+setter! {
+    /// Date.prototype.setUTCHours ( hour [ , min [ , sec [ , ms ] ] ] ) (§21.4.4.30).
+    set_utc_hours, Set::Hours, false
+}
+setter! {
+    /// Date.prototype.setUTCMilliseconds ( ms ) (§21.4.4.31).
+    set_utc_milliseconds, Set::Ms, false
+}
+setter! {
+    /// Date.prototype.setUTCMinutes ( min [ , sec [ , ms ] ] ) (§21.4.4.32).
+    set_utc_minutes, Set::Minutes, false
+}
+setter! {
+    /// Date.prototype.setUTCMonth ( month [ , date ] ) (§21.4.4.33).
+    set_utc_month, Set::Month, false
+}
+setter! {
+    /// Date.prototype.setUTCSeconds ( sec [ , ms ] ) (§21.4.4.34).
+    set_utc_seconds, Set::Seconds, false
+}
 
 /// Date.prototype.setTime ( time ) (§21.4.4.27).
 fn set_time<'s>(

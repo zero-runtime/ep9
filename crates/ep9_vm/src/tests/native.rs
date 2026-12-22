@@ -2460,7 +2460,7 @@ mod placement_b {
     }
 
     /// The aarch64 handler ABI that (b) code relies on (plan-v6 task 6): `Handler` is the Rust
-    /// ABI there (an unstable ABI; rustc 1.99.1 puts `(cx, pc, fp, acc)` in x0-x3 and the result
+    /// ABI there (an unstable ABI; rustc 1.100.1 puts `(cx, pc, fp, acc)` in x0-x3 and the result
     /// in x0). A production (b) needs an `extern "C"` handler ABI on aarch64 (an H15 rewrite).
     #[cfg(target_arch = "aarch64")]
     #[test]

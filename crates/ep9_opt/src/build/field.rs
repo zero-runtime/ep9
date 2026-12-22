@@ -8,7 +8,7 @@
 //!
 //! | Rule | Text |
 //! |---|---|
-//! | P1 | Typed only for a monomorphic record with 1 case whose access is an own field or an array length. The handler of the check is the int32 Value `kind | offset << shift` of the layout |
+//! | P1 | Typed only for a monomorphic record with 1 case whose access is an own field or an array length. The handler of the check is the int32 Value `kind \| offset << shift` of the layout |
 //! | P2 | The fact gives the place of the field in the shape; the offset comes from the in-object capacity of its shape and `ObjectFacts`. Only an ordinary object has its fields from [`ObjectFacts::fields`](crate::request::ObjectFacts) on; a field in the SLOTS cell has one place for every kind of object. A place that is wrong fails the check of the handler |
 //! | P3 | The `Star` form also sets its register |
 //! | P4 | The result may be the hole of a field that is not filled: its type is `TOP` |

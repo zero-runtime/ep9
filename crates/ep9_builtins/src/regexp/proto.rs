@@ -182,38 +182,38 @@ macro_rules! flag_getter {
     };
 }
 
-flag_getter!(
+flag_getter! {
     /// get RegExp.prototype.dotAll (§22.2.6.3): RegExpHasFlag(R, "s").
     dot_all, flag::DOT_ALL, "dotAll"
-);
-flag_getter!(
+}
+flag_getter! {
     /// get RegExp.prototype.global (§22.2.6.5): RegExpHasFlag(R, "g").
     global, flag::GLOBAL, "global"
-);
-flag_getter!(
+}
+flag_getter! {
     /// get RegExp.prototype.hasIndices (§22.2.6.6): RegExpHasFlag(R, "d").
     has_indices, flag::HAS_INDICES, "hasIndices"
-);
-flag_getter!(
+}
+flag_getter! {
     /// get RegExp.prototype.ignoreCase (§22.2.6.7): RegExpHasFlag(R, "i").
     ignore_case, flag::IGNORE_CASE, "ignoreCase"
-);
-flag_getter!(
+}
+flag_getter! {
     /// get RegExp.prototype.multiline (§22.2.6.9): RegExpHasFlag(R, "m").
     multiline, flag::MULTILINE, "multiline"
-);
-flag_getter!(
+}
+flag_getter! {
     /// get RegExp.prototype.sticky (§22.2.6.15): RegExpHasFlag(R, "y").
     sticky, flag::STICKY, "sticky"
-);
-flag_getter!(
+}
+flag_getter! {
     /// get RegExp.prototype.unicode (§22.2.6.18): RegExpHasFlag(R, "u").
     unicode, flag::UNICODE, "unicode"
-);
-flag_getter!(
+}
+flag_getter! {
     /// get RegExp.prototype.unicodeSets (§22.2.6.19): RegExpHasFlag(R, "v").
     unicode_sets, flag::UNICODE_SETS, "unicodeSets"
-);
+}
 
 /// RegExp.escape ( S ) (§22.2.5.1, ES2025).
 pub(super) fn escape<'s>(
