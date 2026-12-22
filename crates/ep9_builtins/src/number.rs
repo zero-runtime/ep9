@@ -951,7 +951,10 @@ fn parse_int_units(s: &Units<'_, '_>, r: i32) -> f64 {
     }
     // 14. Let mathInt be the integer value that is represented by Z in radix-R notation...
     let digits = (i..end).map(|k| digit_value(s.at(k), radix).expect("a radix-R digit"));
-    let math_int = if radix == 10 {
+    let math_int = if radix == 10 && end - i <= 15 {
+        // Below 10^15 the integer is exact: no text, no strtod.
+        digits.fold(0u64, |n, d| 10 * n + u64::from(d)) as f64
+    } else if radix == 10 {
         // V8: strtod on the digits, correctly rounded.
         let text: String = digits
             .map(|d| char::from_digit(d, 10).expect("a decimal digit"))

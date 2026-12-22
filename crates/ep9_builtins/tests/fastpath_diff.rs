@@ -288,11 +288,12 @@ const INVENTORY: &[FastPath] = &[
     // ---- ARRAY-DENSE-FAST (the switch) ----
     FastPath {
         id: "array-dense-shift",
-        site: "crates/ep9_vm/src/abi/dense.rs dense_shift (from ep9_builtins array.rs shift)",
+        site: "crates/ep9_vm/src/abi/dense.rs dense_shift, dense_replace, dense_pop (from \
+               ep9_builtins array.rs shift, unshift, splice, pop)",
         off: Off::Switch,
-        what: "Array.prototype.shift on an extensible Array that is not a prototype, with a \
-               dense store, a writable length and no hole: steps 2-9 in one move of the \
-               elements",
+        what: "Array.prototype.shift, unshift, splice and pop on an extensible Array that is not \
+               a prototype, with a dense store, a writable length and no hole among the indices \
+               that move: the steps after the length in one move of the elements",
     },
     FastPath {
         id: "array-dense-search",
@@ -2453,6 +2454,23 @@ const CASES: &[Case] = &[
               var q = [1, , 3], r = [4, 5, 6]; out.push(q.shift(), q.join(), r.shift(), r.join());\n\
               Object.setPrototypeOf(Array.prototype, saved); out.push(seen.join('/'));\n\
               print(out.join());",
+        spec: None,
+    },
+    Case {
+        path: "array-dense-shift",
+        name: "unshift, splice and pop on each dense form, and each guard of theirs",
+        src: "var out = [];\n\
+              function all(make) { for (var f of [a => a.unshift(9), a => a.unshift('u', 0.5), a => a.pop(), a => a.splice(1, 1).join(),\n\
+                a => a.splice(0, 2, 'p', 'q', 'r').join(), a => a.splice(-1, 1, { toString: () => 'o' }).join(), a => a.splice(1).length]) {\n\
+                var a = make(), r; try { r = f(a); } catch (e) { r = e.name; } out.push(r, a.join('/'), a.length, Object.keys(a).join('')); } }\n\
+              all(() => [1, 2, 3, 4, 5, 6, 7]); all(() => [1.5, -0, NaN]); all(() => ['a', { toString: () => 'x' }]); all(() => []); all(() => [1]);\n\
+              all(() => [1, , 3]); all(() => [, 2, 3]); all(() => [1, 2, ,]); all(() => Object.freeze([1, 2])); all(() => Object.seal([1, 2]));\n\
+              all(() => Object.preventExtensions([1, 2])); all(() => Object.defineProperty([1, 2], 'length', { writable: false }));\n\
+              all(() => { var p = [1, 2, 3]; Object.create(p); return p; }); all(() => { var s = [1]; s[5000] = 2; s.length = 3; return s; });\n\
+              Object.defineProperty(Array.prototype, 2, { set: function (v) { out.push('set ' + v); }, get: function () { return 'G'; }, configurable: true });\n\
+              all(() => [1, 2]); all(() => [1, 2, 3]); all(() => [1, , , 4]); delete Array.prototype[2];\n\
+              var big = []; for (var i = 0; i < 60; i++) big.unshift(i); out.push(big.length, big[0], big[59], big.splice(10, 40).length, big.join());\n\
+              print(out.join('|'));",
         spec: None,
     },
     // ---- array-dense-search ----

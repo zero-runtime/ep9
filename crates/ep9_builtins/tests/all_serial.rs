@@ -13,6 +13,8 @@ mod async_noawait;
 mod await_fast;
 #[path = "charcode_arm.rs"]
 mod charcode_arm;
+#[path = "collection_fast.rs"]
+mod collection_fast;
 #[path = "eval.rs"]
 mod eval;
 #[path = "fastpath_diff.rs"]

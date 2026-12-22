@@ -1,0 +1,198 @@
+//! JS-level tests of the short paths of the builtins on Arrays, Maps, Sets, bound functions and
+//! descriptors: the block moves and scans of a dense Array (`ep9_vm` `abi/dense.rs`), the calls of
+//! a callback loop (`abi/callback.rs`), a walk with no iterator object (`abi/walk.rs`), the
+//! ready-made shapes (`abi/ready.rs`), the own keys of a plain object (`abi/own.rs`) and the
+//! one-pass lookups of a table (`ordered_table.rs`). A short path may only be faster: every
+//! script gives the lines that node gives, for each way out of it.
+//!
+//! The scripts and their expected lines are in `collection_fast/`. A `.txt` file is the output of
+//! node (`print` = the arguments as strings, joined by a space; `T(f)` = the text of `f()`, or
+//! the name of the error, with the message if the script made it), so an engine without the short
+//! paths passes too. No line depends on `N`. Each script runs with the human fast paths on and
+//! off, and with a small `N` and a collection at every 61st allocation, then the heap verifier (a
+//! collection empties the caches of `abi/ready.rs`); the random walk also with one before every
+//! allocation. Every run has a time guard.
+
+use std::cell::RefCell;
+use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::time::Duration;
+
+use ep9_frontend::{CompileOptions, SourceOpts, Strictness};
+use ep9_heap::HeapConfig;
+use ep9_vm::{Args, Cx, Isolate, IsolateConfig, JsResult, Local};
+
+thread_local! {
+    static OUT: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// `print(...args)`: ToString of each argument, joined by a space.
+fn print<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let mut parts = Vec::new();
+    for v in args.iter() {
+        parts.push(cx.to_rust_string(v)?);
+    }
+    OUT.with(|o| o.borrow_mut().push(parts.join(" ")));
+    Ok(Local::undefined())
+}
+
+/// `T(f)`: the text of `f()`, or of what it throws.
+const PRELUDE: &str = "\
+var OWN = ['two', 'cmp', 'stop', 'get', 'zero', 'mapper', 'first', 'close', 'setter'];\n\
+function T(f) {\n\
+  try { return String(f()); } catch (e) { return e.constructor.name + (OWN.indexOf(e.message) < 0 ? '' : ': ' + e.message); }\n\
+}\n";
+
+/// How a script runs.
+#[derive(Clone, Copy, Debug)]
+struct Mode {
+    /// The human fast paths.
+    fast: bool,
+    /// A collection at every `stress`-th allocation (0: none).
+    stress: u32,
+}
+
+/// Runs the script on a fresh isolate: its lines, or its uncaught exception.
+fn run_here(src: &str, mode: Mode) -> Result<Vec<String>, String> {
+    let unit = ep9_frontend::compile(
+        src,
+        SourceOpts::script(Strictness::Sloppy),
+        CompileOptions::default(),
+    )
+    .expect("the script compiles");
+    let mut iso = Isolate::new(IsolateConfig {
+        heap: HeapConfig {
+            gc_stress: mode.stress,
+            verify_after_gc: mode.stress > 0,
+            ..HeapConfig::default()
+        },
+        builtins: Some(&ep9_builtins::TABLE),
+        ..IsolateConfig::default()
+    })
+    .expect("an isolate");
+    iso.register_host_function("print", 1, print);
+    let r = iso.with_cx_checkpoint(|cx| {
+        cx.set_human_fast_paths(mode.fast);
+        cx.run_script(unit, "collection_fast.js").map(|_| ())
+    });
+    let out = OUT.with(|o| core::mem::take(&mut *o.borrow_mut()));
+    iso.collect_garbage();
+    iso.verify_heap().expect("a valid heap");
+    // The switch is process-wide, keyed by the isolate id: on again before the drop.
+    iso.with_cx(|cx| {
+        cx.set_human_fast_paths(true);
+        Ok(())
+    })
+    .expect("no throw");
+    r.map(|()| out).map_err(|e| e.message)
+}
+
+/// [`run_here`] on its own thread with a big stack (debug builds have no tail calls) and a time
+/// guard.
+fn run(what: &str, src: String, mode: Mode) -> Result<Vec<String>, String> {
+    let (tx, rx) = channel();
+    let t = std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(move || {
+            let _ = tx.send(run_here(&src, mode));
+        })
+        .expect("a thread");
+    match rx.recv_timeout(Duration::from_secs(300)) {
+        Ok(r) => {
+            t.join().expect("no panic");
+            r
+        }
+        Err(RecvTimeoutError::Timeout) => panic!("{what}: no answer in 300 s"),
+        Err(RecvTimeoutError::Disconnected) => panic!("{what}: the script thread panicked"),
+    }
+}
+
+/// Runs `src` in each mode; each run must print `want`.
+fn check(name: &str, src: &str, want: &str) {
+    let want: Vec<&str> = want.lines().collect();
+    for (n, fast, stress) in [(60, true, 0), (60, false, 0), (8, true, 61)] {
+        let mode = Mode { fast, stress };
+        let what = format!("{name} N = {n} {mode:?}");
+        let got = run(&what, format!("{PRELUDE}var N = {n};\n{src}"), mode)
+            .unwrap_or_else(|e| panic!("{what}: uncaught {e}"));
+        for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+            assert_eq!(g, w, "{what}: line {}", i + 1);
+        }
+        assert_eq!(got.len(), want.len(), "{what}: the number of lines");
+    }
+}
+
+macro_rules! file {
+    ($name:literal) => {
+        include_str!(concat!("collection_fast/", $name))
+    };
+}
+
+/// `unshift`, `splice`, `pop`, `push` and `shift` on each kind of store, with each guard of the
+/// block move: holes, integrity levels, a read-only `length`, a prototype, an accessor, a proxy,
+/// an index key on the prototype chain, a species constructor that changes the receiver.
+#[test]
+fn the_moves_of_a_dense_array() {
+    check("moves", file!("moves.js"), file!("moves.txt"));
+}
+
+/// `indexOf`, `lastIndexOf` and `includes` for each kind of value in each kind of store, with a
+/// match at every place around the steps of the vector loops.
+#[test]
+fn the_scans_of_a_dense_array() {
+    check("scans", file!("scans.js"), file!("scans.txt"));
+}
+
+/// The callback loops: each kind of callee and `this`, a callback that changes the Array, a
+/// throw, a stack overflow, a species constructor.
+#[test]
+fn the_callback_loops() {
+    check("loops", file!("loops.js"), file!("loops.txt"));
+}
+
+/// `Array.from`, `new Set` and `new Map` over each kind of iterable, with each property that the
+/// walk reads changed, a source that changes under the walk, and the closing of the iterator.
+#[test]
+fn the_walks_of_an_iterable() {
+    check("walks", file!("walks.js"), file!("walks.txt"));
+}
+
+/// The methods of Map, Set, WeakMap and WeakSet for each kind of key and receiver, and for a key
+/// object whose shape changes.
+#[test]
+fn the_keys_of_a_collection() {
+    check("keyed", file!("keyed.js"), file!("keyed.txt"));
+}
+
+/// `bind` of each kind of target, the reads and results of property descriptors, `Object.keys`,
+/// `values`, `entries` and `assign` of each kind of object, `parseInt`.
+#[test]
+fn the_ready_made_shapes() {
+    check("shapes", file!("shapes.js"), file!("shapes.txt"));
+}
+
+/// A random walk over all of it. The expected (lines, hash) are the ones of node; an Array step
+/// that differs from the same step on an array-like object is a line of its own.
+#[test]
+fn a_random_walk_gives_the_log_of_node() {
+    let src = file!("random.js");
+    for (seed, steps, fast, stress, want) in [
+        (1, 4000, true, 0, "4311 -1657140267"),
+        (1, 4000, false, 0, "4311 -1657140267"),
+        (2, 4000, true, 0, "4344 1677373563"),
+        (3, 4000, true, 0, "4318 -1396805133"),
+        (4, 4000, true, 61, "4307 -564472837"),
+        (5, 300, true, 1, "321 -717407833"),
+        (6, 300, false, 1, "324 1269250555"),
+    ] {
+        let mode = Mode { fast, stress };
+        let what = format!("seed {seed}, {steps} steps, {mode:?}");
+        let text = format!("var SEED = {seed}, STEPS = {steps};\n{src}");
+        let got = run(&what, text, mode);
+        assert_eq!(got, Ok(vec![String::from(want)]), "{what}");
+    }
+}

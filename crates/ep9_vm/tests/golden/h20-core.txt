@@ -1083,3 +1083,36 @@ abi: impl<'s> Cx<'s> :: pub fn read_buffer_bytes(&mut self, impl Into<Local<'s>>
 abi: impl<'s> Cx<'s> :: pub fn write_buffer_bytes(&mut self, impl Into<Local<'s>>, u64, &[u8]) -> JsResult<()>
 abi: impl<'s> Cx<'s> :: pub fn string_ascii_case(&mut self, impl Into<Local<'s, JsString>>, bool) -> Option<Local<'s, JsString>>
 abi: impl<'s> Cx<'s> :: pub fn string_of_unit(&mut self, u16) -> Local<'s, JsString>
+abi: #[derive(Clone, Copy, Debug)] pub struct WalkIds { pub set_values: BuiltinId, pub set_next: BuiltinId, pub map_entries: BuiltinId, pub map_next: BuiltinId }
+abi: #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum OwnKind { Keys, Values, Entries }
+abi: #[derive(Debug)] pub struct Callback<'s> { .. }
+abi: #[derive(Debug)] pub struct Walk<'s>(_)
+abi: impl<'s> Cx<'s> :: pub fn assign_own(&mut self, impl Into<Local<'s, JsObject>>, impl Into<Local<'s, JsObject>>) -> JsResult<bool>
+abi: impl<'s> Cx<'s> :: pub fn bind_plain(&mut self, impl Into<Local<'s, JsFunction>>, impl Into<Local<'s>>, Rest<'s>) -> Option<Local<'s, JsFunction>>
+abi: impl<'s> Cx<'s> :: pub fn call_back<const N: usize>(&mut self, &Callback<'s>, [Local<'s>; N]) -> JsResult<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub fn callback(&self, impl Into<Local<'s>>, impl Into<Local<'s>>) -> Callback<'s>
+abi: impl<'s> Cx<'s> :: pub fn dense_element(&self, impl Into<Local<'s, JsObject>>, u64) -> Option<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub fn dense_pop(&mut self, impl Into<Local<'s, JsObject>>) -> Option<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub fn dense_replace(&mut self, impl Into<Local<'s, JsObject>>, u64, u64, Rest<'s>) -> JsResult<Option<u64>>
+abi: impl<'s> Cx<'s> :: pub fn has_builtin_adder(&mut self, impl Into<Local<'s, JsObject>>, ObjectClass, BuiltinId) -> bool
+abi: impl<'s> Cx<'s> :: pub fn is_intrinsic(&self, impl Into<Local<'s>>, IntrinsicId) -> bool
+abi: impl<'s> Cx<'s> :: pub fn is_plain_spreadable(&self, impl Into<Local<'s, JsObject>>) -> bool
+abi: impl<'s> Cx<'s> :: pub fn own_enumerable(&mut self, impl Into<Local<'s, JsObject>>, OwnKind) -> JsResult<Option<Local<'s, JsArray>>>
+abi: impl<'s> Cx<'s> :: pub fn prototype_of_new(&mut self, Local<'s, JsObject>, IntrinsicId, IntrinsicId) -> JsResult<Local<'s, JsObject>>
+abi: impl<'s> Cx<'s> :: pub fn put_element(&mut self, impl Into<Local<'s, JsArray>>, u64, Local<'s>, u64) -> JsResult<()>
+abi: impl<'s> Cx<'s> :: pub fn walk(&self, impl Into<Local<'s>>, &WalkIds) -> Option<Walk<'s>>
+abi: impl<'s> Cx<'s> :: pub fn walk_close<T>(&mut self, Walk<'s>, Throw) -> JsResult<T>
+abi: impl<'s> Cx<'s> :: pub fn walk_guess(&self, &Walk<'s>) -> u64
+abi: impl<'s> Cx<'s> :: pub fn walk_is_map(&self, &Walk<'s>) -> bool
+abi: impl<'s> Cx<'s> :: pub fn walk_next(&mut self, &mut Walk<'s>) -> JsResult<Option<Local<'s>>>
+abi: impl<'s> Cx<'s> :: pub fn walk_next_entry(&mut self, &mut Walk<'s>) -> JsResult<Option<(Local<'s>, Local<'s>)>>
+abi: impl<'s> Cx<'s> :: pub fn walk_reserve(&mut self, impl Into<Local<'s, JsObject>>, &Walk<'s>)
+abi: impl<'s> Cx<'s> :: pub fn walk_to_array(&mut self, Walk<'s>) -> JsResult<Local<'s, JsArray>>
+path: ep9_vm::Callback = abi::Callback
+path: ep9_vm::OwnKind = abi::OwnKind
+path: ep9_vm::Walk = abi::Walk
+path: ep9_vm::WalkIds = abi::WalkIds
+path: ep9_vm::abi::Callback
+path: ep9_vm::abi::OwnKind
+path: ep9_vm::abi::Walk
+path: ep9_vm::abi::WalkIds

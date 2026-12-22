@@ -26,9 +26,9 @@ mod map;
 mod set;
 mod weak;
 
-use ep9_vm::abi::{IteratorRecord, JsObject};
+use ep9_vm::abi::{IteratorRecord, JsObject, ObjectClass, Walk, WalkIds};
 use ep9_vm::{
-    Args, Atom, BuiltinDef, BuiltinModule, ConstValue, Cx, IntrinsicDef, IntrinsicId,
+    Args, Atom, BuiltinDef, BuiltinId, BuiltinModule, ConstValue, Cx, IntrinsicDef, IntrinsicId,
     IntrinsicValue, JsResult, Local, ObjectProps, PropAttrs, PropDef, PropKey, WellKnownSymbol,
 };
 
@@ -389,6 +389,16 @@ fn add_from_iterable<'s>(
     if iterable.is_undefined_or_null() {
         return Ok(());
     }
+    // WALK: with the class's own adder, the values go to the table with no call; and an iterable
+    // that iterates with the realm's own functions needs no iterator object.
+    let class = cx.object_class(target);
+    let direct =
+        class.filter(|&c| adder_id(c).is_some_and(|id| cx.has_builtin_adder(target, c, id)));
+    if let Some(class) = direct
+        && let Some(walk) = cx.walk(iterable, &WALK)
+    {
+        return add_from_walk(cx, target, class, walk, how);
+    }
     let adder = cx.get(target, adder_name)?;
     if !cx.is_callable(adder) {
         let msg = format!(
@@ -398,38 +408,107 @@ fn add_from_iterable<'s>(
     }
     let mut record = cx.get_iterator(iterable)?;
     while let Some(next) = cx.iterator_step_value(&mut record)? {
-        if let Err(throw) = add_one(cx, target, adder, next, how) {
+        if let Err(throw) = add_one(cx, target, adder, next, how, direct) {
             return cx.iterator_close(&record, Err(throw));
         }
     }
     Ok(())
 }
 
+/// The builtins of this module that `Cx::walk` stands for.
+pub(crate) const WALK: WalkIds = WalkIds {
+    set_values: BuiltinId::new(BLOCK, def::SET_VALUES),
+    set_next: BuiltinId::new(BLOCK, def::SET_ITERATOR_NEXT),
+    map_entries: BuiltinId::new(BLOCK, def::MAP_ENTRIES),
+    map_next: BuiltinId::new(BLOCK, def::MAP_ITERATOR_NEXT),
+};
+
+/// The builtin that is the adder of the collections of `class` (Map or Set).
+fn adder_id(class: ObjectClass) -> Option<BuiltinId> {
+    let index = match class {
+        ObjectClass::Map => def::MAP_SET,
+        ObjectClass::Set => def::SET_ADD,
+        // The weak ones throw for a value that cannot be held weakly: their own function does.
+        _ => return None,
+    };
+    Some(BuiltinId::new(BLOCK, index))
+}
+
+/// The loop of [`add_from_iterable`] for a `walk` over the iterable, into the new collection
+/// `target` of `class` with its own adder. `target` has room for every value at the start.
+fn add_from_walk<'s>(
+    cx: &mut Cx<'s>,
+    target: Local<'s, JsObject>,
+    class: ObjectClass,
+    mut walk: Walk<'s>,
+    how: Adder,
+) -> JsResult<()> {
+    cx.walk_reserve(target, &walk);
+    if how == Adder::Entries && cx.walk_is_map(&walk) {
+        // The entry of a Map is a new Array [key, value], whose "0" and "1" give them back.
+        while let Some((k, v)) = cx.walk_next_entry(&mut walk)? {
+            if let Err(throw) = cx.collection_set(target, class, k, v) {
+                return cx.walk_close(walk, throw);
+            }
+        }
+        return Ok(());
+    }
+    while let Some(next) = cx.walk_next(&mut walk)? {
+        let added = match how {
+            Adder::Values => cx.collection_set(target, class, next, Local::undefined()),
+            Adder::Entries => {
+                entry_parts(cx, next).and_then(|(k, v)| cx.collection_set(target, class, k, v))
+            }
+        };
+        if let Err(throw) = added {
+            return cx.walk_close(walk, throw);
+        }
+    }
+    Ok(())
+}
+
+/// AddEntriesFromIterable steps 2.c-2.g for the value `next`: its "0" and "1".
+fn entry_parts<'s>(cx: &mut Cx<'s>, next: Local<'s>) -> JsResult<(Local<'s>, Local<'s>)> {
+    // c. If next is not an Object, then let error be ThrowCompletion(a TypeError).
+    let Some(entry) = next.as_object() else {
+        return Err(cx.throw_type_error("Iterator value is not an entry object"));
+    };
+    // d. Let k be Completion(Get(next, "0")).
+    let k = match cx.dense_element(entry, 0) {
+        Some(k) => k,
+        None => cx.get_index(entry, 0)?,
+    };
+    // f. Let v be Completion(Get(next, "1")).
+    let v = match cx.dense_element(entry, 1) {
+        Some(v) => v,
+        None => cx.get_index(entry, 1)?,
+    };
+    Ok((k, v))
+}
+
 /// One value of [`add_from_iterable`]: Call(adder, target, « next ») for a value adder; for
 /// an entry adder, AddEntriesFromIterable steps 2.c-2.i (the value must be an object; its
-/// "0" and "1" go to the adder).
+/// "0" and "1" go to the adder). `direct`: `adder` is the builtin of this class.
 fn add_one<'s>(
     cx: &mut Cx<'s>,
     target: Local<'s, JsObject>,
     adder: Local<'s>,
     next: Local<'s>,
     how: Adder,
+    direct: Option<ObjectClass>,
 ) -> JsResult<()> {
+    // h. Let status be Completion(Call(adder, target, « k, v »)) (or « next »).
     if how == Adder::Values {
-        cx.call(adder, target, &[next])?;
-        return Ok(());
+        return match direct {
+            Some(class) => cx.collection_set(target, class, next, Local::undefined()),
+            None => cx.call(adder, target, &[next]).map(|_| ()),
+        };
     }
-    // c. If next is not an Object, then let error be ThrowCompletion(a TypeError).
-    let Some(entry) = next.as_object() else {
-        return Err(cx.throw_type_error("Iterator value is not an entry object"));
-    };
-    // d. Let k be Completion(Get(next, "0")).
-    let k = cx.get_index(entry, 0)?;
-    // f. Let v be Completion(Get(next, "1")).
-    let v = cx.get_index(entry, 1)?;
-    // h. Let status be Completion(Call(adder, target, « k, v »)).
-    cx.call(adder, target, &[k, v])?;
-    Ok(())
+    let (k, v) = entry_parts(cx, next)?;
+    match direct {
+        Some(class) => cx.collection_set(target, class, k, v),
+        None => cx.call(adder, target, &[k, v]).map(|_| ()),
+    }
 }
 
 /// Closes `record` after a normal completion and gives `result` (IteratorClose(record,

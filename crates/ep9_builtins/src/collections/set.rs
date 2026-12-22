@@ -28,7 +28,7 @@ pub(super) fn set_ctor<'s>(
     };
     // 2. Let set be ? OrdinaryCreateFromConstructor(NewTarget, "%Set.prototype%",
     //    « [[SetData]] »).
-    let proto = cx.get_prototype_from_constructor(nt, IntrinsicId::SetPrototype)?;
+    let proto = cx.prototype_of_new(nt, IntrinsicId::Set, IntrinsicId::SetPrototype)?;
     // 3. Set set.[[SetData]] to a new empty List.
     let set = cx.new_collection(proto, SET);
     // 4-8. If iterable is undefined or null, return set; else adder = ? Get(set, "add"),
@@ -124,9 +124,15 @@ pub(super) fn for_each<'s>(
     }
     // 4-7. For each element e, in order, with the elements added during the walk: Perform
     //      ? Call(callbackfn, thisArg, « e, e, S »).
-    while let Some((e, _)) = cx.collection_next(&mut cursor) {
-        cx.call(callback, this_arg, &[e, e, this])?;
+    let mut entry = cx.collection_next(&mut cursor);
+    if entry.is_none() {
+        return Ok(Local::undefined());
+    }
+    let callback = cx.callback(callback, this_arg);
+    while let Some((e, _)) = entry {
+        cx.call_back(&callback, [e, e, this])?;
         cx.poll_interrupt()?;
+        entry = cx.collection_next(&mut cursor);
     }
     // 8. Return undefined.
     Ok(Local::undefined())

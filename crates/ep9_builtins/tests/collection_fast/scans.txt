@@ -1,0 +1,283 @@
+ints 0 0 0 true -1 0 false
+ints -0 0 0 true -1 0 false
+ints 1 1 1 true -1 1 false
+ints -1 3 3 true 3 3 true
+ints 5 2 2 true 2 2 false
+ints 5.5 -1 -1 false -1 -1 false
+ints NaN -1 -1 false -1 -1 false
+ints Infinity -1 -1 false -1 -1 false
+ints -Infinity -1 -1 false -1 -1 false
+ints 2147483647 4 4 true 4 4 true
+ints -2147483648 5 5 true 5 -1 true
+ints 2147483648 -1 -1 false -1 -1 false
+ints 1e+300 -1 -1 false -1 -1 false
+ints 5e-324 -1 -1 false -1 -1 false
+ints "" -1 -1 false -1 -1 false
+ints "abc" -1 -1 false -1 -1 false
+ints "abc" -1 -1 false -1 -1 false
+ints "xxxxx" -1 -1 false -1 -1 false
+ints "é" -1 -1 false -1 -1 false
+ints "Ж" -1 -1 false -1 -1 false
+ints true -1 -1 false -1 -1 false
+ints false -1 -1 false -1 -1 false
+ints null -1 -1 false -1 -1 false
+ints undefined -1 -1 false -1 -1 false
+ints 0n -1 -1 false -1 -1 false
+ints 5n -1 -1 false -1 -1 false
+ints -5n -1 -1 false -1 -1 false
+ints 9007199254740993n -1 -1 false -1 -1 false
+ints sym -1 -1 false -1 -1 false
+ints ob -1 -1 false -1 -1 false
+ints fn -1 -1 false -1 -1 false
+ints ob -1 -1 false -1 -1 false
+ints "5" -1 -1 false -1 -1 false
+doubles 0 1 1 true -1 1 false
+doubles -0 1 1 true -1 1 false
+doubles 1 9 9 true 9 -1 true
+doubles -1 -1 -1 false -1 -1 false
+doubles 5 2 2 true 2 2 false
+doubles 5.5 3 3 true 3 3 true
+doubles NaN -1 -1 true -1 -1 true
+doubles Infinity 5 5 true 5 5 true
+doubles -Infinity -1 -1 false -1 -1 false
+doubles 2147483647 -1 -1 false -1 -1 false
+doubles -2147483648 -1 -1 false -1 -1 false
+doubles 2147483648 8 8 true 8 8 true
+doubles 1e+300 6 6 true 6 6 true
+doubles 5e-324 7 7 true 7 7 true
+doubles "" -1 -1 false -1 -1 false
+doubles "abc" -1 -1 false -1 -1 false
+doubles "abc" -1 -1 false -1 -1 false
+doubles "xxxxx" -1 -1 false -1 -1 false
+doubles "é" -1 -1 false -1 -1 false
+doubles "Ж" -1 -1 false -1 -1 false
+doubles true -1 -1 false -1 -1 false
+doubles false -1 -1 false -1 -1 false
+doubles null -1 -1 false -1 -1 false
+doubles undefined -1 -1 false -1 -1 false
+doubles 0n -1 -1 false -1 -1 false
+doubles 5n -1 -1 false -1 -1 false
+doubles -5n -1 -1 false -1 -1 false
+doubles 9007199254740993n -1 -1 false -1 -1 false
+doubles sym -1 -1 false -1 -1 false
+doubles ob -1 -1 false -1 -1 false
+doubles fn -1 -1 false -1 -1 false
+doubles ob -1 -1 false -1 -1 false
+doubles "5" -1 -1 false -1 -1 false
+zeros 0 1 1 true -1 -1 false
+zeros -0 1 1 true -1 -1 false
+zeros 1 -1 -1 false -1 -1 false
+zeros -1 -1 -1 false -1 -1 false
+zeros 5 -1 -1 false -1 -1 false
+zeros 5.5 -1 -1 false -1 -1 false
+zeros NaN -1 -1 false -1 -1 false
+zeros Infinity -1 -1 false -1 -1 false
+zeros -Infinity -1 -1 false -1 -1 false
+zeros 2147483647 -1 -1 false -1 -1 false
+zeros -2147483648 -1 -1 false -1 -1 false
+zeros 2147483648 -1 -1 false -1 -1 false
+zeros 1e+300 -1 -1 false -1 -1 false
+zeros 5e-324 -1 -1 false -1 -1 false
+zeros "" -1 -1 false -1 -1 false
+zeros "abc" -1 -1 false -1 -1 false
+zeros "abc" -1 -1 false -1 -1 false
+zeros "xxxxx" -1 -1 false -1 -1 false
+zeros "é" -1 -1 false -1 -1 false
+zeros "Ж" -1 -1 false -1 -1 false
+zeros true -1 -1 false -1 -1 false
+zeros false -1 -1 false -1 -1 false
+zeros null -1 -1 false -1 -1 false
+zeros undefined -1 -1 false -1 -1 false
+zeros 0n -1 -1 false -1 -1 false
+zeros 5n -1 -1 false -1 -1 false
+zeros -5n -1 -1 false -1 -1 false
+zeros 9007199254740993n -1 -1 false -1 -1 false
+zeros sym -1 -1 false -1 -1 false
+zeros ob -1 -1 false -1 -1 false
+zeros fn -1 -1 false -1 -1 false
+zeros ob -1 -1 false -1 -1 false
+zeros "5" -1 -1 false -1 -1 false
+all 0 0 1 true -1 1 false
+all -0 0 1 true -1 1 false
+all 1 2 2 true 2 2 false
+all -1 3 3 true 3 3 true
+all 5 4 4 true 4 4 true
+all 5.5 5 5 true 5 5 true
+all NaN -1 -1 true -1 -1 true
+all Infinity 7 7 true 7 7 true
+all -Infinity 8 8 true 8 8 true
+all 2147483647 9 9 true 9 9 true
+all -2147483648 10 10 true 10 10 true
+all 2147483648 11 11 true 11 11 true
+all 1e+300 12 12 true 12 12 true
+all 5e-324 13 13 true 13 13 true
+all "" 14 14 true 14 14 true
+all "abc" 15 16 true 15 16 true
+all "abc" 15 16 true 15 16 true
+all "xxxxx" 17 17 true 17 17 true
+all "é" 18 18 true 18 18 true
+all "Ж" 19 19 true 19 19 true
+all true 20 20 true 20 20 true
+all false 21 21 true 21 21 true
+all null 22 22 true 22 22 true
+all undefined 23 23 true 23 23 true
+all 0n 24 24 true 24 24 true
+all 5n 25 25 true 25 25 true
+all -5n 26 26 true 26 26 true
+all 9007199254740993n 27 27 true 27 27 true
+all sym 28 28 true 28 28 true
+all ob 29 29 true 29 29 true
+all fn 30 30 true 30 30 true
+all ob 31 31 true 31 31 true
+all "5" 32 32 true 32 -1 true
+boxed 0 3 3 true 3 3 true
+boxed -0 3 3 true 3 3 true
+boxed 1 -1 -1 false -1 -1 false
+boxed -1 -1 -1 false -1 -1 false
+boxed 5 1 4 true 4 4 true
+boxed 5.5 2 2 true 2 2 false
+boxed NaN -1 -1 false -1 -1 false
+boxed Infinity -1 -1 false -1 -1 false
+boxed -Infinity -1 -1 false -1 -1 false
+boxed 2147483647 -1 -1 false -1 -1 false
+boxed -2147483648 -1 -1 false -1 -1 false
+boxed 2147483648 -1 -1 false -1 -1 false
+boxed 1e+300 -1 -1 false -1 -1 false
+boxed 5e-324 -1 -1 false -1 -1 false
+boxed "" -1 -1 false -1 -1 false
+boxed "abc" 5 5 true 5 -1 true
+boxed "abc" 5 5 true 5 -1 true
+boxed "xxxxx" -1 -1 false -1 -1 false
+boxed "é" -1 -1 false -1 -1 false
+boxed "Ж" -1 -1 false -1 -1 false
+boxed true -1 -1 false -1 -1 false
+boxed false -1 -1 false -1 -1 false
+boxed null -1 -1 false -1 -1 false
+boxed undefined -1 -1 false -1 -1 false
+boxed 0n -1 -1 false -1 -1 false
+boxed 5n -1 -1 false -1 -1 false
+boxed -5n -1 -1 false -1 -1 false
+boxed 9007199254740993n -1 -1 false -1 -1 false
+boxed sym -1 -1 false -1 -1 false
+boxed ob -1 -1 false -1 -1 false
+boxed fn -1 -1 false -1 -1 false
+boxed ob -1 -1 false -1 -1 false
+boxed "5" -1 -1 false -1 -1 false
+holes 0 -1 -1 false -1 -1 false
+holes -0 -1 -1 false -1 -1 false
+holes 1 0 0 true -1 0 false
+holes -1 -1 -1 false -1 -1 false
+holes 5 2 2 true 2 2 false
+holes 5.5 -1 -1 false -1 -1 false
+holes NaN -1 -1 false -1 -1 false
+holes Infinity -1 -1 false -1 -1 false
+holes -Infinity -1 -1 false -1 -1 false
+holes 2147483647 -1 -1 false -1 -1 false
+holes -2147483648 -1 -1 false -1 -1 false
+holes 2147483648 -1 -1 false -1 -1 false
+holes 1e+300 -1 -1 false -1 -1 false
+holes 5e-324 -1 -1 false -1 -1 false
+holes "" -1 -1 false -1 -1 false
+holes "abc" -1 -1 false -1 -1 false
+holes "abc" -1 -1 false -1 -1 false
+holes "xxxxx" -1 -1 false -1 -1 false
+holes "é" -1 -1 false -1 -1 false
+holes "Ж" -1 -1 false -1 -1 false
+holes true -1 -1 false -1 -1 false
+holes false -1 -1 false -1 -1 false
+holes null -1 -1 false -1 -1 false
+holes undefined 4 4 true 4 -1 true
+holes 0n -1 -1 false -1 -1 false
+holes 5n -1 -1 false -1 -1 false
+holes -5n -1 -1 false -1 -1 false
+holes 9007199254740993n -1 -1 false -1 -1 false
+holes sym -1 -1 false -1 -1 false
+holes ob -1 -1 false -1 -1 false
+holes fn -1 -1 false -1 -1 false
+holes ob -1 -1 false -1 -1 false
+holes "5" -1 -1 false -1 -1 false
+strings 0 -1 -1 false -1 -1 false
+strings -0 -1 -1 false -1 -1 false
+strings 1 -1 -1 false -1 -1 false
+strings -1 -1 -1 false -1 -1 false
+strings 5 -1 -1 false -1 -1 false
+strings 5.5 -1 -1 false -1 -1 false
+strings NaN -1 -1 false -1 -1 false
+strings Infinity -1 -1 false -1 -1 false
+strings -Infinity -1 -1 false -1 -1 false
+strings 2147483647 -1 -1 false -1 -1 false
+strings -2147483648 -1 -1 false -1 -1 false
+strings 2147483648 -1 -1 false -1 -1 false
+strings 1e+300 -1 -1 false -1 -1 false
+strings 5e-324 -1 -1 false -1 -1 false
+strings "" 0 0 true -1 0 false
+strings "abc" 2 2 true 2 2 false
+strings "abc" 2 2 true 2 2 false
+strings "xxxxx" 5 5 true 5 5 true
+strings "é" 3 3 true 3 3 true
+strings "Ж" 4 4 true 4 4 true
+strings true -1 -1 false -1 -1 false
+strings false -1 -1 false -1 -1 false
+strings null -1 -1 false -1 -1 false
+strings undefined -1 -1 false -1 -1 false
+strings 0n -1 -1 false -1 -1 false
+strings 5n -1 -1 false -1 -1 false
+strings -5n -1 -1 false -1 -1 false
+strings 9007199254740993n -1 -1 false -1 -1 false
+strings sym -1 -1 false -1 -1 false
+strings ob -1 -1 false -1 -1 false
+strings fn -1 -1 false -1 -1 false
+strings ob -1 -1 false -1 -1 false
+strings "5" 6 6 true 6 -1 true
+0,-1,-1,-1,-1,-1,-1,false,false,0
+1,-1,-1,-1,-1,-1,-1,false,false,5
+2,-1,-1,-1,-1,-1,-1,false,false,10
+3,-1,-1,-1,-1,-1,-1,false,false,15
+4,-1,-1,-1,-1,-1,-1,false,false,21
+5,-1,-1,-1,-1,-1,-1,false,false,27
+6,-1,-1,-1,-1,-1,-1,false,false,33
+7,-1,-1,-1,-1,-1,-1,false,false,39
+8,-1,-1,-1,-1,-1,-1,false,false,45
+9,-1,-1,-1,-1,-1,-1,false,false,51
+10,-1,-1,-1,-1,-1,-1,false,false,57
+11,-1,-1,-1,-1,-1,-1,false,false,63
+12,-1,-1,-1,-1,-1,-1,false,false,69
+13,-1,-1,-1,-1,-1,-1,false,false,75
+14,-1,-1,-1,-1,-1,-1,false,false,81
+15,-1,-1,-1,-1,-1,-1,false,false,87
+16,-1,-1,-1,-1,-1,-1,false,false,93
+17,-1,-1,-1,-1,-1,-1,false,false,99
+18,-1,-1,-1,-1,-1,-1,false,false,105
+19,-1,-1,-1,-1,-1,-1,false,false,111
+20,-1,-1,-1,-1,-1,-1,false,false,117
+21,-1,-1,-1,-1,-1,-1,false,false,123
+22,-1,-1,-1,-1,-1,-1,false,false,129
+23,-1,-1,-1,-1,-1,-1,false,false,135
+24,-1,-1,-1,-1,-1,-1,false,false,141
+25,-1,-1,-1,-1,-1,-1,false,false,147
+26,-1,-1,-1,-1,-1,-1,false,false,153
+27,-1,-1,-1,-1,-1,-1,false,false,159
+28,-1,-1,-1,-1,-1,-1,false,false,165
+29,-1,-1,-1,-1,-1,-1,false,false,171
+30,-1,-1,-1,-1,-1,-1,false,false,177
+31,-1,-1,-1,-1,-1,-1,false,false,183
+32,-1,-1,-1,-1,-1,-1,false,false,189
+33,-1,-1,-1,-1,-1,-1,false,false,195
+34,-1,-1,-1,-1,-1,-1,false,false,201
+35,-1,-1,-1,-1,-1,-1,false,false,207
+36,-1,-1,-1,-1,-1,-1,false,false,213
+37,-1,-1,-1,-1,-1,-1,false,false,219
+38,-1,-1,-1,-1,-1,-1,false,false,225
+39,-1,-1,-1,-1,-1,-1,false,false,231
+40,-1,-1,-1,-1,-1,-1,false,false,237
+41,-1,-1,-1,-1,-1,-1,false,false,243
+42,-1,-1,-1,-1,-1,-1,false,false,249
+43,-1,-1,-1,-1,-1,-1,false,false,255
+44,-1,-1,-1,-1,-1,-1,false,false,261
+1 true 1 3 1
+-1 true -1
+indexOf 2 1 TypeError 2 -1 -1 2 0 -1
+lastIndexOf 5 1 TypeError 2 -1 0 2 -1 0
+includes true true TypeError true false false true true false
+2 true 0 get indexOf,get length,has 0,get 0,has 1,has 2,get 2,get includes,get length,get 0,get 1,get lastIndexOf,get length,has 2,get 2,has 1,has 0,get 0
+50000 3 true
