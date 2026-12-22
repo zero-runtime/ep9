@@ -17,9 +17,10 @@
 
 use ep9_bytecode::{EVAL_EXT_BINDING, ScopeFlags, VariableMode};
 use oxc_ast::ast::{ArrowFunctionExpression, Class, Function};
+use oxc_semantic::Scoping;
 
 use super::{BindingKind, EvalKind, FunctionKind, ScopeAnalysis, ScopeKind, collect};
-use crate::{AST_CAP, CompileError, FrontEnd, RangeError, recognize::Skipped};
+use crate::{AST_CAP, recognize::Skipped};
 
 /// The function to compile, in the AST of its text.
 #[derive(Clone, Copy)]
@@ -132,32 +133,30 @@ fn slot_kind(name: &str, mode: VariableMode) -> BindingKind {
     }
 }
 
-/// The analysis of `one`, function 1, in the scopes `outer`. `skipped`: as for
-/// [`super::analyze_eval`]. `None`: O2.
-///
-/// # Errors
-///
-/// As [`super::analyze`].
+/// The analysis of `one`, function 1, in the scopes `outer`. `ids`, `buffers`: as for
+/// [`collect::Builder::new`]. `skipped`: as for [`super::analyze_eval`]. `None`: O2, or the thread
+/// has too little stack.
 pub(crate) fn analyze_one<'a>(
-    fe: &FrontEnd<'a>,
+    ids: Option<&'a Scoping>,
     outer: &Outer<'a>,
     one: One<'a>,
     skipped: &'a Skipped<'a>,
-) -> Result<Option<ScopeAnalysis>, CompileError> {
-    let mut builder = collect::Builder::new(fe, AST_CAP, Some(skipped));
+    buffers: ScopeAnalysis,
+) -> Option<ScopeAnalysis> {
+    let mut builder = collect::Builder::new(ids, false, AST_CAP, Some(skipped), buffers);
     builder.one_is_declared = outer.declared;
     builder.outer_scopes(outer);
     builder.one(one);
-    if let Some((at, _)) = builder.too_deep {
-        return Err(RangeError::stack_limit(fe.source, Some(at)).into());
+    if builder.too_deep.is_some() {
+        return None;
     }
     builder.resolve(Some(EvalKind::Indirect));
     builder.allocate();
     let mut analysis = builder.finish();
     let same = |(a, b): (&OuterScope<'_>, &super::ScopeInfo)| a.slots.len() == b.bindings.len();
     if !outer.scopes.iter().zip(&analysis.scopes).all(same) {
-        return Ok(None);
+        return None;
     }
     analysis.index_class_slots();
-    Ok(Some(analysis))
+    Some(analysis)
 }

@@ -37,9 +37,10 @@
 //! | E8 | (M7-P2 FE-SHIM; H05-Q3) `source` is shim text: the VM writes a lone surrogate of the JS string as U+FDD0 and 4 hex digits, and U+FDD0 as U+FDD0 U+FDD0 (`eval_source_text`). This function decodes it (surrogate.rs): oxc parses the text with U+FFFD for each lone surrogate, regex literals with one are checked again with escapes, and string, template and regex values get the real code units. Before M7-P2 the VM threw a not-implemented Error for such text. [2026-12-13, SHIM-TOSTRING:] [`compile_shim_script_with_completion`] (the test262 runner's `$262.evalScript` of a text with a lone surrogate) decodes its shim text the same way and compiles it as `compile_script_with_completion` does (`script_completion_job`) | The hook type stays `fn(&str, ..)` (the H20 core golden); 07-runtime.md §7 |
 //! | E9 | (M3-P4) A `#x` that only the caller's class declares (`EvalContext::private_names`) resolves `Dynamic` in the scope pass; BytecodeGen compiles it by its kind from the `EvalContext` lists (`ScopeAnalysis::caller_private`; bytecodegen/private.rs `caller_private`): a field by `LdaLookupSlot "#x"` (the key), a method or accessor by the slots of the `#x` class context (`ResolveLookupSlot` once, then `LoadLookupSlotResolved` of `#x`, the brand and `#.set-x`). Before M3-P4 it was Unsupported | No new id or opcode (ABI 5). The kind is not in the unit's slot modes (all `const`), so the scope pass adds kind marker slots to a class whose body holds a direct eval (scope/collect.rs `private_kind_markers`), and the VM reads them (ep9_bytecode `eval_context.rs`) |
 //! | E10 | (A2 PREPARSE) `on_worker` does not run 3 walks whose result it knows: the allowed set when the caller permits nothing (W1), the second layer-2 check when the bound of the new depth passes it (W2, `rewritten_depth`), the post-checks when no check can fail (W3). The job of a lazy text also parks with its parse state for the first call (keep.rs) | Speed only: the units, the errors and their order are the same. A build with debug assertions, and each test build of this crate (the corpus run of CI is one, in release), runs each walk and asserts the known result (`check_skip`) |
-//! | E11 | (H04-Q2) The lazy unit of an indirect eval text comes from its skeleton when `recognize` proves every function body of its top level valid: oxc, the scope pass and BytecodeGen then see blanks for the bodies, and the scope pass gets the names that the bodies use. Direct eval, a `Function()` text, a text with no such body, and every text that the recognizer does not take run the full path. The recognizer never reports an error. This job keeps no parse state (E10): a first call compiles its function alone (`one.rs`), or the whole text, and layer 0 lets a text pass that the recognizer takes (`recognized`) | A bundle of 2 MB runs few of its functions, and its parse is the largest part of the eval. The checks: `recognize/tests.rs` (corpus and mutations against the full path); a test or debug build compiles each such text on the full path too (`check_skeleton_unit`) |
+//! | E11 | (H04-Q2) The lazy unit of an indirect eval text comes from its skeleton when `recognize` proves every function body of its top level valid: oxc, the scope pass and BytecodeGen then see blanks for the bodies, and the scope pass gets the names that the bodies use. Direct eval, a `Function()` text, a text with no such body, and every text that the recognizer does not take run the full path. The recognizer never reports an error. This job keeps no parse state (E10), only what the recognizer noted of each function (`recognize/kept.rs`): a first call compiles its function alone (`one.rs`), or the whole text, and layer 0 lets a text pass that the recognizer takes (`recognized`) | A bundle of 2 MB runs few of its functions, and its parse is the largest part of the eval. The checks: `recognize/tests.rs` (corpus and mutations against the full path); a test or debug build compiles each such text on the full path too (`check_skeleton_unit`) |
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use ep9_bytecode::{EvalContext, VerifiedUnit};
 use oxc_allocator::{Allocator, CloneIn, GetAllocator, TakeIn};
@@ -137,7 +138,8 @@ pub(crate) fn compile_lazy_at(
         && !crate::worker::on_worker()
     {
         if let Some(_limit) = crate::l1::LimitScope::small_here() {
-            if let Some(unit) = skeleton_unit(&source, options, mode) {
+            if let Some((unit, facts)) = skeleton_unit(&source, options, mode) {
+                recognize::kept::keep(&unit, facts);
                 return Ok((unit, true));
             }
         } else {
@@ -147,7 +149,10 @@ pub(crate) fn compile_lazy_at(
                 (skeleton_unit(&text, options, mode), text)
             };
             match crate::l1::run(stack, job) {
-                Ok((Some(unit), _)) => return Ok((unit, true)),
+                Ok((Some((unit, facts)), _)) => {
+                    recognize::kept::keep(&unit, facts);
+                    return Ok((unit, true));
+                }
                 Ok((None, text)) => source = Cow::Owned(text),
                 Err(spawn) => return Err(no_worker(spawn)),
             }
@@ -226,12 +231,17 @@ const MANY: usize = 256;
 /// ```
 ///
 /// `None`: the text takes the full path, which gives the unit or the error. With a stack limit
-/// ([`crate::l1::LimitScope::small`]).
+/// ([`crate::l1::LimitScope::small`]). The facts are those of the whole text, for the first calls
+/// of its functions (`recognize/kept.rs`).
 ///
 /// In [`LazyMode::Auto`] a text of more than [`MANY`] functions must have at least half of its
 /// bytes in their bodies. The skeleton of a text of tiny functions costs nearly as much as the
 /// text. If they all run, the text then compiles almost twice; if none runs, little is saved.
-fn skeleton_unit(text: &str, options: CompileOptions, mode: LazyMode) -> Option<VerifiedUnit> {
+fn skeleton_unit(
+    text: &str,
+    options: CompileOptions,
+    mode: LazyMode,
+) -> Option<(VerifiedUnit, Arc<recognize::Facts>)> {
     let facts = recognize::recognize(text).ok()?;
     if facts.functions.is_empty() {
         // The skeleton is the text.
@@ -267,7 +277,7 @@ fn skeleton_unit(text: &str, options: CompileOptions, mode: LazyMode) -> Option<
     // One function: that unit is of the skeleton, so it is no eager unit of the text.
     let unit = made.ok().filter(|&(_, stubs)| stubs)?.0;
     check_skeleton_unit(text, options, &facts, &unit);
-    Some(unit)
+    Some((unit, facts.facts))
 }
 
 /// The check of [`skeleton_unit`] in test and debug builds: the full path accepts the text, gives

@@ -2,6 +2,7 @@
 //! eval sites. Every recursion cycle passes through `visit_expression`, `visit_statement`,
 //! `visit_assignment_target` or `decl_pattern`, and each of them checks the depth (layer 3).
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 
 use ep9_bytecode::intern::{HashKeys, IdMap};
@@ -19,7 +20,7 @@ use oxc_ast::ast::{
     VariableDeclarationKind, WithStatement,
 };
 use oxc_ast_visit::{Visit, walk};
-use oxc_semantic::{ScopeFlags, Scoping};
+use oxc_semantic::{ReferenceId, ScopeFlags, Scoping};
 use oxc_span::{GetSpan, Span};
 
 use super::outer::{One, Outer};
@@ -29,8 +30,8 @@ use super::{
     PrivateKind, RefId, RefKind, Reference, Resolution, ScopeAnalysis, ScopeId, ScopeInfo,
     ScopeKind,
 };
+use crate::ByteSpan;
 use crate::recognize::{self, Skipped};
-use crate::{ByteSpan, FrontEnd, Goal};
 
 /// A direct `eval(...)` call.
 #[derive(Clone, Copy)]
@@ -106,8 +107,12 @@ struct Saved {
     strict: bool,
 }
 
+/// The place of its scope id in an oxc node.
+type OxcScope = Cell<Option<oxc_semantic::ScopeId>>;
+
 pub(super) struct Builder<'a> {
-    scoping: &'a Scoping,
+    /// As in [`Builder::new`].
+    ids: Option<&'a Scoping>,
     module: bool,
     pub(super) names: Names,
     /// Never iterated (H2). The keys are texts of the source, so the hash is keyed.
@@ -176,31 +181,52 @@ pub(super) struct Builder<'a> {
 }
 
 impl<'a> Builder<'a> {
-    pub(super) fn new(fe: &FrontEnd<'a>, cap: u32, skipped: Option<&'a Skipped<'a>>) -> Self {
-        let scoping = fe.semantic.scoping();
+    /// `ids`: the result of `oxc_semantic`, which gave the nodes their ids. Without it, the walk
+    /// gives each node with a scope or a reference its id in the analysis
+    /// ([`ScopeAnalysis::reference`], [`ScopeAnalysis::scope_for`]): for a text that has no error
+    /// of `oxc_semantic`. Then the walk does not know what a reference reads or writes, and
+    /// BytecodeGen does not ask: each one is a read, as those of [`Builder::skipped_body`].
+    /// `buffers`: [`ScopeAnalysis::cleared`]. The analysis has them, and does not depend on them.
+    pub(super) fn new(
+        ids: Option<&'a Scoping>,
+        module: bool,
+        cap: u32,
+        skipped: Option<&'a Skipped<'a>>,
+        buffers: ScopeAnalysis,
+    ) -> Self {
+        // The numbers of scopes, names and references, or room for a short function.
+        let (scopes, symbols, references) = ids.map_or((16, 32, 64), |ids| {
+            (ids.scopes_len(), ids.symbols_len(), ids.references_len())
+        });
+        let oxc = |n: usize| if ids.is_some() { n } else { 0 };
+        fn with_room<T>(mut buffer: Vec<T>, n: usize) -> Vec<T> {
+            debug_assert!(buffer.is_empty());
+            buffer.reserve_exact(n);
+            buffer
+        }
         let mut builder = Self {
-            scoping,
-            module: fe.opts.goal() == Goal::Module,
-            names: Names::default(),
-            name_ids: HashMap::default(),
+            ids,
+            module,
+            names: buffers.names,
+            name_ids: HashMap::with_capacity_and_hasher(symbols, HashKeys::default()),
             private_ids: HashMap::default(),
-            functions: Vec::new(),
+            functions: buffers.functions,
             fn_extra: Vec::new(),
-            scopes: Vec::with_capacity(scoping.scopes_len()),
-            scope_extra: Vec::with_capacity(scoping.scopes_len()),
-            bindings: Vec::with_capacity(scoping.symbols_len()),
-            binding_names: Vec::with_capacity(scoping.symbols_len()),
+            scopes: with_room(buffers.scopes, scopes),
+            scope_extra: Vec::with_capacity(scopes),
+            bindings: with_room(buffers.bindings, symbols),
+            binding_names: Vec::with_capacity(symbols),
             declared: IdMap::default(),
             param_ends: Vec::new(),
-            decls: Vec::with_capacity(scoping.symbols_len()),
-            references: Vec::with_capacity(scoping.references_len()),
+            decls: Vec::with_capacity(symbols),
+            references: with_room(buffers.references, references),
             eval_sites: Vec::new(),
-            by_oxc_reference: vec![NONE; scoping.references_len()],
-            by_oxc_scope: vec![NONE; scoping.scopes_len()],
-            declared_at: Vec::with_capacity(scoping.symbols_len()),
-            implicit: Vec::new(),
-            function_at: Vec::new(),
-            synthetic_blocks: Vec::new(),
+            by_oxc_reference: vec![NONE; oxc(references)],
+            by_oxc_scope: vec![NONE; oxc(scopes)],
+            declared_at: with_room(buffers.declared_at, symbols),
+            implicit: buffers.implicit,
+            function_at: buffers.function_at,
+            synthetic_blocks: buffers.synthetic_blocks,
             heritage_of: Vec::new(),
             private_skips: HashMap::new(),
             heritage_walks: HashMap::new(),
@@ -322,6 +348,7 @@ impl<'a> Builder<'a> {
             references: self.references,
             by_oxc_reference: self.by_oxc_reference,
             by_oxc_scope: self.by_oxc_scope,
+            own_ids: self.ids.is_none(),
             declared_at: self.declared_at,
             implicit: self.implicit,
             function_at: self.function_at,
@@ -445,7 +472,7 @@ impl<'a> Builder<'a> {
         function: FunctionId,
         span: Span,
         strict: bool,
-        oxc: Option<oxc_semantic::ScopeId>,
+        oxc: Option<&OxcScope>,
     ) -> ScopeId {
         let id = ScopeId::of(self.scopes.len());
         self.scopes.push(ScopeInfo {
@@ -466,7 +493,13 @@ impl<'a> Builder<'a> {
             class: None,
         });
         self.scope_extra.push(ScopeExtra::default());
-        if let Some(slot) = oxc.and_then(|o| self.by_oxc_scope.get_mut(o.index())) {
+        if self.ids.is_none() {
+            if let Some(node) = oxc {
+                node.set(Some(oxc_semantic::ScopeId::from_usize(id.index())));
+            }
+        } else if let Some(o) = oxc.and_then(Cell::get)
+            && let Some(slot) = self.by_oxc_scope.get_mut(o.index())
+        {
             *slot = id.0;
         }
         id
@@ -664,11 +697,22 @@ impl<'a> Builder<'a> {
 
     fn identifier(&mut self, it: &IdentifierReference<'a>, export: bool) {
         let name = self.name(it.name.as_str());
+        let Some(ids) = self.ids else {
+            debug_assert!(!export, "an export of one function");
+            let read = RefKind::Identifier {
+                read: true,
+                write: false,
+            };
+            let r = self.push_reference(name, read, it.span);
+            it.reference_id
+                .set(Some(ReferenceId::from_usize(r.index())));
+            return;
+        };
         let oxc = it.reference_id.get();
         let kind = if export {
             RefKind::Export
         } else {
-            let flags = oxc.map(|id| self.scoping.get_reference(id).flags());
+            let flags = oxc.map(|id| ids.get_reference(id).flags());
             RefKind::Identifier {
                 read: flags.is_none_or(|f| f.is_read()),
                 write: flags.is_some_and(|f| f.is_write()),
@@ -908,7 +952,7 @@ impl<'a> Builder<'a> {
             fid,
             it.span,
             strict,
-            it.scope_id.get(),
+            Some(&it.scope_id),
         );
         self.new_function(fid, kind, it.span, strict, Some(outer), scope, name_scope);
         let info = &mut self.functions[fid.index()];
@@ -990,7 +1034,7 @@ impl<'a> Builder<'a> {
     fn for_in_of(
         &mut self,
         span: Span,
-        oxc: Option<oxc_semantic::ScopeId>,
+        oxc: Option<&OxcScope>,
         left: &ForStatementLeft<'a>,
         right: &Expression<'a>,
         body: &Statement<'a>,
@@ -1271,7 +1315,7 @@ impl<'a> Visit<'a> for Builder<'a> {
             FunctionId(0),
             it.span,
             strict,
-            it.scope_id.get(),
+            Some(&it.scope_id),
         );
         let fkind = if self.module {
             FunctionKind::Module
@@ -1295,7 +1339,7 @@ impl<'a> Visit<'a> for Builder<'a> {
             self.cur_fn,
             it.span,
             self.strict,
-            it.scope_id.get(),
+            Some(&it.scope_id),
         );
         self.visit_statements(&it.body);
         self.cur_scope = outer;
@@ -1317,7 +1361,7 @@ impl<'a> Visit<'a> for Builder<'a> {
             self.cur_fn,
             it.span,
             self.strict,
-            it.scope_id.get(),
+            Some(&it.scope_id),
         );
         self.cur_scope = scope;
         if let Some(init) = &it.init {
@@ -1342,11 +1386,11 @@ impl<'a> Visit<'a> for Builder<'a> {
     }
 
     fn visit_for_in_statement(&mut self, it: &ForInStatement<'a>) {
-        self.for_in_of(it.span, it.scope_id.get(), &it.left, &it.right, &it.body);
+        self.for_in_of(it.span, Some(&it.scope_id), &it.left, &it.right, &it.body);
     }
 
     fn visit_for_of_statement(&mut self, it: &ForOfStatement<'a>) {
-        self.for_in_of(it.span, it.scope_id.get(), &it.left, &it.right, &it.body);
+        self.for_in_of(it.span, Some(&it.scope_id), &it.left, &it.right, &it.body);
     }
 
     fn visit_switch_statement(&mut self, it: &SwitchStatement<'a>) {
@@ -1358,7 +1402,7 @@ impl<'a> Visit<'a> for Builder<'a> {
             self.cur_fn,
             it.span,
             self.strict,
-            it.scope_id.get(),
+            Some(&it.scope_id),
         );
         for case in &it.cases {
             if let Some(test) = &case.test {
@@ -1378,7 +1422,7 @@ impl<'a> Visit<'a> for Builder<'a> {
             self.cur_fn,
             it.span,
             self.strict,
-            it.scope_id.get(),
+            Some(&it.scope_id),
         );
         self.visit_statement(&it.body);
         self.cur_scope = outer;
@@ -1392,7 +1436,7 @@ impl<'a> Visit<'a> for Builder<'a> {
             self.cur_fn,
             it.span,
             self.strict,
-            it.scope_id.get(),
+            Some(&it.scope_id),
         );
         self.cur_scope = scope;
         if let Some(param) = &it.param {
@@ -1429,7 +1473,7 @@ impl<'a> Visit<'a> for Builder<'a> {
             fid,
             it.span,
             strict,
-            it.scope_id.get(),
+            Some(&it.scope_id),
         );
         self.new_function(
             fid,
@@ -1477,7 +1521,7 @@ impl<'a> Visit<'a> for Builder<'a> {
             self.cur_fn,
             it.span,
             true,
-            it.scope_id.get(),
+            Some(&it.scope_id),
         );
         let declaration = it.r#type == ClassType::ClassDeclaration;
         let inner_name = it.id.as_ref().map(|id| {
@@ -1692,7 +1736,7 @@ impl<'a> Visit<'a> for Builder<'a> {
                                 s.cur_fn,
                                 block.span,
                                 true,
-                                block.scope_id.get(),
+                                Some(&block.scope_id),
                             );
                             s.cur_scope = scope;
                             s.var_scope = scope;

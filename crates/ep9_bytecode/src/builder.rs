@@ -1303,6 +1303,25 @@ pub struct FunctionCode {
 }
 
 impl FunctionCode {
+    /// The code `LdaUndefined; Throw` with the constants `numbers`: that of a [`FunctionBuilder`]
+    /// with these 3 steps, and no buffers. A lazy unit has it for each function that is not
+    /// compiled yet ([`crate::is_stub`]). `numbers`: no two are equal.
+    pub fn stub(meta: FunctionMeta, numbers: &[f64]) -> Self {
+        let number = |&n: &f64| Constant::Number(NumberBits::from_f64(n));
+        Self {
+            meta,
+            name: None,
+            register_count: 0,
+            bytecode: vec![Opcode::LdaUndefined as u8, Opcode::Throw as u8],
+            constants: numbers.iter().map(number).collect(),
+            strings: None,
+            feedback_slots: Vec::new(),
+            handlers: Vec::new(),
+            positions: Vec::new(),
+            mapped_parameters: None,
+        }
+    }
+
     /// The code with the strings of its buffers ([`FunctionBuilder::finish_scratch`]), for a unit
     /// that does not get the buffers.
     pub fn with_strings(self, scratch: Box<BuilderScratch>) -> Self {
@@ -1343,8 +1362,8 @@ pub struct UnitOptions {
     pub embed_source: bool,
 }
 
-/// The name of a slot of a scope around the function of a fragment unit, when that function has
-/// no word with the name of the slot (`function_request.rs`). No binding has it.
+/// The name of a slot of a scope around the function of a fragment unit, when that function does
+/// not use the name of the slot (`function_request.rs`). No binding has it.
 pub const BLANK_NAME: &str = "";
 
 /// Builds a [`CompiledUnit`] from finished functions.
@@ -1404,12 +1423,17 @@ impl UnitBuilder {
             embed_source: false,
         };
         Self {
+            opts,
             source_hash: h.source_hash,
             source_len: h.source_len,
             source: unit.source.clone(),
+            scopes: Vec::new(),
             scratch: Some(scratch),
+            functions: Vec::new(),
+            hints: None,
+            module_records: None,
             fragment: true,
-            ..Self::new("", opts)
+            error: None,
         }
     }
 
@@ -2173,6 +2197,39 @@ mod tests {
         assert!(hs[0].start <= hs[1].start && hs[0].end >= hs[1].end);
         assert_eq!(hs[0].kind, HandlerKind::Uncaught);
         assert_eq!(v.strings, vec![UnitString::new("x")]);
+    }
+
+    /// [`FunctionCode::stub`] against a builder: the same function in a unit.
+    #[test]
+    fn a_stub_is_what_a_builder_makes() {
+        let numbers = [f64::from(7) * 4_294_967_296.0 + 3.0, 0.0, -3.0];
+        let unit = |stub: &dyn Fn(FunctionMeta) -> FunctionCode| {
+            let mut unit = script_unit("function f() {}");
+            let mut main = entry(15);
+            main.string_constant("x");
+            main.lda_undefined().return_();
+            unit.set_function(FunctionId(0), main.finish().unwrap());
+            let meta = FunctionMeta {
+                kind: FunctionKind::Normal,
+                name: Some("f".into()),
+                parent: Some(FunctionId(0)),
+                ..FunctionMeta::entry(CodeKind::Script, false, 15)
+            };
+            unit.set_function(FunctionId(1), stub(meta));
+            unit.finish().expect("a unit")
+        };
+        let made = unit(&|meta| FunctionCode::stub(meta, &numbers));
+        assert!(crate::is_stub(&made.functions[1]));
+        let built = unit(&|meta| {
+            let mut b = FunctionBuilder::new(meta);
+            for n in numbers {
+                b.number_constant(n);
+            }
+            b.lda_undefined();
+            b.throw();
+            b.finish().expect("a stub")
+        });
+        assert_eq!(made, built);
     }
 
     #[test]

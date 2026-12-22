@@ -41,8 +41,12 @@ fn compare(text: &str) -> Verdict {
             Ok(r) => r,
             Err(refused) => return Verdict::Refused(refused),
         };
+        // The same with only the lists that the unit of the text needs.
+        let needed = scan_with(&text, Literals::Unknown, None, false, 0);
+        let needed = needed.expect("as before").program();
         match crate::eval::analyzed(&text, |parsed, sa| {
-            oracle::check(&text, &r, parsed.program, sa)
+            oracle::check(&text, &r, parsed.program, sa)?;
+            oracle::check(&text, &needed, parsed.program, sa)
         }) {
             Err(e) => Verdict::Wrong(format!("the full path fails: {e:?}")),
             Ok(Err(difference)) => Verdict::Wrong(difference),
@@ -625,6 +629,100 @@ fn the_free_names_are_exact() {
     }
 }
 
+/// The pass for one function writes the names that its compile needs, and those are the ones of the
+/// pass over the whole text: each function and class of each text as the goal.
+#[test]
+fn the_names_that_one_compile_needs() {
+    let forms = "function f(a, b = function(x) { return [a, x, v]; }, c = () => b) {
+            (function(e) { let g = () => [this, d, e, function() { m }]; !function h() {
+                return function() { return h(n); }; }(); })(a, function() { return () => o; });
+            return { m(p = () => q) { return () => (function() { r; s => t; })(p); },
+                     get [function() { u }]() { return a; }, *n() { yield () => w; } };
+        }
+        (class extends (function() { return () => a1; })() {
+            before() { (function() { return b1; })(); } [(function() { return c1; })()]() { }
+            constructor(q = function() { d1 }) { super(() => e1); (() => { (x => f1 + x)(q); })(); }
+            static after() { return class { constructor() { g1 } i() { return () => h1; } }; } });
+        class D { m() { i1 } [(() => function() { j1 })()]() { } }
+        k = x => y => (function() { return function() { return x + y + k1; }; })();
+        (function() { (() => { !function() { (function l() { l; l1; })(); }(); })(); })();";
+    let mut goals = 0;
+    for text in GOOD.iter().map(|s| format!("function z(o) {{ {s}\n}}")) {
+        goals += on_worker(move || each_goal(&text)).0;
+    }
+    let (more, unread) = on_worker(move || each_goal(forms));
+    assert!(goals + more > 80, "{goals} {more}");
+    // The scope pass reads neither the key of a method nor what stands beside a constructor.
+    assert_eq!(
+        unread,
+        ["", "a1", "b1", "c1", "g1 h1", "h1", "i1", "j1", "u"]
+    );
+}
+
+/// Compares the facts for each goal in `text`, if the recognizer takes it: the number of goals, and
+/// the names of the functions in one that its compile does not read.
+fn each_goal(text: &str) -> (usize, Vec<String>) {
+    let pass = |goal, room| scan_with(text, Literals::Unknown, goal, false, room);
+    let Ok(all) = pass(None, usize::MAX) else {
+        return (0, Vec::new());
+    };
+    assert!(all.whole);
+    let all = Arc::new(all);
+    let functions = all.nodes.iter().map(|n| Goal::Function(n.start, n.end));
+    let classes = all.classes.iter().map(|c| Goal::Class(c.start, c.end));
+    let goals: Vec<_> = functions.chain(classes).collect();
+    let mut unread = Vec::new();
+    for &goal in &goals {
+        let (Goal::Function(start, _) | Goal::Class(start, _)) = goal;
+        let needed = Arc::new(pass(Some(start), 0).expect("as before"));
+        let (one, two) = match (all.one(goal, 0), needed.one(goal, 0)) {
+            (Some(one), Some(two)) => (one, two),
+            (None, None) => continue,
+            _ => panic!("{goal:?}: {text}"),
+        };
+        assert_eq!(one.inside.eager, two.inside.eager, "{goal:?}: {text}");
+        assert!(one.free(text).eq(two.free(text)), "{goal:?}: {text}");
+        let place = |f: &FnFacts| (f.body_open, f.body_close, f.keep_to, f.uses);
+        let (one, two) = (one.inside, two.inside);
+        assert_eq!(one.functions.len(), two.functions.len(), "{goal:?}: {text}");
+        for (f, g) in one.functions.iter().zip(&two.functions) {
+            assert_eq!(place(f), place(g), "{goal:?}: {text}");
+            let names: Vec<_> = one.free(text, f).collect();
+            if g.free.start == NO_LIST {
+                unread.push(names.join(" "));
+            } else {
+                assert!(names.into_iter().eq(two.free(text, g)), "{goal:?}: {text}");
+            }
+        }
+    }
+    unread.sort_unstable();
+    unread.dedup();
+    (goals.len(), unread)
+}
+
+/// R5: a name in the innermost of n functions is a free name of each of them. The notes stay
+/// linear in the text, and the unit of the text has all that it needs.
+#[test]
+fn deep_functions_with_many_names() {
+    let names: Vec<_> = (0..3_000).map(|i| format!("n{i}")).collect();
+    let deep = |depth: usize| {
+        let open = |i| format!("function f{i}() {{ ");
+        let open: String = (0..depth).map(open).collect();
+        format!("{open} g({}); {}", names.join(","), "}".repeat(depth))
+    };
+    for (depth, whole) in [(2, true), (100, false)] {
+        for text in [deep(depth), format!("({})();", deep(depth))] {
+            accepts(&text);
+            let bytes = text.len();
+            let facts = on_worker(move || recognize(&text)).expect("accepted").facts;
+            assert_eq!(facts.whole, whole, "{depth}");
+            // The names of the function that passes the bound, and of the one that is needed.
+            let most = room(&" ".repeat(bytes)) + 2 * names.len() + 2;
+            assert!(facts.free.len() <= most, "{depth}: {}", facts.free.len());
+        }
+    }
+}
+
 #[test]
 fn what_a_body_uses_of_its_function() {
     for (text, uses) in [
@@ -693,9 +791,9 @@ fn the_skeleton_keeps_all_but_the_bodies() {
         let blank = skeleton["function f() {".len()..]
             .strip_suffix("} f")
             .unwrap();
-        let comment = blank.starts_with("/*") && blank.ends_with("*/");
-        assert_eq!(comment, n >= 64, "{n}");
-        assert!(blank.trim_matches(['/', '*']).bytes().all(|b| b == b' '));
+        let inside = blank.strip_prefix("/*-").and_then(|b| b.strip_suffix("*/"));
+        assert_eq!(inside.is_some(), n >= 64, "{n}");
+        assert!(inside.unwrap_or(blank).bytes().all(|b| b == b' '));
     }
 }
 

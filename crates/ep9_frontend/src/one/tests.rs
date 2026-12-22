@@ -28,7 +28,7 @@ use oxc_allocator::Allocator;
 use oxc_ast::ast::{Expression, Program, Statement};
 use oxc_span::SourceType;
 
-use super::{MAX_AROUND, Refused, Work, compile_one, compile_one_or_why};
+use super::{MAX_AROUND, Place, Refused, Used, Work, compile_one, compile_one_or_why};
 use crate::bytecodegen::lazy_unit::fragment_matches;
 use crate::{CompileOptions, LazyMode, compile_eval, compile_eval_lazy, lazy_unit_matches};
 
@@ -124,41 +124,21 @@ fn all_alone(text: &str) -> Seen {
     seen
 }
 
-/// The words of a text, in any place of it, and what no text spells.
+/// The work of a request on the thread of the caller.
+fn work(request: &FunctionRequest<'_>) -> Result<Work, Refused> {
+    let place = Place::of(request)?;
+    place.work(request, place.kept_facts(request))
+}
+
+/// The names that a function uses, and what no text spells.
 #[test]
-fn the_words_of_a_text() {
-    let words = super::Words::of(b"(a1, $b) => a1 + _c['d e'] /* fg */ + h");
-    // The last ones are longer than every word.
-    for name in [
-        "a1",
-        "$b",
-        "_c",
-        "d",
-        "e",
-        "fg",
-        "h",
-        "this",
-        "new.target",
-        ".callee",
-        "#long",
-    ] {
-        assert!(words.can_use(name.as_bytes()), "{name}");
+fn the_names_that_a_function_uses() {
+    let used = Used::of(["a1", "$b", "_c"].into_iter());
+    for name in ["a1", "$b", "_c", "this", "new.target", ".callee", "#long"] {
+        assert!(used.has(name.as_bytes()), "{name}");
     }
-    assert_eq!(words.longest, 2);
-    let other = [
-        "",
-        "a",
-        "b",
-        "c",
-        "f",
-        "g",
-        "a1b",
-        "arguments",
-        "x",
-        "caf\u{e9}",
-    ];
-    for name in other {
-        assert!(!words.can_use(name.as_bytes()), "{name}");
+    for name in ["", "a", "b", "a1b", "a2", "arguments", "x", "caf\u{e9}"] {
+        assert!(!used.has(name.as_bytes()), "{name}");
     }
 }
 
@@ -190,7 +170,8 @@ fn slots_around_a_function() {
     assert_eq!(names("function g"), "a b c d e | ");
     // With the scope of the name `g`, which has no slot.
     assert_eq!(names("() => (d"), "h |  | - - - d - | ");
-    assert_eq!(names("function h"), "h |  | a - - d - | ");
+    // It has the word `h`, but it does not use that name.
+    assert_eq!(names("function h"), "- |  | a - - d - | ");
     assert_eq!(names("function i"), "- |  | - b c - e | ");
     all_alone(text);
 }
@@ -239,7 +220,7 @@ fn too_many_scopes_around_a_function() {
             function: FunctionId(1),
             context: &EvalContext::default(),
         };
-        Work::new(&request).err()
+        work(&request).err()
     };
     assert_eq!(ask(MAX_AROUND), None);
     assert_eq!(ask(MAX_AROUND + 1), Some(Refused::Around));
@@ -455,6 +436,256 @@ fn no_answer_for_other_units() {
     assert_eq!(ask(&unit, 1, &indirect), Ok(one));
 }
 
+/// `recognize/kept.rs` N3: the unit of each function with the facts of the eval, and without them.
+/// Each form of a function is in the text, also in a parameter list, and in one that is called at
+/// once.
+#[test]
+fn the_same_unit_with_and_without_kept_facts() {
+    let text = "var v = 1, C = class { a() { return v; } };
+        function f(a, b = function(x) { return [a, x, v]; }, c = () => b) {
+            let d = 1;
+            (function(e) { let g = () => [this, d, e]; !function h() { return h; }(); })(a);
+            return { m(p) { return () => super.m(p, d); }, get x() { return a; },
+                     set ['y' + a](z) { d = z; }, *n() { yield arguments; } };
+        }
+        class D extends C { constructor(q) { super(); this.r = () => super.a(q); }
+                            static s() { return new.target; } }
+        class E extends D { }
+        x => y => x + y + v;
+        'use strict; no directive';
+        (function() { 'use strict'; return function(i) { return typeof undeclared + i; }; })();";
+    let all: Vec<u32> = (0..text.len() as u32).collect();
+    let (units, requests) = compile_what_runs(text, &all);
+    assert!(requests.len() > 12, "{}", requests.len());
+    let ask = |&(unit, function): &(usize, FunctionId)| {
+        let FragmentUnit { unit, context } = &units[unit];
+        let request = FunctionRequest {
+            unit,
+            function,
+            context,
+        };
+        let place = Place::of(&request).expect("a stub");
+        let kept = place.kept_facts(&request).is_some();
+        (kept, compile_one_or_why(&request).expect("an answer"))
+    };
+    for (i, r) in requests.iter().enumerate() {
+        assert_eq!(ask(r), (true, units[i + 1].clone()), "{i}");
+    }
+    crate::recognize::kept::forget();
+    for (i, r) in requests.iter().enumerate() {
+        assert_eq!(ask(r), (false, units[i + 1].clone()), "{i}");
+    }
+    all_alone(text);
+}
+
+/// The eval keeps no facts of a text with many names in deep functions (`Facts::whole`): each
+/// first call scans the text of its function.
+#[test]
+fn deep_functions_with_no_kept_facts() {
+    let names: Vec<_> = (0..1_500).map(|i| format!("n{i}")).collect();
+    let open: String = (0..30)
+        .map(|i| format!("function f{i}(a{i}) {{ "))
+        .collect();
+    let text = format!("{open} g(a3, {}); {}", names.join(","), "}".repeat(30));
+    let context = EvalContext::default();
+    let options = CompileOptions::default();
+    let lazy = compile_eval_lazy(&text, &context, options, LazyMode::Force).expect("valid");
+    assert!(crate::recognize::kept::find(&lazy.unit).is_none());
+    assert_eq!(all_alone(&text).alone, 30);
+}
+
+/// `Context::placed`: the text of a method or a class can have an expression that belongs to the
+/// function around it. Such a function takes the way with no kept facts, which refuses it.
+#[test]
+fn a_key_that_needs_its_place() {
+    use crate::recognize::Reason;
+    let refused = |text: &str| {
+        let seen = check(text).unwrap_or_else(|| panic!("no lazy text: {text}"));
+        assert_eq!(seen.wrong, None, "{text}");
+        seen.refused.into_iter().collect::<Vec<_>>()
+    };
+    for (text, why) in [
+        (
+            "function* g() { return { get [yield]() { return 1; } }; }",
+            Reason::Yield,
+        ),
+        (
+            "function* g() { return { a: 1, [yield 1]() { return 1; } }; }",
+            Reason::Yield,
+        ),
+        (
+            "class A { m() { return { [super.x]() { return 1; } }; } }",
+            Reason::Super,
+        ),
+        (
+            "function f() { return { [new.target]() { return 1; } }; }",
+            Reason::NewTarget,
+        ),
+        (
+            "function f() { return { [(() => new.target)()]() { return 1; } }; }",
+            Reason::NewTarget,
+        ),
+        (
+            "function* g() { return class extends (yield) { }; }",
+            Reason::Yield,
+        ),
+        (
+            "function f() { return class extends new.target { constructor() { super(); } }; }",
+            Reason::NewTarget,
+        ),
+    ] {
+        assert_eq!(refused(text), [(Refused::Text(why), 1)], "{text}");
+    }
+    // The class has the key, and so has its method.
+    assert_eq!(
+        refused("function f() { return class { constructor() {} [new.target]() {} }; }"),
+        [(Refused::Text(Reason::NewTarget), 2)]
+    );
+    // An expression of the function itself, or one that is not in the text of the function.
+    for text in [
+        "function* g() { yield 1; return { m() { return 1; }, *[2]() { yield 3; } }; }",
+        "function* g() { return class { *m() { yield 1; } constructor() { new.target; } }; }",
+        "function* g() { return { n: yield, m() { return 1; } }; }",
+        "class A { m() { super.x; return { n() { return super.y; } }; } }",
+    ] {
+        all_alone(text);
+    }
+}
+
+/// F6: each error of a script that `oxc_semantic` has and the parser has not, in a function body.
+/// The eval reports it, so no function with one compiles alone, and the recognizer refuses it, so
+/// the scan of a function alone finds it too. (The other errors of `oxc_semantic` are of modules
+/// and of TypeScript.)
+#[test]
+fn every_semantic_error_is_an_error_of_the_eval() {
+    let mut wrong = Vec::new();
+    for (message, body) in [
+        ("has already been declared", "let a; let a;"),
+        (
+            "has already been declared",
+            "'use strict'; function g(a, a) {}",
+        ),
+        ("has already been declared", "(a, a) => 1"),
+        ("", "({ __proto__: 1, __proto__: 2 })"),
+        ("", "class C { static get #a() {} set #a(v) {} }"),
+        ("", "'use strict'; var package;"),
+        ("", "'use strict'; eval = 1;"),
+        ("", "'use strict'; arguments++;"),
+        ("", "let let = 1;"),
+        ("'arguments' is not allowed", "class C { a = arguments; }"),
+        ("not allowed outside class bodies", "this.#a"),
+        ("", "class C { m() { this.#b; } }"),
+        ("'0'-prefixed octal", "'use strict'; 010"),
+        ("'0'-prefixed octal", "'use strict'; '\\01'"),
+        ("leading zeros", "'use strict'; 09"),
+        ("Invalid escape sequence", "'use strict'; '\\8'"),
+        ("", "function g(a = 1) { 'use strict'; }"),
+        (
+            "Invalid function declaration",
+            "'use strict'; if (a) function g() {}",
+        ),
+        ("Invalid function declaration", "while (a) function g() {}"),
+        ("'with' statements", "'use strict'; with (a) {}"),
+        (
+            "cross function boundary",
+            "a: { (function() { break a; }); }",
+        ),
+        ("", "break b;"),
+        ("can only jump to a label", "a: { while (b) continue a; }"),
+        ("Illegal break", "break;"),
+        ("Illegal continue", "continue;"),
+        ("has already been declared", "a: a: ;"),
+        (
+            "may not have an initializer",
+            "'use strict'; for (var a = 1 in b);",
+        ),
+        ("may not have an initializer", "for (var [a] = 1 in b);"),
+        ("class name is required", "class {}"),
+        (
+            "Multiple constructor",
+            "class C { constructor() {} constructor() {} }",
+        ),
+        ("", "class C { constructor() { super(); } }"),
+        ("", "super();"),
+        ("'super' can only be", "super.a"),
+        ("Delete of an unqualified", "'use strict'; delete a;"),
+        (
+            "cannot be a private",
+            "class C { #a; m() { delete this.#a; } }",
+        ),
+        (
+            "not allowed in formal parameter",
+            "function* g(a = yield) {}",
+        ),
+        (
+            "not allowed in formal parameter",
+            "async function g(a = await 1) {}",
+        ),
+    ] {
+        let text = format!("function f() {{ {body}\n}}");
+        let allocator = Allocator::default();
+        let parsed = oxc_parser::Parser::new(&allocator, &text, SourceType::script()).parse();
+        let errors = oxc_semantic::SemanticBuilder::new_compiler()
+            .build(&parsed.program)
+            .diagnostics;
+        let refused = crate::l1::run(crate::l1::WORKER, {
+            let text = text.clone();
+            move || crate::recognize::recognize(&text).is_err()
+        });
+        let options = CompileOptions::default();
+        let eval = compile_eval_lazy(&text, &EvalContext::default(), options, LazyMode::Force);
+        for (holds, what) in [
+            (!parsed.diagnostics.has_errors(), "the parser has an error"),
+            (
+                errors.errors().any(|e| e.message.contains(message)),
+                "no such error of oxc_semantic",
+            ),
+            (refused.expect("a worker"), "the recognizer takes it"),
+            (eval.is_err(), "the eval takes it"),
+        ] {
+            if !holds {
+                wrong.push(format!("{what}: {body}"));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// N1: the facts are of one source object, and each request must name one of its functions.
+#[test]
+fn kept_facts_fit_their_source_and_the_range() {
+    let context = EvalContext::default();
+    let lazy = |text: &str| {
+        let options = CompileOptions::default();
+        let lazy = compile_eval_lazy(text, &context, options, LazyMode::Force).expect(text);
+        lazy.unit
+    };
+    let kept = |unit: &CompiledUnit| {
+        let request = FunctionRequest {
+            unit,
+            function: FunctionId(1),
+            context: &context,
+        };
+        let place = Place::of(&request).expect("a stub");
+        place.kept_facts(&request).is_some()
+    };
+    let unit = lazy("function f(a) { return a; }");
+    assert!(kept(&unit));
+    // Another text of the same length is another source, and so is a copy of the text.
+    assert!(kept(&lazy("function f(a) { return b; }")));
+    let mut other = CompiledUnit::clone(&unit);
+    other.source = Some(String::from(&**unit.source.as_ref().expect("a source")).into());
+    assert!(!kept(&other));
+    assert!(kept(&unit));
+    // A range that is no function of the text.
+    for (start, end) in [(1, 27), (0, 26), (14, 27)] {
+        let mut other = CompiledUnit::clone(&unit);
+        let f = &mut other.functions[1];
+        (f.source_start, f.source_end) = (start, end);
+        assert!(!kept(&other), "{start}..{end}");
+    }
+}
+
 /// The texts of the code-load rows, by name.
 fn code_load_texts() -> Vec<(&'static str, String)> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../third_party/bench-jetstream");
@@ -509,7 +740,9 @@ fn code_load_texts_against_the_eager_units() {
     assert!(!texts.is_empty());
     for (name, text) in texts {
         let seen = check(&text).expect("a lazy text");
-        println!("ONE {name}: {} bytes, {seen:?}", text.len());
+        let facts = crate::recognize::kept::newest_bytes();
+        let bytes = text.len();
+        println!("ONE {name}: {bytes} bytes, facts of {facts} bytes, {seen:?}");
         assert_eq!(seen.wrong, None, "{name}");
     }
 }
@@ -724,14 +957,14 @@ fn speed_of_the_octane_row() {
         let caller = median(&mut || {
             let start = Instant::now();
             for r in &requests {
-                std::hint::black_box(super::Work::new(&request(r)).expect("an answer"));
+                std::hint::black_box(work(&request(r)).expect("an answer"));
             }
             start.elapsed().as_secs_f64()
         });
         // All of them in one job: no hop between the threads.
         let worker = median(&mut || {
-            let works = requests.iter().map(|r| super::Work::new(&request(r)));
-            let works: Vec<_> = works.map(|w| w.expect("an answer").0).collect();
+            let works = requests.iter().map(|r| work(&request(r)));
+            let works: Vec<_> = works.map(|w| w.expect("an answer")).collect();
             crate::l1::run(crate::l1::WORKER, move || {
                 let start = Instant::now();
                 for work in works {
