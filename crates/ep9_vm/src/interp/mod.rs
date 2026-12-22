@@ -719,3 +719,7 @@ pub(crate) mod step_call {
     use crate::interp::dsl::expand_step_call;
     ep9_bytecode::for_each_opcode!(expand_step_call[]);
 }
+
+/// The budget GC at an interrupt poll, over a clear native stack (H10); at the file end, so no
+/// cited line moves.
+pub(crate) mod stack_clear;

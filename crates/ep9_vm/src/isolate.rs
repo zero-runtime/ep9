@@ -328,6 +328,8 @@ impl Isolate {
         });
         realm::install(&mut cx).map_err(IsolateError::BuiltinTable)?;
         rt.jobs.set_tracker(config.promise_rejection_tracker);
+        // From here on a budget GC waits for an interrupt poll (`interp::stack_clear`).
+        rt.heap.set_gc_at_polls(true);
         Ok(Isolate { cx, rt })
     }
 

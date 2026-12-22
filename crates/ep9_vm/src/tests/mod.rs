@@ -437,3 +437,5 @@ mod handlers;
 
 // NAME-LOOKUP-CACHE (`lookup_cache.rs`): at the file end, so no cited line above moves.
 mod lookup_cache;
+// The budget GC at an interrupt poll (`interp/stack_clear.rs`). At the file end.
+mod gc_at_poll;

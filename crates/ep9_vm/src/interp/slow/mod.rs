@@ -135,9 +135,10 @@ pub(crate) fn bad_opcode(cx: &mut Cx, _fp: *mut u64, pc: *const u8) -> u64 {
 #[inline(never)]
 pub(crate) fn interrupt(cx: &mut Cx, _fp: *mut u64) -> u64 {
     // A jittered reset, so the sampled-call window does not come at a fixed period
-    // (`profile::budget_after_poll`, M5-P1 PROFILE5).
-    cx.budget = crate::profile::budget_after_poll(cx.rt());
+    // (`profile::budget_after_poll`, M5-P1 PROFILE5). Less when a GC is near: it runs at a poll
+    // (`interp::stack_clear`).
     let rt = cx.rt();
+    cx.budget = rt.heap.poll_units(crate::profile::budget_after_poll(rt));
     // SAFETY: `cx.interrupt` points at the runtime's interrupt word (`Runtime::terminate`, an
     // Arc the Runtime holds), and the Runtime outlives the Cx (Isolate drop order).
     let word = unsafe { &*cx.interrupt };
@@ -161,9 +162,25 @@ pub(crate) fn interrupt(cx: &mut Cx, _fp: *mut u64) -> u64 {
 /// `interrupt` at a `JumpLoop`. A running function without a feedback vector gets one here
 /// (OM-13), so a loop in code that runs once still gets feedback. GC point: the loop's
 /// Values are in the frame, and the accumulator stays in the handler (a Rust local).
+///
+/// A budget GC that waits for a poll runs here first (`interp::stack_clear`). This function has
+/// no frame of its own (two tail calls): its holes would keep what they hide from the clear.
 #[cold]
 #[inline(never)]
 pub(crate) fn interrupt_at(cx: &mut Cx, fp: *mut u64, pc: *const u8) -> u64 {
+    if cx.rt().heap.gc_asked() {
+        // SAFETY: the arguments of this function, a poll at a GC point; nothing of it is live.
+        return unsafe {
+            crate::interp::stack_clear::gc_at_loop(core::ptr::from_mut(cx).cast(), fp, pc)
+        };
+    }
+    interrupt_at_now(cx, fp, pc)
+}
+
+/// [`interrupt_at`] after the GC that waited, if any.
+#[cold]
+#[inline(never)]
+pub(crate) fn interrupt_at_now(cx: &mut Cx, fp: *mut u64, pc: *const u8) -> u64 {
     enter(cx, fp, pc);
     let r = interrupt(cx, fp);
     if r != 0 {
@@ -293,4 +310,12 @@ pub(crate) fn not_super_constructor(cx: &mut Cx, fp: *mut u64, pc: *const u8, ct
     );
     throw_error(cx, ErrorKind::TypeError, &msg);
     0
+}
+
+/// The budget GC that waits for a poll, then the poll of the `JumpLoop` at `pc`
+/// ([`interrupt_at`]). The dead stack below the caller is clear.
+pub(crate) fn gc_then_interrupt_at(cx: &mut Cx, fp: *mut u64, pc: *const u8) -> u64 {
+    enter(cx, fp, pc);
+    cx.rt().heap.collect_asked();
+    interrupt_at_now(cx, fp, pc)
 }

@@ -51,7 +51,7 @@ use crate::dispatch::{CodeEntry, CodeRegistry, DispatchKind, RegistryError};
 use crate::error::{FrameRef, not_implemented, stack_overflow, throw_error};
 use crate::frame::{HEADER, HOLE, UNDEFINED, slot};
 use crate::interp::slow::{self, CmpOp, PropOp, UnOp};
-use crate::interp::{Cx, EXIT_STUB};
+use crate::interp::{Cx, EXIT_STUB, stack_clear};
 use crate::isolate::{Exception, Isolate};
 use crate::object;
 use crate::realm;
@@ -345,6 +345,11 @@ native_fns! {
     /// # Safety
     /// Native code calls it with its own `cx` and live frame `fp` ([`enter`]).
     unsafe fn rt_poll(cx: *mut NativeCx, fp: *mut u64, off: u32) -> u64 {
+        // SAFETY: caller contract: `cx` is the `Cx` of this isolate.
+        if unsafe { &*cx.cast::<Cx>() }.rt().heap.gc_asked() {
+            // SAFETY: the arguments of this function.
+            return unsafe { clear_then_poll(cx, fp, off) };
+        }
         // SAFETY: caller contract.
         let (cx, pc) = unsafe { enter(cx, fp, off) };
         if pc.is_none() {
@@ -2328,6 +2333,11 @@ native_fns! {
     /// `ExtraWide` instruction, its prefix byte): debug builds refuse another offset
     /// (`insn_start`).
     unsafe fn rt_poll_loop(cx: *mut NativeCx, fp: *mut u64, off: u32, slot: u64) -> u64 {
+        // SAFETY: caller contract: `cx` is the `Cx` of this isolate.
+        if unsafe { &*cx.cast::<Cx>() }.rt().heap.gc_asked() {
+            // SAFETY: the arguments of this function.
+            return unsafe { clear_then_poll_loop(cx, fp, off, slot) };
+        }
         // SAFETY: caller contract.
         let (cx, pc) = unsafe { enter(cx, fp, off) };
         let Some(pc) = pc else {
@@ -3473,4 +3483,57 @@ pub(crate) unsafe fn run_resumed_native(cx: &mut Cx, fi: &FunctionInfo, fp: *mut
         );
     }
     r
+}
+
+// ---- the budget GC at a T1 poll (H10; `interp::stack_clear`) ----------------------------------
+
+native_fns! {
+    /// Clears the dead stack below the native code that called [`rt_poll`], then goes to
+    /// [`gc_then_poll`]. No frame.
+    ///
+    /// # Safety
+    /// As [`rt_poll`].
+    #[unsafe(naked)]
+    unsafe fn clear_then_poll(cx: *mut NativeCx, fp: *mut u64, off: u32) -> u64 {
+        stack_clear::clear_then!(native, gc_then_poll)
+    }
+
+    /// The budget GC that waits for a poll, then [`rt_poll`].
+    ///
+    /// # Safety
+    /// As [`rt_poll`].
+    unsafe fn gc_then_poll(cx: *mut NativeCx, fp: *mut u64, off: u32) -> u64 {
+        // SAFETY: caller contract.
+        let (cx, pc) = unsafe { enter(cx, fp, off) };
+        if pc.is_none() {
+            return bad_offset(cx, off);
+        }
+        cx.rt().heap.collect_asked();
+        slow::interrupt(cx, fp)
+    }
+
+    /// Clears the dead stack below the native code that called [`rt_poll_loop`], then goes to
+    /// [`gc_then_poll_loop`]. No frame.
+    ///
+    /// # Safety
+    /// As [`rt_poll_loop`].
+    #[unsafe(naked)]
+    unsafe fn clear_then_poll_loop(cx: *mut NativeCx, fp: *mut u64, off: u32, slot: u64) -> u64 {
+        stack_clear::clear_then!(native, gc_then_poll_loop)
+    }
+
+    /// The budget GC that waits for a poll, then [`rt_poll_loop`].
+    ///
+    /// # Safety
+    /// As [`rt_poll_loop`].
+    unsafe fn gc_then_poll_loop(cx: *mut NativeCx, fp: *mut u64, off: u32, slot: u64) -> u64 {
+        // SAFETY: caller contract.
+        let (c, pc) = unsafe { enter(cx, fp, off) };
+        if pc.is_none() {
+            return bad_offset(c, off);
+        }
+        c.rt().heap.collect_asked();
+        // SAFETY: caller contract; `c` is not used again. No GC waits now, so it does not come back.
+        unsafe { rt_poll_loop(cx, fp, off, slot) }
+    }
 }
