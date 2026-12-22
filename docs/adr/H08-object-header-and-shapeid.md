@@ -84,7 +84,7 @@ shape(id)      = cage base + id                          Heap::shape_cell; JIT/A
 
 | Rule | Check | From |
 |---|---|---|
-| word0 is 8 B; minimum object is 16 B | Static asserts in `ep9_value` (`size_of::<Word0>() == 8` and the word0 field offsets; SP-Value); `ep9_heap` `MIN_CELL_SIZE` = 16, and every cell size rounds up to it. `cargo xtask m0-exit` item 8 checks that the `Word0` size assert is there and runs `cargo check -p ep9_value --lib --target <host>`, which evaluates the `ep9_value` asserts (NOT-RUN with `--no-build-check`; `tools/xtask/src/m0_exit.rs:1195-1231`); no xtask task checks `MIN_CELL_SIZE` (08 §7 lists size asserts) | M0 wk2 |
+| word0 is 8 B; minimum object is 16 B | Static asserts in `ep9_value` (`size_of::<Word0>() == 8` and the word0 field offsets; SP-Value); `ep9_heap` `MIN_CELL_SIZE` = 16, and every cell size rounds up to it. `cargo xtask m0-exit` item 8 checks that the `Word0` size assert is there and runs `cargo check -p ep9_value --lib --target <host>`, which evaluates the `ep9_value` asserts (NOT-RUN with `--no-build-check`; `tools/xtask/src/m0_exit.rs:1194-1230`); no xtask task checks `MIN_CELL_SIZE` (08 §7 lists size asserts) | M0 wk2 |
 | Object size is computable from the header (plus a length field) | Heap verifier; heap stays parsable (H9) | S0 |
 | No run-local ShapeId in AOT text or rodata | IR has no raw ShapeId for non-root shapes (ShapeRef lowers to CellRef, H30); unit golden tests | A2 |
 | Only snapshot root shapes have stable ShapeIds | Deterministic snapshot layout (H13) | A1 (M4) |

@@ -2,6 +2,9 @@
 # scripts/miri.sh: the Miri runs of the CI job "Miri (linux-x64)", side by side (CI-TIME).
 #
 #   bash scripts/miri.sh               run every lane; exit 0 when all pass, else 1
+#   bash scripts/miri.sh --only <text> run the lanes with this text in the name; --skip <text>: the
+#                                      other lanes. CI runs both forms with 1 text as 2 jobs, so a
+#                                      new lane is in one of them
 #   bash scripts/miri.sh --self-test   the lane runner with made-up lanes (no cargo); exit 0 or 1
 #
 # One after another these runs took 43 min, and Miri uses 1 CPU. So each lane is 1 process with its
@@ -118,7 +121,21 @@ case "${1:-}" in
     self_test_case 1 "miri lane test_first_bad failed (exit 1)" test_first_bad test_ok
     echo "miri.sh self-test: ok"
     ;;
-  "")
+  "" | --only | --skip)
+    lanes="$LANES"
+    if [ -n "${1:-}" ]; then
+      lanes="" others=""
+      for l in $LANES; do
+        case "$l" in *"${2:?miri.sh: $1 needs a text}"*) lanes="$lanes $l" ;; *) others="$others $l" ;; esac
+      done
+      # A text that names no lane, or all, is a mistake: one of the 2 jobs would run nothing.
+      if [ -z "$lanes" ] || [ -z "$others" ]; then
+        echo "miri.sh: '$2' must name some lanes and not all of: $LANES" >&2
+        exit 2
+      fi
+      if [ "$1" = --skip ]; then lanes="$others"; fi
+      echo "miri.sh $1 $2:$lanes"
+    fi
     if [ -z "${MIRI_TOOLCHAIN:-}" ]; then
       MIRI_TOOLCHAIN="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' fuzz/rust-toolchain.toml)"
     fi
@@ -126,10 +143,10 @@ case "${1:-}" in
     # The host sysroot once, before the lanes ask for it at the same time.
     cargo "+$MIRI_TOOLCHAIN" miri setup
     # shellcheck disable=SC2086 # one word per lane
-    run_lanes $LANES
+    run_lanes $lanes
     ;;
   *)
-    echo "usage: miri.sh [--self-test]" >&2
+    echo "usage: miri.sh [--self-test | --only <text> | --skip <text>]" >&2
     exit 2
     ;;
 esac

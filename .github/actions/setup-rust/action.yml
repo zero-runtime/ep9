@@ -22,7 +22,11 @@ runs:
         cargo --version
     # The checkout is keyed by the pin and the patch set, so a pin or patch change misses the
     # cache (the test262 checkout of ci.yml does the same). The sync checks its stamp anyway.
-    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+    # A dispatch reads these entries and saves none (CI-SPLIT): an entry belongs to 1 branch, so each
+    # run of a throw-away branch left 0.1 GB, and 60 of them pushed the entries of the pull requests
+    # out (GitHub keeps 10 GB for the repository).
+    - id: regress
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: third_party/regress
         key: regress-${{ runner.os }}-${{ hashFiles('third_party/regress.commit', 'third_party/patches/regress/**') }}
@@ -36,10 +40,16 @@ runs:
           sleep 20
           bash scripts/sync-regress.sh
         }
+    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: ${{ github.event_name != 'workflow_dispatch' && steps.regress.outputs.cache-hit != 'true' }}
+      with:
+        path: third_party/regress
+        key: regress-${{ runner.os }}-${{ hashFiles('third_party/regress.commit', 'third_party/patches/regress/**') }}
     # icu_calendar with the `until` month search (INTL W1 R2; third_party/patches/icu4x): the root
     # and spikes/spike-c workspaces build it from third_party/icu4x/components/calendar through
     # [patch.crates-io], so every cargo command there needs it too. Same cache key form.
-    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+    - id: icu4x
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: third_party/icu4x
         key: icu4x-${{ runner.os }}-${{ hashFiles('third_party/icu4x.commit', 'third_party/patches/icu4x/**') }}
@@ -51,10 +61,16 @@ runs:
           sleep 20
           bash scripts/sync-icu4x.sh
         }
+    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: ${{ github.event_name != 'workflow_dispatch' && steps.icu4x.outputs.cache-hit != 'true' }}
+      with:
+        path: third_party/icu4x
+        key: icu4x-${{ runner.os }}-${{ hashFiles('third_party/icu4x.commit', 'third_party/patches/icu4x/**') }}
     # oxc_parser with the layer-1 recursion check (H01; third_party/patches/oxc): the root, fuzz,
     # spikes/spike-b and spikes/spike-c workspaces build it from third_party/oxc/crates/oxc_parser
     # through [patch.crates-io], so every cargo command there needs it too. Same cache key form.
-    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+    - id: oxc
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: third_party/oxc
         key: oxc-${{ runner.os }}-${{ hashFiles('third_party/oxc.commit', 'third_party/patches/oxc/**') }}
@@ -66,3 +82,8 @@ runs:
           sleep 20
           bash scripts/sync-oxc.sh
         }
+    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: ${{ github.event_name != 'workflow_dispatch' && steps.oxc.outputs.cache-hit != 'true' }}
+      with:
+        path: third_party/oxc
+        key: oxc-${{ runner.os }}-${{ hashFiles('third_party/oxc.commit', 'third_party/patches/oxc/**') }}

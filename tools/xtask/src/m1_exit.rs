@@ -110,7 +110,7 @@ use std::path::{Path, PathBuf};
 
 use crate::adr_lint;
 use crate::exit::adr::{counts_line, index_findings, top_id};
-use crate::exit::ci::{CI_MATRIX, CI_TRIPLE, Ci, gh_run};
+use crate::exit::ci::{CI_MATRIX, CI_TRIPLE, Ci, gh_run, steps_cell};
 use crate::exit::cross::fresh_since;
 use crate::exit::forks;
 use crate::exit::freeze::{Due, find_part, frozen_by_m1};
@@ -2892,12 +2892,11 @@ fn item8(c: &Ctx) -> (Cell, Cell) {
         }
     };
     let win = with_ci(c, |ci| {
-        let s = ci.step("build + test", &["Run cargo test --workspace --locked"])?;
+        let (status, text) = steps_cell(&ci.workspace_tests()?);
         Ok(cell(
-            s.status(),
+            status,
             format!(
-                "step \"cargo test --workspace --locked\" {} (it runs the depth_tests m1_* tests and nesting_caps)",
-                s.describe()
+                "step \"cargo test --workspace --locked\" {text} (it runs the depth_tests m1_* tests and nesting_caps)"
             ),
         ))
     });

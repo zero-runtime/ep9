@@ -1175,12 +1175,11 @@ fn item7(c: &Ctx) -> (Cell, Cell) {
         }
     };
     let win = with_ci(c, |ci| {
-        let s = ci.step("build + test", &["Run cargo test --workspace --locked"])?;
+        let (status, text) = steps_cell(&ci.workspace_tests()?);
         Ok(cell(
-            s.status(),
+            status,
             format!(
-                "step \"cargo test --workspace --locked\" {} (it runs {})",
-                s.describe(),
+                "step \"cargo test --workspace --locked\" {text} (it runs {})",
                 NESTING_TESTS.join(", ")
             ),
         ))
@@ -1436,10 +1435,7 @@ fn item12(c: &Ctx) -> (Cell, Cell) {
         )
     };
     let win = with_ci(c, |ci| {
-        let s = ci.step(
-            "test262 parse + exec",
-            &["bytecodegen corpus digest (release)"],
-        )?;
+        let s = ci.digest("bytecodegen corpus digest (release)")?;
         Ok(cell(
             s.status(),
             format!(
