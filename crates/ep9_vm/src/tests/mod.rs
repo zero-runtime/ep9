@@ -422,3 +422,6 @@ mod t1_lean;
 
 // T1 S6 head 3: entry 23 `call_frame`, the direct call (t1_frame.rs). At the file end.
 mod t1_frame;
+
+// QUIET-GC: the GC between two jobs of a checkpoint (`abi/jobs.rs`). At the file end.
+mod jobs_quiet;

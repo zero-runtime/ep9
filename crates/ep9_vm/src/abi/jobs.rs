@@ -254,6 +254,10 @@ impl<'s> Cx<'s> {
                 self.clear_queue();
                 return Err(self.checkpoint_exit(t));
             }
+            // QUIET-GC: exactly one job is queued, so little is alive. It stays queued: a root.
+            if rt.jobs.queue_head() == rt.jobs.queue_tail() {
+                rt.heap.quiet_point();
+            }
             let Some(j) = self.dequeue() else { break };
             if let Err(t) = self.run_job(j) {
                 if rt.terminating.get() {

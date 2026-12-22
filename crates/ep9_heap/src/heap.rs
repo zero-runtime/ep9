@@ -49,6 +49,8 @@
 //!   policy: a minor GC when the allocation budget is spent (budget = s1_budget: LEVER-7 and
 //!     GC-BUDGET, see there); a major GC once the old bytes pass twice the last
 //!     major GC's live bytes (est.), after a minor GC with high survival (after_gc), or no memory
+//!   job loops: a GC between two jobs (Heap::quiet_point) before the budget is spent, and a
+//!     larger budget when the budget GCs come in the middle of a turn (quiet.rs)
 //!
 //! verify_after_gc (GC-stress turns it on): the verify costs no second trace of the heap
 //!   mark:  a checked mark (trace.rs) checks every edge, weak slot, word0 shape, kind, size
@@ -89,6 +91,7 @@ use crate::layout::{
     PAGE_MASK, PAGE_SIZE, Page, VO_BITS_OFFSET, ZAP_WORD, cell_size_for,
 };
 use crate::memory::{HeapError, MAX_ADAPTIVE_CACHED_PAGES, MIN_CACHED_FREE_PAGES, Memory};
+use crate::quiet::{Now, QuietPolicy, Ran};
 use crate::remembered::GenerationalCage;
 use crate::roots::{GlobalHandle, Handles, RootId, RootStrength, Roots, ScratchRoots, WeakHandle};
 use crate::trace::{Mode, Tracer, WeakVisitor, find_cell};
@@ -112,7 +115,8 @@ pub struct HeapConfig {
     /// default): no callback.
     pub near_limit: Option<fn(committed: usize, limit: usize) -> usize>,
     /// Bytes allocated before the first GC. Later budgets are `max(this, live bytes)` (S0) or
-    /// at least `max(this, min(old bytes, 72 MiB), old bytes / 2)` (S1, `s1_budget`).
+    /// at least `max(this, min(old bytes, 72 MiB), old bytes / 2)` (S1, `s1_budget`). A job loop
+    /// that keeps much alive gets at least 64 MiB ([`Heap::quiet_point`]).
     pub initial_budget: usize,
     /// GC-stress: collect before every Nth allocation. 0 = off, 1 = every allocation. A
     /// value above 0 also turns on the process-wide E2 check
@@ -228,6 +232,8 @@ pub struct GcStats {
     pub collections: u64,
     /// S1 minor collections (included in `collections`).
     pub minor_collections: u64,
+    /// Collections that ran at a quiet point ([`Heap::quiet_point`]; included in `collections`).
+    pub quiet_collections: u64,
     /// The last collection was a minor GC.
     pub last_minor: bool,
     /// Cells the last collection traced (a minor GC: the young cells it reached and the hosts
@@ -239,6 +245,8 @@ pub struct GcStats {
     pub last_weak_cleared: usize,
     /// Cells freed by sweeps so far (small pages and LOS).
     pub freed_cells: u64,
+    /// Their bytes with [`HeapConfig::zap`] (the default in debug builds). Without it a sweep does
+    /// not read the size of a dead small cell: only the large objects count here.
     pub freed_bytes: u64,
     /// Bytes handed to allocation buffers and LOS cells so far.
     pub allocated_bytes: u64,
@@ -524,6 +532,8 @@ pub(crate) struct Inner {
     /// to back); and how many skips are left now.
     probe_skips: u32,
     skips_left: u32,
+    /// The policy of a job loop (quiet.rs): the GCs of the quiet points and the least budget.
+    quiet: QuietPolicy,
     /// GC-stress collections since the last one that used the parallel paths (`u32::MAX`:
     /// none yet; [`crate::parallel::STRESS_PARALLEL_EVERY`]).
     stress_parallel: u32,
@@ -628,6 +638,7 @@ impl Heap {
                 high_survival: false,
                 probe_skips: 0,
                 skips_left: 0,
+                quiet: QuietPolicy::new(s.initial_budget),
                 stress_parallel: u32::MAX,
                 #[cfg(test)]
                 sweeper_pages: 0,
@@ -985,6 +996,19 @@ impl Heap {
         self.collect_kind(GcReq::TRIM_MINOR);
     }
 
+    /// A quiet point (QUIET-GC, quiet.rs): the caller is between two jobs and says that little
+    /// is alive now (the VM: one job is queued). Runs the GC that the budget would run soon, here,
+    /// where it marks the least. Most calls find no GC due and cost a few loads. A heap that is not
+    /// generational, or under GC-stress, does nothing.
+    ///
+    /// This is a GC point: it may collect before it returns.
+    pub fn quiet_point(&self) {
+        let due = self.inner.borrow_mut().quiet_due();
+        if let Some(kind) = due {
+            self.collect_kind(GcReq::quiet(kind));
+        }
+    }
+
     fn collect_kind(&self, req: GcReq) {
         #[cfg(not(miri))]
         ep9_platform::with_spilled_registers(|regs| self.collect_at(regs.sp(), req));
@@ -1188,12 +1212,13 @@ impl Heap {
                 inner.sweep_queue = pages;
                 inner.shape_sweep_queue = shape_pages;
             }
-            inner.after_gc(minor, marked_bytes, promoted_bytes);
-            inner.update_page_cache(req.trim);
+            let cache_budget = inner.after_gc(&req, minor, marked_bytes, promoted_bytes);
+            inner.update_page_cache(req.trim, cache_budget);
             inner.allocated_since_gc = 0;
             let st = &mut inner.stats;
             st.collections += 1;
             st.minor_collections += u64::from(minor);
+            st.quiet_collections += u64::from(req.quiet);
             st.last_minor = minor;
             st.last_marked_cells = marked_cells;
             st.last_marked_bytes = marked_bytes;
@@ -1455,14 +1480,51 @@ impl Inner {
         }
     }
 
+    /// The GC that a quiet point runs, if any ([`Heap::quiet_point`]).
+    fn quiet_due(&mut self) -> Option<GcKind> {
+        if !self.s.generational || self.s.gc_stress > 0 {
+            return None;
+        }
+        self.quiet.due(Now {
+            initial: self.s.initial_budget,
+            budget: self.budget,
+            young: self.allocated_since_gc,
+            old: self.old_bytes,
+            next_major: self.next_major,
+        })
+    }
+
     /// The budget of the next GC and the S1 policy (module doc). `marked_bytes`: the bytes
     /// this GC traced; `promoted_bytes`: of those, the young cells it kept (a minor GC).
-    fn after_gc(&mut self, minor: bool, marked_bytes: usize, promoted_bytes: usize) {
+    ///
+    /// Returns the budget without the floor of a job loop, for [`Inner::update_page_cache`].
+    fn after_gc(
+        &mut self,
+        req: &GcReq,
+        minor: bool,
+        marked_bytes: usize,
+        promoted_bytes: usize,
+    ) -> usize {
         let initial = self.s.initial_budget;
         if !self.s.generational {
             // S0: the heap may double between collections.
             self.budget = initial.max(marked_bytes);
-            return;
+            return self.budget;
+        }
+        let kind = if minor { GcKind::Minor } else { GcKind::Major };
+        if req.trim {
+            self.quiet.trim(initial, kind, marked_bytes);
+        } else {
+            self.quiet.after_gc(Ran {
+                initial,
+                max_committed: self.mem.max_committed(),
+                kind,
+                quiet: req.quiet,
+                young: self.allocated_since_gc,
+                old_before: self.old_bytes,
+                marked: marked_bytes,
+                promoted: promoted_bytes,
+            });
         }
         if minor {
             self.old_bytes = self.old_bytes.saturating_add(promoted_bytes);
@@ -1510,6 +1572,11 @@ impl Inner {
             self.next_major = true;
             self.budget = initial.max(peak.saturating_sub(self.old_bytes));
         }
+        // YOUNG-GROW (quiet.rs). The floor is `initial` when the program has no job loop, and
+        // every rule above gives at least that.
+        let cache_budget = self.budget;
+        self.budget = self.budget.max(self.quiet.floor());
+        cache_budget
     }
 
     fn sync_limit(&self, hot: &Hot) {
@@ -1790,7 +1857,7 @@ impl Inner {
     #[inline(never)]
     fn sweep_before_out_of_memory(&mut self) -> bool {
         let cached_before = self.mem.cached_bytes();
-        self.mem.set_max_cached_pages(MIN_CACHED_FREE_PAGES);
+        self.mem.trim_cache();
         let trimmed = self.mem.cached_bytes() < cached_before;
         let queued = !self.sweep_queue.is_empty()
             || !self.shape_sweep_queue.is_empty()
@@ -1799,15 +1866,21 @@ impl Inner {
         trimmed || queued
     }
 
-    /// Updates the small-page free cache cap from the new GC budget (automatic GCs) or trims it
-    /// to [`MIN_CACHED_FREE_PAGES`] (explicit and limit/OOM recovery GCs). Runs before this GC's
-    /// lazy or concurrent sweep frees empty pages so both cached and incoming pages obey the cap.
-    fn update_page_cache(&mut self, trim: bool) {
-        let cap = if trim {
-            MIN_CACHED_FREE_PAGES
-        } else {
-            (self.budget / PAGE_SIZE).clamp(MIN_CACHED_FREE_PAGES, MAX_ADAPTIVE_CACHED_PAGES)
-        };
+    /// Updates the small-page free cache cap from the new GC budget and the keep peak from the
+    /// bytes in use (automatic GCs), or trims the cache to [`MIN_CACHED_FREE_PAGES`] (explicit and
+    /// limit/OOM recovery GCs). Runs before this GC's lazy or concurrent sweep frees empty pages
+    /// so both cached and incoming pages obey the cap.
+    ///
+    /// `budget` is the one without the floor of a job loop (YOUNG-GROW). The keep peak holds the
+    /// pages that a large turn uses. A cap from the floor (256 pages) would hold them for good,
+    /// also when only small turns come after it.
+    fn update_page_cache(&mut self, trim: bool, budget: usize) {
+        if trim {
+            self.mem.trim_cache();
+            return;
+        }
+        self.mem.update_keep_peak();
+        let cap = (budget / PAGE_SIZE).clamp(MIN_CACHED_FREE_PAGES, MAX_ADAPTIVE_CACHED_PAGES);
         self.mem.set_max_cached_pages(cap);
     }
 
@@ -1887,7 +1960,7 @@ pub(crate) struct Sweeper<'a> {
     /// S1: a kept cell keeps its mark bit ([`HeapConfig::generational`]).
     sticky: bool,
     zap: bool,
-    /// Cells and bytes this sweeper freed so far.
+    /// Cells and bytes this sweeper freed so far (the bytes: only with `zap` or the checks).
     pub(crate) freed_cells: u64,
     pub(crate) freed_bytes: u64,
 }
@@ -2040,6 +2113,12 @@ impl<'a> Sweeper<'a> {
                 // Free the dead cells before zapping them: no VO bit is left on a zapped cell.
                 page.vo_word(w).store(vo & mk, Relaxed);
                 let mut dead = vo & !mk;
+                if !CHECK && !self.zap {
+                    // SWEEP-NO-DEAD-READ: only the zap, the checks and `freed_bytes` need the size
+                    // of a dead cell, and its word0 is most often not in a cache any more.
+                    self.freed_cells += u64::from(dead.count_ones());
+                    dead = 0;
+                }
                 while dead != 0 {
                     let bit = dead.trailing_zeros() as usize;
                     dead &= dead - 1;
@@ -2679,20 +2758,36 @@ struct GcReq {
     kind: GcKind,
     /// Trim the free small-page cache to [`MIN_CACHED_FREE_PAGES`] instead of adapting to `budget`.
     trim: bool,
+    /// It runs at a quiet point ([`Heap::quiet_point`]).
+    quiet: bool,
 }
 
 impl GcReq {
     const TRIM_MAJOR: Self = Self {
         kind: GcKind::Major,
         trim: true,
+        quiet: false,
     };
     const TRIM_MINOR: Self = Self {
         kind: GcKind::Minor,
         trim: true,
+        quiet: false,
     };
 
     const fn auto(kind: GcKind) -> Self {
-        Self { kind, trim: false }
+        Self {
+            kind,
+            trim: false,
+            quiet: false,
+        }
+    }
+
+    const fn quiet(kind: GcKind) -> Self {
+        Self {
+            kind,
+            trim: false,
+            quiet: true,
+        }
     }
 }
 
@@ -2844,6 +2939,7 @@ impl Heap {
             high_survival: inner.high_survival,
             probe_skips: inner.probe_skips,
             skips_left: inner.skips_left,
+            quiet: inner.quiet,
         }
     }
 }
@@ -2860,6 +2956,7 @@ pub(crate) struct PolicyState {
     pub(crate) high_survival: bool,
     pub(crate) probe_skips: u32,
     pub(crate) skips_left: u32,
+    pub(crate) quiet: QuietPolicy,
 }
 
 /// `HeapConfig::near_limit` (H23): both allocation entries call it once before they give

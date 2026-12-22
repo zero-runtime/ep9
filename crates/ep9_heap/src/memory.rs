@@ -21,9 +21,24 @@
 //! - Small pages are committed whole. A large object commits only up to the OS page after its
 //!   cell; the rest of its last chunk stays reserved.
 //! - Up to `max_cached_pages` freed small pages ([`MIN_CACHED_FREE_PAGES`]..=[`MAX_ADAPTIVE_CACHED_PAGES`])
-//!   stay committed for reuse; others are decommitted. A new small page takes the lowest cached
-//!   chunk, else the lowest free chunk. A large object takes the lowest free run and evicts cached
-//!   chunks above the floor to offset its commit, plus any needed for `max_committed`.
+//!   stay committed for reuse; others are decommitted, but not below the keep peak (next point). A
+//!   new small page takes the lowest cached chunk, else the lowest free chunk. A large object takes
+//!   the lowest free run and evicts cached chunks above the floor to offset its commit, plus any
+//!   needed for `max_committed`.
+//! - Warm pages (WARM-PAGES): a program that fills and frees the same pages again and again must
+//!   not give them to the OS and fault them in again. So a freed page also stays, and no large
+//!   object evicts one, while the committed bytes are at most the keep peak ([`Memory::keep_peak`]):
+//!
+//! ```text
+//!   used = committed - cached      cycle_peak = the highest `used` since the last automatic GC
+//!   automatic GC:   keep_peak = cycle_peak, or 1/8 of the way down to it when it is lower;
+//!                   at most MAX_KEEP_PEAK. So room that no GC cycle uses goes to the OS in steps
+//!   explicit GC, near the limit:   keep_peak = 0: only the page cap above holds
+//!   a page stays while   cached < max_cached_pages   or   committed <= keep_peak
+//! ```
+//!
+//!   The heap never commits more bytes for it than the program used at one time before: a new small
+//!   page takes a cached chunk first, and a chunk that goes to the cache adds no committed byte.
 //! - Under Miri the reservation is one aligned block from the global allocator (far below 2^47).
 
 use std::collections::BTreeSet;
@@ -34,6 +49,14 @@ use crate::layout::{Large, PAGE_SIZE, Page};
 /// Adaptive small-page cache bounds: 4 MiB floor (trim target) to 64 MiB ceiling.
 pub(crate) const MIN_CACHED_FREE_PAGES: usize = 16;
 pub(crate) const MAX_ADAPTIVE_CACHED_PAGES: usize = 256;
+/// WARM-PAGES: the most that [`Memory::keep_peak`] can be (est.). A heap that uses more bytes
+/// keeps freed pages by the page cap only.
+pub(crate) const MAX_KEEP_PEAK: usize = 256 << 20;
+/// WARM-PAGES: at each automatic GC the keep peak gives back this part (1/8) of the room that the
+/// last GC cycle did not use. (est.: the GC cycles of one loop differ in size, so 1/2 gave back
+/// pages that the next cycle took again: 900 against 650 faults per turn of doxbee-promise with
+/// the budget GCs alone.)
+pub(crate) const KEEP_DECAY: usize = 8;
 
 /// State of one 256 KiB chunk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,6 +125,11 @@ pub(crate) struct Memory {
     /// The free chunks that stay committed (a subset of `free`).
     cached: BTreeSet<u32>,
     cache_cap: PageCacheCap,
+    /// WARM-PAGES (module doc): the highest [`Memory::used_bytes`] since the last automatic GC.
+    cycle_peak: usize,
+    /// WARM-PAGES: free pages stay committed while `committed` is at most this. 0: the page cap
+    /// alone decides.
+    keep_peak: usize,
     committed: usize,
     max_committed: usize,
     os_page: usize,
@@ -167,6 +195,8 @@ impl Memory {
             free: BTreeSet::new(),
             cached: BTreeSet::new(),
             cache_cap: PageCacheCap::new(),
+            cycle_peak: 0,
+            keep_peak: 0,
             committed: 0,
             max_committed,
             os_page: ep9_platform::page_size(),
@@ -196,6 +226,8 @@ impl Memory {
             free: BTreeSet::new(),
             cached: BTreeSet::new(),
             cache_cap: PageCacheCap::new(),
+            cycle_peak: 0,
+            keep_peak: 0,
             committed: 0,
             max_committed,
             os_page: 4096,
@@ -273,12 +305,48 @@ impl Memory {
         self.cached.len() * PAGE_SIZE
     }
 
+    /// Bytes in use: every committed byte (small pages with dead cells that no sweep reached yet,
+    /// shape pages and large objects too) but the cached pages.
+    pub(crate) fn used_bytes(&self) -> usize {
+        self.committed - self.cached_bytes()
+    }
+
+    /// WARM-PAGES: called after each step that raises [`Memory::used_bytes`].
+    #[inline]
+    fn note_used(&mut self) {
+        self.cycle_peak = self.cycle_peak.max(self.used_bytes());
+    }
+
+    /// WARM-PAGES, at an automatic GC, before its sweep: the keep peak for the next cycle (module
+    /// doc). [`Memory::set_max_cached_pages`] comes after it and evicts by the new values.
+    pub(crate) fn update_keep_peak(&mut self) {
+        let (keep, cycle) = (self.keep_peak, self.cycle_peak);
+        let keep = keep.max(cycle) - keep.saturating_sub(cycle) / KEEP_DECAY;
+        self.keep_peak = keep.min(MAX_KEEP_PEAK);
+        self.cycle_peak = self.used_bytes();
+    }
+
+    /// An explicit GC, or no memory left: keeps [`MIN_CACHED_FREE_PAGES`] cached pages, now and
+    /// for the pages that the next sweep frees, until the next automatic GC.
+    pub(crate) fn trim_cache(&mut self) {
+        self.keep_peak = 0;
+        self.cycle_peak = 0;
+        self.set_max_cached_pages(MIN_CACHED_FREE_PAGES);
+    }
+
     /// Updates the small-page cache cap (clamped to
     /// `MIN_CACHED_FREE_PAGES..=MAX_ADAPTIVE_CACHED_PAGES`), resets per-cycle LOS byte
-    /// accounting, and immediately decommits highest-index cached pages above the new cap.
+    /// accounting, and immediately decommits highest-index cached pages above the new cap (not
+    /// below the keep peak).
     pub(crate) fn set_max_cached_pages(&mut self, cap: usize) {
         self.cache_cap.reset(cap);
-        while self.cached.len() > self.cache_cap.max_pages {
+        self.evict_over_cap();
+    }
+
+    /// Decommits highest-index cached pages while they are above both the page cap and the keep
+    /// peak.
+    fn evict_over_cap(&mut self) {
+        while self.cached.len() > self.cache_cap.max_pages && self.committed > self.keep_peak {
             let i = *self
                 .cached
                 .last()
@@ -393,6 +461,7 @@ impl Memory {
             debug_assert_eq!(self.chunks[i as usize], Chunk::Free { committed: true });
             self.free.remove(&i);
             self.chunks[i as usize] = Chunk::Small;
+            self.note_used();
             return Some(i as usize);
         }
         let (idx, pushed) = match self.free.first().copied() {
@@ -415,6 +484,7 @@ impl Memory {
         self.committed += PAGE_SIZE;
         self.free.remove(&(idx as u32));
         self.chunks[idx] = Chunk::Small;
+        self.note_used();
         Some(idx)
     }
 
@@ -448,11 +518,14 @@ impl Memory {
             self.shape_free.remove(&(idx as u32));
         }
         self.chunks[idx] = Chunk::Small;
+        self.note_used();
+        self.evict_over_cap();
         Some(idx)
     }
 
-    /// Returns a swept, empty small page. It stays committed while the cache has room. A shape
-    /// page goes back to the shape region, decommitted.
+    /// Returns a swept, empty small page. It stays committed while the cache has room, or while
+    /// the committed bytes are at most the keep peak (module doc). A shape page goes back to the
+    /// shape region, decommitted.
     pub(crate) fn free_small_page(&mut self, idx: usize) {
         debug_assert_eq!(self.chunks[idx], Chunk::Small);
         self.page(idx).header().remembered.release();
@@ -465,7 +538,7 @@ impl Memory {
             self.shape_free.insert(idx as u32);
             return;
         }
-        if self.cached.len() < self.cache_cap.max_pages {
+        if self.cached.len() < self.cache_cap.max_pages || self.committed <= self.keep_peak {
             self.cached.insert(idx as u32);
             self.chunks[idx] = Chunk::Free { committed: true };
         } else {
@@ -516,7 +589,8 @@ impl Memory {
         // Cached chunks count as committed. Check the limit as if every cached chunk were
         // decommitted, then decommit the ones in the run (they are recommitted as part of the
         // object), evict highest-index cached pages above the floor to offset cumulative LOS
-        // commits in this GC cycle, and evict any more that `max_committed` needs.
+        // commits in this GC cycle (none while the commit stays within the keep peak: the program
+        // used that many bytes before), and evict any more that `max_committed` needs.
         if self.committed - self.cached_bytes() + commit > self.max_committed {
             return None;
         }
@@ -534,6 +608,7 @@ impl Memory {
         }
         while (evicted_pages < target_offset_pages || self.cached.len() > new_max_pages)
             && self.cached.len() > MIN_CACHED_FREE_PAGES
+            && self.committed + commit > self.keep_peak
         {
             let i = *self
                 .cached
@@ -567,7 +642,9 @@ impl Memory {
         self.cache_cap.los_bytes = new_los_bytes;
         self.cache_cap.los_evicted_pages = evicted_pages.max(target_offset_pages);
         self.cache_cap.max_pages = new_max_pages;
-        debug_assert!(self.cached.len() <= self.cache_cap.max_pages);
+        debug_assert!(
+            self.cached.len() <= self.cache_cap.max_pages || self.committed <= self.keep_peak
+        );
         for i in start..start + n {
             self.free.remove(&(i as u32));
             self.chunks[i] = if i == start {
@@ -576,6 +653,7 @@ impl Memory {
                 Chunk::LargeTail { head: start as u32 }
             };
         }
+        self.note_used();
         Some(start)
     }
 
@@ -1015,6 +1093,219 @@ mod tests {
         assert!(m.committed_bytes() <= committed_before);
         // SAFETY: nothing points into `l`.
         unsafe { m.free_large(l, PAGE_SIZE + 100) };
+    }
+
+    /// 16 MiB: more pages than the least page cap keeps. Under Miri the stand-in reservation has
+    /// 32 chunks, so these tests do not run there.
+    #[cfg(not(miri))]
+    fn sixty_four_page_config() -> ep9_platform::CageConfig {
+        ep9_platform::CageConfig {
+            cage_size: 64 * PAGE_SIZE,
+            code_range_size: 0,
+            ..ep9_platform::CageConfig::default()
+        }
+    }
+
+    /// An automatic GC with the least page cap: only the keep peak can keep more.
+    #[cfg(not(miri))]
+    fn auto_gc(m: &mut Memory) {
+        m.update_keep_peak();
+        m.set_max_cached_pages(MIN_CACHED_FREE_PAGES);
+    }
+
+    /// WARM-PAGES: after a GC all 40 pages of a burst stay, and the next burst commits nothing.
+    /// Without the GC (no keep peak) 16 of them stay, as before.
+    #[cfg(not(miri))]
+    #[test]
+    fn a_burst_of_pages_stays_committed_for_the_next_one() {
+        for gc in [false, true] {
+            let mut m = Memory::new(&sixty_four_page_config(), usize::MAX).unwrap();
+            let burst = |m: &mut Memory| -> Vec<usize> {
+                (0..40).map(|_| m.alloc_small_page().unwrap()).collect()
+            };
+            let pages = burst(&mut m);
+            if gc {
+                auto_gc(&mut m);
+            }
+            pages.iter().for_each(|&p| m.free_small_page(p));
+            let stay = if gc { 40 } else { MIN_CACHED_FREE_PAGES };
+            assert_eq!(m.cached_pages(), stay);
+            assert_eq!(m.committed_bytes(), stay * PAGE_SIZE);
+            assert_eq!(m.used_bytes(), 0);
+            assert_eq!(burst(&mut m), pages, "the same chunks");
+            assert_eq!(m.committed_bytes(), 40 * PAGE_SIZE, "never above the burst");
+        }
+    }
+
+    /// WARM-PAGES: each GC cycle that does not use the room gives 1/8 of it back; the least page
+    /// cap stays. A cycle that uses the pages again keeps them all.
+    #[cfg(not(miri))]
+    #[test]
+    fn unused_warm_pages_go_back_in_steps() {
+        let mut m = Memory::new(&sixty_four_page_config(), usize::MAX).unwrap();
+        let mut pages: Vec<usize> = (0..40).map(|_| m.alloc_small_page().unwrap()).collect();
+        for _ in 0..3 {
+            auto_gc(&mut m);
+            pages.drain(..).for_each(|p| m.free_small_page(p));
+            assert_eq!(m.cached_pages(), 40, "each cycle used 40 pages");
+            pages = (0..40).map(|_| m.alloc_small_page().unwrap()).collect();
+        }
+        auto_gc(&mut m);
+        pages.drain(..).for_each(|p| m.free_small_page(p));
+        // The cycle of the last GC started with 40 pages in use, so the first GC below keeps all.
+        auto_gc(&mut m);
+        assert_eq!(m.cached_pages(), 40);
+        let mut want = 40 * PAGE_SIZE;
+        let mut last = 40;
+        for k in 0..30 {
+            auto_gc(&mut m);
+            want -= want / KEEP_DECAY;
+            assert_eq!(
+                m.cached_pages(),
+                (want / PAGE_SIZE).max(MIN_CACHED_FREE_PAGES),
+                "GC {k}"
+            );
+            assert!(m.cached_pages() <= last);
+            last = m.cached_pages();
+        }
+        assert_eq!(last, MIN_CACHED_FREE_PAGES);
+    }
+
+    /// WARM-PAGES: a large object evicts no page while the committed bytes stay within the keep
+    /// peak, and evicts above it as before. An explicit GC (`trim_cache`) drops the keep peak,
+    /// also for the pages that its sweep frees later.
+    #[cfg(not(miri))]
+    #[test]
+    fn warm_pages_a_large_object_and_a_trim() {
+        let mut m = Memory::new(&sixty_four_page_config(), usize::MAX).unwrap();
+        // Chunks 0 to 7 stay free of warm pages: the large objects go there.
+        let hole = m.alloc_large(8, 4 * PAGE_SIZE).unwrap();
+        let pages: Vec<usize> = (0..40).map(|_| m.alloc_small_page().unwrap()).collect();
+        // SAFETY: nothing points into `hole`.
+        unsafe { m.free_large(hole, 4 * PAGE_SIZE) };
+        auto_gc(&mut m);
+        pages.iter().for_each(|&p| m.free_small_page(p));
+        assert_eq!((m.cached_pages(), m.used_bytes()), (40, 0));
+        // The peak was 40 pages and the 4 of the hole.
+        let a = m.alloc_large(4, 4 * PAGE_SIZE).unwrap();
+        assert_eq!(a, hole);
+        assert_eq!(m.cached_pages(), 40, "44 pages: the peak");
+        // The next 4 pages pass the peak: the highest warm pages go until the bytes are at it.
+        let b = m.alloc_large(4, 4 * PAGE_SIZE).unwrap();
+        assert_eq!(b, 4);
+        assert_eq!(m.cached_pages(), 36);
+        assert_eq!(m.chunk(47), Chunk::Free { committed: false });
+        assert_eq!(m.committed_bytes(), 44 * PAGE_SIZE);
+
+        let pages: Vec<usize> = (0..36).map(|_| m.alloc_small_page().unwrap()).collect();
+        let committed = m.committed_bytes();
+        m.trim_cache();
+        assert_eq!(m.committed_bytes(), committed, "every page is in use");
+        pages.iter().for_each(|&p| m.free_small_page(p));
+        assert_eq!(m.cached_pages(), MIN_CACHED_FREE_PAGES);
+        // SAFETY: nothing points into `a` or `b`.
+        unsafe {
+            m.free_large(a, 4 * PAGE_SIZE);
+            m.free_large(b, 4 * PAGE_SIZE);
+        }
+    }
+
+    /// WARM-PAGES under a commit limit: warm pages never cause out-of-memory. A small page takes
+    /// one, a large object and a shape page evict them.
+    #[cfg(not(miri))]
+    #[test]
+    fn warm_pages_make_room_under_the_limit() {
+        let limit = 40 * PAGE_SIZE;
+        let mut m =
+            Memory::with_shape_space(&sixty_four_page_config(), limit, 4 * PAGE_SIZE).unwrap();
+        let pages: Vec<usize> = (0..40).map(|_| m.alloc_small_page().unwrap()).collect();
+        assert_eq!(m.alloc_small_page(), None);
+        auto_gc(&mut m);
+        pages.iter().for_each(|&p| m.free_small_page(p));
+        assert_eq!(m.cached_pages(), 40);
+        assert_eq!(m.alloc_shape_page(), Some(0));
+        assert_eq!((m.cached_pages(), m.committed_bytes()), (39, limit));
+        let l = m.alloc_large(38, 38 * PAGE_SIZE).expect("fits: 1 + 38");
+        assert!(m.committed_bytes() <= limit);
+        assert!(m.alloc_small_page().is_some());
+        assert_eq!(m.alloc_small_page(), None, "the limit is as before");
+        // SAFETY: nothing points into `l`.
+        unsafe { m.free_large(l, 38 * PAGE_SIZE) };
+    }
+
+    /// WARM-PAGES, the bound, on random programs: after every step the committed bytes are at
+    /// most the highest bytes in use so far, or the bytes in use and the page cap (the rule
+    /// before warm pages). And no page is given back while both rules allow it.
+    #[cfg(not(miri))]
+    #[test]
+    fn committed_bytes_never_pass_the_peak_in_use() {
+        let mut more_than_the_cap = 0;
+        for seed in 1..=60u64 {
+            let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let mut rnd = move |n: u64| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (x >> 20) % n
+            };
+            let mut m =
+                Memory::with_shape_space(&sixty_four_page_config(), usize::MAX, 8 * PAGE_SIZE)
+                    .unwrap();
+            let (mut small, mut large) = (Vec::new(), Vec::new());
+            let mut peak = 0;
+            let mut warm = false;
+            for step in 0..1_500 {
+                let cached = m.cached_pages();
+                match rnd(100) {
+                    0..45 => small.extend(m.alloc_small_page()),
+                    45..48 => small.extend(m.alloc_shape_page()),
+                    48..55 => {
+                        let n = 1 + rnd(3) as usize;
+                        let bytes = n * PAGE_SIZE - rnd(4) as usize * (PAGE_SIZE / 4);
+                        large.extend(m.alloc_large(n, bytes).map(|i| (i, bytes)));
+                    }
+                    55..62 if !large.is_empty() => {
+                        let (i, bytes) = large.swap_remove(rnd(large.len() as u64) as usize);
+                        // SAFETY: nothing points into the large object.
+                        unsafe { m.free_large(i, bytes) };
+                    }
+                    62..66 => {
+                        m.update_keep_peak();
+                        m.set_max_cached_pages(MIN_CACHED_FREE_PAGES + rnd(8) as usize);
+                    }
+                    66..67 => m.trim_cache(),
+                    67..90 if !small.is_empty() => {
+                        let i: usize = small.swap_remove(rnd(small.len() as u64) as usize);
+                        let shape = m.is_shape_chunk(i);
+                        let room =
+                            cached < m.max_cached_pages() || m.committed_bytes() <= m.keep_peak;
+                        m.free_small_page(i);
+                        assert_eq!(m.cached_pages(), cached + usize::from(room && !shape));
+                    }
+                    // A sweep: most pages die.
+                    90..93 => {
+                        while small.len() > 2 {
+                            m.free_small_page(small.pop().unwrap());
+                        }
+                    }
+                    _ => {}
+                }
+                peak = peak.max(m.used_bytes());
+                warm |= m.cached_pages() > m.max_cached_pages();
+                assert!(m.keep_peak <= peak, "seed {seed} step {step}");
+                let by_cap = m.used_bytes() + m.max_cached_pages() * PAGE_SIZE;
+                assert!(
+                    m.committed_bytes() <= peak.max(by_cap),
+                    "seed {seed} step {step}: {} committed, peak {peak}, by the cap {by_cap}",
+                    m.committed_bytes()
+                );
+            }
+            more_than_the_cap += u32::from(warm);
+        }
+        assert!(
+            more_than_the_cap >= 40,
+            "warm pages in {more_than_the_cap} of 60 programs"
+        );
     }
 
     #[test]

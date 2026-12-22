@@ -6,6 +6,7 @@
 //! | Test | Covers |
 //! |---|---|
 //! | `the_concurrent_sweep_frees_what_the_lazy_sweep_frees` | S0, S1 major, S1 minor, a shape space: the cells kept (the model), the freed cells and bytes, the pages and the committed bytes equal the lazy sweep's; the sweeper thread swept the pages |
+//! | `a_sweep_without_zap_frees_the_same_cells` | SWEEP-NO-DEAD-READ: a sweep that reads no dead cell (`zap` off, the release form) leaves the heap of a sweep with zap: the cells kept, the freed cells, the pages; it calls no size function of a dead cell |
 //! | `allocation_takes_the_pages_the_sweeper_swept` | the allocations file the sweeper's pages and reuse them: no new page |
 //! | `a_checked_sweep_on_the_sweeper_*` | the verify after a GC with a checked job: no false error, the kept count; a planted fault on a page the sweeper swept fails the verify |
 //! | `a_panic_in_a_size_function_on_the_sweeper_reaches_the_heaps_thread` | the panic comes out of `finish_sweeping`; the heap still works |
@@ -46,7 +47,21 @@ fn gc_and_sweep(
     shapes: bool,
     concurrent: bool,
 ) -> (Left, u64) {
+    gc_and_sweep_with(seed, n, generational, minor, shapes, concurrent, true)
+}
+
+/// [`gc_and_sweep`] with `HeapConfig::zap` = `zap`.
+fn gc_and_sweep_with(
+    seed: u64,
+    n: usize,
+    generational: bool,
+    minor: bool,
+    shapes: bool,
+    concurrent: bool,
+    zap: bool,
+) -> (Left, u64) {
     let heap = graph_heap(generational, false, shapes);
+    heap.inner.borrow_mut().s.zap = zap;
     let mut rng = Rng(seed);
     let mut g = build(&heap, &mut rng, n, shapes);
     let live = g.reachable();
@@ -110,6 +125,61 @@ fn the_concurrent_sweep_frees_what_the_lazy_sweep_frees() {
             lazy_pages(seed, generational, shapes),
             "case {k}: the sweeper swept every page"
         );
+    }
+}
+
+/// SWEEP-NO-DEAD-READ: without zap the sweep counts the dead cells and reads none of them. The
+/// heap that it leaves is the one of the sweep with zap; only `freed_bytes` differs.
+#[test]
+fn a_sweep_without_zap_frees_the_same_cells() {
+    for (k, (generational, minor)) in [(false, false), (true, false), (true, true)]
+        .into_iter()
+        .enumerate()
+    {
+        let seed = 0x5EE9_1000 + k as u64;
+        for concurrent in [false, true] {
+            let run = |zap| {
+                gc_and_sweep_with(seed, 40_000, generational, minor, false, concurrent, zap).0
+            };
+            let (with, without) = (run(true), run(false));
+            assert!(with.freed_cells > 0, "case {k}: the GC freed nothing");
+            assert!(without.freed_bytes < with.freed_bytes, "case {k}");
+            let want = Left {
+                freed_bytes: without.freed_bytes,
+                ..with
+            };
+            assert_eq!(without, want, "case {k} concurrent {concurrent}");
+        }
+    }
+
+    // The size function of a kind counts its calls: none for dead cells that are alone in their
+    // lines, one per cell with zap.
+    thread_local! {
+        static CALLS: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+    }
+    const COUNTED: KindId = KindId::new(40).unwrap();
+    fn size(_: CellPtr) -> usize {
+        CALLS.set(CALLS.get() + 1);
+        24
+    }
+    fn trace(_: CellPtr, _: &mut Tracer<'_>) {}
+    for zap in [true, false] {
+        let heap = test_heap(|c| c.zap = zap);
+        let kind = CellKind {
+            name: "test-sweep-counted",
+            size: CellSize::Dynamic(size),
+            trace,
+        };
+        heap.register_kind(COUNTED, kind).unwrap();
+        for _ in 0..1_000 {
+            heap.alloc(COUNTED, 24).unwrap();
+        }
+        heap.collect_with_words(&[]);
+        CALLS.set(0);
+        heap.finish_sweeping();
+        assert_eq!(heap.stats().freed_cells, 1_000);
+        assert_eq!(CALLS.get(), if zap { 1_000 } else { 0 });
+        heap.verify().expect("verifier");
     }
 }
 
