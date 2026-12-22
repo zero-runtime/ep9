@@ -1320,13 +1320,12 @@ impl<'s> NamedGroupIndex<'s> {
             return Ok(None);
         }
         let h = hash_js_str_interruptible(cx, &self.hasher, flat_t, from, to)?;
-        let Some(bucket_len) = self.buckets.get(&h).map(Vec::len) else {
+        let Some(bucket) = self.buckets.get(&h) else {
             return Ok(None);
         };
         let mut matched_slot = None;
-        for bi in 0..bucket_len {
-            let name = &self.buckets[&h][bi].name;
-            if js_str_eq_u16_interruptible(cx, flat_t, from, to, name)? {
+        for (bi, entry) in bucket.iter().enumerate() {
+            if js_str_eq_u16_interruptible(cx, flat_t, from, to, &entry.name)? {
                 matched_slot = Some(bi);
                 break;
             }

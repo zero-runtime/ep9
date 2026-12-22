@@ -458,11 +458,11 @@ pub fn build(req: &CompileRequest<'_>, cfg: &Cfg) -> Result<Graph, Refusal> {
 /// One round.
 fn round(req: &CompileRequest<'_>, cfg: &Cfg, hints: &[Hint]) -> Result<Graph, Refusal> {
     let mut b = Builder::start(req, cfg, hints)?;
-    for i in 0..cfg.blocks.len() {
+    for (i, block) in cfg.blocks.iter().enumerate() {
         if !b.open(i)? {
             continue;
         }
-        for at in cfg.blocks[i].insns.clone() {
+        for at in block.insns.clone() {
             b.at = at;
             b.state = None;
             b.instruction()?;

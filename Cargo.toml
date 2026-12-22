@@ -17,7 +17,7 @@ exclude = ["third_party", "fuzz", "tools/ep9-typecheck", "spikes", "tools/calpro
 [workspace.package]
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.100"
 publish = false
 license = "MIT OR Apache-2.0"
 

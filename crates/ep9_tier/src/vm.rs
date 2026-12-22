@@ -56,14 +56,7 @@ pub struct Counts {
 /// `VirtualAlloc(MEM_COMMIT)`, which Rust std classifies outside `OutOfMemory`), so retrying
 /// with a smaller page-aligned chunk can succeed.
 fn is_chunk_oom(err: &io::Error) -> bool {
-    if err.kind() == io::ErrorKind::OutOfMemory {
-        return true;
-    }
-    #[cfg(windows)]
-    if err.raw_os_error() == Some(1455) {
-        return true;
-    }
-    false
+    err.kind() == io::ErrorKind::OutOfMemory || (cfg!(windows) && err.raw_os_error() == Some(1455))
 }
 
 /// Tries `try_alloc(preferred)`, retrying once with `minimum` if `preferred` fails with a

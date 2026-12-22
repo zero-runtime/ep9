@@ -95,10 +95,7 @@ win64_disasm_check() {
     return 2
   fi
   # The dev profile has no LTO, so the rlib holds machine code (release rlibs hold bitcode).
-  rlib=""
-  for f in "$CARGO_TARGET_DIR/$w/debug/deps/"libep9_platform-*.rlib; do
-    if [ -z "$rlib" ] || [ "$f" -nt "$rlib" ]; then rlib="$f"; fi
-  done
+  rlib="$(find "$CARGO_TARGET_DIR/$w/debug" -name 'libep9_platform*.rlib' -exec ls -t {} + | head -1)"
   dir="$(mktemp -d)"
   if ! (cd "$dir" && "$(dirname "$objdump")/llvm-ar" x "$rlib" 2>/dev/null); then
     (cd "$dir" && ar x "$rlib")

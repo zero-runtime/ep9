@@ -113,11 +113,7 @@ impl UrlComponents {
             index = self.search_start;
         }
 
-        if self.hash_start != OMITTED && self.hash_start < index {
-            return false;
-        }
-
-        true
+        self.hash_start == OMITTED || self.hash_start >= index
     }
 }
 
