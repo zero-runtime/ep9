@@ -303,6 +303,9 @@ pub(crate) struct Runtime {
     /// The for-in key cache (`property.rs`, FOR-IN-KEYS): receiver shape -> key array, emptied at
     /// every GC. Rust memory, no root slot.
     pub(crate) for_in_cache: crate::property::ForInCache,
+    /// The lookup cache (`lookup_cache.rs`): (scope of the start context, name) -> where a lookup by
+    /// name found it, emptied at every GC. Rust memory, no root slot.
+    pub(crate) lookup_cache: crate::lookup_cache::LookupCache,
     /// The xorshift128+ state of `Math.random` (`Cx::math_random`; M4-P1 MATH1, V9-D16), seeded per
     /// isolate from the process hash key and [`Runtime::id`] ([`rng_seed`]). Never both words 0.
     pub rng: Cell<[u64; 2]>,
@@ -376,6 +379,11 @@ impl Runtime {
         compiler: Option<&'static CompilerHooks>,
     ) -> Box<Runtime> {
         crate::object::register_kinds(&heap);
+        // STR-FILL: every maker of a flat string writes all its units before the next GC point
+        // (`string::alloc_string` and its callers), so the heap need not fill the text first.
+        const { assert!(crate::string::strf::DATA == Heap::RAW_TEXT_OFFSET) };
+        heap.set_raw_text(crate::kinds::SEQ_LATIN1);
+        heap.set_raw_text(crate::kinds::SEQ_UTF16);
         let shared = Rc::new(Shared::new(stack_slots));
         let sh = Rc::clone(&shared);
         heap.add_root_source(move |t| sh.trace(t));
@@ -386,6 +394,7 @@ impl Runtime {
             stub_cache: crate::stub_cache::StubCache::new(&heap),
             shape_cache: crate::shape_cache::ShapeCache::new(&heap),
             for_in_cache: crate::property::ForInCache::new(&heap),
+            lookup_cache: crate::lookup_cache::LookupCache::new(&heap),
             rng: Cell::new(rng_seed(id)),
             kept_objects: crate::weakref::KeptObjects::new(&heap),
             regexp_programs: crate::regexp::ProgramTable::new(&heap),

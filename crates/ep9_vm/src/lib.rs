@@ -98,6 +98,7 @@ mod kinds;
 #[doc(hidden)]
 pub mod layout;
 mod literal_site;
+mod lookup_cache;
 mod module;
 // The native entry (C-10): in every build; its spike API is behind `spike-native` (below).
 mod native;

@@ -60,6 +60,8 @@ mod json;
 mod json_raw;
 #[path = "lazy_namespace.rs"]
 mod lazy_namespace;
+#[path = "lookup_cache.rs"]
+mod lookup_cache;
 #[path = "math.rs"]
 mod math;
 #[path = "module.rs"]

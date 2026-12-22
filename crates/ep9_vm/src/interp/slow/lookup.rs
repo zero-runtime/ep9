@@ -82,7 +82,9 @@
 //! runtime ids take the name as a string value. Each context of the walk takes one budget
 //! unit and polls when the budget runs out (M2-P2-POLL): the walk has no back edge. A walk
 //! is a GC point when a getter or a poll runs; the values it holds are Rust locals (the
-//! conservative stack scan keeps them, H08).
+//! conservative stack scan keeps them, H08). The answer of a walk that asked no `with` object is
+//! kept in the lookup cache (`lookup_cache.rs`), and the next walk for the name from a context of
+//! the same scope takes it from there.
 
 use ep9_bytecode::{EVAL_EXT_BINDING, ScopeFlags, ScopeKind, UnitString, VariableMode};
 use ep9_value::Throw;
@@ -93,6 +95,7 @@ use crate::frame::{HOLE, NULL, TRUE, UNDEFINED};
 use crate::interp::Cx;
 use crate::key;
 use crate::kinds;
+use crate::lookup_cache::{Entry, MAX_HOPS, Place};
 use crate::module;
 use crate::object::{self, attr, is_context, is_object, own_get};
 use crate::property;
@@ -146,12 +149,12 @@ fn poll(cx: &mut Cx) -> Res<()> {
 /// The names of the implicit bindings of direct eval code (see the module doc).
 const IMPLICIT_NAMES: [&[u8]; 4] = [b"this", b"new.target", b".home_object", b".callee"];
 
-/// `name` is one of [`IMPLICIT_NAMES`].
+/// `name` is one of [`IMPLICIT_NAMES`]. Every walk asks this, so the length goes first.
 fn is_implicit_name(name: u64) -> bool {
     kinds::is_string(name)
-        && IMPLICIT_NAMES
-            .iter()
-            .any(|t| string::equals_text(name, string::JsStr::Latin1(t)))
+        && IMPLICIT_NAMES.iter().any(|t| {
+            string::str_len(name) == t.len() && string::equals_text(name, string::JsStr::Latin1(t))
+        })
 }
 
 /// The slot name `id` of unit `u` is the `.eval_ext` binding.
@@ -177,19 +180,24 @@ fn slot_binding(c: u64, name: u64) -> Option<Binding> {
 /// scope that is not a script scope, once the first `DeclareEvalVar` or `DeclareEvalFunction`
 /// made it.
 fn eval_ext(c: u64) -> Option<u64> {
+    if has_ext_slot(c) { ext_now(c) } else { None }
+}
+
+/// Slot 0 of the declarative context `c` is for a `.eval_ext` object (a fact of its scope).
+fn has_ext_slot(c: u64) -> bool {
     let (u, scope) = object::context_scope(c);
-    if scope.flags.contains(ScopeFlags::CALLS_SLOPPY_EVAL)
+    scope.flags.contains(ScopeFlags::CALLS_SLOPPY_EVAL)
         && scope.kind != ScopeKind::Script
         && scope
             .slots
             .first()
             .is_some_and(|s| is_eval_ext(u, s.name.index()))
-        && let Some(ext) = object::context_get(c, 0)
-        && is_object(ext)
-    {
-        return Some(ext);
-    }
-    None
+}
+
+/// The `.eval_ext` object of a context with [`has_ext_slot`], if it is made.
+#[inline]
+fn ext_now(c: u64) -> Option<u64> {
+    object::context_get(c, 0).filter(|&ext| is_object(ext))
 }
 
 /// (M3-P4, CX2-E9-1) `name` is a private name `#x` (or a synthetic `#.` name): no identifier
@@ -264,11 +272,47 @@ fn private_symbol(cx: &mut Cx, name: u64, v: u64) -> Res<u64> {
 /// frame `fp`, out to the global environment (see the module doc). GC point (an
 /// `@@unscopables` getter, a poll).
 fn resolve(cx: &mut Cx, fp: *mut u64, name: u64) -> Res<Binding> {
+    let start = context(fp);
+    let kept = kept_now(cx.rt().lookup_cache.find(start, name), start, name);
+    Ok(resolve_with(cx, fp, name, kept)?.0)
+}
+
+/// [`resolve`] for a caller that asked the lookup cache already and got `kept`. Also gives the entry
+/// of the answer, if the table has one now. GC point, as [`resolve`].
+#[inline]
+fn resolve_with<'a>(
+    cx: &mut Cx,
+    fp: *mut u64,
+    name: u64,
+    kept: Option<Kept<'a>>,
+) -> Res<(Binding, Option<&'a Entry>)> {
+    let Some((e, c)) = kept else {
+        return walk(cx, fp, name);
+    };
+    // A hit runs no JS and takes no budget unit: it goes at most `MAX_HOPS` contexts out.
+    let b = match e.what.get() {
+        Place::Slot { index, mode } => Binding::Slot {
+            context: c,
+            index,
+            mode,
+        },
+        Place::Global => Binding::Global,
+        Place::Implicit => Binding::GlobalImplicit,
+    };
+    Ok((b, Some(e)))
+}
+
+/// The walk of [`resolve`], and the new entry of the lookup cache if its answer is kept. GC point.
+fn walk<'a>(cx: &mut Cx, fp: *mut u64, name: u64) -> Res<(Binding, Option<&'a Entry>)> {
+    #[cfg(test)]
+    crate::lookup_cache::WALKS.with(|n| n.set(n.get() + 1));
     if is_private_name(name) {
-        return resolve_private(cx, fp, name);
+        return Ok((resolve_private(cx, fp, name)?, None));
     }
+    let start = context(fp);
     let implicit = is_implicit_name(name);
-    let mut c = context(fp);
+    let mut way = Way::default();
+    let mut c = start;
     while is_context(c) {
         poll(cx)?;
         if object::context_scope(c).1.kind == ScopeKind::With {
@@ -280,29 +324,210 @@ fn resolve(cx: &mut Cx, fp: *mut u64, name: u64) -> Res<Binding> {
                 && is_object(o)
                 && with_has_binding(cx, o, name)?
             {
-                return Ok(Binding::With(o));
+                return Ok((Binding::With(o), None));
             }
+            way.asks_object |= !implicit;
         } else {
-            if let Some(b) = slot_binding(c, name) {
-                return Ok(b);
+            if let Some(b @ Binding::Slot { index, mode, .. }) = slot_binding(c, name) {
+                let e = way.keep(cx, (start, c), name, Place::Slot { index, mode });
+                return Ok((b, e));
             }
-            if !implicit
-                && let Some(ext) = eval_ext(c)
-                && property::has_own_property(cx, ext, name)
-            {
-                return Ok(Binding::EvalExt { context: c, ext });
+            if !implicit && has_ext_slot(c) {
+                if let Some(ext) = ext_now(c)
+                    && property::has_own_property(cx, ext, name)
+                {
+                    return Ok((Binding::EvalExt { context: c, ext }, None));
+                }
+                way.note_ext();
             }
         }
+        way.hops += 1;
         c = object::context_previous(c);
     }
     if !implicit && let Some((module, cell)) = module::cell_of_name(c, name) {
-        return Ok(Binding::Module { module, cell });
+        return Ok((Binding::Module { module, cell }, None));
     }
-    Ok(if implicit {
-        Binding::GlobalImplicit
+    let (b, what) = if implicit {
+        (Binding::GlobalImplicit, Place::Implicit)
     } else {
-        Binding::Global
-    })
+        (Binding::Global, Place::Global)
+    };
+    Ok((b, way.keep(cx, (start, c), name, what)))
+}
+
+/// The contexts that a [`walk`] passed, for the lookup cache (`lookup_cache.rs`).
+#[derive(Default)]
+struct Way {
+    /// How many.
+    hops: u32,
+    /// Bit k: context k has a slot for a `.eval_ext` object.
+    ext: u64,
+    /// A `with` object was asked for the name: the next walk must ask it again.
+    asks_object: bool,
+}
+
+impl Way {
+    /// The context `hops` has a slot for a `.eval_ext` object.
+    fn note_ext(&mut self) {
+        // Past `MAX_HOPS` nothing is kept.
+        self.ext |= 1u64.checked_shl(self.hops).unwrap_or(0);
+    }
+
+    /// Keeps the answer `what` of the walk for `name` with these ends, if a later walk gives the same
+    /// answer as long as no ext object on the way has the name. Gives the new entry. Not a GC point.
+    fn keep<'a>(&self, cx: &Cx, ends: (u64, u64), name: u64, what: Place) -> Option<&'a Entry> {
+        if self.asks_object
+            || self.hops >= MAX_HOPS
+            || !(kinds::is_string(name) && string::is_atom(name))
+        {
+            return None;
+        }
+        let hops = match what {
+            Place::Slot { .. } => self.hops,
+            // Nothing to read out there: only the ext objects need a look.
+            Place::Global | Place::Implicit => u64::BITS - self.ext.leading_zeros(),
+        };
+        let e = cx
+            .rt()
+            .lookup_cache
+            .insert(ends, name, hops, self.ext, what)?;
+        if let Place::Slot { mode, .. } = what {
+            use VariableMode::{Class, Const, Function, FunctionName, Let, Var};
+            e.plain_store.set(match mode {
+                // `super()` binds `this` once ([`set_binding_value`]).
+                Var | Let | Function | Class => !is_implicit_name(name),
+                Const | FunctionName => false,
+            });
+        }
+        Some(e)
+    }
+}
+
+/// An answer of the lookup cache that holds now: the entry, and the context where its walk ends (for a
+/// slot: the one that has it).
+type Kept<'a> = (&'a Entry, u64);
+
+/// The answer that the lookup cache gave as `e` for the walk for `name` from `start`, if it still
+/// holds. `None` (also for no entry): the next step is a [`walk`]. Not a GC point.
+#[inline(always)]
+fn kept_now(e: Option<&Entry>, start: u64, name: u64) -> Option<Kept<'_>> {
+    let e = e?;
+    Some((e, end_of::<true>(e, start, name)?))
+}
+
+/// The context where the walk of the entry `e` for `name` from `start` ends (see [`Kept`]), if the
+/// answer still holds: no `.eval_ext` object on the way has the name now. `ASK` false: an ext object
+/// gives `None`, so this makes no call. Not a GC point.
+#[inline(always)]
+fn end_of<const ASK: bool>(e: &Entry, start: u64, name: u64) -> Option<u64> {
+    let c = go_out::<ASK>(e, start, name)?;
+    #[cfg(debug_assertions)]
+    check_hit(e, start, c, name);
+    Some(c)
+}
+
+/// Goes the way of the entry `e` out from `start` (see [`end_of`]): the context with the slot, or for
+/// the global environment any value.
+#[inline(always)]
+fn go_out<const ASK: bool>(e: &Entry, start: u64, name: u64) -> Option<u64> {
+    let (mut c, mut ext) = (start, e.ext.get());
+    for _ in 0..e.hops.get() {
+        // The scopes of the way are contexts; the test keeps the walk safe all the same.
+        if !is_context(c)
+            || (ext & 1 != 0 && ext_now(c).is_some_and(|o| !ASK || own_get(o, name).is_some()))
+        {
+            return None;
+        }
+        ext >>= 1;
+        c = object::context_previous(c);
+    }
+    (!matches!(e.what.get(), Place::Slot { .. }) || e.ends_at(c)).then_some(c)
+}
+
+/// Debug builds: a hit of the lookup cache is the answer of a new walk. No `with` object is on the
+/// way of a kept walk, so this walk runs no JS.
+#[cfg(debug_assertions)]
+#[cold]
+#[inline(never)]
+fn check_hit(e: &Entry, start: u64, end: u64, name: u64) {
+    let implicit = is_implicit_name(name);
+    let mut c = start;
+    let mut found = None;
+    while found.is_none() && is_context(c) {
+        if object::context_scope(c).1.kind == ScopeKind::With {
+            assert!(implicit, "lookup cache: a `with` object on the way");
+        } else {
+            found = slot_binding(c, name);
+            assert!(
+                found.is_some()
+                    || implicit
+                    || eval_ext(c).is_none_or(|o| own_get(o, name).is_none()),
+                "lookup cache: a var of sloppy eval code on the way"
+            );
+        }
+        c = object::context_previous(c);
+    }
+    let want = match e.what.get() {
+        Place::Slot { index, mode } => Some(Binding::Slot {
+            context: end,
+            index,
+            mode,
+        }),
+        Place::Global | Place::Implicit => {
+            assert_eq!(e.what.get() == Place::Implicit, implicit);
+            assert!(module::cell_of_name(c, name).is_none());
+            None
+        }
+    };
+    assert_eq!(found, want, "lookup cache: a hit is not the walk's answer");
+}
+
+/// The value of the binding `name` of the answer `(e, c)`, if the entry has its place and the value
+/// needs no step that JS can see: a slot or a global data property outside a TDZ. The callers take the
+/// whole way for every other answer. Not a GC point.
+#[inline(always)]
+fn kept_value(cx: &Cx, (e, c): Kept<'_>, name: u64) -> Option<u64> {
+    match e.what.get() {
+        Place::Slot { index, .. } => object::context_get(c, index).filter(|&v| v != HOLE),
+        Place::Global => {
+            let v = e.global_value(cx.rt())?;
+            if cfg!(debug_assertions) {
+                check_global(cx, name, v);
+            }
+            Some(v)
+        }
+        Place::Implicit => None,
+    }
+}
+
+/// Stores `v` to the binding of the answer `(e, c)`, if it is a slot outside its TDZ that takes any
+/// store ([`Entry::plain_store`]). False: nothing is stored, and the caller takes the whole way. Not a
+/// GC point.
+#[inline(always)]
+fn kept_store(cx: &Cx, (e, c): Kept<'_>, v: u64) -> bool {
+    let Place::Slot { index, .. } = e.what.get() else {
+        return false;
+    };
+    e.plain_store.get()
+        && object::context_get(c, index).is_some_and(|old| old != HOLE)
+        && object::context_set(cx.rt(), c, index, v)
+}
+
+/// Debug builds: the value that the lookup cache gave for the global `name` is that of a new read.
+#[cold]
+#[inline(never)]
+fn check_global(cx: &Cx, name: u64, v: u64) {
+    let rt = cx.rt();
+    let now = own_get(rt.root(Root::Lexical), name).or_else(|| own_get(rt.global(), name));
+    assert_eq!(now.map(|(v, _)| v), Some(v), "lookup cache: a global moved");
+}
+
+/// GetBindingValue of the global `name` that [`resolve_with`] found with the entry `e`, and its place
+/// for the next read. `None`: [`get_binding_value`] reads it. Not a GC point.
+#[inline]
+fn global_value(cx: &Cx, b: Binding, e: Option<&Entry>, name: u64) -> Option<u64> {
+    let e = e.filter(|_| b == Binding::Global)?;
+    e.find_global(cx.rt(), name)
 }
 
 /// HasBinding of an object Environment Record with `withEnvironment` true (§9.1.1.2.1).
@@ -526,8 +751,8 @@ fn name_key(cx: &mut Cx, name: u64) -> Res<u64> {
 
 /// `LdaLookupSlot(name)` / `LdaLookupSlotInsideTypeof(name)` (`inside_typeof`): the value of
 /// the binding `name` (ResolveBinding, then GetValue), in code as strict as the function (see
-/// the module doc).
-#[cold]
+/// the module doc). This part is the hit of the lookup cache: it makes no call, so it needs no stack
+/// frame. No private name is ever kept.
 #[inline(never)]
 pub(crate) fn lda_lookup_slot(
     cx: &mut Cx,
@@ -536,10 +761,43 @@ pub(crate) fn lda_lookup_slot(
     name: u32,
     inside_typeof: bool,
 ) -> u64 {
-    enter(cx, fp, pc);
     let name = info(fp).constant(name);
+    let start = context(fp);
+    let e = cx.rt().lookup_cache.find(start, name);
+    if let Some(e) = e
+        && let Some(c) = end_of::<false>(e, start, name)
+        && let Some(v) = kept_value(cx, (e, c), name)
+    {
+        return v;
+    }
+    load_slot(cx, fp, pc, name, inside_typeof, e)
+}
+
+/// [`lda_lookup_slot`] when the quick part has no answer. `e`: the entry that it found, if any (an ext
+/// object is on the way, or the value has no place). GC point.
+#[cold]
+#[inline(never)]
+fn load_slot(
+    cx: &mut Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    name: u64,
+    inside_typeof: bool,
+    e: Option<&Entry>,
+) -> u64 {
+    let kept = kept_now(e, context(fp), name);
+    // Before `enter`: a hit is no GC point and throws nothing.
+    if let Some(k) = kept
+        && let Some(v) = kept_value(cx, k, name)
+    {
+        return v;
+    }
+    enter(cx, fp, pc);
     let r = (|| -> Res<u64> {
-        let b = resolve(cx, fp, name)?;
+        let (b, e) = resolve_with(cx, fp, name, kept)?;
+        if let Some(v) = global_value(cx, b, e, name) {
+            return Ok(v);
+        }
         let v = get_binding_value(cx, b, name, strict(fp), inside_typeof)?;
         // (CX2-E9-1) Only a private field's key is read this way (E9).
         if is_private_name(name) {
@@ -551,8 +809,7 @@ pub(crate) fn lda_lookup_slot(
 }
 
 /// `StaLookupSlot(name, flags)` with the value `v` (the accumulator, which it keeps). Bit 0
-/// of `flags`: the store is in strict code.
-#[cold]
+/// of `flags`: the store is in strict code. This part is the hit of the lookup cache.
 #[inline(never)]
 pub(crate) fn sta_lookup_slot(
     cx: &mut Cx,
@@ -562,11 +819,39 @@ pub(crate) fn sta_lookup_slot(
     flags: u8,
     v: u64,
 ) -> u64 {
-    enter(cx, fp, pc);
     let name = info(fp).constant(name);
+    let start = context(fp);
+    let e = cx.rt().lookup_cache.find(start, name);
+    if let Some(e) = e
+        && let Some(c) = end_of::<false>(e, start, name)
+        && kept_store(cx, (e, c), v)
+    {
+        return v;
+    }
+    store_slot(cx, fp, pc, name, flags, v, e)
+}
+
+/// [`sta_lookup_slot`] when the quick part cannot store. `e`: as for [`load_slot`]. GC point.
+#[cold]
+#[inline(never)]
+fn store_slot(
+    cx: &mut Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    name: u64,
+    flags: u8,
+    v: u64,
+    e: Option<&Entry>,
+) -> u64 {
+    let kept = kept_now(e, context(fp), name);
+    // Before `enter`: a hit is no GC point and throws nothing.
+    if kept.is_some_and(|k| kept_store(cx, k, v)) {
+        return v;
+    }
+    enter(cx, fp, pc);
     let strict = flags & 1 != 0;
     let r = (|| -> Res<u64> {
-        let b = resolve(cx, fp, name)?;
+        let (b, _) = resolve_with(cx, fp, name, kept)?;
         set_binding_value(cx, b, name, v, strict)?;
         Ok(v)
     })();
@@ -630,7 +915,18 @@ pub(crate) fn load_lookup_slot_for_call(
     strict: u64,
 ) -> Res<(u64, u64)> {
     let name = name_key(cx, name)?;
-    let b = resolve(cx, fp, name)?;
+    let start = context(fp);
+    let kept = kept_now(cx.rt().lookup_cache.find(start, name), start, name);
+    // No `with` object is on the way of a kept walk, so there is no receiver.
+    if let Some(k) = kept
+        && let Some(f) = kept_value(cx, k, name)
+    {
+        return Ok((f, UNDEFINED));
+    }
+    let (b, e) = resolve_with(cx, fp, name, kept)?;
+    if let Some(f) = global_value(cx, b, e, name) {
+        return Ok((f, UNDEFINED));
+    }
     let f = get_binding_value(cx, b, name, strict == TRUE, false)?;
     let receiver = match b {
         Binding::With(o) => o,

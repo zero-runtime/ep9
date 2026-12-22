@@ -676,7 +676,7 @@ pin	H03-ts-runtime-semantics.md	crates/ep9_bytecode/src/unit.rs:37	crates/ep9_by
 # Wave 1 (2026-12-22): H20 names `get_own_property` by a line number that it had at a3fb67e5c too, for `get_index`.
 pin	H20-builtin-abi.md	crates/ep9_vm/src/property.rs:1788	crates/ep9_vm/src/property.rs	^pub\(crate\) fn get_own_property\(	0
 # Wave 2 (2026-12-22): H09 names `Heap::collect_minor` by a line number that it had at fc368e1b4 too, for another line.
-pin	H09-pages-and-side-metadata.md	crates/ep9_heap/src/heap.rs:995	crates/ep9_heap/src/heap.rs	^    pub fn collect_minor\(&self\) \{$	0
+pin	H09-pages-and-side-metadata.md	crates/ep9_heap/src/heap.rs:1029	crates/ep9_heap/src/heap.rs	^    pub fn collect_minor\(&self\) \{$	0
 # Wave 3 (2026-12-22): rule O13 keeps its line, but its text changed (the immutable context loads fuse too), so the
 # diff map of H02 has no line for it.
 pin	H02-bytecode-abi.md	crates/ep9_frontend/src/bytecodegen/regopt.rs:31	crates/ep9_frontend/src/bytecodegen/regopt.rs	^//! \| O13 \| At an emitted `Star` from the accumulator, the builder fuses 	0

@@ -39,6 +39,11 @@
 //!
 //!   The heap never commits more bytes for it than the program used at one time before: a new small
 //!   page takes a cached chunk first, and a chunk that goes to the cache adds no committed byte.
+//! - One freed large object keeps its pages (LARGE-KEEP, [`Memory::keep_or_free_large`]): a loop
+//!   that makes one big string per turn would else give the same pages to the OS and fault them in
+//!   again in each turn. At most [`MAX_KEPT_LARGE`] bytes, the biggest object that the last GC freed,
+//!   until the next GC, a trim or an allocation that finds no memory. Its chunks are
+//!   `Free { committed: true }`, but in no free set, so only [`Memory::take_kept_large`] gives them.
 //! - Under Miri the reservation is one aligned block from the global allocator (far below 2^47).
 
 use std::collections::BTreeSet;
@@ -57,6 +62,10 @@ pub(crate) const MAX_KEEP_PEAK: usize = 256 << 20;
 /// pages that the next cycle took again: 900 against 650 faults per turn of doxbee-promise with
 /// the budget GCs alone.)
 pub(crate) const KEEP_DECAY: usize = 8;
+
+/// LARGE-KEEP: the most bytes of a freed large object that stay committed for the next one (est.:
+/// a string of 16 Mi units is rare, and 16 MiB is 2 first GC budgets).
+pub(crate) const MAX_KEPT_LARGE: usize = 16 << 20;
 
 /// State of one 256 KiB chunk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,6 +133,8 @@ pub(crate) struct Memory {
     free: BTreeSet<u32>,
     /// The free chunks that stay committed (a subset of `free`).
     cached: BTreeSet<u32>,
+    /// LARGE-KEEP (module doc): the freed large range that keeps its pages.
+    kept_large: Option<KeptLarge>,
     cache_cap: PageCacheCap,
     /// WARM-PAGES (module doc): the highest [`Memory::used_bytes`] since the last automatic GC.
     cycle_peak: usize,
@@ -194,6 +205,7 @@ impl Memory {
             chunks: Vec::new(),
             free: BTreeSet::new(),
             cached: BTreeSet::new(),
+            kept_large: None,
             cache_cap: PageCacheCap::new(),
             cycle_peak: 0,
             keep_peak: 0,
@@ -225,6 +237,7 @@ impl Memory {
             chunks: Vec::new(),
             free: BTreeSet::new(),
             cached: BTreeSet::new(),
+            kept_large: None,
             cache_cap: PageCacheCap::new(),
             cycle_peak: 0,
             keep_peak: 0,
@@ -689,6 +702,123 @@ impl Memory {
     }
 }
 
+/// LARGE-KEEP: a freed large range whose pages stay.
+#[derive(Clone, Copy, Debug)]
+struct KeptLarge {
+    idx: usize,
+    chunks: usize,
+    /// Bytes committed from the start of chunk `idx` (a multiple of the OS page).
+    committed: usize,
+}
+
+impl Memory {
+    /// [`Memory::free_large`], but the pages stay for the next large object if this is the biggest
+    /// one that this GC freed, of at most [`MAX_KEPT_LARGE`] bytes, in a heap far from its limit.
+    ///
+    /// # Safety
+    /// As [`Memory::free_large`].
+    pub(crate) unsafe fn keep_or_free_large(&mut self, idx: usize, committed: usize) {
+        let Chunk::LargeHead { chunks } = self.chunks[idx] else {
+            panic!("chunk {idx} is not a large object head");
+        };
+        let (chunks, committed) = (chunks as usize, committed.next_multiple_of(self.os_page));
+        if committed > MAX_KEPT_LARGE
+            || self.committed > self.max_committed / 2
+            || self.kept_large.is_some_and(|k| k.committed >= committed)
+        {
+            // SAFETY: caller contract.
+            unsafe { self.free_large(idx, committed) };
+            return;
+        }
+        self.release_kept_large();
+        // SAFETY: chunk `idx` is the committed head of a large object.
+        let large = unsafe { Large::from_base(self.chunk_base(idx)) };
+        crate::remembered::release_cards(large.header());
+        self.chunks[idx..idx + chunks].fill(Chunk::Free { committed: true });
+        self.kept_large = Some(KeptLarge {
+            idx,
+            chunks,
+            committed,
+        });
+    }
+
+    /// The kept large range for an object of `n` chunks with `commit` bytes, if it fits: not
+    /// smaller, and not more than twice as big (a small object must not break up a big range). The
+    /// chunks that are too many go back to the free set. The pages hold old bytes.
+    pub(crate) fn take_kept_large(&mut self, n: usize, commit: usize) -> Option<usize> {
+        let k = self.kept_large?;
+        let commit = commit.next_multiple_of(self.os_page);
+        if n > k.chunks || commit < k.committed / 2 {
+            return None;
+        }
+        if commit > k.committed {
+            // The rest of the last chunk (`commit` keeps the bytes of committed pages).
+            let more = commit - k.committed;
+            if self.committed + more > self.max_committed || !self.commit(k.idx, commit) {
+                return None;
+            }
+            self.committed += more;
+        }
+        self.kept_large = None;
+        if commit < k.committed {
+            // SAFETY: the range holds no object, and this part of it stays free.
+            unsafe { self.decommit_at(k.idx * PAGE_SIZE + commit, k.committed - commit) };
+            self.committed -= k.committed - commit;
+        }
+        for i in k.idx + n..k.idx + k.chunks {
+            self.chunks[i] = Chunk::Free { committed: false };
+            self.free.insert(i as u32);
+        }
+        self.chunks[k.idx] = Chunk::LargeHead { chunks: n as u32 };
+        self.chunks[k.idx + 1..k.idx + n].fill(Chunk::LargeTail { head: k.idx as u32 });
+        self.note_used();
+        Some(k.idx)
+    }
+
+    /// Gives the pages of the kept large range to the OS. True if there was one.
+    pub(crate) fn release_kept_large(&mut self) -> bool {
+        let Some(k) = self.kept_large.take() else {
+            return false;
+        };
+        // SAFETY: the range holds no object and nothing points into it.
+        unsafe { self.decommit_at(k.idx * PAGE_SIZE, k.committed) };
+        self.committed -= k.committed;
+        for i in k.idx..k.idx + k.chunks {
+            self.chunks[i] = Chunk::Free { committed: false };
+            self.free.insert(i as u32);
+        }
+        true
+    }
+
+    /// The bytes of the kept large range (tests).
+    #[cfg(test)]
+    pub(crate) fn kept_large_bytes(&self) -> usize {
+        self.kept_large.map_or(0, |k| k.committed)
+    }
+
+    /// [`Memory::decommit`] from a byte offset in the reservation.
+    ///
+    /// # Safety
+    /// As [`Memory::decommit`].
+    unsafe fn decommit_at(&mut self, offset: usize, len: usize) {
+        #[cfg(not(miri))]
+        {
+            // SAFETY: caller contract; both values are multiples of the OS page.
+            let r = unsafe { self.cage.heap().decommit(offset, len) };
+            debug_assert!(r.is_ok(), "decommit failed: {r:?}");
+        }
+        #[cfg(miri)]
+        {
+            // SAFETY: the range is inside the reservation and unused (caller contract).
+            unsafe {
+                self.ptr(self.base_addr() + offset)
+                    .as_ptr()
+                    .write_bytes(0, len)
+            };
+        }
+    }
+}
+
 /// Adaptive small-page cache cap and per-cycle cumulative LOS offset accounting.
 struct PageCacheCap {
     /// Target cap set by the last GC (`MIN_CACHED_FREE_PAGES..=MAX_ADAPTIVE_CACHED_PAGES`).
@@ -1027,6 +1157,85 @@ mod tests {
         }
         for &p in &pages[MIN_CACHED_FREE_PAGES..24] {
             assert_eq!(m.chunk(p), Chunk::Free { committed: false });
+        }
+    }
+
+    /// LARGE-KEEP: which freed range stays, and which object takes it.
+    #[test]
+    fn a_kept_large_range_fits_or_stays() {
+        let mut m = Memory::new(&small_config(), usize::MAX).unwrap();
+        let page = m.os_page();
+        let alloc = |m: &mut Memory, bytes: usize| {
+            let n = bytes.div_ceil(PAGE_SIZE);
+            let i = m.alloc_large(n, bytes).unwrap();
+            // SAFETY: the chunk run was just committed.
+            unsafe { Large::init(m.chunk_base(i), i as u32, n as u32, bytes - 64, bytes) };
+            i
+        };
+        let (a, b) = (4 * PAGE_SIZE, 2 * PAGE_SIZE);
+        let (big, small) = (alloc(&mut m, a), alloc(&mut m, b));
+        // The bigger one stays, in either order.
+        // SAFETY: nothing points into the objects.
+        unsafe {
+            m.keep_or_free_large(small, b);
+            assert_eq!((m.kept_large_bytes(), m.committed_bytes()), (b, a + b));
+            m.keep_or_free_large(big, a);
+        }
+        assert_eq!((m.kept_large_bytes(), m.committed_bytes()), (a, a));
+        assert_eq!(m.chunk(small), Chunk::Free { committed: false });
+        // Nobody else gets its chunks.
+        assert_eq!(m.chunk(big), Chunk::Free { committed: true });
+        assert_eq!(m.alloc_small_page(), Some(small));
+        // Too big, or below half of it: it stays.
+        assert_eq!(m.take_kept_large(5, a + page), None);
+        assert_eq!(m.take_kept_large(1, PAGE_SIZE), None);
+        assert_eq!(m.kept_large_bytes(), a);
+        // A smaller object gives the end back.
+        assert_eq!(m.take_kept_large(3, 2 * PAGE_SIZE + page), Some(big));
+        assert_eq!(m.chunk(big), Chunk::LargeHead { chunks: 3 });
+        assert_eq!(m.chunk(big + 2), Chunk::LargeTail { head: big as u32 });
+        assert_eq!(m.chunk(big + 3), Chunk::Free { committed: false });
+        assert_eq!(m.committed_bytes(), 3 * PAGE_SIZE + page);
+        // A bigger one in the same chunks commits the rest.
+        let bytes = 2 * PAGE_SIZE + page;
+        // SAFETY: as above.
+        unsafe {
+            Large::init(m.chunk_base(big), big as u32, 3, bytes - 64, bytes);
+            m.keep_or_free_large(big, bytes);
+        }
+        assert_eq!(m.take_kept_large(3, 3 * PAGE_SIZE), Some(big));
+        assert_eq!(m.committed_bytes(), 4 * PAGE_SIZE);
+        // SAFETY: the pages are committed up to the end of the third chunk.
+        unsafe { m.chunk_base(big + 2).add(PAGE_SIZE - 1).write(1) };
+        // A release gives all of it back.
+        // SAFETY: as above.
+        unsafe {
+            Large::init(
+                m.chunk_base(big),
+                big as u32,
+                3,
+                3 * PAGE_SIZE - 64,
+                3 * PAGE_SIZE,
+            );
+            m.keep_or_free_large(big, 3 * PAGE_SIZE);
+        }
+        assert!(m.release_kept_large() && !m.release_kept_large());
+        assert_eq!((m.kept_large_bytes(), m.committed_bytes()), (0, PAGE_SIZE));
+        assert_eq!(m.chunk(big), Chunk::Free { committed: false });
+    }
+
+    /// LARGE-KEEP: a heap that uses more than half of its limit keeps nothing.
+    #[test]
+    fn no_large_range_is_kept_near_the_limit() {
+        for (limit, kept) in [(4 * PAGE_SIZE, 2 * PAGE_SIZE), (4 * PAGE_SIZE - 1, 0)] {
+            let mut m = Memory::new(&small_config(), limit).unwrap();
+            let i = m.alloc_large(2, 2 * PAGE_SIZE).unwrap();
+            // SAFETY: the run was just committed, and nothing points into it.
+            unsafe {
+                Large::init(m.chunk_base(i), i as u32, 2, PAGE_SIZE, 2 * PAGE_SIZE);
+                m.keep_or_free_large(i, 2 * PAGE_SIZE);
+            }
+            assert_eq!((m.kept_large_bytes(), m.committed_bytes()), (kept, kept));
         }
     }
 
