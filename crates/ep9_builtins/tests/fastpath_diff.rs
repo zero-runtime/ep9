@@ -2043,7 +2043,7 @@ const CASES: &[Case] = &[
              print(g('1', '', null, 0), g('', '1', 5, 0, 'e'), g('1', '1', undefined, 0), g('', '', { p: 'P' }, 0));",
         ),
     },
-    // SET-16 car 2 TO-BOOL' (T'): the cell test of `interp/ops.rs` `to_bool_cold`, the cold body
+    // SET-16 car 2 TO-BOOL' (T'): the cell test of `interp/ops.rs` `fast_truthy`, the fast body
     // of the 4 ToBoolean opcodes (a symbol or an object is true with no call), on every value kind,
     // in `?:`, `!`, `&&`, `||` and an `if` whose jump is `Wide` (over 64 `i |= 0`). The spec form
     // tests `Boolean(v)` (the builtin: `to_boolean`).

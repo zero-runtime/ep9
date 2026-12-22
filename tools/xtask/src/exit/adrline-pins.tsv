@@ -547,7 +547,7 @@ history	H16-ics-and-feedback.md	.github/workflows/ci.yml:689	| Approval (M11-P3 
 # M12-P0 integration fixer r3 (ADRLINE after the P0-NOTES merge 27adee25, bytecodegen/tests.rs line shifts):
 # H24:279 now names tests.rs:2225 for the "unmarked" case (2206 before), and 2225 was an older H24 token
 # of the "expression dead" line (4776dae3), so the diff map would read it from there: it is pinned to its line at HEAD.
-pin	H24-debug-and-profiling-hooks.md	crates/ep9_frontend/src/bytecodegen/tests.rs:2225	crates/ep9_frontend/src/bytecodegen/tests.rs	^        \(\"unmarked\"\, Sloppy\, \"function f\(p\) \{ return \(0\, p\, 1\)\; \}\"\)\,$	0
+pin	H24-debug-and-profiling-hooks.md	crates/ep9_frontend/src/bytecodegen/tests.rs:2337	crates/ep9_frontend/src/bytecodegen/tests.rs	^        \(\"unmarked\"\, Sloppy\, \"function f\(p\) \{ return \(0\, p\, 1\)\; \}\"\)\,$	0
 # M12-P1 integration fixer (ADRLINE after the L1-STACK-CHECK commits, the ci.yml steps T-SITES 9f94ab25 and oxc sync c486d1a7):
 # 2 moved H15 numbers equal older H15 tokens of other ci.yml lines (51895a7e), so the diff map would read them from there:
 # they are pinned to their lines at HEAD (the TA-1 fixer form).
@@ -571,8 +571,8 @@ history	H16-ics-and-feedback.md	`:606`	| 1b Second reviewer (M6-P5 amendment	f0d
 history	H18-elements-kinds.md	tools/xtask/src/exit/records.rs:230-232	| 4 Data (M11-P3 amendment	4302c4b8	^fn adrline_row\(
 history	H18-elements-kinds.md	tools/xtask/src/exit/records.rs:444-487	| 4 Data (M11-P3 amendment	4302c4b8	^fn lint_proven\(
 history	H18-elements-kinds.md	tools/xtask/src/exit/records.rs:567-575	| 4 Data (M11-P3 amendment	4302c4b8	Err\(why\) => \{$
-pin	H14-frames-and-dispatch.md	.github/workflows/ci.yml:709	.github/workflows/ci.yml	^        run\: cargo xtask disasm\-check \-\-manifest\-path crates/ep9_vm/Cargo\.toml \-p ep9_vm \-\-expect	0
-pin	H15-interpreter-dispatch.md	.github/workflows/ci.yml:709	.github/workflows/ci.yml	^        run\: cargo xtask disasm\-check \-\-manifest\-path crates/ep9_vm/Cargo\.toml \-p ep9_vm \-\-expect	0
+pin	H14-frames-and-dispatch.md	.github/workflows/ci.yml:710	.github/workflows/ci.yml	^        run\: cargo xtask disasm\-check \-\-manifest\-path crates/ep9_vm/Cargo\.toml \-p ep9_vm \-\-expect	0
+pin	H15-interpreter-dispatch.md	.github/workflows/ci.yml:710	.github/workflows/ci.yml	^        run\: cargo xtask disasm\-check \-\-manifest\-path crates/ep9_vm/Cargo\.toml \-p ep9_vm \-\-expect	0
 # MH16 records fixer (plan v18 rule 21, V18-D13: an approved Change-log row is byte-frozen; a line move uses a history pin):
 # 1993ee22 and 3299c7cb moved lib.rs 193 -> 195 in the approved 2026-11-23 rows of H14 and H15 and shape.rs 1461 -> 1495
 # in the approved 2026-11-04 row of H31. The 3 rows have their 7e29f284 text again and keep the number of their commit.
@@ -643,7 +643,7 @@ history	H15-interpreter-dispatch.md	crates/ep9_vm/src/tests/interp.rs:27-30	| 20
 # through call::t0_pushes (ops.rs:441 changes in place: that test in place of the Interp kind test). H04 cites the
 # line as the slot test of the T0 call, which it still is (pin). Doc 13 cites it for the state of its time ("Today ... sends any non-Interp kind cold"), so it keeps
 # the line of that time (history).
-pin	H04-lazy-compile-contract.md	crates/ep9_vm/src/interp/ops.rs:466	crates/ep9_vm/src/interp/ops.rs	^    if !call::t0_pushes\(fi\) \|\| fi\.is_class_constructor\(\) \{$	0
+pin	H04-lazy-compile-contract.md	crates/ep9_vm/src/interp/ops.rs:485	crates/ep9_vm/src/interp/ops.rs	^    if !call::t0_pushes\(fi\) \|\| fi\.is_class_constructor\(\) \{$	0
 history	13-execution-modes.md	crates/ep9_vm/src/interp/ops.rs:441	Today the shipped call path cannot enter native code	4338b4f3	^    if fi\.slot\.kind_byte\(\) != DispatchKind::Interp as u8 \|\| fi\.is_class_constructor\(\) \{$
 # T1 CALL car (round-2 fix, H14-2): a dated note at the end of H14:69 (the dispatch slot form byte) changes that line in
 # place. H32 cites it as the H14 dispatch slots paragraph, which it still is (pin).
@@ -652,7 +652,7 @@ pin	H32-guard-failure-policy.md	docs/adr/H14-frames-and-dispatch.md:69	docs/adr/
 # H23:33 cites the budget line of the construct path, now slow/call.rs:223. H23 had the token :223 for
 # another line before (from 1709c9eb), so the diff map reads it from there; the pin names the line.
 pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/slow/call.rs:223	crates/ep9_vm/src/interp/slow/call.rs	^        // must not keep the budget from running out, or the poll never comes\.$	1
-pin	H01-front-end-boundary.md	.github/workflows/ci.yml:1285-1286	.github/workflows/ci.yml	^      \- name\: release tests \(ep9_vm, ep9_builtins, ep9_frontend\)$	0	^        run\: cargo test \-\-release \-\-locked \-p ep9_vm \-p ep9_frontend 	0
+pin	H01-front-end-boundary.md	.github/workflows/ci.yml:1286-1287	.github/workflows/ci.yml	^      \- name\: release tests \(ep9_vm, ep9_builtins, ep9_frontend\)$	0	^        run\: cargo test \-\-release \-\-locked \-p ep9_vm \-p ep9_frontend 	0
 # T1 S6 head 3b (2026-12-17): `mod strf` is `pub(crate)` now, so the first line of H19:29 changed in place (pin).
 pin	H19-strings.md	crates/ep9_vm/src/string.rs:73-76	crates/ep9_vm/src/string.rs	^pub\(crate\) mod strf \{$	0	^    pub const DATA: usize = 16;$	0
 # RX switch P5 (2026-12-18): CACHE_ENTRIES raised from 256 to 1024 (Cause D part 2, validatorjs), so regexp.rs:18 changes in place (doc 13:122 still names the per-isolate cache doc lines).
@@ -669,7 +669,7 @@ history	H27-compiler-features.md	tools/xtask/src/exit/adrline-pins.tsv:659	| 1 R
 pin	13-execution-modes.md	crates/ep9_vm/src/profile.rs:47-70	crates/ep9_vm/src/profile.rs	^//! \| Flow \| Fast bodies \| Record 	0	^//! \| \[`record_for_in_next`\] \| the `ForInNext` cold body 	0
 # The same change: H23 names the unit that `call_fast` takes by a line number that it had at 37b341278 too, for another
 # line (the pin names the line by the one 3 lines after it).
-pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/ops.rs:501	crates/ep9_vm/src/interp/ops.rs	^        uncount_call\(fi\);$	-3
+pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/ops.rs:520	crates/ep9_vm/src/interp/ops.rs	^        uncount_call\(fi\);$	-3
 # CODE-LOAD stage 2: H03 names the ABI 4 row of `ABI_VERSION` by a line number that it had at 5d6faa3 too, for
 # another line.
 pin	H03-ts-runtime-semantics.md	crates/ep9_bytecode/src/unit.rs:37	crates/ep9_bytecode/src/unit.rs	^/// \| 4 \| Runtime ids 	0
@@ -677,3 +677,9 @@ pin	H03-ts-runtime-semantics.md	crates/ep9_bytecode/src/unit.rs:37	crates/ep9_by
 pin	H20-builtin-abi.md	crates/ep9_vm/src/property.rs:1788	crates/ep9_vm/src/property.rs	^pub\(crate\) fn get_own_property\(	0
 # Wave 2 (2026-12-22): H09 names `Heap::collect_minor` by a line number that it had at fc368e1b4 too, for another line.
 pin	H09-pages-and-side-metadata.md	crates/ep9_heap/src/heap.rs:995	crates/ep9_heap/src/heap.rs	^    pub fn collect_minor\(&self\) \{$	0
+# Wave 3 (2026-12-22): rule O13 keeps its line, but its text changed (the immutable context loads fuse too), so the
+# diff map of H02 has no line for it.
+pin	H02-bytecode-abi.md	crates/ep9_frontend/src/bytecodegen/regopt.rs:31	crates/ep9_frontend/src/bytecodegen/regopt.rs	^//! \| O13 \| At an emitted `Star` from the accumulator, the builder fuses 	0
+# doc 13:842 names keepcall.rs:40-42 for the stack rule now (37-39 before), and 40-42 was an older token of that line (the
+# GC rule, now 43-45), so the diff map would move the new cite too.
+pin	13-execution-modes.md	crates/ep9_vm/src/interp/keepcall.rs:40-42	crates/ep9_vm/src/interp/keepcall.rs	^//! \- \*\*Stack\.\*\* No `nostack` option	0	^//!   and 8 bytes; Win64\: 8 pushes	0
