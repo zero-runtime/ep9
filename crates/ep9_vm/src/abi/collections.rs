@@ -23,15 +23,16 @@
 //! of an object is H12-Q1, `ordered_table::identity_hash`). A cursor holds a table in a
 //! [`Local`], so it is stack-only (H20 R2), like an `IteratorRecord`.
 
-use ep9_value::JsResult;
+use ep9_value::{JsResult, Throw};
 
-use super::{Cx, JsObject, Local, ObjectClass};
+use super::dense::new_array_of;
+use super::{Cx, JsArray, JsObject, Local, ObjectClass, ready};
 use crate::builtins::IntrinsicId;
-use crate::conv;
 use crate::frame::{UNDEFINED, int32_bits, int32_of};
 use crate::object;
 use crate::ordered_table::{self as table, MAP_WIDTH, SET_WIDTH};
 use crate::symbol;
+use crate::{call, conv, elements, kinds};
 
 /// The `kind` of a Map or Set iterator (CreateMapIterator, §24.1.5.1), as stored in its
 /// slot: the key, the value, or `[key, value]`.
@@ -100,13 +101,28 @@ impl<'s> Cx<'s> {
         proto: impl Into<Local<'s>>,
         class: ObjectClass,
     ) -> Local<'s, JsObject> {
+        const { assert!(table::TABLE_SLOT == 0) }
         let (width, weak) = table_kind(class);
-        let o = self.new_object_with_slots(proto, class, 1).bits();
-        let rt = self.rt();
-        // GC point: `o` lives in a Rust local (CSS).
+        let (rt, p) = (self.rt(), proto.into().bits());
+        if !kinds::is_object(p) || !call::human_fast_paths(rt) {
+            let proto: Local<'s> = Self::local(p);
+            let o = self.new_object_with_slots(proto, class, 1).bits();
+            // GC point: `o` lives in a Rust local (CSS).
+            let t = table::new_empty(rt, width, weak);
+            object::slot_set(rt, o, table::TABLE_SLOT, t);
+            return Self::local(o);
+        }
+        // The same object: its first shape is kept (`ready.rs`), and the table is in its slot
+        // from the start. GC points: `p`, `s` and `t` live in Rust locals (CSS).
+        let n = match class {
+            ObjectClass::Map => 0,
+            ObjectClass::Set => 1,
+            ObjectClass::WeakMap => 2,
+            _ => 3,
+        };
+        let s = ready::of(rt).collection_shape(rt, n, p);
         let t = table::new_empty(rt, width, weak);
-        object::slot_set(rt, o, table::TABLE_SLOT, t);
-        Self::local(o)
+        Self::local(object::new_slot_object_from(rt, s, class.id(), [t]))
     }
 
     /// The value of the entry with key `key` (SameValueZero) of the collection `o` of `class`
@@ -118,10 +134,8 @@ impl<'s> Cx<'s> {
         class: ObjectClass,
         key: impl Into<Local<'s>>,
     ) -> JsResult<Option<Local<'s>>> {
-        let o = self.collection(o.into(), class)?;
-        let t = table::table_of(o);
-        Ok(table::lookup(self.rt(), t, key.into().bits())
-            .map(|i| Self::local(table::value_at(t, i))))
+        let (t, i) = self.collection_entry(o.into(), class, key.into())?;
+        Ok((i >= 0).then(|| Self::local(table::value_at(t, i as usize))))
     }
 
     /// True if the collection `o` of `class` has an entry with key `key` (SameValueZero):
@@ -133,9 +147,7 @@ impl<'s> Cx<'s> {
         class: ObjectClass,
         key: impl Into<Local<'s>>,
     ) -> JsResult<bool> {
-        let o = self.collection(o.into(), class)?;
-        let t = table::table_of(o);
-        Ok(table::lookup(self.rt(), t, key.into().bits()).is_some())
+        Ok(self.collection_entry(o.into(), class, key.into())?.1 >= 0)
     }
 
     /// Sets the value of `key` to `value` in the collection `o` of `class`, or appends the
@@ -151,18 +163,67 @@ impl<'s> Cx<'s> {
         key: impl Into<Local<'s>>,
         value: impl Into<Local<'s>>,
     ) -> JsResult<()> {
-        let o = self.collection(o.into(), class)?;
-        let (key, value) = (key.into(), value.into());
+        let (o, key, value) = (o.into(), key.into(), value.into());
+        // The receiver comes first: a wrong one is the TypeError, whatever the key is.
         assert!(
-            !table_kind(class).1 || self.can_be_held_weakly(key),
+            !table_kind(class).1
+                || object::slot_class(o.bits()) != Some(class.id())
+                || self.can_be_held_weakly(key),
             "a weak collection key must be an object or a symbol that is not registered"
         );
         // GC point: `o`, `key` and `value` live in Rust locals (CSS).
-        if table::set(self.rt(), o, key.bits(), value.bits()).is_err() {
-            let msg = format!("{} maximum size exceeded", class.name());
-            return Err(self.throw_range_error(&msg));
+        let (k, v) = (key.bits(), value.bits());
+        let done = match table::put(self.rt(), o.bits(), class.id(), k, v) {
+            Some(done) => done,
+            None => {
+                let o = self.collection(o, class)?;
+                table::set(self.rt(), o, k, v)
+            }
+        };
+        match done {
+            Ok(()) => Ok(()),
+            Err(table::TableFull) => Err(self.collection_full(class)),
         }
-        Ok(())
+    }
+
+    /// The RangeError of an insert past 2^24 entries.
+    #[cold]
+    #[inline(never)]
+    fn collection_full(&mut self, class: ObjectClass) -> Throw {
+        let msg = format!("{} maximum size exceeded", class.name());
+        self.throw_range_error(&msg)
+    }
+
+    /// The entry of `key` in the collection `o` of `class`: (its table, the entry or -1). A
+    /// TypeError if `o` is not a collection of `class`.
+    #[inline(always)]
+    fn collection_entry(
+        &mut self,
+        o: Local<'s>,
+        class: ObjectClass,
+        key: Local<'s>,
+    ) -> JsResult<(u64, isize)> {
+        let found = table::entry_of(self.rt(), o.bits(), class.id(), key.bits());
+        if found.0 != 0 {
+            return Ok(found);
+        }
+        self.collection_entry_checked(o, class, key)
+    }
+
+    /// [`Cx::collection_entry`] with one check per step: the TypeError for another receiver, a
+    /// panic for a slot that holds no live table.
+    #[cold]
+    #[inline(never)]
+    fn collection_entry_checked(
+        &mut self,
+        o: Local<'s>,
+        class: ObjectClass,
+        key: Local<'s>,
+    ) -> JsResult<(u64, isize)> {
+        let o = self.collection(o, class)?;
+        let t = table::table_of(o);
+        let i = table::lookup(self.rt(), t, key.bits());
+        Ok((t, i.map_or(-1, |i| i as isize)))
     }
 
     /// Deletes the entry with key `key` (SameValueZero) of the collection `o` of `class`:
@@ -174,8 +235,14 @@ impl<'s> Cx<'s> {
         class: ObjectClass,
         key: impl Into<Local<'s>>,
     ) -> JsResult<bool> {
-        let o = self.collection(o.into(), class)?;
-        Ok(table::delete(self.rt(), o, key.into().bits()))
+        let (o, k) = (o.into(), key.into().bits());
+        match table::remove(self.rt(), o.bits(), class.id(), k) {
+            Some(gone) => Ok(gone),
+            None => {
+                let o = self.collection(o, class)?;
+                Ok(table::delete(self.rt(), o, k))
+            }
+        }
     }
 
     /// Deletes every entry of the collection `o` of `class`: Map.prototype.clear
@@ -199,8 +266,14 @@ impl<'s> Cx<'s> {
         o: impl Into<Local<'s>>,
         class: ObjectClass,
     ) -> JsResult<usize> {
-        let o = self.collection(o.into(), class)?;
-        Ok(table::live_count(table::table_of(o)))
+        let o = o.into();
+        match table::size_of(o.bits(), class.id()) {
+            Some(n) => Ok(n),
+            None => {
+                let o = self.collection(o, class)?;
+                Ok(table::live_count(table::table_of(o)))
+            }
+        }
     }
 
     /// A cursor at the first entry of the collection `o` of `class` (Map or Set). A TypeError
@@ -211,11 +284,38 @@ impl<'s> Cx<'s> {
         class: ObjectClass,
     ) -> JsResult<CollectionCursor<'s>> {
         let o = self.collection(o.into(), class)?;
-        Ok(CollectionCursor {
+        Ok(Self::cursor_of(o, table_kind(class).0 == SET_WIDTH))
+    }
+
+    /// A cursor at the first entry of the Set (`set`) or Map `o`.
+    pub(super) fn cursor_of(o: u64, set: bool) -> CollectionCursor<'s> {
+        CollectionCursor {
             table: Self::local(table::table_of(o)),
             index: 0,
-            set: table_kind(class).0 == SET_WIDTH,
-        })
+            set,
+        }
+    }
+
+    /// The Map Iterator (`map`: of `entries()`) or Set Iterator (of `values()`) over `o` that
+    /// has given the entries before the cursor `c`. GC point.
+    pub(super) fn iterator_at(
+        &mut self,
+        o: Local<'s, JsObject>,
+        map: bool,
+        c: CollectionCursor<'s>,
+    ) -> Local<'s, JsObject> {
+        let class = if map {
+            ObjectClass::Map
+        } else {
+            ObjectClass::Set
+        };
+        let it = self
+            .new_collection_iterator(o, class, map, true)
+            .expect("a collection of its class");
+        let rt = self.rt();
+        object::slot_set(rt, it.bits(), iter_slot::TABLE, c.table.bits());
+        object::slot_set(rt, it.bits(), iter_slot::INDEX, int32_bits(c.index as i32));
+        it
     }
 
     /// The next entry of the cursor `c` as (key, value) (a Set gives its key twice), or
@@ -292,7 +392,8 @@ impl<'s> Cx<'s> {
             return Err(self.throw_type_error(&msg));
         }
         let rt = self.rt();
-        let mut t = object::slot_get(it, iter_slot::TABLE);
+        let at = object::slot_get(it, iter_slot::TABLE);
+        let mut t = at;
         if t == UNDEFINED {
             return Ok(None);
         }
@@ -303,7 +404,9 @@ impl<'s> Cx<'s> {
             object::slot_set(rt, it, iter_slot::TABLE, UNDEFINED);
             return Ok(None);
         };
-        object::slot_set(rt, it, iter_slot::TABLE, t);
+        if t != at {
+            object::slot_set(rt, it, iter_slot::TABLE, t);
+        }
         object::slot_set(rt, it, iter_slot::INDEX, int32_bits(i as i32));
         let kind = int32_of(object::slot_get(it, iter_slot::KIND));
         let k = Self::local(table::key_at(t, e));
@@ -318,6 +421,65 @@ impl<'s> Cx<'s> {
             // GC point: `k` and `v` live in Rust locals.
             _ => self.create_array_from_list(&[k, v])?.value(),
         }))
+    }
+
+    /// The keys that are left at the cursor `c` of a Set, as a new Array ([`Cx::array_of_entries`]).
+    pub(super) fn array_of_cursor(
+        &mut self,
+        c: &CollectionCursor<'s>,
+    ) -> Option<Local<'s, JsArray>> {
+        self.array_of_entries(c.table.bits(), c.index, false)
+    }
+
+    /// The keys or values that the Map or Set Iterator `it` of `class` has left, as a new Array;
+    /// `it` is then done. `None` (nothing done) if it is done already or gives pairs, and as
+    /// [`Cx::array_of_entries`].
+    pub(super) fn array_of_iterator(
+        &mut self,
+        it: Local<'s, JsObject>,
+        class: ObjectClass,
+    ) -> Option<Local<'s, JsArray>> {
+        let it = it.bits();
+        let (t, kind) = (
+            object::slot_get(it, iter_slot::TABLE),
+            int32_of(object::slot_get(it, iter_slot::KIND)),
+        );
+        if t == UNDEFINED || !matches!(kind, iter_kind::KEYS | iter_kind::VALUES) {
+            return None;
+        }
+        table::checked(t);
+        let from = int32_of(object::slot_get(it, iter_slot::INDEX)) as usize;
+        let values = kind == iter_kind::VALUES && class == ObjectClass::MapIterator;
+        let a = self.array_of_entries(t, from, values)?;
+        object::slot_set(self.rt(), it, iter_slot::TABLE, UNDEFINED);
+        Some(a)
+    }
+
+    /// The keys (or the `values` of a Map) of the live entries of the table `t` from entry `from`
+    /// on, as a new Array: two passes over the table (the elements kind and the count, then the
+    /// copy), with no JS run between them. `None` (nothing done) for a table that is not the last
+    /// one of its collection, for an Array that would have a DOUBLE store, and when a poll is due:
+    /// the caller steps. One interrupt budget unit per entry and one for the end, as the steps.
+    /// GC point.
+    fn array_of_entries(
+        &mut self,
+        t: u64,
+        from: usize,
+        values: bool,
+    ) -> Option<Local<'s, JsArray>> {
+        let words = table::live_words(t, from, values)?;
+        let (mut n, mut kind) = (0u32, elements::kind::PACKED_INT32);
+        for v in words.clone() {
+            n += 1;
+            kind = elements::join(kind, elements::value_kind(v));
+        }
+        let units = i64::from(n) + 1;
+        if elements::storage(kind) != Some(elements::Storage::Values) || self.cx.budget <= units {
+            return None;
+        }
+        self.cx.budget -= units;
+        // GC point: `t` lives in a Rust local (CSS).
+        Some(Self::local(new_array_of(self.rt(), kind, n, words)))
     }
 
     /// CanBeHeldWeakly(v) (§9.13): an object, or a symbol that `Symbol.for` did not make

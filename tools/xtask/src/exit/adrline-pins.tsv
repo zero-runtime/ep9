@@ -7,7 +7,7 @@
 pin	H09-pages-and-side-metadata.md	crates/ep9_heap/src/layout.rs:67	crates/ep9_heap/src/layout.rs	^pub const PAGE_REMEMBERED_OFFSET: usize = 16;$	0
 pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/slow/call.rs:621	crates/ep9_vm/src/interp/slow/call.rs	// One unit, also when the frame does not fit \(R3-2\), as in `do_call`\.	1
 pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/mod.rs:175	crates/ep9_vm/src/interp/mod.rs	pub const TERMINATE: u32 = 1;	0
-pin	H20-builtin-abi.md	crates/ep9_vm/src/abi/mod.rs:379	crates/ep9_vm/src/abi/mod.rs	^pub struct ScratchList<'s> \{	0
+pin	H20-builtin-abi.md	crates/ep9_vm/src/abi/mod.rs:380	crates/ep9_vm/src/abi/mod.rs	^pub struct ScratchList<'s> \{	0
 pin	H19-strings.md	crates/ep9_vm/src/symbol.rs:412	crates/ep9_vm/src/symbol.rs	^pub\(crate\) fn well_known\(	0
 pin	H19-strings.md	crates/ep9_vm/src/symbol.rs:418	crates/ep9_vm/src/symbol.rs	^pub\(crate\) fn prototype\(	0
 pin	H34-relocation-kinds.md	docs/adr/H07-address-space-and-code-range.md:88	docs/adr/H07-address-space-and-code-range.md	^\| H07-Q2 \|	0
@@ -289,7 +289,7 @@ history	H27-compiler-features.md	.github/scripts/dep-guards.sh:215-277	| 3 Verif
 # spec-int merge: three FIX values equal an older token of the same doc with another line (the H23:34
 # case), so the drift map would read them from that older commit; each is pinned to its line at HEAD.
 pin	H19-strings.md	`:286`	crates/ep9_vm/src/conv.rs	^pub\(crate\) fn type_of\(b: u64\) -> Atom \{	0
-pin	H20-builtin-abi.md	crates/ep9_vm/src/abi/mod.rs:488	crates/ep9_vm/src/abi/mod.rs	^impl Drop for ArgsBuilder<'_> \{	0
+pin	H20-builtin-abi.md	crates/ep9_vm/src/abi/mod.rs:489	crates/ep9_vm/src/abi/mod.rs	^impl Drop for ArgsBuilder<'_> \{	0
 pin	13-execution-modes.md	crates/ep9_vm/Cargo.toml:28	crates/ep9_vm/Cargo.toml	^jit = \["ep9_platform/jit"\]	0
 # M7-P0 CONTRACT10 (MC-P5-FACTTOP): the M6-P5 and spec-int review rows of H16 and H17 cite the
 # ep9_facts, facts_out and facts_export test lines that the append-safe tests changed or moved;

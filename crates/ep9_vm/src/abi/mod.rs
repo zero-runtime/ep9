@@ -64,6 +64,7 @@ pub use self::jobs::{
 pub use self::local::{
     Downcast, FlatStr, JsArray, JsFunction, JsKey, JsObject, JsString, JsSymbol, JsValue, Local,
 };
+use self::ready::Name;
 pub use self::regexp::MatchRecord;
 pub use self::{collections::CollectionCursor, iter::IteratorRecord, slots::ObjectClass};
 use crate::builtins::{self, IntrinsicId};
@@ -71,7 +72,7 @@ use crate::conv::{self, Hint};
 use crate::descriptor::Desc;
 use crate::error;
 pub use crate::facts_export::export_facts;
-use crate::frame::{CONSTRUCT_BIT, NULL, UNDEFINED, int32_of, slot};
+use crate::frame::{CONSTRUCT_BIT, HOLE, NULL, UNDEFINED, int32_of, slot};
 use crate::interp;
 use crate::key;
 use crate::kinds;
@@ -79,7 +80,7 @@ use crate::object;
 use crate::property;
 use crate::runtime::{Atom, ErrorKind, Runtime};
 use crate::string::{self, MAX_STRING_LENGTH};
-use crate::{atoms, bound, call, symbol, wrapper};
+use crate::{atoms, bound, call, elements, symbol, wrapper};
 
 /// A host function: a builtin or an embedder function (H20 signature). `this`, the
 /// arguments and `new_target` (undefined for a call) are [`Local`]s of the call `'s`.
@@ -783,6 +784,18 @@ impl<'s> Cx<'s> {
         if items.len() > object::arr::MAX_LENGTH as usize {
             return Err(self.throw_range_error("Invalid array length"));
         }
+        let mut kind = elements::kind::PACKED_INT32;
+        for v in items {
+            kind = elements::join(kind, elements::value_kind(v.bits()));
+        }
+        // GC points: the items live in the caller's frame (CSS).
+        if elements::storage(kind) == Some(elements::Storage::Values)
+            && !items.iter().any(|v| v.bits() == HOLE)
+        {
+            let words = items.iter().map(|v| v.bits());
+            let a = dense::new_array_of(rt, kind, items.len() as u32, words);
+            return Ok(Self::local(a));
+        }
         let a = object::new_array(rt, items.len());
         for (i, v) in items.iter().enumerate() {
             object::array_set(rt, a, i as u32, v.bits());
@@ -933,6 +946,21 @@ impl<'s> Cx<'s> {
         let r = bound::new_bound_function(self.cx, target, this, bound_args);
         drop(list);
         r.map(Self::local)
+    }
+
+    /// Function.prototype.bind (§20.2.3.2) steps 3-11 on the callable `target`, in one go:
+    /// BoundFunctionCreate, SetFunctionLength and SetFunctionName. `None` (nothing done) unless
+    /// the target is a function or a bound function whose `length` and `name` are own data
+    /// properties, an int32 and a string (`bound::bind_plain`): the caller takes the steps. GC
+    /// point; runs no JS.
+    pub fn bind_plain(
+        &mut self,
+        target: impl Into<Local<'s, JsFunction>>,
+        bound_this: impl Into<Local<'s>>,
+        args: Rest<'s>,
+    ) -> Option<Local<'s, JsFunction>> {
+        let (target, this) = (target.into().bits(), bound_this.into().bits());
+        bound::bind_plain(self.rt(), target, this, args.len, |i| args.bits(i)).map(Self::local)
     }
 
     /// `[[InitialName]]` of the built-in function object `f` (§10.3): the name it was made
@@ -1414,25 +1442,30 @@ impl<'s> Cx<'s> {
             return Err(self.throw_type_error(&msg));
         };
         let mut d = PropertyDescriptor::default();
-        let field = |cx: &mut Self, name: &str| -> JsResult<Option<Local<'s>>> {
-            let k = cx.key(name);
+        // The 6 fields of an object literal, read at once with no JS run (`ready.rs`).
+        let fields = ready::descriptor_fields(self.rt(), o.bits());
+        let field = |cx: &mut Self, name: Name| -> JsResult<Option<Local<'s>>> {
+            if let Some(f) = &fields {
+                return Ok(f.get(name).map(Self::local));
+            }
+            let k = cx.key(name.text());
             if cx.has_property(o, k)? {
                 cx.get(o, k).map(Some)
             } else {
                 Ok(None)
             }
         };
-        if let Some(e) = field(self, "enumerable")? {
+        if let Some(e) = field(self, Name::Enumerable)? {
             d.enumerable = Some(self.to_boolean(e));
         }
-        if let Some(c) = field(self, "configurable")? {
+        if let Some(c) = field(self, Name::Configurable)? {
             d.configurable = Some(self.to_boolean(c));
         }
-        d.value = field(self, "value")?;
-        if let Some(w) = field(self, "writable")? {
+        d.value = field(self, Name::Value)?;
+        if let Some(w) = field(self, Name::Writable)? {
             d.writable = Some(self.to_boolean(w));
         }
-        for (name, slot) in [("get", 0), ("set", 1)] {
+        for (name, slot) in [(Name::Get, 0), (Name::Set, 1)] {
             if let Some(f) = field(self, name)? {
                 if !f.is_undefined() && !f.is_callable() {
                     let kind = if slot == 0 { "Getter" } else { "Setter" };
@@ -1464,6 +1497,15 @@ impl<'s> Cx<'s> {
         let Some(d) = desc else {
             return Ok(Local::undefined());
         };
+        let raw = |v: Option<Local<'s>>| v.map(|v| v.bits());
+        if let Some(o) = ready::from_fields(
+            self.rt(),
+            (raw(d.value), d.writable),
+            (raw(d.get), raw(d.set)),
+            (d.enumerable, d.configurable),
+        ) {
+            return Ok(Self::local(o));
+        }
         let o = self.new_object();
         let fields: [(&str, Option<Local<'s>>); 6] = [
             ("value", d.value),
@@ -1745,7 +1787,7 @@ impl<'s> Cx<'s> {
     ) -> JsResult<Local<'s>> {
         let (f, this) = (f.into().bits(), this.into().bits());
         if call::request_tail(self.cx, f, this, args.a0, args.len) {
-            return Ok(Self::local(crate::frame::HOLE));
+            return Ok(Self::local(HOLE));
         }
         call::call_with(self.cx, f, this, args.len, |k| args.bits(k), UNDEFINED).map(Self::local)
     }
@@ -1802,9 +1844,18 @@ pub(crate) mod strings;
 mod json;
 // ARRAY-DENSE-FAST (H20 part 2): the dense-Array fast paths of `shift`, `indexOf`,
 // `lastIndexOf` and `includes`.
-mod dense;
+pub(crate) mod dense;
 pub use self::dense::{DenseFind, DenseShift};
+// CALLBACK-READY, WALK and READY (H20 part 2): the calls, the iteration and the ready-made shapes
+// of the builtins on arrays, maps, sets, bound functions and descriptors.
+mod callback;
+pub use self::callback::Callback;
+mod own;
+pub use self::own::OwnKind;
+pub(crate) mod ready;
+mod walk;
 pub(crate) use self::dense::{copy_elements, room_for};
+pub use self::walk::{Walk, WalkIds};
 // JSON-PARSE-FAST (H20 part 2): the JSON.parse text, keys and strings on the string payload,
 // and the member add through the shape tree.
 mod json_parse;

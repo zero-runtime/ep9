@@ -242,13 +242,6 @@ fn chain(c: CellPtr, e: usize) -> usize {
     e + 8 * (field(c, otf::WIDTH) - 1)
 }
 
-/// The byte offset of the head of the bucket of `hash`.
-#[inline]
-fn bucket(c: CellPtr, hash: u32) -> usize {
-    let buckets = field(c, otf::BUCKETS);
-    otf::DATA + 8 * (hash as usize & (buckets - 1))
-}
-
 /// The key of entry `i` (HOLE: deleted; undefined in a weak table: its key died).
 pub(crate) fn key_at(t: u64, i: usize) -> u64 {
     let c = cell(t);
@@ -346,9 +339,9 @@ fn has_hash(o: u64) -> bool {
 pub(crate) fn identity_hash(rt: &Runtime, o: u64, create: bool) -> Option<u32> {
     debug_assert!(is_object(o));
     if has_hash(o)
-        && let Some((h, _)) = props::own_get_with(rt, o, hash_key(rt), Probe::Bits)
+        && let Some(h) = kept_hash(rt, o)
     {
-        return val(h).as_int32().map(|h| h as u32);
+        return Some(h);
     }
     if !create {
         return None;
@@ -361,6 +354,28 @@ pub(crate) fn identity_hash(rt: &Runtime, o: u64, create: bool) -> Option<u32> {
     let header = unsafe { cell(o).header() };
     header.set_flags(header.flags() | kind::FLAG_HASH_PRESENT);
     Some(h)
+}
+
+/// The identity hash that the object `o` keeps under [`hash_key`]. The field is one fact of the
+/// ShapeId of `o`: `abi::ready` keeps it, so the common read is one load from that field. Not a
+/// GC point.
+#[inline(always)]
+fn kept_hash(rt: &Runtime, o: u64) -> Option<u32> {
+    let known = rt.shape_cache.traps().ready().hash_field(o);
+    match known {
+        Some(h) if val(h).is_int32() => Some(h as u32),
+        _ => find_hash(rt, o),
+    }
+}
+
+/// [`kept_hash`] by a lookup of the property; it also notes the field for the ShapeId of `o`.
+#[cold]
+#[inline(never)]
+fn find_hash(rt: &Runtime, o: u64) -> Option<u32> {
+    let key = hash_key(rt);
+    let (h, _) = props::own_get_with(rt, o, key, Probe::Bits)?;
+    rt.shape_cache.traps().ready().note_hash(rt, o, key);
+    val(h).as_int32().map(|h| h as u32)
 }
 
 /// The hash of the normalized key `k`; an object without an identity hash gets one only if
@@ -439,12 +454,125 @@ fn find_by(c: CellPtr, h: u32, eq: impl Fn(u64) -> bool) -> Option<usize> {
 /// identity hash). A weak table holds only objects and symbols: any other key is not there
 /// (and undefined must not find an entry whose key the GC cleared).
 pub(crate) fn lookup(rt: &Runtime, t: u64, k: u64) -> Option<usize> {
-    if is_weak(t) && !is_object(k) && !is_symbol(k) {
+    debug_assert!(kind::cell_kind(t) == kind::ORDERED_TABLE.get());
+    lookup_in(rt, cell(t), k)
+}
+
+/// [`lookup`] in the table cell `c`.
+#[inline(always)]
+fn lookup_in(rt: &Runtime, c: CellPtr, k: u64) -> Option<usize> {
+    if rd_i32(c, otf::FLAGS) & FLAG_WEAK_KEYS != 0 && !is_object(k) && !is_symbol(k) {
         return None;
     }
     let k = normalize(k);
     let h = hash_of(rt, k, false)?;
-    find(cell(t), k, h)
+    find(c, k, h)
+}
+
+// ---- the whole step of one method (COLL-LEAN) ----------------------------------------------
+//
+// `get`, `has`, `size`, `set`, `add` and `delete` read the collection object once: the class
+// (RequireInternalSlot), the slots cell, the table and its flags. A receiver or a table that
+// fails one of these tests gets no answer here: the caller (`abi/collections.rs`) then takes the
+// steps with one check each, which throw the TypeError or panic (SAFE-COLL-FORGE).
+
+/// The table of the collection object `o` of the ObjectClass id `class`; `None` if `o` is not
+/// one, or its slot holds no live table. The tests of `object::slot_class`, `object::slot_get`
+/// and [`table_of`], in one pass. Not a GC point.
+#[inline(always)]
+fn live_table(o: u64, class: u16) -> Option<CellPtr> {
+    if object::slot_class(o) != Some(class) {
+        return None;
+    }
+    let slots = rd(cell(o), object::slot_obj::SLOTS);
+    if kind::cell_kind(slots) != kind::ELEMENTS.get()
+        || rd_i32(cell(slots), object::elems::CAPACITY) as usize <= TABLE_SLOT
+    {
+        return None;
+    }
+    let t = rd(cell(slots), object::elems::DATA + 8 * TABLE_SLOT);
+    if kind::cell_kind(t) != kind::ORDERED_TABLE.get()
+        || rd_i32(cell(t), otf::FLAGS) & FLAG_OBSOLETE != 0
+    {
+        return None;
+    }
+    Some(cell(t))
+}
+
+/// What [`entry_of`] gives for a collection that it cannot read.
+pub(crate) const NO_TABLE: (u64, isize) = (0, -1);
+
+/// The entry of the key `k` in the collection object `o` of the ObjectClass id `class`: (the
+/// table, the entry), with -1 for no entry; [`NO_TABLE`] if [`live_table`] has none. Not a GC
+/// point.
+pub(crate) fn entry_of(rt: &Runtime, o: u64, class: u16, k: u64) -> (u64, isize) {
+    let Some(c) = live_table(o, class) else {
+        return NO_TABLE;
+    };
+    let i = lookup_in(rt, c, k).map_or(-1, |i| i as isize);
+    (c.to_value().to_bits(), i)
+}
+
+/// The live entry count of the collection object `o` of the ObjectClass id `class`; `None` if
+/// [`live_table`] has none. Not a GC point.
+#[inline]
+pub(crate) fn size_of(o: u64, class: u16) -> Option<usize> {
+    live_table(o, class).map(|c| field(c, otf::LIVE))
+}
+
+/// [`set`] on the collection object `o` of the ObjectClass id `class`; `None` (nothing done) if
+/// [`live_table`] has none. GC point.
+pub(crate) fn put(
+    rt: &Runtime,
+    o: u64,
+    class: u16,
+    k: u64,
+    v: u64,
+) -> Option<Result<(), TableFull>> {
+    let c = live_table(o, class)?;
+    Some(set_in(rt, o, c, k, v))
+}
+
+/// [`delete`] on the collection object `o` of the ObjectClass id `class`; `None` (nothing done)
+/// if [`live_table`] has none. Not a GC point.
+pub(crate) fn remove(rt: &Runtime, o: u64, class: u16, k: u64) -> Option<bool> {
+    let c = live_table(o, class)?;
+    Some(delete_in(rt, c, k))
+}
+
+/// Gives the empty table of the collection object `o` room for `n` entries, so that `n` inserts
+/// make no rehash: the capacity that growth by doubling would end at ([`grown_capacity`]).
+/// Nothing if the table is in use, or `n` is past [`MAX_CAPACITY`] (then the insert that does not
+/// fit throws). A caller that does not know how many of its keys are distinct gives a small `n`
+/// and calls [`fit`] after the inserts. GC point.
+pub(crate) fn reserve(rt: &Runtime, o: u64, n: usize) {
+    let old = table_of(o);
+    let oc = cell(old);
+    if used(oc) != 0 || n <= field(oc, otf::CAPACITY) || n > MAX_CAPACITY {
+        return;
+    }
+    let (capacity, width) = (grown_capacity(n), field(oc, otf::WIDTH));
+    // GC point: `o` and `old` live in Rust locals (CSS).
+    let t = new_table(rt, capacity, capacity / 2, width, is_weak(old));
+    forward(rt, old, t, 0);
+    object::slot_set(rt, o, TABLE_SLOT, t);
+}
+
+/// The capacity of a table that `n` inserts of distinct keys into an empty one leave (`n` at most
+/// [`MAX_CAPACITY`]).
+fn grown_capacity(n: usize) -> usize {
+    n.next_power_of_two().max(2 * MIN_BUCKETS)
+}
+
+/// Takes back the room that [`reserve`] gave the table of the collection object `o` and that no
+/// entry uses: the table then has the capacity that its entries would have grown it to. Nothing
+/// if it has that already. GC point.
+pub(crate) fn fit(rt: &Runtime, o: u64) {
+    let c = cell(table_of(o));
+    let capacity = grown_capacity(used(c));
+    if capacity < field(c, otf::CAPACITY) {
+        move_to(rt, o, capacity);
+    }
 }
 
 // ---- writes --------------------------------------------------------------------------------
@@ -483,10 +611,16 @@ pub(crate) fn checked(t: u64) -> u64 {
 /// Set.prototype.add (§24.2.4.1) and the weak ones. A full table is rehashed first. GC point
 /// (a new identity hash, a rehash).
 pub(crate) fn set(rt: &Runtime, o: u64, k: u64, v: u64) -> Result<(), TableFull> {
+    set_in(rt, o, cell(table_of(o)), k, v)
+}
+
+/// [`set`] with the table cell `c` of `o`.
+#[inline(always)]
+fn set_in(rt: &Runtime, o: u64, mut c: CellPtr, k: u64, v: u64) -> Result<(), TableFull> {
     let k = normalize(k);
-    // GC point: `o`, `k` and `v` live in Rust locals (CSS).
+    // GC point: `o`, `c`, `k` and `v` live in Rust locals (CSS). No JS runs, so `c` stays the
+    // table of `o`.
     let hash = hash_of(rt, k, true).expect("a new key gets a hash");
-    let mut c = cell(table_of(o));
     if let Some(i) = find(c, k, hash) {
         if field(c, otf::WIDTH) == MAP_WIDTH {
             wr(&rt.heap, c, entry(c, i) + 8, v);
@@ -504,27 +638,35 @@ pub(crate) fn set(rt: &Runtime, o: u64, k: u64, v: u64) -> Result<(), TableFull>
 /// Appends the entry (k, v) with hash `hash` at the next free index of `c` (not full) and
 /// links it first in its chain. Not a GC point.
 fn append(rt: &Runtime, c: CellPtr, k: u64, v: u64, hash: u32) {
-    let i = used(c);
-    debug_assert!(i < field(c, otf::CAPACITY));
-    let e = entry(c, i);
-    let b = bucket(c, hash);
+    // The geometry and the counts of the table are read once.
+    let (live, width) = (field(c, otf::LIVE), field(c, otf::WIDTH));
+    let i = live + field(c, otf::DELETED);
+    debug_assert!(i == used(c) && i < field(c, otf::CAPACITY));
+    let buckets = field(c, otf::BUCKETS);
+    let e = otf::DATA + 8 * (buckets + i * width);
+    let b = otf::DATA + 8 * (hash as usize & (buckets - 1));
+    debug_assert!(e == entry(c, i));
     wr(&rt.heap, c, e, k);
-    if field(c, otf::WIDTH) == MAP_WIDTH {
+    if width == MAP_WIDTH {
         wr(&rt.heap, c, e + 8, v);
     }
-    init(c, chain(c, e), rd(c, b));
+    init(c, e + 8 * (width - 1), rd(c, b));
     set_field(c, b, i);
-    set_field(c, otf::LIVE, field(c, otf::LIVE) + 1);
+    set_field(c, otf::LIVE, live + 1);
 }
 
 /// Deletes the key `k` from the table of the collection object `o`: true if it was there. The entry keeps its place and its chain link;
 /// its key becomes HOLE and its value undefined. Not a GC point.
 pub(crate) fn delete(rt: &Runtime, o: u64, k: u64) -> bool {
-    let t = table_of(o);
-    let Some(i) = lookup(rt, t, k) else {
+    delete_in(rt, cell(table_of(o)), k)
+}
+
+/// [`delete`] from the table cell `c`.
+#[inline(always)]
+fn delete_in(rt: &Runtime, c: CellPtr, k: u64) -> bool {
+    let Some(i) = lookup_in(rt, c, k) else {
         return false;
     };
-    let c = cell(t);
     let e = entry(c, i);
     // E1: HOLE and undefined are not cells.
     init(c, e, HOLE);
@@ -559,10 +701,8 @@ pub(crate) fn clear(rt: &Runtime, o: u64) {
 fn rehash(rt: &Runtime, o: u64) -> Result<u64, TableFull> {
     let old = table_of(o);
     let oc = cell(old);
-    let weak = rd_i32(oc, otf::FLAGS) & FLAG_WEAK_KEYS != 0;
-    let width = field(oc, otf::WIDTH);
-    let n = used(oc);
-    let live = (0..n)
+    let weak = is_weak(old);
+    let live = (0..used(oc))
         .filter(|&i| survives(rd(oc, entry(oc, i)), weak))
         .count();
     let needed = live + 1;
@@ -578,12 +718,25 @@ fn rehash(rt: &Runtime, o: u64) -> Result<u64, TableFull> {
     while capacity > 2 * MIN_BUCKETS && capacity / 4 >= needed {
         capacity /= 2;
     }
-    let capacity = capacity.clamp(2 * MIN_BUCKETS, MAX_CAPACITY);
+    Ok(move_to(
+        rt,
+        o,
+        capacity.clamp(2 * MIN_BUCKETS, MAX_CAPACITY),
+    ))
+}
+
+/// Replaces the table of the collection object `o` by a new one of `capacity` entries (a power of
+/// 2 that holds each live one), with the live entries in order; the old table forwards to the new
+/// one, which is the result. GC point.
+fn move_to(rt: &Runtime, o: u64, capacity: usize) -> u64 {
+    let old = table_of(o);
+    let oc = cell(old);
+    let (weak, width) = (is_weak(old), field(oc, otf::WIDTH));
     // GC point: `o` and `old` live in Rust locals. A weak key that dies in it is cleared, and
     // the copy below skips it.
     let t = new_table(rt, capacity, capacity / 2, width, weak);
     let c = cell(t);
-    for i in 0..n {
+    for i in 0..used(oc) {
         let e = entry(oc, i);
         let k = rd(oc, e);
         if !survives(k, weak) {
@@ -599,7 +752,7 @@ fn rehash(rt: &Runtime, o: u64) -> Result<u64, TableFull> {
     }
     forward(rt, old, t, 0);
     object::slot_set(rt, o, TABLE_SLOT, t);
-    Ok(t)
+    t
 }
 
 /// True if the key `k` of a table entry is live: not deleted (HOLE), and in a weak table
@@ -614,6 +767,30 @@ fn forward(rt: &Runtime, old: u64, new: u64, extra: i32) {
     let flags = rd_i32(c, otf::FLAGS) | FLAG_OBSOLETE | extra;
     init(c, otf::FLAGS, int32_bits(flags));
     wr(&rt.heap, c, otf::DATA, new);
+}
+
+/// The keys (or the `values` of a Map) of the live entries of the table `t` from entry `from` on,
+/// in order; `None` if another table replaced `t` (a cursor moves to that one first). For a reader
+/// that inserts nothing and deletes nothing while it reads. Not a GC point.
+pub(crate) fn live_words(
+    t: u64,
+    from: usize,
+    values: bool,
+) -> Option<impl Iterator<Item = u64> + Clone> {
+    let c = cell(t);
+    if rd_i32(c, otf::FLAGS) & FLAG_OBSOLETE != 0 {
+        return None;
+    }
+    let (n, first, stride) = (used(c), entry(c, 0), 8 * field(c, otf::WIDTH));
+    let word = if values && stride == 8 * MAP_WIDTH {
+        8
+    } else {
+        0
+    };
+    Some((from.min(n)..n).filter_map(move |i| {
+        let e = first + i * stride;
+        (rd(c, e) != HOLE).then(|| rd(c, e + word))
+    }))
 }
 
 // ---- cursors -------------------------------------------------------------------------------

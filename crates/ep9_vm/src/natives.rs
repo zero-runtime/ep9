@@ -1634,6 +1634,12 @@ pub(crate) fn array_push<'s>(
         return push_generic(cx, this, args);
     };
     let a = a.bits();
+    // One item into a store with room for it: one word and `length`.
+    if args.len() == 1
+        && let Some(n) = crate::abi::dense::push_in_place(cx.inner().rt(), a, args.get(0).bits())
+    {
+        return Ok(Local::int32(n as i32));
+    }
     if crate::shape::push_walks(cx.inner().rt(), a)
         || !crate::elements::length_writable(a)
         || u64::from(object::array_len(a)) + args.len() as u64 > u64::from(u32::MAX)
