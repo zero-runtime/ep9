@@ -827,6 +827,7 @@ macro_rules! cold_handler {
             #[inline(never)]
             #[allow(non_snake_case, unused_mut, unused_variables, unused_unsafe)]
             pub(crate) fn $name(cx, pc, fp, acc) {
+                $crate::interp::dsl::cold_head!($tail, $name, cx, pc, fp, acc);
                 // SAFETY: as in the fast handler.
                 let (len, ($($oname,)*)) = unsafe {
                     $crate::interp::dsl::decode!($crate::interp::dsl::S1, pc; $($oname: $okind),*)
@@ -2409,3 +2410,27 @@ pub(crate) fn named_step_counts() -> [[u64; NAMED_STATES]; 3] {
     #[cfg(not(feature = "tier-stats"))]
     [[0; NAMED_STATES]; 3]
 }
+
+/// The head of a threaded cold handler ([`cold_handler`]): for `JumpLoop`, the poll of T0, the
+/// clear of the dead native stack when it is due (`interp::stack_clear`), for every other opcode
+/// nothing. A tail call from here, not a call in the cold body: the clear then starts at the
+/// stack pointer of the dispatch, with no frame of this handler above it.
+macro_rules! cold_head {
+    (return, JumpLoop, $cx:ident, $pc:ident, $fp:ident, $acc:ident) => {
+        if $crate::interp::stack_clear::due($cx) {
+            let cx = core::ptr::from_mut($cx).cast();
+            // SAFETY: the state of this handler, which starts again after the clear.
+            return unsafe { $crate::interp::stack_clear::jump_loop(cx, $pc, $fp, $acc) };
+        }
+    };
+    (become, JumpLoop, $cx:ident, $pc:ident, $fp:ident, $acc:ident) => {
+        if $crate::interp::stack_clear::due($cx) {
+            let cx = core::ptr::from_mut($cx).cast();
+            // SAFETY: as above. `return`: the ABI of the callee differs from a handler's off
+            // x86-64, which `become` refuses.
+            return unsafe { $crate::interp::stack_clear::jump_loop_become(cx, $pc, $fp, $acc) };
+        }
+    };
+    ($tail:tt, $name:ident, $cx:ident, $pc:ident, $fp:ident, $acc:ident) => {};
+}
+pub(crate) use cold_head;

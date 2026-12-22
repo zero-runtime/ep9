@@ -676,4 +676,8 @@ pin	H03-ts-runtime-semantics.md	crates/ep9_bytecode/src/unit.rs:37	crates/ep9_by
 # Wave 1 (2026-12-22): H20 names `get_own_property` by a line number that it had at a3fb67e5c too, for `get_index`.
 pin	H20-builtin-abi.md	crates/ep9_vm/src/property.rs:1788	crates/ep9_vm/src/property.rs	^pub\(crate\) fn get_own_property\(	0
 # Wave 2 (2026-12-22): H09 names `Heap::collect_minor` by a line number that it had at fc368e1b4 too, for another line.
-pin	H09-pages-and-side-metadata.md	crates/ep9_heap/src/heap.rs:995	crates/ep9_heap/src/heap.rs	^    pub fn collect_minor\(&self\) \{$	0
+pin	H09-pages-and-side-metadata.md	crates/ep9_heap/src/heap.rs:1000	crates/ep9_heap/src/heap.rs	^    pub fn collect_minor\(&self\) \{$	0
+# The clear of the dead stack (2026-12-22): H09 names `trace_s1_logs` by a line number that it had at c00056136 too, for
+# another line; H16 names the css.rs sentence about stale words, which has a new text.
+pin	H09-pages-and-side-metadata.md	crates/ep9_heap/src/heap.rs:1419	crates/ep9_heap/src/heap.rs	^fn trace_s1_logs\(mem: &Memory, t: &mut Tracer<'_>\) \{$	0
+pin	H16-ics-and-feedback.md	crates/ep9_heap/src/css.rs:14	crates/ep9_heap/src/css.rs	^//! - A stale word can keep a dead cell\.	0

@@ -399,10 +399,10 @@ impl Isolate {
         &mut self,
         f: impl for<'s> FnOnce(&mut abi::Cx<'s>) -> JsResult<R>,
     ) -> Result<R, Exception> {
-        let r = {
-            let mut cx = abi::Cx::new(&mut self.cx);
-            f(&mut cx)
-        };
+        // An entry from the host: the frames of `f` may live long, so their holes start as zeros.
+        crate::interp::stack_clear::clear_below(&self.cx);
+        let mut cx = abi::Cx::new(&mut self.cx);
+        let r = f(&mut cx);
         match r {
             Ok(v) => {
                 // R4: `Ok` comes with no pending exception.

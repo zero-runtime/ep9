@@ -426,3 +426,7 @@ mod t1_frame;
 
 // QUIET-GC: the GC between two jobs of a checkpoint (`abi/jobs.rs`). At the file end.
 mod jobs_quiet;
+
+// H10: the clear of the dead native stack at the interrupt polls (interp/stack_clear.rs). At the
+// file end.
+mod stack_clear;

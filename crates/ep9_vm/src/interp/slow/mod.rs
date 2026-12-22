@@ -54,7 +54,7 @@ mod private;
 pub(crate) mod property;
 mod runtime;
 
-pub(crate) use call::{call, call_property};
+pub(crate) use call::{call, call_polled, call_property};
 #[cfg(test)]
 pub(crate) use eval::PROLOGUE_DECODES;
 pub(crate) use generator::{resume_generator, suspend_generator, switch_on_generator_state};
@@ -128,6 +128,13 @@ pub(crate) fn bad_opcode(cx: &mut Cx, _fp: *mut u64, pc: *const u8) -> u64 {
 #[cold]
 #[inline(never)]
 pub(crate) fn interrupt(cx: &mut Cx, _fp: *mut u64) -> u64 {
+    // The clear of the dead native stack, for the polls that did not ask at a higher place.
+    // Without `_fp`: a use of it would keep it in a register in every function that polls.
+    if crate::interp::stack_clear::due(cx) {
+        let cx = core::ptr::from_mut(cx).cast();
+        // SAFETY: the `Cx` of this function, which starts again after the clear.
+        return unsafe { crate::interp::stack_clear::interrupt(cx) };
+    }
     // A jittered reset, so the sampled-call window does not come at a fixed period
     // (`profile::budget_after_poll`, M5-P1 PROFILE5).
     cx.budget = crate::profile::budget_after_poll(cx.rt());
@@ -158,6 +165,11 @@ pub(crate) fn interrupt(cx: &mut Cx, _fp: *mut u64) -> u64 {
 #[cold]
 #[inline(never)]
 pub(crate) fn interrupt_at(cx: &mut Cx, fp: *mut u64, pc: *const u8) -> u64 {
+    if crate::interp::stack_clear::due(cx) {
+        let cx = core::ptr::from_mut(cx).cast();
+        // SAFETY: the arguments of this function, which starts again after the clear.
+        return unsafe { crate::interp::stack_clear::interrupt_at(cx, fp, pc) };
+    }
     enter(cx, fp, pc);
     let r = interrupt(cx, fp);
     if r != 0 {

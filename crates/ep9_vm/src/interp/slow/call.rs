@@ -56,15 +56,15 @@ use super::{enter, interrupt};
 pub(crate) fn call(cx: &mut Cx, fp: *mut u64, pc: *const u8, acc: u64) -> u64 {
     enter(cx, fp, pc);
     if cx.budget <= 0 {
-        if interrupt(cx, fp) == 0 {
-            return error::unwind(cx, fp, pc);
-        }
+        // The poll, out of line: it may clear the dead native stack (`interp::stack_clear`), so
+        // the frame of this function must be gone. It calls this function again, with a new
+        // budget.
+        //
         // The caller gets its vector at a call poll too (PERF3 step-2 item 4), not only at a
         // JumpLoop poll: a loop whose polls always land on a call would get none. GC point,
         // as `count_call` below: the callee and arguments are in the caller's registers
-        // (the frame is recorded) and `acc` is a Rust local.
-        feedback::ensure(cx.rt(), cx.feedback_threshold, super::info(fp));
-        sample_call_poll(cx, fp, pc);
+        // (the frame is recorded) and `acc` is a Rust local there.
+        return call_polled(cx, fp, pc, acc);
     }
     #[cfg(feature = "spike-native")]
     // SAFETY: `pc` is a call (or its prefix) of verified code in the live top frame `fp` (call.rs).
@@ -1788,4 +1788,25 @@ fn sample_call_poll(cx: &Cx, fp: *mut u64, pc: *const u8) {
     if object::is_function(callee) {
         crate::tier::sample(cx.rt(), object::function_info(callee), reason);
     }
+}
+
+/// [`call()`] with the budget used up (it recorded the frame): the clear of the dead native
+/// stack when it is due, the interrupt poll, the vector of the caller, then the call with the
+/// new budget.
+#[cold]
+#[inline(never)]
+pub(crate) fn call_polled(cx: &mut Cx, fp: *mut u64, pc: *const u8, acc: u64) -> u64 {
+    if crate::interp::stack_clear::due(cx) {
+        let cx = core::ptr::from_mut(cx).cast();
+        // SAFETY: the arguments of this function, which starts again after the clear.
+        return unsafe { crate::interp::stack_clear::call_polled(cx, fp, pc, acc) };
+    }
+    if interrupt(cx, fp) == 0 {
+        return error::unwind(cx, fp, pc);
+    }
+    // GC point: see the comment in [`call()`].
+    feedback::ensure(cx.rt(), cx.feedback_threshold, super::info(fp));
+    sample_call_poll(cx, fp, pc);
+    debug_assert!(cx.budget > 0, "the poll gives a new budget");
+    call(cx, fp, pc, acc)
 }

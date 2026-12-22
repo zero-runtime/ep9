@@ -719,3 +719,7 @@ pub(crate) mod step_call {
     use crate::interp::dsl::expand_step_call;
     ep9_bytecode::for_each_opcode!(expand_step_call[]);
 }
+
+/// When the VM clears the dead native stack for the conservative scan (H10); at the file end, so
+/// no cited line moves.
+pub(crate) mod stack_clear;

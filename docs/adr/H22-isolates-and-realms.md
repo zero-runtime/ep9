@@ -36,7 +36,7 @@ Isolate = one heap, one thread at a time; N realms; workers are isolates; only S
 
 | Fact | Where |
 |---|---|
-| `Isolate` = `Box<Cx>` + `Box<Runtime>`, not `Send` | `crates/ep9_vm/src/isolate.rs:246-251`; `Heap` holds `PhantomData<*mut ()>` (`crates/ep9_heap/src/heap.rs:276-297`) |
+| `Isolate` = `Box<Cx>` + `Box<Runtime>`, not `Send` | `crates/ep9_vm/src/isolate.rs:246-251`; `Heap` holds `PhantomData<*mut ()>` (`crates/ep9_heap/src/heap.rs:276-301`) |
 | One heap per isolate, one 64 GiB cage per heap with no code range; one 128 MiB code range per process for JIT code and units of every isolate (`CodeRange::process`, H07-Q6) | `crates/ep9_heap/src/memory.rs:182`; `crates/ep9_platform/src/va.rs:49`, `crates/ep9_platform/src/va.rs:52`, `crates/ep9_platform/src/va.rs:621` |
 | The conservative scan finds only cells of its own cage | `Memory::contains` (`crates/ep9_heap/src/memory.rs:299-301`); `find_cell` (`crates/ep9_heap/src/trace.rs:931-932`) |
 | Roots and atoms are per isolate (`Shared.roots`) | `crates/ep9_vm/src/runtime.rs:185`, `crates/ep9_vm/src/runtime.rs:203` |

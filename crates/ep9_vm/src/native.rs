@@ -51,7 +51,7 @@ use crate::dispatch::{CodeEntry, CodeRegistry, DispatchKind, RegistryError};
 use crate::error::{FrameRef, not_implemented, stack_overflow, throw_error};
 use crate::frame::{HEADER, HOLE, UNDEFINED, slot};
 use crate::interp::slow::{self, CmpOp, PropOp, UnOp};
-use crate::interp::{Cx, EXIT_STUB};
+use crate::interp::{Cx, EXIT_STUB, stack_clear};
 use crate::isolate::{Exception, Isolate};
 use crate::object;
 use crate::realm;
@@ -345,6 +345,11 @@ native_fns! {
     /// # Safety
     /// Native code calls it with its own `cx` and live frame `fp` ([`enter`]).
     unsafe fn rt_poll(cx: *mut NativeCx, fp: *mut u64, off: u32) -> u64 {
+        // SAFETY: caller contract: `cx` is the `Cx` of this isolate.
+        if stack_clear::due(unsafe { &*cx.cast::<Cx>() }) {
+            // SAFETY: the arguments of this function, which starts again after the clear.
+            return unsafe { clear_then_poll(cx, fp, off) };
+        }
         // SAFETY: caller contract.
         let (cx, pc) = unsafe { enter(cx, fp, off) };
         if pc.is_none() {
@@ -2328,6 +2333,11 @@ native_fns! {
     /// `ExtraWide` instruction, its prefix byte): debug builds refuse another offset
     /// (`insn_start`).
     unsafe fn rt_poll_loop(cx: *mut NativeCx, fp: *mut u64, off: u32, slot: u64) -> u64 {
+        // SAFETY: caller contract: `cx` is the `Cx` of this isolate.
+        if stack_clear::due(unsafe { &*cx.cast::<Cx>() }) {
+            // SAFETY: the arguments of this function, which starts again after the clear.
+            return unsafe { clear_then_poll_loop(cx, fp, off, slot) };
+        }
         // SAFETY: caller contract.
         let (cx, pc) = unsafe { enter(cx, fp, off) };
         let Some(pc) = pc else {
@@ -3473,4 +3483,28 @@ pub(crate) unsafe fn run_resumed_native(cx: &mut Cx, fi: &FunctionInfo, fp: *mut
         );
     }
     r
+}
+
+// ---- the clear of the dead native stack at a T1 poll (H10; `interp::stack_clear`) ------------
+
+native_fns! {
+    /// Clears the dead stack below the T1 code that called [`rt_poll`], then runs it again. No
+    /// frame.
+    ///
+    /// # Safety
+    /// As [`rt_poll`].
+    #[unsafe(naked)]
+    unsafe fn clear_then_poll(cx: *mut NativeCx, fp: *mut u64, off: u32) -> u64 {
+        stack_clear::clear_then!(native, rt_poll)
+    }
+
+    /// Clears the dead stack below the T1 code that called [`rt_poll_loop`], then runs it again.
+    /// No frame.
+    ///
+    /// # Safety
+    /// As [`rt_poll_loop`].
+    #[unsafe(naked)]
+    unsafe fn clear_then_poll_loop(cx: *mut NativeCx, fp: *mut u64, off: u32, slot: u64) -> u64 {
+        stack_clear::clear_then!(native, rt_poll_loop)
+    }
 }

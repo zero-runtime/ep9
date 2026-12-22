@@ -294,6 +294,10 @@ pub struct Heap {
     pub(crate) handles: RefCell<Handles>,
     pub(crate) scratch: RefCell<Vec<u64>>,
     pub(crate) scratch_depth: Cell<u32>,
+    /// The greatest height at which the dead stack was cleared since the last GC that scanned the
+    /// stack ([`Heap::stack_clear_due`]); 0: not cleared since. It takes the 4 bytes of padding
+    /// here, so no field behind the heap moves.
+    stack_cleared: Cell<u32>,
     _not_send: PhantomData<*mut ()>,
     external: ExternalBytes,
 }
@@ -650,6 +654,7 @@ impl Heap {
             handles: RefCell::new(Handles::default()),
             scratch: RefCell::new(Vec::new()),
             scratch_depth: Cell::new(0),
+            stack_cleared: Cell::new(0),
             _not_send: PhantomData,
             external: ExternalBytes::default(),
         })
@@ -1019,7 +1024,24 @@ impl Heap {
     #[cfg_attr(miri, allow(dead_code))]
     #[inline(never)]
     fn collect_at(&self, sp: usize, req: GcReq) {
+        self.stack_cleared.set(0);
         self.collect_phased(Scan::Stack(sp), req);
+    }
+
+    /// True if the owner of the stack should clear the dead stack below its stack pointer now
+    /// (`ep9_platform::clear_dead_stack`; css.rs says why). `height` is the distance of the stack
+    /// pointer from a low limit that is the same in every call. It is true on a new heap, after
+    /// each GC that scanned the stack, and when the last clear since then was at a lower height:
+    /// that one left the stack between the two as it was. The answer counts as the clear, so the
+    /// next question at `height` or below gets false until the next GC. False at height 0.
+    #[inline(always)]
+    pub fn stack_clear_due(&self, height: usize) -> bool {
+        let height = u32::try_from(height).unwrap_or(u32::MAX);
+        let due = height > self.stack_cleared.get();
+        if due {
+            self.stack_cleared.set(height);
+        }
+        due
     }
 
     /// A collection whose conservative scan reads `words` instead of the stack (tests only:
