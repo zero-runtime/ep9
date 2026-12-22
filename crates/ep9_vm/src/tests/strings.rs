@@ -2153,3 +2153,74 @@ fn string_of_unit_is_the_string_of_the_unit() {
     })
     .unwrap();
 }
+
+/// `<` on two strings (`string::compare`, `compare_flat`, the order of `JsStr`) is the order of
+/// the code units, for each pair of a one-byte cell, a two-byte cell, a slice, a flattened CONS
+/// and a rope: at each length around the steps of 8 and 4 bytes, with the first other unit at each
+/// position and with a text that is the start of the other one.
+#[test]
+fn the_order_of_two_strings_is_the_order_of_their_code_units() {
+    let iso = isolate(config(Dispatch::DEFAULT, false));
+    let rt = &*iso.rt;
+    // The forms of one text: (cell, is it flat).
+    let forms = |t: &[u16]| -> Vec<(u64, bool)> {
+        let mut v = vec![(string::new_string_utf16(rt, t), true)];
+        v.push((testing::new_utf16_cell(rt, t), true));
+        if t.len() >= string::MIN_CONS_LENGTH {
+            let long = [&[0x31, 0x32], t].concat();
+            let long = string::new_string_utf16(rt, &long);
+            v.push((string::substring(rt, long, 2, 2 + t.len()), true));
+            let (a, b) = t.split_at(t.len() / 2);
+            let parts = || {
+                (
+                    string::new_string_utf16(rt, a),
+                    string::new_string_utf16(rt, b),
+                )
+            };
+            let (x, y) = parts();
+            let rope = string::concat(rt, x, y).unwrap();
+            v.push((rope, false));
+            let flat = string::concat(rt, x, y).unwrap();
+            string::flatten_rt(rt, flat);
+            v.push((flat, true));
+        }
+        v
+    };
+    let check = |t: &[u16], u: &[u16]| {
+        for (a, a_flat) in forms(t) {
+            for (b, b_flat) in forms(u) {
+                assert_eq!(string::compare(a, b), t.cmp(u), "{t:x?} {u:x?}");
+                assert_eq!(string::compare(b, a), u.cmp(t), "{u:x?} {t:x?}");
+                let want = (a_flat && b_flat).then(|| t.cmp(u));
+                assert_eq!(string::compare_flat(a, b), want, "{t:x?} {u:x?}");
+                assert_eq!(string::equals(a, b), t == u, "{t:x?} {u:x?}");
+            }
+        }
+    };
+    let mut rng = Rng(7);
+    for n in (0..=20).chain([31, 32, 33, 63, 64, 65, 80]) {
+        let t: Vec<u16> = (0..n).map(|_| (rng.next() % 0x100) as u16).collect();
+        check(&t, &t);
+        check(&t, &t[..n / 2]);
+        for i in 0..n {
+            if n > 20 && !(i % 8 <= 1 || i + 2 >= n) {
+                continue;
+            }
+            check(&t, &t[..i]);
+            // A unit that is one more or less, on both sides of 0x80, and above 0xFF.
+            for (x, y) in [(0x7F, 0x80), (0, 0xFF), (0xFF, 0x100), (0x61, 0x2603)] {
+                let (mut a, mut b) = (t.clone(), t.clone());
+                (a[i], b[i]) = (x, y);
+                // The units after the first other one do not count.
+                if i + 1 < n {
+                    (a[n - 1], b[n - 1]) = (0xFF, 0);
+                }
+                check(&a, &b);
+            }
+        }
+    }
+    // Not two strings.
+    let s = string::new_string(rt, "a");
+    assert_eq!(string::compare_flat(s, Local::int32(1).bits()), None);
+    assert_eq!(string::compare_flat(crate::frame::UNDEFINED, s), None);
+}

@@ -1533,27 +1533,38 @@ const FOR_IN_BITS: u32 = 6;
 /// ```text
 ///  ForInEnumerate(o) --> entry of S = shape_of(o)
 ///      S, and the validity cell of S's prototype valid, and o has no elements cell
-///          HIT  --> its key array            [k0, k1, .., kn-1, S]   (S is the cache type)
-///          MISS --> for_in_keys (the spec) --> for_in_note: may S have an entry? then it is
-///                                             that array with S after its last key
-///  ForInPrepare(keys) --> last element a SHAPE: type = S, count = n; else type = keys
-///  ForInNext(o, i)    --> shape_of(o) == type: ki, with no lookup; else for_in_has(o, ki)
+///          HIT  --> its key array   [k0, .., kn-1, S]      every key is an own key of S
+///                                   [k0, .., kn-1, S, C]   some prototype has an enumerable
+///                                                          key; C is that validity cell
+///          MISS --> C --> for_in_keys (the spec) --> for_in_note: may S have an entry, and is C
+///                         valid still? then it is that array with S, or S and C, after its last key
+///  ForInPrepare(keys) --> the last element is the cache type (S or C), count = n; no S: keys
+///  ForInNext(o, i)    --> type S: shape_of(o) == S            \
+///                         type C: shape_of(o) == S, C valid   / ki, with no lookup
+///                         else for_in_has(o, ki)
 ///  every GC (a weak source) --> every entry empty
 /// ```
 ///
 /// **Which shape has an entry** ([`for_in_note`]): a fast shape, not of a prototype, of the
 /// kind OBJECT, while the object has no elements cell, and each object on the prototype chain
-/// is of the kind OBJECT with no elements cell and no enumerable string key. Then the
-/// for-in keys are the enumerable string keys of S and nothing else.
+/// is of the kind OBJECT with no elements cell. Then the for-in keys are the enumerable string
+/// keys of S, then those of each prototype that no object before it has (enumerable or not).
 ///
 /// **Why an entry is right while it lives.** The keys and attributes of a fast shape never
-/// change. The validity cell of S's prototype guards the chain (`validity.rs`): a key, an
-/// element, an attribute or a prototype that changes on it clears the cell. The elements cell
+/// change. The validity cell of S's prototype guards the chain (`validity.rs`): a key or an
+/// element that appears or goes away, an attribute (such as enumerable) or a prototype that
+/// changes on any object of it clears the cell. A Proxy, a typed array and each other kind with
+/// keys of its own is not of the kind OBJECT, so no chain with one has an entry. The elements cell
 /// is tested at each loop. The ShapeId names S until a collection frees S, and every
 /// collection empties the table before its sweep, so the table needs no root.
 ///
-/// **Why ForInNext may skip the lookup.** `for_in_has` asks if the receiver still has the key.
-/// While its shape is S, it has each key of S.
+/// **Why the cell is older than the walk.** A trap of a Proxy on the chain runs script in the walk,
+/// and it may take that Proxy out: then the chain looks plain after the walk, but the keys are
+/// those of the chain before. That change clears a cell that was there before the walk.
+///
+/// **Why ForInNext may skip the lookup.** `for_in_has` asks if the receiver still has the key
+/// (the body may delete it). While its shape is S, it has each key of S. A key of a prototype is
+/// there while C is valid too: a delete on the chain, or another prototype, clears C.
 ///
 /// No script sees a key array, so all loops over S may read the same one. The array of a
 /// loop that runs is in its registers, so a collection that empties the entry keeps the array.
@@ -1571,6 +1582,8 @@ struct ForInEntry {
     shape: std::cell::Cell<u64>,
     chain: std::cell::Cell<u64>,
     keys: std::cell::Cell<u64>,
+    /// The index after the key that [`for_in_listed`] found last.
+    next: std::cell::Cell<u32>,
 }
 
 impl ForInCache {
@@ -1582,6 +1595,7 @@ impl ForInCache {
                     shape: std::cell::Cell::new(0),
                     chain: std::cell::Cell::new(0),
                     keys: std::cell::Cell::new(0),
+                    next: std::cell::Cell::new(0),
                 }
             }; 1 << FOR_IN_BITS],
             used: std::cell::Cell::new(false),
@@ -1625,32 +1639,46 @@ pub(crate) fn for_in_enumerate(cx: &mut Cx, o: u64) -> Res<u64> {
         crate::call::fast_hit!(33);
         return Ok(e.keys.get());
     }
+    for_in_miss(cx, o, s)
+}
+
+/// [`for_in_enumerate`] of `o` with the shape `s` and no entry: the walk, then maybe the entry.
+/// Not inline, so a hit saves no register for it. GC point.
+#[inline(never)]
+fn for_in_miss(cx: &mut Cx, o: u64, s: u64) -> Res<u64> {
+    // The cell first: a trap in the walk may change the chain ([`ForInCache`]). GC point; the cell
+    // lives in a Rust local.
+    let chain = if shape::is_dictionary(s) || shape::is_prototype_object(o) {
+        None
+    } else {
+        crate::validity::cell_for(cx.rt(), shape::proto(s))
+    };
     let keys = for_in_keys(cx, o)?;
-    for_in_note(cx.rt(), o, s, keys);
+    if let Some(chain) = chain {
+        for_in_note(cx.rt(), o, s, chain, keys);
+    }
     Ok(keys)
 }
 
-/// After the walk of [`for_in_enumerate`]: `keys` are the for-in keys of `o`, whose shape was
-/// `s` before the walk. Makes the entry of `s` if `s` may have one ([`ForInCache`]). GC point.
-fn for_in_note(rt: &Runtime, o: u64, s: u64, keys: u64) {
-    if shape::is_dictionary(s) || shape::is_prototype_object(o) || shape::shape_of(o) != s {
+/// After the walk of [`for_in_miss`]: `keys` are the for-in keys of `o`. Before the walk its
+/// shape was `s` (fast, not of a prototype), and `chain` was the valid cell of the prototype of `s`.
+/// Makes the entry of `s` if both still hold and `s` may have one ([`ForInCache`]). GC point.
+fn for_in_note(rt: &Runtime, o: u64, s: u64, chain: u64, keys: u64) {
+    if shape::shape_of(o) != s || !crate::validity::valid_cell(chain) {
         return;
     }
-    // GC point, before the walk of the chain that the cell guards.
-    let Some(chain) = crate::validity::cell_for(rt, shape::proto(s)) else {
-        return;
-    };
     let mut p = shape::proto(s);
+    // Some prototype has an enumerable string key (it may be a key of the loop).
+    let mut inherits = false;
     while p != NULL {
         if kind::cell_kind(p) != kind::OBJECT.get() || object::has_elements_cell(p) {
             return;
         }
-        for i in 0..object::own_count(p) {
-            let (k, _, a) = object::own_entry(p, i);
-            if a & attr::ENUMERABLE != 0 && !is_symbol_key(k) {
-                return;
-            }
-        }
+        inherits = inherits
+            || (0..object::own_count(p)).any(|i| {
+                let (k, _, a) = object::own_entry(p, i);
+                a & attr::ENUMERABLE != 0 && !is_symbol_key(k)
+            });
         p = object::proto_of(p);
     }
     // `for_in_key` reads PACKED_ELEMENTS only, and the shape makes an empty array that.
@@ -1660,25 +1688,53 @@ fn for_in_note(rt: &Runtime, o: u64, s: u64, keys: u64) {
     }
     // GC point (a larger store): `chain` lives in a Rust local.
     object::array_set(rt, keys, object::array_len(keys), s);
+    if inherits {
+        object::array_set(rt, keys, object::array_len(keys), chain);
+    }
     debug_assert_eq!(elements::kind_of(keys), kind, "a packed key array");
     let cache = &rt.for_in_cache;
     let e = cache.entry(s);
     e.shape.set(s);
     e.chain.set(chain);
     e.keys.set(keys);
+    e.next.set(0);
     cache.0.used.set(true);
 }
 
+/// True if `k` is the key that a loop over an object of the shape of `o` reads now: the entry of
+/// that shape ([`ForInCache`]) holds, and `k` is its first key or the key after the last one found
+/// here. Each key of an entry that holds is on the chain of `o`. False says nothing (two loops over
+/// one shape at the same time, for example): the caller looks the key up. Not a GC point.
+#[inline]
+fn for_in_listed(rt: &Runtime, o: u64, k: u64) -> bool {
+    let s = shape::shape_of(o);
+    let e = rt.for_in_cache.entry(s);
+    if e.shape.get() != s || !crate::validity::valid_cell(e.chain.get()) {
+        return false;
+    }
+    let keys = e.keys.get();
+    let len = object::array_len_dense(keys);
+    for i in [e.next.get(), 0] {
+        // (a cell after the last key is no key, so it is not `k`)
+        if i < len && for_in_key(keys, i) == Some(k) {
+            e.next.set(i + 1);
+            return true;
+        }
+    }
+    false
+}
+
 /// `ForInPrepare` of the key array `keys` with the length `n`: its cache type and its key count.
-/// The type is the shape after the last key of a cached array ([`ForInCache`]), else `keys`. Not
-/// a GC point.
+/// The type is the last element of a cached array ([`ForInCache`]: the shape after the last key,
+/// or the validity cell after that shape), else `keys`. Not a GC point.
 #[inline(always)]
 pub(crate) fn for_in_type(keys: u64, n: u32) -> (u64, u32) {
     if let Some(i) = n.checked_sub(1)
-        && let Some(s) = for_in_key(keys, i)
-        && is_shape_value(s)
+        && let Some(t) = for_in_key(keys, i)
+        && is_shape_value(t)
     {
-        return (s, i);
+        // (the element before a validity cell is the shape)
+        return (t, i - u32::from(is_chain_cell(t) && i > 0));
     }
     (keys, n)
 }
@@ -1699,11 +1755,13 @@ fn for_in_key(keys: u64, i: u32) -> Option<u64> {
 }
 
 /// `ForInNext` with no lookup: key `index` of the key array `keys`, if the receiver `o` has the
-/// shape `ty`, the cache type of [`for_in_type`]. `None` for index 0 too: its cold body records the
-/// receiver's shape. Any operand may be any Value (a verified unit has no register types): the
-/// reads are safe then too, and the bytecode of a for-in loop gives a receiver that is an
-/// object. The shape test compares the ShapeId in word0 of `o` with the low half of `ty` (a cell's
-/// offset in the cage, so no other cell has it): no cage mask in a register. Not a GC point.
+/// shape of that array ([`ForInCache`]): `ty`, the cache type of [`for_in_type`], or, when `ty` is a
+/// validity cell, the element before it, while that cell is valid. `None` for index 0 too: its cold
+/// body records the receiver's shape. Any operand may be any Value (a verified unit has no
+/// register types): the reads are safe then too, and the bytecode of a for-in loop gives a receiver
+/// that is an object. The shape test compares the ShapeId in word0 of `o` with the low half of the
+/// SHAPE value (a cell's offset in the cage, so no other cell has it): no cage mask in a register.
+/// Not a GC point.
 #[inline(always)]
 pub(crate) fn for_in_next_cached(o: u64, ty: u64, keys: u64, index: u64) -> Option<u64> {
     let i = index as u32;
@@ -1711,8 +1769,14 @@ pub(crate) fn for_in_next_cached(o: u64, ty: u64, keys: u64, index: u64) -> Opti
         return None;
     }
     // SAFETY: a cell value the VM holds is live (crate invariant, object.rs).
-    if unsafe { object::cell(o).header() }.shape_id().get() != ty as u32 {
-        return None;
+    let id = unsafe { object::cell(o).header() }.shape_id().get();
+    if id != ty as u32 {
+        // x86-64: the steps for a validity cell need more registers than a handler has free (each
+        // run would save 3 on entry); the cold body has [`for_in_listed`].
+        if cfg!(target_arch = "x86_64") {
+            return None;
+        }
+        return for_in_next_chain(id, ty, keys, i);
     }
     // The last element is the shape: not a key.
     if !is_array(keys) || i >= object::array_len_dense(keys).saturating_sub(1) {
@@ -1721,10 +1785,36 @@ pub(crate) fn for_in_next_cached(o: u64, ty: u64, keys: u64, index: u64) -> Opti
     for_in_key(keys, i)
 }
 
-/// True if `v` is a SHAPE cell (the cache type of a cached key array).
+/// [`for_in_next_cached`] for a key array with keys of a prototype: the receiver has the ShapeId
+/// `id`. Not a GC point.
+#[inline(always)]
+fn for_in_next_chain(id: u32, ty: u64, keys: u64, i: u32) -> Option<u64> {
+    if !is_chain_cell(ty) || !crate::validity::valid_cell(ty) || !is_array(keys) {
+        return None;
+    }
+    // The last two elements are the shape and the validity cell: no keys.
+    let n = object::array_len_dense(keys).checked_sub(2)?;
+    if i >= n || for_in_key(keys, n)? as u32 != id {
+        return None;
+    }
+    for_in_key(keys, i)
+}
+
+/// True if `v` is a cell that a cached key array has after its last key ([`ForInCache`]): a SHAPE
+/// or a VALIDITY_CELL. No key is one.
 #[inline(always)]
 pub(crate) fn is_shape_value(v: u64) -> bool {
-    kind::is_cell_bits(v) && kind::cell_kind(v) == kind::SHAPE.get()
+    if !kind::is_cell_bits(v) {
+        return false;
+    }
+    let k = kind::cell_kind(v);
+    k == kind::SHAPE.get() || k == kind::VALIDITY_CELL.get()
+}
+
+/// True if `v` is a VALIDITY_CELL (the cache type of a key array with keys of a prototype).
+#[inline(always)]
+fn is_chain_cell(v: u64) -> bool {
+    kind::is_cell_bits(v) && kind::cell_kind(v) == kind::VALIDITY_CELL.get()
 }
 
 // ---- [[GetOwnProperty]], [[DefineOwnProperty]], [[OwnPropertyKeys]] (builtin ABI, H20) ------
@@ -2608,9 +2698,13 @@ fn for_in_attrs(cx: &mut Cx, o: u64, k: u64) -> Res<Option<i32>> {
 /// [`try_has_property`] walk (no trap to run). From the first proxy on, the first object
 /// that has the key answers with its ENUMERABLE bit, a proxy by `[[GetOwnProperty]]` (the
 /// `getOwnPropertyDescriptor` trap), never `[[HasProperty]]`: see [`for_in_has_at_proxy`].
-/// GC point at a proxy only.
+/// The cached keys of the receiver's shape answer first ([`for_in_listed`]). GC point at a proxy
+/// only.
 pub(crate) fn for_in_has(cx: &mut Cx, o: u64, k: u64) -> Res<bool> {
     debug_assert!(is_object(o));
+    if for_in_listed(cx.rt(), o, k) {
+        return Ok(true);
+    }
     let key = to_property_key(cx, k)?;
     let how = key::probe(key);
     let mut cur = o;

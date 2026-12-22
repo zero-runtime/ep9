@@ -5,7 +5,8 @@ use ep9_bytecode::Constant;
 use crate::bigint;
 use crate::conv::{self, BinOp, CompareOp, Numeric, Res};
 use crate::interp::Cx;
-use crate::property;
+use crate::kinds::is_string;
+use crate::{property, string};
 
 use super::{enter, info, ret};
 
@@ -80,6 +81,9 @@ pub(crate) enum CmpOp {
 #[cold]
 #[inline(never)]
 pub(crate) fn compare(cx: &mut Cx, fp: *mut u64, pc: *const u8, op: CmpOp, l: u64, r: u64) -> u64 {
+    if let Some(b) = strings(op, l, r) {
+        return conv::boolean(b);
+    }
     enter(cx, fp, pc);
     let b = match op {
         CmpOp::Eq => conv::loose_equals(cx, l, r),
@@ -93,6 +97,26 @@ pub(crate) fn compare(cx: &mut Cx, fp: *mut u64, pc: *const u8, op: CmpOp, l: u6
         CmpOp::In => property::has(cx, r, l),
     };
     ret(b.map(conv::boolean))
+}
+
+/// `l OP r` for two strings: `==` (IsLooselyEqual step 1, §7.2.14) of any two, and the
+/// relational operators of two flat ones by their code-unit order (IsLessThan steps 1-3,
+/// §7.2.13: ToPrimitive of a string is the string itself). So no user code runs, and nothing
+/// throws or allocates. `None` for the other operators, for `<` and the like with a rope, and
+/// for operands that are not both strings: the general path takes them.
+#[inline(always)]
+fn strings(op: CmpOp, l: u64, r: u64) -> Option<bool> {
+    let order = match op {
+        CmpOp::Eq => return (is_string(l) && is_string(r)).then(|| string::equals(l, r)),
+        CmpOp::Lt | CmpOp::Gt | CmpOp::Le | CmpOp::Ge => string::compare_flat(l, r)?,
+        CmpOp::InstanceOf | CmpOp::In => return None,
+    };
+    Some(match op {
+        CmpOp::Lt => order.is_lt(),
+        CmpOp::Gt => order.is_gt(),
+        CmpOp::Le => order.is_le(),
+        _ => order.is_ge(),
+    })
 }
 
 // ---- misc ----------------------------------------------------------------------------------
