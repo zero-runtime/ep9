@@ -73,7 +73,7 @@
 #
 # The dispatch input `exit_inputs` (the exit-inputs mode; plan v14 section 4.1, route EXIT-INPUTS):
 # all, memjs, jitjs or pathb, the run has scope and the exit-inputs legs only (memjs: MEMREAD and the
-# JetStream M2 list on linux-x64, linux-arm64 and windows-x64; jitjs: that list with the JIT tiers; pathb: the windows Path B M2 set on
+# JetStream M2 list on linux-x64, linux-arm64 and windows-x64; jitjs: that list, T1 against Sparkplug; pathb: the windows Path B M2 set on
 # 4 runners; all: both); scope gives exit=true and every other job, lint and bench-set too, is
 # skipped. The job comment says how the reader pairs the pathb legs. Default off. A dispatch
 # cannot set both exit_inputs and bench_base (the exit-inputs job fails).
@@ -138,7 +138,7 @@ on:
       # The exit-inputs mode (header; plan v14 section 4.1): set, the run has scope and the
       # exit-inputs legs only. `pathb` alone is the one retry when the 4 windows legs gave no pair.
       exit_inputs:
-        description: "exit-inputs mode: off, all (MEMREAD + JetStream per platform, macos-arm64 too; windows and linux-x64 Path B), memjs, jitjs (JetStream with the JIT tiers, Linux) or pathb"
+        description: "exit-inputs mode: off, all (MEMREAD + JetStream per platform, macos-arm64 too; windows and linux-x64 Path B), memjs, jitjs (JetStream, T1 against Sparkplug, Linux) or pathb"
         default: "off"
         type: choice
         options:
@@ -1580,10 +1580,10 @@ jobs:
   #     macos-arm64 is the MEMREAD fallback of plan v15 V15-D19 (class Mem may run on any host
   #     that passes the load guard, mem.mjs): a DL row reads it only when the gate windows
   #     GW12b/GW12c leave block B MISSING.
-  #   jitjs-<platform> (linux-x64, linux-arm64; 2026-12-22): the same JetStream list, JIT against
-  #     JIT: ep9 with T1 (--tier=baseline), ep9 with T0, node with its baseline compiler only and
-  #     node --jitless, all in one run (the runners differ in their CPU from run to run). No m2-exit
-  #     row reads it.
+  #   jitjs-<platform> (linux-x64, linux-arm64; 2026-12-22): the same JetStream list for T1:
+  #     ep9 --tier=baseline against node with Sparkplug only, and ep9 T0 as the internal check, all
+  #     in one run (the runners differ in their CPU from run to run). Equal levels only: T0 against
+  #     node --jitless is memjs; T2 gets its own leg against Maglev. No m2-exit row reads it.
   #   pathb-w1..w4 (windows-x64) and pathb-l1..l3 (linux-x64; plan v15 V15-D16): the Path B
   #     M2 set (V14-D12): run.mjs --workloads m2, 31 paired rounds, both builds in each round
   #     (--ep9-jitless, V14-D11), QuickJS (on Windows sync-shells.sh builds the pinned qjs.exe
@@ -1722,13 +1722,12 @@ jobs:
           node tools/bench/jetstream/run.mjs --list expectations/jetstream-m2.txt \
             --config "ep9=ep9@target/release/ep9$EXE" --config "ep9-jitless=ep9@target/jitless/release/ep9$EXE" \
             --config jitless=node:--jitless,cli:--no-prefetch --out out/jetstream.json
-      - name: JetStream M2 list, JIT against JIT
+      - name: JetStream M2 list, T1 against Sparkplug
         if: ${{ matrix.kind == 'jitjs' }}
         run: |
           node tools/bench/jetstream/run.mjs --list expectations/jetstream-m2.txt \
             --config t1=ep9@target/release/ep9:--tier=baseline --config t0=ep9@target/release/ep9 \
-            --config node-baseline=node:--no-maglev,--no-turbofan,cli:--no-prefetch \
-            --config jitless=node:--jitless,cli:--no-prefetch --out out/jetstream.json
+            --config sparkplug=node:--no-maglev,--no-turbofan,cli:--no-prefetch --out out/jetstream.json
       - name: Path B M2 set (31 paired rounds, both builds)
         if: ${{ matrix.kind == 'pathb' }}
         env:
