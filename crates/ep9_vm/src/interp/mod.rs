@@ -212,6 +212,9 @@ pub(crate) unsafe fn run(cx: &mut Cx, pc: *const u8, fp: *mut u64) -> u64 {
             Dispatch::Match => match_loop::run(cx, pc, fp, UNDEFINED),
             _ => {
                 let h = cx.table[*pc as usize];
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                return enter::ep9_enter_t0(cx, pc, fp, UNDEFINED, h);
+                #[cfg(not(all(windows, target_arch = "x86_64")))]
                 h(cx, pc, fp, UNDEFINED)
             }
         }
@@ -604,6 +607,9 @@ pub(crate) mod tails;
 /// Form D keep-calls of the barrier slow path on x86-64 (M9-P1 X86-KEEPCALL): `keepcall.rs`.
 pub(crate) mod keepcall;
 
+/// The entry of the dispatch on Win64, with zero in the callee-saved registers: `enter.rs`.
+pub(crate) mod enter;
+
 // ---- T1 stage S4b PR 4a (the S4 design §4, §5): at the file end, so no cited line moves ----
 
 /// The step entry of T1 class S (`native::rt_step1` and the family entries): one instruction
@@ -629,6 +635,9 @@ pub(crate) unsafe fn run_from(cx: &mut Cx, pc: *const u8, fp: *mut u64, acc: u64
             Dispatch::Match => match_loop::run(cx, pc, fp, acc),
             _ => {
                 let h = cx.table[*pc as usize];
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                return enter::ep9_enter_t0(cx, pc, fp, acc, h);
+                #[cfg(not(all(windows, target_arch = "x86_64")))]
                 h(cx, pc, fp, acc)
             }
         }
