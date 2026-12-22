@@ -293,6 +293,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ep9_opt"
+version = "0.0.0"
+dependencies = [
+ "ep9_bytecode",
+ "ep9_facts",
+ "ep9_frontend",
+ "ep9_masm",
+ "ep9_platform",
+]
+
+[[package]]
 name = "ep9_platform"
 version = "0.0.0"
 dependencies = [

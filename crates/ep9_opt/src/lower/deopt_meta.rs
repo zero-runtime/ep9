@@ -1,0 +1,207 @@
+//! The deopt table: what T0 must know to go on after a failed guard, in the H29 byte form that
+//! `ep9_vm::deopt` reads.
+//!
+//! ```text
+//!  table   uleb records, uleb consts, const* (8 bytes LE: an immediate Value), record*
+//!  record  u8 0 (an exit by speculation), uleb pc, uleb bytecode, uleb counter, uleb slot + 1,
+//!          uleb reason, uleb 0 (inline frames), uleb n, value*
+//!  value   u8 place | form << 4 | accumulator << 7, [zigzag uleb register], payload
+//!            place 0 general register: uleb number       1 native stack: uleb byte offset
+//!                  2 constant: uleb index                3 frame slot: zigzag uleb byte offset
+//!            form  0 Tagged  1 Int32  2 Bool  3 Float64
+//! ```
+//!
+//! | Rule | Text |
+//! |---|---|
+//! | M1 | The records are in the order of their stubs, so sorted by `pc`; two records never have one `pc`. The counter of a record is its index |
+//! | M2 | A record lists the registers that the frame does not have ([`SyncPlan::unsynced`](crate::pass::sync::SyncPlan::unsynced)) and the accumulator, if it is live |
+//! | M3 | A value in its home or a constant is a Tagged Value, whatever the form of the node |
+//! | M4 | No cell is in the table: a constant is an immediate Value |
+//! | M5 | A double register has no dump word of its own in the form: it is a stack place below 128 |
+
+use ep9_bytecode::Register;
+
+use crate::ir::{Graph, NodeId, Op, Repr};
+use crate::mach::Machine;
+use crate::pass::Passed;
+use crate::regalloc::{Allocation, Loc};
+use crate::request::{OptLayout, Refusal};
+
+/// Where the reader finds a value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum At {
+    /// A word of the general dump: below 31.
+    Dump(u8),
+    /// A byte offset from the native frame pointer of the exit: the double dump, then the spill area.
+    Stack(u32),
+    /// An immediate Value.
+    Const(u64),
+    /// A byte offset from the VM frame pointer.
+    Frame(i32),
+}
+
+/// One value of a record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExitValue {
+    /// The register that gets it; `None` for the accumulator.
+    pub target: Option<Register>,
+    /// Its form at `at`.
+    pub repr: Repr,
+    /// Its place.
+    pub at: At,
+}
+
+/// One exit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExitRecord {
+    /// The text offset of the stub.
+    pub pc: u32,
+    /// The instruction that T0 runs next.
+    pub bytecode: u32,
+    /// The feedback slot of the guard.
+    pub slot: Option<u32>,
+    /// Why the exit is taken: [`UNKNOWN`] or [`SHAPE_DIFFERS`].
+    pub reason: u32,
+    /// The values.
+    pub values: Vec<ExitValue>,
+}
+
+/// The reason of a check of a type, a range or a kind.
+pub const UNKNOWN: u32 = 0;
+/// The reason of a shape check.
+pub const SHAPE_DIFFERS: u32 = 1;
+
+/// The record of the guard `n` with its stub at `pc`.
+pub fn record(
+    g: &Graph,
+    passed: &Passed,
+    alloc: &Allocation,
+    machine: &Machine,
+    layout: &OptLayout,
+    n: NodeId,
+    pc: u32,
+) -> Result<ExitRecord, Refusal> {
+    let state = g.frame_of(n).ok_or(Refusal::Emit)?;
+    let places = &alloc.nodes[n.index()].state;
+    let missing = passed.sync.unsynced(n);
+    let mut values = Vec::new();
+    for (i, &(r, v)) in state.regs.iter().enumerate() {
+        if missing.contains(&(r, v)) {
+            let loc = *places.get(i).ok_or(Refusal::Emit)?;
+            values.push(value(g, machine, layout, Some(r), v, loc)?);
+        }
+    }
+    if let Some(v) = state.acc {
+        let loc = *places.get(state.regs.len()).ok_or(Refusal::Emit)?;
+        values.push(value(g, machine, layout, None, v, loc)?);
+    }
+    Ok(ExitRecord {
+        pc,
+        bytecode: state.bc,
+        slot: g.node(n).guard.and_then(|guard| guard.slot),
+        reason: match g.node(n).op {
+            Op::CheckShape { .. } => SHAPE_DIFFERS,
+            _ => UNKNOWN,
+        },
+        values,
+    })
+}
+
+fn value(
+    g: &Graph,
+    machine: &Machine,
+    layout: &OptLayout,
+    target: Option<Register>,
+    v: NodeId,
+    loc: Loc,
+) -> Result<ExitValue, Refusal> {
+    let form = g.node(v).repr;
+    let (repr, at) = match loc {
+        Loc::Gp(r) if r.0 < 31 => (form, At::Dump(r.0)),
+        Loc::Gp(_) => return Err(Refusal::Emit),
+        Loc::Fp(r) => (
+            form,
+            At::Stack(8 * machine.dump_word(r).ok_or(Refusal::Emit)?),
+        ),
+        Loc::Spill(k) => (form, At::Stack(machine.spill_bias + 8 * k)),
+        Loc::Home(r) => (Repr::Tagged, At::Frame(layout.frame.slot(r))),
+        Loc::Const => {
+            let bits = g.const_value(v).ok_or(Refusal::Emit)?;
+            (Repr::Tagged, At::Const(bits))
+        }
+    };
+    Ok(ExitValue { target, repr, at })
+}
+
+/// The bytes of a table. `Refusal::Emit` for a record that the reader does not take.
+pub fn write(records: &[ExitRecord]) -> Result<Vec<u8>, Refusal> {
+    let mut consts: Vec<u64> = Vec::new();
+    let mut body = Vec::new();
+    let mut last = None;
+    for (i, r) in records.iter().enumerate() {
+        if last.is_some_and(|pc| pc >= r.pc) {
+            return Err(Refusal::Emit);
+        }
+        last = Some(r.pc);
+        body.push(0);
+        let slot = r.slot.map_or(0, |s| u64::from(s) + 1);
+        for field in [
+            u64::from(r.pc),
+            u64::from(r.bytecode),
+            i as u64,
+            slot,
+            u64::from(r.reason),
+            0,
+            r.values.len() as u64,
+        ] {
+            uleb(&mut body, field);
+        }
+        for v in &r.values {
+            let form = match v.repr {
+                Repr::Tagged => 0,
+                Repr::Int32 => 1,
+                Repr::Bool => 2,
+                Repr::Float64 => 3,
+                Repr::Raw | Repr::None => return Err(Refusal::Emit),
+            };
+            let (tag, payload) = match v.at {
+                At::Dump(n) if n < 31 => (0, u64::from(n)),
+                At::Stack(o) if o & 7 == 0 => (1, u64::from(o)),
+                At::Const(bits) => {
+                    let k = consts.iter().position(|&c| c == bits).unwrap_or_else(|| {
+                        consts.push(bits);
+                        consts.len() - 1
+                    });
+                    (2, k as u64)
+                }
+                At::Frame(o) if o & 7 == 0 => (3, zigzag(i64::from(o))),
+                _ => return Err(Refusal::Emit),
+            };
+            body.push(tag | form << 4 | u8::from(v.target.is_none()) << 7);
+            if let Some(r) = v.target {
+                uleb(&mut body, zigzag(i64::from(r.to_operand())));
+            }
+            uleb(&mut body, payload);
+        }
+    }
+    let mut out = Vec::with_capacity(body.len() + 8 * consts.len() + 8);
+    uleb(&mut out, records.len() as u64);
+    uleb(&mut out, consts.len() as u64);
+    for c in consts {
+        out.extend(c.to_le_bytes());
+    }
+    out.extend(body);
+    Ok(out)
+}
+
+fn uleb(out: &mut Vec<u8>, mut v: u64) {
+    while v >= 0x80 {
+        out.push(v as u8 | 0x80);
+        v >>= 7;
+    }
+    out.push(v as u8);
+}
+
+fn zigzag(v: i64) -> u64 {
+    ((v << 1) ^ (v >> 63)) as u64
+}

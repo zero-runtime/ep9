@@ -1,0 +1,658 @@
+//! Random functions as bytecode, with random facts, from the builder of `ep9_bytecode`: every opcode with
+//! every kind of operand, also in places where no JS source gives it. The VM verifier takes each of them.
+//! The same seed gives the same function.
+//!
+//! ```text
+//!  body     instructions ; if, if else ; loops with breaks and continues ; try ; switch ; return, throw
+//!  facts    right, wrong or none: a fact is a prediction, so the code must be right with each of them
+//! ```
+//!
+//! The accumulator has no value after some opcodes, and at the start of a loop. A function that reads it
+//! there is no function of the front end; 1 function in 50 may do so ([`Made::sane`]).
+
+use std::sync::Arc;
+
+use ep9_bytecode::*;
+use ep9_facts::*;
+
+use super::no_facts;
+use super::random::Rng;
+
+/// The registers of the function under test.
+const WIDTHS: [u32; 5] = [1, 3, 8, 20, 300];
+/// The slots of each scope, and how many scopes are in each other.
+const SLOTS: u32 = 8;
+const SCOPES: u32 = 4;
+
+/// Opcodes that the builder has a typed form for: they come more often.
+const COMMON: [Opcode; 47] = {
+    use Opcode as O;
+    [
+        O::LdaZero,
+        O::LdaSmi,
+        O::LdaUndefined,
+        O::LdaNull,
+        O::LdaTrue,
+        O::LdaConstant,
+        O::Ldar,
+        O::Ldar,
+        O::Ldar,
+        O::Star,
+        O::Star,
+        O::Star,
+        O::Star,
+        O::Mov,
+        O::Add,
+        O::Add,
+        O::Sub,
+        O::Mul,
+        O::Div,
+        O::Mod,
+        O::BitwiseOr,
+        O::BitwiseAnd,
+        O::ShiftLeft,
+        O::ShiftRightLogical,
+        O::AddSmi,
+        O::MulSmi,
+        O::BitwiseOrSmi,
+        O::ShiftRightLogicalSmi,
+        O::Inc,
+        O::Dec,
+        O::Negate,
+        O::BitwiseNot,
+        O::ToNumeric,
+        O::TestEqual,
+        O::TestEqualStrict,
+        O::TestLessThan,
+        O::TestGreaterThanOrEqual,
+        O::TestUndetectable,
+        O::ToBooleanLogicalNot,
+        O::GetNamedProperty,
+        O::GetKeyedProperty,
+        O::GetKeyedProperty,
+        O::SetKeyedProperty,
+        O::SetKeyedProperty,
+        O::LdaContextSlot,
+        O::LdaCurrentContextSlot,
+        O::ThrowReferenceErrorIfHole,
+    ]
+};
+
+const JUMPS: [Opcode; 11] = {
+    use Opcode as O;
+    [
+        O::JumpIfTrue,
+        O::JumpIfFalse,
+        O::JumpIfToBooleanTrue,
+        O::JumpIfToBooleanFalse,
+        O::JumpIfNull,
+        O::JumpIfNotNull,
+        O::JumpIfUndefined,
+        O::JumpIfNotUndefined,
+        O::JumpIfUndefinedOrNull,
+        O::JumpIfJSReceiver,
+        O::JumpIfForInDone,
+    ]
+};
+
+/// A function (number 1 of the unit) with its facts.
+pub struct Made {
+    pub unit: VerifiedUnit,
+    pub facts: FactSnapshot,
+    /// The slots with exits.
+    pub exited: Vec<u32>,
+    /// The accumulator has a value at each read.
+    pub sane: bool,
+}
+
+/// The function of `seed`.
+pub fn function(seed: u64) -> Made {
+    let mut rng = Rng(super::random::mix(seed));
+    let options = UnitOptions {
+        code_kind: CodeKind::Script,
+        strict: false,
+        typescript: None,
+        engine_build_id: [0; 16],
+        embed_source: false,
+    };
+    let mut unit = UnitBuilder::new("f", options);
+    let mut scope = None;
+    for _ in 0..SCOPES {
+        let slots = (0..SLOTS).map(|i| (UnitString::new(&format!("v{i}")), VariableMode::Let));
+        let flags = ScopeFlags::NEEDS_CONTEXT;
+        scope = Some(unit.add_scope(ScopeKind::Function, flags, scope, slots.collect()));
+    }
+    let mut meta = FunctionMeta::entry(CodeKind::Script, false, 1);
+    let leaf = |meta: FunctionMeta| {
+        let mut b = FunctionBuilder::new(meta);
+        b.set_statement_position(0);
+        b.lda_undefined().return_();
+        b.finish().expect("a leaf")
+    };
+    unit.set_function(FunctionId(0), leaf(meta.clone()));
+    meta.kind = FunctionKind::Normal;
+    meta.parent = Some(FunctionId(1));
+    unit.set_function(FunctionId(2), leaf(meta.clone()));
+    meta.parent = Some(FunctionId(0));
+    meta.parameter_count = rng.below(5) as u32;
+
+    let sane = !rng.chance(2);
+    let width = rng.pick(&WIDTHS);
+    let params = meta.parameter_count;
+    let mut b = FunctionBuilder::new(meta);
+    b.set_statement_position(0);
+    b.new_register_list(width);
+    let depth = rng.below(5) as u32;
+    let mut g = Gen {
+        room: [10, 25, 60, 150][rng.below(4)],
+        rng,
+        b,
+        params,
+        width,
+        depth,
+        loops: Vec::new(),
+        slots: Vec::new(),
+        scope: scope.expect("a scope"),
+        acc: true,
+        sane,
+    };
+    g.b.lda_smi(3);
+    while g.room > 0 {
+        g.statement();
+    }
+    g.need_acc();
+    g.b.return_();
+    let Gen {
+        mut rng, b, slots, ..
+    } = g;
+    unit.set_function(FunctionId(1), b.finish().expect("the function"));
+    let unit = unit.finish().expect("a unit that the verifier takes");
+
+    let mut facts = no_facts();
+    let mut exited = Vec::new();
+    for (slot, kind) in slots.into_iter().enumerate() {
+        let slot = slot as u32;
+        if rng.chance(4) {
+            exited.push(slot);
+        }
+        let Some(fact) = fact(&mut rng, kind).filter(|_| rng.chance(90)) else {
+            continue;
+        };
+        let mut flags = RecordFlags::EMPTY;
+        if rng.chance(3) {
+            flags |= RecordFlags::EXITED;
+        }
+        let meta = RecordMeta {
+            flags,
+            confidence: 0,
+        };
+        facts.insert_with(1, slot, fact, meta).expect("a good fact");
+    }
+    Made {
+        unit,
+        facts,
+        exited,
+        sane,
+    }
+}
+
+/// A loop around the instruction.
+#[derive(Clone, Copy)]
+struct Loop {
+    exit: Label,
+    next: Label,
+}
+
+struct Gen {
+    rng: Rng,
+    b: FunctionBuilder,
+    params: u32,
+    width: u32,
+    /// How many statements may still be in each other.
+    depth: u32,
+    /// How many instructions may still come.
+    room: u32,
+    loops: Vec<Loop>,
+    /// The kind of each feedback slot.
+    slots: Vec<FeedbackSlotKind>,
+    scope: ScopeId,
+    /// The accumulator has a value.
+    acc: bool,
+    sane: bool,
+}
+
+impl Gen {
+    fn statement(&mut self) {
+        if self.depth == 0 || self.rng.chance(70) {
+            return self.instruction();
+        }
+        self.depth -= 1;
+        match self.rng.below(20) {
+            0..=6 => self.condition(),
+            7..=13 => self.repeat(),
+            14 | 15 => self.attempt(),
+            16 => self.switch(),
+            17 | 18 if !self.loops.is_empty() => {
+                // A break or a continue, also out of more than one loop.
+                let l = self.loops[self.rng.below(self.loops.len())];
+                let to = if self.rng.chance(60) { l.exit } else { l.next };
+                self.jump_if(to);
+            }
+            _ => {
+                let over = self.b.new_label();
+                self.jump_if(over);
+                let had = self.acc;
+                self.need_acc();
+                match self.rng.below(4) {
+                    0 => self.b.throw(),
+                    1 => self.b.re_throw(),
+                    _ => self.b.return_(),
+                };
+                if self.rng.chance(20) {
+                    // Code that nothing reaches.
+                    self.instruction();
+                }
+                self.b.bind(over);
+                self.acc = had;
+            }
+        }
+        self.depth += 1;
+    }
+
+    fn body(&mut self) {
+        for _ in 0..self.rng.below(5) {
+            self.statement();
+        }
+    }
+
+    /// A value in the accumulator, if it has none.
+    fn need_acc(&mut self) {
+        if !self.acc && self.sane {
+            let r = self.register();
+            self.b.ldar(r);
+            self.acc = true;
+        }
+    }
+
+    /// A conditional jump; both ways keep the accumulator.
+    fn jump_if(&mut self, to: Label) {
+        let op = self.rng.pick(&JUMPS);
+        if op == Opcode::JumpIfForInDone {
+            let (i, n) = (self.register(), self.register());
+            self.b.jump_if_for_in_done(to, i, n);
+        } else {
+            self.need_acc();
+            self.b.emit(op, &[to.into_pending()]);
+        }
+        self.room = self.room.saturating_sub(1);
+    }
+
+    fn condition(&mut self) {
+        let (other, end) = (self.b.new_label(), self.b.new_label());
+        self.jump_if(other);
+        let before = self.acc;
+        self.body();
+        let both = self.rng.chance(50);
+        if both {
+            self.b.jump(end);
+        }
+        let first = std::mem::replace(&mut self.acc, before);
+        self.b.bind(other);
+        if both {
+            self.body();
+        }
+        self.b.bind(end);
+        self.acc &= first;
+    }
+
+    fn repeat(&mut self) {
+        let l = Loop {
+            exit: self.b.new_label(),
+            next: self.b.new_label(),
+        };
+        let depth = self.loops.len() as i32;
+        let head = self.b.bound_label();
+        self.acc = false;
+        self.loops.push(l);
+        self.body();
+        // Without a way out the code after the loop is dead.
+        if !self.rng.chance(3) {
+            self.jump_if(l.exit);
+        }
+        self.body();
+        self.b.bind(l.next);
+        let slot = self.slot(FeedbackSlotKind::JumpLoop);
+        self.b.jump_loop(head, depth, slot);
+        self.loops.pop();
+        self.b.bind(l.exit);
+        self.acc = false;
+    }
+
+    fn attempt(&mut self) {
+        let [start, end, target, done] = [(); 4].map(|()| self.b.new_label());
+        let context = self.local();
+        let kind = HandlerKind::Caught;
+        self.b.add_handler(start, end, target, context, kind);
+        self.b.bind(start);
+        self.instruction();
+        self.body();
+        self.b.bind(end);
+        self.b.jump(done);
+        self.b.bind(target);
+        // The exception is in the accumulator.
+        self.acc = true;
+        self.body();
+        self.b.bind(done);
+        self.acc = false;
+    }
+
+    fn switch(&mut self) {
+        self.need_acc();
+        let count = 1 + self.rng.below(4) as u32;
+        let (table, cases) = self.b.jump_table(count);
+        let base = self.rng.below(3) as i32 - 1;
+        self.b.switch_on_smi(table, base);
+        let end = self.b.new_label();
+        self.body();
+        for case in cases {
+            if self.rng.chance(60) {
+                self.b.jump(end);
+            }
+            self.b.bind(case);
+            self.acc = false;
+            self.body();
+        }
+        self.b.bind(end);
+        self.acc = false;
+    }
+
+    fn instruction(&mut self) {
+        self.room = self.room.saturating_sub(1);
+        let op = if self.rng.chance(75) {
+            self.rng.pick(&COMMON)
+        } else {
+            self.any_opcode()
+        };
+        let info = op.info();
+        if info.acc.reads() {
+            self.need_acc();
+        }
+        let mut operands: Vec<PendingOperand> = Vec::new();
+        // The registers of a list or a runtime call, for the operands after it.
+        let mut count = None;
+        for (i, o) in info.operands.iter().enumerate() {
+            let pending = match o.kind {
+                OperandKind::Reg | OperandKind::RegInOut => self.register().into_pending(),
+                OperandKind::RegOut => self.target().into_pending(),
+                OperandKind::RegList | OperandKind::RegOutList => {
+                    let n = count.unwrap_or(self.rng.below(5) as u32);
+                    let list = self.list(n);
+                    count = Some(list.len());
+                    list.into_pending()
+                }
+                OperandKind::RegPair | OperandKind::RegOutPair => self.list(2).into_pending(),
+                OperandKind::RegOutTriple => self.list(3).into_pending(),
+                OperandKind::RegCount => count.expect("a list").into_pending(),
+                OperandKind::Imm => self.immediate().into_pending(),
+                OperandKind::UImm => SLOTS.into_pending(),
+                OperandKind::Const => {
+                    let OperandParam::Const(kind) = o.param else {
+                        panic!("{op:?}, operand {i}");
+                    };
+                    self.constant(kind).into_pending()
+                }
+                OperandKind::Slot => {
+                    let OperandParam::Slot(kind) = o.param else {
+                        panic!("{op:?}, operand {i}");
+                    };
+                    self.slot(kind).into_pending()
+                }
+                OperandKind::CtxSlot => (self.rng.below(SLOTS as usize) as u32).into_pending(),
+                OperandKind::CtxDepth => (self.rng.below(SCOPES as usize) as u32).into_pending(),
+                OperandKind::Flag8 | OperandKind::Flag16 => {
+                    let OperandParam::FlagMask(mask) = o.param else {
+                        panic!("{op:?}, operand {i}");
+                    };
+                    (self.rng.next() as u16 & mask).into_pending()
+                }
+                OperandKind::TypeOfLiteral => self.rng.pick(TypeOfLiteral::ALL).into_pending(),
+                OperandKind::Runtime => {
+                    let pair = op == Opcode::CallRuntimeForPair;
+                    let all: Vec<&RuntimeInfo> = RUNTIME_FUNCTIONS
+                        .iter()
+                        .filter(|f| f.returns_pair == pair)
+                        .filter(|f| f.arity.is_none_or(|n| n <= self.width))
+                        .collect();
+                    let Some(&f) = all.get(self.rng.below(all.len().max(1))) else {
+                        return;
+                    };
+                    count = f.arity;
+                    f.id.into_pending()
+                }
+                OperandKind::JumpFwd | OperandKind::JumpBack => panic!("{op:?} is no jump"),
+            };
+            operands.push(pending);
+        }
+        self.b.emit(op, &operands);
+        if info.flags.contains(OpcodeFlags::CLOBBER) {
+            self.acc = false;
+        } else if info.acc.writes() {
+            self.acc = true;
+        }
+    }
+
+    /// An opcode that goes to the next instruction.
+    fn any_opcode(&mut self) -> Opcode {
+        let special = OpcodeFlags(
+            OpcodeFlags::PREFIX.0
+                | OpcodeFlags::JUMP.0
+                | OpcodeFlags::SWITCH.0
+                | OpcodeFlags::TERMINATOR.0
+                | OpcodeFlags::RESERVED.0
+                | OpcodeFlags::GENERATOR.0,
+        );
+        loop {
+            let info = &OPCODES[self.rng.below(OPCODE_COUNT)];
+            let triple = info
+                .operands
+                .iter()
+                .any(|o| o.kind == OperandKind::RegOutTriple);
+            let pair = info
+                .operands
+                .iter()
+                .any(|o| matches!(o.kind, OperandKind::RegPair | OperandKind::RegOutPair));
+            let fits = self.width >= if triple { 3 } else { 1 + u32::from(pair) };
+            // The function of a mapped arguments object is refused as a whole: rarely, and only where the
+            // VM verifier needs no list of the parameters.
+            let mapped = info.opcode == Opcode::CreateMappedArguments
+                && (self.params > 0 || !self.rng.chance(5));
+            if info.flags.0 & special.0 == 0 && fits && !mapped {
+                return info.opcode;
+            }
+        }
+    }
+
+    fn local(&mut self) -> Register {
+        // The first registers more often, so that values meet.
+        let most = if self.rng.chance(80) {
+            self.width.min(6)
+        } else {
+            self.width
+        };
+        Register::local(self.rng.below(most as usize) as u32)
+    }
+
+    /// A register to read.
+    fn register(&mut self) -> Register {
+        match self.rng.below(20) {
+            0 => Register::RECEIVER,
+            1..=6 if self.params > 0 => {
+                Register::parameter(self.rng.below(self.params as usize) as u32)
+            }
+            _ => self.local(),
+        }
+    }
+
+    /// A register to write.
+    fn target(&mut self) -> Register {
+        if self.params > 0 && self.rng.chance(15) {
+            Register::parameter(self.rng.below(self.params as usize) as u32)
+        } else {
+            self.local()
+        }
+    }
+
+    fn list(&mut self, count: u32) -> RegisterList {
+        let count = count.min(self.width);
+        if count == 0 {
+            return RegisterList::EMPTY;
+        }
+        let first = self.rng.below((self.width - count + 1) as usize) as u32;
+        RegisterList::new(first, count)
+    }
+
+    fn immediate(&mut self) -> i32 {
+        self.rng.pick(&super::random::INT32S)
+    }
+
+    fn slot(&mut self, kind: FeedbackSlotKind) -> FeedbackSlot {
+        self.slots.push(kind);
+        self.b.feedback_slot(kind)
+    }
+
+    fn constant(&mut self, kind: ConstOperand) -> ConstIndex {
+        let text = |rng: &mut Rng| format!("k{}", rng.below(4));
+        match kind {
+            ConstOperand::Value => match self.rng.below(8) {
+                0 => self.b.bigint_constant(BigIntConst::new(false, &[7])),
+                1 => {
+                    let s = text(&mut self.rng);
+                    self.b.text_constant(&s)
+                }
+                _ => {
+                    let d = self.rng.pick(&super::random::DOUBLES);
+                    self.b.number_constant(d)
+                }
+            },
+            ConstOperand::String => {
+                let s = text(&mut self.rng);
+                self.b.text_constant(&s)
+            }
+            ConstOperand::Function => self.b.function_constant(FunctionId(2)),
+            ConstOperand::Scope => self.b.scope_constant(self.scope),
+            ConstOperand::JumpTable => panic!("only a switch has a table"),
+            ConstOperand::ArrayBoilerplate => {
+                let k = self.b.number_constant(1.0);
+                self.b.array_boilerplate(vec![Some(k), None])
+            }
+            ConstOperand::ObjectBoilerplate => {
+                let (k, v) = (self.b.text_constant("k0"), self.b.number_constant(1.0));
+                self.b.object_boilerplate(vec![(k, Some(v))])
+            }
+            ConstOperand::TemplateObject => {
+                let s = UnitString::new("t");
+                self.b.template_object(vec![(s.clone(), Some(s))])
+            }
+        }
+    }
+}
+
+/// A fact of a slot of `kind`; none for the kinds that the builder does not read.
+fn fact(rng: &mut Rng, kind: FeedbackSlotKind) -> Option<SlotFacts> {
+    Some(match kind {
+        FeedbackSlotKind::BinaryOp => SlotFacts::BinaryOp(match rng.below(10) {
+            0..=4 => BinaryHint::INT32,
+            5 | 6 => BinaryHint::INT32 | BinaryHint::NUMBER,
+            7 => BinaryHint::INT32 | BinaryHint::INT32_OVERFLOW,
+            _ => BinaryHint::INT32 | BinaryHint::from_bits_truncate(rng.next() as u8),
+        }),
+        FeedbackSlotKind::CompareOp => SlotFacts::CompareOp(match rng.below(10) {
+            0..=4 => CompareHint::INT32,
+            5 | 6 => CompareHint::INT32 | CompareHint::NUMBER,
+            _ => CompareHint::INT32 | CompareHint::from_bits_truncate(rng.next() as u16),
+        }),
+        FeedbackSlotKind::LoadKeyed => SlotFacts::LoadKeyed(keyed(rng, IcState::Uninitialized)),
+        FeedbackSlotKind::StoreKeyed => {
+            let state = rng.pick(&[IcState::Monomorphic, IcState::Uninitialized]);
+            SlotFacts::StoreKeyed(keyed(rng, state))
+        }
+        FeedbackSlotKind::LoadNamed => SlotFacts::LoadNamed(named(rng)),
+        _ => return None,
+    })
+}
+
+fn keyed(rng: &mut Rng, state: IcState) -> KeyedFacts {
+    let good = rng.chance(75);
+    let mut facts = KeyedFacts {
+        keys: KeySet::INDEX,
+        hint: KeyedHint::ARRAY,
+        ..KeyedFacts::default()
+    };
+    facts.property.state = state;
+    if !good {
+        facts.keys |= KeySet::from_bits_truncate(rng.next() as u8 as _);
+        facts.hint |= KeyedHint::from_bits_truncate(rng.next() as u8 as _);
+    }
+    for _ in 0..rng.below(3) {
+        let last = if good { 6 } else { 7 };
+        let kind = ElementsKind::ALL[rng.below(last)];
+        facts.kinds = facts.kinds.union(ElementsKindSet::of(kind));
+    }
+    facts
+}
+
+fn named(rng: &mut Rng) -> PropertyFacts {
+    let count = rng.pick(&[1, 1, 1, 1, 2, 0]);
+    let cases = (0..count).map(|i| {
+        let array = rng.chance(25);
+        let keys = 1 + rng.below(6) as u16;
+        let kind = if array {
+            ObjectKind::Array
+        } else if rng.chance(90) {
+            ObjectKind::Ordinary
+        } else {
+            ObjectKind::Function
+        };
+        PropertyCase {
+            receiver: Arc::new(ShapeDesc {
+                proto: ProtoRef::Unknown,
+                kind,
+                elements: rng.pick(&[
+                    Some(ElementsKind::PackedInt32),
+                    Some(ElementsKind::HoleyDouble),
+                    Some(ElementsKind::Dictionary),
+                    None,
+                ]),
+                flags: ShapeFlags::EXTENSIBLE,
+                capacity: i + rng.below(5) as u16,
+                keys: (0..keys)
+                    .map(|k| {
+                        (
+                            KeyRef::String(UnitString::new(&format!("k{k}"))),
+                            PropAttrs::WRITABLE,
+                        )
+                    })
+                    .collect(),
+                fields: vec![FieldHint::default(); usize::from(keys)],
+            }),
+            access: match rng.below(10) {
+                _ if array => Access::ArrayLength,
+                0 => Access::Missing { depth: 1 },
+                _ => Access::OwnField {
+                    field: rng.below(usize::from(keys)) as u16,
+                },
+            },
+        }
+    });
+    let mut cases: Vec<PropertyCase> = cases.collect();
+    cases.dedup_by(|a, b| a.receiver == b.receiver);
+    PropertyFacts {
+        state: match cases.len() {
+            0 => rng.pick(&[IcState::Uninitialized, IcState::Megamorphic]),
+            1 => IcState::Monomorphic,
+            _ => IcState::Polymorphic,
+        },
+        cases,
+        values: TypeSet::EMPTY,
+    }
+}

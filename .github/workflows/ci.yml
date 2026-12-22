@@ -1298,6 +1298,11 @@ jobs:
       - name: release tests with jit (ep9_tier)
         if: ${{ !cancelled() }}
         run: cargo test --release --locked -p ep9_tier
+      # T2: with `CI` set, a release run compiles 20,000 random functions for both CPUs (about 1 minute); the debug run of
+      # build + test takes 1,000. No other crate links ep9_opt yet.
+      - name: release tests (ep9_opt)
+        if: ${{ !cancelled() }}
+        run: cargo test --release --locked -p ep9_opt
 
   # The no-jit unit tests (M5-P3-ORCH-15, MODES-CHECK-w21 MC-w21-21; plan v11 section 2.9,
   # M6-P0): ep9_vm and ep9_builtins without the `jit` feature, every test target (lib,

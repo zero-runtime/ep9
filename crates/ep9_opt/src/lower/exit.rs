@@ -1,0 +1,70 @@
+//! The exits of the guards: one call instruction for each guard, and one shared exit.
+//!
+//! ```text
+//!  exit_17:      call shared                     the return address says which guard
+//!  shared:       push 32 general words           dump[n] = general register n, dump[31] = text start
+//!                push 16 double words            word i = Machine::fp[i]
+//!                acc = rt.deopt_code(cx, fp, pc of the stub, dump, native fp)
+//!                drop the dumps
+//!                the leave seam (Way::Rebuilt), which drops the spill area
+//!
+//!  native fp ──> +0    16 double words
+//!                +128  32 general words          <── dump
+//!                +384  spill slot 0 ..           x86-64: +400, the return address and 8 bytes are
+//!                                                between
+//! ```
+
+use ep9_masm::Label;
+
+use crate::ir::{Graph, NodeId};
+use crate::mach::{Mach, Machine};
+use crate::pass::Passed;
+use crate::regalloc::Allocation;
+use crate::request::{CompileRequest, Refusal};
+
+use super::deopt_meta::{ExitRecord, record};
+use super::seams::{Seams, Way};
+
+/// The bytes from the double words to the general words of the dump.
+pub const DUMP_AT: u32 = 128;
+
+/// A guard with the label that its checks jump to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExitSite {
+    /// The guard.
+    pub guard: NodeId,
+    /// The label of its stub.
+    pub label: Label,
+}
+
+/// The stubs of `sites` (in guard order) and the shared exit, at the end of the text. `text` is the
+/// label of text offset 0. It gives the record of each stub ([`super::deopt_meta::record`]). No code for
+/// a graph with no guard.
+#[expect(clippy::too_many_arguments, reason = "the record reads all of them")]
+pub fn emit<M: Mach>(
+    m: &mut M,
+    seams: &mut Seams<'_>,
+    req: &CompileRequest<'_>,
+    g: &Graph,
+    passed: &Passed,
+    alloc: &Allocation,
+    machine: &'static Machine,
+    sites: &[ExitSite],
+    text: Label,
+) -> Result<Vec<ExitRecord>, Refusal> {
+    let mut records = Vec::with_capacity(sites.len());
+    if sites.is_empty() {
+        return Ok(records);
+    }
+    let shared = m.new_label();
+    for s in sites {
+        m.bind(s.label)?;
+        let pc = m.exit_stub(shared)?;
+        records.push(record(g, passed, alloc, machine, req.layout, s.guard, pc)?);
+    }
+    m.bind(shared)?;
+    m.dump(text)?;
+    m.deopt_call(req.layout.rt.deopt_code)?;
+    seams.out(m, Way::Rebuilt)?;
+    Ok(records)
+}

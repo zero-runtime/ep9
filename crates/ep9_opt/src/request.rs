@@ -1,0 +1,711 @@
+//! The input of [`crate::compile`]: one function, its facts, the VM layout as plain numbers, and
+//! the reasons to say no.
+//!
+//! ```text
+//!  bytecode, handlers, constants, slot kinds ──┐
+//!  FactSnapshot, exited slots ─────────────────┤
+//!  arch, control, target, lowering, guards ────┼──> CompileRequest ──> compile() ──> Product
+//!  OptLayout (VM facts, each with its source) ─┤                               └──> Refusal
+//!  TestControls ───────────────────────────────┘
+//! ```
+//!
+//! | Rule | Text |
+//! |---|---|
+//! | Q1 | A request is a value: it holds no VM type, no address and no closure. The same request gives the same bytes |
+//! | Q2 | Each number of [`OptLayout`] has a name in the VM ([`OptLayout::sources`]). A test finds each name in the VM source; no number of the VM is written in this crate |
+//! | Q3 | A refusal is a value ([`Refusal`]) with a cause number. The function stays in its lower tier. No part of the crate panics on a verified function |
+
+use ep9_bytecode::{Constant, FeedbackSlotKind, Handler};
+use ep9_facts::{FactSnapshot, FactSource};
+use ep9_masm::Arch;
+
+use crate::ir::Ty;
+
+/// The control form of the code: the two forms of T1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Control {
+    /// Form N: `extern "C" (cx, fp) -> acc` (x86-64: the `sysv64` ABI on every OS).
+    Nested,
+    /// Form T: the T0 handler arguments `(cx, pc, fp, acc)`, entered and left by jumps.
+    Threaded,
+}
+
+/// Where the code goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Target {
+    /// The code space of one isolate.
+    Jit,
+    /// A unit. `slot` is the word of the unit data that holds the function's FEEDBACK cell.
+    Unit {
+        /// The word index in the unit data.
+        slot: u32,
+    },
+}
+
+/// How the graph becomes code. The numbers are those of the function-table variant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum Lowering {
+    /// Run-local ids may be in the code.
+    Jit = 0,
+    /// Unit text for a build that also has the JIT.
+    Hybrid = 1,
+    /// Unit text for a build with no JIT.
+    Jitless = 2,
+}
+
+/// What the code does when a check fails (H32).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Policy {
+    /// Leave to T0 through the deopt entry. The value after the check is narrowed.
+    Deopt,
+    /// Branch to the generic form of the instruction and join. The value is not narrowed.
+    SlowPath,
+    /// No check at all: the generic form.
+    Generic,
+}
+
+/// One column of the H32 table, as data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct GuardTable {
+    /// The policy of a fact from this run.
+    pub runtime: Policy,
+    /// The policy of a fact from a profile file.
+    pub profiled: Policy,
+    /// The policy of a fact from a type hint.
+    pub hinted: Policy,
+    /// Speculation exits of one site before its slot counts as exited.
+    pub site_budget: u8,
+    /// Speculation exits of one function before it is compiled again or retired.
+    pub function_budget: u8,
+}
+
+impl GuardTable {
+    /// The JIT column: a failed check leaves to T0.
+    pub const JIT: GuardTable = GuardTable {
+        runtime: Policy::Deopt,
+        profiled: Policy::Deopt,
+        hinted: Policy::Deopt,
+        site_budget: 2,
+        function_budget: 8,
+    };
+
+    /// The jitless column: a failed check takes the generic form.
+    pub const JITLESS: GuardTable = GuardTable {
+        runtime: Policy::SlowPath,
+        profiled: Policy::SlowPath,
+        hinted: Policy::SlowPath,
+        site_budget: 0,
+        function_budget: 0,
+    };
+
+    /// The policy for a fact of `source`.
+    pub const fn policy(&self, source: FactSource) -> Policy {
+        match source {
+            FactSource::Runtime => self.runtime,
+            FactSource::Profiled => self.profiled,
+            FactSource::Hinted => self.hinted,
+        }
+    }
+}
+
+/// Switches of the tests. All off in production ([`TestControls::OFF`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct TestControls {
+    /// The guard with this index always fails (the index is the exit index: the guards in block
+    /// order, [`crate::ir::Graph::guards`]).
+    pub fail_guard: Option<u32>,
+    /// Before a safepoint, write a poison Value to each frame slot that the code holds dead; after
+    /// it, to each register that the code holds dead.
+    pub poison: bool,
+    /// `LeaveT0` before the instruction at this offset, in place of the instruction.
+    pub leave_at: Option<u32>,
+    /// Check the allocation in a release build too. A debug build always does.
+    pub check_alloc: bool,
+}
+
+impl TestControls {
+    /// Every switch off.
+    pub const OFF: TestControls = TestControls {
+        fail_guard: None,
+        poison: false,
+        leave_at: None,
+        check_alloc: false,
+    };
+}
+
+/// The run-local side of the facts: ids that are valid in one isolate only. Step S2 reads it; a
+/// request of S1 has none.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LiveIds {
+    /// One row for each IC case that has a live shape.
+    pub cases: Vec<LiveCase>,
+    /// The prototype holders that the caller roots.
+    pub holders: Vec<LiveHolder>,
+}
+
+/// One IC case of [`LiveIds`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LiveCase {
+    /// The feedback slot.
+    pub slot: u32,
+    /// The case index in the fact.
+    pub case: u32,
+    /// The ShapeId of this isolate.
+    pub shape_id: u32,
+    /// The handler Value.
+    pub handler: u64,
+}
+
+/// One prototype holder of [`LiveIds`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LiveHolder {
+    /// The feedback slot.
+    pub slot: u32,
+    /// The case index in the fact.
+    pub case: u32,
+    /// The holder cell. The caller keeps it alive as long as the code.
+    pub cell: u64,
+}
+
+/// One compile.
+#[derive(Clone, Copy, Debug)]
+pub struct CompileRequest<'a> {
+    /// The stable function id in its unit; the key of `facts`.
+    pub function: u32,
+    /// The verified bytecode.
+    pub bytecode: &'a [u8],
+    /// The handler table of the function.
+    pub handlers: &'a [Handler],
+    /// The constant pool of the function.
+    pub constants: &'a [Constant],
+    /// The kind of each feedback slot.
+    pub slot_kinds: &'a [FeedbackSlotKind],
+    /// The local registers `r0..`.
+    pub register_count: u32,
+    /// The formal parameters `a0..`, with no receiver.
+    pub parameter_count: u32,
+    /// The `FunctionInfo` flag bits (the masks are in [`FunctionFacts`]).
+    pub flags: u32,
+    /// True if a breakpoint or a debug session needs T0.
+    pub debug: bool,
+    /// True if the function has its FEEDBACK cell. The entry loads the data register from it.
+    pub has_vector: bool,
+    /// True for a forced tier: [`crate::pass::worth`] is not asked.
+    pub force: bool,
+    /// The records of the function.
+    pub facts: &'a FactSnapshot,
+    /// The feedback slots with a speculation exit, sorted: no guard there.
+    pub exited: &'a [u32],
+    /// The run-local ids; none in S1 and none for unit text.
+    pub live: Option<&'a LiveIds>,
+    /// The CPU.
+    pub arch: Arch,
+    /// The control form.
+    pub control: Control,
+    /// Where the code goes.
+    pub target: Target,
+    /// How the graph becomes code.
+    pub lowering: Lowering,
+    /// What a failed check does.
+    pub guards: GuardTable,
+    /// The VM facts.
+    pub layout: &'a OptLayout,
+    /// The test switches.
+    pub tests: TestControls,
+}
+
+/// The longest bytecode that T2 compiles, in bytes.
+pub const MAX_BYTECODE: usize = 8 * 1024;
+
+/// The most local registers and parameters of a function that T2 compiles. It bounds the liveness
+/// table and keeps each frame offset inside the short load forms.
+pub const MAX_REGISTERS: u32 = 1024;
+
+/// What the caller did not give. [`Refusal::Missing`] names it, so a compile never gives wrong code
+/// in place of missing code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Part {
+    /// The offset of a native word, which the entry seam needs. It is not in [`OptLayout`]: H25 has
+    /// one feed of it into native code (that of `ep9_baseline`), and a second one is a change of H25
+    /// and of its lint first.
+    NativeFeed,
+}
+
+/// Why the compiler gave no code. The function stays in its lower tier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Refusal {
+    /// A sync or async generator.
+    Generator,
+    /// An async function.
+    Async,
+    /// The function makes a mapped arguments object: its cells and the frame slots are the same
+    /// variables.
+    MappedArguments,
+    /// A breakpoint or a debug session needs T0.
+    Debug,
+    /// More bytecode than [`MAX_BYTECODE`], or more registers than [`MAX_REGISTERS`].
+    TooLarge,
+    /// The graph has no loop, or too much generic code in it.
+    NotWorth,
+    /// The bytecode at this offset does not decode, or its control flow is not a tree of loops.
+    Bytecode(u32),
+    /// An operand did not fit its encoding, or the stream refused the code.
+    Emit,
+    /// The graph or the allocation broke this rule.
+    Verify(crate::ir::Rule),
+    /// The function has no FEEDBACK cell.
+    NoVector,
+    /// The target, the lowering or the guard table is not built (unit text is step A1).
+    Mode,
+    /// The code needs this part, and the request does not have it.
+    Missing(Part),
+}
+
+impl Refusal {
+    /// The cause number for the tier manager: 1 to [`Refusal::LAST_CAUSE`]; 0 is no refusal.
+    pub const fn cause(self) -> u8 {
+        match self {
+            Refusal::Generator => 1,
+            Refusal::Async => 2,
+            Refusal::MappedArguments => 3,
+            Refusal::Debug => 4,
+            Refusal::TooLarge => 5,
+            Refusal::NotWorth => 6,
+            Refusal::Bytecode(_) => 7,
+            Refusal::Emit => 8,
+            Refusal::Verify(_) => 9,
+            Refusal::NoVector => 10,
+            Refusal::Mode => 11,
+            Refusal::Missing(_) => 12,
+        }
+    }
+
+    /// The highest cause number.
+    pub const LAST_CAUSE: u8 = 12;
+}
+
+/// The refusals that need no look at the bytecode, in the order of the causes.
+pub fn check(req: &CompileRequest<'_>) -> Result<(), Refusal> {
+    let f = &req.layout.function;
+    if req.flags & (f.flag_generator | f.flag_async_generator) != 0 {
+        return Err(Refusal::Generator);
+    }
+    if req.flags & f.flag_async != 0 {
+        return Err(Refusal::Async);
+    }
+    if req.debug {
+        return Err(Refusal::Debug);
+    }
+    if req.bytecode.len() > MAX_BYTECODE
+        || req.register_count > MAX_REGISTERS
+        || req.parameter_count > MAX_REGISTERS
+    {
+        return Err(Refusal::TooLarge);
+    }
+    if !req.has_vector {
+        return Err(Refusal::NoVector);
+    }
+    let deopt = |p: Policy| p != Policy::SlowPath;
+    let g = &req.guards;
+    if req.target != Target::Jit
+        || req.lowering != Lowering::Jit
+        || !(deopt(g.runtime) && deopt(g.profiled) && deopt(g.hinted))
+    {
+        return Err(Refusal::Mode);
+    }
+    Ok(())
+}
+
+/// A group of layout facts: a plain struct, plus the name of the VM source of each field. A name
+/// is `layout::X` (a constant of `ep9_vm::layout`), `Value::X` (a constant or a constructor of
+/// `ep9_value::Value`), `fi_flags::X` (a flag bit of the FunctionInfo) or `seam::X` (a constant
+/// that the VM gets with the T2 seam).
+macro_rules! facts {
+    (
+        $(#[$doc:meta])*
+        pub struct $name:ident {
+            $( $(#[$fdoc:meta])* $field:ident : $ty:ty = $source:literal, )*
+        }
+    ) => {
+        $(#[$doc])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub struct $name {
+            $( $(#[$fdoc])* pub $field: $ty, )*
+        }
+
+        impl $name {
+            /// Each field with the name of its VM source.
+            pub const SOURCES: &'static [(&'static str, &'static str)] =
+                &[ $( (stringify!($field), $source), )* ];
+        }
+    };
+}
+
+facts! {
+    /// Byte offsets from the isolate register.
+    pub struct CxFacts {
+        /// The interrupt budget (64 bits): a loop takes 1 for each back edge.
+        budget: u32 = "layout::CX_BUDGET",
+        /// The lowest native stack pointer.
+        native_limit: u32 = "layout::CX_NATIVE_LIMIT",
+        /// The VM frame that a table call published.
+        out_fp: u32 = "layout::CX_OUT_FP",
+        /// The bytecode address that a table call published.
+        out_pc: u32 = "layout::CX_OUT_PC",
+        /// The accumulator that a table call published.
+        out_acc: u32 = "layout::CX_OUT_ACC",
+        /// The T0 handler table (256 words).
+        table: u32 = "layout::CX_TABLE",
+        /// The copy of the runtime table in the isolate: entry i is at `rt_inline + 8 i`.
+        rt_inline: u32 = "layout::CX_RT_INLINE",
+        /// The word that holds the address of the heap.
+        heap: u32 = "layout::CX_HEAP",
+    }
+}
+
+facts! {
+    /// Byte offsets from the VM frame pointer. Local `r<i>` is at `8 i`; parameter `a<k>` is at
+    /// `receiver - 8 (k + 1)`.
+    pub struct FrameFacts {
+        /// The caller's VM frame pointer.
+        caller_fp: i32 = "layout::FP_CALLER_FP",
+        /// The caller's bytecode address.
+        return_pc: i32 = "layout::FP_RETURN_PC",
+        /// The function that runs.
+        callee: i32 = "layout::FP_CALLEE",
+        /// The FunctionInfo word: a native word, so `Mach::untag_native` makes its address.
+        function_info: i32 = "layout::FP_FUNCTION_INFO",
+        /// `new.target`.
+        new_target: i32 = "layout::FP_NEW_TARGET",
+        /// The current context.
+        context: i32 = "layout::FP_CONTEXT",
+        /// The bytecode offset of the last safepoint.
+        bytecode_offset: i32 = "layout::FP_BYTECODE_OFFSET",
+        /// The receiver.
+        receiver: i32 = "layout::FP_RECEIVER",
+        /// The header words between the receiver and `r0`.
+        header_words: u32 = "layout::FRAME_HEADER_WORDS",
+    }
+}
+
+facts! {
+    /// Byte offsets from the FunctionInfo.
+    pub struct FunctionFacts {
+        /// The FEEDBACK cell.
+        vector: u32 = "layout::FI_VECTOR",
+        /// The first bytecode byte.
+        code: u32 = "layout::FI_CODE",
+        /// The constant pool words.
+        consts: u32 = "layout::FI_CONSTS",
+        /// The flag bit of a sync generator.
+        flag_generator: u32 = "fi_flags::GENERATOR",
+        /// The flag bit of an async function.
+        flag_async: u32 = "fi_flags::ASYNC",
+        /// The flag bit of an async generator.
+        flag_async_generator: u32 = "fi_flags::ASYNC_GENERATOR",
+    }
+}
+
+facts! {
+    /// The runtime table: the index of each entry (the source is its byte offset; the caller
+    /// divides by 8).
+    pub struct RtFacts {
+        /// `(cx, fp, off, new.target) -> acc or 0`: any call opcode, nested. The last argument is `undefined`
+        /// for a call.
+        call_any: u32 = "layout::RT_CALL_ANY",
+        /// `(cx, fp, off)`: the native stack is full.
+        stack_overflow: u32 = "layout::RT_STACK_OVERFLOW",
+        /// `(cx, fp, off)`: unwind to a handler; the state is in `Cx`.
+        unwind: u32 = "layout::RT_UNWIND",
+        /// `(cx, fp, off)`: unwind this frame only (form N).
+        unwind_frame: u32 = "layout::RT_UNWIND_FRAME",
+        /// `(cx, fp, off, acc) -> acc or 0`: one instruction in T0.
+        step1: u32 = "layout::RT_STEP1",
+        /// The step of the number family.
+        family_number: u32 = "layout::RT_FAMILY_NUMBER",
+        /// The step of the access family.
+        family_access: u32 = "layout::RT_FAMILY_ACCESS",
+        /// `(cx, fp, off, acc) -> acc`: run T0 until the frame returns (form N).
+        run_t0: u32 = "layout::RT_RUN_T0",
+        /// `(cx, fp, off, slot) -> 0 or not`: the poll of a loop.
+        poll_loop: u32 = "layout::RT_POLL_LOOP",
+        /// `(cx, fp, pc offset, dump, native fp) -> acc`: rebuild the frame. The code object is
+        /// the one whose start is `dump[31]`. The T2 seam adds this entry.
+        deopt_code: u32 = "seam::RT_DEOPT_CODE",
+    }
+}
+
+facts! {
+    /// The Value encoding.
+    pub struct ValueBits {
+        /// `undefined`.
+        undefined: u64 = "Value::UNDEFINED",
+        /// `null`.
+        null: u64 = "Value::NULL",
+        /// `true`.
+        true_: u64 = "Value::TRUE",
+        /// `false`.
+        false_: u64 = "Value::FALSE",
+        /// The hole: an element that is not there, or a binding before its declaration ran.
+        hole: u64 = "layout::HOLE",
+        /// `Value::int32(0)`: the tag of an int32. Every number has a bit of it.
+        int32_tag: u64 = "Value::int32",
+        /// A word with a bit of this mask is not a cell.
+        not_cell_mask: u64 = "Value::NULL",
+        /// What the bits of a double are moved by.
+        double_offset: u64 = "Value::number",
+        /// The one NaN that a Value may hold.
+        nan: u64 = "Value::number",
+    }
+}
+
+facts! {
+    /// The cell facts of the checked field load.
+    pub struct ObjectFacts {
+        /// The offset of the 32-bit ShapeId in a cell.
+        shape_id: u32 = "layout::SHAPE_ID_BYTE",
+        /// The offset of the kind byte in a cell.
+        kind: u32 = "layout::KIND_BYTE",
+        /// The offset of the GC state byte in a cell.
+        gc_state: u32 = "layout::GC_STATE_BYTE",
+        /// The offset of the SLOTS cell in an object.
+        slots: u32 = "layout::OBJECT_SLOTS",
+        /// The alignment of the shape cage: a shape is at `cell & -align | shape id`.
+        cage_align: u64 = "layout::SHAPE_CAGE_ALIGN",
+        /// The offset of the counts word in a shape. The elements kind is in it.
+        shape_counts: u32 = "layout::SHAPE_COUNTS",
+        /// The first bit of the elements kind (4 bits) in the counts word.
+        shape_kind_shift: u32 = "layout::SHAPE_ELEMENTS_KIND_SHIFT",
+        /// The offset of the flags word in a shape.
+        shape_flags: u32 = "layout::SHAPE_FLAGS",
+        /// The flag of a frozen array: it takes no element store.
+        frozen: i32 = "layout::SHAPE_FLAG_FROZEN",
+        /// The offset of field 0 in an ordinary object.
+        fields: u32 = "layout::OBJECT_FIELDS",
+        /// The offset of field 0 in a SLOTS cell: the first field above the in-object capacity.
+        slots_data: u32 = "layout::SLOTS_DATA",
+    }
+}
+
+facts! {
+    /// Arrays and their elements cells. The two forms of the elements cell have one capacity
+    /// offset and one data offset.
+    pub struct ArrayFacts {
+        /// The kind byte of an Array.
+        kind: u8 = "layout::KIND_ARRAY",
+        /// The offset of `length` (an int32 Value).
+        length: u32 = "layout::ARRAY_LENGTH",
+        /// The offset of the elements cell.
+        elements: u32 = "layout::ARRAY_ELEMENTS",
+        /// The kind byte of an elements cell of Values.
+        kind_values: u8 = "layout::KIND_ELEMENTS",
+        /// The kind byte of an elements cell of raw doubles.
+        kind_doubles: u8 = "layout::KIND_ELEMENTS_DOUBLE",
+        /// The offset of the capacity (32 bits).
+        capacity: u32 = "layout::ELEMENTS_CAPACITY",
+        /// The offset of element 0.
+        data: u32 = "layout::ELEMENTS_DATA",
+        /// The raw double that stands for a hole.
+        double_hole: u64 = "layout::ELEMENTS_DOUBLE_HOLE",
+    }
+}
+
+facts! {
+    /// CONTEXT cells.
+    pub struct ContextFacts {
+        /// The kind byte.
+        kind: u8 = "layout::KIND_CONTEXT",
+        /// The offset of the next context outward.
+        previous: u32 = "layout::CONTEXT_PREVIOUS",
+        /// The offset of the slot count (32 bits).
+        length: u32 = "layout::CONTEXT_LENGTH",
+        /// The offset of slot 0.
+        slots: u32 = "layout::CONTEXT_SLOTS",
+    }
+}
+
+facts! {
+    /// The FEEDBACK cell and the int32 handlers of a named load. Word 2s of the slots is the key
+    /// of slot s and word 2s + 1 its value; a [`crate::ir::CellRef`] is a word index.
+    pub struct FeedbackFacts {
+        /// The offset of word 0.
+        slots: u32 = "layout::FEEDBACK_SLOTS",
+        /// The bytes of one slot.
+        slot_size: u32 = "layout::FEEDBACK_SLOT_SIZE",
+        /// The offset of the key in a slot.
+        key: u32 = "layout::FEEDBACK_KEY",
+        /// The offset of the value in a slot.
+        value: u32 = "layout::FEEDBACK_VALUE",
+        /// The bits of an int32 handler that hold its kind.
+        kind_mask: i32 = "layout::SMI_KIND_MASK",
+        /// The first bit of the offset in an int32 handler.
+        shift: u32 = "layout::SMI_SHIFT",
+        /// The handler kind of a field in the object.
+        in_object: i32 = "layout::SMI_FIELD_IN_OBJECT",
+        /// The handler kind of a field in the SLOTS cell.
+        out_of_line: i32 = "layout::SMI_FIELD_OUT_OF_LINE",
+        /// The handler kind of the `length` of an Array.
+        array_length: i32 = "layout::SMI_ARRAY_LENGTH",
+    }
+}
+
+facts! {
+    /// The store barrier and the register dump of an exit.
+    pub struct RuntimeFacts {
+        /// The offset of the threshold byte in the heap. A store barrier runs when the state byte
+        /// of the host is not above it.
+        barrier_threshold: u32 = "layout::HEAP_BARRIER_THRESHOLD",
+        /// The bytes of the general register dump.
+        dump_bytes: u32 = "layout::DUMP_BYTES",
+    }
+}
+
+/// The VM facts that the code has in it. `ep9_tier` fills it from `ep9_vm::layout`; this crate
+/// knows no other number of the VM.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct OptLayout {
+    /// The isolate.
+    pub cx: CxFacts,
+    /// The VM frame.
+    pub frame: FrameFacts,
+    /// The FunctionInfo.
+    pub function: FunctionFacts,
+    /// The runtime table.
+    pub rt: RtFacts,
+    /// The Value encoding.
+    pub values: ValueBits,
+    /// Objects and shapes.
+    pub object: ObjectFacts,
+    /// Arrays.
+    pub array: ArrayFacts,
+    /// Contexts.
+    pub context: ContextFacts,
+    /// Feedback cells and handlers.
+    pub feedback: FeedbackFacts,
+    /// The barrier and the dump.
+    pub runtime: RuntimeFacts,
+}
+
+/// One group of [`OptLayout::sources`]: its name, and each field with its VM source.
+pub type SourceGroup = (&'static str, &'static [(&'static str, &'static str)]);
+
+impl OptLayout {
+    /// Every group with the VM source of each field.
+    pub const fn sources() -> [SourceGroup; 10] {
+        [
+            ("cx", CxFacts::SOURCES),
+            ("frame", FrameFacts::SOURCES),
+            ("function", FunctionFacts::SOURCES),
+            ("rt", RtFacts::SOURCES),
+            ("values", ValueBits::SOURCES),
+            ("object", ObjectFacts::SOURCES),
+            ("array", ArrayFacts::SOURCES),
+            ("context", ContextFacts::SOURCES),
+            ("feedback", FeedbackFacts::SOURCES),
+            ("runtime", RuntimeFacts::SOURCES),
+        ]
+    }
+}
+
+impl FrameFacts {
+    /// The byte offset of the slot of register `r` from the VM frame pointer.
+    pub fn slot(&self, r: ep9_bytecode::Register) -> i32 {
+        match (r.local_index(), r.parameter_index()) {
+            (Some(i), _) => 8 * i as i32,
+            (_, Some(k)) => self.receiver - 8 * (k as i32 + 1),
+            _ => self.receiver,
+        }
+    }
+}
+
+impl ValueBits {
+    /// The Value of an int32.
+    pub const fn int32(&self, i: i32) -> u64 {
+        self.int32_tag | i as u32 as u64
+    }
+
+    /// The Value of a boolean.
+    pub const fn boolean(&self, b: bool) -> u64 {
+        if b { self.true_ } else { self.false_ }
+    }
+
+    /// The Value of a number, in the one form that the VM makes: an int32 if the number is one and
+    /// is not -0, else the double with one NaN.
+    pub fn number(&self, d: f64) -> u64 {
+        let i = d as i32;
+        if f64::from(i) == d && (i != 0 || d.is_sign_positive()) {
+            self.int32(i)
+        } else if d.is_nan() {
+            self.nan
+        } else {
+            d.to_bits().wrapping_add(self.double_offset)
+        }
+    }
+
+    /// True for an int32 Value.
+    pub const fn is_int32(&self, v: u64) -> bool {
+        v & self.int32_tag == self.int32_tag
+    }
+
+    /// True for an int32 or a double Value.
+    pub const fn is_number(&self, v: u64) -> bool {
+        v & self.int32_tag != 0
+    }
+
+    /// The number of a Value, if it is one.
+    pub fn as_number(&self, v: u64) -> Option<f64> {
+        if self.is_int32(v) {
+            Some(f64::from(v as u32 as i32))
+        } else if self.is_number(v) {
+            Some(f64::from_bits(v.wrapping_sub(self.double_offset)))
+        } else {
+            None
+        }
+    }
+
+    /// True for the address of a cell.
+    pub const fn is_cell(&self, v: u64) -> bool {
+        v & self.not_cell_mask == 0 && v != 0
+    }
+
+    /// The type of an immediate Value. A cell gives every cell type.
+    pub fn type_of(&self, v: u64) -> Ty {
+        if self.is_int32(v) {
+            Ty::INT32
+        } else if self.is_number(v) {
+            Ty::NUMBER
+        } else if v == self.undefined {
+            Ty::UNDEFINED
+        } else if v == self.null {
+            Ty::NULL
+        } else if v == self.true_ || v == self.false_ {
+            Ty::BOOL
+        } else if v == self.hole {
+            Ty::HOLE
+        } else {
+            Ty::CELL
+        }
+    }
+
+    /// The short text of an immediate Value in a printed graph.
+    pub fn text(&self, v: u64) -> String {
+        if v == self.undefined {
+            "undefined".into()
+        } else if v == self.null {
+            "null".into()
+        } else if v == self.true_ {
+            "true".into()
+        } else if v == self.false_ {
+            "false".into()
+        } else if v == self.hole {
+            "hole".into()
+        } else if self.is_int32(v) {
+            format!("{}", v as u32 as i32)
+        } else if let Some(d) = self.as_number(v) {
+            format!("{d:?}")
+        } else {
+            format!("{v:#x}")
+        }
+    }
+}

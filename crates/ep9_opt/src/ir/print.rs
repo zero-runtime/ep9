@@ -1,0 +1,114 @@
+//! The text of a graph: one line for each node. The golden files of the tests hold it, so it has no
+//! address and no hash order.
+//!
+//! ```text
+//!  function 1: 2 parameters, 1 registers
+//!  b0 @0 -> b1
+//!    v0 = Param(a0) : tagged any unknown
+//!    v1 = CheckInt32 v0 : int32 int32 runtime ; f0 slot 3
+//!    Jump
+//!  b1 @6 loop 1 <- b0 b2 -> b2 b3 ; entry f1
+//!  ...
+//!  f0 @4 acc v1, a0 v0, r0 v2
+//! ```
+
+use core::fmt;
+
+use super::analysis::Analysis;
+use super::{Graph, NodeId, Op, Repr};
+
+impl fmt::Display for Graph {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let a = Analysis::new(self);
+        writeln!(
+            f,
+            "function {}: {} parameters, {} registers",
+            self.function, self.parameter_count, self.register_count
+        )?;
+        for b in self.block_ids() {
+            let block = self.block(b);
+            write!(f, "{b} @{}", block.bc)?;
+            if a.loop_at(b).is_some() {
+                write!(f, " loop {}", a.depth(b))?;
+            }
+            for (arrow, list) in [(" <-", &block.preds), (" ->", &block.succs)] {
+                if !list.is_empty() {
+                    f.write_str(arrow)?;
+                }
+                for e in list {
+                    write!(f, " {e}")?;
+                }
+            }
+            if let Some(s) = block.entry {
+                write!(f, " ; entry {s}")?;
+            }
+            writeln!(f)?;
+            for &n in &block.nodes {
+                self.line(f, n)?;
+            }
+        }
+        for (i, s) in self.frames.iter().enumerate() {
+            write!(f, "f{i} @{}", s.bc)?;
+            let mut sep = " ";
+            if let Some(v) = s.acc {
+                write!(f, "{sep}acc {v}")?;
+                sep = ", ";
+            }
+            for (r, v) in &s.regs {
+                write!(f, "{sep}{r} {v}")?;
+                sep = ", ";
+            }
+            writeln!(f)?;
+        }
+        for (i, w) in self.cells.iter().enumerate() {
+            writeln!(f, "c{i} word {w}")?;
+        }
+        for (i, s) in self.shapes.iter().enumerate() {
+            write!(f, "s{i} {}", s.desc.kind.name())?;
+            if let Some(k) = s.desc.elements {
+                write!(f, " {}", k.name())?;
+            }
+            writeln!(f, " {} keys", s.desc.keys.len())?;
+        }
+        Ok(())
+    }
+}
+
+impl Graph {
+    fn line(&self, f: &mut fmt::Formatter<'_>, n: NodeId) -> fmt::Result {
+        let node = self.node(n);
+        f.write_str("  ")?;
+        if node.repr != Repr::None {
+            write!(f, "{n} = ")?;
+        }
+        write!(f, "{}", node.op.text(&self.values))?;
+        for v in node.ins.iter() {
+            write!(f, " {v}")?;
+        }
+        if node.repr != Repr::None {
+            write!(
+                f,
+                " : {} {} {}",
+                node.repr.name(),
+                node.ty,
+                node.trust.name()
+            )?;
+        }
+        if let Some(s) = node.frame {
+            write!(f, " ; {s}")?;
+        }
+        if let Some(g) = node.guard {
+            match g.slot {
+                Some(s) => write!(f, " slot {s}")?,
+                None => write!(f, " no slot")?,
+            }
+        }
+        // The offset where it is not the one of the state: it names the instruction that runs.
+        if matches!(node.op, Op::StepBranch { .. } | Op::Poll { .. })
+            || node.op.is_effect() && !node.op.is_terminator()
+        {
+            write!(f, " @{}", node.bc)?;
+        }
+        writeln!(f)
+    }
+}
