@@ -41,6 +41,8 @@ mod promise_finally_fast;
 mod promise_resolve_fast;
 #[path = "regexp_glue.rs"]
 mod regexp_glue;
+#[path = "regexp_kept.rs"]
+mod regexp_kept;
 #[path = "regexp_one_call.rs"]
 mod regexp_one_call;
 #[path = "thenable_job_fast.rs"]

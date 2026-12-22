@@ -177,6 +177,8 @@ struct Programs {
     regs: Vec<i32>,
     /// Where the match of the last [`exec_last`] is (Rust memory, no Value but the realm key).
     last: Last,
+    /// Results kept for the next time ([`results`]).
+    results: results::Results,
 }
 
 impl Programs {
@@ -1740,6 +1742,12 @@ pub(crate) fn create_literal(
     flags: u16,
 ) -> u64 {
     cx.rt().enter(fp, pc);
+    let source = FrameRef(fp).info().constant(pattern);
+    debug_assert!(kinds::is_string(source), "the pattern constant is a string");
+    // Every evaluation but the first one of a GC epoch.
+    if let Some(o) = results::literal_again(cx.rt(), source, flags) {
+        return o;
+    }
     let Ok(bits) = u8::try_from(flags) else {
         throw_error(
             cx,
@@ -1749,8 +1757,6 @@ pub(crate) fn create_literal(
         return 0;
     };
     let rt = cx.rt();
-    let source = FrameRef(fp).info().constant(pattern);
-    debug_assert!(kinds::is_string(source), "the pattern constant is a string");
     new_regexp(rt, literal_proto(rt), source, Flags::from_bits(bits))
 }
 
@@ -2997,6 +3003,8 @@ pub(crate) fn exec_direct(
     core::hint::black_box(&ctor);
     Some(a)
 }
+
+pub(crate) mod results;
 
 #[cfg(test)]
 mod group_name_tests {

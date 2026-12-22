@@ -1117,3 +1117,17 @@ path: ep9_vm::abi::OwnKind
 path: ep9_vm::abi::Walk
 path: ep9_vm::abi::WalkIds
 abi: impl<'s> Cx<'s> :: pub fn new_promise_list(&mut self, &IteratorRecord<'s>, impl Into<Local<'s>>) -> (Local<'s, JsObject>, u32, Local<'s, JsObject>)
+abi: impl MatchBatch :: pub fn append(&mut self, &MatchBatch)
+abi: impl MatchBatch :: pub fn bytes(&self) -> usize
+abi: impl<'s> Cx<'s> :: pub fn new_substrings(&mut self, impl Into<Local<'s, JsString>>, &[(u32, u32)]) -> JsResult<Local<'s, JsArray>>
+abi: impl<'s> Cx<'s> :: pub fn regexp_keep_matches(&mut self, impl Into<Local<'s>>, impl Into<Local<'s, JsString>>, &MatchBatch) -> Option<Local<'s, JsArray>>
+abi: impl<'s> Cx<'s> :: pub fn regexp_kept_matches(&mut self, impl Into<Local<'s>>, impl Into<Local<'s, JsString>>, &mut MatchBatch) -> Option<Local<'s, JsArray>>
+abi: impl<'s> Cx<'s> :: pub fn regexp_kept_text(&self, Local<'s, JsArray>, usize, usize, usize) -> Local<'s>
+abi: impl<'s> Cx<'s> :: pub fn regexp_made_before(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>, impl Into<Local<'s>>) -> Option<Local<'s, JsObject>>
+abi: impl<'s> Cx<'s> :: pub fn regexp_note_made(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>, Local<'s, JsObject>)
+abi: impl<'s> Cx<'s> :: pub fn regexp_push_spliced(&mut self, &mut JsonText, impl Into<Local<'s, JsString>>, usize, &[(u32, u32)], &[Local<'s, JsString>]) -> JsResult<()>
+abi: impl<'s> Cx<'s> :: pub fn regexp_split_keep(&mut self, impl Into<Local<'s>>, impl Into<Local<'s, JsString>>, impl Into<Local<'s>>, bool)
+abi: impl<'s> Cx<'s> :: pub fn regexp_split_kept(&mut self, impl Into<Local<'s>>, impl Into<Local<'s, JsString>>) -> Option<Local<'s, JsArray>>
+abi: impl<'s> Cx<'s> :: pub fn single_units(&mut self, impl Into<Local<'s, JsString>>, usize) -> Option<Local<'s, JsArray>>
+abi: impl<'s> Cx<'s> :: pub fn split_keep(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>, impl Into<Local<'s>>)
+abi: impl<'s> Cx<'s> :: pub fn split_kept(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>) -> Option<Local<'s, JsArray>>

@@ -360,6 +360,15 @@ fn regexp<'s>(
     new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let (pattern, flags) = (args.get(0), args.get(1));
+    // (a text and flags that made an object before: no step runs JS or throws)
+    let ctor = if new_target.is_undefined() {
+        args.callee().value()
+    } else {
+        new_target
+    };
+    if let Some(o) = cx.regexp_made_before(ctor, pattern, flags) {
+        return Ok(o.value());
+    }
     // 1. Let patternIsRegExp be ? IsRegExp(pattern).
     let pattern_is_regexp = is_reg_exp(cx, pattern)?;
     // 2. If NewTarget is undefined, then
@@ -427,9 +436,9 @@ fn regexp<'s>(
         .expect("NewTarget is a constructor, an Object");
     let proto = cx.get_prototype_from_constructor(nt, IntrinsicId::RegExpPrototype)?;
     // 8. Return ? RegExpInitialize(O, P, F).
-    let p = initialize_text(cx, p)?;
-    let f = initialize_text(cx, f)?;
-    let o = cx.regexp_create(proto, p, f)?;
+    let (pattern, flags) = (initialize_text(cx, p)?, initialize_text(cx, f)?);
+    let o = cx.regexp_create(proto, pattern, flags)?;
+    cx.regexp_note_made(p, f, o);
     // (RegExpAlloc, Annex B legacy features: [[LegacyFeaturesEnabled]] is true only when
     // newTarget is the current realm's %RegExp%.)
     let this_realm_regexp = cx.intrinsic(IntrinsicId::RegExp);

@@ -438,6 +438,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_promise_list(&mut self, &IteratorRecord<
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_shared_array_buffer_on_block(&mut self, impl core::convert::Into<Local<'s>>, &SharedBlockRef) -> ep9_value::JsResult<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_string(&mut self, &str) -> ep9_value::JsResult<Local<'s, JsString>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_string_utf16(&mut self, &[u16]) -> ep9_value::JsResult<Local<'s, JsString>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_substrings(&mut self, impl core::convert::Into<Local<'s, JsString>>, &[(u32, u32)]) -> ep9_value::JsResult<Local<'s, JsArray>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_symbol(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<Local<'s, JsSymbol>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_typed_array(&mut self, impl core::convert::Into<Local<'s>>, u8, impl core::convert::Into<Local<'s>>, u64, core::option::Option<u64>) -> ep9_value::JsResult<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_weak_ref(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> Local<'s, JsObject>
@@ -482,16 +483,24 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_exec_last(&mut self, impl core::conve
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_fast(&mut self, impl core::convert::Into<Local<'s>>, &RegExpIds, RegExpUse) -> core::option::Option<RegExpFast>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_has_initial_flags(&mut self, impl core::convert::Into<Local<'s>>, &[BuiltinId; 9]) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_initialize(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s, JsString>>, impl core::convert::Into<Local<'s, JsString>>) -> ep9_value::JsResult<()>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_keep_matches(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s, JsString>>, &MatchBatch) -> core::option::Option<Local<'s, JsArray>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_kept_matches(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s, JsString>>, &mut MatchBatch) -> core::option::Option<Local<'s, JsArray>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_kept_text(&self, Local<'s, JsArray>, usize, usize, usize) -> Local<'s>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_last_array(&mut self, impl core::convert::Into<Local<'s, JsString>>) -> ep9_value::JsResult<core::option::Option<Local<'s, JsArray>>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_last_index(&mut self, impl core::convert::Into<Local<'s>>) -> core::option::Option<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_last_span(&self, usize) -> core::option::Option<(usize, usize)>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_legacy_features(&self, impl core::convert::Into<Local<'s>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_legacy_static(&mut self, u32) -> ep9_value::JsResult<core::option::Option<Local<'s, JsString>>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_made_before(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> core::option::Option<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_match_array(&mut self, impl core::convert::Into<Local<'s, JsString>>, &MatchRecord, core::option::Option<Local<'s>>) -> ep9_value::JsResult<core::option::Option<Local<'s, JsArray>>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_note_made(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, Local<'s, JsObject>)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_note_match(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s, JsString>>, &MatchRecord)
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_push_spliced(&mut self, &mut JsonText, impl core::convert::Into<Local<'s, JsString>>, usize, &[(u32, u32)], &[Local<'s, JsString>]) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_push_units(&mut self, impl core::convert::Into<Local<'s, JsString>>, usize, usize, &mut alloc::vec::Vec<u16>)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_set_last_index(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_set_legacy_input(&mut self, impl core::convert::Into<Local<'s, JsString>>)
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_split_keep(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s, JsString>>, impl core::convert::Into<Local<'s>>, bool)
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_split_kept(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s, JsString>>) -> core::option::Option<Local<'s, JsArray>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_symbol_method(&self, impl core::convert::Into<Local<'s>>, WellKnownSymbol) -> core::option::Option<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_test_direct(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, &'static RegExpIds) -> core::option::Option<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn reject_promise(&mut self, Local<'s, JsObject>, impl core::convert::Into<Local<'s>>)
@@ -514,7 +523,10 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn set_value_in_buffer(&mut self, impl core::co
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn set_with_receiver(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl IntoKey<'s>, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn shared_array_buffer_block(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<SharedBlockRef>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn shared_array_buffer_grow(&mut self, impl core::convert::Into<Local<'s>>, u64) -> ep9_value::JsResult<()>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn single_units(&mut self, impl core::convert::Into<Local<'s, JsString>>, usize) -> core::option::Option<Local<'s, JsArray>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn slot(&mut self, impl core::convert::Into<Local<'s>>, ObjectClass, usize) -> ep9_value::JsResult<Local<'s>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn split_keep(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>)
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn split_kept(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> core::option::Option<Local<'s, JsArray>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn string_ascii_case(&mut self, impl core::convert::Into<Local<'s, JsString>>, bool) -> core::option::Option<Local<'s, JsString>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn string_concat(&mut self, impl core::convert::Into<Local<'s, JsString>>, impl core::convert::Into<Local<'s, JsString>>) -> ep9_value::JsResult<Local<'s, JsString>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn string_index_of(&mut self, impl core::convert::Into<Local<'s, JsString>>, impl core::convert::Into<Local<'s, JsString>>, usize) -> ep9_value::JsResult<core::option::Option<usize>>
@@ -1139,6 +1151,8 @@ ep9_vm::Local :: impl<T> core::fmt::Debug for Local<'_, T>
 ep9_vm::Local :: impl<T> core::marker::Copy for Local<'_, T>
 ep9_vm::MatchBatch :: impl MatchBatch
 ep9_vm::MatchBatch :: impl MatchBatch :: const fn new() -> MatchBatch
+ep9_vm::MatchBatch :: impl MatchBatch :: fn append(&mut self, &MatchBatch)
+ep9_vm::MatchBatch :: impl MatchBatch :: fn bytes(&self) -> usize
 ep9_vm::MatchBatch :: impl MatchBatch :: fn get(&self, usize, usize) -> core::option::Option<(usize, usize)>
 ep9_vm::MatchBatch :: impl MatchBatch :: fn group_count(&self) -> usize
 ep9_vm::MatchBatch :: impl MatchBatch :: fn is_empty(&self) -> bool
