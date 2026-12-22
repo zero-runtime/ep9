@@ -21,7 +21,7 @@
 //!
 //! | Key | Why |
 //! |---|---|
-//! | [`always_primitive`]: a literal (not a regular expression), a template, a unary, update or binary operator, an arithmetic compound assignment, and `,` `?:` `&&` `||` `??` `=` of such parts | the value of the operator is a primitive |
+//! | [`always_primitive`]: a literal (not a regular expression), a template, a unary, update or binary operator, an arithmetic compound assignment, and `,` `?:` `&&` `\|\|` `??` `=` of such parts | the value of the operator is a primitive |
 //! | a `var`, `let` or `const` in a register that this function sets only to such values, and that does not start with a value: not a body `var` that starts with its parameter's value (split scope, `Binding::init_from`), not `var arguments` (the arguments object) | a register local has no closure, no eval and no `with` that could write it ([`BindingLocation::Register`]) |
 //!
 //! The second form needs a scan of the function: every write of the name ([`ObjectNames`]). It

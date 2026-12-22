@@ -6,7 +6,7 @@ Status (2026-12-15): milestones M0, M1 and M2 are closed (tags `m0-exit`, `m1-ex
 
 ## Build
 
-Rust 1.99.1 comes from `rust-toolchain.toml`; rustup installs it on first use.
+Rust 1.100.1 comes from `rust-toolchain.toml`; rustup installs it on first use.
 
 ```sh
 bash scripts/sync-test262.sh     # third_party/test262 at third_party/test262.commit

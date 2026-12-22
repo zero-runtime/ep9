@@ -2,7 +2,7 @@
 name = "ep9c"
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.100"
 publish = false
 license = "MIT OR Apache-2.0"
 description = "The ep9 AOT build tool (plan 08 crate table; H27-Q1): `ep9c build --bytecode` and `ep9c inspect` (A1 stage 1)"

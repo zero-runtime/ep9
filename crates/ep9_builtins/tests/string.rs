@@ -196,11 +196,16 @@ macro_rules! esc {
     };
 }
 
-/// H26: std's case tables are Unicode 17, and the case mapping is the full one (SpecialCasing
-/// 'ß' -> "SS") with Final_Sigma.
+/// H26: the case mapping is the one of Unicode 17 (std's tables are newer: string/case.rs), and
+/// the full one (SpecialCasing 'ß' -> "SS") with Final_Sigma.
 #[test]
 fn acceptance_unicode_17_full_case_mapping_and_final_sigma() {
-    assert_eq!(char::UNICODE_VERSION, (17, 0, 0));
+    assert_eq!(
+        common::run_both(
+            r"var c = '\uA7DDa\u0277'; print(c.toLowerCase() === c, c.toLocaleLowerCase('en') === c, c.toUpperCase() === '\uA7DDA\u0277')"
+        ),
+        lines(&["true true true"])
+    );
     assert_eq!(
         common::run_both(
             "print('ß'.toUpperCase() === 'SS', 'ΑΣ'.toLowerCase() === 'ας', 'ΑΣ Α'.toLowerCase() === 'ας α', 'Σ'.toLowerCase() === 'σ')"

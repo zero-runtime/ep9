@@ -2,7 +2,7 @@
 name = "ep9_inspector"
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.100"
 publish = false
 license = "MIT OR Apache-2.0"
 description = "The ep9 inspector (plan 08 crate table): the debug-session model now (lane L4 item C2-a), the CDP server later (W9)"

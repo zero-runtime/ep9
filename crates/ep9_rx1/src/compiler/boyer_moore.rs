@@ -403,8 +403,7 @@ impl BoyerMooreLookahead {
         let mut found_single_position = false;
         let mut char_one = 0u32;
         let mut char_two = 0u32;
-        for i in min_lookahead..=max_lookahead {
-            let map = &self.bitmaps[i];
+        for map in &self.bitmaps[min_lookahead..=max_lookahead] {
             if map.map_count() == 0 {
                 // No unit can be here; another alternative or start may still match.
                 return SkipPlan::Backtrack;
