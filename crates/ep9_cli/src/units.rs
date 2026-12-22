@@ -3,7 +3,7 @@
 //! <file>`), and the compile counts of the bare engine (`--load-stats`).
 //!
 //! ```text
-//!  read the unit file ─► ep9_unit::bunit::open ─► the unit's own source hash == the text?
+//!  read the unit file ─► ep9_unit::bunit::open ─► the unit's own source == the text?
 //!     load, native-n/a ......... the unit runs: 0 compiles
 //!     bytecode ................. the unit runs, its native part does not: a warning
 //!     source, load-error, stale, missing
@@ -11,17 +11,19 @@
 //!                                (ep9 --unit-strict: one line and exit 1)
 //! ```
 //!
-//! The text of the file is always read, and the unit's own hash decides (`bunit::stale_reason`), never
+//! The text of the file is always read, and the unit's own source decides (`bunit::stale_reason`), never
 //! the `sha256` of units.json. That finds a unit of another text, not a bad author: a unit is trusted
 //! code, as a native addon is (H35), and it can hold the bytecode of any program. The usage texts say
 //! so: give only units that you built. `ep9c build --bytecode` writes a unit;
 //! `tools/rolldown-plugin-ep9` writes the folder and its units.json (version 1, its README). This
-//! file writes nothing. A unit is opened only from a canonical path below the canonical unit
-//! folder, so no name and no link in the folder reaches another place.
+//! file writes nothing. A unit is opened only from a path of real folders below the canonical unit
+//! folder, or from its canonical path when that is below the folder too, so no name and no link in the
+//! folder reaches another place.
 
-use std::collections::HashMap;
+use std::cell::{OnceCell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::io::{ErrorKind, Read as _, Write as _};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 
 use ep9_bytecode::{CodeKind, EvalContext, FunctionCtorKind, VerifiedUnit, unit_flags};
@@ -85,6 +87,9 @@ pub fn entry(
     source: &str,
     source_opts: SourceOpts,
 ) -> Result<VerifiedUnit, u8> {
+    // The SHA-256 body of the CPU, before the first hash of a text or a unit: the isolate is made
+    // later (`run.rs`).
+    ep9_vm::prepare_process();
     if let Some(path) = &opts.unit.file {
         let flags = if opts.module {
             MODULE_FLAGS
@@ -185,21 +190,33 @@ type NoBytes = (Outcome, String);
 
 /// The bytes of the unit file `path`.
 fn read(path: &Path) -> Result<Vec<u8>, NoBytes> {
-    read_file(path, MAX_UNIT).map_err(|e| match e.kind() {
+    read_file(path, MAX_UNIT).map_err(no_bytes)
+}
+
+/// Why the file of a unit gives no bytes.
+fn no_bytes(e: std::io::Error) -> NoBytes {
+    match e.kind() {
         ErrorKind::NotFound => (Outcome::Missing, "there is no unit file".into()),
         _ => (
             Outcome::LoadError,
             format!("the unit file cannot be read: {e}"),
         ),
-    })
+    }
 }
 
 /// The bytes of the regular file `path` (a pipe or a device is not opened), at most `max`.
 fn read_file(path: &Path, max: u64) -> std::io::Result<Vec<u8>> {
-    if !std::fs::metadata(path)?.is_file() {
+    read_regular(path, &std::fs::metadata(path)?, max)
+}
+
+/// [`read_file`] with the metadata `meta` of the file. Its length is the first size of the buffer;
+/// the file can have another length by now, and the bytes that are read count.
+fn read_regular(path: &Path, meta: &std::fs::Metadata, max: u64) -> std::io::Result<Vec<u8>> {
+    if !meta.is_file() {
         return Err(std::io::Error::other("it is not a file"));
     }
-    let mut bytes = Vec::new();
+    // 1 byte more, so the read that finds the end needs no bigger buffer.
+    let mut bytes = Vec::with_capacity(meta.len().min(max) as usize + 1);
     let file = std::fs::File::open(path)?;
     file.take(max + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > max {
@@ -232,7 +249,7 @@ fn open_unit(file: String, bytes: Result<Vec<u8>, NoBytes>, text: &str, flags: u
         }
         Opened::LoadError(e) => return refused(Outcome::LoadError, e.to_string()),
     };
-    if let Some(reason) = bunit::stale_reason(unit.unit(), text, flags) {
+    if let Some(reason) = bunit::stale_reason(&unit, text, flags) {
         return refused(Outcome::Stale, reason.into());
     }
     let reason = match (outcome, &verdict) {
@@ -273,11 +290,29 @@ fn source_reason(verdict: &Verdict, bytes: &[u8]) -> String {
 const UNITS_JSON: &str = "units.json";
 
 /// A unit folder whose units.json was read ([`open_folder`]).
+///
+/// ```text
+///  the file `path` (a real path) ─► its name below `build` is listed? ─► that entry, no system call
+///                                     no ─► the listed files by their real paths (1 time, the
+///                                           first time that it is needed) ─► the entry, or none
+/// ```
+///
+/// The path of a file has no link in it, so the name below `build` names the same file. Only a listed
+/// name that is a link, or that the file system writes in another way (case), needs the second step.
 struct Folder {
     /// The canonical path of the folder.
     root: PathBuf,
-    /// The listed files, by [`load::real_path`].
-    files: HashMap<PathBuf, Entry>,
+    /// The build directory, in the form of [`load::real_path`].
+    build: PathBuf,
+    /// The entries of units.json, in its order.
+    entries: Vec<Entry>,
+    /// The place in `entries` of each listed name (the first one of a name that is there twice).
+    names: HashMap<String, usize>,
+    /// The place in `entries` of each listed file, by [`load::real_path`] (the first one of a file
+    /// with two names). Made when a file is asked for that `names` does not have.
+    files: OnceCell<HashMap<PathBuf, usize>>,
+    /// The folders below `root` that are no link, and no folder on their way is one.
+    dirs: RefCell<HashSet<PathBuf>>,
 }
 
 /// One entry of units.json: the name of the chunk file, and the name of its unit in the folder
@@ -307,44 +342,94 @@ pub fn open_folder(dir: &Path) -> Result<Box<dyn UnitSource>, String> {
     let Some(build) = root.ancestors().nth(index.up) else {
         return Err(format!("{UNITS_JSON}: root has too many .. parts"));
     };
-    let listed = index.units.len();
-    let mut files = HashMap::new();
-    for entry in index.units {
-        // A file that is not there is never asked for. Two names of one file: the first one stays
-        // (the hash of the unit decides in each case).
-        if let Ok(path) = load::real_path(&join(build, &entry.file)) {
-            files.entry(path).or_insert(entry);
-        }
-    }
     // The folder is not beside its build any more: say so, or each file compiles with no word.
-    if files.is_empty() && listed > 0 {
+    let there = |e: &Entry| load::real_path(&join(build, &e.file)).is_ok();
+    if !index.units.is_empty() && !index.units.iter().any(there) {
         return Err(format!(
-            "{UNITS_JSON}: none of the {listed} listed files is below {}",
+            "{UNITS_JSON}: none of the {} listed files is below {}",
+            index.units.len(),
             build.display()
         ));
     }
-    Ok(Box::new(Folder { root, files }))
+    let mut names = HashMap::with_capacity(index.units.len());
+    for (i, entry) in index.units.iter().enumerate() {
+        names.entry(entry.file.clone()).or_insert(i);
+    }
+    // `root` is canonical, so `build` is too; this only gives it the form of the real paths.
+    let build = load::real_path(build).unwrap_or_else(|_| build.to_path_buf());
+    Ok(Box::new(Folder {
+        root,
+        build,
+        entries: index.units,
+        names,
+        files: OnceCell::new(),
+        dirs: RefCell::new(HashSet::new()),
+    }))
+}
+
+impl Folder {
+    /// The entry of the file `path` (a [`load::real_path`]); `None`: not listed.
+    fn entry(&self, path: &Path) -> Option<&Entry> {
+        let name = path.strip_prefix(&self.build).ok().and_then(slash_name);
+        let place = match name.and_then(|n| self.names.get(&n)) {
+            Some(i) => i,
+            None => self.files.get_or_init(|| self.real_files()).get(path)?,
+        };
+        Some(&self.entries[*place])
+    }
+
+    /// The listed files by their real paths. A file that is not there is never asked for. Two names
+    /// of one file: the first one stays (the hash of the unit decides in each case).
+    fn real_files(&self) -> HashMap<PathBuf, usize> {
+        let mut files = HashMap::with_capacity(self.entries.len());
+        for (i, entry) in self.entries.iter().enumerate() {
+            if let Ok(path) = load::real_path(&join(&self.build, &entry.file)) {
+                files.entry(path).or_insert(i);
+            }
+        }
+        files
+    }
+
+    /// The bytes of the unit `name`. As [`inside`] and [`read`], but the canonical path of a unit is
+    /// asked for only when a part of its name is a link: `root` is canonical and [`bad_name`] passed
+    /// the name, so a path of real folders and a real file is inside `root`.
+    fn read_unit(&self, name: &str) -> Result<Vec<u8>, NoBytes> {
+        let path = join(&self.root, name);
+        if self.no_link_on_the_way(name) {
+            let meta = std::fs::symlink_metadata(&path).map_err(no_bytes)?;
+            if !meta.is_symlink() {
+                return read_regular(&path, &meta, MAX_UNIT).map_err(no_bytes);
+            }
+        }
+        read(&inside(&self.root, name).map_err(no_bytes)?)
+    }
+
+    /// Whether each folder of the unit name `name` is a real folder. Each one is looked at once.
+    fn no_link_on_the_way(&self, name: &str) -> bool {
+        let mut dirs = self.dirs.borrow_mut();
+        let mut dir = self.root.clone();
+        let Some((folders, _)) = name.rsplit_once('/') else {
+            return true;
+        };
+        folders.split('/').all(|part| {
+            dir.push(part);
+            dirs.contains(&dir)
+                || (std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir())
+                    && dirs.insert(dir.clone()))
+        })
+    }
 }
 
 impl UnitSource for Folder {
     fn name(&self, path: &Path) -> Option<&str> {
-        self.files.get(path).map(|e| e.file.as_str())
+        self.entry(path).map(|e| e.file.as_str())
     }
 
     fn open(&self, path: &Path, text: &str) -> Option<Asked> {
-        let entry = self.files.get(path)?;
+        let entry = self.entry(path)?;
         let bytes = match &entry.unit {
             None => Err((Outcome::Missing, "the build made no unit for it".into())),
-            Some(unit) => match inside(&self.root, unit) {
-                Ok(p) => read(&p),
-                Err(e) if e.kind() == ErrorKind::NotFound => {
-                    Err((Outcome::Missing, "there is no unit file".into()))
-                }
-                Err(e) => Err((
-                    Outcome::LoadError,
-                    format!("the unit file cannot be read: {e}"),
-                )),
-            },
+            Some(unit) => self.read_unit(unit),
         };
         Some(open_unit(entry.file.clone(), bytes, text, MODULE_FLAGS))
     }
@@ -355,6 +440,22 @@ fn join(dir: &Path, name: &str) -> PathBuf {
     let mut p = dir.to_path_buf();
     p.extend(name.split('/'));
     p
+}
+
+/// The `/` name of the relative path `path`: the form of the names of units.json. `None` for a path
+/// with another part than plain names, or a name that is not UTF-8.
+fn slash_name(path: &Path) -> Option<String> {
+    let mut name = String::with_capacity(path.as_os_str().len());
+    for part in path.components() {
+        let Component::Normal(part) = part else {
+            return None;
+        };
+        if !name.is_empty() {
+            name.push('/');
+        }
+        name.push_str(part.to_str()?);
+    }
+    Some(name)
 }
 
 /// The canonical path of the file `name` of the folder `root` (a canonical path). An error when a

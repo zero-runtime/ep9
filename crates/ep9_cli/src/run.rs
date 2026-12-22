@@ -226,6 +226,11 @@ fn run_program(opts: &Options, file: &str, source: &str) -> u8 {
             return EXIT_INTERNAL;
         }
     }
+    // The process ends now, so its memory goes back as a whole: no walk over the units, the heap and
+    // the tables (`ep9 run` ends the same way). A debug build drops them: the checks of the drop run.
+    if !cfg!(debug_assertions) {
+        core::mem::forget(isolate);
+    }
     status
 }
 

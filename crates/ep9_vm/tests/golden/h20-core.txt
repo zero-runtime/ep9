@@ -1049,3 +1049,5 @@ abi: pub const NO_SPAN: u32 = u32::MAX
 embed (not core): pub fn count_regexp_hit(bool)
 path: ep9_vm::NO_SPAN = abi::NO_SPAN
 path: ep9_vm::abi::NO_SPAN
+embed (not core): pub fn prepare_process()
+path: ep9_vm::prepare_process = set_arm_init::prepare_process

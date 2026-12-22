@@ -1787,6 +1787,7 @@ ep9_vm::layout::VIEW_LENGTH :: const VIEW_LENGTH: u32
 ep9_vm::layout::VIEW_LENGTH_AUTO :: const VIEW_LENGTH_AUTO: i32
 ep9_vm::layout::fp_param :: const fn fp_param(u32) -> isize
 ep9_vm::layout::fp_register :: const fn fp_register(u32) -> isize
+ep9_vm::prepare_process :: fn prepare_process()
 ep9_vm::tier :: #[doc(hidden)] mod tier
 ep9_vm::tier::CAUSE_MAX :: const CAUSE_MAX: u8
 ep9_vm::tier::CodeForm :: enum CodeForm

@@ -372,5 +372,41 @@ impl Units {
     }
 }
 
+// ---- the JS files of the runtime as units --------------------------------------------------------
+
+/// One JS file of the runtime that the build of the binary compiled (`node::run_lib` runs it).
+#[derive(Debug)]
+pub struct HostUnit {
+    /// The length of its text in bytes.
+    pub source_len: usize,
+    /// The unit as `CompiledUnit::to_bytes` writes it, with no source inside.
+    pub bytes: &'static [u8],
+}
+
+static HOST_UNITS: std::sync::OnceLock<Vec<HostUnit>> = std::sync::OnceLock::new();
+
+/// Gives the process the compiled JS files of the runtime, before the first runtime; a second call
+/// changes nothing. A binary that never calls it (`ep9rt`) compiles the texts.
+pub fn set_host_units(units: Vec<HostUnit>) {
+    let _ = HOST_UNITS.set(units);
+}
+
+/// The unit of the embedded text `source`, equal to the one that a compile gives; `None`: compile
+/// it. The unit passes every check of a unit from outside: its content hash and structure, the
+/// source hash against `source`, and the verifier.
+pub(crate) fn host_unit(source: &str) -> Option<VerifiedUnit> {
+    unit_in(HOST_UNITS.get()?, source)
+}
+
+/// [`host_unit`] in the table `units`.
+fn unit_in(units: &[HostUnit], source: &str) -> Option<VerifiedUnit> {
+    let same_length = |u: &&HostUnit| u.source_len == source.len();
+    units.iter().filter(same_length).find_map(|u| {
+        let mut unit = ep9_bytecode::decode_unit(u.bytes).ok()?;
+        unit.source = Some(source.into());
+        ep9_bytecode::verify(unit).ok()
+    })
+}
+
 #[cfg(test)]
 mod tests;

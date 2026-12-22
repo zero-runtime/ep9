@@ -240,3 +240,5 @@ mod regexp_rx1;
 pub use abi::{BatchEnd, LastMatch, MatchBatch, RegExpFast, RegExpIds, RegExpUse};
 // The span that stands for undefined in `Cx::push_substrings` (H20 part 2, `abi/strings.rs`).
 pub use abi::NO_SPAN;
+// The process state of the first isolate, for an embedder that hashes before it (`set_arm_init.rs`).
+pub use set_arm_init::prepare_process;

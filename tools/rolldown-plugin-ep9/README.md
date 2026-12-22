@@ -74,7 +74,7 @@ ep9 run --unit-dir dist/.ep9u dist/main.js                  # each chunk runs fr
 ep9 run --load-stats --unit-dir dist/.ep9u dist/main.js     # and prints the counts to stderr
 ```
 
-`ep9` still reads the text of each chunk and compares it with the source hash of the unit. A unit
+`ep9` still reads the text of each chunk and compares it with the source text inside the unit. A unit
 that does not fit (the chunk changed, another `ep9` build, a damaged or a missing file) gives one
 warning line, and that chunk is compiled from its text: the program runs the same. A bad or missing
 `units.json` gives one warning, and every chunk is compiled. `--load-stats` ends with

@@ -215,19 +215,64 @@ pub fn check(bytes: &[u8], host: &HostInfo) -> Outcome {
 
 /// [`check`] with the reason.
 pub fn verdict(bytes: &[u8], host: &HostInfo) -> Verdict {
-    verdict_parts(bytes, host).0
+    match verify(bytes) {
+        Ok((h, sections)) => compare(&h, &sections, host),
+        Err(e) => Verdict::LoadError(e),
+    }
 }
 
-/// [`verdict`], and the header and the section ranges when steps 1 and 2 passed, so a caller
-/// that uses the sections (`bunit::open`) does not hash the unit again.
-pub(crate) fn verdict_parts(
+/// The size of a unit from which on [`with_parts`] hashes it on a second thread: 256 KiB, about
+/// 0.1 ms with the SHA-256 instructions of a CPU, and the start of a thread is less than half of it.
+pub(crate) const HASH_BESIDE: usize = 256 << 10;
+
+/// The verdict of `bytes` on `host`, and what `f` makes of it and of the parts when steps 1 and 2
+/// pass:
+///
+/// ```text
+///  a small unit   step 1 ─► step 2 (the hash) ─► f ─► the answer of f
+///  a big one      step 1 ─┬► step 2, on a second thread ─┬► step 2 failed: its load error, and the
+///                         └► f ──────────────────────────┘  answer of f is dropped; else the answer
+/// ```
+///
+/// So the answer is that of the steps in their order. `f` has no effect but its answer, and it must
+/// take any bytes behind a good section table: it can run on a unit whose hash is wrong. No second
+/// thread (the system gives none): step 2 runs first.
+pub(crate) fn with_parts<T>(
     bytes: &[u8],
     host: &HostInfo,
-) -> (Verdict, Option<(UnitHeader, Sections)>) {
-    match verify(bytes) {
-        Ok((h, sections)) => (compare(&h, &sections, host), Some((h, sections))),
-        Err(e) => (Verdict::LoadError(e), None),
+    f: impl FnOnce(Verdict, &UnitHeader, &Sections) -> T,
+) -> Result<T, BadUnit> {
+    let (h, sections) = layout(bytes)?;
+    let signature = sections.get(SectionKind::Signature);
+    let hash = || content_hash(bytes, signature.clone()) == h.content_hash;
+    let answer = || f(compare(&h, &sections, host), &h, &sections);
+    if bytes.len() < HASH_BESIDE {
+        return if hash() {
+            Ok(answer())
+        } else {
+            Err(BadUnit::Hash)
+        };
     }
+    std::thread::scope(|s| {
+        let beside = std::thread::Builder::new()
+            .name("ep9-unit-hash".into())
+            .stack_size(128 << 10)
+            .spawn_scoped(s, hash);
+        let Ok(beside) = beside else {
+            return if hash() {
+                Ok(answer())
+            } else {
+                Err(BadUnit::Hash)
+            };
+        };
+        let answer = answer();
+        // The hash does not panic; a thread that did gives no hash.
+        if beside.join().unwrap_or(false) {
+            Ok(answer)
+        } else {
+            Err(BadUnit::Hash)
+        }
+    })
 }
 
 /// Where each named section is, indexed by kind id, and the extension sections in table
@@ -245,6 +290,15 @@ impl Sections {
 
 /// Steps 1 and 2.
 fn verify(bytes: &[u8]) -> Result<(UnitHeader, Sections), BadUnit> {
+    let (h, sections) = layout(bytes)?;
+    if content_hash(bytes, sections.get(SectionKind::Signature)) != h.content_hash {
+        return Err(BadUnit::Hash);
+    }
+    Ok((h, sections))
+}
+
+/// Step 1.
+fn layout(bytes: &[u8]) -> Result<(UnitHeader, Sections), BadUnit> {
     let h = UnitHeader::decode(bytes)?;
     if h.total_size != bytes.len() as u64 {
         return Err(BadUnit::TotalSize);
@@ -256,12 +310,8 @@ fn verify(bytes: &[u8]) -> Result<(UnitHeader, Sections), BadUnit> {
         }
     }
     let signed = h.header_flags & header_flags::SIGNED != 0;
-    let signature = sections.get(SectionKind::Signature);
-    if signed != signature.is_some() {
+    if signed != sections.get(SectionKind::Signature).is_some() {
         return Err(BadUnit::Signature);
-    }
-    if content_hash(bytes, signature) != h.content_hash {
-        return Err(BadUnit::Hash);
     }
     Ok((h, sections))
 }

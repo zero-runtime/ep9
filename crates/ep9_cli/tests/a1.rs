@@ -1127,6 +1127,42 @@ fn a_link_out_of_the_unit_folder_is_not_followed() {
     assert_eq!((out.stat("compiles"), out.stat("units")), (0, 4), "{out:?}");
 }
 
+/// A listed name that is a link to a chunk file is a name of that file; the real name comes first.
+#[cfg(unix)]
+#[test]
+fn a_listed_name_can_be_a_link() {
+    use std::os::unix::fs::symlink;
+    let d = app("name-links", &CHUNKS, |_, u| Some(u.encode()));
+    symlink(d.path("dist/a.js"), d.path("dist/z.js")).expect("a link");
+    let json = std::fs::read_to_string(d.path("dist/u/units.json")).expect("read");
+    d.write(
+        "dist/u/units.json",
+        json.replacen("\"file\": \"a.js\"", "\"file\": \"z.js\"", 1),
+    );
+    let out = run_app(&d, &[], "app.js").ok(CHUNKS_OUT);
+    assert!(out.warnings().is_empty(), "{out:?}");
+    assert_eq!((out.stat("compiles"), out.stat("units")), (0, 4), "{out:?}");
+    assert!(out.units().contains(&"load z.js"), "{out:?}");
+    assert!(!out.units().contains(&"load a.js"), "{out:?}");
+}
+
+/// `ep9 run` takes its own JS files from the units in the binary: it compiles only the small texts
+/// around the entry. The program sees the same functions (`toString` reads the text).
+#[test]
+fn the_runtime_compiles_none_of_its_own_files() {
+    let d = app("own-files", &CHUNKS, |_, u| Some(u.encode()));
+    d.write(
+        "dist/own.js",
+        "import { EventEmitter } from 'node:events';\nimport { inspect } from 'node:util';\n\
+         const e = new EventEmitter();\ne.on('x', (v) => print(inspect({ v })));\ne.emit('x', 1);\n\
+         print(String(EventEmitter.prototype.emit).startsWith('function emit'));\n",
+    );
+    let out = ep9_in(&d.0, &["run", "--load-stats", "dist/own.js"], &[]);
+    assert_eq!(out.code, Some(0), "{out:?}");
+    assert!(out.stdout.starts_with("{ v: 1 }\n"), "{out:?}");
+    assert!(out.stat("host-compiles") <= 4, "{out:?}");
+}
+
 /// 2 files with one text: each one is its own module, from its own unit or from one unit.
 #[test]
 fn two_files_with_the_same_text() {
