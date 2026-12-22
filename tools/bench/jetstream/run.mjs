@@ -163,8 +163,13 @@ function runOnce(cfg, name) {
   const line = stdout.split("\n").find((l) => l.startsWith('{"JetStream3.0"'));
   if (!line) return { error: "no JSON result in output", ...extra };
   const tests = JSON.parse(line)["JetStream3.0"].tests;
-  const score = tests[name]?.metrics?.Score?.current?.[0] ?? Object.values(tests)[0]?.metrics?.Score?.current?.[0];
-  return Number.isFinite(score) ? { score, wall, ...extra } : { error: "no score", ...extra };
+  const test = tests[name]?.metrics?.Score?.current ? tests[name] : Object.values(tests)[0];
+  const score = test?.metrics?.Score?.current?.[0];
+  // The times behind the score, in ms (First, Worst, Average): they say which part of a run moved.
+  const parts = Object.fromEntries(
+    Object.entries(test?.tests ?? {}).map(([part, t]) => [part, t?.metrics?.Time?.current?.[0]]),
+  );
+  return Number.isFinite(score) ? { score, wall, parts, ...extra } : { error: "no score", ...extra };
 }
 
 /** ep9-host.mjs flags of a config: "host:--script-mode=strict" -> --script-mode strict. */

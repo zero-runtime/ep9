@@ -52,6 +52,8 @@ test("all samples present: exit 0 and a ratio", { skip }, () => {
   // The ep9 block that cargo xtask m2-exit item 7 reads (this checkout's commit; dirty or not).
   assert.match(out.ep9.commit, /^[0-9a-f]{40}$/);
   assert.equal(typeof out.ep9.dirty, "boolean");
+  // Each run keeps the times behind its score.
+  assert.deepEqual(out.runs.find((r) => r.name === "easy" && r.config === "cand").parts, { First: 25 });
 });
 
 // Review finding: the candidate crashed on "hard" in all reps, and the runner reported
