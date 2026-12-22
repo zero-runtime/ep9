@@ -70,6 +70,15 @@ pub(super) struct Function {
     undo: u32,
 }
 
+/// What [`Names::close_function`] says of the function.
+#[derive(Clone, Copy)]
+pub(super) struct Closed {
+    /// The body reads the function's own `arguments` (never for an arrow function).
+    pub(super) arguments: bool,
+    /// Where the free names of the body end in the list.
+    pub(super) body_free: u32,
+}
+
 pub(super) struct Names<'s> {
     src: &'s [u8],
     /// Open addressing: a name id, or [`NONE`]. The length is a power of 2.
@@ -139,10 +148,9 @@ impl<'s> Names<'s> {
         self.records[id as usize].start = start;
     }
 
-    /// The text range of a name, from one place where the text has it.
-    pub(super) fn range(&self, id: NameId) -> (u32, u32) {
-        let r = &self.records[id as usize];
-        (r.start, r.len)
+    /// The start and the length of each name, from one place where the text has it.
+    pub(super) fn ranges(&self) -> Vec<(u32, u32)> {
+        self.records.iter().map(|r| (r.start, r.len)).collect()
     }
 
     /// The first empty slot for the hash `h` (the table is never full).
@@ -397,27 +405,28 @@ impl<'s> Names<'s> {
     }
 
     /// Closes the function `f`, whose body ends here. `arrow`: `arguments` is a name of the
-    /// scope around. With `free`: the names that the body leaves free go there, each one once.
-    /// The bool: the body reads the function's own `arguments` (never for an arrow).
-    pub(super) fn close_function(
+    /// scope around. With `LIST` the names that the function leaves free go to `free`, each one
+    /// once: first those of the body, up to the length in [`Closed::body_free`].
+    pub(super) fn close_function<const LIST: bool>(
         &mut self,
         f: Function,
         arrow: bool,
-        free: Option<&mut Vec<NameId>>,
-    ) -> Result<bool, Reason> {
+        free: &mut Vec<NameId>,
+    ) -> Result<Closed, Reason> {
         let body = self.scope;
         self.declare_vars(body)?;
         let mut arguments = false;
         let from = body.refs as usize;
         self.count(self.refs.len() - from)?;
-        // The references of the body, in place. With no reference in the parameter list and no
-        // free list to fill (nearly every function) this is the only pass.
-        let one_pass = free.is_none() && body.refs == f.refs;
+        // The references of the body, in place. With no reference in the parameter list (nearly
+        // every function) this is the only pass.
+        let one_pass = body.refs == f.refs;
         let floor = f.around.refs;
         let mut to = from;
-        for i in from..self.refs.len() {
-            let name = self.refs[i];
-            let r = &mut self.records[name as usize];
+        let (refs, records) = (&mut self.refs[..], &mut self.records[..]);
+        for i in from..refs.len() {
+            let name = refs[i];
+            let r = &mut records[name as usize];
             if r.bind >= f.first {
                 continue;
             }
@@ -425,53 +434,56 @@ impl<'s> Names<'s> {
                 arguments = true;
                 continue;
             }
+            if LIST && r.free_in != body.serial {
+                r.free_in = body.serial;
+                free.push(name);
+            }
             if one_pass {
                 let last = r.last as usize;
-                if last < to && r.last >= floor && self.refs[last] == name {
+                if last < to && r.last >= floor && refs[last] == name {
                     continue;
                 }
                 r.last = to as u32;
             }
-            self.refs[to] = name;
+            refs[to] = name;
             to += 1;
         }
         self.refs.truncate(to);
+        let closed = Closed {
+            arguments,
+            body_free: free.len() as u32,
+        };
         if one_pass {
             self.undo_to(f.undo);
             self.scope = f.around;
-            return Ok(arguments);
+            return Ok(closed);
         }
-        if let Some(free) = free {
-            for &name in &self.refs[from..] {
-                let r = &mut self.records[name as usize];
-                if r.free_in != body.serial {
+        self.undo_to(body.undo);
+        // The references of the parameter list see no declaration of the body.
+        self.count(from - f.refs as usize)?;
+        let mut to = f.refs as usize;
+        let (refs, records) = (&mut self.refs[..], &mut self.records[..]);
+        for i in f.refs as usize..refs.len() {
+            let name = refs[i];
+            if i < from {
+                let r = &mut records[name as usize];
+                if r.bind >= f.first || (name == ARGUMENTS && !arrow) {
+                    continue;
+                }
+                if LIST && r.free_in != body.serial {
                     r.free_in = body.serial;
                     free.push(name);
                 }
             }
+            refs[to] = name;
+            to += 1;
         }
-        self.undo_to(body.undo);
-        if body.refs > f.refs {
-            // The references of the parameter list see no declaration of the body.
-            self.count(from - f.refs as usize)?;
-            let mut to = f.refs as usize;
-            for i in f.refs as usize..self.refs.len() {
-                let name = self.refs[i];
-                let bound = i < from
-                    && (self.records[name as usize].bind >= f.first
-                        || (name == ARGUMENTS && !arrow));
-                if !bound {
-                    self.refs[to] = name;
-                    to += 1;
-                }
-            }
-            self.refs.truncate(to);
-        }
+        self.refs.truncate(to);
         self.undo_to(f.undo);
         self.scope = f.around;
         // What is left are references of the scope around, once each.
         self.resolve(f.refs, NONE, f.around.refs)?;
-        Ok(arguments)
+        Ok(closed)
     }
 
     /// The `var` names of the body `s` are bound in all of it.

@@ -747,6 +747,9 @@ pub struct ScopeAnalysis {
     references: Vec<Reference>,
     by_oxc_reference: Vec<u32>,
     by_oxc_scope: Vec<u32>,
+    /// The nodes have the ids of this analysis, not those of oxc (`collect::Builder::new`): the 2
+    /// tables above are empty.
+    own_ids: bool,
     declared_at: Vec<(u32, BindingId)>,
     implicit: Vec<(u32, ImplicitRef, RefId)>,
     function_at: Vec<(u32, FunctionId)>,
@@ -767,6 +770,32 @@ pub(crate) const SYNTHETIC: &str = "#.";
 const NONE: u32 = u32::MAX;
 
 impl ScopeAnalysis {
+    /// Nothing, in the buffers of this analysis: for the next one (`one.rs`).
+    pub(crate) fn cleared(mut self) -> Self {
+        self.names.text.clear();
+        self.names.ends.clear();
+        self.functions.clear();
+        self.scopes.clear();
+        self.bindings.clear();
+        self.references.clear();
+        self.declared_at.clear();
+        self.implicit.clear();
+        self.function_at.clear();
+        self.synthetic_blocks.clear();
+        Self {
+            names: self.names,
+            functions: self.functions,
+            scopes: self.scopes,
+            bindings: self.bindings,
+            references: self.references,
+            declared_at: self.declared_at,
+            implicit: self.implicit,
+            function_at: self.function_at,
+            synthetic_blocks: self.synthetic_blocks,
+            ..Self::default()
+        }
+    }
+
     /// (E9) Sets the private names of the caller's classes (see the field).
     pub(crate) fn set_caller_private(&mut self, names: Vec<(Box<str>, PrivateKind, bool)>) {
         self.caller_private = names;
@@ -888,6 +917,9 @@ impl ScopeAnalysis {
     /// The reference of an `IdentifierReference`, by its oxc reference id.
     #[must_use]
     pub(crate) fn reference(&self, id: oxc_semantic::ReferenceId) -> Option<&Reference> {
+        if self.own_ids {
+            return self.references.get(id.index());
+        }
         match self.by_oxc_reference.get(id.index()) {
             Some(&r) if r != NONE => Some(&self.references[r as usize]),
             _ => None,
@@ -898,6 +930,9 @@ impl ScopeAnalysis {
     /// catch, with, class, static block).
     #[must_use]
     pub(crate) fn scope_for(&self, id: oxc_semantic::ScopeId) -> Option<ScopeId> {
+        if self.own_ids {
+            return Some(ScopeId::of(id.index()));
+        }
         match self.by_oxc_scope.get(id.index()) {
             Some(&s) if s != NONE => Some(ScopeId(s)),
             _ => None,
@@ -971,7 +1006,10 @@ fn analyze_full<'a>(
     eval: Option<EvalKind>,
     skipped: Option<&'a Skipped<'a>>,
 ) -> Result<ScopeAnalysis, CompileError> {
-    let mut builder = collect::Builder::new(fe, cap, skipped);
+    let module = fe.opts.goal() == crate::Goal::Module;
+    let ids = Some(fe.semantic.scoping());
+    let buffers = ScopeAnalysis::default();
+    let mut builder = collect::Builder::new(ids, module, cap, skipped, buffers);
     builder.collect(fe.program);
     if let Some((at, stack_limit)) = builder.too_deep {
         // Review R2 F1: a stop of the layer-1 backstop is StackLimit, as in layer 2 and

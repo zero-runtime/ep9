@@ -36,6 +36,9 @@
 //! again. No function of a lazy unit compiles from a text that was not checked, so neither the
 //! recognizer nor the parse of its first call (`one.rs`) does. Debug builds check again.
 //!
+//! A literal with only the common forms does not need the parser there: [`plain_nesting`] reads it
+//! in one loop. Each other one, and each one with an error, goes to the parser.
+//!
 //! Limits (the result is a SyntaxError in each case, as before):
 //! - After a fatal parse error, oxc gives an empty token list (and an empty AST). Then only
 //!   the parser errors are reported. Before, the regex errors in front of the fatal error
@@ -244,10 +247,192 @@ pub(crate) fn check_one(
     end: u32,
     max_nest: u32,
 ) -> bool {
-    let nest = nesting(&source[start as usize..end as usize]);
-    nest <= max_nest
-        && crate::l1::regex_fits(nest)
-        && check_literal(arena, source, start, end).is_none()
+    let literal = &source[start as usize..end as usize];
+    let plain = plain_nesting(literal);
+    let nest = plain.unwrap_or_else(|| nesting(literal));
+    debug_assert_eq!(nest, nesting(literal), "{literal}");
+    let fits = nest <= max_nest && crate::l1::regex_fits(nest);
+    if fits && plain.is_some() {
+        debug_assert!(check_literal(arena, source, start, end).is_none());
+        return true;
+    }
+    fits && check_literal(arena, source, start, end).is_none()
+}
+
+/// The [`nesting`] of a literal that has no error for sure: ASCII text with no `u` or `v` flag,
+/// and only the forms of this table. `None`: something else, or an error.
+///
+/// | Form | Here |
+/// |---|---|
+/// | A term | A char that is no syntax char, `.`, a class, a group, an escape |
+/// | An escape | `\d \D \w \W \s \S \t \n \r \f \v`, a digit, `\xHH`, `\uHHHH`, punctuation; outside a class `\b \B`, which is no term |
+/// | A group | `(`, `(?:`; `(?=` and `(?!`, which are no terms |
+/// | A quantifier | After a term: `*`, `+`, `?`, `{n}`, `{n,}`, `{n,m}` with n <= m of up to 9 digits; then a `?` |
+/// | A class | Chars and escapes. The ends of a range are chars, in order |
+fn plain_nesting(literal: &str) -> Option<u32> {
+    let close = literal.rfind('/').filter(|&i| i > 0)?;
+    let (pattern, flags) = (
+        &literal.as_bytes()[1..close],
+        &literal.as_bytes()[close + 1..],
+    );
+    let mut seen = 0u32;
+    for flag in flags {
+        let bit = 1 << (flag.checked_sub(b'a')?.min(31));
+        if !b"dgimsy".contains(flag) || seen & bit != 0 {
+            return None;
+        }
+        seen |= bit;
+    }
+    let mut p = Plain { rest: pattern };
+    // One bit for each open group: it is a term.
+    let (mut open, mut groups, mut deepest) = (0u64, 0u32, 0u32);
+    // The last thing is a term with no quantifier.
+    let mut term = false;
+    while let Some(b) = p.next() {
+        term = match b {
+            b'\\' if p.rest.first().is_some_and(|b| matches!(b, b'b' | b'B')) => {
+                p.next();
+                false
+            }
+            b'\\' => {
+                p.escape()?;
+                true
+            }
+            b'[' => {
+                deepest = deepest.max(groups + 1);
+                p.class()?;
+                true
+            }
+            b'(' => {
+                let is_term = match p.rest {
+                    [b'?', b':', ..] => Some(true),
+                    [b'?', b'=' | b'!', ..] => Some(false),
+                    [b'?', ..] => return None,
+                    _ => None,
+                };
+                if is_term.is_some() {
+                    p.rest = &p.rest[2..];
+                }
+                groups += 1;
+                deepest = deepest.max(groups);
+                if groups > u64::BITS {
+                    return None;
+                }
+                open = open << 1 | u64::from(is_term.unwrap_or(true));
+                false
+            }
+            b')' => {
+                groups = groups.checked_sub(1)?;
+                let is_term = open & 1 != 0;
+                open >>= 1;
+                is_term
+            }
+            b'|' | b'^' | b'$' => false,
+            b'*' | b'+' | b'?' | b'{' => {
+                if !term || (b == b'{' && !p.braces()) {
+                    return None;
+                }
+                if p.rest.first() == Some(&b'?') {
+                    p.next();
+                }
+                false
+            }
+            b']' | b'}' => return None,
+            _ => b.is_ascii().then_some(true)?,
+        };
+    }
+    (groups == 0).then_some(deepest)
+}
+
+/// The rest of the pattern of [`plain_nesting`].
+struct Plain<'t> {
+    rest: &'t [u8],
+}
+
+impl Plain<'_> {
+    fn next(&mut self) -> Option<u8> {
+        let (&b, rest) = self.rest.split_first()?;
+        self.rest = rest;
+        Some(b)
+    }
+
+    /// The escape after a `\`: its char, or `Some(None)` for a set of chars or a reference.
+    fn escape(&mut self) -> Option<Option<u32>> {
+        let b = self.next()?;
+        Some(match b {
+            b'd' | b'D' | b'w' | b'W' | b's' | b'S' | b'0'..=b'9' => None,
+            b't' => Some(9),
+            b'n' => Some(10),
+            b'v' => Some(11),
+            b'f' => Some(12),
+            b'r' => Some(13),
+            b'x' => Some(self.hex(2)?),
+            b'u' => Some(self.hex(4)?),
+            _ if b.is_ascii_punctuation() => Some(u32::from(b)),
+            _ => return None,
+        })
+    }
+
+    fn hex(&mut self, digits: usize) -> Option<u32> {
+        let (number, rest) = self.rest.split_at_checked(digits)?;
+        self.rest = rest;
+        number
+            .iter()
+            .try_fold(0, |n, &b| Some(n * 16 + char::from(b).to_digit(16)?))
+    }
+
+    /// The class after its `[`.
+    fn class(&mut self) -> Option<()> {
+        if self.rest.first() == Some(&b'^') {
+            self.next();
+        }
+        loop {
+            let from = match self.next()? {
+                b']' => return Some(()),
+                b => self.class_char(b)?,
+            };
+            if let [b'-', to, ..] = *self.rest
+                && to != b']'
+            {
+                self.rest = &self.rest[2..];
+                if from? > self.class_char(to)?? {
+                    return None;
+                }
+            }
+        }
+    }
+
+    fn class_char(&mut self, b: u8) -> Option<Option<u32>> {
+        match b {
+            // In a class a digit is a char.
+            b'\\' if self.rest.first()?.is_ascii_digit() => None,
+            b'\\' => self.escape(),
+            _ => b.is_ascii().then_some(Some(u32::from(b))),
+        }
+    }
+
+    /// The rest of a quantifier after its `{`.
+    fn braces(&mut self) -> bool {
+        let Some(least) = self.number() else {
+            return false;
+        };
+        let most = match self.next() {
+            Some(b'}') => return true,
+            Some(b',') => self.number(),
+            _ => return false,
+        };
+        self.next() == Some(b'}') && most.is_none_or(|most| least <= most)
+    }
+
+    fn number(&mut self) -> Option<u32> {
+        let digits = self.rest.iter().take_while(|b| b.is_ascii_digit()).count();
+        if digits == 0 || digits > 9 {
+            return None;
+        }
+        let (number, rest) = self.rest.split_at(digits);
+        self.rest = rest;
+        Some(number.iter().fold(0, |n, b| n * 10 + u32::from(b - b'0')))
+    }
 }
 
 /// The deepest group and class nesting of the regex literal `/pattern/flags`: the levels that
@@ -604,6 +789,109 @@ mod tests {
         ] {
             assert_eq!(nesting(literal), levels, "{literal}");
         }
+    }
+
+    fn has_error(literal: &str) -> bool {
+        let end = literal.len() as u32;
+        check_literal(&Allocator::default(), literal, 0, end).is_some()
+    }
+
+    #[test]
+    fn the_plain_forms_need_no_parser() {
+        for (literal, nest) in [
+            ("/a/", 0),
+            ("/^\\s*(?:a|b+?)$/gi", 1),
+            ("/[^a-z\\d_-]/", 1),
+            ("/([\\]\\/[]{2,3}?)(?=x)/m", 2),
+            ("/[--a][a-][-a]/", 1),
+            ("/\\bfoo\\B.\\1\\0/s", 0),
+            ("/\\x41{3}\\u0041{3,}/", 0),
+            ("/[\\x41-\\u005a]|/dy", 1),
+            ("/(?!a)|()/", 1),
+        ] {
+            assert_eq!(plain_nesting(literal), Some(nest), "{literal}");
+            assert_eq!(nesting(literal), nest, "{literal}");
+            assert!(!has_error(literal), "{literal}");
+        }
+        // Each way to the parser, for a literal with no error and for one with an error.
+        for (literal, error) in [
+            ("/a/u", false),
+            ("/a/gg", true),
+            ("/a/x", true),
+            ("/caf\u{e9}/", false),
+            ("/[\u{e9}]/", false),
+            ("/\\cA/", false),
+            ("/\\k<a>/", false),
+            ("/(?<a>x)\\k<b>/", true),
+            ("/[\\b]/", false),
+            ("/[\\0-1]/", false),
+            ("/[\\d-z]/", false),
+            ("/[z-a]/", true),
+            ("/[z-\\x41]/", true),
+            ("/\\u{61}/", false),
+            ("/\\u41/", false),
+            ("/\\x4/", false),
+            ("/(?<a>x)/", false),
+            ("/(?i:x)/", false),
+            ("/(?=a)*/", false),
+            ("/(?<=a)*/", true),
+            ("/*a/", true),
+            ("/a**/", true),
+            ("/^*/", true),
+            ("/\\b+/", true),
+            ("/a|+/", true),
+            ("/(+)/", true),
+            ("/a{2,1}/", true),
+            ("/a{0123456789}/", false),
+            ("/a{,3}/", false),
+            ("/a{/", false),
+            ("/{1}/", true),
+            ("/a}/", false),
+            ("/a]/", false),
+            ("/(a/", true),
+            ("/a)/", true),
+        ] {
+            assert_eq!(plain_nesting(literal), None, "{literal}");
+            assert_eq!(has_error(literal), error, "{literal}");
+        }
+        let deep = |n: usize| format!("/{}{}/", "(".repeat(n), ")".repeat(n));
+        assert_eq!(plain_nesting(&deep(64)), Some(64));
+        assert_eq!(plain_nesting(&deep(65)), None);
+    }
+
+    /// Every short pattern of these pieces: a plain one has no error.
+    #[test]
+    fn a_plain_literal_has_no_error() {
+        const PIECES: [&str; 22] = [
+            "a", "z", "-", "[", "]", "^", "(", ")", "?", ":", "=", "!", "*", "{", "}", "1", ",",
+            "\\", "\\d", "\\b", "|", "\\x41",
+        ];
+        let n = PIECES.len();
+        let mut plain = 0;
+        let mut check = |ids: &[usize]| {
+            let pattern: String = ids.iter().map(|&i| PIECES[i]).collect();
+            // The lexer ends a literal at the first `/` that is no part of an escape or a class.
+            let literal = format!("/{pattern}/");
+            if let Some(nest) = plain_nesting(&literal) {
+                assert!(!has_error(&literal), "{literal}");
+                assert_eq!(nest, nesting(&literal), "{literal}");
+                plain += 1;
+            }
+        };
+        for i in 0..n * n * n {
+            check(&[i / n / n, i / n % n, i % n]);
+        }
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        for _ in 0..4_000 {
+            let ids: [usize; 9] = std::array::from_fn(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                (seed >> 32) as usize % n
+            });
+            check(&ids);
+        }
+        assert!(plain > 1_000, "{plain}");
     }
 
     /// The RegExpLiteral spans of the AST.
