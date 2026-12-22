@@ -77,7 +77,8 @@ pub(crate) fn class_fields_initializer(cx: &Cx, constructor: u64) -> Option<u64>
         return None;
     }
     let key = symbol::class_fields_key(cx.rt());
-    props::own_get(constructor, key).map(|(f, _)| f)
+    // A private name is a symbol: it compares by bits, so the shape lookup cache keeps the answer.
+    props::own_get_with(cx.rt(), constructor, key, crate::key::Probe::Bits).map(|(f, _)| f)
 }
 
 /// `RunClassFieldsInitializer(constructor, receiver)` (runtime id 25): InitializeInstanceElements

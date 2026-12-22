@@ -1,0 +1,43 @@
+t set true u
+1
+2
+u
+u
+u
+from Object.prototype
+u
+true
+false
+back
+base
+base 2
+back
+base 2
+back
+TypeError: '7' returned for property 'get' of object '#<Object>' is not a function
+TypeError: '#<Object>' returned for property 'get' of object '#<Object>' is not a function
+1 2 3 3
+back
+up undefined
+up 2
+undefined
+big set
+big 2
+big 2
+undefined
+one a two a
+patched patched
+plain reflect true
+end get,get,get
+1
+TypeError: Cannot perform 'get' on a proxy that has been revoked TypeError: Cannot perform 'has' on a proxy that has been revoked
+apply 1 RangeError: trap apply true
+construct object RangeError: trap construct true
+deleteProperty true RangeError: trap deleteProperty true
+ownKeys 0 RangeError: trap ownKeys true
+getOwnPropertyDescriptor object RangeError: trap getOwnPropertyDescriptor true
+defineProperty true RangeError: trap defineProperty true
+getPrototypeOf true RangeError: trap getPrototypeOf true
+setPrototypeOf true RangeError: trap setPrototypeOf true
+isExtensible true RangeError: trap isExtensible true
+preventExtensions Error: not run RangeError: trap preventExtensions true

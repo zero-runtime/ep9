@@ -11,7 +11,7 @@ use std::hint::black_box;
 
 use ep9_heap::CellPtr;
 
-use super::{config, isolate, on_big_stack};
+use super::{Asm, config, ic, isolate, meta, on_big_stack, unit};
 use crate::frame::{UNDEFINED, int32_bits, int32_of};
 use crate::interp::Cx as VmCx;
 use crate::isolate::IsolateConfig;
@@ -500,5 +500,93 @@ fn many_properties_deleted_in_random_order() {
         assert_eq!(state(o), (1024, 20, 20, 2048));
         assert_eq!(keys(o), names("r", 0..20));
         assert_eq!(own(rt, o, "q0"), None);
+    });
+}
+
+// ---- the front of a miss (DICT-FRONT, `interp/slow/property.rs`): no work is done twice --------
+
+/// The searches of a dictionary-mode table that `f` makes.
+fn finds(f: impl FnOnce()) -> u32 {
+    let before = props::DICT_FINDS.with(|c| c.get());
+    f();
+    props::DICT_FINDS.with(|c| c.get()) - before
+}
+
+/// The lookups in shapes (the shape lookup cache) that `f` makes.
+fn lookups(f: impl FnOnce()) -> u64 {
+    use crate::shape_cache::stats::{ABSENT, FOUND, MISS, get};
+    let n = || get(FOUND) + get(ABSENT) + get(MISS);
+    let before = n();
+    f();
+    n() - before
+}
+
+/// `o.x = v` that adds `x` to a dictionary-mode object, at a site that has the `SLOW` case: as
+/// many searches of the table as the generic store makes, and the same result.
+#[test]
+fn a_new_key_at_a_warm_site_is_searched_as_often_as_by_the_generic_store() {
+    ic::each(|c| {
+        let mut t = ic::T::new(c, &[ic::Site::Set("x", true)]);
+        let proto = ic::object_prototype(t.rt());
+        let o = ic::object_with(t.rt(), proto, &[("a", int(1)), ("b", int(2))]);
+        props::to_dictionary(t.rt(), o);
+        for i in 0..3 {
+            t.ok(0, o, int(i));
+            assert!(del(t.rt(), o, "x"));
+        }
+        let key = k(t.rt(), "x");
+        let generic = finds(|| {
+            property::set(&mut t.iso.cx, o, key, int(7), true).unwrap();
+        });
+        assert_eq!(own(t.rt(), o, "x"), Some(int(7)));
+        assert!(del(t.rt(), o, "x"));
+        let site = finds(|| {
+            t.ok(0, o, int(8));
+        });
+        assert_eq!(own(t.rt(), o, "x"), Some(int(8)));
+        assert_eq!(keys(o), ["a", "b", "x"]);
+        assert!(
+            site <= generic,
+            "{site} searches, the generic store {generic}"
+        );
+    });
+}
+
+/// `a[k]` with a string `k`: `length` and an element of an Array need no lookup in its shape
+/// (nor in the shape of a prototype); a method takes one per object of the walk.
+#[test]
+fn a_string_index_of_an_array_needs_no_shape_lookup() {
+    fn load() -> ep9_bytecode::VerifiedUnit {
+        let mut s = Asm::script(0);
+        let f = s.b.function_constant(ep9_bytecode::FunctionId(1));
+        s.b.create_closure(f, s.closure, 0);
+        s.sta_global("f0");
+        s.b.lda_undefined().return_();
+        let mut g = Asm::new(meta("f0", 2, 0, 0, 0));
+        let (o, key) = (g.b.parameter(0), g.b.parameter(1));
+        g.b.ldar(key).get_keyed_property(o, g.keyed).return_();
+        unit("", vec![s.finish(), g.finish()])
+    }
+    ic::each(|c| {
+        let mut t = ic::T { iso: isolate(c) };
+        t.iso
+            .with_cx_checkpoint(|cx| cx.run_script(load(), "load.js").map(|_| ()))
+            .unwrap();
+        let a = object::new_array(t.rt(), 0);
+        for i in 0..3 {
+            assert!(object::array_set(t.rt(), a, i, int(10 + i as i32)));
+        }
+        let (length, one, nine) = (k(t.rt(), "length"), k(t.rt(), "1"), k(t.rt(), "9"));
+        for _ in 0..3 {
+            t.ok(0, a, one);
+        }
+        for (key, want) in [(length, int(3)), (one, int(11))] {
+            let n = lookups(|| assert_eq!(t.ok(0, a, key), want));
+            assert_eq!(n, 0, "lookups for a key that the Array answers");
+        }
+        assert_eq!(t.ok(0, a, nine), UNDEFINED);
+        let at = k(t.rt(), "at");
+        put(t.rt(), a, "at", int(5));
+        assert_eq!(lookups(|| assert_eq!(t.ok(0, a, at), int(5))), 1);
     });
 }

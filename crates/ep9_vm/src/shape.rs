@@ -74,8 +74,8 @@
 //!   object ([`note_change`]: a named property or an element that appears or goes away, new
 //!   attributes, `[[SetPrototypeOf]]`, PreventExtensions, dictionary mode) invalidates its
 //!   validity cell and the cells of every prototype below it (`validity.rs`, H16 K5), and
-//!   bumps [`ShapeState::proto_epoch`] (kept for the debug cross-check of the IC hit paths,
-//!   plan v9 §3.3 and V9-A25). A value store does neither.
+//!   bumps [`ShapeState::proto_epoch`] (read by the trap table of `proxy.rs`, and by the debug
+//!   cross-check of the IC hit paths, plan v9 §3.3 and V9-A25). A value store does neither.
 //! - The first array-index own property on a prototype-mode object (or an object with one, or
 //!   a routed object, becoming a prototype) pops the static fuse "no-elements prototypes" in
 //!   every realm ([`note_proto_index_key`]; `fuse::NO_ELEMENTS_PROTOTYPES`): while it is intact
@@ -90,8 +90,8 @@
 //! | [`init`] | `Runtime::new` | register the ShapeState root range and make the null PROTO_INFO and its validity cell |
 //!
 //! Since M4-P1 no IC hit path compares [`ShapeState::proto_epoch`] (the validity cells do);
-//! only the debug cross-check of `ic.rs` reads it, from the runtime (M5-P0 removed
-//! `Cx::proto_epoch`).
+//! the debug cross-check of `ic.rs` and, in every build, the trap table of `proxy.rs`
+//! (TRAP-CACHE) read it, from the runtime (M5-P0 removed `Cx::proto_epoch`).
 
 use core::cell::Cell;
 use core::ptr::NonNull;
@@ -273,16 +273,16 @@ mod root {
 /// The last value of [`ShapeState::proto_epoch`]: it stays there (it never wraps;
 /// W4-P3FIX-EPOCH-SAT). Since M4-P1 no IC case compares the epoch (the validity cells of
 /// `validity.rs` guard them, H16 K5), so a saturated epoch changes no IC result; the debug
-/// cross-check of `ic.rs` then checks every hit.
-#[cfg_attr(not(debug_assertions), allow(dead_code))]
+/// cross-check of `ic.rs` then checks every hit, and the trap table of `proxy.rs` gives no
+/// "no trap" answer.
 pub(crate) const EPOCH_SATURATED: u32 = u32::MAX;
 
 /// Per-isolate shape state (a `Runtime` field).
 #[derive(Debug)]
 pub(crate) struct ShapeState {
     /// Bumped on every structural change of a prototype (OM-8), up to [`EPOCH_SATURATED`].
-    /// No IC hit path compares it since M4-P1 (validity cells); the debug cross-check of the
-    /// hit paths reads it (plan v9 V9-A25, R1), and tests do.
+    /// No IC hit path compares it since M4-P1 (validity cells). Its readers: the trap table of
+    /// `proxy.rs`, in every build; the debug cross-check (plan v9 V9-A25, R1); tests.
     pub proto_epoch: Cell<u32>,
     // No `proto_index` flag since M6-P2 FUSE-PI (H31-Q5): the sticky flag of M3-M5 is the
     // static fuse "no-elements prototypes" (`fuse::NO_ELEMENTS_PROTOTYPES`). It is popped
@@ -1473,8 +1473,8 @@ pub(crate) fn is_prototype_object(o: u64) -> bool {
 /// Records a structural change of `o` (add, delete, attribute change, `[[SetPrototypeOf]]`,
 /// dictionary mode, PreventExtensions). If `o` is a prototype (OM-8): invalidates its
 /// validity cell and the cells of every prototype below it (`validity::invalidate`, H16 K5),
-/// and bumps the epoch, which saturates at [`EPOCH_SATURATED`] (W4-P3FIX-EPOCH-SAT; only the
-/// debug cross-check of the IC hit paths reads it). A prototype always has a unique shape
+/// and bumps the epoch, which saturates at [`EPOCH_SATURATED`] (W4-P3FIX-EPOCH-SAT; the trap
+/// table of `proxy.rs` depends on it in every build). A prototype always has a unique shape
 /// with its PROTO_INFO (prototype mode keeps it on every change). Not a GC point.
 #[inline]
 pub(crate) fn note_change(rt: &Runtime, o: u64) {

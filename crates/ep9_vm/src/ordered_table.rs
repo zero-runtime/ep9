@@ -50,10 +50,13 @@
 //! No Rust `Vec`/`Box` holds Values across a GC point here (plan §1 rule 8): the table is a
 //! heap cell.
 
+use core::sync::atomic::{AtomicU32, Ordering};
+
 use ep9_heap::{CellKind, CellPtr, CellSize, Heap, Tracer};
 use ep9_value::Value;
 
 use crate::frame::{HOLE, UNDEFINED, int32_bits};
+use crate::key::Probe;
 use crate::kinds::{self as kind, is_object, is_string, is_symbol};
 use crate::object::{self, cell, init, rd, rd_i32, trace_from_8, wr};
 use crate::props;
@@ -293,7 +296,31 @@ fn same_key(a: u64, b: u64) -> bool {
 /// bucket. The key keeps the buckets unknown to JS (R20 §7). Equal keys (normalized) have
 /// equal bits, so they get equal hashes.
 pub(crate) fn mix(x: u64) -> u32 {
-    string::sip13_word(x) as u32
+    match val(x).as_int32() {
+        Some(i) if (0..SMALL_INTS as i32).contains(&i) => small_int_hash(i as usize, x),
+        _ => string::sip13_word(x) as u32,
+    }
+}
+
+/// The int32 keys `0..SMALL_INTS` keep their hash (INT-HASH): line numbers, ids and counters are
+/// the common number keys of a Map or a Set, and the SipHash rounds were about a fifth of the time
+/// of a lookup with such a key (a profile of the JetStream row Basic).
+const SMALL_INTS: usize = 4096;
+
+/// [`mix`] of the int32 key `i` below [`SMALL_INTS`] with the Value bits `x`: read from a table
+/// of the process (the hash key is one per process too), filled at the first use of each `i`. The
+/// answer is the SipHash value in every case: 0 marks an empty place, and a key whose hash is 0
+/// is computed each time. A race stores the same word twice.
+#[inline(always)]
+fn small_int_hash(i: usize, x: u64) -> u32 {
+    static HASHES: [AtomicU32; SMALL_INTS] = [const { AtomicU32::new(0) }; SMALL_INTS];
+    let h = HASHES[i].load(Ordering::Relaxed);
+    if h != 0 {
+        return h;
+    }
+    let h = string::sip13_word(x) as u32;
+    HASHES[i].store(h, Ordering::Relaxed);
+    h
 }
 
 /// The private name under which an object keeps its identity hash (H12-Q1): one per isolate
@@ -319,7 +346,7 @@ fn has_hash(o: u64) -> bool {
 pub(crate) fn identity_hash(rt: &Runtime, o: u64, create: bool) -> Option<u32> {
     debug_assert!(is_object(o));
     if has_hash(o)
-        && let Some((h, _)) = props::own_get(o, hash_key(rt))
+        && let Some((h, _)) = props::own_get_with(rt, o, hash_key(rt), Probe::Bits)
     {
         return val(h).as_int32().map(|h| h as u32);
     }
@@ -339,8 +366,11 @@ pub(crate) fn identity_hash(rt: &Runtime, o: u64, create: bool) -> Option<u32> {
 /// The hash of the normalized key `k`; an object without an identity hash gets one only if
 /// `create` (else `None`: it is not a key of any table). GC point only for a new identity
 /// hash.
+#[inline]
 fn hash_of(rt: &Runtime, k: u64, create: bool) -> Option<u32> {
-    if is_string(k) {
+    if !kind::is_cell_bits(k) {
+        Some(mix(k))
+    } else if is_string(k) {
         Some(string::hash(k))
     } else if is_symbol(k) {
         Some(symbol::hash(k))
@@ -361,15 +391,46 @@ fn stored_hash(rt: &Runtime, k: u64) -> u32 {
 
 // ---- lookups -------------------------------------------------------------------------------
 
-/// The entry of the normalized key `k` with hash `h` in the table cell `c`, if any.
+/// The entry of the normalized key `k` with hash `h` in the table cell `c`, if any. Not a GC
+/// point.
+///
+/// | Key | Compare |
+/// |---|---|
+/// | a number, another immediate, an object, a symbol | the bits ([`same_key`] of these is `==`: a stored string or BigInt is another cell) |
+/// | a string | the bits, else the text unless both are atoms ([`same_key`], with `k` classified once) |
+/// | a BigInt | [`same_key`] (the value) |
+#[inline]
 fn find(c: CellPtr, k: u64, h: u32) -> Option<usize> {
-    let mut i = rd_i32(c, bucket(c, h));
+    if is_string(k) {
+        let atom = string::is_atom(k);
+        find_by(c, h, |stored| {
+            stored == k
+                || (is_string(stored)
+                    && !(atom && string::is_atom(stored))
+                    && string::equals(stored, k))
+        })
+    } else if kind::is_bigint(k) {
+        find_by(c, h, |stored| same_key(stored, k))
+    } else {
+        find_by(c, h, |stored| stored == k)
+    }
+}
+
+/// The chain walk of [`find`]: the first entry of the bucket of `h` whose key `eq` takes. The
+/// geometry of the table is read once.
+#[inline(always)]
+fn find_by(c: CellPtr, h: u32, eq: impl Fn(u64) -> bool) -> Option<usize> {
+    let buckets = field(c, otf::BUCKETS);
+    let stride = 8 * field(c, otf::WIDTH);
+    let first = otf::DATA + 8 * buckets;
+    let mut i = rd_i32(c, otf::DATA + 8 * (h as usize & (buckets - 1)));
     while i >= 0 {
-        let e = entry(c, i as usize);
-        if same_key(rd(c, e), k) {
+        let e = first + i as usize * stride;
+        debug_assert!(e == entry(c, i as usize) && e + stride - 8 == chain(c, e));
+        if eq(rd(c, e)) {
             return Some(i as usize);
         }
-        i = rd_i32(c, chain(c, e));
+        i = rd_i32(c, e + stride - 8);
     }
     None
 }

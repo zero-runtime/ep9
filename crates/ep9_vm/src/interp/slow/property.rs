@@ -9,6 +9,20 @@
 //!                                                              ic::store_global; miss: load_global,
 //!                                                              store_global
 //! ```
+//!
+//! The front of a miss (DICT-FRONT), before the frame record and the IC work:
+//!
+//! ```text
+//!  get_named        a dictionary-mode receiver whose case the slot has (SLOW)   the walk over the
+//!  prop GetKeyed    any object, a key that is an atom or a symbol               stored properties
+//!                     (an Array: `length` and a dense element first, property::array_own)
+//!                     a data property, or none ─► the value                     (property::stored_get)
+//!                     an accessor ─► enter, the getter
+//!                     anything the storage does not tell ─► the path as before
+//!  set_named_miss   0x24 on such a dictionary-mode receiver: its own writable data property,
+//!                   or its own accessor with a setter (props::dictionary_store); a new key goes
+//!                   on at the prototype (property::set_absent)
+//! ```
 
 use crate::accessor;
 use crate::conv::{self, Res, describe};
@@ -19,10 +33,13 @@ use crate::frame::{HOLE, NULL, UNDEFINED};
 use crate::ic;
 use crate::interp::Cx;
 use crate::key;
+use crate::kinds::is_symbol;
 use crate::object::{self, attr, is_object, own_get};
 use crate::property;
 use crate::props;
 use crate::runtime::{ErrorKind, Root};
+use crate::shape;
+use crate::string;
 use crate::symbol;
 
 use super::{NameMsg, enter, info, ret, strict, throw_name_now};
@@ -298,9 +315,20 @@ pub(crate) fn prop(
     k: u64,
     v: u64,
 ) -> u64 {
-    enter(cx, fp, pc);
     // A private name (`#x`, symbol.rs) goes to the private paths (C7).
     let private = symbol::is_private_key(k);
+    if op == PropOp::GetKeyed && !private && is_object(o) && (is_symbol(k) || string::is_atom(k)) {
+        // The storage has no `length` and no element: an Array gives them before the walk.
+        if object::is_array(o)
+            && let Some(x) = property::array_own(cx.rt(), o, k)
+        {
+            return x;
+        }
+        if let Some(hit) = property::stored_get(cx.rt(), o, k) {
+            return stored_value(cx, fp, pc, o, hit);
+        }
+    }
+    enter(cx, fp, pc);
     let r = match op {
         PropOp::GetKeyed if private => super::private::keyed_get(cx, o, k),
         PropOp::GetKeyed => property::get_keyed(cx, o, k),
@@ -337,19 +365,23 @@ pub(crate) fn get_named(
     key: u64,
     slot: u32,
 ) -> u64 {
-    enter(cx, fp, pc);
     let rt = cx.rt();
     let vector = feedback::vector(info(fp));
-    // A megamorphic slot: the stub cache first (M4-P3 IC2, stub_cache.rs).
-    if let Some(r) = vector.and_then(|v| ic::mega_load(rt, v, slot, o, key)) {
-        return ret(Ok(r));
+    if dictionary_case_known(vector, slot, o) {
+        return get_named_dictionary(cx, fp, pc, o, key);
     }
-    // A GETTER or PROTO_DICT_LOAD case (M6-P1 ACCIC): no lookup and no chain walk.
+    enter(cx, fp, pc);
+    // A GETTER or PROTO_DICT_LOAD case (M6-P1 ACCIC): no lookup and no chain walk. A
+    // megamorphic slot has none, so the order of the two tests does not matter.
     // GC point (a getter runs JS): the pair and `o` live in Rust locals.
     match vector.and_then(|v| ic::cold_load(rt, v, slot, o, key)) {
         Some(ic::ColdLoad::Value(x)) => return ret(Ok(x)),
         Some(ic::ColdLoad::Getter(pair)) => return ret(accessor::call_getter(cx, pair, o)),
         None => {}
+    }
+    // A megamorphic slot: the stub cache (M4-P3 IC2, stub_cache.rs).
+    if let Some(r) = vector.and_then(|v| ic::mega_load(rt, v, slot, o, key)) {
+        return ret(Ok(r));
     }
     let case = vector
         .filter(|&v| !ic::skip_miss(v, slot, o))
@@ -362,6 +394,18 @@ pub(crate) fn get_named(
         ic::record(rt, v, slot, c);
     }
     ret(r)
+}
+
+/// [`get_named`] of a dictionary-mode receiver whose case the slot has ([`dictionary_case_known`]):
+/// the walk over the stored properties, or `[[Get]]` if they do not tell. No case to compute or
+/// to record: a dictionary-mode receiver has only `SLOW`. GC point.
+#[inline(never)]
+fn get_named_dictionary(cx: &mut Cx, fp: *mut u64, pc: *const u8, o: u64, key: u64) -> u64 {
+    if let Some(hit) = property::stored_get(cx.rt(), o, key) {
+        return stored_value(cx, fp, pc, o, hit);
+    }
+    enter(cx, fp, pc);
+    ret(property::get(cx, o, key))
 }
 
 /// `GetNamedPropertyFromSuper` (0x22) after an IC miss: `super[key]` with the home object
@@ -439,11 +483,12 @@ pub(crate) fn set_named(
     set_named_miss(cx, fp, pc, o, key, v, slot, define)
 }
 
-/// The runtime call of [`set_named`]: the stub cache entry of a megamorphic site again
+/// The runtime call of [`set_named`]: the own property of a dictionary-mode receiver
+/// (DICT-FRONT); then a SETTER case; then the stub cache entry of a megamorphic site again
 /// (`ic::mega_store`), or the add with growth of a monomorphic or polymorphic `ADD` case
 /// (`ic::grow_store`; M8-P0 TS-STORE: an add that needs a larger SLOTS cell grows it here,
-/// after the frame record, instead of the generic store); then a SETTER case, else the
-/// generic store and the IC update. GC point.
+/// after the frame record, instead of the generic store); else the generic store and the IC
+/// update. GC point.
 #[cold]
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
@@ -457,18 +502,31 @@ fn set_named_miss(
     slot: u32,
     define: bool,
 ) -> u64 {
-    enter(cx, fp, pc);
     let rt = cx.rt();
     let vector = feedback::vector(info(fp));
-    if vector.is_some_and(|vec| {
-        ic::mega_store(rt, vec, slot, o, key, v, define)
-            || ic::grow_store(rt, vec, slot, o, key, v, define)
-    }) {
-        return ret(Ok(v));
+    if !define && dictionary_case_known(vector, slot, o) {
+        match props::dictionary_store(rt, o, key, v) {
+            props::DictStore::Done => return v,
+            props::DictStore::Accessor(pair) if accessor::setter(pair) != UNDEFINED => {
+                enter(cx, fp, pc);
+                // GC point (the setter runs JS): `o` and `v` live in Rust locals.
+                return ret(accessor::call_setter(cx, pair, o, v).map(|_| v));
+            }
+            props::DictStore::Absent
+                if !property::may_be_exotic(rt, crate::kinds::cell_kind(o), o, key) =>
+            {
+                enter(cx, fp, pc);
+                // GC point (a setter on the chain, a larger table): `o` and `v` as above.
+                return ret(property::set_absent(cx, o, key, v, strict(fp)).map(|()| v));
+            }
+            _ => {}
+        }
     }
+    enter(cx, fp, pc);
     // A SETTER case of a 0x24 store (M6-P1 ACCIC): the setter runs with no lookup and no
     // chain walk. A pair with no setter takes the generic store, which fails; its case is
-    // known, so no case is computed again.
+    // known, so no case is computed again. A slot has one case for a shape and a megamorphic
+    // slot has no SETTER case, so this test and the next one never both answer.
     let known = !define
         && match vector.and_then(|vec| ic::cold_setter(rt, vec, slot, o, key)) {
             Some(pair) if accessor::setter(pair) != UNDEFINED => {
@@ -477,6 +535,12 @@ fn set_named_miss(
             Some(_) => true,
             None => false,
         };
+    if vector.is_some_and(|vec| {
+        ic::mega_store(rt, vec, slot, o, key, v, define)
+            || ic::grow_store(rt, vec, slot, o, key, v, define)
+    }) {
+        return ret(Ok(v));
+    }
     let pre = vector
         .filter(|&vec| !known && !ic::skip_miss(vec, slot, o))
         .and_then(|_| ic::store_pre(rt, o, key, define));
@@ -497,6 +561,38 @@ fn set_named_miss(
     }
     core::hint::black_box(&pre);
     ret(r.map(|()| v))
+}
+
+/// True if `o` is an object in dictionary mode and slot `slot` of the feedback vector has the
+/// case of its shape, which is `SLOW` (DICT-FRONT): the miss path has nothing to record. With no
+/// vector it never has. So a caller that answers from the storage leaves the slot as the miss
+/// path would. A megamorphic slot keeps no such case: it takes the miss path, which probes the
+/// stub cache. False for the kinds whose hooks answer keys (`exotic::is_hooked`), and for an
+/// Array: its `length` has a case in dictionary mode too. Not a GC point.
+#[inline(always)]
+fn dictionary_case_known(vector: Option<u64>, slot: u32, o: u64) -> bool {
+    if !is_object(o) {
+        return false;
+    }
+    let s = shape::shape_of(o);
+    if !shape::is_dictionary(s) {
+        return false;
+    }
+    let kind = crate::kinds::cell_kind(o);
+    kind != crate::kinds::ARRAY.get()
+        && !exotic::is_hooked(kind)
+        && vector.is_none_or(|v| ic::find_raw(v, slot, s).is_some())
+}
+
+/// The result of a load whose property `property::stored_get` found: the value, or the
+/// getter's result with `o` as `this`. GC point for an accessor (the getter runs JS).
+#[inline(always)]
+fn stored_value(cx: &mut Cx, fp: *mut u64, pc: *const u8, o: u64, (v, attrs): (u64, i32)) -> u64 {
+    if attrs & attr::ACCESSOR == 0 {
+        return v;
+    }
+    enter(cx, fp, pc);
+    ret(accessor::call_getter(cx, v, o))
 }
 
 pub(super) fn define_checked(cx: &mut Cx, o: u64, k: u64, v: u64, keyed: bool) -> Res<()> {

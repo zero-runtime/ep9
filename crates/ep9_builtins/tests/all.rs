@@ -70,6 +70,8 @@ mod module_source;
 mod number;
 #[path = "object.rs"]
 mod object;
+#[path = "object_fronts.rs"]
+mod object_fronts;
 #[path = "presets_object_model.rs"]
 mod presets_object_model;
 #[path = "primitive_wrappers.rs"]
