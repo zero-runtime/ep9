@@ -425,7 +425,7 @@ pub(crate) use skip_exit;
 /// tests again and stores them (`profile::record`), so every slot gets the same bits as
 /// `profile::record_pair` gives (FACT_SCHEMA 2). A pair with no nullish side (none from
 /// `TestEqual` today) takes [`record_pair_next`]. The other opcodes keep the plain tail call:
-/// `TestEqualStrict` gives pairs of any classes, too much code for a fast handler.
+/// `TestEqualStrict` gives pairs of 2 classes (`ops::cell_pair_flow` has the others): too much code.
 macro_rules! record_pair_exit {
     (return, ics_only, $name:ident, $st:ident, $p:ident) => {{
         let _ = $p;
@@ -681,6 +681,10 @@ macro_rules! record_pair_next_fn {
             let st = unsafe { crate::interp::St::new(cx, next, fp, acc, next) };
             $crate::profile::record_pair(&st, $crate::profile::Pair::new(slot, l, r));
             let crate::interp::St { cx, fp, acc, .. } = st;
+            if const { looks_ahead(opcode_of(OP)) } {
+                // `next` follows the test `OP`, whose boolean is `acc`.
+                branch_ahead!(return, cx, next, fp, acc);
+            }
             // SAFETY: `next` is an instruction start of verified code.
             let h = cx.table[unsafe { *next } as usize];
             // SAFETY: the table holds handlers of the sibling expansion; the state is valid.
@@ -738,6 +742,10 @@ macro_rules! skip_next_fn {
             // SAFETY: caller contract: the next instruction starts `one_byte_len` of the
             // opcode `OP` bytes after `pc`.
             let next = unsafe { pc.add(const { one_byte_len(opcode_of(OP)) }) };
+            if const { looks_ahead(opcode_of(OP)) } {
+                // `next` follows the test `OP`, whose boolean is `acc`.
+                branch_ahead!(return, cx, next, fp, acc);
+            }
             // SAFETY: `next` is an instruction start of verified code.
             let h = cx.table[unsafe { *next } as usize];
             // SAFETY: the table holds handlers of the sibling expansion; the state is valid.
@@ -935,6 +943,7 @@ macro_rules! expand_threaded {
                     }
                 });
                 let St { cx, fp, acc, .. } = st;
+                $crate::interp::dsl::branch_ahead_of!($tail, $name, cx, next, fp, acc);
                 let to = $crate::interp::dsl::dispatch_pc_of!($name, next);
                 // SAFETY: `to` is an instruction start of verified code or a VM stub.
                 let h = cx.table[unsafe { *to } as usize];
@@ -2408,4 +2417,210 @@ pub(crate) fn named_step_counts() -> [[u64; NAMED_STATES]; 3] {
     });
     #[cfg(not(feature = "tier-stats"))]
     [[0; NAMED_STATES]; 3]
+}
+
+// ---- the branch after a test (BRANCH-AHEAD) ---------------------------------------------------
+//
+// At the end of the file, so no cited line moves.
+//
+// BytecodeGen puts a `JumpIfTrue` or a `JumpIfFalse` after nearly every test (`if (a < b)`,
+// a `switch` case, a loop condition), and in a large function the prefixed form of it. The
+// threaded handler of a test knows the boolean and has the next opcode in a register for its
+// dispatch, so it takes such a branch itself and dispatches the instruction the branch goes to:
+//
+// ```text
+// before   TestEqualStrict ──dispatch──> Wide ──(x86-64: its cold block, a jump table)──> target
+//          TestEqualStrict ──dispatch──> JumpIfTrue ──dispatch──> target
+// now      TestEqualStrict (reads the branch too) ──dispatch──> target
+// ```
+//
+// Only the dispatch of the threaded expansions does this. The branch reads the accumulator and
+// changes only the pc, so the state at the target is the one that the branch's own handler
+// gives; a forward jump polls nothing and records nothing. The match loop, the prefixed step
+// and the steps of T1 code run each instruction on its own, as before.
+
+/// True for the tests whose dispatch looks at the branch after them ([`branch_ahead`]): their
+/// result is a boolean in the accumulator, and their fast body goes on at the next instruction.
+/// [`branch_ahead_of`] names the same opcodes.
+pub(crate) const fn looks_ahead(op: ep9_bytecode::Opcode) -> bool {
+    use ep9_bytecode::Opcode as O;
+    matches!(
+        op,
+        O::TestEqual
+            | O::TestEqualStrict
+            | O::TestLessThan
+            | O::TestGreaterThan
+            | O::TestLessThanOrEqual
+            | O::TestGreaterThanOrEqual
+            | O::TestReferenceEqual
+            | O::TestNull
+            | O::TestUndefined
+            | O::TestTypeOf
+            | O::LogicalNot
+            | O::ToBooleanLogicalNot
+    )
+}
+
+/// The dispatch of the threaded handler `$name` looks at the branch after its test
+/// ([`branch_ahead`]) if [`looks_ahead`] holds for it; else nothing.
+macro_rules! branch_ahead_of {
+    (@ahead $name:ident, $tail:tt, $($a:ident),*) => {{
+        const _: () = assert!($crate::interp::dsl::looks_ahead(ep9_bytecode::Opcode::$name));
+        $crate::interp::dsl::branch_ahead!($tail, $($a),*);
+    }};
+    ($tail:tt, TestEqual, $($a:ident),*) => {
+        $crate::interp::dsl::branch_ahead_of!(@ahead TestEqual, $tail, $($a),*)
+    };
+    ($tail:tt, TestEqualStrict, $($a:ident),*) => {
+        $crate::interp::dsl::branch_ahead_of!(@ahead TestEqualStrict, $tail, $($a),*)
+    };
+    ($tail:tt, TestLessThan, $($a:ident),*) => {
+        $crate::interp::dsl::branch_ahead_of!(@ahead TestLessThan, $tail, $($a),*)
+    };
+    ($tail:tt, TestGreaterThan, $($a:ident),*) => {
+        $crate::interp::dsl::branch_ahead_of!(@ahead TestGreaterThan, $tail, $($a),*)
+    };
+    ($tail:tt, TestLessThanOrEqual, $($a:ident),*) => {
+        $crate::interp::dsl::branch_ahead_of!(@ahead TestLessThanOrEqual, $tail, $($a),*)
+    };
+    ($tail:tt, TestGreaterThanOrEqual, $($a:ident),*) => {
+        $crate::interp::dsl::branch_ahead_of!(@ahead TestGreaterThanOrEqual, $tail, $($a),*)
+    };
+    ($tail:tt, TestReferenceEqual, $($a:ident),*) => {
+        $crate::interp::dsl::branch_ahead_of!(@ahead TestReferenceEqual, $tail, $($a),*)
+    };
+    ($tail:tt, TestNull, $($a:ident),*) => {
+        $crate::interp::dsl::branch_ahead_of!(@ahead TestNull, $tail, $($a),*)
+    };
+    ($tail:tt, TestUndefined, $($a:ident),*) => {
+        $crate::interp::dsl::branch_ahead_of!(@ahead TestUndefined, $tail, $($a),*)
+    };
+    ($tail:tt, TestTypeOf, $($a:ident),*) => {
+        $crate::interp::dsl::branch_ahead_of!(@ahead TestTypeOf, $tail, $($a),*)
+    };
+    ($tail:tt, LogicalNot, $($a:ident),*) => {
+        $crate::interp::dsl::branch_ahead_of!(@ahead LogicalNot, $tail, $($a),*)
+    };
+    ($tail:tt, ToBooleanLogicalNot, $($a:ident),*) => {
+        $crate::interp::dsl::branch_ahead_of!(@ahead ToBooleanLogicalNot, $tail, $($a),*)
+    };
+    ($tail:tt, $other:ident, $($a:ident),*) => {};
+}
+pub(crate) use branch_ahead_of;
+
+/// The branch after a test whose next instruction is `$next` and whose result is the boolean
+/// `$acc`: if `$next` is a `JumpIfTrue` or a `JumpIfFalse`, alone or behind a `Wide` prefix,
+/// dispatches its target or the instruction after it; else goes on (the caller dispatches
+/// `$next`). No other branch and no `ExtraWide` form (a jump past 64 KB): their handlers run.
+///
+/// Each arm is a branch of the processor with a dispatch of its own, as in the branch's own
+/// handler: a select would make the next pc, and with it every operand read after it, wait for
+/// the values that the test compared.
+macro_rules! branch_ahead {
+    ($tail:tt, $cx:ident, $next:ident, $fp:ident, $acc:ident) => {{
+        use $crate::interp::dsl::ahead;
+        debug_assert!($acc == $crate::frame::TRUE || $acc == $crate::frame::FALSE);
+        // SAFETY: `$next` is an instruction start of verified code.
+        let op = unsafe { *$next };
+        if ahead::is_branch(op) {
+            $crate::interp::dsl::count_t0($cx);
+            if ahead::takes(op, $acc) {
+                // SAFETY: a verified one-byte branch at `$next`.
+                let to = ahead::apart(unsafe { ahead::target::<$crate::interp::dsl::S1>($next) });
+                $crate::interp::dsl::branch_ahead!(@go $tail, $cx, to, $fp, $acc);
+            }
+            let to = ahead::apart($next.wrapping_add(ahead::LEN));
+            $crate::interp::dsl::branch_ahead!(@go $tail, $cx, to, $fp, $acc);
+        }
+        if op == ep9_bytecode::Opcode::Wide as u8 {
+            // SAFETY: verified code: an opcode byte follows the prefix.
+            let op = unsafe { *$next.add(1) };
+            if ahead::is_branch(op) {
+                $crate::interp::dsl::count_t0($cx);
+                if ahead::takes(op, $acc) {
+                    // SAFETY: a verified branch with a `Wide` prefix at `$next`.
+                    let to = ahead::apart(unsafe { ahead::target::<$crate::interp::dsl::S2>($next) });
+                    $crate::interp::dsl::branch_ahead!(@go $tail, $cx, to, $fp, $acc);
+                }
+                let to = ahead::apart($next.wrapping_add(ahead::WIDE_LEN));
+                $crate::interp::dsl::branch_ahead!(@go $tail, $cx, to, $fp, $acc);
+            }
+        }
+    }};
+    (@go $tail:tt, $cx:ident, $to:ident, $fp:ident, $acc:ident) => {{
+        // SAFETY: `$to` is an instruction start of verified code: the target of a branch, or
+        // the instruction after it.
+        let h = $cx.table[unsafe { *$to } as usize];
+        // SAFETY: the table holds handlers of this expansion; the state is valid.
+        unsafe { $tail h($cx, $to, $fp, $acc) }
+    }};
+}
+pub(crate) use branch_ahead;
+
+/// The parts of [`branch_ahead`].
+pub(crate) mod ahead {
+    use super::Scale;
+    use crate::frame::{FALSE, TRUE};
+    use ep9_bytecode::{Opcode, OperandScale};
+
+    // The low bit of the opcode says which boolean takes the branch, as the low bit of a
+    // boolean says which one it is.
+    const _: () = {
+        assert!(Opcode::JumpIfTrue as u8 & 1 == 1);
+        assert!(Opcode::JumpIfFalse as u8 == Opcode::JumpIfTrue as u8 + 1);
+        assert!(TRUE & 1 == 1 && FALSE & 1 == 0);
+    };
+
+    /// The length of a one-byte `JumpIfTrue` or `JumpIfFalse`.
+    pub(crate) const LEN: usize = Opcode::JumpIfTrue.info().size(OperandScale::Single);
+    /// The length of one behind a `Wide` prefix, the prefix included.
+    pub(crate) const WIDE_LEN: usize = Opcode::JumpIfTrue.info().size(OperandScale::Wide);
+
+    /// True for `JumpIfTrue` and `JumpIfFalse`.
+    #[inline(always)]
+    pub(crate) fn is_branch(op: u8) -> bool {
+        op.wrapping_sub(Opcode::JumpIfTrue as u8) <= 1
+    }
+
+    /// True if the branch `op` ([`is_branch`]) jumps with the boolean `acc`.
+    #[inline(always)]
+    pub(crate) fn takes(op: u8, acc: u64) -> bool {
+        (u64::from(op) ^ acc) & 1 == 0
+    }
+
+    /// The target of the branch at `pc` (at its prefix, if it has one), as `St::fwd` finds it:
+    /// the offset counts from `pc`.
+    ///
+    /// # Safety
+    /// `pc` is a branch of verified code at scale `S`.
+    #[inline(always)]
+    pub(crate) unsafe fn target<S: Scale>(pc: *const u8) -> *const u8 {
+        // SAFETY: caller contract: the offset follows the prefix and the opcode byte.
+        let off = unsafe { super::read_unsigned::<S>(pc.add(S::PREFIX + 1)) };
+        pc.wrapping_add(off as usize)
+    }
+
+    /// `pc`, through an empty `asm!` block, so the arm stays a branch: LLVM makes no select of
+    /// an arm with an `asm!` block and does not merge two of them.
+    #[inline(always)]
+    pub(crate) fn apart(pc: *const u8) -> *const u8 {
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        {
+            let mut a = pc.expose_provenance();
+            // SAFETY: an empty block (a comment): no instruction, no memory access, no flag
+            // change. `a` comes back as it went in.
+            unsafe {
+                core::arch::asm!(
+                    "/* {a} */",
+                    a = inout(reg) a,
+                    options(nomem, nostack, preserves_flags)
+                );
+            }
+            core::ptr::with_exposed_provenance(a)
+        }
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        {
+            pc
+        }
+    }
 }

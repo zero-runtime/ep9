@@ -2492,3 +2492,10 @@ thread_local! {
     pub(crate) static NOELEM_HITS: [core::cell::Cell<u32>; 3] =
         const { [const { core::cell::Cell::new(0) }; 3] };
 }
+
+/// [`proto`] of the live shape cell `s`, with no cell test: for the T0 keyed store, whose fast body
+/// has no panic path (`keyed_ic::fast_set`).
+#[inline(always)]
+pub(crate) fn proto_known(s: CellPtr) -> u64 {
+    rd(s, shf::PROTO)
+}

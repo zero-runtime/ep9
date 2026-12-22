@@ -19,11 +19,14 @@
 //!  values still in place ◄─────────── ret
 //! ```
 //!
-//! | Build | The barrier slow call of `context_set` |
+//! | Build | The barrier slow call of `object::wr_keep` (`slot_set`) |
 //! |---|---|
-//! | x86-64, `panic = "abort"` (the release profile and its artifacts, H23) | the keep-call (`context_set_keep`) |
-//! | x86-64, `panic = "unwind"` (the dev profile, test harnesses) | a plain call (`object::context_set`): `asm!` with `may_unwind` is not stable, and a panic must not unwind through an `asm!` block. The unit tests call `context_set_keep` directly |
-//! | other targets | a plain call (`object::context_set`; aarch64 has 18 free caller-saved registers) |
+//! | x86-64, `panic = "abort"` (the release profile and its artifacts, H23) | the keep-call (`slot_set_keep`) |
+//! | x86-64, `panic = "unwind"` (the dev profile, test harnesses) | a plain call (`Slot::set`): `asm!` with `may_unwind` is not stable, and a panic must not unwind through an `asm!` block. The unit tests call `wr_keep` directly |
+//! | other targets | a plain call (`Slot::set`; aarch64 has 18 free caller-saved registers) |
+//!
+//! The context stores and the one-byte named stores make no barrier call in their fast bodies:
+//! a store that takes the slow path goes cold (`context_set_quiet`, `ic::store_logged`).
 //!
 //! - **Clobbers.** The `asm!` call names rax, xmm0-xmm15, st(0)-st(7), mm0-mm7 and the flags
 //!   (no `preserves_flags`). That is the whole caller-saved set of the SysV and Win64 ABIs on
@@ -51,15 +54,17 @@
 //!   `cargo xtask disasm-check` counts the same handlers.
 
 #[cfg(all(target_arch = "x86_64", any(test, panic = "abort")))]
-use ep9_heap::{BarrierState, CellPtr, Heap, Slot};
+use ep9_heap::{BarrierState, Slot};
+#[cfg(all(target_arch = "x86_64", test))]
+use ep9_heap::{CellPtr, Heap};
 #[cfg(all(target_arch = "x86_64", any(test, panic = "abort")))]
 use ep9_value::{Value, Word0};
 
 use crate::object;
-#[cfg(all(target_arch = "x86_64", any(test, panic = "abort")))]
+#[cfg(all(target_arch = "x86_64", test))]
 use crate::object::ctxf;
 use crate::runtime::Runtime;
-#[cfg(all(target_arch = "x86_64", any(test, panic = "abort")))]
+#[cfg(all(target_arch = "x86_64", test))]
 use crate::runtime::val;
 
 #[cfg(all(target_arch = "x86_64", target_feature = "avx512f"))]
@@ -221,27 +226,118 @@ keep_wrapper! {
     ep9_keep_barrier_slow => ep9_heap::barrier_slow
 }
 
-/// `object::context_set` for the T0 context stores (`StaContextSlot`, `StaCurrentContextSlot`;
-/// `ops::ctx_store`): stores `v` into slot `i` of the context `c`, with the barrier. False if
-/// `i` is out of range; nothing is stored then. On x86-64 abort builds the barrier slow call is
-/// a keep-call (`context_set_keep`); elsewhere this is `object::context_set`.
-#[cfg(all(target_arch = "x86_64", panic = "abort"))]
+/// `object::context_set` for the fast bodies of the T0 context stores (`StaContextSlot`,
+/// `StaCurrentContextSlot`; `ops::ctx_store`), with no call: false, and nothing stored, also if
+/// the store takes the slow path of the barrier (an old context that is not yet remembered gets
+/// a cell: once after a GC; each time for a context above 8 KiB, which is never remembered as a
+/// whole). The cold body then runs `object::context_set` (`ops::ctx_store_cold`). The test and the
+/// store are the two halves of `Slot::set`, with no GC point between them.
 #[inline(always)]
-pub(crate) fn context_set(rt: &Runtime, c: u64, i: u32, v: u64) -> bool {
-    context_set_keep(rt, c, i, v)
+pub(crate) fn context_set_quiet(cx: &super::Cx, c: u64, i: u32, v: u64) -> bool {
+    let cc = object::cell(c);
+    if (i as usize) >= object::rd_i32(cc, object::ctxf::LENGTH) as usize {
+        return false;
+    }
+    // [`put_quiet`] with the plain cell test: the test of `c` left its constant in a register.
+    if ep9_heap::barrier::is_cell_bits(v) && host_fires(rt_late(cx), cc) {
+        core::hint::cold_path();
+        return false;
+    }
+    put(cc, object::ctxf::SLOTS + 8 * i as usize, v);
+    true
 }
 
-/// `object::context_set` (see the x86-64 abort form above).
-#[cfg(not(all(target_arch = "x86_64", panic = "abort")))]
+/// True if a barriered store of a cell into the live cell `host` takes the slow path: the test
+/// of `ep9_heap::set_shape`, and of `Slot::set` after its value filter.
 #[inline(always)]
-pub(crate) fn context_set(rt: &Runtime, c: u64, i: u32, v: u64) -> bool {
-    object::context_set(rt, c, i, v)
+pub(crate) fn host_fires(rt: &Runtime, host: ep9_heap::CellPtr) -> bool {
+    // SAFETY: `host` is live (crate invariant, object.rs).
+    unsafe { host.header() }.gc_state() <= rt.heap.barrier().threshold()
 }
 
-/// The body of `object::context_set` with `wr_keep` for its store. Built on x86-64 abort
-/// builds, and in the unit tests (which unwind) so that `cargo test` runs it.
-#[cfg(all(target_arch = "x86_64", any(test, panic = "abort")))]
+/// The runtime of `cx`, read where it is used. x86-64 has 5 free registers beside the handler
+/// arguments: a volatile read, so LLVM does not read it before the last branches and keep it
+/// in one of them up to here (plan rule 81).
 #[inline(always)]
+pub(crate) fn rt_late(cx: &super::Cx) -> &Runtime {
+    // SAFETY: `cx` is a live reference, and `Cx::rt` points to the isolate's Runtime, which
+    // outlives it (`Cx::rt()`).
+    unsafe { &*core::ptr::read_volatile(&raw const cx.rt) }
+}
+
+/// The store of `Slot::set` that takes no slow path: `v` into the Value slot at `off` of the
+/// live cell `host`, after [`host_fires`] or for a `v` that is no cell. No GC point lies between
+/// that test and this store.
+#[inline(always)]
+pub(crate) fn put(host: ep9_heap::CellPtr, off: usize, v: u64) {
+    // SAFETY: `host` is live, and every caller passes the offset of a Value slot inside its
+    // layout.
+    unsafe { host.slot(off) }.init(crate::runtime::val(v));
+}
+
+/// `object::wr` if it takes no slow path: true. Else false, and nothing is stored.
+#[inline(always)]
+pub(crate) fn put_quiet(cx: &super::Cx, host: ep9_heap::CellPtr, off: usize, v: u64) -> bool {
+    if is_cell(v) && host_fires(rt_late(cx), host) {
+        core::hint::cold_path();
+        return false;
+    }
+    put(host, off, v);
+    true
+}
+
+/// `ep9_heap::barrier::is_cell_bits`. x86-64: [`tag_bits`] and a bit test.
+#[inline(always)]
+pub(crate) fn is_cell(v: u64) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    let cell = tag_bits(v) == 0 && v & ep9_value::encoding::OTHER_TAG == 0;
+    #[cfg(not(target_arch = "x86_64"))]
+    let cell = ep9_heap::barrier::is_cell_bits(v);
+    debug_assert_eq!(cell, ep9_heap::barrier::is_cell_bits(v));
+    cell
+}
+
+/// The number tag of `v` at bit 0: 0 for a cell and an immediate, all ones for an int32, else a
+/// double. For x86-64, where a test through `NUMBER_TAG` keeps a 64-bit constant in one of the 5
+/// free registers from the first test of the handler to its last: the shift is made anew at each
+/// test, and LLVM makes no compare with a 64-bit constant of it ([`opaque`] on both sides;
+/// plan rule 81).
+#[inline(always)]
+pub(crate) fn tag_bits(v: u64) -> u64 {
+    opaque(opaque(v) >> TAG_SHIFT)
+}
+
+/// The lowest bit of `NUMBER_TAG`.
+pub(crate) const TAG_SHIFT: u32 = ep9_value::encoding::NUMBER_TAG.trailing_zeros();
+
+/// `x`, through an empty `asm!` block (no instruction), so LLVM keeps the code that makes `x` and
+/// the code that uses it apart: it neither joins two tests nor reads the value that `x` came from
+/// again after it.
+#[inline(always)]
+pub(crate) fn opaque(x: u64) -> u64 {
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    {
+        let mut a = x;
+        // SAFETY: an empty block (a comment): no instruction, no memory access, no flag
+        // change. `a` comes back as it went in.
+        unsafe {
+            core::arch::asm!(
+                "/* {a} */",
+                a = inout(reg) a,
+                options(nomem, nostack, preserves_flags)
+            );
+        }
+        a
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        x
+    }
+}
+
+/// The body of `object::context_set` with [`wr_keep`] for its store: the context store that the
+/// tests of the keep-call run (`tests::keepcall`).
+#[cfg(all(target_arch = "x86_64", test))]
 pub(crate) fn context_set_keep(rt: &Runtime, c: u64, i: u32, v: u64) -> bool {
     let cc = object::cell(c);
     if (i as usize) < object::rd_i32(cc, ctxf::LENGTH) as usize {
@@ -254,7 +350,7 @@ pub(crate) fn context_set_keep(rt: &Runtime, c: u64, i: u32, v: u64) -> bool {
 
 /// `object::wr` with `slot_set_keep`: the barriered store of `v` into the Value slot at `off`
 /// of the live cell `c`.
-#[cfg(all(target_arch = "x86_64", any(test, panic = "abort")))]
+#[cfg(all(target_arch = "x86_64", test))]
 #[inline(always)]
 pub(crate) fn wr_keep(heap: &Heap, c: CellPtr, off: usize, v: u64) {
     // SAFETY: `c` is live (crate invariant, object.rs) and every caller passes an offset of a

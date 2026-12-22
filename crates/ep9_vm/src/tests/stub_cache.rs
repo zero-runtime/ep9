@@ -1974,9 +1974,18 @@ fn slots_of(o: u64) -> (u64, i32) {
     }
 }
 
-/// A fast-body hit out of the object (the SLOTS branch of `ic::store_with`): a field store and
-/// an add with room, at each of the 0x24, 0x25 and strict 0x24 sites. The objects and their
-/// SLOTS cells are old (a major GC); the stored values are young strings. A minor GC then
+/// Logs the live cell `h` as a barriered store into it does (its Value slot at `off` keeps its
+/// value).
+fn remember(h: ep9_heap::CellPtr, off: usize) {
+    // SAFETY: `h` is live, and `off` is a Value slot of its layout (callers).
+    let (word0, slot) = unsafe { (h.header(), h.slot(off)) };
+    ep9_heap::barrier_slow(word0, slot, crate::runtime::val(slot.bits()));
+}
+
+/// A hit out of the object (the SLOTS branch of `ic::store_with` and `ic::store_quiet`): a field
+/// store and an add with room, at each of the 0x24, 0x25 and strict 0x24 sites. The objects and
+/// their SLOTS cells are old (a major GC); the stored values are young strings. The first store
+/// into an old host is a hit of the cold body, a store into a remembered one of the fast body. A minor GC then
 /// runs V1 (the remembered-set verifier, `verify_after_gc`) first, so a store with no write
 /// barrier fails there. The values are right after the minor GC and after a major GC.
 /// (M10-P2 LEVER-12, Codex lv12-r1 F2: the other fast-hit tests store in the object only.)
@@ -2011,10 +2020,11 @@ fn a_fast_store_hit_out_of_the_object_keeps_a_young_value_over_a_minor_gc() {
                 props::own_define(t.rt(), o, g, int(0), attr::DEFAULT);
                 o
             };
-            let (a1, a2) = (a(&t), a(&t));
+            let (a1, a2, a3) = (a(&t), a(&t), a(&t));
             assert!(slots_of(a2).1 > 1, "the SLOTS cell has room for x");
-            assert_eq!(id(a1), id(a2));
-            let ks = t.keep_all(&[s0, o, o2, a1, a2]);
+            assert!(slots_of(a3).1 > 1, "the SLOTS cell has room for x");
+            assert_eq!((id(a1), id(a1)), (id(a2), id(a3)));
+            let ks = t.keep_all(&[s0, o, o2, a1, a2, a3]);
             // A major GC: the objects, their SLOTS cells and `s0` are old. It also empties the
             // stub cache, so the next stores fill the entries again.
             t.collect();
@@ -2029,8 +2039,19 @@ fn a_fast_store_hit_out_of_the_object_keeps_a_young_value_over_a_minor_gc() {
                 stress || entry(&t, sop, a2, "x").is_some(),
                 "site {i}: the add entry"
             );
-            let y = string::new_string(t.rt(), &format!("young{i}"));
+            // The first young value in each old host takes the slow path of the barrier: a hit of
+            // the cold body (`ic::store_quiet`). The host is remembered then.
+            let y0 = string::new_string(t.rt(), &format!("first{i}"));
             let z = string::new_string(t.rt(), &format!("added{i}"));
+            for (o, v) in [(o2, y0), (a2, z)] {
+                let (hs, n) = store_counts();
+                t.ok(i, o, v);
+                if !stress {
+                    assert_eq!(store_counts(), (hs + 1, n), "site {i}: a cold-body hit");
+                }
+            }
+            // Remembered hosts: hits of the fast body.
+            let y = string::new_string(t.rt(), &format!("young{i}"));
             let (hs, n) = store_counts();
             t.ok(i, o2, y);
             if !stress {
@@ -2040,11 +2061,15 @@ fn a_fast_store_hit_out_of_the_object_keeps_a_young_value_over_a_minor_gc() {
                     "site {i}: a fast-body field hit"
                 );
             }
+            for (h, off) in [(a3, object::obj::SLOTS), (slots_of(a3).0, shape::slf::DATA)] {
+                remember(object::cell(h), off);
+            }
             let (hs, n) = store_counts();
-            t.ok(i, a2, z);
+            t.ok(i, a3, z);
             if !stress {
                 assert_eq!(store_counts(), (hs + 1, n + 1), "site {i}: a fast-body add");
             }
+            assert_eq!(id(a3), id(a1), "both took the add");
             assert_eq!(id(a2), id(a1), "both took the add");
             t.rt().heap.collect_minor();
             let text = |t: &T, o: u64| own(t.rt(), o, "x").map(string::to_rust_string);

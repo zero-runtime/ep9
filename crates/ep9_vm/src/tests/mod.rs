@@ -428,3 +428,5 @@ mod t1_frame;
 mod jobs_quiet;
 // The layout facts of the T1 shared routines, on live cells (layout_shared.rs). At the file end.
 mod layout_shared;
+// The fast bodies of the hot T0 handlers against the generic operations. At the file end.
+mod handlers;

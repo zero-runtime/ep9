@@ -1,12 +1,13 @@
 //! Form D keep-calls (M9-P1 X86-KEEPCALL; `interp/keepcall.rs`; plan v14 V14-D7).
 //!
-//! - Every target: the T0 context store (`keepcall::context_set`, the store of
-//!   `StaContextSlot` and `StaCurrentContextSlot`) stores in range, refuses out of range, and
+//! - Every target: the T0 context store (`keepcall::context_set_quiet`, then
+//!   `object::context_set` in the cold body: the store of `StaContextSlot` and
+//!   `StaCurrentContextSlot`) stores in range, refuses out of range, and
 //!   keeps the barrier: an old (BLACK) context that gets a young cell is logged (GREY), and the
 //!   heap verifier finds no store without the barrier.
-//! - x86-64: the same through `keepcall::context_set_keep` (the keep-call form that the
-//!   release build uses; the unit tests unwind, so `context_set` is the plain call there), the
-//!   decision table of `slot_set_keep` against `Slot::set`, and the GPR-fill tests of the
+//! - x86-64: the same through `keepcall::context_set_keep` (the keep-call form of the store,
+//!   which release builds use for `object::wr_keep`), the decision table of `slot_set_keep`
+//!   against `Slot::set`, and the GPR-fill tests of the
 //!   naked wrappers (DL M8-P3-D3 X3): a wrapper keeps rcx, rdx, rsi, rdi and r8-r11, gives
 //!   its target the 3 arguments with rsp 8 mod 16 at the target's entry, and a `keep_call!`
 //!   caller keeps its values across a target that changes every caller-saved register.
@@ -43,25 +44,28 @@ fn gc_state_of(c: u64) -> u8 {
     unsafe { object::cell(c).header() }.gc_state()
 }
 
+/// A context store: `v` into slot `i` of the context `c`.
+type ContextSet = fn(&crate::interp::Cx, u64, u32, u64) -> bool;
+
 /// Runs `set` (a context store) on an old context: an int32, a young cell, then out of range.
-fn context_store_keeps_the_barrier(set: fn(&crate::runtime::Runtime, u64, u32, u64) -> bool) {
+fn context_store_keeps_the_barrier(set: ContextSet) {
     on_big_stack(move || {
         let mut iso = isolate(config(Dispatch::DEFAULT, false));
         let c = old_context(&mut iso, "keepCtx", 2);
         let rt = &iso.rt;
         // Not a cell: no barrier, the host stays BLACK.
         let n = crate::frame::int32_bits(7);
-        assert!(set(rt, c, 1, n));
+        assert!(set(&iso.cx, c, 1, n));
         assert_eq!(object::context_get(c, 1), Some(n));
         assert_eq!(gc_state_of(c), gc_state::BLACK);
         // A young cell into an old host: the slow path stores and logs it (GREY).
         let young = object::new_plain_object(rt);
         assert_eq!(gc_state_of(young), gc_state::WHITE);
-        assert!(set(rt, c, 0, young));
+        assert!(set(&iso.cx, c, 0, young));
         assert_eq!(object::context_get(c, 0), Some(young));
         assert_eq!(gc_state_of(c), gc_state::GREY, "the barrier slow path ran");
         // Out of range: refused, nothing stored.
-        assert!(!set(rt, c, 2, young));
+        assert!(!set(&iso.cx, c, 2, young));
         assert_eq!(object::context_get(c, 2), None);
         // The generational invariant: no old cell holds a young one outside the logs.
         iso.verify_heap().unwrap();
@@ -72,17 +76,47 @@ fn context_store_keeps_the_barrier(set: fn(&crate::runtime::Runtime, u64, u32, u
     });
 }
 
-/// The context store that `ops::ctx_store` calls on this build.
+/// The context store of the T0 bodies: the fast one, then the cold one if that stored nothing.
 #[test]
 fn the_t0_context_store_keeps_the_barrier() {
-    context_store_keeps_the_barrier(keepcall::context_set);
+    context_store_keeps_the_barrier(|cx, c, i, v| {
+        keepcall::context_set_quiet(cx, c, i, v) || object::context_set(cx.rt(), c, i, v)
+    });
+}
+
+/// The fast body leaves exactly the store that logs its host: a cell into an old context. It
+/// stores nothing then, and the host stays BLACK.
+#[test]
+fn the_quiet_context_store_leaves_a_store_that_logs() {
+    on_big_stack(move || {
+        let mut iso = isolate(config(Dispatch::DEFAULT, false));
+        let c = old_context(&mut iso, "keepCtx", 1);
+        let rt = &iso.rt;
+        let n = crate::frame::int32_bits(7);
+        assert!(keepcall::context_set_quiet(&iso.cx, c, 0, n));
+        let young = object::new_plain_object(rt);
+        assert!(!keepcall::context_set_quiet(&iso.cx, c, 0, young));
+        assert_eq!(object::context_get(c, 0), Some(n));
+        assert_eq!(gc_state_of(c), gc_state::BLACK);
+        assert!(object::context_set(rt, c, 0, young));
+        assert_eq!(gc_state_of(c), gc_state::GREY);
+        // The context is remembered now: the next cell needs no slow path.
+        let next = object::new_plain_object(rt);
+        assert!(keepcall::context_set_quiet(&iso.cx, c, 0, next));
+        assert_eq!(object::context_get(c, 0), Some(next));
+        assert!(
+            !keepcall::context_set_quiet(&iso.cx, c, 1, n),
+            "out of range"
+        );
+        iso.verify_heap().unwrap();
+    });
 }
 
 /// The keep-call form of the context store (x86-64 release builds), run by `cargo test`.
 #[cfg(target_arch = "x86_64")]
 #[test]
 fn the_keep_call_context_store_keeps_the_barrier() {
-    context_store_keeps_the_barrier(keepcall::context_set_keep);
+    context_store_keeps_the_barrier(|cx, c, i, v| keepcall::context_set_keep(cx.rt(), c, i, v));
 }
 
 #[cfg(target_arch = "x86_64")]

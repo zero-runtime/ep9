@@ -569,7 +569,7 @@ pub(crate) fn store<const CHECK_EPOCH: bool>(
 
 /// Stores `v` through the handler `h` for `o`, as for [`store`]. False if `h` does not apply;
 /// nothing is stored then. `key` gives the site's name for the debug cross-check only. Not a
-/// GC point.
+/// GC point. The fast handlers of the one-byte stores run [`store_quiet`].
 #[inline(always)]
 #[cfg_attr(not(debug_assertions), allow(unused_variables))]
 fn store_with<const CHECK_EPOCH: bool>(
@@ -750,6 +750,10 @@ fn global_field(cx: &Cx, fi: &FunctionInfo, slot: u32) -> Option<(CellPtr, usize
 
 /// The hit path of a global load (0x10 `LdaGlobal`, 0x11 `LdaGlobalInsideTypeof`). The hole is
 /// never a hit: the TDZ, or a lazy namespace key that is not installed (INTL-I1-D8).
+#[cfg_attr(
+    not(all(target_arch = "x86_64", not(feature = "ic-stats"))),
+    allow(dead_code)
+)]
 #[inline(always)]
 pub(crate) fn load_global(cx: &Cx, fi: &FunctionInfo, slot: u32) -> Option<u64> {
     let (c, off) = global_field(cx, fi, slot)?;
@@ -2401,50 +2405,6 @@ fn load_with_x86(rt: &Runtime, o: u64, id: u32, key: impl Fn() -> u64, h: u64) -
     read_field(holder, rd_i32(c, hc::LOCATION))
 }
 
-/// The hit path of the `LdaGlobal` and `LdaGlobalInsideTypeof` fast bodies: [`load_global`]
-/// on aarch64 and other targets, and on x86-64 with `ic-stats`.
-#[cfg(any(not(target_arch = "x86_64"), feature = "ic-stats"))]
-pub(crate) use self::load_global as load_global_fast;
-
-/// The hit path of the `LdaGlobal` fast body on x86-64 (M8-P1 X86-SHAPE2; `LdaGlobalInsideTypeof`
-/// since M8-P3 LEVER-6): [`load_global`] for
-/// a monomorphic entry (a global object case or a lexical binding); `None` for every other
-/// entry. The polymorphic loop of [`global_site`] keeps 4 more values live, so x86-64
-/// `LdaGlobal` saved 4 registers on entry for every run. A polymorphic entry goes to the cold
-/// body, which runs [`load_global`] before the miss path (`interp::tails::load_global`), so a
-/// hit stays a hit. With `ic-stats` the fast body keeps [`load_global`]: there it counts a miss
-/// for each `None`.
-#[cfg(all(target_arch = "x86_64", not(feature = "ic-stats")))]
-#[inline(always)]
-pub(crate) fn load_global_fast(cx: &Cx, fi: &FunctionInfo, slot: u32) -> Option<u64> {
-    let (v, i) = (as_cell(feedback::vector(fi)?)?, slot as usize);
-    debug_assert!(slot < feedback::slot_count(v.to_value().to_bits()));
-    let at = |w| rd(v, feedback::fv::SLOTS + feedback::fv::SLOT_SIZE * i + w);
-    let (key, value) = (at(feedback::fv::KEY), at(feedback::fv::VALUE));
-    let lex = || Some(rd(as_cell(cx.realm)?, realmf::GLOBAL_LEXICAL));
-    debug_assert!(lex() == Some(cx.rt().root(Root::Lexical)) && cx.global_this == cx.rt().global());
-    // [`global_site`] without its polymorphic loop. The global object case first; the record
-    // is read in each arm, so its ShapeId is not live beside the global object's.
-    let g = as_cell(cx.global_this)?;
-    let (o, loc) = if key as u32 == id_of(g) {
-        let c = global_handler(value, id_of(as_cell(lex()?)?))?;
-        (g, rd_i32(c, hc::LOCATION))
-    } else {
-        let lex = as_cell(lex()?)?;
-        if key as u32 != id_of(lex) || !is_i32(value) {
-            return None;
-        }
-        (lex, int32_of(value))
-    };
-    let off = (loc >> smi::SHIFT) as usize;
-    let c = match loc & smi::KIND_MASK {
-        smi::FIELD_IN_OBJECT => o,
-        smi::FIELD_OUT_OF_LINE => as_cell(rd(o, obj::SLOTS))?,
-        _ => return None,
-    };
-    Some(rd(c, off)).filter(|&v| v != HOLE)
-}
-
 // ---- the stub cache probe in the GetNamedProperty fast body (M10 LEVER-12 NAMED-MISS) -------
 
 /// The length of a one-byte-scale `GetNamedProperty`, from the opcode table (the length that
@@ -2730,6 +2690,12 @@ mod x86_form_tests {
                     let want = load_with(rt, o, id, || UNDEFINED, h);
                     let got = load_with_x86(rt, o, id, || UNDEFINED, h);
                     assert_eq!(got, want, "kind {k} offset {off} receiver {o:#x}");
+                    // The lean form trusts its handler: the IC makes an out-of-line case only
+                    // for an object with a SLOTS cell.
+                    if k != smi::FIELD_OUT_OF_LINE || o == big {
+                        let lean = load_lean(rt, o, id, || UNDEFINED, h);
+                        assert_eq!(lean, want, "lean: kind {k} offset {off} {o:#x}");
+                    }
                     fields += usize::from(want.is_some());
                 }
             }
@@ -2961,8 +2927,8 @@ const K_LEAN: u8 = 1 << 0;
 //
 // `FunctionInfo::vector` is a copy of the unit slot value (the FEEDBACK cell bits, or
 // UNDEFINED while the function has none); `feedback::make` writes it, right after the slot,
-// and nothing else writes it. Only the IC calls with bit 1 of `V` read it (the `op!` bodies of
-// the 4 ring opcodes of this merge head, `interp::ops`, `V` = `MH_V`), and only at the one-byte
+// and nothing else writes it. The IC calls with bit 1 of `V` read it (the `op!` bodies of the
+// 4 ring opcodes, `interp::ops`, `V` = `MH_V`), the global ones, `profile::adds_bit`: at the one-byte
 // scale; every other reader keeps [`entry`]. The word is right while cells do not move
 // (`interp::Cx::global_this`: "cells never move"); the unit slot stays the owner and the root.
 
@@ -2972,24 +2938,17 @@ const K_LEAN: u8 = 1 << 0;
 pub(crate) const V_NL1: u8 = 1 << 1;
 
 /// [`entry`] through the vector word of `fi` (NL-1): the (key, value) entry of slot `i` of
-/// the vector of `fi`, if `fi` has one. One load (the word), a zero test and the cell test, in
-/// place of the load of `fi.feedback`, its null test, the load of the slot and the cell test:
-/// one dependent load fewer (aarch64: `ldur` fp-4, `ldr` the word, then the key).
+/// the vector of `fi`, if `fi` has one. One load (the word) and one test, in place of the load
+/// of `fi.feedback`, its null test, the load of the slot and the cell test: one dependent load
+/// fewer (aarch64: `ldur` fp-4, `ldr` the word, then the key).
 ///
-/// The 2 tests, with an empty `asm!` block between them (no instruction), keep the 2 branches
-/// of [`entry`]: a 0 must not reach the key read (the word is never 0, UNDEFINED or a cell, but
-/// `is_cell_bits(0)` is true), and the block stops LLVM from folding the 2 tests into one
-/// branch. Measured (the N4 read of car 3 design 4.3, aarch64, release): with one branch (the
-/// block or the zero test left out) the side 0x25 handlers have 6 entry saves where the base
-/// row has 2 (the register allocator kept the handler arguments across the cold barrier calls
-/// of the store in callee-saved registers, and every exit went through one shared dispatch
-/// block); with the block, 2 saves in all 8 one-byte side store handlers, as the base rows
-/// (rule 81). The likely cause is the branch weights: one folded branch gets 50%, where 2
-/// branches get the zero heuristic each (as the null and cell tests of [`entry`]), so the hit
-/// path is hotter to LLVM than in the base body.
+/// The word is UNDEFINED or a FEEDBACK cell (`feedback::link` writes it), so one compare tells
+/// them apart, with no mask in a register. The arm with no vector is marked cold: with no weight
+/// on that branch LLVM took the cold body and the hit for equally likely, and the side 0x25
+/// handlers had 6 entry saves in place of 2 (the N4 read of car 3 design 4.3; rule 81).
 #[inline(always)]
 fn entry_fi(fi: &FunctionInfo, i: u32) -> Option<(u64, u64)> {
-    let mut v = fi.vector.get();
+    let v = fi.vector.get();
     debug_assert_eq!(
         v,
         feedback::vector(fi).unwrap_or(UNDEFINED),
@@ -2997,19 +2956,21 @@ fn entry_fi(fi: &FunctionInfo, i: u32) -> Option<(u64, u64)> {
     );
     #[cfg(test)]
     FI_WORD_READS.with(|c| c.set(c.get() + 1));
-    if v == 0 {
-        return None;
-    }
-    // SAFETY: an empty asm block: no instruction, no memory access, no flag change.
-    unsafe {
-        core::arch::asm!("/* {0} */", inout(reg) v, options(nomem, nostack, preserves_flags))
-    };
-    if !is_cell_bits(v) {
+    if v == UNDEFINED {
+        core::hint::cold_path();
         return None;
     }
     #[cfg(test)]
     FI_WORD_CELLS.with(|c| c.set(c.get() + 1));
-    Some((feedback::key(v, i), feedback::value(v, i)))
+    debug_assert!(i < feedback::slot_count(v));
+    let (v, at) = (
+        known_cell(v),
+        feedback::fv::SLOTS + feedback::fv::SLOT_SIZE * i as usize,
+    );
+    Some((
+        rd(v, at + feedback::fv::KEY),
+        rd(v, at + feedback::fv::VALUE),
+    ))
 }
 
 #[cfg(test)]
@@ -3082,7 +3043,7 @@ pub(crate) fn load_or_mega_len_k<const LEN: usize, const V: u8>(
         return None;
     };
     // `move`: as in [`load`].
-    let r = load_hit(cx.rt(), o, id, move || fi.constant(name), h);
+    let r = load_lean(cx.rt(), o, id, move || fi.constant(name), h);
     #[cfg(any(test, feature = "ic-stats"))]
     if stub && r.is_some() {
         // SAFETY: as above.
@@ -3194,7 +3155,7 @@ pub(crate) fn store_or_mega_k<const CHECK_EPOCH: bool, const V: u8>(
         return false;
     };
     // `move`: as in [`store`].
-    let r = store_with::<CHECK_EPOCH>(cx.rt(), o, move || fi.constant(name), v, h);
+    let r = store_quiet::<CHECK_EPOCH>(cx, o, move || fi.constant(name), v, h);
     #[cfg(any(test, feature = "ic-stats"))]
     if stub && r {
         // SAFETY: as above.
@@ -3387,4 +3348,359 @@ pub(crate) fn named_state(fi: &FunctionInfo, o: u64, slot: u32) -> usize {
         hk::ADD => 10,
         _ => 11,
     }
+}
+
+// ---- the lean global load (GLOBAL-LEAN) -------------------------------------------------------
+//
+// At the end of the file, so no cited line moves.
+//
+// A global load that hits names one field of the global object or of the lexical record. The
+// form before this one ([`load_global`]) tested each word on the way with `as_cell`, so that
+// a wrong word would miss and not panic (M7-P2 GLOBALS), and read the vector through its unit
+// slot: 57 instructions for a hit on aarch64, about half of them tests that no VM state can
+// fail. The words are what the VM wrote there: `Cx::global_this` and `Cx::realm` are cells since
+// the first realm (`realm::switch`), a vector word is UNDEFINED or a FEEDBACK cell
+// ([`entry_fi`]), the value half of a global site is an int32 or an IC_HANDLER cell
+// ([`record`]), and an object with an out-of-line field has a SLOTS cell. So the lean form
+// tests only what can differ from run to run: a vector or none, the two shapes, the handler's
+// kind, and the hole.
+
+/// The cell Value `b` as a cell pointer. Release builds test nothing, so a hit path that uses
+/// it has no miss arm and no panic path for the word. Callers: a word that the VM always holds
+/// a live cell in.
+#[inline(always)]
+pub(crate) fn known_cell(b: u64) -> CellPtr {
+    debug_assert!(is_cell_bits(b) && b != 0, "not a cell: {b:#x}");
+    let p = core::ptr::with_exposed_provenance_mut::<ep9_value::Word0>(b as usize);
+    // SAFETY: the bits of a live cell Value (caller) are its address, whose provenance
+    // `Value::from_cell_ptr` exposed, and they are not 0.
+    unsafe { CellPtr::from_raw(core::ptr::NonNull::new_unchecked(p)) }
+}
+
+/// The hit path of the `LdaGlobal` and `LdaGlobalInsideTypeof` fast bodies: the answer of
+/// [`load_global`], through [`global_place`].
+#[inline(always)]
+pub(crate) fn load_global_fast(cx: &Cx, fi: &FunctionInfo, slot: u32) -> Option<u64> {
+    let (c, off) = global_place(cx, fi, slot)?;
+    // The hole: a TDZ, or a lazy namespace key that is not installed (INTL-I1-D8).
+    Some(rd(c, off)).filter(|&v| v != HOLE)
+}
+
+/// The hit path of the `StaGlobal` fast body: the store of [`store_global`] through
+/// [`global_place`]. False, and nothing stored, also for a store that logs its host
+/// (`keepcall::put_quiet`): the cold body does it ([`store_global_logged`]).
+#[inline(always)]
+pub(crate) fn store_global_fast(cx: &Cx, fi: &FunctionInfo, slot: u32, v: u64) -> bool {
+    if !QUIET {
+        return store_global(cx, fi, slot, v);
+    }
+    match global_place(cx, fi, slot) {
+        Some((c, off)) => rd(c, off) != HOLE && put_quiet(cx, c, off, v),
+        None => false,
+    }
+}
+
+/// The first step of the `StaGlobal` cold body: [`store_global`] with the barrier and the
+/// polymorphic cases, for a hit that [`store_global_fast`] left. False: nothing stored. Out of
+/// line, so the cold body keeps its registers. Not a GC point.
+#[inline(never)]
+pub(crate) fn store_global_logged(cx: &Cx, fi: &FunctionInfo, slot: u32, v: u64) -> bool {
+    QUIET && store_global(cx, fi, slot, v)
+}
+
+/// The answer of [`global_field`] for a monomorphic entry (a global object case or a lexical
+/// binding), with no test that cannot fail. A polymorphic entry: [`global_poly`]. `None`: the
+/// cold body.
+#[inline(always)]
+fn global_place(cx: &Cx, fi: &FunctionInfo, slot: u32) -> Option<(CellPtr, usize)> {
+    let (key, value) = entry_fi(fi, slot)?;
+    let lex = || known_cell(rd(known_cell(cx.realm), realmf::GLOBAL_LEXICAL));
+    debug_assert!(cx.global_this == cx.rt().global());
+    debug_assert!(lex().to_value().to_bits() == cx.rt().root(Root::Lexical));
+    // An int32 value half has the top bit set and a cell has not (`ep9_value::encoding`).
+    let int32 = (value as i64) < 0;
+    debug_assert!(int32 == is_i32(value));
+    let g = known_cell(cx.global_this);
+    let (o, loc) = if key as u32 == id_of(g) {
+        // An own field of the global object, if the lexical record still has the shape that
+        // the case was made under: that shape lacks the name.
+        if int32 {
+            return None;
+        }
+        let c = known_cell(value);
+        debug_assert!(rd_i32(c, hc::KIND) == hk::GLOBAL);
+        if rd(c, hc::REF) as u32 != id_of(lex()) {
+            return None;
+        }
+        (g, rd_i32(c, hc::LOCATION))
+    } else {
+        let lex = lex();
+        if key as u32 != id_of(lex) {
+            return global_poly(key, value, g, lex);
+        }
+        if !int32 {
+            return None;
+        }
+        (lex, int32_of(value))
+    };
+    global_loc(o, loc)
+}
+
+/// The (cell, byte offset) of the field that the smi field handler `loc` names in the global
+/// object or the lexical record `o`; `None` for another handler (`SLOW`).
+#[inline(always)]
+fn global_loc(o: CellPtr, loc: i32) -> Option<(CellPtr, usize)> {
+    let c = match loc & smi::KIND_MASK {
+        smi::FIELD_IN_OBJECT => o,
+        smi::FIELD_OUT_OF_LINE => known_cell(rd(o, obj::SLOTS)),
+        _ => return None,
+    };
+    Some((c, (loc >> smi::SHIFT) as usize))
+}
+
+/// [`global_place`] for an entry (`key`, `value`) with another key than the shapes of the
+/// global object `g` and the lexical record `lex`: a polymorphic entry, through the loop of
+/// [`global_site`]. x86-64: always `None`, the cold body runs that loop
+/// (`interp::tails::load_global`, [`store_global_logged`]), which keeps more values live than the
+/// handler has registers for (M8-P1 X86-SHAPE2); with `ic-stats` the fast body runs it on x86-64
+/// too, since it counts a miss for each `None`.
+#[inline(always)]
+fn global_poly(key: u64, value: u64, g: CellPtr, lex: CellPtr) -> Option<(CellPtr, usize)> {
+    if cfg!(all(target_arch = "x86_64", not(feature = "ic-stats"))) || key != HOLE {
+        return None;
+    }
+    let (o, loc) = global_site(key, value, g, lex)?;
+    global_loc(o, loc)
+}
+
+// ---- the lean named load (NAMED-LEAN) ---------------------------------------------------------
+
+/// The answer of [`load_with`] for the handler `h`, the receiver `o` (a cell) and its ShapeId
+/// `id`, with no test of a word that the VM always holds a cell in ([`known_cell`]) and with
+/// the usual kinds first: the field in the object, then the prototype load (a method). The
+/// `GetNamedProperty` and `GetNamedPropertyStar` handlers run it.
+///
+/// What the words hold: a handler half is an int32 or an IC_HANDLER cell ([`record`]); a
+/// `PROTO_LOAD` or `MISSING` handler has its chain's VALIDITY_CELL ([`chain_cell`]), whose state is
+/// an int32; an object whose shape has the field out of line has a SLOTS cell. A dead holder
+/// reads undefined (the word is weak), so that test stays.
+///
+/// x86-64 needs no form of its own here (as [`load_with_x86`] is for [`load_with`]): the kinds
+/// after the first are behind an empty `asm!` block, so LLVM makes no jump table of all 4.
+#[inline(always)]
+#[cfg_attr(not(debug_assertions), allow(unused_variables))]
+fn load_lean(rt: &Runtime, o: u64, id: u32, key: impl Fn() -> u64, h: u64) -> Option<u64> {
+    // An int32 has the top bit set and a cell has not (`ep9_value::encoding`).
+    debug_assert!(is_i32(h) || is_cell_bits(h));
+    if (h as i64) < 0 {
+        let x = int32_of(h);
+        if x & smi::KIND_MASK == smi::FIELD_IN_OBJECT {
+            return Some(rd(known_cell(o), (x >> smi::SHIFT) as usize));
+        }
+        return load_other(o, opaque(u64::from(x as u32)) as i32);
+    }
+    let c = known_cell(h);
+    let k = rd_i32(c, hc::KIND);
+    if k != hk::PROTO_LOAD && k != hk::MISSING {
+        return None;
+    }
+    if !chain_valid(c) {
+        return None;
+    }
+    // ShapeId 0 is a string's or a symbol's: a KEY_STRING prototype case serves strings only.
+    if id == 0 && !kind::is_string(o) {
+        return None;
+    }
+    if k == hk::MISSING {
+        #[cfg(debug_assertions)]
+        cross_check(rt, o, key(), c);
+        return Some(UNDEFINED);
+    }
+    let holder = rd(c, hc::REF);
+    if holder == UNDEFINED {
+        return None;
+    }
+    #[cfg(debug_assertions)]
+    cross_check(rt, o, key(), c);
+    let loc = rd_i32(c, hc::LOCATION);
+    let holder = known_cell(holder);
+    let f = match loc & smi::KIND_MASK {
+        smi::FIELD_IN_OBJECT => holder,
+        smi::FIELD_OUT_OF_LINE => known_cell(rd(holder, obj::SLOTS)),
+        _ => return None,
+    };
+    Some(rd(f, (loc >> smi::SHIFT) as usize))
+}
+
+/// The kinds of a smi load handler `x` after `FIELD_IN_OBJECT`, for [`load_lean`].
+#[inline(always)]
+fn load_other(o: u64, x: i32) -> Option<u64> {
+    match x & smi::KIND_MASK {
+        smi::FIELD_OUT_OF_LINE => {
+            let s = known_cell(rd(known_cell(o), obj::SLOTS));
+            Some(rd(s, (x >> smi::SHIFT) as usize))
+        }
+        smi::ARRAY_LENGTH => Some(rd(known_cell(o), arr::LENGTH)),
+        smi::STRING_LENGTH if kind::is_string(o) => Some(int32_bits(string::str_len(o) as i32)),
+        _ => None,
+    }
+}
+
+/// True if the chain of the handler `c` (an IC_HANDLER cell with a VALIDITY_CELL) is as it was
+/// when the case was made: `validity::valid_cell` with no cell test ([`known_cell`]) and a compare
+/// of the low half (the state is an int32), so no 64-bit constant in a register.
+#[inline(always)]
+fn chain_valid(c: CellPtr) -> bool {
+    let vc = rd(c, hc::CELL);
+    let state = rd(known_cell(vc), validity::vf::STATE);
+    let valid = state as u32 == validity::VALID as u32;
+    debug_assert!(is_i32(state) && valid == validity::valid_cell(vc));
+    valid
+}
+
+// ---- the store that logs its host goes cold (STORE-QUIET) -------------------------------------
+//
+// The barrier (H11, version 2) calls its slow path when an old object that is not yet
+// remembered takes a cell: once after a GC, or on each such store for a host above 8 KiB, which
+// marks a card and is never remembered as a whole (`ep9_heap::remembered`). With that call in the
+// body, a named store handler built a frame on aarch64 on every run, and on x86-64 it saved 3
+// registers. So the fast body tests the host first (`keepcall::host_fires`) and leaves such a
+// store to its cold body, before it stores anything; the cold body runs the whole hit path again
+// with the barrier ([`store_logged`]).
+// The hit stays a hit: no runtime call, no IC record.
+//
+// The check and the store have no GC point between them (the emitter rule of `barrier.rs`), and
+// only the barrier version that `interp/keepcall.rs` pins has this test.
+
+/// True where the fast bodies of `SetNamedProperty` and `DefineNamedOwnProperty` leave a store
+/// that logs its host to the cold body. With `ic-stats` they keep the call: there the fast body
+/// counts a miss for each `false`.
+const QUIET: bool = !cfg!(feature = "ic-stats");
+
+use crate::interp::keepcall::{host_fires, opaque, put, put_quiet, rt_late};
+
+/// The store of [`store_with`] through the handler `h`, with the tests that can fail only
+/// ([`load_lean`] says what the words hold), and false, before anything is stored, if the store
+/// has to log its host. Each word of the handler cell is read where it is used, so at most 5
+/// values are live at once. Not a GC point.
+#[inline(always)]
+#[cfg_attr(not(debug_assertions), allow(unused_variables))]
+fn store_quiet<const CHECK_EPOCH: bool>(
+    cx: &Cx,
+    o: u64,
+    key: impl Fn() -> u64,
+    v: u64,
+    h: u64,
+) -> bool {
+    if !QUIET {
+        return store_with::<CHECK_EPOCH>(cx.rt(), o, key, v, h);
+    }
+    let c = known_cell(o);
+    debug_assert!(is_i32(h) || is_cell_bits(h));
+    if (h as i64) < 0 {
+        let x = int32_of(h);
+        // As in [`store_with`]: one table read for every kind; odd kinds are in-object.
+        if !crate::field_rep::handler_fits(x, v) {
+            return false;
+        }
+        let host = if x & 1 != 0 {
+            c
+        } else {
+            known_cell(rd(c, obj::SLOTS))
+        };
+        return put_quiet(cx, host, (x >> smi::SHIFT) as usize, v);
+    }
+    let hcell = known_cell(h);
+    let case = rd_i32(hcell, hc::KIND);
+    if case != hk::ADD || (CHECK_EPOCH && !chain_valid(hcell)) {
+        return false;
+    }
+    let target = rd(hcell, hc::REF);
+    if target == UNDEFINED
+        || !crate::field_rep::table_fits(shape::last_field_rep(target), v)
+        // The shape install logs `o` whatever `v` is, so this covers a field in the object too.
+        || host_fires(rt_late(cx), c)
+    {
+        return false;
+    }
+    #[cfg(debug_assertions)]
+    if CHECK_EPOCH {
+        cross_check(cx.rt(), o, key(), hcell);
+    }
+    let host = if rd_i32(hcell, hc::LOCATION) & smi::KIND_MASK == smi::FIELD_IN_OBJECT {
+        c
+    } else {
+        // Out of line: only into room the SLOTS cell has (growth takes the slow path), and, if
+        // that cell is old and not remembered, only through the barrier: for any `v`, which
+        // the store of a cell needs and any other store does not mind.
+        let s = rd(c, obj::SLOTS);
+        if s == UNDEFINED || host_fires(rt_late(cx), known_cell(s)) {
+            return false;
+        }
+        let off = (rd_i32(hcell, hc::LOCATION) >> smi::SHIFT) as usize;
+        if off >= slf::DATA + 8 * rd_i32(known_cell(s), slf::CAPACITY) as usize {
+            return false;
+        }
+        known_cell(s)
+    };
+    // As in [`store_with`]: `o` is extensible, and no validity cell sees its change.
+    debug_assert!(shape::is_extensible(shape::shape_of(o)) && !shape::is_prototype_object(o));
+    put(
+        host,
+        (rd_i32(hcell, hc::LOCATION) >> smi::SHIFT) as usize,
+        v,
+    );
+    install_quiet(cx, c, rd(hcell, hc::REF));
+    true
+}
+
+/// `shape::install` of `target` in the live object `o` after `keepcall::host_fires` was false for
+/// it: the store of `ep9_heap::set_shape` that takes no slow path.
+#[inline(always)]
+fn install_quiet(cx: &Cx, o: CellPtr, target: u64) {
+    debug_assert!(shape::is_shape(target) && !host_fires(cx.rt(), o));
+    debug_assert_eq!(
+        shape::object_kind(target),
+        kind::cell_kind(o.to_value().to_bits()),
+        "shape of another kind"
+    );
+    let id = rt_late(cx).heap.shape_id_of(known_cell(target));
+    // SAFETY: `o` is live (caller).
+    unsafe { o.header() }.set_shape_id(id);
+}
+
+/// The first step of the cold bodies of `SetNamedProperty` and `DefineNamedOwnProperty` at the
+/// one-byte scale: the hit path of the monomorphic and polymorphic cases with the barrier
+/// ([`store`]), for a store that the fast body left because it logs its host ([`QUIET`]). A
+/// megamorphic entry is the next step of those bodies (`slow::property::set_named_k`). False:
+/// nothing stored. Out of line: a cold body keeps its registers. Not a GC point.
+#[inline(never)]
+pub(crate) fn store_logged(
+    rt: &Runtime,
+    fi: &FunctionInfo,
+    o: u64,
+    slot: u32,
+    name: u32,
+    v: u64,
+    define: bool,
+) -> bool {
+    if !QUIET {
+        return false;
+    }
+    let done = if define {
+        store::<false>(rt, fi, o, slot, name, v)
+    } else {
+        store::<true>(rt, fi, o, slot, name, v)
+    };
+    #[cfg(test)]
+    if done {
+        LOGGED_STORES.with(|c| c.set(c.get() + 1));
+    }
+    done
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: the stores that [`store_logged`] did on this thread.
+    pub(crate) static LOGGED_STORES: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
 }

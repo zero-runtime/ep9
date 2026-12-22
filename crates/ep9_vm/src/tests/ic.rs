@@ -1097,16 +1097,35 @@ fn a_global_store_miss_checks_the_entry_and_computes_the_case_once() {
 
 // ---- M7-P2 GLOBALS: what makes a global case miss, and the hole --------------------------------
 
-/// The load hit path itself (`ic::load_global`) at the site of `f<i>`.
+/// The load hit path itself (`ic::load_global`) at the site of `f<i>`, compared with the form of
+/// the fast body (`ic::load_global_fast`; x86-64: a polymorphic entry misses there).
 fn load_hit(t: &T, i: usize) -> Option<u64> {
     let units = t.rt().units.borrow();
-    ic::load_global(&t.iso.cx, &units.last().unwrap().infos[i + 1], SLOT)
+    let fi = &units.last().unwrap().infos[i + 1];
+    let v = ic::load_global(&t.iso.cx, fi, SLOT);
+    let fast = ic::load_global_fast(&t.iso.cx, fi, SLOT);
+    assert!(
+        fast == v || leaves_poly(fi) && fast.is_none(),
+        "{fast:?} {v:?}"
+    );
+    v
 }
 
-/// The store hit path itself (`ic::store_global`) at the `StaGlobal` site of `f<i>`.
+/// The store hit path itself (`ic::store_global_fast`, then `ic::store_global`) at the
+/// `StaGlobal` site of `f<i>`. An int32 `v`: only a polymorphic entry (x86-64) needs the second.
 fn store_hit(t: &T, i: usize, v: u64) -> bool {
     let units = t.rt().units.borrow();
-    ic::store_global(&t.iso.cx, &units.last().unwrap().infos[i + 1], SLOT, v)
+    let fi = &units.last().unwrap().infos[i + 1];
+    let fast = ic::store_global_fast(&t.iso.cx, fi, SLOT, v);
+    let done = ic::store_global(&t.iso.cx, fi, SLOT, v);
+    assert!(fast == done || leaves_poly(fi) && !fast);
+    done
+}
+
+/// True if the fast bodies of the global opcodes leave the entry of `fi` to the cold body.
+fn leaves_poly(fi: &crate::unit::FunctionInfo) -> bool {
+    let v = feedback::vector(fi).unwrap();
+    cfg!(target_arch = "x86_64") && matches!(ic::state(v, SLOT), State::Polymorphic(_))
 }
 
 #[test]
@@ -1353,15 +1372,16 @@ fn scaled_runs() -> [u64; 2] {
 
 /// The prefixed GetNamedProperty, JumpIfFalse, JumpIfToBooleanFalse and JumpLoop run in the
 /// `Wide` fast body: no run of `interp::scaled::step` (the old path ran each of them there,
-/// several per loop turn). Their cold bodies (an IC miss, a ToBoolean of a string, the loop's
+/// several per loop turn). Their cold bodies (an IC miss, a ToBoolean of a double, the loop's
 /// interrupt poll) run once each in `step_cold`, with the fast body not run again: a
-/// megamorphic load through the stub cache, a getter-free string value and a budget that runs
+/// megamorphic load through the stub cache, a double value and a budget that runs
 /// out mid-loop all give the generic answer. Where `PREFIXED_FAST` is false (x86-64) all 4 run
 /// in the `Wide` cold block through `interp::tails::wide` (M9-P1 X86-WIDE-FAST; before, in
 /// `step`): 4 runs of it per loop turn and 1 for the exit jump, and still none of `step`.
 #[test]
 fn prefixed_loads_and_jumps_run_in_the_wide_fast_body() {
     each(|c| {
+        let threaded = c.dispatch != Dispatch::Match;
         let mut iso = isolate(c);
         iso.with_cx_checkpoint(|cx| cx.run_script(prefixed_program(), "wide.js").map(|_| ()))
             .unwrap();
@@ -1385,10 +1405,14 @@ fn prefixed_loads_and_jumps_run_in_the_wide_fast_body() {
         // x86-64: the 4 prefixed instructions of each turn and the JumpIfFalse that exits).
         let whole = |_turns: u64| 0;
         // The runs of `interp::tails::wide` for `turns` loop turns: none, or (not in the fast
-        // body) the 4 prefixed instructions of each turn and the JumpIfFalse that exits.
+        // body) the 4 prefixed instructions of each turn and the JumpIfFalse that exits. The
+        // threaded dispatch of TestLessThan takes the `Wide` JumpIfFalse after it itself
+        // (`interp::dsl::branch_ahead`).
         let helper = |turns: u64| {
             if crate::interp::ops::PREFIXED_FAST {
                 0
+            } else if threaded {
+                3 * turns
             } else {
                 4 * turns + 1
             }
@@ -1425,14 +1449,20 @@ fn prefixed_loads_and_jumps_run_in_the_wide_fast_body() {
         // A falsy value takes the prefixed JumpIfToBooleanFalse in the fast body.
         let z = mk(&iso, &[("x", int(0))]);
         assert_eq!(run(&mut iso, z, 10).0, int(0));
-        // A string is not a fast ToBoolean case: the cold body (step_cold) each turn, and
-        // `sum + t` concatenates: "0" then "ab" per turn.
+        // A double is not a fast ToBoolean case: the cold body (step_cold) each turn.
+        let d = mk(&iso, &[("x", Value::double(0.5).to_bits())]);
+        let (v, n) = run(&mut iso, d, 3);
+        assert_eq!(v, Value::double(1.5).to_bits());
+        assert_eq!(n[0], whole(3));
+        assert!(n[1] >= 3, "one cold ToBoolean per turn: {n:?}");
+        // A string is one: no cold body but the first load of its shape, and `sum + t`
+        // concatenates: "0" then "ab" per turn.
         let ab = key(&iso.rt, "ab");
         let s = mk(&iso, &[("x", ab)]);
         let (v, n) = run(&mut iso, s, 3);
         assert_eq!(string::to_rust_string(v), "0ababab");
         assert_eq!(n[0], whole(3));
-        assert!(n[1] >= 3, "one cold ToBoolean per turn: {n:?}");
+        assert!(n[1] <= 1, "a string runs no cold ToBoolean: {n:?}");
         // Megamorphic: 6 shapes; each load after that probes the stub cache in the cold body.
         let objs: Vec<u64> = (0..6)
             .map(|j| {
