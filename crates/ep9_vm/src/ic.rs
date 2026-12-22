@@ -1848,8 +1848,8 @@ fn handler_mega_load(rt: &Runtime, fi: &FunctionInfo, o: u64, slot: u32, key: u6
         return None;
     }
     let id = shape_id(o);
-    let r = stub_cache::probe(rt, stub_cache::Op::Load, id, key)
-        .and_then(|h| load_with(rt, o, id, || key, h));
+    let h = stub_cache::probe(rt, stub_cache::Op::Load, id, key)?; // no closure: it can escape
+    let r = load_with(rt, o, id, || key, h);
     // `ic-stats`: a hit counts here; a miss counts in the probe of the runtime call
     // ([`mega_load`]), so each probe counts once.
     if r.is_some() {

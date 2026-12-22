@@ -1867,7 +1867,9 @@ fn facts_under(src: &str, d: ep9_vm::Dispatch) -> Vec<u8> {
 )]
 fn sibling_records_give_the_facts_of_the_inline_records() {
     on_big_stack(|| {
-        let src = source();
+        // richards compares only int32 values, and with `null`, which records nothing: so 2 strings.
+        let src = source()
+            + "\nfunction same(a, b) { return a === b; }\nfor (var i = 0; i < 99; i++) same('x' + i, 'x1');\n";
         let inline = facts_under(&src, ep9_vm::Dispatch::Match);
         let sibling = facts_under(&src, ep9_vm::Dispatch::Sibling);
         assert!(
@@ -1882,7 +1884,7 @@ fn sibling_records_give_the_facts_of_the_inline_records() {
         assert!(
             facts.records().any(|(_, r)| matches!(r,
                 SlotFacts::CompareOp(h) if h.bits() & !CompareHint::INT32.bits() != 0)),
-            "no recorded CompareOp bit in richards"
+            "no recorded CompareOp bit"
         );
     });
 }

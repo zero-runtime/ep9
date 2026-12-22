@@ -683,3 +683,5 @@ pin	H02-bytecode-abi.md	crates/ep9_frontend/src/bytecodegen/regopt.rs:31	crates/
 # doc 13:842 names keepcall.rs:40-42 for the stack rule now (37-39 before), and 40-42 was an older token of that line (the
 # GC rule, now 43-45), so the diff map would move the new cite too.
 pin	13-execution-modes.md	crates/ep9_vm/src/interp/keepcall.rs:40-42	crates/ep9_vm/src/interp/keepcall.rs	^//! \- \*\*Stack\.\*\* No `nostack` option	0	^//!   and 8 bytes; Win64\: 8 pushes	0
+# Wave 3 (2026-12-22): the probe of the cold 0x21 body keeps its line, but its text changed (no closure after it).
+pin	H16-ics-and-feedback.md	crates/ep9_vm/src/ic.rs:1851	crates/ep9_vm/src/ic.rs	^    let h \= stub_cache\:\:probe\(rt, stub_cache\:\:Op\:\:Load, id, key\)\?;	0

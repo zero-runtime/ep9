@@ -71,7 +71,7 @@ use crate::elements;
 use crate::feedback::{self, fv};
 use crate::frame::{HOLE, UNDEFINED, int32_bits, int32_of};
 use crate::interp::dsl::FSlot;
-use crate::interp::{Done, Flow, St};
+use crate::interp::{Cx, Done, Flow, St};
 use crate::kinds;
 use crate::object::{self, delems, elems, obj, rd, rd_i32};
 use crate::profile::{self, keyed};
@@ -1139,13 +1139,21 @@ pub(crate) fn cold_front(st: &mut St<'_>, o: u64, k: u64, v: u64, s: FSlot) -> b
     } else {
         kinds::is_view_kind(kind)
     };
-    can_hit && front_hit(st, o, k, v, s)
+    can_hit && front_hit(st.cx, (st.pc, st.fp), o, k, v, s)
 }
 
-/// [`set_whole`] and its record for [`cold_front`]. Out of line, so the cold handler keeps its
-/// registers.
+/// [`set_whole`] and its record for [`cold_front`]. Out of line, for the registers of the cold
+/// handler; so it makes its own state (a `&mut St` that escapes ends the sibling call, H15).
 #[inline(never)]
-fn front_hit(st: &mut St<'_>, o: u64, k: u64, v: u64, s: FSlot) -> bool {
+fn front_hit(cx: &mut Cx, at: (*const u8, *mut u64), o: u64, k: u64, v: u64, s: FSlot) -> bool {
+    let ((pc, fp), acc, next) = (at, v, at.0);
+    let st = &mut St {
+        cx,
+        pc,
+        fp,
+        acc,
+        next,
+    };
     #[cfg(test)]
     FRONT_RUNS.with(|c| c.set(c.get() + 1));
     match set_whole(st, o, k, v, s) {
