@@ -1,0 +1,212 @@
+//! The aarch64 forms that `ep9_masm::enc::a64` does not have. They move there with step A1. Each
+//! function gives one word; [`Range`] says that an operand does not fit.
+//!
+//! `tests/golden/a64-enc.txt` has the `llvm-mc` word of each form (`tests/enc.rs`).
+
+use ep9_masm::enc::a64::Cond;
+
+use super::{Fp, Gp};
+
+/// An operand that does not fit the form.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Range;
+
+type Word = Result<u32, Range>;
+
+/// A general register field: x0 to x30. Number 31 has two meanings, so no form here takes it.
+const fn g(r: Gp) -> Word {
+    if r.0 <= 30 {
+        Ok(r.0 as u32)
+    } else {
+        Err(Range)
+    }
+}
+
+const fn f(r: Fp) -> Word {
+    if r.0 <= 31 {
+        Ok(r.0 as u32)
+    } else {
+        Err(Range)
+    }
+}
+
+/// A base register: x0 to x30, or 31 for the stack pointer.
+const fn base(r: Gp) -> Word {
+    if r.0 <= 31 {
+        Ok(r.0 as u32)
+    } else {
+        Err(Range)
+    }
+}
+
+fn rrr(op: u32, rd: Gp, rn: Gp, rm: Gp) -> Word {
+    Ok(op | g(rm)? << 16 | g(rn)? << 5 | g(rd)?)
+}
+
+/// `csel xd, xn, xm, cond`.
+pub fn csel(rd: Gp, rn: Gp, rm: Gp, c: Cond) -> Word {
+    Ok(rrr(0x9a80_0000, rd, rn, rm)? | (c as u32) << 12)
+}
+
+/// `cset wd, cond`: 1 or 0. `al` has no opposite condition.
+pub fn cset_w(rd: Gp, c: Cond) -> Word {
+    if matches!(c, Cond::Al) {
+        return Err(Range);
+    }
+    Ok(0x1a9f_07e0 | ((c as u32) ^ 1) << 12 | g(rd)?)
+}
+
+/// `lsl wd, wn, wm`: by the low 5 bits of `wm`.
+pub fn lslv_w(rd: Gp, rn: Gp, rm: Gp) -> Word {
+    rrr(0x1ac0_2000, rd, rn, rm)
+}
+
+/// `asr wd, wn, wm`: by the low 5 bits of `wm`.
+pub fn asrv_w(rd: Gp, rn: Gp, rm: Gp) -> Word {
+    rrr(0x1ac0_2800, rd, rn, rm)
+}
+
+/// `sdiv wd, wn, wm`: rounds to zero; 0 for a divisor of 0; -2^31 for -2^31 / -1.
+pub fn sdiv_w(rd: Gp, rn: Gp, rm: Gp) -> Word {
+    rrr(0x1ac0_0c00, rd, rn, rm)
+}
+
+/// `msub wd, wn, wm, wa`: `wa - wn * wm`.
+pub fn msub_w(rd: Gp, rn: Gp, rm: Gp, ra: Gp) -> Word {
+    Ok(rrr(0x1b00_8000, rd, rn, rm)? | g(ra)? << 10)
+}
+
+/// `mul wd, wn, wm`: the low 32 bits.
+pub fn mul_w(rd: Gp, rn: Gp, rm: Gp) -> Word {
+    rrr(0x1b00_7c00, rd, rn, rm)
+}
+
+/// `neg wd, wm`.
+pub fn neg_w(rd: Gp, rm: Gp) -> Word {
+    Ok(0x4b00_03e0 | g(rm)? << 16 | g(rd)?)
+}
+
+/// `negs wd, wm`: the V flag for -2^31.
+pub fn negs_w(rd: Gp, rm: Gp) -> Word {
+    Ok(0x6b00_03e0 | g(rm)? << 16 | g(rd)?)
+}
+
+/// `mov wd, wm`: the high half gets 0.
+pub fn mov_w(rd: Gp, rm: Gp) -> Word {
+    Ok(0x2a00_03e0 | g(rm)? << 16 | g(rd)?)
+}
+
+/// `and wd, wn, wm`.
+pub fn and_w(rd: Gp, rn: Gp, rm: Gp) -> Word {
+    rrr(0x0a00_0000, rd, rn, rm)
+}
+
+/// `orr wd, wn, wm`.
+pub fn orr_w(rd: Gp, rn: Gp, rm: Gp) -> Word {
+    rrr(0x2a00_0000, rd, rn, rm)
+}
+
+/// `eor wd, wn, wm`.
+pub fn eor_w(rd: Gp, rn: Gp, rm: Gp) -> Word {
+    rrr(0x4a00_0000, rd, rn, rm)
+}
+
+fn scaled(offset: u32, size: u32) -> Word {
+    if offset & (size - 1) == 0 && offset / size < 4096 {
+        Ok((offset / size) << 10)
+    } else {
+        Err(Range)
+    }
+}
+
+fn near(offset: i32) -> Word {
+    if (-256..256).contains(&offset) {
+        Ok((offset as u32 & 0x1ff) << 12)
+    } else {
+        Err(Range)
+    }
+}
+
+/// `ldr wt, [xn, #offset]`: a multiple of 4 below 16384. The high half gets 0.
+pub fn ldr_w(rt: Gp, rn: Gp, offset: u32) -> Word {
+    Ok(0xb940_0000 | scaled(offset, 4)? | base(rn)? << 5 | g(rt)?)
+}
+
+/// `str wt, [xn, #offset]`: a multiple of 4 below 16384.
+pub fn str_w(rt: Gp, rn: Gp, offset: u32) -> Word {
+    Ok(0xb900_0000 | scaled(offset, 4)? | base(rn)? << 5 | g(rt)?)
+}
+
+/// `ldr xt, [xn, wm, uxtw #3]`.
+pub fn ldr_uxtw(rt: Gp, rn: Gp, rm: Gp) -> Word {
+    Ok(0xf860_5800 | g(rm)? << 16 | base(rn)? << 5 | g(rt)?)
+}
+
+/// `str xt, [xn, wm, uxtw #3]`.
+pub fn str_uxtw(rt: Gp, rn: Gp, rm: Gp) -> Word {
+    Ok(0xf820_5800 | g(rm)? << 16 | base(rn)? << 5 | g(rt)?)
+}
+
+/// `ldr dt, [xn, #offset]`: a multiple of 8 below 32768.
+pub fn ldr_d(ft: Fp, rn: Gp, offset: u32) -> Word {
+    Ok(0xfd40_0000 | scaled(offset, 8)? | base(rn)? << 5 | f(ft)?)
+}
+
+/// `str dt, [xn, #offset]`: a multiple of 8 below 32768.
+pub fn str_d(ft: Fp, rn: Gp, offset: u32) -> Word {
+    Ok(0xfd00_0000 | scaled(offset, 8)? | base(rn)? << 5 | f(ft)?)
+}
+
+/// `ldur dt, [xn, #offset]`: -256 to 255.
+pub fn ldur_d(ft: Fp, rn: Gp, offset: i32) -> Word {
+    Ok(0xfc40_0000 | near(offset)? | base(rn)? << 5 | f(ft)?)
+}
+
+/// `stur dt, [xn, #offset]`: -256 to 255.
+pub fn stur_d(ft: Fp, rn: Gp, offset: i32) -> Word {
+    Ok(0xfc00_0000 | near(offset)? | base(rn)? << 5 | f(ft)?)
+}
+
+/// `ldr dt, [xn, wm, uxtw #3]`.
+pub fn ldr_d_uxtw(ft: Fp, rn: Gp, rm: Gp) -> Word {
+    Ok(0xfc60_5800 | g(rm)? << 16 | base(rn)? << 5 | f(ft)?)
+}
+
+/// `str dt, [xn, wm, uxtw #3]`.
+pub fn str_d_uxtw(ft: Fp, rn: Gp, rm: Gp) -> Word {
+    Ok(0xfc20_5800 | g(rm)? << 16 | base(rn)? << 5 | f(ft)?)
+}
+
+/// `stp dt, du, [xn, #offset]`: a multiple of 8 from -512 to 504.
+pub fn stp_d(ft: Fp, fu: Fp, rn: Gp, offset: i32) -> Word {
+    if offset & 7 != 0 || !(-512..=504).contains(&offset) {
+        return Err(Range);
+    }
+    let imm = (offset >> 3) as u32 & 0x7f;
+    Ok(0x6d00_0000 | imm << 15 | f(fu)? << 10 | base(rn)? << 5 | f(ft)?)
+}
+
+/// `fneg dd, dn`.
+pub fn fneg(fd: Fp, fnn: Fp) -> Word {
+    Ok(0x1e61_4000 | f(fnn)? << 5 | f(fd)?)
+}
+
+/// `fmov dd, dn`.
+pub fn fmov(fd: Fp, fnn: Fp) -> Word {
+    Ok(0x1e60_4000 | f(fnn)? << 5 | f(fd)?)
+}
+
+/// `fcmp dn, #0.0`.
+pub fn fcmp_zero(fnn: Fp) -> Word {
+    Ok(0x1e60_2008 | f(fnn)? << 5)
+}
+
+/// `fcvtzs xd, dn`: rounds to zero; the nearest end for a value outside the 64 bits; 0 for a NaN.
+pub fn fcvtzs_x(rd: Gp, fnn: Fp) -> Word {
+    Ok(0x9e78_0000 | f(fnn)? << 5 | g(rd)?)
+}
+
+/// `sxtw xd, wn`.
+pub fn sxtw(rd: Gp, rn: Gp) -> Word {
+    Ok(0x9340_7c00 | g(rn)? << 5 | g(rd)?)
+}

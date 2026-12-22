@@ -1,0 +1,1053 @@
+//! The ops of the graph, and what each one takes, gives, reads and writes.
+//!
+//! ```text
+//!  family      ops                                                          leaves  memory
+//!  values      Param Const ConstInt32 ConstFloat64 UnitConst Phi            -       -
+//!              SlotLoad FrameWord                                           -       reads the frame
+//!  checks      CheckInt32 CheckNumber CheckBool CheckNotHole                guard   -
+//!              TruncateInt32 TruncateFloat64                                guard   -
+//!              CheckShape CheckArray                                        guard   reads
+//!  int32       Int32(And Or Xor Shl Sar)                                    -       -
+//!              Int32(Add Sub Mul Div Mod Shr)                               guard   -
+//!  double      Float64(Add Sub Mul Div) Float64Neg Int32ToFloat64           -       -
+//!  compare     CompareInt32 CompareFloat64 IsTrue IsFalse IsNullish         -       -
+//!              RefEqual BoolNot Float64ToBool
+//!  box         BoxInt32 BoxFloat64 BoxBool                                  -       -
+//!  memory      LoadField LoadSlotsField ArrayLength DoubleElements          -       reads
+//!              LoadElement LoadContextSlot                                  guard   reads
+//!              StoreElement                                                 guard   reads, writes
+//!  safepoints  Step StepBranch CallAny                                      T0      writes all
+//!              Poll                                                         T0      -
+//!  control     Jump Branch Return LeaveT0
+//! ```
+//!
+//! | Rule | Text |
+//! |---|---|
+//! | O1 | Each property of an op is a `match` with no wildcard arm or a list that the tests walk. A new op does not build, or fails a test, until it has its rows |
+//! | O2 | New variants go at the end of their family block |
+//! | O3 | The checks of a guard run before any effect of its node: after a failed check the instruction has not started |
+//! | O4 | An op has no bytecode offset of its own: the node has it ([`crate::ir::Node::bc`]) |
+
+use core::fmt;
+
+use ep9_bytecode::Register;
+use ep9_facts::{ElementsKind, ElementsKindSet};
+
+use super::ty::{Repr, Ty};
+use super::{CellRef, ShapeSpan};
+use crate::request::ValueBits;
+
+/// An int32 operation with two inputs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Int32Op {
+    /// `&`.
+    And,
+    /// `|`.
+    Or,
+    /// `^`.
+    Xor,
+    /// `<<` by the low 5 bits.
+    Shl,
+    /// `>>` by the low 5 bits.
+    Sar,
+    /// `+`. Leaves when the result is no int32.
+    Add,
+    /// `-`. Leaves when the result is no int32.
+    Sub,
+    /// `*`. Leaves when the result is no int32 or is -0.
+    Mul,
+    /// `/`. Leaves when the divisor is 0, when there is a remainder, and when the result is -0 or
+    /// no int32.
+    Div,
+    /// `%`. Leaves when the divisor is 0 and when the result is -0.
+    Mod,
+    /// `>>>` by the low 5 bits. Leaves when the result is no int32.
+    Shr,
+}
+
+impl Int32Op {
+    /// Every operation.
+    pub const ALL: [Int32Op; 11] = [
+        Int32Op::And,
+        Int32Op::Or,
+        Int32Op::Xor,
+        Int32Op::Shl,
+        Int32Op::Sar,
+        Int32Op::Add,
+        Int32Op::Sub,
+        Int32Op::Mul,
+        Int32Op::Div,
+        Int32Op::Mod,
+        Int32Op::Shr,
+    ];
+
+    /// True if the result is an int32 for any inputs: the op needs no guard.
+    pub const fn proven(self) -> bool {
+        matches!(
+            self,
+            Int32Op::And | Int32Op::Or | Int32Op::Xor | Int32Op::Shl | Int32Op::Sar
+        )
+    }
+
+    /// The result; `None` when the op leaves. This is the meaning of the op: the machine code and
+    /// the evaluator follow it.
+    pub const fn eval(self, a: i32, b: i32) -> Option<i32> {
+        match self {
+            Int32Op::And => Some(a & b),
+            Int32Op::Or => Some(a | b),
+            Int32Op::Xor => Some(a ^ b),
+            Int32Op::Shl => Some(a.wrapping_shl(b as u32)),
+            Int32Op::Sar => Some(a.wrapping_shr(b as u32)),
+            Int32Op::Add => a.checked_add(b),
+            Int32Op::Sub => a.checked_sub(b),
+            Int32Op::Mul => match a.checked_mul(b) {
+                Some(0) if a < 0 || b < 0 => None,
+                r => r,
+            },
+            Int32Op::Div => match (a.checked_rem(b), a.checked_div(b)) {
+                (Some(0), Some(0)) if b < 0 => None,
+                (Some(0), r) => r,
+                _ => None,
+            },
+            Int32Op::Mod => match a.checked_rem(b) {
+                Some(0) if a < 0 => None,
+                r => r,
+            },
+            Int32Op::Shr => {
+                let r = (a as u32).wrapping_shr(b as u32);
+                if r > i32::MAX as u32 {
+                    None
+                } else {
+                    Some(r as i32)
+                }
+            }
+        }
+    }
+
+    /// The name in a printed graph.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Int32Op::And => "And",
+            Int32Op::Or => "Or",
+            Int32Op::Xor => "Xor",
+            Int32Op::Shl => "Shl",
+            Int32Op::Sar => "Sar",
+            Int32Op::Add => "Add",
+            Int32Op::Sub => "Sub",
+            Int32Op::Mul => "Mul",
+            Int32Op::Div => "Div",
+            Int32Op::Mod => "Mod",
+            Int32Op::Shr => "Shr",
+        }
+    }
+}
+
+/// A double operation with two inputs: one IEEE operation, never a fused one (H36). A double `%`
+/// is a generic step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FloatOp {
+    /// `+`.
+    Add,
+    /// `-`.
+    Sub,
+    /// `*`.
+    Mul,
+    /// `/`.
+    Div,
+}
+
+impl FloatOp {
+    /// Every operation.
+    pub const ALL: [FloatOp; 4] = [FloatOp::Add, FloatOp::Sub, FloatOp::Mul, FloatOp::Div];
+
+    /// The result.
+    pub fn eval(self, a: f64, b: f64) -> f64 {
+        match self {
+            FloatOp::Add => a + b,
+            FloatOp::Sub => a - b,
+            FloatOp::Mul => a * b,
+            FloatOp::Div => a / b,
+        }
+    }
+
+    /// The name in a printed graph.
+    pub const fn name(self) -> &'static str {
+        match self {
+            FloatOp::Add => "Add",
+            FloatOp::Sub => "Sub",
+            FloatOp::Mul => "Mul",
+            FloatOp::Div => "Div",
+        }
+    }
+}
+
+/// A comparison. Int32 inputs compare as signed numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Cond {
+    /// `<`.
+    Lt,
+    /// `>`.
+    Gt,
+    /// `<=`.
+    Le,
+    /// `>=`.
+    Ge,
+    /// `==`.
+    Eq,
+    /// `!=`.
+    Ne,
+}
+
+impl Cond {
+    /// Every condition.
+    pub const ALL: [Cond; 6] = [Cond::Lt, Cond::Gt, Cond::Le, Cond::Ge, Cond::Eq, Cond::Ne];
+
+    /// The condition on two int32 values.
+    pub const fn int32(self, a: i32, b: i32) -> bool {
+        match self {
+            Cond::Lt => a < b,
+            Cond::Gt => a > b,
+            Cond::Le => a <= b,
+            Cond::Ge => a >= b,
+            Cond::Eq => a == b,
+            Cond::Ne => a != b,
+        }
+    }
+
+    /// The condition on two doubles, as JS: with a NaN only [`Cond::Ne`] is true.
+    pub fn float64(self, a: f64, b: f64) -> bool {
+        match self {
+            Cond::Lt => a < b,
+            Cond::Gt => a > b,
+            Cond::Le => a <= b,
+            Cond::Ge => a >= b,
+            Cond::Eq => a == b,
+            Cond::Ne => a != b,
+        }
+    }
+
+    /// The condition with the two inputs changed over.
+    pub const fn swap(self) -> Cond {
+        match self {
+            Cond::Lt => Cond::Gt,
+            Cond::Gt => Cond::Lt,
+            Cond::Le => Cond::Ge,
+            Cond::Ge => Cond::Le,
+            Cond::Eq => Cond::Eq,
+            Cond::Ne => Cond::Ne,
+        }
+    }
+
+    /// The condition that is true when this one is false. For int32 only: `!(a < b)` is not
+    /// `a >= b` when a double input is a NaN.
+    pub const fn negate_int32(self) -> Cond {
+        match self {
+            Cond::Lt => Cond::Ge,
+            Cond::Gt => Cond::Le,
+            Cond::Le => Cond::Gt,
+            Cond::Ge => Cond::Lt,
+            Cond::Eq => Cond::Ne,
+            Cond::Ne => Cond::Eq,
+        }
+    }
+
+    /// The name in a printed graph.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Cond::Lt => "Lt",
+            Cond::Gt => "Gt",
+            Cond::Le => "Le",
+            Cond::Ge => "Ge",
+            Cond::Eq => "Eq",
+            Cond::Ne => "Ne",
+        }
+    }
+}
+
+/// The forms of the elements cell that an element op takes. Any other cell leaves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Stores {
+    /// A cell of Values (the int32 kinds and the general kinds).
+    Values,
+    /// A cell of raw doubles.
+    Doubles,
+    /// Either; the code tests the kind byte of the cell.
+    Both,
+}
+
+impl Stores {
+    /// The forms of the elements kinds in `kinds`. `None` if the set is empty or has a kind with no
+    /// fast form (a dictionary).
+    pub fn of(kinds: ElementsKindSet) -> Option<Stores> {
+        let (mut values, mut doubles) = (false, false);
+        for k in kinds.kinds() {
+            match k {
+                ElementsKind::PackedInt32
+                | ElementsKind::HoleyInt32
+                | ElementsKind::PackedElements
+                | ElementsKind::HoleyElements => values = true,
+                ElementsKind::PackedDouble | ElementsKind::HoleyDouble => doubles = true,
+                ElementsKind::Dictionary => return None,
+            }
+        }
+        match (values, doubles) {
+            (true, true) => Some(Stores::Both),
+            (true, false) => Some(Stores::Values),
+            (false, true) => Some(Stores::Doubles),
+            (false, false) => None,
+        }
+    }
+
+    /// The name in a printed graph.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Stores::Values => "values",
+            Stores::Doubles => "doubles",
+            Stores::Both => "both",
+        }
+    }
+}
+
+/// The runtime table entry that runs one instruction in T0. The three have one ABI:
+/// `(cx, fp, offset, acc) -> acc at the next instruction, or 0`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StepEntry {
+    /// Any instruction.
+    Step1,
+    /// The int32 arithmetic and the compares.
+    Number,
+    /// The named loads and stores, the global load, the context slots, `LdaConstant`.
+    Access,
+}
+
+impl StepEntry {
+    /// The name in a printed graph and in the effects table.
+    pub const fn name(self) -> &'static str {
+        match self {
+            StepEntry::Step1 => "step1",
+            StepEntry::Number => "number",
+            StepEntry::Access => "access",
+        }
+    }
+}
+
+/// A run of registers that one instruction writes; `count` 0 is none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct RegRange {
+    /// The first register. A run of more than one is all locals.
+    pub first: Register,
+    /// How many.
+    pub count: u32,
+}
+
+impl RegRange {
+    /// No register.
+    pub const NONE: RegRange = RegRange {
+        first: Register::RECEIVER,
+        count: 0,
+    };
+
+    /// The one register `r`.
+    pub const fn one(r: Register) -> RegRange {
+        RegRange { first: r, count: 1 }
+    }
+
+    /// The registers.
+    pub fn iter(self) -> impl Iterator<Item = Register> {
+        (0..self.count as i32).map(move |i| Register::from_operand(self.first.to_operand() + i))
+    }
+
+    /// True if `r` is one of them.
+    pub fn contains(self, r: Register) -> bool {
+        let i = i64::from(r.to_operand()) - i64::from(self.first.to_operand());
+        i >= 0 && i < i64::from(self.count)
+    }
+}
+
+/// A word of the frame header that JS can see.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FrameWord {
+    /// The function that runs.
+    Callee,
+    /// `new.target`.
+    NewTarget,
+    /// The current context. A step of `PushContext` or `PopContext` changes it.
+    Context,
+}
+
+/// A set of memory classes. A node may be shared with an earlier equal node, or move over other
+/// nodes, only if no node between writes a class that it reads ([`Op::reads`], [`Op::writes`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Mem(u8);
+
+impl Mem {
+    /// Nothing.
+    pub const NONE: Mem = Mem(0);
+    /// The shape of an object, and the IC cells that name shapes.
+    pub const SHAPE: Mem = Mem(1 << 0);
+    /// Fields and the SLOTS cell.
+    pub const FIELD: Mem = Mem(1 << 1);
+    /// The elements kind of an array, and its integrity flags.
+    pub const KIND: Mem = Mem(1 << 2);
+    /// Which elements cell an array has.
+    pub const STORE: Mem = Mem(1 << 3);
+    /// The `length` of an array.
+    pub const LENGTH: Mem = Mem(1 << 4);
+    /// The elements.
+    pub const ELEMENT: Mem = Mem(1 << 5);
+    /// Context slots, and the current context of the frame.
+    pub const CONTEXT: Mem = Mem(1 << 6);
+    /// The register slots of the frame.
+    pub const FRAME: Mem = Mem(1 << 7);
+    /// Everything.
+    pub const ALL: Mem = Mem(0xFF);
+
+    /// The classes of both.
+    pub const fn union(self, o: Mem) -> Mem {
+        Mem(self.0 | o.0)
+    }
+
+    /// True if no class is in both.
+    pub const fn disjoint(self, o: Mem) -> bool {
+        self.0 & o.0 == 0
+    }
+}
+
+/// What a node does to the values in registers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Safepoint {
+    /// Nothing.
+    None,
+    /// The table call is in a cold block. The hot path keeps its registers; the cold block does the
+    /// sync, saves what is live and loads it again.
+    Cold,
+    /// Always a table call: a sync before it, and no register holds a value after it.
+    Hot,
+}
+
+/// What a node does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Op {
+    // ---- values ----
+    /// The receiver or a parameter at entry.
+    Param(Register),
+    /// An immediate Value, never a cell.
+    Const(u64),
+    /// An int32.
+    ConstInt32(i32),
+    /// A double, by its bits.
+    ConstFloat64(u64),
+    /// Entry i of the constant pool of the function, read through the FunctionInfo (a string or a
+    /// BigInt; a number is a [`Op::ConstInt32`] or a [`Op::ConstFloat64`]).
+    UnitConst(u32),
+    /// The phi of a block: one input for each predecessor, in their order.
+    Phi,
+    /// The frame slot of a register that the step just above it wrote.
+    SlotLoad(Register),
+    /// A word of the frame header.
+    FrameWord(FrameWord),
+
+    // ---- checks ----
+    /// The Value is an int32. A double Value leaves, also 5.0.
+    CheckInt32,
+    /// The Value is a number: its double.
+    CheckNumber,
+    /// The Value is `true` or `false`.
+    CheckBool,
+    /// The Value is not the hole.
+    CheckNotHole,
+    /// ToInt32 of a Value that is a number. Leaves on any other Value and where
+    /// [`Op::TruncateFloat64`] leaves.
+    TruncateInt32,
+    /// ToInt32 of a double. Leaves on a NaN, on an infinity and when the integer part is not
+    /// between -2^63 and 2^63 (both not in the range).
+    TruncateFloat64,
+    /// The Value is a cell whose shape is a case of the IC entry at `cell` (the key word), and the
+    /// handler of the case is still `handler`.
+    CheckShape {
+        /// The key word of the feedback slot.
+        cell: CellRef,
+        /// The shapes of the fact.
+        shapes: ShapeSpan,
+        /// The handler: an int32 Value.
+        handler: u64,
+    },
+    /// The Value is an Array and its elements kind is one of `kinds`.
+    CheckArray {
+        /// The kinds that pass. A dictionary is never one of them.
+        kinds: ElementsKindSet,
+        /// True for the array of a store: a frozen array leaves too.
+        writable: bool,
+    },
+
+    // ---- int32 ----
+    /// An int32 operation.
+    Int32(Int32Op),
+
+    // ---- double ----
+    /// A double operation.
+    Float64(FloatOp),
+    /// The double with the other sign.
+    Float64Neg,
+    /// The double of an int32.
+    Int32ToFloat64,
+
+    // ---- compare ----
+    /// Two int32 values.
+    CompareInt32(Cond),
+    /// Two doubles, as JS.
+    CompareFloat64(Cond),
+    /// The Value is `true`.
+    IsTrue,
+    /// The Value is `false`.
+    IsFalse,
+    /// The Value is `undefined` or `null`.
+    IsNullish,
+    /// Two Values have the same bits.
+    RefEqual,
+    /// `!` of a boolean.
+    BoolNot,
+    /// ToBoolean of a double: false for 0, -0 and NaN.
+    Float64ToBool,
+
+    // ---- box ----
+    /// The Value of an int32.
+    BoxInt32,
+    /// The Value of a double, as [`ValueBits::number`].
+    BoxFloat64,
+    /// The Value of a boolean.
+    BoxBool,
+
+    // ---- memory ----
+    /// The field at a byte offset of an object below its [`Op::CheckShape`].
+    LoadField {
+        /// The byte offset in the object.
+        offset: u32,
+    },
+    /// The field at a byte offset of the SLOTS cell of an object below its [`Op::CheckShape`].
+    LoadSlotsField {
+        /// The byte offset in the SLOTS cell.
+        offset: u32,
+    },
+    /// The `length` of an Array.
+    ArrayLength,
+    /// The elements cell of an Array if it is a cell of doubles and `length` is not above its
+    /// capacity; else 0. Never in a frame state. Only the element ops take it: with a cell they
+    /// test the bounds by `length` and the hole; with 0 they do the full test.
+    DoubleElements,
+    /// `array[index]`, inputs `array, index` and a [`Op::DoubleElements`] or not. Leaves when the
+    /// index is not in the bounds, when the element is a hole, when the cell is of no form in
+    /// `stores`, and, for a Float64 result, when the element is no number.
+    LoadElement {
+        /// The forms of the elements cell.
+        stores: Stores,
+    },
+    /// `array[index] = value`, inputs `array, index, value` and a [`Op::DoubleElements`] or not. It
+    /// leaves as [`Op::LoadElement`] does: only an element that is there takes the store. A value
+    /// that the cell can not take as it is (a kind change, or a store barrier that must run) goes
+    /// through `step1` in a cold block.
+    StoreElement {
+        /// The forms of the elements cell.
+        stores: Stores,
+    },
+    /// Slot `index` of the context `depth` steps out from the input. Leaves when a cell on the way
+    /// is no context or has no such slot. The slot may hold the hole.
+    LoadContextSlot {
+        /// The steps outward.
+        depth: u32,
+        /// The slot.
+        index: u32,
+    },
+
+    // ---- safepoints ----
+    /// The instruction in T0. The input is the accumulator, if it is live into the instruction (with
+    /// no input the table call gets `undefined`). The result is the accumulator at the next
+    /// instruction.
+    Step {
+        /// The table entry.
+        entry: StepEntry,
+        /// The registers that the instruction writes.
+        writes: RegRange,
+    },
+    /// A jump instruction in T0, with the input of a [`Op::Step`]. Successor 0 is the next
+    /// instruction, successor 1 the jump target. The accumulator does not change.
+    StepBranch {
+        /// The table entry.
+        entry: StepEntry,
+    },
+    /// A call instruction, nested. The callee, the receiver and the arguments are in their slots.
+    CallAny,
+    /// The budget of a back edge: takes 1; at 0 the poll of the loop runs in a cold block.
+    Poll {
+        /// The feedback slot of the `JumpLoop`.
+        slot: u32,
+    },
+
+    // ---- control ----
+    /// To the only successor.
+    Jump,
+    /// On a boolean: successor 0 for true, successor 1 for false.
+    Branch,
+    /// Return the Value.
+    Return,
+    /// T0 goes on at the instruction of the node, in this frame. The input is the accumulator, if it
+    /// is live there.
+    LeaveT0,
+}
+
+/// What an op takes as one input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Takes {
+    /// This form.
+    Is(Repr),
+    /// A Value, an int32 or a double.
+    Number,
+    /// The form of the node itself (a phi).
+    Same,
+}
+
+impl Op {
+    /// The fewest and the most inputs. A phi has one for each predecessor.
+    pub const fn arity(&self) -> (usize, usize) {
+        match self {
+            Op::Param(_)
+            | Op::Const(_)
+            | Op::ConstInt32(_)
+            | Op::ConstFloat64(_)
+            | Op::UnitConst(_)
+            | Op::SlotLoad(_)
+            | Op::FrameWord(_)
+            | Op::CallAny
+            | Op::Poll { .. }
+            | Op::Jump => (0, 0),
+            Op::Phi => (0, usize::MAX),
+            Op::CheckInt32
+            | Op::CheckNumber
+            | Op::CheckBool
+            | Op::CheckNotHole
+            | Op::TruncateInt32
+            | Op::TruncateFloat64
+            | Op::CheckShape { .. }
+            | Op::CheckArray { .. }
+            | Op::Float64Neg
+            | Op::Int32ToFloat64
+            | Op::IsTrue
+            | Op::IsFalse
+            | Op::IsNullish
+            | Op::BoolNot
+            | Op::Float64ToBool
+            | Op::BoxInt32
+            | Op::BoxFloat64
+            | Op::BoxBool
+            | Op::LoadField { .. }
+            | Op::LoadSlotsField { .. }
+            | Op::ArrayLength
+            | Op::DoubleElements
+            | Op::LoadContextSlot { .. }
+            | Op::Branch
+            | Op::Return => (1, 1),
+            Op::Int32(_)
+            | Op::Float64(_)
+            | Op::CompareInt32(_)
+            | Op::CompareFloat64(_)
+            | Op::RefEqual => (2, 2),
+            Op::LoadElement { .. } => (2, 3),
+            Op::StoreElement { .. } => (3, 4),
+            Op::Step { .. } | Op::StepBranch { .. } | Op::LeaveT0 => (0, 1),
+        }
+    }
+
+    /// The form of input `i`.
+    pub const fn takes(&self, i: usize) -> Takes {
+        match self {
+            Op::Phi => Takes::Same,
+            Op::TruncateFloat64
+            | Op::Float64(_)
+            | Op::Float64Neg
+            | Op::CompareFloat64(_)
+            | Op::Float64ToBool
+            | Op::BoxFloat64 => Takes::Is(Repr::Float64),
+            Op::Int32(_) | Op::Int32ToFloat64 | Op::CompareInt32(_) | Op::BoxInt32 => {
+                Takes::Is(Repr::Int32)
+            }
+            Op::BoolNot | Op::BoxBool | Op::Branch => Takes::Is(Repr::Bool),
+            Op::LoadElement { .. } if i == 1 => Takes::Is(Repr::Int32),
+            Op::StoreElement { .. } if i == 1 => Takes::Is(Repr::Int32),
+            Op::StoreElement { .. } if i == 2 => Takes::Number,
+            _ => Takes::Is(Repr::Tagged),
+        }
+    }
+
+    /// True if a node of this op may have the form `r`.
+    pub const fn gives(&self, r: Repr) -> bool {
+        match self {
+            Op::Phi => r.is_js(),
+            Op::LoadElement { .. } => matches!(r, Repr::Tagged | Repr::Float64),
+            _ => self.repr() as u8 == r as u8,
+        }
+    }
+
+    /// The form of the result. A phi and an element load may have another one ([`Op::gives`]).
+    pub const fn repr(&self) -> Repr {
+        match self {
+            Op::Param(_)
+            | Op::Const(_)
+            | Op::UnitConst(_)
+            | Op::Phi
+            | Op::SlotLoad(_)
+            | Op::FrameWord(_)
+            | Op::CheckNotHole
+            | Op::CheckShape { .. }
+            | Op::CheckArray { .. }
+            | Op::BoxInt32
+            | Op::BoxFloat64
+            | Op::BoxBool
+            | Op::LoadField { .. }
+            | Op::LoadSlotsField { .. }
+            | Op::DoubleElements
+            | Op::LoadElement { .. }
+            | Op::LoadContextSlot { .. }
+            | Op::Step { .. }
+            | Op::CallAny => Repr::Tagged,
+            Op::ConstInt32(_)
+            | Op::CheckInt32
+            | Op::TruncateInt32
+            | Op::TruncateFloat64
+            | Op::Int32(_)
+            | Op::ArrayLength => Repr::Int32,
+            Op::ConstFloat64(_)
+            | Op::CheckNumber
+            | Op::Float64(_)
+            | Op::Float64Neg
+            | Op::Int32ToFloat64 => Repr::Float64,
+            Op::CheckBool
+            | Op::CompareInt32(_)
+            | Op::CompareFloat64(_)
+            | Op::IsTrue
+            | Op::IsFalse
+            | Op::IsNullish
+            | Op::RefEqual
+            | Op::BoolNot
+            | Op::Float64ToBool => Repr::Bool,
+            Op::StoreElement { .. }
+            | Op::StepBranch { .. }
+            | Op::Poll { .. }
+            | Op::Jump
+            | Op::Branch
+            | Op::Return
+            | Op::LeaveT0 => Repr::None,
+        }
+    }
+
+    /// The narrowest type that the op itself proves, from the types of its inputs. `repr` is the
+    /// form of the node.
+    pub fn ty(&self, values: &ValueBits, repr: Repr, ins: &[Ty]) -> Ty {
+        let first = ins.first().copied().unwrap_or(Ty::NONE);
+        match self {
+            Op::Param(_) => Ty::ANY,
+            Op::Const(v) => values.type_of(*v),
+            Op::UnitConst(_) => Ty::STRING.union(Ty::OTHER),
+            Op::Phi => ins.iter().fold(Ty::NONE, |a, &b| a.union(b)),
+            Op::SlotLoad(_)
+            | Op::LoadField { .. }
+            | Op::LoadSlotsField { .. }
+            | Op::LoadContextSlot { .. }
+            | Op::Step { .. } => Ty::TOP,
+            Op::FrameWord(FrameWord::Callee) => Ty::FUNCTION,
+            Op::FrameWord(FrameWord::NewTarget) => Ty::RECEIVER.union(Ty::UNDEFINED),
+            Op::FrameWord(FrameWord::Context) => Ty::OTHER,
+            Op::ConstInt32(_)
+            | Op::CheckInt32
+            | Op::TruncateInt32
+            | Op::TruncateFloat64
+            | Op::Int32(_)
+            | Op::BoxInt32
+            | Op::ArrayLength => Ty::INT32,
+            Op::ConstFloat64(_)
+            | Op::CheckNumber
+            | Op::Float64(_)
+            | Op::Float64Neg
+            | Op::Int32ToFloat64
+            | Op::BoxFloat64 => Ty::NUMBER,
+            Op::CheckBool
+            | Op::CompareInt32(_)
+            | Op::CompareFloat64(_)
+            | Op::IsTrue
+            | Op::IsFalse
+            | Op::IsNullish
+            | Op::RefEqual
+            | Op::BoolNot
+            | Op::Float64ToBool
+            | Op::BoxBool => Ty::BOOL,
+            Op::CheckNotHole => first.intersect(Ty::ANY),
+            Op::CheckShape { .. } => first.intersect(Ty::RECEIVER),
+            Op::CheckArray { .. } => first.intersect(Ty::ARRAY),
+            Op::DoubleElements => Ty::OTHER,
+            Op::LoadElement { stores } => {
+                if repr as u8 == Repr::Float64 as u8 || *stores == Stores::Doubles {
+                    Ty::NUMBER
+                } else {
+                    Ty::ANY
+                }
+            }
+            Op::CallAny => Ty::ANY,
+            Op::StoreElement { .. }
+            | Op::StepBranch { .. }
+            | Op::Poll { .. }
+            | Op::Jump
+            | Op::Branch
+            | Op::Return
+            | Op::LeaveT0 => Ty::NONE,
+        }
+    }
+
+    /// True if the result has its type for any input: no fact and no guard is needed (H30).
+    pub const fn proven(&self) -> bool {
+        match self {
+            Op::Const(_)
+            | Op::ConstInt32(_)
+            | Op::ConstFloat64(_)
+            | Op::UnitConst(_)
+            | Op::FrameWord(_)
+            | Op::TruncateInt32
+            | Op::TruncateFloat64
+            | Op::Float64(_)
+            | Op::Float64Neg
+            | Op::Int32ToFloat64
+            | Op::CompareInt32(_)
+            | Op::CompareFloat64(_)
+            | Op::IsTrue
+            | Op::IsFalse
+            | Op::IsNullish
+            | Op::RefEqual
+            | Op::BoolNot
+            | Op::Float64ToBool => true,
+            Op::Int32(o) => o.proven(),
+            _ => false,
+        }
+    }
+
+    /// True if the node can leave to T0 through an exit stub. Such a node has a
+    /// [`crate::ir::Guard`] and a frame state.
+    pub const fn is_guard(&self) -> bool {
+        match self {
+            Op::CheckInt32
+            | Op::CheckNumber
+            | Op::CheckBool
+            | Op::CheckNotHole
+            | Op::TruncateInt32
+            | Op::TruncateFloat64
+            | Op::CheckShape { .. }
+            | Op::CheckArray { .. }
+            | Op::LoadElement { .. }
+            | Op::StoreElement { .. }
+            | Op::LoadContextSlot { .. } => true,
+            Op::Int32(o) => !o.proven(),
+            _ => false,
+        }
+    }
+
+    /// What the node does to the registers. A safepoint has a frame state.
+    pub const fn safepoint(&self) -> Safepoint {
+        match self {
+            Op::Step { .. } | Op::StepBranch { .. } | Op::CallAny | Op::LeaveT0 => Safepoint::Hot,
+            Op::Poll { .. } | Op::StoreElement { .. } => Safepoint::Cold,
+            _ => Safepoint::None,
+        }
+    }
+
+    /// True for a call of a JS function. Only values with a home live across it.
+    pub const fn is_js_call(&self) -> bool {
+        matches!(self, Op::CallAny)
+    }
+
+    /// True for the last node of a block.
+    pub const fn is_terminator(&self) -> bool {
+        self.successors().is_some()
+    }
+
+    /// The number of successors of a terminator; `None` for any other op.
+    pub const fn successors(&self) -> Option<usize> {
+        match self {
+            Op::Return | Op::LeaveT0 => Some(0),
+            Op::Jump => Some(1),
+            Op::Branch | Op::StepBranch { .. } => Some(2),
+            _ => None,
+        }
+    }
+
+    /// The memory that the result depends on.
+    pub const fn reads(&self) -> Mem {
+        match self {
+            Op::SlotLoad(_) => Mem::FRAME,
+            Op::FrameWord(FrameWord::Context) => Mem::CONTEXT,
+            Op::CheckShape { .. } => Mem::SHAPE,
+            Op::CheckArray { .. } => Mem::KIND,
+            Op::LoadField { .. } | Op::LoadSlotsField { .. } => Mem::FIELD,
+            Op::ArrayLength => Mem::LENGTH,
+            Op::DoubleElements => Mem::STORE.union(Mem::LENGTH),
+            Op::LoadElement { .. } | Op::StoreElement { .. } => {
+                Mem::STORE.union(Mem::LENGTH).union(Mem::ELEMENT)
+            }
+            Op::LoadContextSlot { .. } => Mem::CONTEXT,
+            Op::Step { .. } | Op::StepBranch { .. } | Op::CallAny | Op::LeaveT0 => Mem::ALL,
+            _ => Mem::NONE,
+        }
+    }
+
+    /// The memory that the node changes. A store into an element that is there changes the elements;
+    /// its cold arm can change the kind, the cell and so the shape of the array.
+    pub const fn writes(&self) -> Mem {
+        match self {
+            Op::StoreElement { .. } => Mem::ELEMENT
+                .union(Mem::KIND)
+                .union(Mem::STORE)
+                .union(Mem::SHAPE),
+            Op::Step { .. } | Op::StepBranch { .. } | Op::CallAny | Op::LeaveT0 => Mem::ALL,
+            _ => Mem::NONE,
+        }
+    }
+
+    /// True if T0 must not run the instruction again after this node: it changed something that JS
+    /// can see.
+    pub const fn is_effect(&self) -> bool {
+        !self.writes().disjoint(Mem::ALL)
+    }
+
+    /// True if a node with no use can go. A guard stays: the generic form that it stands for can
+    /// throw or run JS.
+    pub const fn removable(&self) -> bool {
+        !self.is_guard()
+            && !self.is_effect()
+            && !self.is_terminator()
+            && !matches!(self, Op::Poll { .. })
+    }
+
+    /// True if the value of the node is an input that a check passed on: the JS value of the two is
+    /// the same.
+    pub const fn same_js_value(&self) -> bool {
+        matches!(
+            self,
+            Op::CheckInt32
+                | Op::CheckNumber
+                | Op::CheckBool
+                | Op::CheckNotHole
+                | Op::CheckShape { .. }
+                | Op::CheckArray { .. }
+                | Op::Int32ToFloat64
+                | Op::BoxInt32
+                | Op::BoxFloat64
+                | Op::BoxBool
+        )
+    }
+
+    /// The name in a printed graph, with no parameter.
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Op::Param(_) => "Param",
+            Op::Const(_) => "Const",
+            Op::ConstInt32(_) => "ConstInt32",
+            Op::ConstFloat64(_) => "ConstFloat64",
+            Op::UnitConst(_) => "UnitConst",
+            Op::Phi => "Phi",
+            Op::SlotLoad(_) => "SlotLoad",
+            Op::FrameWord(_) => "FrameWord",
+            Op::CheckInt32 => "CheckInt32",
+            Op::CheckNumber => "CheckNumber",
+            Op::CheckBool => "CheckBool",
+            Op::CheckNotHole => "CheckNotHole",
+            Op::TruncateInt32 => "TruncateInt32",
+            Op::TruncateFloat64 => "TruncateFloat64",
+            Op::CheckShape { .. } => "CheckShape",
+            Op::CheckArray { .. } => "CheckArray",
+            Op::Int32(_) => "Int32",
+            Op::Float64(_) => "Float64",
+            Op::Float64Neg => "Float64Neg",
+            Op::Int32ToFloat64 => "Int32ToFloat64",
+            Op::CompareInt32(_) => "CompareInt32",
+            Op::CompareFloat64(_) => "CompareFloat64",
+            Op::IsTrue => "IsTrue",
+            Op::IsFalse => "IsFalse",
+            Op::IsNullish => "IsNullish",
+            Op::RefEqual => "RefEqual",
+            Op::BoolNot => "BoolNot",
+            Op::Float64ToBool => "Float64ToBool",
+            Op::BoxInt32 => "BoxInt32",
+            Op::BoxFloat64 => "BoxFloat64",
+            Op::BoxBool => "BoxBool",
+            Op::LoadField { .. } => "LoadField",
+            Op::LoadSlotsField { .. } => "LoadSlotsField",
+            Op::ArrayLength => "ArrayLength",
+            Op::DoubleElements => "DoubleElements",
+            Op::LoadElement { .. } => "LoadElement",
+            Op::StoreElement { .. } => "StoreElement",
+            Op::LoadContextSlot { .. } => "LoadContextSlot",
+            Op::Step { .. } => "Step",
+            Op::StepBranch { .. } => "StepBranch",
+            Op::CallAny => "CallAny",
+            Op::Poll { .. } => "Poll",
+            Op::Jump => "Jump",
+            Op::Branch => "Branch",
+            Op::Return => "Return",
+            Op::LeaveT0 => "LeaveT0",
+        }
+    }
+
+    /// The op with its parameters, as the printed graph has it.
+    pub fn text(&self, values: &ValueBits) -> OpText {
+        OpText(*self, *values)
+    }
+}
+
+/// The text of an op ([`Op::text`]).
+#[derive(Clone, Copy, Debug)]
+pub struct OpText(Op, ValueBits);
+
+impl fmt::Display for OpText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = self.0.name();
+        match self.0 {
+            Op::Param(r) | Op::SlotLoad(r) => write!(f, "{name}({r})"),
+            Op::Const(v) => write!(f, "{name}({})", self.1.text(v)),
+            Op::ConstInt32(i) => write!(f, "{name}({i})"),
+            Op::ConstFloat64(b) => write!(f, "{name}({:?})", f64::from_bits(b)),
+            Op::UnitConst(i) => write!(f, "{name}(k{i})"),
+            Op::FrameWord(w) => write!(f, "{name}({w:?})"),
+            Op::CheckShape {
+                cell,
+                shapes,
+                handler,
+            } => write!(f, "{name}({cell}, {shapes}, {:#x})", handler as u32),
+            Op::CheckArray { kinds, writable } => {
+                write!(f, "{name}(")?;
+                for (i, k) in kinds.kinds().enumerate() {
+                    if i > 0 {
+                        f.write_str("|")?;
+                    }
+                    f.write_str(k.name())?;
+                }
+                f.write_str(if writable { ", store)" } else { ")" })
+            }
+            Op::Int32(o) => write!(f, "{name}{}", o.name()),
+            Op::Float64(o) => write!(f, "{name}{}", o.name()),
+            Op::CompareInt32(c) | Op::CompareFloat64(c) => write!(f, "{name}{}", c.name()),
+            Op::LoadField { offset } | Op::LoadSlotsField { offset } => {
+                write!(f, "{name}(+{offset})")
+            }
+            Op::LoadElement { stores } | Op::StoreElement { stores } => {
+                write!(f, "{name}({})", stores.name())
+            }
+            Op::LoadContextSlot { depth, index } => write!(f, "{name}(^{depth}, {index})"),
+            Op::Step { entry, writes } => {
+                write!(f, "{name}({}", entry.name())?;
+                for r in writes.iter() {
+                    write!(f, ", {r}")?;
+                }
+                f.write_str(")")
+            }
+            Op::StepBranch { entry } => write!(f, "{name}({})", entry.name()),
+            Op::Poll { slot } => write!(f, "{name}(slot {slot})"),
+            _ => f.write_str(name),
+        }
+    }
+}

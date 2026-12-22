@@ -1,0 +1,245 @@
+//! The ways into and out of the code: twins of the seams of T1, with the spill area of T2 inside.
+//!
+//! ```text
+//!  form N  (cx, fp) -> acc                       form T  (cx, pc, fp, acc), jumps
+//!  enter   record ; cx, fp = arguments           enter   record ; cx, fp, acc
+//!          stack test ;                                  stack test ; the direct entry pad ;
+//!          data = FEEDBACK cell of the frame's FunctionInfo, if the code reads it ; spill area
+//!  ret     acc = value ; drop spills ; record ; ret
+//!                                                ret     acc ; pc, fp = the caller's ; drop spills ;
+//!                                                        leave_t
+//!  leave   acc = rt.run_t0(cx, fp, off, acc)     leave   pc, fp = Cx.out_pc, Cx.out_fp ;
+//!          ; as ret                                      drop spills ; leave_t
+//!  throw   acc = rt.unwind_frame(cx, fp, off) ;  throw   acc = rt.unwind(cx, fp, off) ;
+//!          as leave                                      as leave
+//!  at bc   Cx.out_fp = fp ; Cx.out_pc = code + bc ; as leave (both forms)
+//!  full    acc = rt.stack_overflow(cx, fp, 0) ;  full    the same ; throw
+//!          as ret
+//! ```
+//!
+//! | Rule | Text |
+//! |---|---|
+//! | N1 | The bytes of each seam are those of T1 (`crates/ep9_baseline/src/ops/{a64,x64}.rs` and `src/templates/{mod,tail}.rs`) but for the spill area, and the entry does not write the accumulator: no code of T2 reads it. `tests/seams.rs` has the bytes. A change of a T1 seam is a change here |
+//! | N2 | The spill area comes after the record and after the direct entry pad, and goes before each way out. The CFA is on the frame pointer in between, also for Win64 ([`UnwindRow::Frame`]). So the rows hold below the dumps of an exit, and the area has one row, the Win64 one |
+//! | N3 | The accumulator of a leave is in `Cx.out_acc` when the table call gave 0. After the exit call it is the result of the call, and `Cx.out_acc` is not written |
+//! | N4 | A native word of the frame has an offset that is not in the layout yet: H25 has one feed of it into native code. So `Seams::native` refuses with [`Part::NativeFeed`]. It is asked for by the data register (a [`CheckShape`](crate::ir::Op::CheckShape)), by a `UnitConst`, by a `StepBranch`, by [`Way::At`], and in form T by [`Way::Return`]. No other number stands in for it: not the offset of a double Value, which happens to be the same one |
+//! | N5 | A `Return` in form T goes through the T0 handler table, as the last way of the return exit of T1 does: the handlers of the resume marker and of the construct stub are in it |
+//! | N6 | One tail for all returns, and one for all leaves of form T: the first one that needs it writes it |
+
+use ep9_masm::Label;
+
+use crate::mach::{Gp, Mach, MachError, Machine, Place, RtArg, Src64};
+use crate::product::UnwindRow;
+use crate::request::{CompileRequest, Control, Part, Refusal};
+
+/// A place where the code goes on in T0. The accumulator is in the accumulator register for the first
+/// three.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Way {
+    /// `Return`: the accumulator goes to the caller.
+    Return,
+    /// T0 goes on at this bytecode offset (`LeaveT0`).
+    At(u32),
+    /// The exit call made the frame again: `Cx` has its place (rule N3).
+    Rebuilt,
+    /// A step at this offset gave 0: the state is in the isolate, with the accumulator.
+    Published(u32),
+    /// A call or a poll at this offset threw.
+    Throw(u32),
+}
+
+/// The seams of one function.
+#[derive(Debug)]
+pub struct Seams<'a> {
+    req: &'a CompileRequest<'a>,
+    machine: &'static Machine,
+    /// The words of the spill area.
+    spills: u32,
+    /// The unwind rows, in text order.
+    pub rows: Vec<UnwindRow>,
+    ret: Option<Label>,
+    leave: Option<Label>,
+    overflow: Option<Label>,
+}
+
+fn at(o: u32) -> Result<i32, Refusal> {
+    i32::try_from(o).map_err(|_| Refusal::Emit)
+}
+
+impl<'a> Seams<'a> {
+    /// The seams of a function with `spills` native slots.
+    pub fn new(req: &'a CompileRequest<'a>, machine: &'static Machine, spills: u32) -> Seams<'a> {
+        Seams {
+            req,
+            machine,
+            spills,
+            rows: Vec::new(),
+            ret: None,
+            leave: None,
+            overflow: None,
+        }
+    }
+
+    fn threaded(&self) -> bool {
+        self.req.control == Control::Threaded
+    }
+
+    /// Rule N4: what the bits of a native word are moved by. The one place that will know it.
+    fn native(&self) -> Result<u64, Refusal> {
+        Err(Refusal::Missing(Part::NativeFeed))
+    }
+
+    /// `dst` = the native word at `at` of the frame, as an address.
+    fn native_word<M: Mach>(&self, m: &mut M, dst: Gp, at: i32) -> Result<(), Refusal> {
+        let offset = self.native()?;
+        m.load64(dst, Place::Frame(at))?;
+        Ok(m.untag_native(dst, offset)?)
+    }
+
+    /// `dst` = the word at `offset` of the FunctionInfo of the frame: its code or its constants.
+    pub fn function_word<M: Mach>(&self, m: &mut M, dst: Gp, offset: u32) -> Result<(), Refusal> {
+        self.native_word(m, dst, self.req.layout.frame.function_info)?;
+        Ok(m.load64(dst, Place::At(dst, at(offset)?))?)
+    }
+
+    /// The entry: text offset 0 up to the first block. `data`: the code reads the data register.
+    pub fn enter<M: Mach>(&mut self, m: &mut M, data: bool) -> Result<(), Refusal> {
+        let l = self.req.layout;
+        let rows = if self.threaded() {
+            m.pad_jc()?;
+            m.enter_record_t(false)?
+        } else {
+            m.pad()?;
+            m.enter_record()?
+        };
+        self.rows.extend(rows);
+        let overflow = m.new_label();
+        self.overflow = Some(overflow);
+        m.native_stack_check(l.cx.native_limit, overflow)?;
+        if self.threaded() {
+            // Another text jumps here with the record in place, and it knows only the distance.
+            if m.offset() != m.direct_entry_off(l.cx.native_limit) {
+                return Err(MachError::Range.into());
+            }
+            m.pad_jc()?;
+        }
+        if data {
+            let info = self.machine.seam[0];
+            self.native_word(m, info, l.frame.function_info)?;
+            m.load_data(Place::At(info, at(l.function.vector)?))?;
+        }
+        let rows = m.spill_alloc(self.spills)?;
+        self.rows.extend(rows);
+        Ok(())
+    }
+
+    /// The cold block of the stack test. The spill area is not there yet: the block makes it, so that
+    /// each way out drops it.
+    pub fn full<M: Mach>(&mut self, m: &mut M) -> Result<(), Refusal> {
+        let Some(label) = self.overflow.take() else {
+            return Ok(());
+        };
+        m.bind(label)?;
+        m.spill_alloc(self.spills)?;
+        m.call_rt(self.req.layout.rt.stack_overflow, 0, RtArg::None)?;
+        if self.threaded() {
+            self.out(m, Way::Throw(0))
+        } else {
+            self.finish(m)
+        }
+    }
+
+    /// A way out. Nothing falls through it.
+    pub fn out<M: Mach>(&mut self, m: &mut M, way: Way) -> Result<(), Refusal> {
+        let l = self.req.layout;
+        let acc = self.machine.acc;
+        let [pc, fp] = self.machine.seam;
+        match way {
+            Way::Return if self.threaded() => {
+                if let Some(tail) = self.ret {
+                    return Ok(m.jmp(tail)?);
+                }
+                self.ret = Some(self.here(m)?);
+                self.native_word(m, pc, l.frame.return_pc)?;
+                self.native_word(m, fp, l.frame.caller_fp)?;
+                self.enter_t0(m)
+            }
+            Way::Return => self.finish(m),
+            Way::At(off) => {
+                // The leave seam reads the state from the isolate, in both forms.
+                m.mov(pc, self.machine.vm_fp)?;
+                m.store64(pc, Place::Cx(l.cx.out_fp))?;
+                self.function_word(m, pc, l.function.code)?;
+                m.add_imm(pc, off)?;
+                m.store64(pc, Place::Cx(l.cx.out_pc))?;
+                self.leave(m, off)
+            }
+            Way::Rebuilt => self.leave(m, 0),
+            Way::Published(off) => {
+                m.load64(acc, Place::Cx(l.cx.out_acc))?;
+                if self.threaded() {
+                    // 0 is no Value: the entry failed inside, and the walk goes on from this frame.
+                    let state = m.new_label();
+                    m.br_eq64(acc, Src64::Imm(0), false, state)?;
+                    m.call_rt(l.rt.unwind, off, RtArg::None)?;
+                    m.bind(state)?;
+                }
+                self.leave(m, off)
+            }
+            Way::Throw(off) => {
+                let entry = if self.threaded() {
+                    l.rt.unwind
+                } else {
+                    // The caller of form N is no VM frame, so the walk stops at this one.
+                    l.rt.unwind_frame
+                };
+                m.call_rt(entry, off, RtArg::None)?;
+                self.leave(m, off)
+            }
+        }
+    }
+
+    /// The leave seam: T0 goes on at the state in the isolate, with the accumulator register.
+    fn leave<M: Mach>(&mut self, m: &mut M, off: u32) -> Result<(), Refusal> {
+        let l = self.req.layout;
+        if !self.threaded() {
+            m.call_rt(l.rt.run_t0, off, RtArg::Reg(self.machine.acc))?;
+            return self.finish(m);
+        }
+        if let Some(tail) = self.leave {
+            return Ok(m.jmp(tail)?);
+        }
+        self.leave = Some(self.here(m)?);
+        let [pc, fp] = self.machine.seam;
+        m.load64(pc, Place::Cx(l.cx.out_pc))?;
+        m.load64(fp, Place::Cx(l.cx.out_fp))?;
+        self.enter_t0(m)
+    }
+
+    /// Form N: the accumulator goes to the caller.
+    fn finish<M: Mach>(&mut self, m: &mut M) -> Result<(), Refusal> {
+        if let Some(tail) = self.ret {
+            return Ok(m.jmp(tail)?);
+        }
+        self.ret = Some(self.here(m)?);
+        m.spill_free(self.spills)?;
+        let rows = m.leave_record()?;
+        self.rows.extend(rows);
+        Ok(())
+    }
+
+    /// Form T: the jump into the T0 handler of the bytecode at `seam[0]`, in the frame `seam[1]`.
+    fn enter_t0<M: Mach>(&mut self, m: &mut M) -> Result<(), Refusal> {
+        let [pc, fp] = self.machine.seam;
+        m.spill_free(self.spills)?;
+        let rows = m.leave_t(pc, fp, self.req.layout.cx.table)?;
+        self.rows.extend(rows);
+        Ok(())
+    }
+
+    fn here<M: Mach>(&self, m: &mut M) -> Result<Label, Refusal> {
+        let l = m.new_label();
+        m.bind(l)?;
+        Ok(l)
+    }
+}

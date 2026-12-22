@@ -53,6 +53,9 @@ opt-level = 1
 [profile.dev.package.ep9_baseline]
 opt-level = 1
 
+[profile.dev.package.ep9_opt]
+opt-level = 1
+
 [profile.dev.package.ep9_unit]
 opt-level = 1
 
