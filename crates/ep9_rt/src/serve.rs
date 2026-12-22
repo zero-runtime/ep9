@@ -62,7 +62,7 @@ use crate::net::ListenOptions;
 use crate::net::http::{FIELD, Http, HttpHandler, Next, ServerOptions};
 use crate::node::{global_value, object_of, run_lib, shared, throw_code};
 use crate::state::Shared;
-use crate::web::{FETCH_RECORD, define_lazy, new_uint8_array, read_bytes, utf8_of};
+use crate::web::{FETCH_RECORD, ListBuilder, define_lazy, new_uint8_array, utf8_of};
 
 /// The key of the record of `lib/serve.js` in `K.mods` (not a module id).
 pub(crate) const RECORD: &str = "ep9:serve";
@@ -84,12 +84,8 @@ const UINT8: u8 = 1;
 /// One header line for `ep9_http::write_head`: the name, the value.
 type Pair<'a> = (&'a [u8], &'a [u8]);
 
-/// The header lines of a request that go to its array at once.
-const PAIRS: usize = 32;
-
-/// The most elements of a response `hlist` read in one dense `create_list_from_array_like` call
-/// (128 header pairs); larger or odd lists fall back to per-index `get_index`.
-const FAST_LIST_MAX: u64 = 256;
+/// The items of a response header list that are read at once (even).
+const LIST_CHUNK: usize = 32;
 
 /// The value that `new Response("…")` gives, and the one that `@hono/node-server` sends for it
 /// (RP-5, CT-NODE).
@@ -893,39 +889,23 @@ fn read_lines<'s>(
     if len < 2 {
         return Ok(out);
     }
-    if len <= FAST_LIST_MAX && len.is_multiple_of(2) {
-        let n = {
-            let items = cx.create_list_from_array_like(a)?;
-            let n = items.len().min(len as usize);
-            let mut i = 0;
-            while i + 1 < n {
-                push_header_pair(
-                    cx,
-                    items.get(i),
-                    items.get(i + 1),
-                    is_string_body,
-                    headers,
-                    &mut out,
-                )?;
-                i += 2;
-            }
-            n
-        };
-        let mut j = n as u64;
-        while j + 1 < len {
-            let name = cx.get_index(a, j)?;
-            let value = cx.get_index(a, j + 1)?;
-            push_header_pair(cx, name, value, is_string_body, headers, &mut out)?;
-            j += 2;
-        }
-        return Ok(out);
-    }
+    let mut items = [Local::undefined(); LIST_CHUNK];
     let mut i = 0;
     while i + 1 < len {
-        let name = cx.get_index(a, i)?;
-        let value = cx.get_index(a, i + 1)?;
-        push_header_pair(cx, name, value, is_string_body, headers, &mut out)?;
-        i += 2;
+        let want = usize::try_from(len - i).map_or(LIST_CHUNK, |rest| rest.min(LIST_CHUNK));
+        let run = items.get_mut(..want).unwrap_or_default();
+        let count = cx.dense_items(a, i, run);
+        for &[name, value] in run.get(..count).unwrap_or_default().as_chunks::<2>().0 {
+            push_header_pair(cx, name, value, is_string_body, headers, &mut out)?;
+            i += 2;
+        }
+        if count < 2 {
+            // A hole, or the end of the array: an item that is no string is a TypeError.
+            let name = cx.get_index(a, i)?;
+            let value = cx.get_index(a, i + 1)?;
+            push_header_pair(cx, name, value, is_string_body, headers, &mut out)?;
+            i += 2;
+        }
     }
     Ok(out)
 }
@@ -1051,8 +1031,7 @@ fn read_body<'s>(cx: &mut Cx<'s>, v: Local<'s>, buf: &mut Vec<u8>) -> JsResult<B
     let len = cx.typed_array_length(v)?.unwrap_or(0);
     let from = cx.typed_array_byte_offset(v)?;
     let buffer = cx.typed_array_buffer(v)?;
-    buf.reserve(usize::try_from(len).unwrap_or(0));
-    read_bytes(cx, buffer, from, len, buf)?;
+    cx.read_buffer_bytes(buffer, from, len, buf)?;
     Ok(Body::Bytes)
 }
 
@@ -1097,9 +1076,7 @@ pub(crate) fn host_request_headers<'s>(
 ) -> JsResult<Local<'s>> {
     let (id, seq) = token_arg(cx, args.get(0))?;
     let rt = shared(cx)?;
-    // The array is made once, with its length, from the items of the first lines.
-    let mut few = [Local::undefined(); 2 * PAIRS];
-    let mut list = None;
+    let mut list = ListBuilder::new();
     // No JS runs in this borrow: it makes strings and array elements.
     let http = rt.serve.http().borrow();
     let mut i = 0;
@@ -1111,28 +1088,14 @@ pub(crate) fn host_request_headers<'s>(
         let Some((name, value)) = line else {
             break;
         };
-        let name = latin1_string(cx, name, true)?;
-        let value = latin1_string(cx, value, false)?;
-        let at = 2 * i;
-        if let Some(slots) = few.get_mut(at..at + 2) {
-            slots.copy_from_slice(&[name, value]);
-        } else {
-            let all = match list {
-                Some(all) => all,
-                None => cx.create_array_from_list(&few)?,
-            };
-            cx.create_data_property_index_or_throw(all, at as u64, name)?;
-            cx.create_data_property_index_or_throw(all, at as u64 + 1, value)?;
-            list = Some(all);
-        }
+        let pair = [
+            latin1_string(cx, name, true)?,
+            latin1_string(cx, value, false)?,
+        ];
+        list.extend(cx, &pair)?;
         i += 1;
     }
-    Ok(match list {
-        Some(all) => all.into(),
-        None => cx
-            .create_array_from_list(few.get(..2 * i).unwrap_or_default())?
-            .into(),
-    })
+    Ok(list.finish(cx)?.into())
 }
 
 // ---- Ep9.serve --------------------------------------------------------------------------------

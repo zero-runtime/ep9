@@ -43,6 +43,7 @@
 //!  encoding.rs   the label table, the byte moves between JS buffers and the codecs
 //!  url.rs        the host functions of lib/url.js, its string boundary, the brand check of
 //!                the structuredClone refusal (is_uncloneable), the node:url object
+//!  url_params.rs  the parser of URLSearchParams and 2 string steps of lib/url.js
 //!  url_pattern.rs  the host functions of lib/url_pattern.js, the regex provider over
 //!                Cx::regexp_create and Cx::regexp_exec, the slab of patterns
 //! ```
@@ -64,11 +65,12 @@ mod encoding;
 mod fetch;
 mod performance;
 mod url;
+mod url_params;
 mod url_pattern;
 
 // The byte moves of the HTTP bridge (`src/serve.rs`).
-pub(crate) use encoding::{new_uint8_array, read_bytes};
-pub(crate) use fetch::{RECORD as FETCH_RECORD, define_lazy, make as make_fetch};
+pub(crate) use encoding::new_uint8_array;
+pub(crate) use fetch::{ListBuilder, RECORD as FETCH_RECORD, define_lazy, make as make_fetch};
 pub(crate) use url::{NODE_URL, is_uncloneable, make_node_url, utf8_of};
 pub(crate) use url_pattern::Patterns;
 

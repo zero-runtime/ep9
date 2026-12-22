@@ -540,7 +540,7 @@ impl<'s, 'b> Reader<'s, 'b> {
         let bytes = self.raw(cx, len as usize)?;
         let proto = cx.intrinsic(IntrinsicId::ArrayBufferPrototype);
         let b = cx.allocate_array_buffer(proto, u64::from(len), max)?;
-        write_bytes(cx, b, bytes)?;
+        cx.write_buffer_bytes(b, 0, bytes)?;
         self.add(cx, id, b.into())?;
         Ok(b.into())
     }
@@ -749,23 +749,4 @@ fn typed_array_proto(row: usize) -> IntrinsicId {
         10 => IntrinsicId::Float32ArrayPrototype,
         _ => IntrinsicId::Float64ArrayPrototype,
     }
-}
-
-/// Writes `bytes` into the ArrayBuffer `b` from index 0, 4 at a time (no bulk write in the
-/// public API: route W6-HOOKS).
-fn write_bytes<'s>(cx: &mut Cx<'s>, b: Local<'s, JsObject>, bytes: &[u8]) -> JsResult<()> {
-    const UINT8: u8 = 1;
-    const UINT32: u8 = 6;
-    let (words, rest) = bytes.as_chunks::<4>();
-    let mut i: u64 = 0;
-    for w in words {
-        let v = Local::number(f64::from(u32::from_le_bytes(*w)));
-        cx.set_value_in_buffer(b, i, UINT32, v, true)?;
-        i += 4;
-    }
-    for &x in rest {
-        cx.set_value_in_buffer(b, i, UINT8, Local::number(f64::from(x)), true)?;
-        i += 1;
-    }
-    Ok(())
 }

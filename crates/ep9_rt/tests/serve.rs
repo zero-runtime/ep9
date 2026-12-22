@@ -1502,8 +1502,8 @@ fn e22_gc_stress_bodies() {
     chunked_body(STRESS);
 }
 
-/// `req.headers` has the text of each line, for a head with more lines than the 32 that go to its
-/// array at once (`serve.rs` `PAIRS`).
+/// `req.headers` has the text of each line, for a head with more lines than the 16 that go to its
+/// array at once (`web/fetch/list.rs` `FEW`).
 #[test]
 fn e22_gc_stress_header_lines() {
     let s = Server::start(STRESS_LONG, "routes.mjs");

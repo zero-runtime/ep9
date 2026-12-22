@@ -571,7 +571,10 @@ fn headers_methods_host_contract() {
             assert_eq!(cx.call(m_has, s_big, &[kz])?.as_bool(), Some(true));
             assert!(cx.call(m_delete, s_big, &[kz])?.is_undefined());
             assert_eq!(cx.call(m_has, s_big, &[kz])?.as_bool(), Some(false));
-            assert_eq!(cx.get(big, "length")?.as_number(), Some(258.0));
+            // A delete makes a new list; the old one is as it was.
+            let less = cx.get_index(s_big, 0)?.as_array().expect("list");
+            assert_eq!(cx.array_length(less), Some(258));
+            assert_eq!(cx.array_length(big), Some(260));
 
             // ---- get, has, delete, append ----
             let names = [
@@ -1527,7 +1530,8 @@ fn headers_do_not_retain_response_or_request() {
 }
 
 /// Re-entrancy via `Array.prototype[k]` hole getters during scan, CoW detach, compaction, and
-/// empty-value scan must preserve CoW isolation, `sorted` coherence, and `kFlagHasEmpty`.
+/// empty-value scan must preserve CoW isolation, `sorted` coherence, and `kFlagHasEmpty`. The host
+/// functions stop at a hole before they change a thing, so each getter runs in the steps of the lib.
 const HOLE_REENTRANCY: &str = r#"const show = (v) => JSON.stringify(v);
 
 // 1. Scan hole getter mutates & detaches shared list before delete / set (At, Absent).
@@ -1558,7 +1562,7 @@ for (const [label, val] of [['mid-compact-shared', 'Z'], ['mid-compact-empty', '
     set() { if (this.length < 5) this.length = 5; },
     get() {
       reads++;
-      if (reads === 2) h2 = new Headers(h);
+      if (reads === 1) h2 = new Headers(h);
       return 'a';
     },
     configurable: true,
@@ -1573,19 +1577,18 @@ for (const [label, val] of [['mid-compact-shared', 'Z'], ['mid-compact-empty', '
 
 // 3. Throwing hole getter during multi-value compaction leaves list & sorted completely untouched.
 {
-  let reads = 0;
+  let armed = false;
   Object.defineProperty(Array.prototype, 2, {
     set() {},
     get() {
-      reads++;
-      if (reads === 3) throw new Error('boom');
+      if (armed) throw new Error('boom');
       return 'b';
     },
     configurable: true,
   });
   const h = new Headers([['a', '1'], ['b', '2'], ['a', '3']]);
   [...h];
-  reads = 1;
+  armed = true;
   try { h.set('a', ''); } catch {}
   delete Array.prototype[2];
   const entries = [...h];

@@ -934,6 +934,9 @@ fn s10_the_host_of_each_request() {
     assert_eq!(r.status, 0, "{}", r.out);
 }
 
+/// The pairs of a header list that `ListBuilder` keeps on the Rust stack.
+const PAIRS: usize = 16;
+
 /// S11: `req.headers` has each line of the head, for a head with fewer lines than `PAIRS`, with
 /// `PAIRS` lines, with more, and with the most that a request can have.
 #[test]
@@ -949,9 +952,9 @@ fn s11_the_header_lines_of_a_request() {
             let most = Limits::default().max_headers - 1;
             for (lines, path) in [
                 (1, "/"),
-                (super::PAIRS - 1, "/"),
-                (super::PAIRS, "/"),
-                (super::PAIRS + 1, "/"),
+                (PAIRS - 1, "/"),
+                (PAIRS, "/"),
+                (PAIRS + 1, "/"),
                 (most, "/"),
                 (2, "/stop"),
             ] {

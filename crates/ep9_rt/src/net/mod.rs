@@ -37,7 +37,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Wake};
 
-use tokio::io::AsyncWrite;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
 
 use crate::loop_::{IoSources, Task};
@@ -816,36 +816,25 @@ impl Net {
                 break;
             }
             let mut cx = Context::from_waker(&c.src.waker);
-            match c.stream.poll_read_ready(&mut cx) {
+            let mut buf = ReadBuf::new(&mut self.scratch);
+            match Pin::new(&mut c.stream).poll_read(&mut cx, &mut buf) {
+                // The waker is registered: no new bytes, so no on_data.
                 Poll::Pending => break,
-                Poll::Ready(Err(_)) => {
-                    c.st.failed = true;
-                    break;
-                }
-                Poll::Ready(Ok(())) => {}
-            }
-            match c.stream.try_read(&mut self.scratch) {
-                Ok(0) => {
+                Poll::Ready(Ok(())) if buf.filled().is_empty() => {
                     c.st.eof = true;
                     eof = true;
                     did = true;
                     break;
                 }
-                Ok(n) => {
-                    c.inbuf.extend_from_slice(&self.scratch[..n]);
+                Poll::Ready(Ok(())) => {
+                    c.inbuf.extend_from_slice(buf.filled());
                     c.stale = false;
                     reads += 1;
                     did = true;
                 }
-                // No new bytes, so no on_data. WouldBlock cleared the readiness: the next
-                // poll_read_ready registers the waker. Interrupted: read again.
-                Err(e)
-                    if e.kind() == io::ErrorKind::WouldBlock
-                        || e.kind() == io::ErrorKind::Interrupted =>
-                {
-                    continue;
-                }
-                Err(_) => {
+                // No new bytes: read again.
+                Poll::Ready(Err(e)) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Poll::Ready(Err(_)) => {
                     c.st.failed = true;
                     break;
                 }
