@@ -143,6 +143,8 @@ pub(crate) struct Memory {
     keep_peak: usize,
     committed: usize,
     max_committed: usize,
+    /// The bytes of `committed` that lie outside the reservation ([`Memory::commit_outside`]).
+    outside: usize,
     os_page: usize,
 }
 
@@ -211,6 +213,7 @@ impl Memory {
             keep_peak: 0,
             committed: 0,
             max_committed,
+            outside: 0,
             os_page: ep9_platform::page_size(),
         })
     }
@@ -243,6 +246,7 @@ impl Memory {
             keep_peak: 0,
             committed: 0,
             max_committed,
+            outside: 0,
             os_page: 4096,
         })
     }
@@ -297,6 +301,39 @@ impl Memory {
         self.max_committed = max_committed;
     }
 
+    /// Counts `n` bytes that lie outside the reservation as committed ([`crate::Heap::commit_outside`]).
+    /// Evicts cached pages if the limit needs it. False, and nothing counted, if the limit has no
+    /// room.
+    ///
+    /// WARM-PAGES compares `committed` with the two peaks, so they move with the outside bytes: the
+    /// heap keeps the pages that it would keep without them.
+    pub(crate) fn commit_outside(&mut self, n: usize) -> bool {
+        if self.used_bytes().saturating_add(n) > self.max_committed {
+            return false;
+        }
+        while self.committed.saturating_add(n) > self.max_committed {
+            let i = *self
+                .cached
+                .last()
+                .expect("the check above leaves enough cached chunks");
+            self.evict_cached(i);
+        }
+        self.committed += n;
+        self.outside += n;
+        self.cycle_peak += n;
+        self.keep_peak += n;
+        true
+    }
+
+    /// Takes `n` bytes of [`Memory::commit_outside`] back.
+    pub(crate) fn release_outside(&mut self, n: usize) {
+        self.committed -= n;
+        self.outside -= n;
+        // A trim has made them 0.
+        self.cycle_peak = self.cycle_peak.saturating_sub(n);
+        self.keep_peak = self.keep_peak.saturating_sub(n);
+    }
+
     pub(crate) fn os_page(&self) -> usize {
         self.os_page
     }
@@ -336,6 +373,8 @@ impl Memory {
         let (keep, cycle) = (self.keep_peak, self.cycle_peak);
         let keep = keep.max(cycle) - keep.saturating_sub(cycle) / KEEP_DECAY;
         self.keep_peak = keep.min(MAX_KEEP_PEAK);
+        // The outside bytes are in `keep`, and the bound is one of the heap's own pages.
+        self.keep_peak = self.keep_peak.max(keep.min(MAX_KEEP_PEAK + self.outside));
         self.cycle_peak = self.used_bytes();
     }
 

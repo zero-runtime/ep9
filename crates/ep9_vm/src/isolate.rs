@@ -897,6 +897,7 @@ fn end_termination(rt: &Runtime) -> bool {
     let t = rt.terminating.replace(false);
     if t {
         rt.jobs.clear_queue();
+        rt.jobs.trim_queue(&rt.heap);
         crate::module::abort_async_modules(rt);
     }
     t

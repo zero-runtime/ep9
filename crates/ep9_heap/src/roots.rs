@@ -232,7 +232,7 @@ impl Roots {
     }
 
     /// Strong ranges and strong sources. In verify mode, weak ranges too. A minor GC
-    /// ([`Tracer::skip_fixed`]) skips the fixed ranges that hold old cells only.
+    /// ([`Tracer::minor_gc`]) skips the fixed ranges that hold old cells only.
     pub(crate) fn visit_strong(&mut self, t: &mut Tracer<'_>, verify: bool) {
         for (_, e) in &mut self.entries {
             match e {
@@ -253,7 +253,7 @@ impl Roots {
                     t.context = Context::Root("fixed root range");
                     // SAFETY: as for `Entry::Range`.
                     let slots = unsafe { slots.as_ref() };
-                    if t.skip_fixed && *old {
+                    if t.minor_gc && *old {
                         t.check_fixed(slots);
                     } else {
                         t.visit_slots(slots);

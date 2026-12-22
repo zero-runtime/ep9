@@ -15,8 +15,8 @@
 //! finally of a plain promise: promise_finally_fast (PROMISE-FINALLY-FAST: one reaction, no
 //!   closure; its jobs are in ep9_vm); else the 2 closures and the Invoke of `then`
 //! Promise.all of %Promise% with the built-in `resolve`: promise_then_element for each plain
-//!   promise (PROMISE-ALL-FAST: one reaction, one element function per call); else the spec
-//!   steps of the element
+//!   promise (PROMISE-ALL-FAST: one reaction and no element function; its job is in ep9_vm);
+//!   else the spec steps of the element
 //! ```
 //!
 //! Lists that outlive one call (the values of `Promise.all`, the errors of `Promise.any`)
@@ -432,10 +432,8 @@ mod element {
     pub const LIST: usize = 2;
     /// `[[Capability]]`.`[[Resolve]]` (all, allSettled) or `.[[Reject]]` (any).
     pub const SETTLE: usize = 3;
-    /// `[[RemainingElements]]`: a record with one number slot.
+    /// `[[RemainingElements]]`: a record whose slot 0 is a number.
     pub const REMAINING: usize = 4;
-    // The one record of a call of `Promise.all` for its plain elements (PROMISE-ALL-FAST) has
-    // undefined in the first two: the index is an argument and a reaction runs once.
     pub const COUNT: usize = 5;
 }
 
@@ -450,22 +448,6 @@ fn count_down<'s>(cx: &mut Cx<'s>, remaining: Local<'s, JsObject>) -> JsResult<f
 fn count_up<'s>(cx: &mut Cx<'s>, remaining: Local<'s, JsObject>) -> JsResult<()> {
     let n = rec_get(cx, remaining, 0)?.as_number().unwrap_or(0.0);
     rec_set(cx, remaining, 0, Local::number(n + 1.0))
-}
-
-/// The one element function of a call of `Promise.all` for its plain promises
-/// (PROMISE-ALL-FAST).
-fn plain_element_function<'s>(
-    cx: &mut Cx<'s>,
-    cap: PromiseCapability<'s>,
-    list: Local<'s, JsObject>,
-    remaining: Local<'s, JsObject>,
-) -> JsResult<Local<'s>> {
-    let data = record(cx, element::COUNT);
-    rec_set(cx, data, element::LIST, list)?;
-    rec_set(cx, data, element::SETTLE, cap.resolve)?;
-    rec_set(cx, data, element::REMAINING, remaining)?;
-    let f = cx.new_builtin_closure(all_plain_element, "", 2, data);
-    Ok(f.into())
 }
 
 /// A newly created AggregateError object whose `errors` is `list` (PerformPromiseAny step
@@ -491,11 +473,10 @@ fn perform_list<'s>(
     promise_resolve: Local<'s>,
     kind: Combinator,
 ) -> JsResult<Local<'s>> {
-    // 1. Let values (errors) be a new empty List.
-    let list: Local<'s, JsObject> = cx.new_array().into();
-    // 2. Let remainingElementsCount be the Record { [[Value]]: 1 }.
-    let remaining = record(cx, 1);
-    rec_set(cx, remaining, 0, Local::number(1.0))?;
+    // 1-2. Let values (errors) be a new empty List; let remainingElementsCount be the Record
+    // { [[Value]]: 1 }. The list may hold the undefineds of step 4.c already, `filled` of them.
+    let (list, filled, remaining) = cx.new_promise_list(rec, cap.resolve);
+    let filled = f64::from(filled);
     // 3. Let index be 0.
     let mut index = 0.0f64;
     // PROMISE-ALL-FAST: `c` is %Promise% and `promise_resolve` the built-in `Promise.resolve`,
@@ -504,11 +485,14 @@ fn perform_list<'s>(
     let fast = kind == Combinator::All
         && c.is_same_bits(&cx.intrinsic(IntrinsicId::Promise))
         && cx.is_builtin(promise_resolve, BuiltinId::new(BLOCK, def::RESOLVE));
-    let mut on_plain = None;
     // 4. Repeat,
     loop {
         // a. Let next be ? IteratorStepValue(iteratorRecord).
         let Some(next) = cx.iterator_step_value(rec)? else {
+            // The iterator gave fewer values: user code cut its array meanwhile.
+            if index < filled {
+                cx.set(list, "length", Local::number(index), true)?;
+            }
             // b. If next is done, then
             //    i-ii. remaining - 1; if 0, settle with the list.
             if count_down(cx, remaining)? == 0.0 {
@@ -522,17 +506,14 @@ fn perform_list<'s>(
             return Ok(cap.promise.value());
         };
         // c. Append undefined to values (errors).
-        list_set(cx, list, index, Local::undefined())?;
-        // d-n for a plain promise: one reaction with the index (no JS runs in d to m).
-        // The function is made at the first promise: a call with values only has none.
-        if fast && on_plain.is_none() && cx.is_promise(next) {
-            on_plain = Some(plain_element_function(cx, cap, list, remaining)?);
+        if index >= filled {
+            list_set(cx, list, index, Local::undefined())?;
         }
-        if let Some(f) = on_plain
+        // d-n for a plain promise: one reaction with the index (no JS runs in d to m).
+        if fast
             && index <= f64::from(i32::MAX)
-            && cx.promise_then_element(next, f, index as i32, cap.reject)
+            && cx.promise_then_element(next, remaining, index as i32, cap.reject)
         {
-            count_up(cx, remaining)?;
             index += 1.0;
             continue;
         }
@@ -677,21 +658,6 @@ fn all_resolve_element<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     element_done(cx, &args, args.get(0), false)
-}
-
-/// The steps of a Promise.all Resolve Element Function for each plain element of one call
-/// (PROMISE-ALL-FAST): (the value, the element's index). Only its reactions call it, once for
-/// each index.
-fn all_plain_element<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let data = captured(cx, &args);
-    let index = args.get(1).as_number().expect("the index of the element");
-    let target = element_target(cx, data)?;
-    element_store(cx, index, target, args.get(0), false)
 }
 
 /// A `{ status, value | reason }` object of `Promise.allSettled`.
