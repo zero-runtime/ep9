@@ -668,3 +668,38 @@ fn cx_pushes_the_digits_of_each_number() {
         .unwrap();
     });
 }
+
+/// `push_ascii` of each length around its fixed-size moves, at each capacity left: the bytes of the
+/// text and nothing else, one-byte and two-byte.
+#[test]
+fn a_pushed_text_of_each_length_is_copied_whole() {
+    let src: Vec<u8> = (0..100u8).map(|i| i.wrapping_mul(37) | 1).collect();
+    let mut all = JsonText::new();
+    let mut want: Vec<u16> = Vec::new();
+    for n in (0..=40).chain([63, 64, 65, 100]).chain((0..=40).rev()) {
+        for from in [0, 1, 7].into_iter().filter(|f| f + n <= src.len()) {
+            let text = &src[from..from + n];
+            all.push_ascii(text);
+            want.extend(text.iter().map(|&b| u16::from(b)));
+            assert_eq!(all.len(), want.len());
+            let mut one = JsonText::new();
+            one.push_ascii(b"[");
+            one.push_ascii(text);
+            one.push_ascii(b"]");
+            let units: Vec<u16> = [b"[", text, b"]"]
+                .concat()
+                .iter()
+                .map(|&b| b.into())
+                .collect();
+            assert_eq!(one.to_utf16(), units, "{n} bytes from {from}");
+            one.push_units(&[0x2603]);
+            one.push_ascii(text);
+            assert_eq!(
+                &one.to_utf16()[n + 3..],
+                &units[1..=n],
+                "{n} bytes from {from}"
+            );
+        }
+    }
+    assert_eq!(all.to_utf16(), want);
+}

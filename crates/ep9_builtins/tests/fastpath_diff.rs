@@ -523,8 +523,8 @@ const INVENTORY: &[FastPath] = &[
                for_in_enumerate; its cache type lets interp/ops.rs ForInNext skip the lookup)",
         off: Off::Switch,
         what: "the key array of an earlier for-in loop over an OBJECT of the same shape, while \
-               its prototypes have no enumerable key and no element; off: the key walk per loop \
-               and a lookup per key",
+               its prototypes are OBJECTs with no element and none of them changed; off: the key \
+               walk per loop and a lookup per key",
     },
     // ---- STRING-PIECES, REGEXP-DIRECT, REGEXP-BATCH (the switch) ----
     FastPath {
@@ -3123,6 +3123,44 @@ const CASES: &[Case] = &[
               class A { constructor() { this.m = 1; } f() {} } class D extends A { constructor() { super(); this.n = 2; } g() {} } for (var i = 0; i < 3; i++) ks(new D()); D.prototype.g = 1; ks(new D()); A.prototype.z = 1; ks(new D());\n\
               for (var i = 0; i < 3; i++) { ks(Object.assign(Object.create(null), { n: 1 })); ks('ab'); ks([1, , 2]); ks(new String('xy')); ks(function () {}); ks(5); ks(null); }\n\
               var many = []; for (var i = 0; i < 200; i++) { var w = {}; w['k' + i] = 1; w.z = 2; many.push(w); } for (var j = 0; j < 2; j++) { var n = 0; for (var i = 0; i < 200; i++) for (var k in many[i]) n += k.length; out.push(n); }\n\
+              print(out.join('\\n'));",
+        spec: None,
+    },
+    Case {
+        path: "for-in-keys",
+        name: "prototypes with enumerable keys: each change, between two loops and at each key",
+        src: "var out = [], O = Object.prototype, D = Object.defineProperty, S = Object.setPrototypeOf, hidden = { value: 1, configurable: true, writable: true };\n\
+              function ks(o, f) { var r = []; for (var k in o) { r.push(k); if (f) f(o, k); } out.push(r.join()); }\n\
+              function mk() { var B = { z: 1, y: 2, a: 3 }, M = Object.create(B); M.b = 0; M.m = 1; D(M, 'h', hidden); function C() { this.a = 1; this.b = 2; } C.prototype = M; return { C: C, M: M, B: B }; }\n\
+              var edits = [\n\
+                function () {}, function (o) { delete o.a; }, function (o) { delete o.b; }, function (o) { delete o.b; o.b = 1; }, function (o) { o.n = 1; }, function (o) { o[0] = 1; }, function (o) { D(o, 'b', { enumerable: false }); },\n\
+                function (o) { D(o, 'z', hidden); }, function (o) { D(o, 'm', hidden); }, function (o) { S(o, { m: 1, w: 2 }); }, function (o) { S(o, null); }, function (o) { Object.freeze(o); }, function (o) { S(o, new Proxy({ z: 1, px: 2 }, {})); },\n\
+                function (o, M) { delete M.m; }, function (o, M) { delete M.b; }, function (o, M) { delete M.m; M.m = 2; }, function (o, M) { M.n = 1; }, function (o, M) { D(M, 'n', hidden); }, function (o, M) { D(M, 'm', { enumerable: false }); }, function (o, M) { D(M, 'h', { enumerable: true }); },\n\
+                function (o, M) { D(M, 'z', hidden); }, function (o, M) { M[1] = 1; }, function (o, M) { S(M, { q: 1, m: 2 }); }, function (o, M) { S(M, null); }, function (o, M) { S(M, ['e']); }, function (o, M) { S(M, new Uint8Array(2)); }, function (o, M) { S(M, new Proxy({ z: 1, px: 2 }, {})); }, function (o, M) { M.m = 7; }, function (o, M) { D(M, 'm', { get: function () { return 1; } }); },\n\
+                function (o, M, B) { delete B.z; }, function (o, M, B) { delete B.z; delete B.y; }, function (o, M, B) { delete B.a; }, function (o, M, B) { B.n = 1; }, function (o, M, B) { B.h = 1; }, function (o, M, B) { D(B, 'z', { enumerable: false }); }, function (o, M, B) { B[2] = 1; }, function (o, M, B) { S(B, { w: 1, z: 2 }); }, function (o, M, B) { S(B, null); }, function (o, M, B) { S(B, new Proxy({ px: 1 }, {})); }, function (o, M, B) { Object.freeze(B); }, function (o, M, B) { B[Symbol.iterator] = 1; },\n\
+                function (o, M, B) { for (var i = 0; i < 40; i++) B['d' + i] = i; for (i = 0; i < 40; i++) delete B['d' + i]; delete B.y; }, function () { O.top = 1; }, function () { O[5] = 1; }, function () { D(O, 'z', hidden); }, function (o, M, B) { ks(o); ks(M); ks(B); delete B.z; ks(o); }];\n\
+              edits.forEach(function (e, i) { ['between', 'a', 'b', 'm', 'z', 'y'].forEach(function (at) {\n\
+                var c = mk(), C = c.C; out.push(i + ' ' + at + ':'); ks(new C()); ks(new C()); if (at === 'between') { var o = new C(); e(o, c.M, c.B); ks(o); ks(o); }\n\
+                ks(new C(), function (o, k) { if (k === at) e(o, c.M, c.B); }); ks(new C()); ks(new C()); delete O.top; delete O[5]; delete O.z; ks(new C()); }); });\n\
+              O.top = 1; for (var i = 0; i < 3; i++) { ks({ a: 1, b: 2 }); ks({}); ks({ top: 5, c: 1 }); ks(D({ c: 1 }, 'top', hidden)); ks([7]); ks(function () {}); ks('x'); ks(new Date(0)); } delete O.top; ks({ a: 1, b: 2 });\n\
+              print(out.join('\\n'));",
+        spec: None,
+    },
+    Case {
+        path: "for-in-keys",
+        name: "a proxy trap that changes the chain during the key walk",
+        src: "var out = [], O = Object.prototype, S = Object.setPrototypeOf;\n\
+              function ks(o) { var r = []; for (var k in o) r.push(k); return r.join(); }\n\
+              var edits = [\n\
+                function (M) { S(M, O); M.x = 1; M.y = 2; }, function (M) { S(M, null); }, function (M) { S(M, null); delete M.m; }, function (M) { S(M, { q: 1 }); },\n\
+                function (M, B) { S(B, O); }, function (M, B) { S(B, null); B.x = 1; }, function (M, B) { S(M, O); S(M, B); S(B, O); }, function (M, B, o) { S(o, { w: 1 }); }, function (M, B, o) { o.n = 1; S(B, O); }, function (M) { M.n = 1; }];\n\
+              edits.forEach(function (e, i) { ['ownKeys', 'getOwnPropertyDescriptor', 'getPrototypeOf'].forEach(function (trap) { [false, true].forEach(function (key) {\n\
+                var o, left = 1, M = key ? { m: 1 } : {}, B = key ? { b: 1 } : {};\n\
+                function hit(t) { if (t === trap && left-- > 0) e(M, B, o); }\n\
+                var P = new Proxy({}, { ownKeys: function () { hit('ownKeys'); return ['x']; }, getPrototypeOf: function () { hit('getPrototypeOf'); return null; },\n\
+                  getOwnPropertyDescriptor: function () { hit('getOwnPropertyDescriptor'); return { value: 1, enumerable: true, configurable: true }; } });\n\
+                S(M, B); S(B, P); function C() { this.a = 1; } C.prototype = M; var r = [];\n\
+                for (var j = 0; j < 4; j++) { o = new C(); r.push(ks(o)); } out.push(i + ' ' + trap + ' ' + key + ': ' + r.join(' | ') + ' x' + ('x' in new C())); }); }); });\n\
               print(out.join('\\n'));",
         spec: None,
     },
