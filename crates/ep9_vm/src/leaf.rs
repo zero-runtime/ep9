@@ -42,7 +42,7 @@ use crate::interp::Cx;
 use crate::jobs;
 use crate::kinds::{self, is_object, is_string};
 use crate::object;
-use crate::ordered_table as table;
+use crate::ordered_table::{self as table, Class};
 use crate::string::{self, SeqRead};
 
 /// A form gives the call back to the host call. 0 is no Value.
@@ -251,54 +251,186 @@ fn random(cx: &mut Cx, _: u64, _: u64, _: u64) -> u64 {
 
 // ---- Map, Set, WeakMap, WeakSet (§24) ------------------------------------------------------
 
-/// The table of `o` if it is a collection of the class with the id `class`.
-#[inline(always)]
-fn collection(o: u64, class: abi::ObjectClass) -> Option<u64> {
-    (object::slot_class(o) == Some(class.id())).then(|| table::table_of(o))
-}
+// `table::Class` has the class and what its tables look like, so a form reads the collection object
+// once, and no width of an entry.
 
 /// `get`: the value of the key, or undefined.
 #[inline(always)]
-fn get(cx: &Cx, o: u64, class: abi::ObjectClass, k: u64) -> u64 {
-    let Some(t) = collection(o, class) else {
-        return DECLINE;
-    };
-    match table::lookup(cx.rt(), t, k) {
-        Some(i) => table::value_at(t, i),
-        None => UNDEFINED,
-    }
+fn get(cx: &Cx, o: u64, of: Class, k: u64) -> u64 {
+    table::get_of(cx.rt(), o, of, k).unwrap_or(DECLINE)
 }
 
 #[inline(always)]
-fn has(cx: &Cx, o: u64, class: abi::ObjectClass, k: u64) -> u64 {
-    match collection(o, class) {
-        Some(t) => boolean(table::lookup(cx.rt(), t, k).is_some()),
-        None => DECLINE,
-    }
+fn has(cx: &Cx, o: u64, of: Class, k: u64) -> u64 {
+    table::has_of(cx.rt(), o, of, k).map_or(DECLINE, boolean)
 }
 
 fn map_get(cx: &mut Cx, o: u64, k: u64, _: u64) -> u64 {
-    get(cx, o, abi::ObjectClass::Map, k)
+    get(cx, o, Class::MAP, k)
 }
 
 fn map_has(cx: &mut Cx, o: u64, k: u64, _: u64) -> u64 {
-    has(cx, o, abi::ObjectClass::Map, k)
+    has(cx, o, Class::MAP, k)
 }
 
 fn set_has(cx: &mut Cx, o: u64, k: u64, _: u64) -> u64 {
-    has(cx, o, abi::ObjectClass::Set, k)
+    has(cx, o, Class::SET, k)
 }
 
 fn weak_map_get(cx: &mut Cx, o: u64, k: u64, _: u64) -> u64 {
-    get(cx, o, abi::ObjectClass::WeakMap, k)
+    get(cx, o, Class::WEAK_MAP, k)
 }
 
 fn weak_map_has(cx: &mut Cx, o: u64, k: u64, _: u64) -> u64 {
-    has(cx, o, abi::ObjectClass::WeakMap, k)
+    has(cx, o, Class::WEAK_MAP, k)
 }
 
 fn weak_set_has(cx: &mut Cx, o: u64, k: u64, _: u64) -> u64 {
-    has(cx, o, abi::ObjectClass::WeakSet, k)
+    has(cx, o, Class::WEAK_SET, k)
+}
+
+/// `set` and `add`: the receiver. The step that needs no allocation runs here.
+#[inline(always)]
+fn put(cx: &mut Cx, o: u64, of: Class, k: u64, v: u64) -> u64 {
+    if table::put_in_place(cx.rt(), o, of, k, v) {
+        o
+    } else {
+        put_grows(cx, o, of, k, v)
+    }
+}
+
+/// [`put`] for a full table, for an object that was never a key and for a symbol as a weak key.
+/// The builtin has the TypeErrors and the RangeError of a table with 2^24 entries (nothing that JS
+/// can see changed by then). GC point: `o`, `k` and `v` are the receiver and the arguments, in
+/// registers of the caller's frame.
+#[inline(never)]
+fn put_grows(cx: &Cx, o: u64, of: Class, k: u64, v: u64) -> u64 {
+    // CanBeHeldWeakly (§9.13), as `Cx::can_be_held_weakly`.
+    if of.weak && !is_object(k) && !(kinds::is_symbol(k) && !crate::symbol::is_registered(k)) {
+        return DECLINE;
+    }
+    publish(cx);
+    match table::put(cx.rt(), o, of, k, v) {
+        Some(Ok(())) => o,
+        _ => DECLINE,
+    }
+}
+
+fn map_set(cx: &mut Cx, o: u64, k: u64, v: u64) -> u64 {
+    put(cx, o, Class::MAP, k, v)
+}
+
+fn set_add(cx: &mut Cx, o: u64, k: u64, _: u64) -> u64 {
+    put(cx, o, Class::SET, k, UNDEFINED)
+}
+
+fn weak_map_set(cx: &mut Cx, o: u64, k: u64, v: u64) -> u64 {
+    put(cx, o, Class::WEAK_MAP, k, v)
+}
+
+fn weak_set_add(cx: &mut Cx, o: u64, k: u64, _: u64) -> u64 {
+    put(cx, o, Class::WEAK_SET, k, UNDEFINED)
+}
+
+/// `delete`: true if the key was there.
+#[inline(always)]
+fn delete(cx: &Cx, o: u64, of: Class, k: u64) -> u64 {
+    table::remove(cx.rt(), o, of, k).map_or(DECLINE, boolean)
+}
+
+fn map_delete(cx: &mut Cx, o: u64, k: u64, _: u64) -> u64 {
+    delete(cx, o, Class::MAP, k)
+}
+
+fn set_delete(cx: &mut Cx, o: u64, k: u64, _: u64) -> u64 {
+    delete(cx, o, Class::SET, k)
+}
+
+fn weak_map_delete(cx: &mut Cx, o: u64, k: u64, _: u64) -> u64 {
+    delete(cx, o, Class::WEAK_MAP, k)
+}
+
+fn weak_set_delete(cx: &mut Cx, o: u64, k: u64, _: u64) -> u64 {
+    delete(cx, o, Class::WEAK_SET, k)
+}
+
+/// `clear`. GC point (the new empty table): `o` is the receiver.
+#[inline(always)]
+fn clear(cx: &Cx, o: u64, of: Class) -> u64 {
+    match table::is_unused(o, of) {
+        None => return DECLINE,
+        Some(true) => {}
+        Some(false) => {
+            publish(cx);
+            table::clear(cx.rt(), o);
+        }
+    }
+    UNDEFINED
+}
+
+fn map_clear(cx: &mut Cx, o: u64, _: u64, _: u64) -> u64 {
+    clear(cx, o, Class::MAP)
+}
+
+fn set_clear(cx: &mut Cx, o: u64, _: u64, _: u64) -> u64 {
+    clear(cx, o, Class::SET)
+}
+
+/// `keys`, `values` and `entries` (and `@@iterator`, which is one of them): a new iterator of the
+/// current realm. GC point: `o` is the receiver.
+#[inline(always)]
+fn iterate(cx: &mut Cx, o: u64, class: abi::ObjectClass, keys: bool, values: bool) -> u64 {
+    if object::slot_class(o) != Some(class.id()) {
+        return DECLINE;
+    }
+    abi::Cx::new(cx)
+        .new_iterator_of(o, class, keys, values)
+        .bits()
+}
+
+fn map_keys(cx: &mut Cx, o: u64, _: u64, _: u64) -> u64 {
+    iterate(cx, o, abi::ObjectClass::Map, true, false)
+}
+
+fn map_values(cx: &mut Cx, o: u64, _: u64, _: u64) -> u64 {
+    iterate(cx, o, abi::ObjectClass::Map, false, true)
+}
+
+fn map_entries(cx: &mut Cx, o: u64, _: u64, _: u64) -> u64 {
+    iterate(cx, o, abi::ObjectClass::Map, true, true)
+}
+
+fn set_values(cx: &mut Cx, o: u64, _: u64, _: u64) -> u64 {
+    iterate(cx, o, abi::ObjectClass::Set, false, true)
+}
+
+fn set_entries(cx: &mut Cx, o: u64, _: u64, _: u64) -> u64 {
+    iterate(cx, o, abi::ObjectClass::Set, true, true)
+}
+
+/// `next` of a Map Iterator or a Set Iterator: a new result object of the current realm. No JS runs
+/// and nothing throws: the receiver has the class, and an entry is an Array of 2.
+#[inline(always)]
+fn iterator_next(cx: &mut Cx, it: u64, class: abi::ObjectClass) -> u64 {
+    if object::slot_class(it) != Some(class.id()) {
+        return DECLINE;
+    }
+    // GC points: `it` is the receiver, in a register of the caller's frame, and the value is in a
+    // Rust local.
+    let (v, done) = match abi::Cx::new(cx).iterator_step(it) {
+        Ok(Some(v)) => (v.bits(), false),
+        Ok(None) => (UNDEFINED, true),
+        Err(_) => unreachable!("an Array of 2 elements"),
+    };
+    object::new_iter_result(cx.rt(), v, done)
+}
+
+fn map_iterator_next(cx: &mut Cx, it: u64, _: u64, _: u64) -> u64 {
+    iterator_next(cx, it, abi::ObjectClass::MapIterator)
+}
+
+fn set_iterator_next(cx: &mut Cx, it: u64, _: u64, _: u64) -> u64 {
+    iterator_next(cx, it, abi::ObjectClass::SetIterator)
 }
 
 // ---- String (§22.1) ------------------------------------------------------------------------
@@ -721,6 +853,23 @@ pub mod forms {
     pub const WEAK_MAP_GET: Leaf = Leaf::pure(1, super::weak_map_get);
     pub const WEAK_MAP_HAS: Leaf = Leaf::pure(1, super::weak_map_has);
     pub const WEAK_SET_HAS: Leaf = Leaf::pure(1, super::weak_set_has);
+    pub const MAP_SET: Leaf = Leaf::pure(2, super::map_set);
+    pub const MAP_DELETE: Leaf = Leaf::pure(1, super::map_delete);
+    pub const MAP_CLEAR: Leaf = Leaf::pure(0, super::map_clear);
+    pub const SET_CLEAR: Leaf = Leaf::pure(0, super::set_clear);
+    pub const SET_ADD: Leaf = Leaf::pure(1, super::set_add);
+    pub const SET_DELETE: Leaf = Leaf::pure(1, super::set_delete);
+    pub const WEAK_MAP_SET: Leaf = Leaf::pure(2, super::weak_map_set);
+    pub const WEAK_MAP_DELETE: Leaf = Leaf::pure(1, super::weak_map_delete);
+    pub const WEAK_SET_ADD: Leaf = Leaf::pure(1, super::weak_set_add);
+    pub const WEAK_SET_DELETE: Leaf = Leaf::pure(1, super::weak_set_delete);
+    pub const MAP_KEYS: Leaf = Leaf::gc(0, super::map_keys);
+    pub const MAP_VALUES: Leaf = Leaf::gc(0, super::map_values);
+    pub const MAP_ENTRIES: Leaf = Leaf::gc(0, super::map_entries);
+    pub const SET_VALUES: Leaf = Leaf::gc(0, super::set_values);
+    pub const SET_ENTRIES: Leaf = Leaf::gc(0, super::set_entries);
+    pub const MAP_ITERATOR_NEXT: Leaf = Leaf::gc(0, super::map_iterator_next);
+    pub const SET_ITERATOR_NEXT: Leaf = Leaf::gc(0, super::set_iterator_next);
     pub const STRING_CODE_POINT_AT: Leaf = Leaf::pure(1, super::code_point_at);
     pub const STRING_CHAR_AT: Leaf = Leaf::pure(1, super::char_at);
     pub const STRING_FROM_CHAR_CODE: Leaf = Leaf::pure(1, super::from_char_code);

@@ -98,10 +98,37 @@ pub(crate) const LEAVES: &[(BuiltinId, Leaf)] = leaves! {
         "sqrt" => MATH_SQRT,
         "trunc" => MATH_TRUNC,
     }
-    collections::MODULE, MapPrototype: { "get" => MAP_GET, "has" => MAP_HAS }
-    collections::MODULE, SetPrototype: { "has" => SET_HAS }
-    collections::MODULE, WeakMapPrototype: { "get" => WEAK_MAP_GET, "has" => WEAK_MAP_HAS }
-    collections::MODULE, WeakSetPrototype: { "has" => WEAK_SET_HAS }
+    collections::MODULE, MapPrototype: {
+        "get" => MAP_GET,
+        "has" => MAP_HAS,
+        "set" => MAP_SET,
+        "delete" => MAP_DELETE,
+        "clear" => MAP_CLEAR,
+        "keys" => MAP_KEYS,
+        "values" => MAP_VALUES,
+        "entries" => MAP_ENTRIES,
+    }
+    collections::MODULE, SetPrototype: {
+        "has" => SET_HAS,
+        "add" => SET_ADD,
+        "delete" => SET_DELETE,
+        "clear" => SET_CLEAR,
+        "values" => SET_VALUES,
+        "entries" => SET_ENTRIES,
+    }
+    collections::MODULE, WeakMapPrototype: {
+        "get" => WEAK_MAP_GET,
+        "has" => WEAK_MAP_HAS,
+        "set" => WEAK_MAP_SET,
+        "delete" => WEAK_MAP_DELETE,
+    }
+    collections::MODULE, WeakSetPrototype: {
+        "has" => WEAK_SET_HAS,
+        "add" => WEAK_SET_ADD,
+        "delete" => WEAK_SET_DELETE,
+    }
+    collections::MODULE, MapIteratorPrototype: { "next" => MAP_ITERATOR_NEXT }
+    collections::MODULE, SetIteratorPrototype: { "next" => SET_ITERATOR_NEXT }
     string::MODULE, StringPrototype: {
         "charAt" => STRING_CHAR_AT,
         "codePointAt" => STRING_CODE_POINT_AT,

@@ -397,6 +397,12 @@ fn add_from_iterable<'s>(
     if let Some(class) = direct
         && let Some(walk) = cx.walk(iterable, &WALK)
     {
+        // A Set into a Set, a Map into a Map: the iterable is the collection that the walk is over.
+        if cx.object_class(iterable) == Some(class)
+            && cx.collection_copy(target, iterable, class)?
+        {
+            return Ok(());
+        }
         return add_from_walk(cx, target, class, walk, how);
     }
     let adder = cx.get(target, adder_name)?;

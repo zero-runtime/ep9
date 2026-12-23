@@ -428,3 +428,38 @@ try { Map.groupBy(it, function () { throw new RangeError('stop'); }); } catch (e
         ])
     );
 }
+
+/// `new Set(set)`, `new Map(map)` and the copy of a Set method take one interrupt budget unit for
+/// each entry (H23 "builtin loop passes"): a copy of more entries than one budget (10,000) stops on
+/// a termination. The script has no loop and no bytecode call, so only the poll of the copy can stop
+/// it: `stage` stays 'before'. The isolate keeps working.
+#[test]
+fn a_copy_of_a_collection_stops_on_a_termination() {
+    fn unit(src: &str) -> ep9_bytecode::VerifiedUnit {
+        ep9_frontend::compile(
+            src,
+            ep9_frontend::SourceOpts::script(ep9_frontend::Strictness::Sloppy),
+            ep9_frontend::CompileOptions::default(),
+        )
+        .expect("compiles")
+    }
+    for copy in ["new Set(s)", "new Map(m)", "s.union(none)"] {
+        let got = common::on_big_stack(move || {
+            let mut iso = common::isolate(false);
+            let make = "var s = new Set(), m = new Map(), none = new Set(); \
+                        for (var i = 0; i < 30000; i++) { s.add(i); m.set(i, i); }";
+            iso.with_cx(|cx| cx.run_script(unit(make), "make.js").map(|_| ()))
+                .expect("makes s and m");
+            iso.terminate_handle().terminate();
+            let src = format!("var stage = 'before', t = {copy}; stage = 'after ' + t.size;");
+            let r = iso.with_cx(|cx| cx.run_script(unit(&src), "copy.js").map(|_| ()));
+            let terminated = r.is_err_and(|e| e.terminated);
+            let stage = common::global_text(&mut iso, "stage");
+            iso.with_cx(|cx| cx.run_script(unit(&src), "again.js").map(|_| ()))
+                .expect("runs");
+            (terminated, stage, common::global_text(&mut iso, "stage"))
+        });
+        let want = (true, Some("before".into()), Some("after 30000".into()));
+        assert_eq!(got, want, "{copy}");
+    }
+}

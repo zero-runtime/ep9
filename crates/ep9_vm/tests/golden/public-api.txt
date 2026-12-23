@@ -311,6 +311,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn code_unit_at(&self, Local<'s, FlatStr>, usiz
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn collect_garbage(&mut self)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn collect_garbage_minor(&mut self)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn collection_clear(&mut self, impl core::convert::Into<Local<'s>>, ObjectClass) -> ep9_value::JsResult<()>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn collection_copy(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl core::convert::Into<Local<'s>>, ObjectClass) -> ep9_value::JsResult<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn collection_cursor(&mut self, impl core::convert::Into<Local<'s>>, ObjectClass) -> ep9_value::JsResult<CollectionCursor<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn collection_delete(&mut self, impl core::convert::Into<Local<'s>>, ObjectClass, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn collection_get(&mut self, impl core::convert::Into<Local<'s>>, ObjectClass, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<core::option::Option<Local<'s>>>
@@ -1708,8 +1709,15 @@ ep9_vm::internals::leaf :: mod forms
 ep9_vm::internals::leaf::ARRAY_IS_ARRAY :: const ARRAY_IS_ARRAY: Leaf
 ep9_vm::internals::leaf::ARRAY_POP :: const ARRAY_POP: Leaf
 ep9_vm::internals::leaf::FUNCTION_FORWARD :: const FUNCTION_FORWARD: Leaf
+ep9_vm::internals::leaf::MAP_CLEAR :: const MAP_CLEAR: Leaf
+ep9_vm::internals::leaf::MAP_DELETE :: const MAP_DELETE: Leaf
+ep9_vm::internals::leaf::MAP_ENTRIES :: const MAP_ENTRIES: Leaf
 ep9_vm::internals::leaf::MAP_GET :: const MAP_GET: Leaf
 ep9_vm::internals::leaf::MAP_HAS :: const MAP_HAS: Leaf
+ep9_vm::internals::leaf::MAP_ITERATOR_NEXT :: const MAP_ITERATOR_NEXT: Leaf
+ep9_vm::internals::leaf::MAP_KEYS :: const MAP_KEYS: Leaf
+ep9_vm::internals::leaf::MAP_SET :: const MAP_SET: Leaf
+ep9_vm::internals::leaf::MAP_VALUES :: const MAP_VALUES: Leaf
 ep9_vm::internals::leaf::MATH_ABS :: const MATH_ABS: Leaf
 ep9_vm::internals::leaf::MATH_CEIL :: const MATH_CEIL: Leaf
 ep9_vm::internals::leaf::MATH_FLOOR :: const MATH_FLOOR: Leaf
@@ -1725,15 +1733,25 @@ ep9_vm::internals::leaf::OBJECT_HAS_OWN_PROPERTY :: const OBJECT_HAS_OWN_PROPERT
 ep9_vm::internals::leaf::PROMISE_CATCH :: const PROMISE_CATCH: Leaf
 ep9_vm::internals::leaf::PROMISE_RESOLVE :: const PROMISE_RESOLVE: Leaf
 ep9_vm::internals::leaf::PROMISE_THEN :: const PROMISE_THEN: Leaf
+ep9_vm::internals::leaf::SET_ADD :: const SET_ADD: Leaf
+ep9_vm::internals::leaf::SET_CLEAR :: const SET_CLEAR: Leaf
+ep9_vm::internals::leaf::SET_DELETE :: const SET_DELETE: Leaf
+ep9_vm::internals::leaf::SET_ENTRIES :: const SET_ENTRIES: Leaf
 ep9_vm::internals::leaf::SET_HAS :: const SET_HAS: Leaf
+ep9_vm::internals::leaf::SET_ITERATOR_NEXT :: const SET_ITERATOR_NEXT: Leaf
+ep9_vm::internals::leaf::SET_VALUES :: const SET_VALUES: Leaf
 ep9_vm::internals::leaf::STRING :: const STRING: Leaf
 ep9_vm::internals::leaf::STRING_CHAR_AT :: const STRING_CHAR_AT: Leaf
 ep9_vm::internals::leaf::STRING_CODE_POINT_AT :: const STRING_CODE_POINT_AT: Leaf
 ep9_vm::internals::leaf::STRING_FROM_CHAR_CODE :: const STRING_FROM_CHAR_CODE: Leaf
 ep9_vm::internals::leaf::STRING_TO_LOWER_CASE :: const STRING_TO_LOWER_CASE: Leaf
 ep9_vm::internals::leaf::STRING_TO_UPPER_CASE :: const STRING_TO_UPPER_CASE: Leaf
+ep9_vm::internals::leaf::WEAK_MAP_DELETE :: const WEAK_MAP_DELETE: Leaf
 ep9_vm::internals::leaf::WEAK_MAP_GET :: const WEAK_MAP_GET: Leaf
 ep9_vm::internals::leaf::WEAK_MAP_HAS :: const WEAK_MAP_HAS: Leaf
+ep9_vm::internals::leaf::WEAK_MAP_SET :: const WEAK_MAP_SET: Leaf
+ep9_vm::internals::leaf::WEAK_SET_ADD :: const WEAK_SET_ADD: Leaf
+ep9_vm::internals::leaf::WEAK_SET_DELETE :: const WEAK_SET_DELETE: Leaf
 ep9_vm::internals::leaf::WEAK_SET_HAS :: const WEAK_SET_HAS: Leaf
 ep9_vm::layout :: #[doc(hidden)] mod layout
 ep9_vm::layout::ACCESS_PUSHED :: const ACCESS_PUSHED: u64

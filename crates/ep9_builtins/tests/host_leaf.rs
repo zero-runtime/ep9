@@ -10,6 +10,8 @@
 //!                                 the 4 outputs are equal
 //! each_form_takes_its_calls       1 call in a loop: the form answers it (the hit count)
 //! each_way_out_takes_no_form      1 call in a loop that a form must not answer: 0 hits
+//! a_form_that_allocates_keeps_the_values_of_the_caller
+//!                                 objects that only a register of the calling function holds
 //! ```
 //!
 //! With the fast paths off no form runs, so that output is the one of the builtins.
@@ -52,10 +54,10 @@ fn create_realm<'s>(
 type RunOut = (Vec<String>, Option<String>);
 
 /// Runs `src` in a new isolate with the fast paths `on` or off; `stress`: a collection at each
-/// allocation, then the heap verifier. Gives the output and the calls that a form answered. On
-/// its own thread with a big stack: the counters are per thread, and debug builds have no tail
-/// calls.
-fn run(src: String, on: bool, stress: bool) -> (RunOut, u64) {
+/// `stress`-th allocation (0: none), then the heap verifier. Gives the output and the calls that a
+/// form answered. On its own thread with a big stack: the counters are per thread, and debug builds
+/// have no tail calls.
+fn run(src: String, on: bool, stress: u32) -> (RunOut, u64) {
     std::thread::Builder::new()
         .stack_size(256 << 20)
         .spawn(move || {
@@ -64,8 +66,10 @@ fn run(src: String, on: bool, stress: bool) -> (RunOut, u64) {
                 .expect("the script compiles");
             let mut iso = Isolate::new(IsolateConfig {
                 heap: HeapConfig {
-                    gc_stress: u32::from(stress),
-                    verify_after_gc: stress,
+                    gc_stress: stress,
+                    verify_after_gc: stress > 0,
+                    // A read of a freed cell gives no old value, in a release build too.
+                    zap: stress > 0,
                     ..HeapConfig::default()
                 },
                 builtins: Some(&ep9_builtins::TABLE),
@@ -137,10 +141,10 @@ fn the_forms_equal_the_builtins() {
         for (name, src) in files {
             s.spawn(move || {
                 let text = |rounds: u32| format!("var R = {rounds};\n{WARM}{src}");
-                let (want, none) = run(text(3), false, false);
+                let (want, none) = run(text(3), false, 0);
                 assert_eq!(want.1, None, "{name}");
                 assert!(want.0.len() > 1 || name == "wide", "{name}: {want:?}");
-                let (got, hits) = run(text(3), true, false);
+                let (got, hits) = run(text(3), true, 0);
                 assert_eq!(got, want, "{name}");
                 assert!(hits > 100 && none == 0, "{name}: hits {hits}, off {none}");
                 // One round: the loops of a script that ends in a full stack are not run with a
@@ -149,13 +153,9 @@ fn the_forms_equal_the_builtins() {
                     "function rec() {",
                     "function rec() { if (depth > 200) throw new RangeError('');",
                 );
-                let (want, _) = run(src.clone(), false, false);
+                let (want, _) = run(src.clone(), false, 0);
                 for on in [true, false] {
-                    assert_eq!(
-                        run(src.clone(), on, true).0,
-                        want,
-                        "{name}: GC stress, {on}"
-                    );
+                    assert_eq!(run(src.clone(), on, 1).0, want, "{name}: GC stress, {on}");
                 }
             });
         }
@@ -171,12 +171,12 @@ fn hits_of(setup: &str, call: &str) -> u64 {
              print(run());"
         )
     };
-    let (on, hits) = run(script(200), true, false);
-    let (off, none) = run(script(200), false, false);
+    let (on, hits) = run(script(200), true, 0);
+    let (off, none) = run(script(200), false, 0);
     assert_eq!(on, off, "{setup} {call}");
     assert_eq!((on.1, none), (None, 0), "{setup} {call}");
     // Without the calls of `setup`.
-    hits - run(script(0), true, false).1
+    hits - run(script(0), true, 0).1
 }
 
 #[test]
@@ -205,6 +205,36 @@ fn each_form_takes_its_calls() {
         (coll, "w.get(o)"),
         (coll, "w.has(o)"),
         (coll, "ws.has(o)"),
+        // An entry that is there, a new one (the table grows), a key with no identity hash.
+        (coll, "m.set(o, i) === m"),
+        (coll, "m.set(i, i).size"),
+        (coll, "m.set({}, i).size"),
+        (coll, "s.add('k') === s"),
+        (coll, "s.add('k' + i).size"),
+        (coll, "w.set(o, i) === w"),
+        (coll, "w.set({}, i) === w"),
+        (coll, "w.set(Symbol(), i) === w"),
+        (coll, "ws.add(o) === ws"),
+        (coll, "ws.add([]) === ws"),
+        (coll, "m.delete('x')"),
+        (coll, "s.delete(o)"),
+        (coll, "w.delete(o)"),
+        (coll, "ws.delete('k')"),
+        (coll, "typeof m.keys()"),
+        (coll, "typeof m.values()"),
+        (coll, "typeof m.entries()"),
+        (coll, "typeof m[Symbol.iterator]()"),
+        (coll, "typeof s.keys()"),
+        (coll, "typeof s.values()"),
+        (coll, "typeof s.entries()"),
+        (coll, "m.clear()"),
+        (coll, "s.clear()"),
+        (
+            "var m = new Map(); for (var j = 0; j < 300; j++) m.set(j, j); var it = m.keys();",
+            "it.next().value",
+        ),
+        ("var it = new Map([[1, 2]]).entries();", "it.next().done"),
+        ("var it = new Set([1]).values();", "it.next().done"),
         ("var t = 'abc\\ud83c\\udca1';", "t.codePointAt(i % 5)"),
         ("var t = 'abc';", "t.codePointAt(3)"),
         ("var t = 'abcdef';", "t.charAt(i % 6)"),
@@ -273,6 +303,20 @@ fn each_way_out_takes_no_form() {
         ("", "Math.floor(i / 3, 1)"),
         ("", "Math.max(i)"),
         ("var m = new Map();", "m.get()"),
+        ("var m = new Map();", "m.set(1) === m"),
+        ("var m = new Map();", "typeof m.keys(1)"),
+        (
+            "var m = new Map(), s = new Set(); m.f = s.keys; s.f = m.entries; \
+             function f(c) { try { return c.f(); } catch (e) { return e.name; } }",
+            "f(i & 1 ? m : s)",
+        ),
+        (
+            "var m = new Map(); m.f = createRealm().Map.prototype.keys;",
+            "m.f() === m",
+        ),
+        ("var s = new Set();", "s.add() === s"),
+        ("var s = new Set([1]);", "s.delete()"),
+        ("var it = new Set([1]).values();", "it.next(1).done"),
         // A value that a conversion must read.
         ("", "Math.floor('7.5')"),
         ("", "Math.max(i, '7')"),
@@ -284,6 +328,23 @@ fn each_way_out_takes_no_form() {
         ("", "String(true)"),
         // Another receiver.
         ("var t = new String('abc');", "t.charAt(1)"),
+        (
+            "var m = Object.create(new Map()), w = new WeakMap(), s = new Set(), g = Map.prototype; \
+             m.f = s.f = w.f = g.set; var a = [m, s, w]; \
+             function f(c, i) { try { return c.f(i, i); } catch (e) { return e.name; } }",
+            "f(a[i % 3], i)",
+        ),
+        (
+            "var s = new Set([1]), m = new Map([[1, 1]]), it = m.keys(); it.f = s.keys().next; \
+             function f() { try { return it.f(); } catch (e) { return e.name; } }",
+            "f()",
+        ),
+        // A key that a weak collection does not take.
+        (
+            "var w = new WeakMap(), k = [1, 'k', Symbol.for('k'), null, undefined]; \
+             function f(i) { try { return w.set(k[i % 5], i); } catch (e) { return e.name; } }",
+            "f(i)",
+        ),
         (
             "var a = Object.freeze([1]); \
              function f(m) { try { m === 1 ? a.push(1) : a.pop(); } catch (e) { return e.name; } }",
@@ -326,6 +387,11 @@ fn each_way_out_takes_no_form() {
              h.call = Function.prototype.call;",
             "h.call(o, 'a')",
         ),
+        (
+            "var S = createRealm().Set, p = Object.getPrototypeOf(new S().values()); \
+             var it = new Set([1]).values(); it.next = p.next;",
+            "it.next().done",
+        ),
         // `apply` runs the host function with its frame (row `forward-apply`).
         (
             "var o = { a: 1 }, h = o.hasOwnProperty, l = ['a'];",
@@ -340,9 +406,54 @@ fn each_way_out_takes_no_form() {
             "Map.prototype.get = function (x) { return x; }; var m = new Map();",
             "m.get(1)",
         ),
+        (
+            "class M extends Map { set(k, v) { return k; } } var m = new M();",
+            "m.set(i, 1)",
+        ),
         // `new` is no call.
         ("", "typeof new String('abc')"),
     ] {
         assert_eq!(hits_of(setup, call), 0, "{setup} {call}");
+    }
+}
+
+/// A form that can allocate publishes the frame of its caller first: after the call, that function
+/// reads objects that only its registers hold. A release build shows a missing `publish` (in a debug
+/// build a handler leaves the values on the native stack, which the GC scans too), but not if the
+/// function allocates before the call: that publishes its frame, so the caller makes the key `k`.
+#[test]
+fn a_form_that_allocates_keeps_the_values_of_the_caller() {
+    let calls = [
+        "c.set(i, 1)",
+        "c.set(k, 1)",
+        "c.clear()",
+        "c.keys()",
+        "c.entries().next()",
+        "s.add(i)",
+        "s.add(k)",
+        "s.clear()",
+        "s.values()",
+        "s.entries().next()",
+        "w.set(k, 1)",
+        "ws.add(k)",
+    ];
+    let mut src = String::from(WARM);
+    for (n, call) in calls.iter().enumerate() {
+        src += &format!(
+            "function f{n}(o, k, c, s, w, ws, i) {{ var x = o.p, y = o.q; o.p = o.q = null; {call}; \
+             return x.v + y[0].v; }}\n\
+             var bad = 0; for (var r = 0; r < 5; r++) {{ \
+             let c = new Map(), s = new Set(), w = new WeakMap(), ws = new WeakSet(); \
+             for (let i = 0; i < 20; i++) {{ c.set(-1, i); s.add(-1); \
+             if (f{n}({{ p: {{ v: i }}, q: [{{ v: 1 }}] }}, {{}}, c, s, w, ws, i) !== i + 1) bad++; }} }} \
+             print({n}, bad);\n"
+        );
+    }
+    let want: Vec<String> = (0..calls.len()).map(|n| format!("{n} 0")).collect();
+    let strides = if cfg!(debug_assertions) { 3..=3 } else { 1..=4 };
+    for stress in strides {
+        let (got, hits) = run(src.clone(), true, stress);
+        assert_eq!(got, (want.clone(), None), "stress {stress}");
+        assert!(hits > 100 * calls.len() as u64, "stress {stress}: {hits}");
     }
 }
