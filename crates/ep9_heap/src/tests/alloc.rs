@@ -6,7 +6,7 @@ use ep9_value::encoding::VALUE_UNDEFINED;
 use ep9_value::{ShapeId, Value};
 
 use super::*;
-use crate::heap::TLAB_FILL_STEP;
+use crate::heap::{TLAB_FILL_MAX, TLAB_FILL_STEP, fill_undefined};
 use crate::layout::{FIRST_CELL_OFFSET, LARGE_CELL_OFFSET, LINE_SIZE, PAGE_MASK, PAGE_SIZE};
 use crate::{AllocError, KindError, gc_state};
 
@@ -247,7 +247,7 @@ fn gc_stress_medium_cells_share_a_page() {
 }
 
 /// The allocation fast path (GCPAR3): the TLAB fills its hole with `undefined` ahead of the
-/// cursor (one 4 KiB step, then the next step when a cell passes the limit), so a TLAB cell
+/// cursor (one 4 KiB step, then a longer one when a cell passes the limit), so a TLAB cell
 /// writes only word0 and its VO bit. Checked on a fresh page (zero memory before) and on a
 /// reused hole whose dead cells still hold other bits (no zap), on the fast path and on the
 /// slow path (GC stress), and for cells past several steps. Before GCPAR3 each cell filled
@@ -315,6 +315,63 @@ fn a_tlab_fills_its_hole_with_undefined() {
         heap.verify().expect("verifier");
         heap.drop_global(keep);
         black_box((a, b));
+    }
+}
+
+/// `fill_undefined` writes its words and no other one: short runs (a loop of stores) and long ones
+/// (`rep stosq` on x86-64), on both sides of the limit between them, at each start in a line.
+#[test]
+fn fill_undefined_writes_its_words_only() {
+    const OTHER: u64 = 0x0123_4567_89AB_CDEF;
+    for words in [0, 1, 2, 31, 127, 128, 129, 512, 1000] {
+        for start in 0..8 {
+            let mut mem = vec![OTHER; start + words + 9];
+            // SAFETY: the words [start, start + words) lie in `mem`, which this test owns.
+            unsafe { fill_undefined(mem.as_mut_ptr().add(start), words) };
+            for (i, &w) in mem.iter().enumerate() {
+                let want = if (start..start + words).contains(&i) {
+                    VALUE_UNDEFINED
+                } else {
+                    OTHER
+                };
+                assert_eq!(w, want, "word {i} of a run of {words} from {start}");
+            }
+        }
+    }
+}
+
+/// LONG-FILL: the steps of a hole double from 4 KiB to 64 KiB and end at its end, and the next hole
+/// starts with 4 KiB again. Under GC-stress each cell gets a new hole, so each step is a first one.
+#[test]
+#[cfg_attr(miri, ignore = "slow under Miri")]
+fn the_fill_steps_of_a_hole_grow() {
+    let heap = test_heap(|_| {});
+    let first = new_node(&heap, 1, 30).addr(); // 256 B, one line
+    let (mut from, mut steps) = (first, Vec::new());
+    let end = heap.inner.borrow().tlab_end;
+    loop {
+        let (cursor, limit) = raw_tlab(&heap);
+        if cursor == end {
+            break;
+        }
+        if limit != from {
+            steps.push((limit - from) / 1024);
+            from = limit;
+        }
+        new_node(&heap, 1, 30);
+    }
+    let whole = (end - first) / 1024;
+    let mut want = vec![4, 8, 16, 32, 64, 64];
+    want.push(whole - want.iter().sum::<usize>());
+    assert_eq!(steps, want);
+    let next = new_node(&heap, 1, 30).addr();
+    assert_eq!(raw_tlab(&heap).1, next + TLAB_FILL_STEP, "a new hole");
+    assert!(want.iter().all(|k| k * 1024 <= TLAB_FILL_MAX));
+
+    let heap = test_heap(|c| c.gc_stress = 1);
+    for _ in 0..3 {
+        let a = new_node(&heap, 1, 30).addr();
+        assert_eq!(heap.inner.borrow().tlab_filled, a + TLAB_FILL_STEP);
     }
 }
 

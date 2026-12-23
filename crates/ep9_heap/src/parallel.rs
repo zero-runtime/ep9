@@ -15,6 +15,8 @@
 //!       termination: `active` counts the markers that hold or may take work; a marker with
 //!         an empty stack and nothing to steal leaves it, and one that sees a queued segment
 //!         joins it again before it steals; `active == 0` = every stack and queue is empty
+//!       a marker that finds nothing spins, yields, then sleeps; a segment that is still
+//!         queued at the next look of a marker wakes one sleeper, the end of the mark wakes all
 //!       the heap's thread closes the job, waits until every helper that joined is done,
 //!       then takes each helper's harvest (weak slots, pending ephemerons, counts, errors)
 //! ```
@@ -77,11 +79,15 @@
 #[cfg(loom)]
 use loom::sync::Mutex;
 #[cfg(loom)]
-use loom::sync::atomic::{AtomicBool, AtomicUsize};
+use loom::sync::atomic::{AtomicBool, AtomicUsize, fence};
+#[cfg(loom)]
+use loom::thread::{self, Thread};
 #[cfg(not(loom))]
 use std::sync::Mutex;
 #[cfg(not(loom))]
-use std::sync::atomic::{AtomicBool, AtomicUsize};
+use std::sync::atomic::{AtomicBool, AtomicUsize, fence};
+#[cfg(not(loom))]
+use std::thread::{self, Thread};
 
 use core::sync::atomic::Ordering::{Relaxed, SeqCst};
 
@@ -278,6 +284,13 @@ pub(crate) struct Work<T> {
     idle: AtomicUsize,
     /// The heap's thread is unwinding: every marker stops.
     abort: AtomicBool,
+    /// Markers that sleep until a segment is queued or the mark ends ([`Work::sleep`]).
+    sleepers: Mutex<Vec<(usize, Thread)>>,
+    /// The length of `sleepers`. Changed under its lock, read without it.
+    asleep: AtomicUsize,
+    /// The wakes so far. (Not a loom atomic: it only counts.)
+    #[cfg(test)]
+    wakes: core::sync::atomic::AtomicUsize,
     share_every: u32,
 }
 
@@ -300,6 +313,10 @@ impl<T: Send> Work<T> {
             active: AtomicUsize::new(1),
             idle: AtomicUsize::new(0),
             abort: AtomicBool::new(false),
+            sleepers: Mutex::new(Vec::new()),
+            asleep: AtomicUsize::new(0),
+            #[cfg(test)]
+            wakes: core::sync::atomic::AtomicUsize::new(0),
             share_every: share_every.max(1),
         }
     }
@@ -313,6 +330,66 @@ impl<T: Send> Work<T> {
         let mut q = lock(&self.queues[me]);
         q.push(seg);
         self.queued.fetch_add(1, SeqCst);
+    }
+
+    /// Takes marker `me` off `active`. The last one ends the mark: it wakes every sleeper.
+    fn leave(&self) {
+        if self.active.fetch_sub(1, SeqCst) == 1 {
+            self.wake(usize::MAX);
+        }
+    }
+
+    /// Wakes up to `n` sleepers. Call it after the store that they wait for, or after a load that
+    /// saw it.
+    fn wake(&self, n: usize) {
+        fence(SeqCst);
+        if self.asleep.load(SeqCst) == 0 {
+            return;
+        }
+        let mut s = lock(&self.sleepers);
+        for _ in 0..n.min(s.len()) {
+            let (_, t) = s.pop().expect("counted");
+            self.asleep.fetch_sub(1, SeqCst);
+            #[cfg(test)]
+            self.wakes.fetch_add(1, Relaxed);
+            t.unpark();
+        }
+    }
+
+    /// Marker `me`, which found no work for a while, sleeps until [`Work::wake`].
+    ///
+    /// ```text
+    ///   sleeper: asleep += 1                     fence   reads queued, active and abort
+    ///   waker:   writes queued, active or abort  fence   reads asleep
+    /// ```
+    ///
+    /// With the two fences (SeqCst) at least one of them sees what the other wrote. No work waits
+    /// for a sleeper: the marker that queued a segment takes it back when it has nothing else.
+    ///
+    /// A sleep with a short time limit in place of the wake is no way out: a wait of Windows ends
+    /// at a tick of its clock, so 20 us became up to 15.6 ms, in which the heap's thread slept
+    /// although the mark was done. ([`SLEEP_LIMIT`] is only a net under the rule above.) The caller
+    /// reads the counters again, so a wake that comes too early does no harm.
+    fn sleep(&self, me: usize) {
+        let mut s = lock(&self.sleepers);
+        s.push((me, thread::current()));
+        self.asleep.fetch_add(1, SeqCst);
+        drop(s);
+        fence(SeqCst);
+        let wait = self.queued.load(SeqCst) == 0
+            && self.active.load(SeqCst) != 0
+            && !self.abort.load(SeqCst);
+        if wait {
+            #[cfg(loom)]
+            thread::park();
+            #[cfg(not(loom))]
+            thread::park_timeout(SLEEP_LIMIT);
+        }
+        let mut s = lock(&self.sleepers);
+        if let Some(i) = s.iter().position(|(m, _)| *m == me) {
+            s.swap_remove(i);
+            self.asleep.fetch_sub(1, SeqCst);
+        }
     }
 
     /// A segment from the own queue, else from the next ones. Only an active marker calls it.
@@ -344,7 +421,7 @@ impl<T: Send> Work<T> {
             if let Some(seg) = self.steal(me) {
                 return Some(seg);
             }
-            self.active.fetch_sub(1, SeqCst);
+            self.leave();
         }
         self.idle.fetch_add(1, SeqCst);
         let mut spins = 0;
@@ -358,44 +435,67 @@ impl<T: Send> Work<T> {
                     self.idle.fetch_sub(1, SeqCst);
                     return Some(seg);
                 }
-                self.active.fetch_sub(1, SeqCst);
+                self.leave();
             }
             if self.active.load(SeqCst) == 0 {
                 return None;
             }
-            pause(&mut spins);
+            if !pause(&mut spins) {
+                self.sleep(me);
+            }
         }
     }
 
     /// Stops every marker (the heap's thread unwinds).
     pub(crate) fn stop(&self) {
         self.abort.store(true, SeqCst);
+        self.wake(usize::MAX);
     }
 
     fn stopped(&self) -> bool {
         self.abort.load(Relaxed)
     }
+
+    /// The markers that sleep now.
+    #[cfg(test)]
+    pub(crate) fn asleep(&self) -> usize {
+        self.asleep.load(SeqCst)
+    }
+
+    /// The wakes so far.
+    #[cfg(test)]
+    pub(crate) fn wakes(&self) -> usize {
+        self.wakes.load(Relaxed)
+    }
 }
 
-/// One wait step of an idle marker: spin, then yield, then sleep. The sleep is a
-/// `park_timeout` (an unpark only ends it early: the caller reads the counters again), not a
-/// `thread::sleep`: the pool uses no libc function that the rest of `ep9` does not (pool doc).
-fn pause(spins: &mut u32) {
+/// The longest sleep of a marker that no wake ends ([`Work::sleep`]). In the unit tests so long
+/// that a test sees a wake that is missing.
+#[cfg(not(loom))]
+const SLEEP_LIMIT: std::time::Duration = if cfg!(test) {
+    std::time::Duration::from_secs(20)
+} else {
+    std::time::Duration::from_millis(1)
+};
+
+/// One step of a short wait: spin, then yield. False once it did both for a while: the caller
+/// sleeps, or goes on with the yields.
+fn pause(spins: &mut u32) -> bool {
     #[cfg(loom)]
     {
-        let _ = spins;
-        loom::thread::yield_now();
+        *spins = spins.saturating_add(1);
+        thread::yield_now();
+        *spins < 2
     }
     #[cfg(not(loom))]
     {
         *spins = spins.saturating_add(1);
         if *spins < 64 {
             core::hint::spin_loop();
-        } else if *spins < 128 {
-            std::thread::yield_now();
         } else {
-            std::thread::park_timeout(std::time::Duration::from_micros(20));
+            thread::yield_now();
         }
+        *spins < 128
     }
 }
 
@@ -414,6 +514,13 @@ pub(crate) fn run<M: Marker>(work: &Work<M::Item>, me: usize, m: &mut M, mut has
                     since = 0;
                     if work.stopped() {
                         return;
+                    }
+                    // Only a segment that is still queued at the next look is worth a wake. A list
+                    // whose nodes hold a few cells shares one cell per node, and the marker takes
+                    // it back a moment later: a wake for each of them made such a mark 4 times
+                    // as long.
+                    if work.queued.load(Relaxed) > 0 {
+                        work.wake(1);
                     }
                     let n = m.len();
                     if n >= 2 && work.hungry() {
@@ -819,7 +926,8 @@ impl Claims {
     }
 
     /// Waits until [`Claims::settled`] (struct doc: call it only once every index is taken).
-    /// The wait is at most the sweep of one page.
+    /// The wait is at most the sweep of one page, so it never sleeps ([`Work::sleep`] says what a
+    /// sleep with a time limit costs on Windows).
     pub(crate) fn wait_settled(&self) {
         debug_assert!(self.taken());
         let mut spins = 0;
