@@ -229,7 +229,7 @@ export const JOBS = {
     head: `name: Miri (linux-x64, \${{ matrix.lanes }}) ${CODE_RUN} strategy: fail-fast: false matrix: lanes: [ep9_url, all but ep9_url] runs-on: ubuntu-24.04 env:`,
     steps: [
       "- name: Miri lane runner self-test (made-up lanes) run: bash scripts/miri.sh --self-test",
-      "- name: Miri (5 lanes) run: bash scripts/miri.sh ${{ matrix.lanes == 'ep9_url' && '--only' || '--skip' }} url",
+      "- name: Miri (the lanes) run: bash scripts/miri.sh ${{ matrix.lanes == 'ep9_url' && '--only' || '--skip' }} url",
     ],
   },
   rx1: {

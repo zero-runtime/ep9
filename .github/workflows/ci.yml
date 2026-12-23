@@ -1248,15 +1248,15 @@ jobs:
       - name: oxc sync
         run: bash scripts/sync-oxc.sh
       - run: cargo "+$MIRI_TOOLCHAIN" miri setup
-      # The runs go side by side, 5 lanes on the 4 CPUs (CI-TIME): one after another they took 43
-      # min. The commands, and what each one covers, are in scripts/miri.sh: ep9_heap; ep9_value
+      # The runs go side by side on the 4 CPUs (CI-TIME): one after another they took 43 min. The
+      # commands, and what each one covers, are in scripts/miri.sh: ep9_heap in 4 parts; ep9_value
       # and ep9_math; the simd tests of ep9_url with the SSE2 arms, then the NEON arms (aarch64);
       # the same with the SSSE3 arms; the shared_mem and waiters tests of ep9_platform, then the
       # loom test of the parallel mark (S2a). The script prints the log of each lane in a group
       # when the lane ends, and it fails when a lane fails.
       - name: Miri lane runner self-test (made-up lanes)
         run: bash scripts/miri.sh --self-test
-      - name: Miri (5 lanes)
+      - name: Miri (the lanes)
         run: bash scripts/miri.sh ${{ matrix.lanes == 'ep9_url' && '--only' || '--skip' }} url
 
   dep-guards:
