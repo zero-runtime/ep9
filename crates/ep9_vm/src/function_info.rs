@@ -12,7 +12,7 @@
 
 use core::cell::{Cell, OnceCell};
 
-use ep9_bytecode::{Constant, FunctionFlags, FunctionKind, PositionEntry, position_at};
+use ep9_bytecode::{Constant, FunctionFlags, FunctionKind, PositionEntry, UnitString, position_at};
 use ep9_heap::Slot;
 
 use crate::dispatch::{DispatchKind, DispatchSlot};
@@ -69,7 +69,7 @@ pub(crate) struct FunctionInfo {
     /// Owning unit. Null for host functions and stubs.
     pub unit: *const LoadedUnit,
     pub host: Option<HostFn>,
-    pub name: String,
+    pub name: FnName,
     pub kind: Option<FunctionKind>,
     /// This function's slot in its unit's feedback (H16 lazy FeedbackVector): null until the
     /// vector is made, then the unit slot that holds the FEEDBACK cell (`feedback.rs`). T0
@@ -158,7 +158,7 @@ impl FunctionInfo {
         function_id: u32,
         consts: *const Slot,
         unit: *const LoadedUnit,
-        name: String,
+        name: FnName,
     ) -> FunctionInfo {
         FunctionInfo {
             slot: DispatchSlot::new(
@@ -209,7 +209,7 @@ impl FunctionInfo {
             consts: core::ptr::null(),
             unit: core::ptr::null(),
             host: Some(f),
-            name: name.into(),
+            name: FnName::Own(name.into()),
             kind: None,
             feedback: Cell::new(core::ptr::null()),
             invocations: Cell::new(0),
@@ -237,7 +237,7 @@ impl FunctionInfo {
             consts: core::ptr::null(),
             unit: core::ptr::null(),
             host: None,
-            name: String::new(),
+            name: FnName::InUnit(""),
             kind: None,
             feedback: Cell::new(core::ptr::null()),
             invocations: Cell::new(0),
@@ -357,5 +357,112 @@ impl FunctionInfo {
         let f = &u.unit.functions[self.function_id as usize];
         let lone = u.lone_within(f.source_start, f.source_end);
         Some((text, f.source_start, lone))
+    }
+}
+
+/// The name of a function, a `str` for its users. A unit function has the bytes of its unit string:
+/// a big unit has 20,000 functions, and nobody reads the names but a stack text.
+pub(crate) enum FnName {
+    Own(String),
+    /// A text of the unit of the function ([`FnName::in_unit`]).
+    InUnit(&'static str),
+}
+
+impl FnName {
+    /// The name of a function of `unit`.
+    ///
+    /// # Safety
+    /// The name is dropped, and no `str` of it is in use, before the unit that owns `s` is dropped
+    /// or moves its strings.
+    pub unsafe fn in_unit(s: &UnitString) -> FnName {
+        match s {
+            UnitString::Latin1(b) => match core::str::from_utf8(b) {
+                Ok(text) if text.is_ascii() => {
+                    let text: *const str = text;
+                    // SAFETY: the text stays where it is as long as the name is used (the caller),
+                    // and a string of a unit never changes.
+                    FnName::InUnit(unsafe { &*text })
+                }
+                _ => FnName::Own(b.iter().map(|&c| char::from(c)).collect()),
+            },
+            UnitString::Utf16(u) => FnName::Own(String::from_utf16_lossy(u)),
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        match self {
+            FnName::Own(name) => name,
+            FnName::InUnit(name) => name,
+        }
+    }
+
+    /// A copy that needs no unit.
+    #[cfg_attr(not(feature = "ic-stats"), allow(dead_code))]
+    pub fn clone(&self) -> String {
+        self.as_str().to_owned()
+    }
+}
+
+impl core::ops::Deref for FnName {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl PartialEq<&str> for FnName {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+impl core::fmt::Display for FnName {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.as_str().fmt(f)
+    }
+}
+
+impl core::fmt::Debug for FnName {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.as_str().fmt(f)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FnName;
+    use ep9_bytecode::UnitString;
+
+    /// The name of a unit function is the text of its unit string: its own bytes only for ASCII.
+    #[test]
+    fn a_name_is_the_text_of_its_unit_string() {
+        let long = "n".repeat(300);
+        for text in [
+            "",
+            "f",
+            "get x",
+            long.as_str(),
+            "\u{e9}",
+            "\u{ff}a",
+            "\u{100}",
+            "\u{1f600}",
+        ] {
+            let string = UnitString::new(text);
+            // SAFETY: `string` outlives `name` and does not change.
+            let name = unsafe { FnName::in_unit(&string) };
+            assert_eq!(name.as_str(), text);
+            assert!(name == text && name != "other");
+            assert_eq!(
+                (format!("{name}"), format!("{name:?}")),
+                (text.into(), format!("{text:?}"))
+            );
+            assert_eq!(name.clone(), text);
+            assert_eq!(matches!(name, FnName::InUnit(_)), text.is_ascii());
+        }
+        // A lone surrogate is shown as U+FFFD, as before.
+        let lone = UnitString::Utf16([0x61, 0xd800].into());
+        // SAFETY: as above.
+        assert_eq!(unsafe { FnName::in_unit(&lone) }.as_str(), "a\u{fffd}");
     }
 }

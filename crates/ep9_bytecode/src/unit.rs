@@ -21,6 +21,7 @@ use std::sync::Arc;
 
 use crate::feedback::FeedbackSlotKind;
 use crate::operand::{ConstIndex, FunctionId, Register, ScopeId, StringId};
+use crate::positions::Positions;
 use crate::source_hash::SourceHash;
 use crate::string::UnitString;
 
@@ -880,7 +881,7 @@ pub struct Function {
     /// Exception handler table.
     pub handlers: Vec<Handler>,
     /// Source position table.
-    pub positions: Vec<PositionEntry>,
+    pub positions: Positions,
     /// (ABI 5.) The mapped-parameter list, for a function with formal parameters that makes a
     /// mapped arguments object; `None` otherwise.
     pub mapped_parameters: Option<Box<MappedParameters>>,

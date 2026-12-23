@@ -47,7 +47,9 @@ use crate::runtime::EVAL_MODULE_NAME;
 use builtin::Builtin;
 pub(crate) use format::Format;
 pub(crate) use graph::{ModuleGraph, ModuleId, ModuleNode};
-pub(crate) use resolve::{NodeResolver, Resolve, ResolveError, file_url, file_url_path, plain};
+pub(crate) use resolve::{
+    NodeResolver, Resolve, ResolveError, by_text, file_url, file_url_path, plain,
+};
 
 /// The file name of `[eval]` code (as node and the ep9 CLI name it).
 pub(crate) const EVAL_NAME: &str = "[eval]";
@@ -61,20 +63,18 @@ pub(crate) const BOOT_NAME: &str = "[ep9rt boot]";
 /// empty namespace: a `then` export of the entry is not called (node runs the entry directly).
 pub(crate) const WRAP_NAME: &str = "[ep9rt entry wrapper]";
 
-/// The specifier of the entry in the wrapper's source; it resolves to the entry's name, so no
-/// path goes into JS source text.
+/// The specifier of the entry in the wrapper's source (`lib/entry.mjs`); it resolves to the entry's
+/// name, so no path goes into JS source text.
 pub(crate) const ENTRY_TOKEN: &str = "[ep9rt entry]";
 
 /// The source of the entry wrapper. With `serve` (the default-export rule, `RuntimeOptions::port`)
 /// it gives the namespace of the entry to `K.serveMain` (`serve.rs`) after the entry ran; it still
 /// exports nothing.
-pub(crate) fn wrap_source(serve: bool) -> String {
+pub(crate) fn wrap_source(serve: bool) -> &'static str {
     if serve {
-        format!(
-            "import * as ns from \"{ENTRY_TOKEN}\"; globalThis[Symbol.for(\"ep9.rt\")].serveMain(ns);"
-        )
+        include_str!("lib/entry_serve.mjs")
     } else {
-        format!("import \"{ENTRY_TOKEN}\";")
+        include_str!("lib/entry.mjs")
     }
 }
 

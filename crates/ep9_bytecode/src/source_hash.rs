@@ -61,10 +61,12 @@ impl SourceHash {
 
     /// Whether this is the hash of `text`. No hash is taken for the text object that it was made of.
     pub fn is_of(&self, text: &Arc<str>) -> bool {
-        match &self.0 {
-            Form::Of(t) if Arc::ptr_eq(&t.text, text) => true,
-            _ => *self.get() == sha256(text.as_bytes()),
-        }
+        self.is_made_of(text) || *self.get() == sha256(text.as_bytes())
+    }
+
+    /// Whether it was made of the text object `text`, so [`SourceHash::is_of`] takes no hash.
+    pub(crate) fn is_made_of(&self, text: &Arc<str>) -> bool {
+        matches!(&self.0, Form::Of(t) if Arc::ptr_eq(&t.text, text))
     }
 
     /// The id of the text object `text`, if this hash was made of it.

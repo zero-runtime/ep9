@@ -23,6 +23,7 @@ use core::fmt;
 use core::ops::Range;
 
 use ep9_bytecode::sha256::{Digest, Sha256};
+use ep9_bytecode::{HASH_BESIDE, beside};
 
 use crate::codes::{Contract, SectionKind, cpu};
 use crate::header::{
@@ -221,10 +222,6 @@ pub fn verdict(bytes: &[u8], host: &HostInfo) -> Verdict {
     }
 }
 
-/// The size of a unit from which on [`with_parts`] hashes it on a second thread: 256 KiB, about
-/// 0.1 ms with the SHA-256 instructions of a CPU, and the start of a thread is less than half of it.
-pub(crate) const HASH_BESIDE: usize = 256 << 10;
-
 /// The verdict of `bytes` on `host`, and what `f` makes of it and of the parts when steps 1 and 2
 /// pass:
 ///
@@ -245,34 +242,10 @@ pub(crate) fn with_parts<T>(
     let (h, sections) = layout(bytes)?;
     let signature = sections.get(SectionKind::Signature);
     let hash = || content_hash(bytes, signature.clone()) == h.content_hash;
-    let answer = || f(compare(&h, &sections, host), &h, &sections);
-    if bytes.len() < HASH_BESIDE {
-        return if hash() {
-            Ok(answer())
-        } else {
-            Err(BadUnit::Hash)
-        };
-    }
-    std::thread::scope(|s| {
-        let beside = std::thread::Builder::new()
-            .name("ep9-unit-hash".into())
-            .stack_size(128 << 10)
-            .spawn_scoped(s, hash);
-        let Ok(beside) = beside else {
-            return if hash() {
-                Ok(answer())
-            } else {
-                Err(BadUnit::Hash)
-            };
-        };
-        let answer = answer();
-        // The hash does not panic; a thread that did gives no hash.
-        if beside.join().unwrap_or(false) {
-            Ok(answer)
-        } else {
-            Err(BadUnit::Hash)
-        }
+    beside(bytes.len() >= HASH_BESIDE, hash, || {
+        f(compare(&h, &sections, host), &h, &sections)
     })
+    .ok_or(BadUnit::Hash)
 }
 
 /// Where each named section is, indexed by kind id, and the extension sections in table

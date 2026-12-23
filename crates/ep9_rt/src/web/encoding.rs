@@ -41,6 +41,9 @@ const FLAG_STREAM: u32 = 1;
 const FLAG_FATAL: u32 = 2;
 const FLAG_IGNORE_BOM: u32 = 4;
 
+/// The text of `lib/encoding.js`.
+pub(super) static SOURCE: &str = include_str!("lib/encoding.js");
+
 /// Makes the record: runs `lib/encoding.js` with its host functions.
 pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
     let table: [(&str, u32, HostFn); 4] = [
@@ -50,11 +53,7 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Loca
         ("decode", 4, host_decode),
     ];
     let n = object_of(cx, &table, k.into())?;
-    let f = run_lib(
-        cx,
-        "node:internal/encoding",
-        include_str!("lib/encoding.js"),
-    )?;
+    let f = run_lib(cx, "node:internal/encoding", SOURCE)?;
     cx.call(f, Local::undefined(), &[n.into()])
 }
 

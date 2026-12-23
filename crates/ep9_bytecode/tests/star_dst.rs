@@ -262,7 +262,7 @@ fn fuse_star_fuses_the_last_load() {
     let operands: Vec<i64> = (0..4).map(|k| first.operand(k)).collect();
     assert_eq!(operands, [0, 0, 0, 1]);
     assert_eq!(
-        f.positions,
+        f.positions[..],
         [PositionEntry {
             bytecode_offset: 0,
             source_offset: 15,
@@ -447,7 +447,7 @@ fn fuse_star_b3_no_pending_position() {
             ["GetNamedProperty", "Star", "LdaUndefined", "Return"]
         );
         assert_eq!(
-            f.positions,
+            f.positions[..],
             [PositionEntry {
                 bytecode_offset: 4,
                 source_offset: 20,

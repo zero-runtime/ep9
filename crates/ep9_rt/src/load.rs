@@ -19,16 +19,27 @@
 //! engine of `ep9 <file>` uses the same counts and the same text.
 
 use std::cell::{Cell, RefCell};
+use std::collections::hash_map::Entry as Place;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, SyncSender};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
-use ep9_bytecode::VerifiedUnit;
+use ep9_bytecode::{UnitString, VerifiedUnit};
 
+use crate::error::RtError;
+use crate::options::{Entry, RuntimeOptions};
+use crate::runtime::read_entry;
 use crate::state::{self, Out};
 
 // ---- the unit source -----------------------------------------------------------------------------
 
-/// The bytecode units of a run. It answers for the files of its index only.
-pub trait UnitSource {
+/// The bytecode units of a run. It answers for the files of its index only. `Send`: it is opened
+/// beside the start of the isolate (`Ahead`).
+pub trait UnitSource: Send {
+    /// How many files the index has.
+    fn files(&self) -> usize;
+
     /// The name that the index gives the file `path` (a [`real_path`]); `None`: not listed.
     fn name(&self, path: &Path) -> Option<&str>;
 
@@ -157,6 +168,294 @@ fn not_a_module(file: String) -> Asked {
     }
 }
 
+/// The unit source of a run, for the 2 threads of [`Ahead`].
+type Source = Arc<Mutex<Box<dyn UnitSource>>>;
+
+/// The units of a run opened ahead of the loader, on the thread that started the isolate thread and
+/// has nothing else to do:
+///
+/// ```text
+///  main thread      the folder ─► the JS files of the runtime ([`HostAhead`]) ─┐
+///                     ─► the entry's unit ─────────────────────────────────────┼─┐
+///                     ─► the units of its static imports ──────────────────────┼─┼───────────────┐┐┐
+///  isolate thread   the isolate ─► its globals run the files of the runtime ───┘ │               │││
+///                     ─► turn 0 ─────────────────────────────────────────────────┘ ─► the modules ┘┘┘
+/// ```
+///
+/// It changes no answer, and reports nothing: the isolate thread does that at the place of before. The
+/// loader reads the text of each module but the entry itself, when it loads it, and takes a unit from
+/// here only if that text is the one that the unit was opened for ([`Walk::opened`]).
+pub(crate) struct Ahead {
+    folder: Result<Source, String>,
+    entry: Option<EntryFile>,
+    /// The units of the static imports.
+    walk: Arc<Walk>,
+}
+
+/// The entry file of a run. It is read once, also when the read fails or gives no text: a file that
+/// was opened before the run (`/dev/fd/0`) can stand at its end after that.
+pub(crate) struct EntryFile {
+    /// What [`read_entry`] gave.
+    pub(crate) text: Result<String, RtError>,
+    /// The [`real_path`] of the file.
+    pub(crate) real: Option<PathBuf>,
+    /// The answer for the file as an ES module; not reported yet.
+    pub(crate) asked: Option<Asked>,
+}
+
+/// The files that the other thread opens units for: the static imports of the entry, and theirs, in
+/// the order of the loader. Each unit is opened once, by the thread that comes to its file first.
+#[derive(Default)]
+struct Walk {
+    files: Mutex<Files>,
+    /// For the isolate thread: a file is no longer [`Import::Coming`].
+    came: Condvar,
+}
+
+#[derive(Default)]
+struct Files {
+    by_path: HashMap<PathBuf, Import>,
+    /// The isolate thread waits at [`Walk::came`].
+    waits: bool,
+    /// The other thread opens no more units; then only the units that nobody took are kept.
+    ended: bool,
+}
+
+/// What became of a file of the walk.
+enum Import {
+    /// The other thread comes to it.
+    Coming,
+    /// Its unit, opened for the text `text`; not reported yet.
+    Open { text: String, asked: Box<Asked> },
+    /// No unit comes from the other thread: there is none, the isolate thread has it, or it came first.
+    Gone,
+}
+
+/// What the thread that started the isolate thread does for a run.
+pub(crate) struct AheadWork {
+    /// The entry is a file: the runtime also needs the units behind [`crate::web::START_SOURCES`].
+    file: bool,
+    serve_main: bool,
+    /// For a run with a unit folder.
+    files: Option<FileWork>,
+}
+
+/// What [`Ahead`] does for a run.
+struct FileWork {
+    units: UnitFolder,
+    entry: Option<PathBuf>,
+    runtime: SyncSender<Ahead>,
+}
+
+impl Ahead {
+    /// The work for a run with `opts`, and what its runtime gets from it if it has a unit folder.
+    pub(crate) fn plan(opts: &RuntimeOptions) -> (AheadWork, Option<Receiver<Ahead>>) {
+        let mut entry = match &opts.entry {
+            Entry::File(path) | Entry::Module(path) => Some(path.clone()),
+            Entry::Script(_) | Entry::Eval { .. } => None,
+        };
+        let mut work = AheadWork {
+            file: entry.is_some(),
+            serve_main: opts.port.is_some(),
+            files: None,
+        };
+        let Some(mut units) = opts.units.clone() else {
+            return (work, None);
+        };
+        // As `Runtime::new` and `Runtime::entry_path` do it.
+        if let Some(cwd) = &opts.cwd {
+            let cwd = std::path::absolute(cwd).unwrap_or_else(|_| cwd.clone());
+            units.dir = cwd.join(units.dir);
+            entry = entry.map(|path| cwd.join(path));
+        }
+        let (runtime, ahead) = std::sync::mpsc::sync_channel(1);
+        work.files = Some(FileWork {
+            units,
+            entry,
+            runtime,
+        });
+        (work, Some(ahead))
+    }
+}
+
+impl AheadWork {
+    pub(crate) fn run(self) {
+        // The hashes of the units run before the first isolate of the process is there.
+        ep9_vm::prepare_process();
+        let host = move || {
+            if let Some(units) = HOST_UNITS.get() {
+                HOST_AHEAD.open(units, self.file, self.serve_main);
+            }
+        };
+        match self.files {
+            Some(files) => files.run(host),
+            None => host(),
+        }
+    }
+}
+
+/// The most files, and the most bytes of the entry, of a program whose units take the main thread
+/// about 1 ms: that is when the runtime comes to the entry.
+const FEW_FILES: usize = 64;
+const SMALL_ENTRY: usize = 128 << 10;
+
+impl FileWork {
+    /// Opens the units and gives them to the runtime. It ends early if nobody takes them. `host` opens
+    /// the units of the runtime itself: only before a small program, because the runtime waits for the
+    /// files of a big one, and has the time for its own units.
+    fn run(self, host: impl FnOnce()) {
+        let folder = (self.units.open)(&self.units.dir).map(|f| Arc::new(Mutex::new(f)));
+        let source = folder.as_ref().ok().map(Arc::clone);
+        let few = source.as_ref().is_none_or(|s| lock(s).files() <= FEW_FILES);
+        // Nothing is read from a pipe here: the runtime says first that the folder does not open.
+        let regular = |path: &PathBuf| std::fs::metadata(path).is_ok_and(|m| m.is_file());
+        let entry = self.entry.filter(regular);
+        let entry = entry.map(|path| (read_entry(&path), path));
+        let small = |(text, _): &(Result<String, RtError>, _)| {
+            text.as_ref().map_or(0, String::len) <= SMALL_ENTRY
+        };
+        if few && entry.as_ref().is_none_or(small) {
+            host();
+        }
+        let entry = entry.map(|(text, path)| {
+            let real = real_path(&path).ok();
+            let asked = match (&source, &real, &text) {
+                (Some(source), Some(real), Ok(text)) => lock(source).open(real, text),
+                _ => None,
+            };
+            EntryFile { text, real, asked }
+        });
+        let walk = Arc::new(Walk::default());
+        let _end = EndOfWalk(&walk);
+        let mut next = VecDeque::new();
+        if let Some(EntryFile {
+            real: Some(real),
+            asked,
+            ..
+        }) = &entry
+        {
+            let imports = imports(real, asked.as_ref());
+            walk.note(real.clone(), Import::Gone, imports, &mut next);
+        }
+        let ahead = Ahead {
+            folder,
+            entry,
+            walk: Arc::clone(&walk),
+        };
+        let (Ok(()), Some(source)) = (self.runtime.send(ahead), source) else {
+            return;
+        };
+        while let Some(path) = next.pop_front() {
+            // The run ended.
+            if Arc::strong_count(&walk) == 1 {
+                return;
+            }
+            // The loader compiles a file with no unit, and finds the error of a bad one.
+            let listed = lock(&source).name(&path).is_some();
+            let text = listed.then(|| read_text(&path)).flatten();
+            let opened = text.and_then(|text| {
+                let asked = Box::new(lock(&source).open(&path, &text)?);
+                Some((imports(&path, Some(&asked)), Import::Open { text, asked }))
+            });
+            let (imports, file) = opened.unwrap_or((Vec::new(), Import::Gone));
+            walk.note(path, file, imports, &mut next);
+        }
+    }
+}
+
+impl Walk {
+    /// The other thread has `file` for `path`. Each of the `imports` of the file that nobody came to is
+    /// one of the `next` ones: from now on the isolate thread waits for it.
+    fn note(
+        &self,
+        path: PathBuf,
+        file: Import,
+        imports: Vec<PathBuf>,
+        next: &mut VecDeque<PathBuf>,
+    ) {
+        let mut files = lock(&self.files);
+        files.by_path.insert(path, file);
+        for path in imports {
+            if let Place::Vacant(place) = files.by_path.entry(path) {
+                next.push_back(place.key().clone());
+                place.insert(Import::Coming);
+            }
+        }
+        // A wake is a call of the system, so not one for each file.
+        if files.waits {
+            self.came.notify_all();
+        }
+    }
+
+    /// The answer for the file `path` with the text `text`, if the other thread has it or comes to it.
+    /// `None`: the isolate thread opens the unit itself. It does not wait for a file that the other thread
+    /// does not know (a package name, a link) or passed over: that file can be the one that ends the run.
+    fn opened(&self, path: &Path, text: &str) -> Option<Asked> {
+        let coming = |f: &mut Files| {
+            f.waits = matches!(f.by_path.get(path), Some(Import::Coming));
+            f.waits
+        };
+        let files = self.came.wait_while(lock(&self.files), coming);
+        let mut files = files.unwrap_or_else(PoisonError::into_inner);
+        let file = if files.ended {
+            files.by_path.remove(path)
+        } else {
+            files.by_path.insert(path.to_path_buf(), Import::Gone)
+        };
+        match file {
+            Some(Import::Open { text: read, asked }) if read == text => Some(*asked),
+            _ => None,
+        }
+    }
+}
+
+/// Ends the walk, also after a panic: nobody waits any more.
+struct EndOfWalk<'a>(&'a Walk);
+
+impl Drop for EndOfWalk<'_> {
+    fn drop(&mut self) {
+        let mut files = lock(&self.0.files);
+        files.ended = true;
+        files
+            .by_path
+            .retain(|_, f| matches!(f, Import::Open { .. }));
+        drop(files);
+        self.0.came.notify_all();
+    }
+}
+
+/// The value of `mutex`, also after a panic on the other thread (then the process ends).
+fn lock<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The text of the regular file `path`. A link gives none: the loader asks for the real path.
+fn read_text(path: &Path) -> Option<String> {
+    let regular = std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file());
+    regular.then(|| std::fs::read_to_string(path).ok())?
+}
+
+/// The files that the module file `path` with the unit of `asked` imports by a plain relative name,
+/// by the text of the name. The loader finds the real files; a path that is another one is not asked
+/// for.
+fn imports(path: &Path, asked: Option<&Asked>) -> Vec<PathBuf> {
+    let unit = asked.and_then(|a| a.unit.as_ref()).map(VerifiedUnit::unit);
+    let records = unit.and_then(|u| u.module_records.as_ref());
+    let (Some(unit), Some(records), Some(dir)) = (unit, records, path.parent()) else {
+        return Vec::new();
+    };
+    let modules = records.requested_modules.iter();
+    let modules = modules.filter(|m| m.attributes.is_empty());
+    modules
+        .filter_map(|m| match unit.string(m.specifier) {
+            UnitString::Latin1(name) => {
+                crate::module::by_text(dir, std::str::from_utf8(name).ok()?)
+            }
+            UnitString::Utf16(_) => None,
+        })
+        .collect()
+}
+
 /// The canonical path of `path` in the form of the module names: no link in it and, on Windows, no
 /// `\\?\` prefix. The keys of a unit source have this form.
 pub fn real_path(path: &Path) -> std::io::Result<PathBuf> {
@@ -167,8 +466,12 @@ pub fn real_path(path: &Path) -> std::io::Result<PathBuf> {
 /// `text`. The answer is not reported before [`Asked::take`] or [`Asked::refuse`].
 pub(crate) fn ask(path: &Path, text: &str) -> Option<Asked> {
     let rt = state::current()?;
+    let walk = rt.units.walk.borrow().clone();
+    if let Some(asked) = walk.and_then(|w| w.opened(path, text)) {
+        return Some(asked);
+    }
     let source = rt.units.source.borrow();
-    source.as_ref()?.open(path, text)
+    lock(source.as_ref()?).open(path, text)
 }
 
 /// Reports the file `path` if the index names it: it runs as CommonJS or as a classic script.
@@ -177,7 +480,7 @@ pub(crate) fn refuse(path: &Path) {
         return;
     };
     let name = match &*rt.units.source.borrow() {
-        Some(source) => source.name(path).map(str::to_string),
+        Some(source) => lock(source).name(path).map(str::to_string),
         None => None,
     };
     if let Some(name) = name {
@@ -299,7 +602,9 @@ pub fn stats_text(host: bool) -> String {
 /// The unit source and the stats state of one runtime (`state.rs`, `Shared::units`).
 #[derive(Default)]
 pub(crate) struct Units {
-    source: RefCell<Option<Box<dyn UnitSource>>>,
+    source: RefCell<Option<Source>>,
+    /// What the other thread opens.
+    walk: RefCell<Option<Arc<Walk>>>,
     /// The files that have their warning.
     warned: RefCell<Vec<String>>,
     /// `RuntimeOptions::load_stats`.
@@ -316,16 +621,30 @@ impl Units {
         }
     }
 
-    /// Opens the unit folder `dir` with `open`. A folder that does not open gives one warning; the
-    /// run then compiles every file.
-    pub(crate) fn open(&self, open: OpenUnits, dir: &Path, out: &Out) {
-        match open(dir) {
+    /// Takes the unit folder `dir`: the one of `ahead`, or opened now with `open`. A folder that does
+    /// not open gives one warning; the run then compiles every file.
+    pub(crate) fn open(
+        &self,
+        open: OpenUnits,
+        dir: &Path,
+        ahead: Option<Ahead>,
+        out: &Out,
+    ) -> Option<EntryFile> {
+        let (folder, entry) = match ahead {
+            Some(ahead) => {
+                *self.walk.borrow_mut() = Some(ahead.walk);
+                (ahead.folder, ahead.entry)
+            }
+            None => (open(dir).map(|f| Arc::new(Mutex::new(f))), None),
+        };
+        match folder {
             Ok(source) => *self.source.borrow_mut() = Some(source),
             Err(reason) => out.error_line(&format!(
                 "warning: {}: bytecode units not used ({reason}); every file is compiled from its text",
                 dir.display()
             )),
         }
+        entry
     }
 
     /// The stats line and the warning of one answer.
@@ -395,7 +714,78 @@ pub fn set_host_units(units: Vec<HostUnit>) {
 /// it. The unit passes every check of a unit from outside: its content hash and structure, the
 /// source hash against `source`, and the verifier.
 pub(crate) fn host_unit(source: &str) -> Option<VerifiedUnit> {
-    unit_in(HOST_UNITS.get()?, source)
+    let units = HOST_UNITS.get()?;
+    HOST_AHEAD.take(source).or_else(|| unit_in(units, source))
+}
+
+/// The units of the JS files that the start of a runtime needs, opened by the thread that started
+/// the isolate thread ([`AheadWork`]). They serve the first runtime of a process.
+static HOST_AHEAD: HostAhead = HostAhead([const { Mutex::new(Slot::Free) }; 6]);
+
+/// One slot for each text of [`HostAhead::texts`]. Each text is opened once, by the thread that comes
+/// first; the isolate thread waits only for a unit that is half done.
+struct HostAhead([Mutex<Slot>; 6]);
+
+enum Slot {
+    /// Nobody came yet.
+    Free,
+    /// The other thread opened the unit.
+    Open(Box<VerifiedUnit>),
+    /// The runtime took the unit or opens it itself, or there is no unit for the text.
+    Gone,
+}
+
+impl HostAhead {
+    /// In the order in which a runtime asks for them.
+    fn texts() -> [&'static str; 6] {
+        let [encoding, url, url_pattern] = crate::web::START_SOURCES;
+        let boot = crate::runtime::BOOT_SOURCE;
+        let wrap = crate::module::wrap_source;
+        [encoding, url, url_pattern, boot, wrap(false), wrap(true)]
+    }
+
+    /// Opens the units that the runtime needs and has not asked for yet. `file`: the entry is a file,
+    /// so the boot script and the entry wrapper may run; `serve_main`: which wrapper.
+    fn open(&self, units: &[HostUnit], file: bool, serve_main: bool) {
+        let needed = [
+            true,
+            true,
+            true,
+            file,
+            file && !serve_main,
+            file && serve_main,
+        ];
+        let texts = Self::texts().into_iter().zip(needed);
+        for ((text, needed), slot) in texts.zip(&self.0) {
+            let mut slot = lock(slot);
+            if needed && matches!(*slot, Slot::Free) {
+                *slot = unit_in(units, text).map_or(Slot::Gone, |u| Slot::Open(Box::new(u)));
+            }
+        }
+    }
+
+    /// The unit of `source`, if the other thread opened it; from now on it does not.
+    fn take(&self, source: &str) -> Option<VerifiedUnit> {
+        let same = |t: &&str| t.len() == source.len() && (std::ptr::eq(*t, source) || *t == source);
+        let i = Self::texts().iter().position(same)?;
+        let mut slot = lock(&self.0[i]);
+        match std::mem::replace(&mut *slot, Slot::Gone) {
+            Slot::Open(unit) => Some(*unit),
+            Slot::Free | Slot::Gone => None,
+        }
+    }
+}
+
+/// The unit of the embedded text `source`: [`host_unit`], or else `compile`, which is counted.
+pub(crate) fn host_code<E>(
+    source: &str,
+    compile: impl FnOnce(&str) -> Result<VerifiedUnit, E>,
+) -> Result<VerifiedUnit, E> {
+    if let Some(unit) = host_unit(source) {
+        return Ok(unit);
+    }
+    count(Compile::Host);
+    compile(source)
 }
 
 /// [`host_unit`] in the table `units`.

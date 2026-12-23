@@ -4,6 +4,8 @@
 //! ```text
 //!  main: args ─► panic hook ─► thread "ep9rt-isolate" (--stack-size MiB)
 //!          Runtime::new ─► run_main ─► flush ─► after_run ─► std::process::exit(status)
+//!        the main thread opens units ahead: those of the runtime, and with --unit-dir
+//!        the folder and the entry's unit (`load::Ahead`)
 //! ```
 //!
 //! The isolate thread ends the process with the run's status, so the isolate is not dropped
@@ -21,7 +23,7 @@ use ep9_vm::ExecOptions;
 use crate::error::{EXIT_INTERNAL, EXIT_USAGE};
 use crate::load::{OpenUnits, UnitFolder};
 use crate::options::{Entry, EntryKind, RuntimeOptions};
-use crate::runtime::{Runtime, Trace};
+use crate::runtime::{Trace, spawn};
 
 /// The values that a binary gives to [`main`] (or [`parse_with`] and [`run_opts`]).
 #[derive(Clone, Copy, Debug)]
@@ -269,30 +271,26 @@ fn run_opts_traced(front: &Front, opts: RuntimeOptions, mut trace: Trace) -> Exi
     let after_run = front.after_run;
     trace.mark("args");
     std::panic::set_hook(Box::new(move |info| internal_error(program, info)));
-    let stack = opts.stack_mib << 20;
-    let worker = std::thread::Builder::new()
-        .name("ep9rt-isolate".into())
-        .stack_size(stack)
-        .spawn(move || {
-            trace.mark("thread start");
-            // Test hook (tests/cli.rs): a panic on the isolate thread.
-            if std::env::var_os("EP9_RT_FAULT").is_some_and(|v| v == "panic") {
-                panic!("injected panic (EP9_RT_FAULT=panic)");
+    let worker = spawn(opts, move |start| {
+        trace.mark("thread start");
+        // Test hook (tests/cli.rs): a panic on the isolate thread.
+        if std::env::var_os("EP9_RT_FAULT").is_some_and(|v| v == "panic") {
+            panic!("injected panic (EP9_RT_FAULT=panic)");
+        }
+        let status = match start.runtime() {
+            Ok(mut rt) => rt.run_main(),
+            Err(e) => {
+                eprintln!("{program}: {e}");
+                e.exit_status()
             }
-            let status = match Runtime::new(opts) {
-                Ok(mut rt) => rt.run_main(),
-                Err(e) => {
-                    eprintln!("{program}: {e}");
-                    e.exit_status()
-                }
-            };
-            let _ = std::io::stdout().flush();
-            trace.mark("exit");
-            if let Some(after) = after_run {
-                after();
-            }
-            std::process::exit(i32::from(status))
-        });
+        };
+        let _ = std::io::stdout().flush();
+        trace.mark("exit");
+        if let Some(after) = after_run {
+            after();
+        }
+        std::process::exit(i32::from(status))
+    });
     match worker.map(std::thread::JoinHandle::join) {
         // The thread exits the process; a join returns only after a panic that skipped the hook.
         Ok(_) => {

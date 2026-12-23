@@ -141,28 +141,37 @@ mod tests {
     /// that a compile of the text gives, so `ep9 run` runs the same code as `ep9rt`.
     #[test]
     fn the_units_of_the_runtime_equal_a_compile() {
-        fn find(dir: &std::path::Path, texts: &mut Vec<String>) {
+        fn find(dir: &std::path::Path, texts: &mut Vec<(String, bool)>) {
             for entry in std::fs::read_dir(dir).expect("a source folder") {
                 let path = entry.expect("an entry").path();
                 if path.is_dir() {
                     find(&path, texts);
-                } else if path.extension().is_some_and(|e| e == "js") && dir.ends_with("lib") {
-                    texts.push(std::fs::read_to_string(&path).expect("UTF-8"));
+                } else if path.extension().is_some_and(|e| e == "js" || e == "mjs")
+                    && dir.ends_with("lib")
+                {
+                    let module = path.extension().is_some_and(|e| e == "mjs");
+                    texts.push((std::fs::read_to_string(&path).expect("UTF-8"), module));
                 }
             }
         }
         let mut texts = Vec::new();
         let rt = concat!(env!("CARGO_MANIFEST_DIR"), "/../ep9_rt/src");
         find(rt.as_ref(), &mut texts);
-        assert!(texts.len() >= 16, "{} files", texts.len());
+        assert!(texts.len() >= 19, "{} files", texts.len());
+        assert!(texts.iter().any(|(_, module)| *module));
         let units = host_units();
         assert_eq!(units.len(), texts.len());
         let size: usize = units.iter().map(|u| 8 + u.bytes.len()).sum();
         assert_eq!(size, HOST_UNITS.len(), "no byte is left over");
-        for text in &texts {
-            let strict = ep9_frontend::Strictness::Strict;
-            let want =
-                ep9_frontend::compile_script_with_completion(text, strict).expect("compiles");
+        for (text, module) in &texts {
+            let want = if *module {
+                let (source, options) = (ep9_frontend::SourceOpts::module(), Default::default());
+                ep9_frontend::compile(text, source, options)
+            } else {
+                let strict = ep9_frontend::Strictness::Strict;
+                ep9_frontend::compile_script_with_completion(text, strict)
+            };
+            let want = want.expect("compiles");
             let same = units.iter().any(|u| {
                 let mut unit = ep9_bytecode::decode_unit(u.bytes).expect("decodes");
                 assert!(unit.source.is_none());

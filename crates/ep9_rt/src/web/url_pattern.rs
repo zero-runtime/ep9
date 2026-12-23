@@ -273,6 +273,9 @@ impl RegexProvider for Engine<'_, '_> {
 
 // ---- install ------------------------------------------------------------------------------
 
+/// The text of `lib/url_pattern.js`.
+pub(super) static SOURCE: &str = include_str!("lib/url_pattern.js");
+
 /// Runs `lib/url_pattern.js` with its host functions, puts its 2 entries in the record of
 /// `lib/url.js` (`K.mods["ep9:url"]`: `URLPattern`, which `node:url` exports, and
 /// `isURLPattern`, the brand check of the structuredClone refusal) and defines the global
@@ -280,11 +283,7 @@ impl RegexProvider for Engine<'_, '_> {
 /// `url::install` (the record is there).
 pub(super) fn install<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<()> {
     let n = object_of(cx, &TABLE, k.into())?;
-    let f = run_lib(
-        cx,
-        "node:internal/url_pattern",
-        include_str!("lib/url_pattern.js"),
-    )?;
+    let f = run_lib(cx, "node:internal/url_pattern", SOURCE)?;
     let mine = cx.call(f, Local::undefined(), &[n.into()])?;
     let Some(mine) = mine.as_object() else {
         return Err(cx.throw_type_error("ep9_rt: lib/url_pattern.js gave no record"));

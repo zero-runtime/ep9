@@ -150,11 +150,14 @@ pub(super) fn host_object<'s>(
     Ok(n)
 }
 
+/// The text of `lib/url.js`.
+pub(super) static SOURCE: &str = include_str!("lib/url.js");
+
 /// Runs `lib/url.js` with its host functions, keeps its record and defines the globals `URL`
 /// and `URLSearchParams` (node's data properties: writable, not enumerable, configurable).
 pub(super) fn install<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<()> {
     let n = host_object(cx, k)?;
-    let f = run_lib(cx, "node:internal/url", include_str!("lib/url.js"))?;
+    let f = run_lib(cx, "node:internal/url", SOURCE)?;
     let record = cx.call(f, Local::undefined(), &[n.into()])?;
     keep::mods_set(cx, k, RECORD, record)?;
     let Some(o) = record.as_object() else {

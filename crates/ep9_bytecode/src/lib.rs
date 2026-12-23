@@ -20,6 +20,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod beside;
 mod builder;
 mod decode;
 mod disasm;
@@ -38,6 +39,7 @@ mod string;
 mod unit;
 mod verify;
 
+pub use beside::{HASH_BESIDE, beside};
 pub use builder::{
     BLANK_NAME, BuildError, BuilderScratch, FunctionBuilder, FunctionCode, FunctionMeta,
     IntoOperand, Label, PendingOperand, RegisterMark, TextId, UnitBuilder, UnitOptions,
@@ -59,8 +61,8 @@ pub use operand::{
     OperandScale, Register, RegisterList, ScopeId, StringId,
 };
 pub use positions::{
-    LineColumn, LineTable, PositionTableError, SourceLines, decode_positions, encode_positions,
-    position_at,
+    LineColumn, LineTable, PositionTableError, Positions, SourceLines, decode_positions,
+    encode_positions, position_at,
 };
 pub use serialize::{
     FROZEN_PREFIX_SIZE, HASH_SHA256, HEADER_SIZE, HeaderPeek, LoadError, LoadOutcome, MAGIC,
