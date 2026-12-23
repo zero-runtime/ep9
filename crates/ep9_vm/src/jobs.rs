@@ -747,6 +747,57 @@ impl JobQueue {
     /// The places of the first ring, and the least that a ring grows by.
     const FIRST: usize = 64;
 
+    /// So many jobs wait that the cells of the next ones left the caches since they were queued
+    /// (est.: a job of doxbee-promise allocates about 120 bytes, and 10,000 of them wait there).
+    const COLD: usize = 1 << 11;
+
+    /// LOOK-AHEAD: asks the CPU for the cells that the 16th job from now touches first, and for
+    /// what the 8th one finds behind them. Hints only: no store, and every cell that this reads is
+    /// alive, because the queue holds it.
+    ///
+    /// ```text
+    ///   16 jobs ahead    the promise (its slots cell lies right before it), the function or the
+    ///                    thenable
+    ///    8 jobs ahead    Reaction: the context of the function     Settle: the promise that waits
+    ///                                                              for this one
+    /// ```
+    ///
+    /// Only on Apple CPUs ([`JobState::pop`]). Their last-level cache is small, so a queue of 10,000
+    /// jobs is read from the memory; the hints take about a third of the time of doxbee-promise away
+    /// there. On the x64 and arm64 servers that were measured they give nothing or cost up to 2%.
+    #[inline]
+    fn look_ahead(q: &VecDeque<Job>) {
+        use ep9_platform::prefetch::prefetch_line;
+        // `v` is any Value: only a cell has lines to load.
+        let cell = |v: u64, before: usize, after: usize| {
+            if kind::is_cell_bits(v) {
+                prefetch_line(v as usize - before);
+                prefetch_line(v as usize + after);
+            }
+        };
+        if let Some(n) = q.get(15)
+            && n.kind != JobKind::Await
+        {
+            cell(n.a, 64, 0);
+            match n.kind {
+                JobKind::Reaction => cell(n.b, 0, 64),
+                _ => cell(n.b, 64, 0),
+            }
+        }
+        match q.get(7) {
+            Some(n) if n.kind == JobKind::Reaction && cell_kind(n.b) == kind::FUNCTION.get() => {
+                cell(object::rd(object::cell(n.b), object::fun::CONTEXT), 0, 64);
+            }
+            Some(n) if n.kind == JobKind::Settle => {
+                if let Some(s) = promise_slots(n.a, promise::COUNT) {
+                    let next = object::rd(s, object::elems::DATA + 8 * promise::REACTIONS);
+                    cell(next, 64, 0);
+                }
+            }
+            _ => {}
+        }
+    }
+
     const fn new() -> JobQueue {
         JobQueue {
             ring: UnsafeCell::new(VecDeque::new()),
@@ -1422,7 +1473,13 @@ impl JobState {
     /// locals (CSS).
     #[inline]
     pub fn pop(&self) -> Option<Job> {
-        self.roots.queue.with(VecDeque::pop_front)
+        self.roots.queue.with(|q| {
+            let j = q.pop_front();
+            if cfg!(target_vendor = "apple") && q.len() >= JobQueue::COLD {
+                JobQueue::look_ahead(q);
+            }
+            j
+        })
     }
 
     /// Drops every queued job (a termination: no job runs after it, as V8 drops its

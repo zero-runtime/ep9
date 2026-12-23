@@ -20,6 +20,39 @@ fn the_jobs_of_promises_run_in_node_order() {
     check("order");
 }
 
+/// A queue of more than 2,048 jobs of each kind: on Apple CPUs each job that is taken asks for the
+/// cells of the jobs behind it (LOOK-AHEAD, `jobs::JobQueue` of `ep9_vm`). The order is node's
+/// (v24.22.1, the same script): `h` depends on the place of each of the 10,100 calls.
+#[test]
+fn a_long_queue_of_each_job_kind_runs_in_node_order() {
+    let src = r"
+        let h = 0, n = 0;
+        const at = (k) => (v) => { h = (h * 31 + k * 7 + n) % 1000003; n++; return v; };
+        const wait = async (p, k) => { at(k)(await p); at(k + 1)(await 0); };
+        for (let i = 0; i < 900; i++) {
+          const p = Promise.resolve(i);
+          p.then(at(1)).then(at(2));
+          wait(p, 3);
+          new Promise((r) => r(p)).then(at(5));
+          new Promise((r) => r({ then(f) { at(6)(); f(i); } })).then(at(7));
+          p.finally(at(8)).then(at(9));
+          p.then(() => Promise.resolve(i)).then(at(10));
+          Promise.reject(i).catch(at(11));
+          if (i % 9 === 0) Promise.all([p, i, p.then(at(12))]).then(at(13));
+        }
+        const end = (k) => { k ? Promise.resolve().then(() => end(k - 1)) : log(n + ' jobs, order ' + h); };
+        end(60);
+    ";
+    for on in [true, false] {
+        let out = run(src, on, false).0;
+        assert_eq!(
+            out,
+            Ok(vec!["10100 jobs, order 323593".to_string()]),
+            "on {on}"
+        );
+    }
+}
+
 /// Chains of promises that `then` made (SELF-REACTION, `jobs::Derived` of `ep9_vm`: such a promise is
 /// its own reaction): handlers that give promises and thenables in each state,
 /// later handlers on the same promise, lookups that change between the jobs, 2 realms.
