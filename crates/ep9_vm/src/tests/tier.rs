@@ -691,7 +691,7 @@ fn a_counting_table_sees_each_sample() {
                 (VectorMade, 1, Some(1), Some(JumpLoop)),
                 (LoopPoll, 1, Some(1), Some(JumpLoop)),
                 (VectorMade, 2, Some(2), Some(Call0)),
-                (CallPoll, 2, Some(2), Some(Call0)),
+                (DispatchCall, 2, Some(2), Some(Call0)),
             ],
             "{label}"
         );
@@ -715,8 +715,8 @@ fn a_counting_table_sees_each_sample() {
             s.iter().all(|e| e.word.state() == TierState::Idle),
             "{label}"
         );
-        // `h` has no vector: the table does not see it, but the poll of `g` counts.
-        assert_eq!(words.map(TierWord::hotness), [1, 1, 1], "{label}");
+        // `h` has no vector: the poll of `g` samples it only from its vector on.
+        assert_eq!(words.map(TierWord::hotness), [1, 1, 0], "{label}");
         // The slot: empty at the first call, full later.
         let full: Vec<_> = s.iter().map(|e| e.slot_full).collect();
         assert_eq!(full, [false, true, true, true, true], "{label}");
@@ -724,7 +724,8 @@ fn a_counting_table_sees_each_sample() {
 }
 
 /// A call poll samples the callee too, after the caller and at the same frame: `h`, which has
-/// no poll of its own. A callee that is no function gives no sample.
+/// no poll of its own. A callee that is no function gives no sample. (The first sample of `g` is
+/// the one of the call from Rust, which takes the last unit; it has no frame yet.)
 #[test]
 fn a_call_poll_samples_the_callee() {
     if !jit_runs() {
@@ -762,14 +763,18 @@ fn a_call_poll_samples_the_callee() {
         });
         let polls = |s: &[Seen]| -> Vec<_> {
             s.iter()
-                .filter(|e| e.reason == HotReason::CallPoll)
+                .filter(|e| e.reason == HotReason::DispatchCall)
                 .map(|e| (e.function, e.frame_fn, e.opcode, e.has_vector))
                 .collect()
         };
         let call0 = Some(Opcode::CallUndefinedReceiver0);
         assert_eq!(
             polls(&s),
-            [(2, Some(2), call0, true), (3, Some(2), call0, true)],
+            [
+                (2, None, None, true),
+                (2, Some(2), call0, true),
+                (3, Some(2), call0, true)
+            ],
             "{label}"
         );
         let at = |e: &Seen| (e.frame, e.offset);
@@ -881,7 +886,8 @@ fn the_state_slot_drops_once_with_the_isolate() {
 // ---- the rules -------------------------------------------------------------------------------
 
 /// T1 compiles only a function with a vector (H38 R10): with no vector the polls count the
-/// hotness, but the table sees nothing.
+/// hotness, but the table sees nothing. A call that samples its callee (from Rust, at the last unit,
+/// or at the poll of the caller) does not count for a callee with no vector.
 #[test]
 fn a_function_with_no_vector_is_not_offered() {
     if !jit_runs() {
@@ -894,12 +900,12 @@ fn a_function_with_no_vector_is_not_offered() {
             ..config(Dispatch::Sibling, false)
         };
         let iso = sampled_run(c, ExecOptions::jit().tier_hooks(&COUNT, TierStart::Sampled));
-        let w = [word(&iso, 1), word(&iso, 2)];
+        let w = [word(&iso, 1), word(&iso, 2), word(&iso, 3)];
         assert!(!FunctionRef::of(info(&iso, 1)).has_vector());
         (seen(), w)
     });
     assert_eq!(s, []);
-    assert_eq!(words.map(TierWord::hotness), [1, 1]);
+    assert_eq!(words.map(TierWord::hotness), [1, 1, 0]);
 }
 
 /// A refusal sets the state and the cause and resets the hotness (MC-w27-9): the next poll
@@ -916,7 +922,8 @@ fn a_refusal_resets_the_hotness() {
             ExecOptions::jit().tier_hooks(&COUNT, TierStart::Sampled),
         );
         let after_first = word(&iso, 1);
-        call(&mut iso, "f", Some(1));
+        // 2 units: the entry does not take the last one, so the loop poll is the only sample.
+        call(&mut iso, "f", Some(2));
         (seen(), [after_first, word(&iso, 1)])
     });
     assert_eq!(
@@ -973,7 +980,8 @@ fn install_marks_the_word_and_a_refusal_changes_nothing() {
     assert_eq!(unin, Ok(fake().start));
     let loop_polls = s.iter().filter(|e| e.reason == HotReason::LoopPoll).count();
     assert_eq!(loop_polls, 1, "the installed function is not offered again");
-    assert_eq!((w.state(), w.hotness()), (TierState::Installed, 2));
+    // 2 loop polls, and the second call from Rust, which takes the last unit.
+    assert_eq!((w.state(), w.hotness()), (TierState::Installed, 3));
 }
 
 // ---- the D6 profiler seat (T1 PR 3, route TIER-JITDUMP-SEAT) ---------------------------------
@@ -1216,5 +1224,120 @@ fn register_refuses_as_install_does() {
             "{}: nothing changes",
             s.step
         );
+    }
+}
+
+// ---- the samples of the last budget unit -----------------------------------------------------
+
+/// The call that takes the last unit samples its callee, with no poll: only the unit after it
+/// polls. A call one unit earlier gives no sample.
+#[test]
+fn the_call_of_the_last_unit_samples_its_callee() {
+    if !jit_runs() {
+        return;
+    }
+    for (c, label) in each_config() {
+        let c = IsolateConfig {
+            feedback_threshold: 1,
+            ..c
+        };
+        let (last, before) = on_big_stack(move || {
+            let mut iso = loaded(c, ExecOptions::jit().tier_hooks(&COUNT, TierStart::Sampled));
+            call(&mut iso, "g", None);
+            reset(Mode::Count);
+            // The entry from Rust takes 1 unit, then `h()` in `g` takes the last one.
+            assert_eq!(call(&mut iso, "g", Some(2)).to_bits(), int(7));
+            assert_eq!(iso.cx.budget, 0);
+            let last = seen();
+            reset(Mode::Count);
+            call(&mut iso, "g", Some(3));
+            (last, seen())
+        });
+        let key: Vec<_> = last
+            .iter()
+            .map(|e| (e.reason, e.function, e.frame_fn, e.opcode))
+            .collect();
+        let call0 = Some(Opcode::CallUndefinedReceiver0);
+        assert_eq!(
+            key,
+            [(HotReason::DispatchCall, 3, Some(2), call0)],
+            "{label}: h, called in g"
+        );
+        assert_eq!(before, [], "{label}: 1 unit earlier");
+    }
+}
+
+/// A call from Rust that polls or takes the last unit samples its callee before the frame of the
+/// callee exists.
+#[test]
+fn a_call_from_rust_samples_its_callee() {
+    if !jit_runs() {
+        return;
+    }
+    for (c, label) in each_config() {
+        let c = IsolateConfig {
+            feedback_threshold: 1,
+            ..c
+        };
+        let got = on_big_stack(move || {
+            let mut iso = loaded(c, ExecOptions::jit().tier_hooks(&COUNT, TierStart::Sampled));
+            call(&mut iso, "h", None);
+            [2, 1, 0].map(|budget| {
+                reset(Mode::Count);
+                assert_eq!(call(&mut iso, "h", Some(budget)).to_bits(), int(7));
+                let s = seen();
+                s.iter()
+                    .map(|e| (e.reason, e.function, e.frame_fn))
+                    .collect::<Vec<_>>()
+            })
+        });
+        let sample = vec![(HotReason::DispatchCall, 3, None)];
+        assert_eq!(got, [vec![], sample.clone(), sample], "{label}");
+    }
+}
+
+/// The short calls from Rust, `call::call_accessor` (a getter) and `Cx::call_back` (a callback of a
+/// builtin), leave a poll and the last unit to the general call, so they sample as it does.
+#[test]
+fn the_short_calls_from_rust_sample_their_callee() {
+    if !jit_runs() {
+        return;
+    }
+    for (c, label) in each_config() {
+        let c = IsolateConfig {
+            feedback_threshold: 1,
+            ..c
+        };
+        let got = on_big_stack(move || {
+            let mut iso = loaded(c, ExecOptions::jit().tier_hooks(&COUNT, TierStart::Sampled));
+            call(&mut iso, "h", None);
+            [false, true].map(|callback| {
+                [2, 1, 0].map(|budget| {
+                    reset(Mode::Count);
+                    iso.with_cx(|cx| {
+                        let h = cx.global_binding("h")?.expect("h");
+                        let cb = cx.callback(h, crate::Local::undefined());
+                        let vm = cx.inner();
+                        vm.budget = budget;
+                        let r = if callback {
+                            cx.call_back(&cb, [])?.bits()
+                        } else {
+                            let this = vm.rt().global();
+                            crate::call::call_accessor(vm, h.bits(), this, None)
+                        };
+                        assert_eq!(r, int(7));
+                        Ok(())
+                    })
+                    .expect("no throw");
+                    let s = seen();
+                    s.iter()
+                        .map(|e| (e.reason, e.function, e.frame_fn))
+                        .collect::<Vec<_>>()
+                })
+            })
+        });
+        let sample = vec![(HotReason::DispatchCall, 3, None)];
+        let want = [vec![], sample.clone(), sample];
+        assert_eq!(got, [want.clone(), want], "{label}");
     }
 }

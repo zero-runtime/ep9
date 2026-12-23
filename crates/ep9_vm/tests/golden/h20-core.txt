@@ -864,7 +864,8 @@ embed (not core): #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)] pu
 embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum InstallError { NotBytecode, ClassConstructor, Generator, Kind(DispatchKind), AlreadyNative, NotNative, Registry(RegistryError), Form(tier::CodeForm) }
 embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum InstallRefused { Breakpoint, NoVector, Install(InstallError) }
 embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub struct TierWord(_)
-embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub enum HotReason { LoopPoll, CallPoll, VectorMade, Forced }
+embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub enum HotReason { LoopPoll, CallPoll, VectorMade, Forced, DispatchCall }
+embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub enum SiteUse { Plain, Inline, Step, Megamorphic, Unused }
 embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub enum TierState { Idle, Installed, Refused }
 embed (not core): #[derive(Debug)] pub struct TierHooks { one line per pub field }
 embed (not core): TierHooks field 00: pub on_hot: fn(&mut TierCx<'_>, FunctionRef<'_>, HotReason)
@@ -891,8 +892,10 @@ embed (not core): impl<'t> FunctionRef<'t> :: pub fn function_id(self) -> u32
 embed (not core): impl<'t> FunctionRef<'t> :: pub fn handlers(self) -> &'t [ep9_bytecode::Handler]
 embed (not core): impl<'t> FunctionRef<'t> :: pub fn has_vector(self) -> bool
 embed (not core): impl<'t> FunctionRef<'t> :: pub fn id(self) -> usize
+embed (not core): impl<'t> FunctionRef<'t> :: pub fn instructions(self) -> impl Iterator<Item = ep9_bytecode::Instruction<'t>>
 embed (not core): impl<'t> FunctionRef<'t> :: pub fn parameter_count(self) -> u32
 embed (not core): impl<'t> FunctionRef<'t> :: pub fn register_count(self) -> u32
+embed (not core): impl<'t> FunctionRef<'t> :: pub fn site_use(self, &ep9_bytecode::Instruction<'_>) -> SiteUse
 embed (not core): impl<'t> FunctionRef<'t> :: pub fn tier(self) -> TierWord
 embed (not core): impl<'t> TierCx<'t> :: pub unsafe fn register<'r>(&mut self, FunctionRef<'r>, DispatchKind, Range<usize>) -> Result<Registered<'r>, InstallRefused> where 't: 'r
 embed (not core): pub const CAUSE_MAX: u8

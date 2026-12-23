@@ -11,7 +11,10 @@
 //! | `t1_frame_a_result_0_changes_nothing` | each reason of a 0: the budget, the counts, the stack words, `Cx::out_fp` and `Cx::out_pc` are as before |
 //! | `t1_frame_the_unit_and_the_window_are_those_of_t0` | budgets at the edges: the direct call takes the unit of entry 22, and it never takes a call that entry 22 records or polls |
 //! | `t1_frame_the_count_of_a_callee_with_no_vector` | the calls of a T0 callee count as in entry 22, up to the threshold, where the vector is entry 22's |
+//! | `t1_frame_a_host_method_is_the_t0_call` | entry 22 with a host callee, for each call form, 5 receivers and budgets at the edges, a result and a throw, with and without the records: the result, the budget, the stack words, `Cx::out_*`, the Call slot and the exception are those of the lean step of the T0 call path, and a `tier-stats` build counts the step |
 //! | `t1_frame_the_layout` | the site word fields and the stub bytes |
+//! | `t1_frame_the_reason_of_a_sample_names_the_caller` | the reason of a call sample, for the callee and for the function that polls: form T code, T0, Rust, a construct and the function itself as the caller |
+//! | `t1_frame_a_cold_step_sees_the_return_pc_of_its_form` | `native::step_cold`: the cold body of a step runs with the `Exit` stub as the return pc in a frame with no form T code, and with the own return pc in a form T frame |
 
 use ep9_bytecode::{
     FunctionBuilder, FunctionCode, FunctionFlags, FunctionId, FunctionKind, Opcode, VerifiedUnit,
@@ -646,6 +649,131 @@ fn t1_frame_the_count_of_a_callee_with_no_vector() {
     });
 }
 
+/// The result of a call of `s`, and what it left: the state, the Call slot of the site, the
+/// message of the pending exception (then cleared).
+type HostCall = (u64, State, u64, (u64, u64), Option<String>);
+
+/// Runs the entry of a call with the opcode byte `op`. Each entry 22 counts its call 1 time in a
+/// `tier-stats` build (`dsl::count_step`), also with the host shortcut. The counts are process
+/// totals, so more of them is no failure.
+fn counted(op: Opcode, call: impl FnOnce() -> u64) -> u64 {
+    let steps = || crate::tier::step_counts()[op as usize];
+    let before = steps();
+    let r = call();
+    assert!(
+        !crate::tier::STATS || steps() > before,
+        "no count of {op:?}"
+    );
+    r
+}
+
+/// Entry 22 for `s`, or (`table`) what it does with no host shortcut: the offset slot, then the
+/// lean step of the opcode.
+fn host_call(iso: &mut Isolate, fp: *mut u64, s: &Site, table: bool) -> HostCall {
+    let fi = FrameRef(fp).info();
+    let v = crate::feedback::vector(fi).expect("a vector");
+    // SAFETY: the code of a bytecode FunctionInfo is `code_len` bytes of verified bytecode.
+    let code = unsafe { core::slice::from_raw_parts(fi.code, fi.code_len as usize) };
+    let insn = ep9_bytecode::decode_at(code, s.off).expect("verified code");
+    let slot = insn.operand(insn.operand_count() - 1) as u32;
+    crate::feedback::set_slot(&iso.rt, v, slot, UNDEFINED, UNDEFINED);
+    let cx = &mut iso.cx;
+    let r = counted(s.op, || {
+        if !table {
+            return call_push(cx, fp, s);
+        }
+        let resume = MARKER.as_ptr().addr() + crate::interp::MARKER_LEN;
+        // SAFETY: as in `entry`: the lean step of the call at `off` of the live top frame `fp`.
+        unsafe {
+            *fp.offset(slot::BYTECODE_OFFSET) = int32_bits(s.off as i32);
+            crate::interp::step_call::TABLE[s.op as usize](
+                cx,
+                fi.code.add(s.off as usize),
+                fp,
+                resume as u64,
+            )
+        }
+    });
+    let after = state(cx, fp);
+    let site = (
+        crate::feedback::key(v, slot),
+        crate::feedback::value(v, slot),
+    );
+    let acc = if r == 0 { cx.tier.out_acc } else { 0 };
+    let thrown = cx.rt().take_pending();
+    let thrown = (thrown != 0).then(|| {
+        let (site, stack) = crate::error::describe_exception(cx.rt(), thrown);
+        format!("{:?} {stack:?}", site.map(|s| s.offset))
+    });
+    (r, after, acc, site, thrown)
+}
+
+#[test]
+fn t1_frame_a_host_method_is_the_t0_call() {
+    use crate::{Args, JsResult, Local};
+    // The words of the host frame, which stay above the top frame, show the receiver.
+    fn last<'s>(
+        _: &mut crate::Cx<'s>,
+        _: Local<'s>,
+        args: Args<'s>,
+        _: Local<'s>,
+    ) -> JsResult<Local<'s>> {
+        Ok(args.get(args.len().wrapping_sub(1)))
+    }
+    fn thrower<'s>(
+        cx: &mut crate::Cx<'s>,
+        _: Local<'s>,
+        _: Args<'s>,
+        _: Local<'s>,
+    ) -> JsResult<Local<'s>> {
+        Err(cx.throw_type_error("planned"))
+    }
+    guarded_for(60, || {
+        for full in [false, true] {
+            let Some((mut iso, fp)) = setup(full, false) else {
+                return;
+            };
+            iso.register_host_function("last", 2, last);
+            iso.register_host_function("thrower", 0, thrower);
+            let receivers = [
+                UNDEFINED,
+                int32_bits(7),
+                global(&iso, "O"),
+                global(&iso, "cold"),
+                global(&iso, "last"),
+            ];
+            let (mut done, mut thrown) = (0, 0);
+            for s in sites(fp) {
+                for name in ["last", "thrower"] {
+                    let f = global(&iso, name);
+                    for this in receivers {
+                        // No poll: each poll takes another jitter from the isolate.
+                        for budget in [
+                            QUIET,
+                            1,
+                            BUDGET + 20,
+                            BUDGET,
+                            BUDGET - CALL_WINDOW + 1,
+                            BUDGET - CALL_WINDOW,
+                        ] {
+                            let what = format!("{name} {s:?} this {this:#x} at {budget} {full}");
+                            prepare(&mut iso.cx, fp, &s, f, this, budget);
+                            let want = host_call(&mut iso, fp, &s, true);
+                            prepare(&mut iso.cx, fp, &s, f, this, budget);
+                            let got = host_call(&mut iso, fp, &s, false);
+                            assert_eq!(got, want, "{what}");
+                            assert_eq!(got.0 == 0, name == "thrower", "{what}");
+                            done += u32::from(got.0 != 0);
+                            thrown += u32::from(got.0 == 0);
+                        }
+                    }
+                }
+            }
+            assert_eq!((done, thrown), (15 * 30, 15 * 30));
+        }
+    });
+}
+
 #[test]
 fn t1_frame_the_layout() {
     use core::mem::offset_of;
@@ -679,4 +807,99 @@ fn t1_frame_the_layout() {
     assert_eq!(layout::FI_SLOT_FORM, layout::FI_SLOT_KIND + 1);
     assert_eq!(layout::SLOT_FORM_THREADED, crate::dispatch::FORM_THREADED);
     assert_eq!((layout::KIND_OBJECT, layout::KIND_OBJECT_LAST), (16, 63));
+}
+
+/// Pushes a frame of the global function `name` above the live frame `fp`, with `return_pc`.
+fn push_above(iso: &Isolate, fp: *mut u64, name: &str, return_pc: *const u8) -> *mut u64 {
+    let f = global(iso, name);
+    // SAFETY: the slots above the live frame `fp` are free, and no argument is read.
+    let callee = unsafe {
+        crate::call::push_frame(
+            top(fp),
+            iso.cx.stack_limit,
+            function_info(f),
+            f,
+            UNDEFINED,
+            0,
+            |_| UNDEFINED,
+            fp,
+            return_pc,
+            function_context(f),
+            UNDEFINED,
+        )
+    };
+    callee.expect("the frame fits")
+}
+
+/// A direct call is one from form T code, or one of the function itself, which is direct once it
+/// has code. Every other caller goes through the dispatch.
+#[test]
+fn t1_frame_the_reason_of_a_sample_names_the_caller() {
+    use crate::interp::CONSTRUCT_RETURN_STUB;
+    use crate::tier::HotReason::{CallPoll, DispatchCall};
+    use crate::tier::{callee_reason, caller_reason};
+    guarded_for(60, || {
+        let Some((iso, fp)) = setup(false, true) else {
+            return;
+        };
+        let info = |name: &str| function_info(global(&iso, name));
+        let (code, cold, caller) = (info("s0"), info("cold"), info("caller"));
+        // `caller` runs in T0 and calls a function with code, one without, and itself.
+        assert_eq!(callee_reason(fp, code), DispatchCall);
+        assert_eq!(callee_reason(fp, cold), DispatchCall);
+        assert_eq!(callee_reason(fp, caller), CallPoll);
+        // Rust called it.
+        assert_eq!(caller_reason(fp), DispatchCall);
+        // A frame of each function above it, with each return pc.
+        let bytecode = caller.code;
+        for (name, return_pc, want) in [
+            ("s0", MARKER.as_ptr(), CallPoll),
+            ("cold", MARKER.as_ptr(), CallPoll),
+            ("cold", bytecode, DispatchCall),
+            ("caller", bytecode, CallPoll),
+            ("caller", EXIT_STUB.as_ptr(), DispatchCall),
+            ("caller", CONSTRUCT_RETURN_STUB.as_ptr(), DispatchCall),
+        ] {
+            let callee = push_above(&iso, fp, name, return_pc);
+            assert_eq!(caller_reason(callee), want, "{name}");
+        }
+        // `s0` has form T code, so each callee of its frame is called directly.
+        let s0 = push_above(&iso, fp, "s0", bytecode);
+        assert_eq!(callee_reason(s0, cold), CallPoll);
+    });
+}
+
+/// The cold body of a step sees the return pc of its form (`native::step_cold`): the `Exit` stub in
+/// a frame with no form T code, whose caller is Rust, and the own one in a form T frame. After the
+/// step the slot is as before.
+#[test]
+fn t1_frame_a_cold_step_sees_the_return_pc_of_its_form() {
+    thread_local!(static SEEN: core::cell::Cell<u64> = const { core::cell::Cell::new(0) });
+    // SAFETY: the header slot of the live frame `fp`.
+    let return_pc = |fp: *mut u64| unsafe { *fp.offset(slot::RETURN_PC) };
+    /// # Safety
+    /// `fp` is a live frame.
+    unsafe fn body(cx: &mut crate::interp::Cx, pc: *const u8, fp: *mut u64, _: u64) -> u64 {
+        // SAFETY: caller contract.
+        SEEN.set(unsafe { *fp.offset(slot::RETURN_PC) });
+        (cx.out_fp, cx.out_pc) = (fp, pc.wrapping_add(1));
+        int32_bits(7)
+    }
+    guarded_for(60, move || {
+        let Some((mut iso, fp)) = setup(false, true) else {
+            return;
+        };
+        let bytecode = function_info(global(&iso, "caller")).code;
+        for (name, own) in [("s0", true), ("cold", false)] {
+            let f = push_above(&iso, fp, name, bytecode);
+            let (before, pc) = (return_pc(f), FrameRef(f).info().code);
+            assert_ne!(before, crate::frame::native_of(EXIT_STUB.as_ptr()));
+            // SAFETY: `f` is the live top frame, and `body` leaves it so.
+            let r = unsafe { crate::native::step_cold(&mut iso.cx, pc, f, UNDEFINED, body, 1) };
+            assert_eq!(r, int32_bits(7), "{name}: the plain result");
+            let exit = crate::frame::native_of(EXIT_STUB.as_ptr());
+            assert_eq!(SEEN.get(), if own { before } else { exit }, "{name}");
+            assert_eq!(return_pc(f), before, "{name}: after the step");
+        }
+    });
 }

@@ -14,7 +14,7 @@
 //! | Checked | When | Why it stays true |
 //! |---|---|---|
 //! | `f` is a FUNCTION with bytecode, is no class constructor, is of the current realm; `this` needs no wrapper | once ([`Cx::callback`]) | these are facts of the function object and of the Value; the current realm of a host function is the same after each call that it makes |
-//! | the bytecode runs in T0 (the dispatch slot), the budget is above 0, the native stack has room, the VM stack has room, the end of the scratch area | at each call | a tier-up, a poll or a nested call changes them |
+//! | the bytecode runs in T0 (the dispatch slot), the budget is above 1 (the call that takes the last unit samples its callee for T1), the native stack has room, the VM stack has room, the end of the scratch area | at each call | a tier-up, a poll or a nested call changes them |
 //!
 //! Where one of them does not hold, the call goes through [`Cx::call`], which has every other
 //! step (a host function, a bound function, a proxy, another realm, a poll, a compiled function,
@@ -86,7 +86,7 @@ impl<'s> Cx<'s> {
         let fi = unsafe { &*cb.info };
         let rt = self.cx.rt();
         if fi.slot.kind_byte() != DispatchKind::Interp as u8
-            || self.cx.budget <= 0
+            || self.cx.budget <= 1
             || !rt.native_stack_ok()
         {
             return self.call(cb.f, cb.this, &args);

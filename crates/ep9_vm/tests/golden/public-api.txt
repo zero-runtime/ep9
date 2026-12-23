@@ -1934,8 +1934,10 @@ ep9_vm::tier::FunctionRef :: impl<'t> FunctionRef<'t> :: fn function_id(self) ->
 ep9_vm::tier::FunctionRef :: impl<'t> FunctionRef<'t> :: fn handlers(self) -> &'t [ep9_bytecode::unit::Handler]
 ep9_vm::tier::FunctionRef :: impl<'t> FunctionRef<'t> :: fn has_vector(self) -> bool
 ep9_vm::tier::FunctionRef :: impl<'t> FunctionRef<'t> :: fn id(self) -> usize
+ep9_vm::tier::FunctionRef :: impl<'t> FunctionRef<'t> :: fn instructions(self) -> impl core::iter::traits::iterator::Iterator<Item = ep9_bytecode::decode::Instruction<'t>>
 ep9_vm::tier::FunctionRef :: impl<'t> FunctionRef<'t> :: fn parameter_count(self) -> u32
 ep9_vm::tier::FunctionRef :: impl<'t> FunctionRef<'t> :: fn register_count(self) -> u32
+ep9_vm::tier::FunctionRef :: impl<'t> FunctionRef<'t> :: fn site_use(self, &ep9_bytecode::decode::Instruction<'_>) -> SiteUse
 ep9_vm::tier::FunctionRef :: impl<'t> FunctionRef<'t> :: fn tier(self) -> TierWord
 ep9_vm::tier::FunctionRef :: impl<'t> core::clone::Clone for FunctionRef<'t>
 ep9_vm::tier::FunctionRef :: impl<'t> core::clone::TrivialClone for FunctionRef<'t>
@@ -1954,6 +1956,7 @@ ep9_vm::tier::HotReason :: impl core::marker::Send for HotReason (auto)
 ep9_vm::tier::HotReason :: impl core::marker::StructuralPartialEq for HotReason
 ep9_vm::tier::HotReason :: impl core::marker::Sync for HotReason (auto)
 ep9_vm::tier::HotReason :: variant CallPoll
+ep9_vm::tier::HotReason :: variant DispatchCall
 ep9_vm::tier::HotReason :: variant Forced
 ep9_vm::tier::HotReason :: variant LoopPoll
 ep9_vm::tier::HotReason :: variant VectorMade
@@ -2002,6 +2005,22 @@ ep9_vm::tier::Registered :: impl<'r> !core::marker::Send for Registered<'r> (aut
 ep9_vm::tier::Registered :: impl<'r> !core::marker::Sync for Registered<'r> (auto)
 ep9_vm::tier::Registered :: struct Registered<'r> { .. }
 ep9_vm::tier::STATS :: const STATS: bool
+ep9_vm::tier::SiteUse :: enum SiteUse
+ep9_vm::tier::SiteUse :: impl core::clone::Clone for SiteUse
+ep9_vm::tier::SiteUse :: impl core::clone::TrivialClone for SiteUse
+ep9_vm::tier::SiteUse :: impl core::cmp::Eq for SiteUse
+ep9_vm::tier::SiteUse :: impl core::cmp::PartialEq for SiteUse
+ep9_vm::tier::SiteUse :: impl core::fmt::Debug for SiteUse
+ep9_vm::tier::SiteUse :: impl core::hash::Hash for SiteUse
+ep9_vm::tier::SiteUse :: impl core::marker::Copy for SiteUse
+ep9_vm::tier::SiteUse :: impl core::marker::Send for SiteUse (auto)
+ep9_vm::tier::SiteUse :: impl core::marker::StructuralPartialEq for SiteUse
+ep9_vm::tier::SiteUse :: impl core::marker::Sync for SiteUse (auto)
+ep9_vm::tier::SiteUse :: variant Inline
+ep9_vm::tier::SiteUse :: variant Megamorphic
+ep9_vm::tier::SiteUse :: variant Plain
+ep9_vm::tier::SiteUse :: variant Step
+ep9_vm::tier::SiteUse :: variant Unused
 ep9_vm::tier::TierCx :: impl TierCx<'_>
 ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn frame(&self) -> usize
 ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn offset(&self) -> u32
