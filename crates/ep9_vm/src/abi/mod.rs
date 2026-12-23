@@ -1859,6 +1859,10 @@ pub use self::walk::{Walk, WalkIds};
 // JSON-PARSE-FAST (H20 part 2): the JSON.parse text, keys and strings on the string payload,
 // and the member add through the shape tree.
 mod json_parse;
+// JSON-OBJECT-BUILD (H20 part 2): the objects, arrays and strings of a JSON.parse from ready keys
+// and values.
+pub(crate) mod json_object;
+pub use self::json_object::{JsonNode, JsonObjects, JsonValues};
 // The matcher with one receiver check and one span buffer (H20 part 2, `regexp.rs`).
 pub use self::regexp::{BatchEnd, LastMatch, MatchBatch, RegExpFast, RegExpIds, RegExpUse};
 // STRING-PIECES (H20 part 2, `strings.rs`): the span of an undefined piece.

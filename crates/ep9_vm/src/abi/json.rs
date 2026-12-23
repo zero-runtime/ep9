@@ -74,6 +74,8 @@ impl<'s> Cx<'s> {
 use super::{JsKey, JsObject};
 use crate::frame::HOLE;
 use crate::object::{self, attr};
+use crate::runtime::Runtime;
+use crate::string::json_quote::Repr;
 use crate::{call, key, kinds, property, props, shape, shape_cache, symbol};
 
 impl<'s> Cx<'s> {
@@ -344,5 +346,206 @@ impl<'s> Cx<'s> {
             call::fast_hit!(26);
         }
         lacks
+    }
+}
+
+// ---- the members and elements that need no step of the caller (H20 part 2; JSON-PLAIN) ------
+//
+// ```text
+//  serialize_object ─> json_write_members ─┬─ null, a Boolean, a Number, a flat string: its text here
+//  serialize_array  ─> json_write_elements ┘  any other value: the closure `other` of the caller
+// ```
+//
+// A value of the first line has no toJSON, no wrapper and no user code (SerializeJSONProperty
+// steps 2-10 do nothing but give its text), so the caller has no step for it. The rows of FASTDIFF
+// are those of the parts: `json-key-text`, `json-num-direct`, `json-quote`.
+
+/// The longest string that [`Cx::json_write_members`] writes itself: past it the caller looks at
+/// the length limit first.
+const PLAIN_STRING: usize = 1024;
+
+/// The elements between two looks at the poll budget.
+const POLLS: u32 = 32;
+
+/// Appends `before` and the JSON text of `v` if `v` is null, a Boolean, a Number or a flat string of
+/// at most [`PLAIN_STRING`] units; else appends nothing and gives false. Not a GC point.
+#[inline(always)]
+fn push_plain(rt: &Runtime, kernel: Kernel, before: &[u8], v: u64, out: &mut JsonText) -> bool {
+    if kinds::is_string(v) {
+        // A string made with `+` is flat from its first use on.
+        if !(string::is_seq(v) || string::is_flat(v)) || string::str_len(v) > PLAIN_STRING {
+            return false;
+        }
+        call::fast_hit!(8);
+        out.push_ascii(before);
+        string::json_quote(kernel, v, out);
+        return true;
+    }
+    let l: Local<'_> = Local::from_bits(v);
+    if let Some(i) = l.as_int32() {
+        call::fast_hit!(24);
+        out.push_ascii(before);
+        out.push_int(i);
+    } else if let Some(d) = l.as_number() {
+        out.push_ascii(before);
+        if d.is_finite() {
+            call::fast_hit!(24);
+            shape_cache::json::push_double(rt, d, out);
+        } else {
+            out.push_ascii(b"null");
+        }
+    } else if let Some(b) = l.as_bool() {
+        out.push_ascii(before);
+        out.push_ascii(if b { b"true" } else { b"false" });
+    } else if l.is_null() {
+        out.push_ascii(before);
+        out.push_ascii(b"null");
+    } else {
+        return false;
+    }
+    true
+}
+
+impl<'s> Cx<'s> {
+    /// An empty text for one JSON.stringify call, with the room of the last one
+    /// ([`Cx::json_text_end`]). Not a GC point.
+    pub fn json_text_begin(&self) -> JsonText {
+        shape_cache::json::take_text(self.rt())
+    }
+
+    /// [`Cx::json_text_finish`] of `text`; its buffer stays for the next text of this isolate, up to
+    /// 16 MiB, until a collection finds it too large for the texts since the one before. GC point.
+    pub fn json_text_end(&mut self, text: JsonText) -> JsResult<Local<'s, JsString>> {
+        match &text.repr {
+            Repr::One(v) if v.len() <= MAX_STRING_LENGTH => {
+                let s = string::new_string_latin1(self.rt(), v);
+                shape_cache::json::keep_text(self.rt(), text);
+                Ok(Self::local(s))
+            }
+            _ => self.json_text_finish(text),
+        }
+    }
+
+    /// SerializeJSONObject (§25.5.2.5) steps 6 and 8 on `o` with no PropertyList, no
+    /// ReplacerFunction and no gap, for the text `out(state)` that already has the `{`:
+    /// [`Cx::json_shape_members`], where the members with a plain value (above) go into the text
+    /// here. `other(cx, state, key, text, value, any)` writes any other member (`any`: one is in
+    /// the text already) and says if a member is in the text then; it also gets each member that
+    /// comes while the text is longer than `limit`.
+    ///
+    /// `Ok(None)` when `o` is no plain object in a fast shape (the spec steps do the work): nothing
+    /// ran, nothing was written. Else true if a member is in the text. GC point.
+    pub fn json_write_members<T>(
+        &mut self,
+        o: Local<'s, JsObject>,
+        limit: usize,
+        state: &mut T,
+        out: impl Fn(&mut T) -> &mut JsonText,
+        mut other: impl FnMut(
+            &mut Self,
+            &mut T,
+            Local<'s, JsKey>,
+            Option<&[u8]>,
+            Local<'s>,
+            bool,
+        ) -> JsResult<bool>,
+    ) -> JsResult<Option<bool>> {
+        let ob = o.bits();
+        // The guards of `json_members`.
+        if kinds::cell_kind(ob) != kinds::OBJECT.get()
+            || object::has_elements_cell(ob)
+            || !call::human_fast_paths(self.rt())
+        {
+            return Ok(None);
+        }
+        // S, held in a stack slot for the whole walk, as in `json_members`.
+        let s = shape::shape_of(ob);
+        if shape::is_dictionary(s) {
+            return Ok(None);
+        }
+        // This walk's own reference, as in `json_shape_members`. (A second look at the shape here
+        // would build the text of a shape that has one object.)
+        let Some(text) = shape_cache::json::text_of(self.rt(), s) else {
+            let mut any = false;
+            let walked = self.json_members(o, |cx, k, v| {
+                any = other(cx, state, k, None, v, any)?;
+                Ok(())
+            })?;
+            return Ok(walked.then_some(any));
+        };
+        core::hint::black_box(&s);
+        call::fast_hit!(13);
+        call::fast_hit!(25);
+        // The polls of EnumerableOwnProperties step 3 and of each key of K, in one step.
+        self.poll_interrupts(text.polls + text.keys.len() as u32)?;
+        let (kernel, mut any) = (Kernel::detect(), false);
+        for key in &text.keys {
+            // Step 8.a, SerializeJSONProperty step 1: Get(O, P), as in `json_members`.
+            let fast = if shape::shape_of(ob) == s && !key.accessor {
+                props::field_get(ob, s, key.field.into())
+            } else {
+                HOLE
+            };
+            let v = if fast != HOLE {
+                fast
+            } else {
+                property::get(self.cx, ob, shape::key_at(s, key.index.into()))?
+            };
+            let bytes = text.of(key);
+            let to = out(state);
+            if let Some(bytes) = bytes
+                && to.len() <= limit
+                && push_plain(self.rt(), kernel, &bytes[usize::from(!any)..], v, to)
+            {
+                any = true;
+                continue;
+            }
+            let k = Self::local(shape::key_at(s, key.index.into()));
+            any = other(self, state, k, bytes, Self::local(v), any)?;
+        }
+        core::hint::black_box(&s);
+        Ok(Some(any))
+    }
+
+    /// SerializeJSONArray (§25.5.2.6) step 8 on `a` with the length `len`, no ReplacerFunction and
+    /// no gap, for the text `out(state)` that already has the `[`: the separators, and the elements
+    /// with a plain value ([`Cx::json_write_members`]). `other(cx, state, index, value)` writes
+    /// any other element (after its separator); it also gets each element that comes while the text
+    /// is longer than `limit`.
+    ///
+    /// `Ok(false)` when `a` is no Array: nothing ran, nothing was written. GC point.
+    pub fn json_write_elements<T>(
+        &mut self,
+        a: Local<'s, JsObject>,
+        len: u64,
+        limit: usize,
+        state: &mut T,
+        out: impl Fn(&mut T) -> &mut JsonText,
+        mut other: impl FnMut(&mut Self, &mut T, u64, Local<'s>) -> JsResult<()>,
+    ) -> JsResult<bool> {
+        let ab = a.bits();
+        if kinds::cell_kind(ab) != kinds::ARRAY.get() || !call::human_fast_paths(self.rt()) {
+            return Ok(false);
+        }
+        let kernel = Kernel::detect();
+        for i in 0..len {
+            if i % u64::from(POLLS) == 0 {
+                self.poll_interrupts((len - i).min(POLLS.into()) as u32)?;
+            }
+            // Step 8.a, SerializeJSONProperty step 1: Get(O, ! ToString(𝔽(index))). User code in
+            // `other` can change the Array, so each element looks again.
+            let v = match u32::try_from(i).ok().and_then(|i| object::array_get(ab, i)) {
+                Some(v) => v,
+                None => property::get_index(self.cx, ab, i)?,
+            };
+            let before: &[u8] = if i > 0 { b"," } else { b"" };
+            let to = out(state);
+            if to.len() <= limit && push_plain(self.rt(), kernel, before, v, to) {
+                continue;
+            }
+            to.push_ascii(before);
+            other(self, state, i, Self::local(v))?;
+        }
+        Ok(true)
     }
 }

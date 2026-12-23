@@ -41,12 +41,18 @@
 //! Number::toString text ([`push_double`]), since the digits of a double cost much more than a
 //! copy and prices repeat. A text is a function of the bits alone, so a collection keeps it.
 //!
+//! **The buffer of the last text** ([`take_text`], [`keep_text`]) is the room of the next one: a text
+//! that grows from nothing copies itself again and again, and each new large buffer has to be
+//! mapped and cleared by the system first. It is empty between two calls, at most [`MAX_ROOM`], and
+//! a collection drops it when no text since the one before had a quarter of its size.
+//!
 //! It is Rust memory of one isolate: no Value is in it across a collection, no root slot, no
 //! export, no execution mode. The table is made at the first `JSON.stringify` of an object.
 
 use core::cell::{Cell, OnceCell};
 use std::rc::Rc;
 
+use crate::abi::json_object::Parses;
 use crate::frame::NULL;
 use crate::object::{self, attr};
 use crate::runtime::Runtime;
@@ -226,6 +232,57 @@ pub(crate) struct JsonShapes {
     bytes: Cell<usize>,
     /// Made at the first double.
     doubles: OnceCell<Box<[Cell<DoubleText>; DOUBLES]>>,
+    /// The keys, shapes and strings of the last JSON.parse calls (`abi/json_object.rs`).
+    parses: Parses,
+    /// The buffer of the last text (`Cx::json_text_end`), for the next one: empty, with its room.
+    room: Cell<Vec<u8>>,
+    /// The longest text since the last collection.
+    longest: Cell<usize>,
+}
+
+/// The largest buffer that stays for the next text.
+pub(crate) const MAX_ROOM: usize = 16 << 20;
+
+/// The bytes of the kept buffer (tests).
+#[cfg(test)]
+pub(crate) fn room(rt: &Runtime) -> usize {
+    let table = &rt.shape_cache.side.json;
+    let v = table.room.take();
+    let n = v.capacity();
+    table.room.set(v);
+    n
+}
+
+/// An empty text, with the room of the last one.
+#[inline]
+pub(crate) fn take_text(rt: &Runtime) -> JsonText {
+    JsonText {
+        repr: Repr::One(rt.shape_cache.side.json.room.take()),
+    }
+}
+
+/// Keeps the buffer of a text that nobody needs any more, up to [`MAX_ROOM`]. A collection drops
+/// it when no text since the one before had a quarter of its size ([`JsonShapes::flush`]).
+#[inline]
+pub(crate) fn keep_text(rt: &Runtime, text: JsonText) {
+    let Repr::One(mut v) = text.repr else {
+        return;
+    };
+    let table = &rt.shape_cache.side.json;
+    let old = table.room.take();
+    if v.capacity() <= MAX_ROOM && v.capacity() >= old.capacity() {
+        table.longest.set(table.longest.get().max(v.len()));
+        v.clear();
+        table.room.set(v);
+    } else {
+        table.room.set(old);
+    }
+}
+
+/// What the isolate keeps between two JSON.parse calls, empty after every collection.
+#[inline(always)]
+pub(crate) fn parses(rt: &Runtime) -> &Parses {
+    &rt.shape_cache.side.json.parses
 }
 
 /// The places of the double texts.
@@ -319,6 +376,11 @@ impl JsonShapes {
 
     /// Empties the table: every collection calls it, before the sweep frees a cell.
     pub(super) fn flush(&self) {
+        self.parses.flush();
+        let room = self.room.take();
+        if room.capacity() / 4 <= self.longest.replace(0) {
+            self.room.set(room);
+        }
         if self.used.replace(0) == 0 {
             return;
         }

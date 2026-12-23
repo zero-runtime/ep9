@@ -366,11 +366,14 @@ const INVENTORY: &[FastPath] = &[
     FastPath {
         id: "json-parse",
         site: "crates/ep9_builtins/src/json/parse/fast.rs (from json/parse.rs parse); \
-               crates/ep9_vm/src/abi/json_parse.rs json_parse_text, json_member",
+               crates/ep9_vm/src/abi/json_parse.rs json_parse_text, json_member; \
+               crates/ep9_vm/src/abi/json_object.rs json_object, json_array, json_add_key",
         off: Off::Switch,
-        what: "JSON.parse with no callable reviver: the text read in place, keys interned from \
-               it (a key cache), members added through the transition of the shape; off: the \
-               loop of json/parse.rs on a copy of the text",
+        what: "JSON.parse with no callable reviver: the text read in place, each object and \
+               array made at its end from its values in one step, the keys from a tree of the \
+               last texts, short strings from a table of the last ones; a key that the tree does \
+               not take goes on through the transition of the shape; off: the loop of \
+               json/parse.rs on a copy of the text",
     },
     // ---- RX-GLUE-FAST (the switch) ----
     FastPath {
@@ -468,7 +471,7 @@ const INVENTORY: &[FastPath] = &[
     // ---- JSON-KEY-FAST (the switch) ----
     FastPath {
         id: "json-key-text",
-        site: "crates/ep9_vm/src/abi/json.rs json_shape_members, \
+        site: "crates/ep9_vm/src/abi/json.rs json_shape_members, json_write_members, \
                crates/ep9_vm/src/shape_cache/json.rs (from ep9_builtins \
                json/stringify.rs serialize_object)",
         off: Off::Switch,

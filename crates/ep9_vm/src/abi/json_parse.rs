@@ -8,8 +8,8 @@
 //!                      (H20 R3), so the parser takes it again after each `&mut Cx` call
 //! Cx::json_key         the atom of the units from..to of a flat string: no string is made when
 //!                      the atom exists
-//! Cx::json_string      a new string of the units from..to of a flat string (a copy, never a
-//!                      slice of the text)
+//! Cx::json_string      the string of the units from..to of a flat string (never a slice of the
+//!                      text): a copy, or an equal string of the last time (`json_object.rs`)
 //! Cx::json_member      CreateDataProperty of a new key on a plain object through the
 //!                      transition of its shape: no own-property lookup, then the field store
 //! ```
@@ -19,7 +19,7 @@
 //! (`string.rs`: only a CONS or SLICED cell turns THIN), so each view of the text that the
 //! parser takes reads the same units in the same encoding.
 
-use super::{Cx, FlatStr, JsKey, JsObject, JsString, Local};
+use super::{Cx, FlatStr, JsKey, JsObject, JsString, Local, json_object};
 use crate::object::attr;
 use crate::string::{self, JsStr};
 use crate::{atoms, call, key, kinds, props, shape};
@@ -108,9 +108,11 @@ impl<'s> Cx<'s> {
         Self::local(a)
     }
 
-    /// A new string of the code units `from..to` of the flat string `s`: a copy (Latin-1
-    /// storage when every unit fits), never a slice that keeps `s` alive. Panics on a range
-    /// that is not inside `s`. GC point.
+    /// The string of the code units `from..to` of the flat string `s` (Latin-1 storage when every
+    /// unit fits), never a slice that keeps `s` alive: a copy, or a cell with this text that the
+    /// isolate knows (the empty string, a string of one unit, one of the last strings that this
+    /// method made: `json_object.rs` `Strings`). Panics on a range that is not inside `s`. GC
+    /// point.
     pub fn json_string(
         &mut self,
         s: Local<'s, FlatStr>,
@@ -120,8 +122,21 @@ impl<'s> Cx<'s> {
         let rt = self.rt();
         // As in `json_key`: the view of `s` outlives the allocation safely.
         let c = match string::view(self.cx, s.bits()) {
-            JsStr::Latin1(b) => string::new_string_latin1(rt, &b[from..to]),
-            JsStr::Utf16(u) => string::new_string_utf16(rt, &u[from..to]),
+            JsStr::Latin1(b) => json_object::string_of(rt, &b[from..to]),
+            JsStr::Utf16(u) => {
+                let u = &u[from..to];
+                // A short one-byte string in a two-byte text: its bytes on the stack.
+                let mut b = [0u8; 64];
+                match b.get_mut(..u.len()) {
+                    Some(b) if u.iter().all(|&c| c <= 0xFF) => {
+                        for (d, &c) in b.iter_mut().zip(u) {
+                            *d = c as u8;
+                        }
+                        json_object::string_of(rt, b)
+                    }
+                    _ => string::new_string_utf16(rt, u),
+                }
+            }
         };
         Self::local(c)
     }

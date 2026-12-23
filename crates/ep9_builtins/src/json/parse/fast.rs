@@ -2,47 +2,138 @@
 //! loop of `parse.rs` for a call with no callable reviver, on the text in place.
 //!
 //! ```text
-//! text     Cx::json_parse_text gives a SEQ string, Cx::json_units its units in place (u8 for
-//!          a Latin-1 text, u16 for a UTF-16 one): a view that borrows the Cx (H20 R3), so
-//!          each step takes it again after a `&mut Cx` call
-//! keys     the key cache (KeyCache: 64 entries of keys up to 24 code units, from the 33rd
-//!          key on), else Cx::json_key: the atom of the text range, no string when it exists
-//! strings  Cx::json_string: a copy of the text range; with an escape, the decoded units
-//! objects  Cx::json_member (the transition of the shape, then the field store), else
-//!          CreateDataProperty: the same property either way
-//! arrays   CreateDataPropertyOrThrow(A, ! ToString(𝔽(i)), v) (parse.rs `append_element`)
-//! numbers  as parse.rs, read in place
-//! errors   the checks of parse.rs in the same order at the same positions, with its texts
-//!          (parse.rs `unexpected`, `unterminated`, `bad_control`, `bad_escape`)
-//! polls    one Cx::poll_interrupt per value, where parse.rs takes it
-//! roots    one ScratchList: per depth the container and the pending key (2 entries, pushed
-//!          at the first use of the depth), and the atoms of the key cache (one block)
+//!  run ──> scan (reads the text; no GC point, no allocation of a cell) ──┐
+//!   ^      a value ─> push    , ─> the next value or key    { [ ─> a frame │ what needs the Cx
+//!   │      stops at what is not ready:                                     v
+//!   └──── its value on the stack <── a new string, object or array; another key; an error; polls
 //! ```
 //!
-//! No JS runs while the loop runs, and the text never changes (a SEQ string), so a step that
-//! scans units and the `&mut Cx` call after it see the same text. The nesting depth is bounded
-//! by the heap, not by the native stack (no Rust recursion), as in parse.rs.
+//! ```text
+//! text     Cx::json_parse_text gives a SEQ string, Cx::json_units its units in place (u8 for
+//!          a Latin-1 text, u16 for a UTF-16 one): a view that borrows the Cx (H20 R3), so
+//!          each scan takes it again
+//! keys     the key tree (ep9_vm JsonObjects): the key that came here the last time, by one
+//!          compare with the text; else another key that the tree has; else Cx::json_key and a
+//!          new node
+//! values   JsonValues, a stack: the values that are not in a container yet
+//! objects  at `}`: Cx::json_object, one allocation with the last values
+//! arrays   at `]`: Cx::json_array, one elements cell of the final size and kind
+//! strings  Cx::json_known_string, else Cx::json_string: the units of the text range; with an
+//!          escape, the decoded units
+//! numbers  a short integer in one pass; a decimal with its digits in one pass, then as parse.rs
+//! alone    a text with no container (`17`, `"a"`, `true`): [`lone_value`], with no tree and no stack
+//! errors   the checks of parse.rs in the same order at the same positions, with its texts
+//!          (parse.rs `unexpected`, `unterminated`, `bad_control`, `bad_escape`)
+//! polls    one Cx::poll_interrupt per value, as parse.rs takes them: those of the values of one
+//!          scan (at most [`MAX_POLLS`]) at its end, before anything that JS or the caller sees
+//! ```
+//!
+//! | Frame | Its entries on the stack of values | At `}` or `]` |
+//! |---|---|---|
+//! | [`Kind::Members`] | the values of the members so far; `node` is the key of the next one | the object of these values |
+//! | [`Kind::Elements`] | the elements so far | the array of these values |
+//! | [`Kind::Object`] | the object, the key of the next member | the object |
+//!
+//! An object starts as `Members`. A key that the tree does not take (a duplicate, an array index, a
+//! key with an escape, too many keys: `Cx::json_add_key`) makes the object from the members so far
+//! and goes on as `Object`, where each member is added at once: Cx::json_member (the transition of
+//! the shape, then the field store), else CreateDataProperty.
+//!
+//! No JS runs while the loop runs, and the text never changes (a SEQ string), so nobody sees that
+//! an object is made at its end. The nesting depth is bounded by the heap, not by the native stack
+//! (no Rust recursion), as in parse.rs.
 
-use ep9_vm::{Cx, FlatStr, JsKey, JsResult, JsStr, JsString, Local, ScratchList, Throw};
+use ep9_vm::{
+    Cx, FlatStr, JsKey, JsResult, JsStr, JsString, JsonNode, JsonObjects, JsonText, JsonValues,
+    Local, Throw,
+};
 
-use super::{append_element, bad_control, bad_escape, is_ws, unexpected, unterminated};
+use super::{bad_control, bad_escape, is_ws, unexpected, unterminated};
 
 /// JSON.parse ( text ) steps 2-4 and 6 with no callable reviver, on `text` (from
 /// `Cx::json_parse_text`).
 pub(super) fn parse<'s>(cx: &mut Cx<'s>, text: Local<'s, FlatStr>) -> JsResult<Local<'s>> {
-    let list = cx.scratch_list();
-    let len = cx.string_len(text);
-    match cx.json_units(text) {
-        JsStr::Latin1(_) => Fast::<u8>::new(text, len, &list).run(cx),
-        JsStr::Utf16(_) => Fast::<u16>::new(text, len, &list).run(cx),
+    let two_byte = matches!(cx.json_units(text), JsStr::Utf16(_));
+    if two_byte {
+        parse_units::<u16>(cx, text)
+    } else {
+        parse_units::<u8>(cx, text)
+    }
+}
+
+fn parse_units<'s, U: Unit>(cx: &mut Cx<'s>, text: Local<'s, FlatStr>) -> JsResult<Local<'s>> {
+    if let Some(v) = lone_value::<U>(cx, text) {
+        cx.poll_interrupt()?;
+        return Ok(v);
+    }
+    let mut parse = Fast::<U> {
+        text,
+        at: 0,
+        polls: 0,
+        top: Frame {
+            kind: Kind::Text,
+            start: 0,
+            node: JsonNode::ROOT,
+            place: JsonNode::ROOT,
+        },
+        frames: Vec::new(),
+        values: JsonValues::default(),
+        objects: cx.json_objects(),
+        units: core::marker::PhantomData,
+    };
+    let r = parse.run(cx);
+    cx.json_objects_keep(parse.objects);
+    r
+}
+
+/// The value of a text with no container: it needs no key tree and no stack of values. `None` for
+/// any other text, and for a string with an escape or an error: the loop reads those. GC point (a
+/// string).
+#[inline]
+fn lone_value<'s, U: Unit>(cx: &mut Cx<'s>, text: Local<'s, FlatStr>) -> Option<Local<'s>> {
+    let t = view::<U>(cx, text);
+    let at = skip_ws(t, 0);
+    let (v, end) = match unit(t, at)? {
+        0x5B | 0x7B => return None,
+        0x22 => {
+            let (start, end) = (at + 1, U::plain_end(t, at + 1));
+            if unit(t, end) != Some(0x22) || skip_ws(t, end + 1) != t.len() {
+                return None;
+            }
+            return Some(cx.json_string(text, start, end).value());
+        }
+        0x2D | 0x30..=0x39 => match short_integer(t, at) {
+            Some((n, end)) => (Local::int32(n), end),
+            None => {
+                let (n, end) = number(t, at).ok()?;
+                (Local::number(n), end)
+            }
+        },
+        u => {
+            let (word, v) = literal(u)?;
+            let is = |(i, &b): (usize, &u8)| unit(t, at + i) == Some(b.into());
+            if !word.iter().enumerate().all(is) {
+                return None;
+            }
+            (v, at + word.len())
+        }
+    };
+    (skip_ws(t, end) == t.len()).then_some(v)
+}
+
+/// `true`, `false` or `null` by its first unit: its text and its value.
+#[inline(always)]
+fn literal<'s>(u: u16) -> Option<(&'static [u8], Local<'s>)> {
+    match u {
+        0x74 => Some((b"true", Local::boolean(true))),
+        0x66 => Some((b"false", Local::boolean(false))),
+        0x6E => Some((b"null", Local::null())),
+        _ => None,
     }
 }
 
 /// A code unit of the text: a Latin-1 byte or a UTF-16 code unit.
 trait Unit: Copy + Eq + Into<u16> + 'static {
-    /// The unit 0, for an empty cache entry.
-    const ZERO: Self;
-
     /// The units of a view of the text. The text is a SEQ string, which keeps its encoding,
     /// so the view always has the form `parse` picked.
     fn of(v: JsStr<'_>) -> &[Self];
@@ -59,19 +150,11 @@ trait Unit: Copy + Eq + Into<u16> + 'static {
             .map_or(t.len(), |i| at + i)
     }
 
-    /// The hash of a key for the key cache (any function of the units: the cache compares
-    /// the units of a hit).
-    #[inline(always)]
-    fn key_hash(key: &[Self]) -> u64 {
-        key.iter()
-            .fold(key.len() as u64, |h, &u| mix(h, u64::from(u.into())))
-    }
+    /// The units as a string view.
+    fn str(t: &[Self]) -> JsStr<'_>;
 
-    /// `a == b` for two keys of the same length (at most [`CACHE_KEY_MAX`] units).
-    #[inline(always)]
-    fn same(a: &[Self], b: &[Self]) -> bool {
-        a == b
-    }
+    /// Appends the units to `out`.
+    fn push(out: &mut JsonText, t: &[Self]);
 
     /// `f` of the units as Rust text (the units are ASCII digits, `.`, `e`, `E`, `+`, `-`).
     fn number_text<R>(units: &[Self], f: impl FnOnce(&str) -> R) -> R;
@@ -94,21 +177,7 @@ fn word(t: &[u8], i: usize) -> u64 {
     u64::from_le_bytes(t[i..i + 8].try_into().expect("8 bytes"))
 }
 
-/// The 4 bytes at `i`, as [`word`] reads them.
-#[inline(always)]
-fn half(t: &[u8], i: usize) -> u64 {
-    u64::from(u32::from_le_bytes(t[i..i + 4].try_into().expect("4 bytes")))
-}
-
-/// One step of the key hash: an FxHash-style mix.
-#[inline(always)]
-fn mix(h: u64, x: u64) -> u64 {
-    (h.rotate_left(5) ^ x).wrapping_mul(0x517c_c1b7_2722_0a95)
-}
-
 impl Unit for u8 {
-    const ZERO: u8 = 0;
-
     /// 8 bytes per step (SWAR: plain u64 arithmetic). The high bit of byte k of `m` is set
     /// for byte k = `"`, = `\` or < 0x20; a false one sits only above a true one (a borrow
     /// runs up from a true one), so the lowest set bit is the first stop. Then 1 byte per
@@ -136,36 +205,14 @@ impl Unit for u8 {
         at
     }
 
-    /// The length and the first and last 8 (or 4) bytes: no loop.
     #[inline(always)]
-    fn key_hash(key: &[u8]) -> u64 {
-        let n = key.len();
-        let (a, b) = if n >= 8 {
-            (word(key, 0), word(key, n - 8))
-        } else if n >= 4 {
-            (half(key, 0), half(key, n - 4))
-        } else {
-            (key.iter().fold(0, |h, &c| h << 8 | u64::from(c)), 0)
-        };
-        mix(mix(n as u64, a), b)
+    fn str(t: &[u8]) -> JsStr<'_> {
+        JsStr::Latin1(t)
     }
 
-    /// By words: the first, middle and last 8 bytes cover a key of 8 to 24 bytes, the first
-    /// and last 4 one of 4 to 7.
     #[inline(always)]
-    fn same(a: &[u8], b: &[u8]) -> bool {
-        let n = a.len();
-        debug_assert!(n == b.len() && n <= CACHE_KEY_MAX);
-        if n >= 8 {
-            let mid = (n - 8) / 2;
-            word(a, 0) == word(b, 0)
-                && word(a, mid) == word(b, mid)
-                && word(a, n - 8) == word(b, n - 8)
-        } else if n >= 4 {
-            half(a, 0) == half(b, 0) && half(a, n - 4) == half(b, n - 4)
-        } else {
-            a == b
-        }
+    fn push(out: &mut JsonText, t: &[u8]) {
+        out.push_ascii(t);
     }
 
     fn of(v: JsStr<'_>) -> &[u8] {
@@ -186,7 +233,14 @@ impl Unit for u8 {
 }
 
 impl Unit for u16 {
-    const ZERO: u16 = 0;
+    #[inline(always)]
+    fn str(t: &[u16]) -> JsStr<'_> {
+        JsStr::Utf16(t)
+    }
+
+    fn push(out: &mut JsonText, t: &[u16]) {
+        out.push_units(t);
+    }
 
     fn of(v: JsStr<'_>) -> &[u16] {
         match v {
@@ -227,68 +281,32 @@ fn skip_ws<U: Unit>(t: &[U], mut at: usize) -> usize {
     at
 }
 
-/// The end of the JSON number at `at` and the end of its integer part (parse.rs
-/// `Parser::number`), or the position of the unit that is not one (an error there).
-fn number_end<U: Unit>(t: &[U], mut at: usize) -> Result<(usize, usize), usize> {
-    let digit = |i: usize| unit(t, i).is_some_and(|u| (0x30..=0x39).contains(&u));
-    if unit(t, at) == Some(0x2D) {
-        at += 1;
-    }
-    match unit(t, at) {
-        Some(0x30) => at += 1,
-        Some(0x31..=0x39) => {
-            while digit(at) {
-                at += 1;
+/// The JSON number at `at` if it is an integer of at most 9 digits and not -0, and its end.
+#[inline(always)]
+fn short_integer<U: Unit>(t: &[U], at: usize) -> Option<(i32, usize)> {
+    let digit = |i: usize| unit(t, i).map(|u| u.wrapping_sub(0x30)).filter(|&d| d <= 9);
+    let negative = unit(t, at) == Some(0x2D);
+    let first = at + usize::from(negative);
+    let mut n = i32::from(digit(first)?);
+    let mut i = first + 1;
+    if n == 0 {
+        // A zero has no digit after it (`01` is an error), and -0 is no integer.
+        if negative || digit(i).is_some() {
+            return None;
+        }
+    } else {
+        while let Some(d) = digit(i) {
+            if i == first + 9 {
+                return None;
             }
-        }
-        _ => return Err(at),
-    }
-    let int_end = at;
-    if unit(t, at) == Some(0x2E) {
-        at += 1;
-        if !digit(at) {
-            return Err(at);
-        }
-        while digit(at) {
-            at += 1;
+            n = n * 10 + i32::from(d);
+            i += 1;
         }
     }
-    if matches!(unit(t, at), Some(0x65 | 0x45)) {
-        at += 1;
-        if matches!(unit(t, at), Some(0x2B | 0x2D)) {
-            at += 1;
-        }
-        if !digit(at) {
-            return Err(at);
-        }
-        while digit(at) {
-            at += 1;
-        }
+    if matches!(unit(t, i), Some(0x2E | 0x65 | 0x45)) {
+        return None;
     }
-    Ok((at, int_end))
-}
-
-/// The value of the JSON number `units` (parse.rs `Parser::number`): a short integer folds
-/// exactly; a short decimal takes Clinger's fast path ([`exact_decimal`]); anything else is
-/// Rust's correctly rounded `f64` parse.
-fn number_value<U: Unit>(units: &[U], integer: bool) -> f64 {
-    if integer && units.len() <= 15 {
-        let (neg, digits) = match units.first().map(|&u| u.into()) {
-            Some(0x2D) => (true, &units[1..]),
-            _ => (false, units),
-        };
-        let n = digits
-            .iter()
-            .fold(0u64, |n, &u| n * 10 + u64::from(u.into() - 0x30)) as f64;
-        return if neg { -n } else { n };
-    }
-    if let Some(v) = exact_decimal(units) {
-        return v;
-    }
-    U::number_text(units, |t| {
-        t.parse::<f64>()
-            .expect("a JSON number is a Rust float literal")
-    })
+    Some((if negative { -n } else { n }, i))
 }
 
 /// 10^0 ..= 10^22: each one is a double exactly (5^22 < 2^53).
@@ -297,167 +315,161 @@ const POW10: [f64; 23] = [
     1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
 ];
 
-/// Clinger's fast path for the JSON number `units` (its grammar checked): with all its digits
-/// as an integer m <= 2^53 and the value m x 10^e for |e| <= 22, both m and 10^|e| are
-/// doubles exactly, so one IEEE multiply or divide gives the correctly rounded value, the
-/// value Rust's parse gives. `None` for any other number (more than 19 digits, a larger m or
-/// |e|).
-fn exact_decimal<U: Unit>(units: &[U]) -> Option<f64> {
-    let u = |i: usize| units.get(i).map(|&x| x.into());
-    let digit = |i: usize| {
-        u(i).filter(|c| (0x30..=0x39).contains(c))
-            .map(|c| u64::from(c - 0x30))
+/// The JSON number at `at` and its end (parse.rs `Parser::number`), or the position of the unit that
+/// is an error.
+///
+/// Clinger's fast path: with all its digits as an integer m <= 2^53 and the value m x 10^e for
+/// |e| <= 22, both m and 10^|e| are doubles exactly, so one IEEE multiply or divide gives the
+/// correctly rounded value. Any other number (more than 19 digits, a larger m or |e|) is Rust's
+/// correctly rounded `f64` parse.
+#[inline(never)]
+fn number<U: Unit>(t: &[U], at: usize) -> Result<(f64, usize), usize> {
+    let digit = |i: usize| unit(t, i).map(|u| u.wrapping_sub(0x30)).filter(|&d| d <= 9);
+    let start = at;
+    let negative = unit(t, at) == Some(0x2D);
+    let mut at = at + usize::from(negative);
+    // The digits without the point: m wraps past 19 digits, and then nobody reads it.
+    let mut m = match digit(at) {
+        Some(d) => u64::from(d),
+        None => return Err(at),
     };
-    let mut i = 0;
-    let neg = u(0) == Some(0x2D);
-    if neg {
-        i = 1;
-    }
-    // At most 19 digits: m < 10^19 < 2^64.
-    let (mut m, mut digits, mut e) = (0u64, 0u32, 0i32);
-    while let Some(d) = digit(i) {
-        if digits == 19 {
-            return None;
-        }
-        m = m * 10 + d;
-        digits += 1;
-        i += 1;
-    }
-    if u(i) == Some(0x2E) {
-        i += 1;
-        while let Some(d) = digit(i) {
-            if digits == 19 {
-                return None;
-            }
-            m = m * 10 + d;
-            digits += 1;
-            e -= 1;
-            i += 1;
+    let first = at;
+    at += 1;
+    if m != 0 {
+        while let Some(d) = digit(at) {
+            m = m.wrapping_mul(10).wrapping_add(d.into());
+            at += 1;
         }
     }
-    if matches!(u(i), Some(0x65 | 0x45)) {
-        i += 1;
-        let sign = match u(i) {
-            Some(0x2D) => {
-                i += 1;
-                -1
+    let mut digits = at - first;
+    let mut e = 0i64;
+    if unit(t, at) == Some(0x2E) {
+        at += 1;
+        let point = at;
+        while let Some(d) = digit(at) {
+            m = m.wrapping_mul(10).wrapping_add(d.into());
+            at += 1;
+        }
+        if at == point {
+            return Err(at);
+        }
+        digits += at - point;
+        e = -((at - point) as i64);
+    }
+    if matches!(unit(t, at), Some(0x65 | 0x45)) {
+        at += 1;
+        let minus = match unit(t, at) {
+            Some(0x2D) => true,
+            Some(0x2B) => false,
+            _ => {
+                at -= 1;
+                false
             }
-            Some(0x2B) => {
-                i += 1;
-                1
-            }
-            _ => 1,
         };
-        let mut x = 0i32;
-        while let Some(d) = digit(i) {
-            if x > 1000 {
-                return None;
-            }
-            x = x * 10 + d as i32;
-            i += 1;
+        at += 1;
+        let from = at;
+        let mut x = 0i64;
+        while let Some(d) = digit(at) {
+            // Past any exponent of the fast path it stays there.
+            x = (x * 10 + i64::from(d)).min(1 << 40);
+            at += 1;
         }
-        e += sign * x;
+        if at == from {
+            return Err(at);
+        }
+        e += if minus { -x } else { x };
     }
-    debug_assert_eq!(i, units.len(), "a whole JSON number");
-    if m > 1 << 53 || !(-22..=22).contains(&e) {
-        return None;
+    if digits <= 19 && m <= 1 << 53 && (-22..=22).contains(&e) {
+        let p = POW10[e.unsigned_abs() as usize];
+        let v = if e >= 0 { m as f64 * p } else { m as f64 / p };
+        return Ok((if negative { -v } else { v }, at));
     }
-    let p = POW10[e.unsigned_abs() as usize];
-    let v = if e >= 0 { m as f64 * p } else { m as f64 / p };
-    Some(if neg { -v } else { v })
+    let v = U::number_text(&t[start..at], |t| {
+        t.parse::<f64>()
+            .expect("a JSON number is a Rust float literal")
+    });
+    Ok((v, at))
 }
 
-/// Entries of the key cache (a power of 2).
-const CACHE_SLOTS: usize = 64;
-/// The longest key the cache holds, in code units. `Unit::same` of u8 reads 3 words: they
-/// cover a key of at most 24 bytes.
-const CACHE_KEY_MAX: usize = 24;
-const _: () = assert!(CACHE_KEY_MAX <= 24 && CACHE_KEY_MAX < EMPTY as usize);
-/// The cache starts at the key after this many keys (a small text pays no cache setup).
-const CACHE_AFTER: u32 = 32;
-/// The `len` of an empty entry.
-const EMPTY: u8 = u8::MAX;
+/// The most polls that wait for the end of a scan.
+const MAX_POLLS: u32 = 256;
 
-/// The recent-key cache: per entry the units of a key, their hash, and the key's atom (in
-/// list entry `base + i`). A key goes to the entry its hash picks; a miss interns the key and
-/// replaces the entry. Its size is fixed: 64 x 24 units (1,536 bytes for u8, 3,072 for u16),
-/// 64 hashes (512 bytes) and lengths (64 bytes), and 64 list entries (512 bytes).
-struct KeyCache<U> {
-    base: usize,
-    hashes: [u64; CACHE_SLOTS],
-    lens: [u8; CACHE_SLOTS],
-    keys: [[U; CACHE_KEY_MAX]; CACHE_SLOTS],
+/// What a value that ends goes into (module docs).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// No container: the value is the one of the text.
+    Text,
+    Members,
+    Elements,
+    Object,
 }
 
-impl<U: Unit> KeyCache<U> {
-    fn new(base: usize) -> Box<KeyCache<U>> {
-        Box::new(KeyCache {
-            base,
-            hashes: [0; CACHE_SLOTS],
-            lens: [EMPTY; CACHE_SLOTS],
-            keys: [[U::ZERO; CACHE_KEY_MAX]; CACHE_SLOTS],
-        })
-    }
-
-    /// The entry of a key with hash `h`: its top bits.
-    #[inline(always)]
-    fn slot(h: u64) -> usize {
-        (h >> (64 - CACHE_SLOTS.trailing_zeros())) as usize
-    }
-}
-
-/// One open container (parse.rs `Frame` without the records).
+/// One open container.
 #[derive(Clone, Copy)]
 struct Frame {
-    /// The list entry of the container.
-    container: usize,
-    /// The list entry of the pending key of an object; [`NO_KEY`] for an array.
-    key: usize,
-    /// The next index of an array.
-    next: u32,
+    kind: Kind,
+    /// Its first entry in the values.
+    start: usize,
+    /// [`Kind::Members`]: the last key read ([`JsonNode::ROOT`]: none yet).
+    node: JsonNode,
+    /// Where the tree keeps the expected first key: of this object ([`Kind::Members`]), or of the
+    /// objects in this container (the others).
+    place: JsonNode,
 }
 
-/// [`Frame::key`] of an array.
-const NO_KEY: usize = usize::MAX;
+/// Where a scan goes on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum State {
+    /// Before a value (and whitespace).
+    Value,
+    /// After a value, which is on the stack of values.
+    Ended,
+    /// Before a key (and whitespace) in the innermost frame.
+    Key,
+}
+
+/// Why a scan stops, with the read position behind what it names.
+enum Step {
+    /// Before a value: the polls are many, or the stack of values has no room.
+    Pause,
+    /// A string with no escape, a new one: the units of this range.
+    String(usize, usize),
+    /// A string with an escape or an error: the read position is the first unit that is not plain
+    /// of the string that starts here.
+    OtherString(usize),
+    /// `{}`.
+    EmptyObject,
+    /// `[]`.
+    EmptyArray,
+    /// `}` of the innermost frame, [`Kind::Members`].
+    Members,
+    /// `]` of the innermost frame, [`Kind::Elements`].
+    Elements,
+    /// A value of the innermost frame, [`Kind::Object`] or [`Kind::Text`], is on the stack.
+    Other,
+    /// A key that is not the expected one, or an error in its place; before it.
+    Key,
+    /// The unit at the read position is an error.
+    Error,
+}
 
 /// The fast parse of one text.
-struct Fast<'s, 'l, U: Unit> {
+struct Fast<'s, U: Unit> {
     text: Local<'s, FlatStr>,
-    len: usize,
     at: usize,
-    /// The innermost ScratchList while the parse runs (no JS runs), so it can push.
-    list: &'l ScratchList<'s>,
-    /// The open containers, innermost last.
+    /// The polls of the values since the last one.
+    polls: u32,
+    /// The innermost open container.
+    top: Frame,
+    /// The containers around it, innermost last.
     frames: Vec<Frame>,
-    /// The first of the 2 list entries of each depth reached so far.
-    depths: Vec<usize>,
-    /// Keys seen before the cache starts.
-    keys_seen: u32,
-    cache: Option<Box<KeyCache<U>>>,
+    values: JsonValues<'s>,
+    objects: JsonObjects<'s>,
+    units: core::marker::PhantomData<U>,
 }
 
-impl<'s, 'l, U: Unit> Fast<'s, 'l, U> {
-    fn new(text: Local<'s, FlatStr>, len: usize, list: &'l ScratchList<'s>) -> Self {
-        Fast {
-            text,
-            len,
-            at: 0,
-            list,
-            frames: Vec::new(),
-            depths: Vec::new(),
-            keys_seen: 0,
-            cache: None,
-        }
-    }
-
-    /// The unit at the read position.
-    #[inline(always)]
-    fn peek(&self, cx: &Cx<'s>) -> Option<u16> {
-        unit(view::<U>(cx, self.text), self.at)
-    }
-
+impl<'s, U: Unit> Fast<'s, U> {
     /// Skips whitespace; the unit there.
-    #[inline(always)]
     fn ws_peek(&mut self, cx: &Cx<'s>) -> Option<u16> {
         let t = view::<U>(cx, self.text);
         self.at = skip_ws(t, self.at);
@@ -465,250 +477,331 @@ impl<'s, 'l, U: Unit> Fast<'s, 'l, U> {
     }
 
     /// The SyntaxError at the read position (parse.rs `Parser::error`).
+    #[cold]
     fn error(&self, cx: &mut Cx<'s>) -> Throw {
-        let u = self.peek(cx);
+        let u = unit(view::<U>(cx, self.text), self.at);
         unexpected(cx, u, self.at)
     }
 
-    /// Opens `container` at the next depth, with its first key (an object) or none (an
-    /// array). Its 2 list entries are pushed at the first use of the depth.
-    fn open(&mut self, container: Local<'s>, key: Option<Local<'s>>) {
-        let d = self.frames.len();
-        if d == self.depths.len() {
-            let i = self.list.push(Local::undefined());
-            self.list.push(Local::undefined());
-            self.depths.push(i);
-        }
-        let i = self.depths[d];
-        self.list.set(i, container);
-        let key = match key {
-            Some(k) => {
-                self.list.set(i + 1, k);
-                i + 1
-            }
-            None => NO_KEY,
+    /// Opens a container of `kind` in the present one.
+    #[inline(always)]
+    fn open(&mut self, kind: Kind) {
+        let place = match self.top.kind {
+            // A value of the member `node`.
+            Kind::Members => self.top.node,
+            Kind::Text | Kind::Elements | Kind::Object => self.top.place,
         };
-        self.frames.push(Frame {
-            container: i,
-            key,
-            next: 0,
-        });
+        self.frames.push(self.top);
+        self.top = Frame {
+            kind,
+            start: self.values.len(),
+            node: JsonNode::ROOT,
+            place,
+        };
+    }
+
+    /// The container closed.
+    #[inline(always)]
+    fn close(&mut self) {
+        self.top = self.frames.pop().expect("a container in a container");
     }
 
     /// Parses the whole text: one JSON value with optional whitespace around it (parse.rs
     /// `Parser::run` without the records).
     fn run(&mut self, cx: &mut Cx<'s>) -> JsResult<Local<'s>> {
-        'value: loop {
-            cx.poll_interrupt()?;
-            // A value starts here.
-            let mut value: Local<'s> = match self.ws_peek(cx) {
-                Some(0x7B) => {
-                    // `{`: an object; `}` or the first key follows.
-                    self.at += 1;
-                    let o = cx.new_object();
-                    if self.ws_peek(cx) == Some(0x7D) {
-                        self.at += 1;
-                        o.value()
-                    } else {
-                        // GC points in `key`: `o` lives in this Rust local (H20 R1).
-                        let key = self.key(cx)?;
-                        self.open(o.value(), Some(key));
-                        continue 'value;
-                    }
+        let mut state = State::Value;
+        loop {
+            let step = self.scan(cx, state);
+            // The polls of the values up to here, before an error or the end.
+            cx.poll_interrupts(core::mem::take(&mut self.polls))?;
+            // Each arm but the last ones leaves the value that ended on the stack. GC points: the
+            // values are on the native stack.
+            match step {
+                Step::Members => {
+                    let node = self.top.node;
+                    let o = cx.json_object(&mut self.objects, node, &mut self.values)?;
+                    self.values.push(o);
+                    self.close();
                 }
-                Some(0x5B) => {
-                    // `[`: an array; `]` or the first element follows.
-                    self.at += 1;
-                    let a = cx.new_array();
-                    if self.ws_peek(cx) == Some(0x5D) {
-                        self.at += 1;
-                        a.value()
-                    } else {
-                        self.open(a.value(), None);
-                        continue 'value;
-                    }
+                Step::String(start, end) => {
+                    let s = cx.json_string(self.text, start, end);
+                    self.values.push(s);
                 }
-                Some(0x22) => self.string(cx)?.value(),
-                Some(0x2D | 0x30..=0x39) => Local::number(self.number(cx)?),
-                Some(0x74) => self.literal(cx, b"true", Local::boolean(true))?,
-                Some(0x66) => self.literal(cx, b"false", Local::boolean(false))?,
-                Some(0x6E) => self.literal(cx, b"null", Local::null())?,
-                _ => return Err(self.error(cx)),
-            };
-            // The value ends here: the open containers take it, innermost first, while they
-            // close.
-            loop {
-                let Some(&frame) = self.frames.last() else {
-                    self.ws_peek(cx);
-                    if self.at != self.len {
+                Step::Elements => {
+                    let count = self.values.len() - self.top.start;
+                    let a = cx.json_array(&mut self.objects, &mut self.values, count)?;
+                    self.values.push(a);
+                    self.close();
+                }
+                Step::EmptyArray => {
+                    let a = cx.json_array(&mut self.objects, &mut self.values, 0)?;
+                    self.values.push(a);
+                }
+                Step::EmptyObject => {
+                    let o = cx.json_object(&mut self.objects, JsonNode::ROOT, &mut self.values)?;
+                    self.values.push(o);
+                }
+                Step::OtherString(start) => {
+                    let s = self.other_string(cx, start)?;
+                    self.values.push(s);
+                }
+                Step::Key => {
+                    self.other_key(cx)?;
+                    state = State::Value;
+                    continue;
+                }
+                Step::Pause => {
+                    cx.json_spill(&mut self.values);
+                    state = State::Value;
+                    continue;
+                }
+                Step::Other if self.top.kind == Kind::Text => {
+                    if self.ws_peek(cx).is_some() {
                         return Err(self.error(cx));
                     }
-                    return Ok(value);
-                };
-                let container = self
-                    .list
-                    .get(frame.container)
-                    .as_object()
-                    .expect("open containers are objects");
-                if frame.key == NO_KEY {
-                    // An array element: CreateDataPropertyOrThrow(A, ! ToString(𝔽(i)), v).
-                    append_element(cx, container, u64::from(frame.next), value)?;
-                    self.frames.last_mut().expect("open").next += 1;
+                    return Ok(self.values.pop());
+                }
+                Step::Other => {
+                    self.member(cx)?;
                     match self.ws_peek(cx) {
                         Some(0x2C) => {
                             self.at += 1;
-                            continue 'value;
-                        }
-                        Some(0x5D) => self.at += 1,
-                        _ => return Err(self.error(cx)),
-                    }
-                } else {
-                    // An object member: CreateDataProperty (`__proto__` is an ordinary key).
-                    // The key is an atom, so `intern` gives it back with no allocation.
-                    let k = self
-                        .list
-                        .get(frame.key)
-                        .as_string()
-                        .expect("a member key is a string");
-                    let k = cx.intern(k);
-                    if !cx.json_member(container, k, value) {
-                        cx.create_data_property_or_throw(container, k, value)?;
-                    }
-                    match self.ws_peek(cx) {
-                        Some(0x2C) => {
-                            self.at += 1;
-                            let key = self.key(cx)?;
-                            self.list.set(frame.key, key);
-                            continue 'value;
+                            self.ws_peek(cx);
+                            self.other_key(cx)?;
+                            state = State::Value;
+                            continue;
                         }
                         Some(0x7D) => self.at += 1,
                         _ => return Err(self.error(cx)),
                     }
+                    // The object stays on the stack, its key goes.
+                    self.values.pop();
+                    self.close();
                 }
-                // The container closed: it is the value for the next one out.
-                value = container.value();
-                self.frames.pop();
+                Step::Error => return Err(self.error(cx)),
+            }
+            state = State::Ended;
+        }
+    }
+
+    /// Reads the text from the read position on until something needs the Cx (module docs).
+    #[inline(never)]
+    fn scan(&mut self, cx: &Cx<'s>, mut state: State) -> Step {
+        let t = view::<U>(cx, self.text);
+        let mut at = self.at;
+        // Each way out writes the read position back.
+        macro_rules! stop {
+            ($step:expr) => {{
+                self.at = at;
+                return $step;
+            }};
+        }
+        loop {
+            if state == State::Value {
+                if self.polls == MAX_POLLS || !self.values.has_room(1) {
+                    stop!(Step::Pause);
+                }
+                self.polls += 1;
+                at = skip_ws(t, at);
+                let value: Local<'s> = match unit(t, at) {
+                    Some(0x22) => {
+                        let start = at + 1;
+                        at = U::plain_end(t, start);
+                        if unit(t, at) != Some(0x22) {
+                            stop!(Step::OtherString(start));
+                        }
+                        let run = U::str(&t[start..at]);
+                        let end = at;
+                        at += 1;
+                        match cx.json_known_string(run) {
+                            Some(s) => s.value(),
+                            None => stop!(Step::String(start, end)),
+                        }
+                    }
+                    Some(0x2D | 0x30..=0x39) => match short_integer(t, at) {
+                        Some((n, end)) => {
+                            at = end;
+                            Local::int32(n)
+                        }
+                        None => match number(t, at) {
+                            Ok((n, end)) => {
+                                at = end;
+                                Local::number(n)
+                            }
+                            Err(place) => {
+                                at = place;
+                                stop!(Step::Error);
+                            }
+                        },
+                    },
+                    Some(0x7B) => {
+                        // `{`: an object; `}` or the first key follows.
+                        at = skip_ws(t, at + 1);
+                        if unit(t, at) == Some(0x7D) {
+                            at += 1;
+                            stop!(Step::EmptyObject);
+                        }
+                        self.open(Kind::Members);
+                        state = State::Key;
+                        continue;
+                    }
+                    Some(0x5B) => {
+                        // `[`: an array; `]` or the first element follows.
+                        at = skip_ws(t, at + 1);
+                        if unit(t, at) == Some(0x5D) {
+                            at += 1;
+                            stop!(Step::EmptyArray);
+                        }
+                        self.open(Kind::Elements);
+                        continue;
+                    }
+                    Some(u) => {
+                        let Some((word, v)) = literal(u) else {
+                            stop!(Step::Error);
+                        };
+                        for &b in word {
+                            if unit(t, at) != Some(u16::from(b)) {
+                                stop!(Step::Error);
+                            }
+                            at += 1;
+                        }
+                        v
+                    }
+                    None => stop!(Step::Error),
+                };
+                self.values.push(value);
+                state = State::Ended;
+            }
+            if state == State::Ended {
+                // The innermost container takes the value.
+                if matches!(self.top.kind, Kind::Object | Kind::Text) {
+                    stop!(Step::Other);
+                }
+                at = skip_ws(t, at);
+                let members = self.top.kind == Kind::Members;
+                match unit(t, at) {
+                    Some(0x2C) => {
+                        at += 1;
+                        if !members {
+                            state = State::Value;
+                            continue;
+                        }
+                    }
+                    Some(0x7D) if members => {
+                        at += 1;
+                        stop!(Step::Members);
+                    }
+                    Some(0x5D) if !members => {
+                        at += 1;
+                        stop!(Step::Elements);
+                    }
+                    _ => stop!(Step::Error),
+                }
+            }
+            // Whitespace, then a member name and its `:` (parse.rs `Parser::key`), of a frame
+            // `Members`: the expected key and `:`, or the caller looks at it.
+            at = skip_ws(t, at);
+            if unit(t, at) != Some(0x22) {
+                stop!(Step::Error);
+            }
+            let seen = if self.top.node == JsonNode::ROOT {
+                self.objects.first_key(self.top.place, U::str(t), at + 1)
+            } else {
+                self.objects.next_key(self.top.node, U::str(t), at + 1)
+            };
+            match seen {
+                Some((node, end)) if unit(t, end) == Some(0x3A) => {
+                    self.top.node = node;
+                    at = end + 1;
+                    state = State::Value;
+                }
+                _ => stop!(Step::Key),
             }
         }
     }
 
-    /// Whitespace, then a member name and its `:` (parse.rs: `skip_ws`, then `Parser::key`):
-    /// the key, an atom.
-    fn key(&mut self, cx: &mut Cx<'s>) -> JsResult<Local<'s>> {
+    /// CreateDataProperty of the last value under the pending key of the innermost frame,
+    /// [`Kind::Object`] (`__proto__` is an ordinary key); the value leaves the stack.
+    fn member(&mut self, cx: &mut Cx<'s>) -> JsResult<()> {
+        let value = self.values.pop();
+        let o = self.values.last(1).as_object().expect("an open object");
+        // The key is an atom, so `intern` gives it back with no allocation.
+        let k = self.values.last(0).as_string();
+        let k = cx.intern(k.expect("a member key is a string"));
+        if !cx.json_member(o, k, value) {
+            cx.create_data_property_or_throw(o, k, value)?;
+        }
+        Ok(())
+    }
+
+    /// A member name at the read position (after whitespace) and its `:` (parse.rs `Parser::key`):
+    /// the key of the next member of the innermost frame.
+    #[inline(never)]
+    fn other_key(&mut self, cx: &mut Cx<'s>) -> JsResult<()> {
         let t = view::<U>(cx, self.text);
-        self.at = skip_ws(t, self.at);
         if unit(t, self.at) != Some(0x22) {
             return Err(self.error(cx));
         }
-        let start = self.at + 1;
+        let (start, members) = (self.at + 1, self.top.kind == Kind::Members);
         let end = U::plain_end(t, start);
-        if unit(t, end) != Some(0x22) {
+        let key: Local<'s, JsKey> = if unit(t, end) == Some(0x22) {
+            self.at = skip_ws(t, end + 1);
+            if unit(t, self.at) != Some(0x3A) {
+                return Err(self.error(cx));
+            }
+            self.at += 1;
+            if members {
+                let text = U::str(&t[start..end]);
+                let (from, place) = (self.top.node, self.top.place);
+                if let Some(node) = self.objects.find_key(from, place, text) {
+                    self.top.node = node;
+                    return Ok(());
+                }
+            }
+            cx.json_key(self.text, start, end)
+        } else {
             // An escape (or an error): the string's own steps, then `:`.
-            let s = self.string(cx)?;
+            self.at = end;
+            let s = self.other_string(cx, start)?;
             if self.ws_peek(cx) != Some(0x3A) {
                 return Err(self.error(cx));
             }
             self.at += 1;
-            return Ok(cx.intern(s).into());
-        }
-        self.at = skip_ws(t, end + 1);
-        if unit(t, self.at) != Some(0x3A) {
-            return Err(self.error(cx));
-        }
-        self.at += 1;
-        Ok(self.intern(cx, start, end))
-    }
-
-    /// The atom of the units `start..end` of the text (a key with no escape): from the key
-    /// cache, or `Cx::json_key`.
-    fn intern(&mut self, cx: &mut Cx<'s>, start: usize, end: usize) -> Local<'s> {
-        let n = end - start;
-        if self.cache.is_none() {
-            self.keys_seen += 1;
-            if self.keys_seen > CACHE_AFTER {
-                let base = self.list.len();
-                for _ in 0..CACHE_SLOTS {
-                    self.list.push(Local::undefined());
-                }
-                self.cache = Some(KeyCache::new(base));
-            }
-        }
-        let Some(c) = self.cache.as_deref_mut().filter(|_| n <= CACHE_KEY_MAX) else {
-            return cx.json_key(self.text, start, end).into();
+            cx.intern(s)
         };
-        let key = &view::<U>(cx, self.text)[start..end];
-        let h = U::key_hash(key);
-        let i = KeyCache::<U>::slot(h);
-        if c.hashes[i] == h && usize::from(c.lens[i]) == n && U::same(&c.keys[i][..n], key) {
-            return self.list.get(c.base + i);
+        if !members {
+            self.values.set_last(key.value());
+            return Ok(());
         }
-        let k: Local<'s, JsKey> = cx.json_key(self.text, start, end);
-        c.keys[i][..n].copy_from_slice(&view::<U>(cx, self.text)[start..end]);
-        c.hashes[i] = h;
-        c.lens[i] = n as u8;
-        self.list.set(c.base + i, k);
-        k.into()
+        let (from, place) = (self.top.node, self.top.place);
+        if let Some(node) = cx.json_add_key(&mut self.objects, from, place, key) {
+            self.top.node = node;
+            return Ok(());
+        }
+        // The members so far, then one by one. GC points: `key` and `o` live in Rust locals.
+        let o = cx.json_object(&mut self.objects, from, &mut self.values)?;
+        if !self.values.has_room(2) {
+            cx.json_spill(&mut self.values);
+        }
+        self.values.push(o);
+        self.values.push(key.value());
+        self.top.kind = Kind::Object;
+        Ok(())
     }
 
-    /// `true`, `false` or `null` (parse.rs `Parser::literal`).
-    fn literal(&mut self, cx: &mut Cx<'s>, word: &[u8], v: Local<'s>) -> JsResult<Local<'s>> {
+    /// The rest of a JSON string (parse.rs `Parser::string`) that starts at `start`, from the read
+    /// position on: the first unit that is not plain.
+    #[inline(never)]
+    fn other_string(&mut self, cx: &mut Cx<'s>, start: usize) -> JsResult<Local<'s, JsString>> {
         let t = view::<U>(cx, self.text);
-        for &b in word {
-            if unit(t, self.at) != Some(u16::from(b)) {
-                return Err(self.error(cx));
-            }
-            self.at += 1;
-        }
-        Ok(v)
-    }
-
-    /// A JSON number (parse.rs `Parser::number`).
-    fn number(&mut self, cx: &mut Cx<'s>) -> JsResult<f64> {
-        let t = view::<U>(cx, self.text);
-        let start = self.at;
-        match number_end(t, start) {
-            Ok((end, int_end)) => {
-                self.at = end;
-                Ok(number_value(&t[start..end], end == int_end))
-            }
-            Err(at) => {
-                self.at = at;
-                Err(self.error(cx))
-            }
-        }
-    }
-
-    /// A JSON string at `"` (parse.rs `Parser::string`): a copy of the text range, or with an
-    /// escape the decoded units.
-    fn string(&mut self, cx: &mut Cx<'s>) -> JsResult<Local<'s, JsString>> {
-        self.at += 1;
-        let start = self.at;
-        let t = view::<U>(cx, self.text);
-        let end = U::plain_end(t, start);
-        match unit(t, end) {
-            Some(0x22) => {
-                self.at = end + 1;
-                return Ok(cx.json_string(self.text, start, end));
-            }
-            None => {
-                self.at = end;
-                return Err(unterminated(cx, end));
-            }
-            Some(0x5C) => {}
-            Some(_) => {
-                self.at = end;
-                return Err(bad_control(cx, end));
-            }
-        }
-        // An escape at `end`.
-        let mut out: Vec<u16> = t[start..end].iter().map(|&u| u.into()).collect();
-        self.at = end;
+        let mut out = JsonText::new();
+        U::push(&mut out, &t[start..self.at]);
         loop {
             match unit(t, self.at) {
                 None => return Err(unterminated(cx, self.at)),
                 Some(0x22) => {
                     self.at += 1;
-                    return cx.new_string_utf16(&out);
+                    return cx.json_text_finish(out);
                 }
                 Some(0x5C) => {
                     self.at += 1;
@@ -739,12 +832,17 @@ impl<'s, 'l, U: Unit> Fast<'s, 'l, U> {
                         _ => return Err(bad_escape(cx, self.at)),
                     };
                     self.at += 1;
-                    out.push(u);
+                    match u8::try_from(u) {
+                        Ok(b) => out.push_ascii(&[b]),
+                        Err(_) => out.push_units(&[u]),
+                    }
                 }
                 Some(u) if u < 0x20 => return Err(bad_control(cx, self.at)),
-                Some(u) => {
-                    self.at += 1;
-                    out.push(u);
+                Some(_) => {
+                    // The plain run up to the next unit that is not.
+                    let end = U::plain_end(t, self.at);
+                    U::push(&mut out, &t[self.at..end]);
+                    self.at = end;
                 }
             }
         }

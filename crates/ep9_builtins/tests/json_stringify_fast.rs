@@ -55,6 +55,7 @@ type Extra = (
     bool,
 );
 
+/// The last three have node v24.22.1's lines.
 const EXTRA: &[Extra] = &[
     (
         "objects and arrays of a second realm",
@@ -84,6 +85,23 @@ print(g.JSON.stringify(v) === j(v), g.JSON.stringify(w) === j(w));
         &["json-members", "json-key-text", "json-no-tojson"],
         true,
         false,
+    ),
+    (
+        // JSON.parse keeps its keys and shapes for the next text (ep9_vm `abi/json_object.rs`): a
+        // text of another realm must not take them.
+        "one text parsed by two realms in turn",
+        r#"
+var g = createRealm(), t = '{"a":1,"b":[{"a":2},{"a":"x"}],"c":{}}', out = [];
+for (var i = 0; i < 6; i++) {
+  var r = i % 2 ? g : globalThis, v = r.JSON.parse(t), P = Object.getPrototypeOf;
+  out.push(P(v) === r.Object.prototype, P(v.b) === r.Array.prototype, P(v.b[1]) === r.Object.prototype, P(v.c) === r.Object.prototype, j(v) === t);
+}
+print(out.length, out.every(Boolean));
+"#,
+        &["30 true"],
+        &["json-parse"],
+        true,
+        true,
     ),
     (
         "the messages of the errors",
@@ -147,6 +165,120 @@ print(j(v)); print(j(v));
         ],
         true,
         true,
+    ),
+    (
+        // The stack of the cycle check (32 objects on the native stack, the others in a list): a value
+        // nested 1 to 70 deep in objects and arrays gives its text, a cycle back to any level is the
+        // TypeError, the same object twice side by side is none, and a stringify inside toJSON has its own
+        // stack.
+        "cycles and depths around the near stack",
+        r##"
+function nest(n, v) { for (var i = 0; i < n; i++) v = i % 3 ? { k: v, i: i } : [i, v]; return v; }
+var out = [];
+for (var n of [1, 30, 31, 32, 33, 34, 63, 64, 65, 70]) { var v = nest(n, 'x'), s = JSON.stringify(v), p = JSON.stringify(v, null, 1); out.push(s.length, p.length, JSON.stringify(JSON.parse(p)) === s); }
+print(out.join());
+var bad = 0, seen = 0;
+for (var n of [1, 5, 31, 32, 33, 34, 50]) for (var to = 0; to <= n; to += n > 5 ? 3 : 1) {
+  var leaf = { k: 1 }, v = nest(n, leaf), x = v; for (var i = 0; i < to; i++) x = Array.isArray(x) ? x[1] : x.k; leaf.back = x;
+  for (var g of [undefined, 1]) { seen++; try { JSON.stringify(v, null, g); bad++; } catch (e) { if (!(e instanceof TypeError)) bad++; } }
+}
+print(seen, bad);
+var same = { a: 1 }; print(JSON.stringify([same, same, { x: same, y: [same] }]), JSON.stringify(nest(40, [same, same])).length);
+var inner = nest(35, 'in'), outer = nest(33, { toJSON: function () { return JSON.stringify(inner) + JSON.stringify(outer2); } }), outer2 = nest(33, 2); print(JSON.stringify(outer).length, JSON.stringify(outer) === JSON.stringify(outer));
+"##,
+        &[
+            "7,12,true,303,1798,true,308,1898,true,321,2011,true,334,2127,true,339,2236,true,644,6902,true,649,7101,true,662,7313,true,711,8398,true",
+            "142 0",
+            "[{\"a\":1},{\"a\":1},{\"x\":{\"a\":1},\"y\":[{\"a\":1}]}] 415",
+            "1200 true",
+        ],
+        &["json-members", "json-no-tojson"],
+        false,
+        false,
+    ),
+    (
+        // The members and elements with a primitive value go into the text in one step; each other value
+        // takes the spec steps between them, with what its user code changes seen by the later ones:
+        // getters and toJSON that delete, add and change members and elements, undefined, functions,
+        // symbols, wrappers, holes, inherited elements, long strings, ropes and slices, a BigInt.
+        "members and elements written in one step",
+        r##"
+function make(i) { return { a: i, u: undefined, b: 'b' + i, f: function () {}, c: null, s: Symbol('x'), d: i % 2 === 0, e: i / 4, n: NaN, z: -0, w: new Number(i), t: { toJSON: function (k) { return k + i; } }, l: [i, undefined, 'x', [], {}], y: 1e21 }; }
+for (var i = 0; i < 4; i++) print(JSON.stringify(make(i)));
+for (var i = 0; i < 3; i++) print(JSON.stringify({ u: undefined, a: 1 }), JSON.stringify({ u: undefined }), JSON.stringify({ a: 1, u: undefined }), JSON.stringify([undefined, 1, function () {}, Symbol()]));
+for (var i = 0; i < 3; i++) { var o = { a: 1, get g() { delete this.b; this.c = 'late'; this.x = 'new'; return 'G'; }, b: 2, c: 3, d: 4 }; print(JSON.stringify(o), JSON.stringify(o)); }
+for (var i = 0; i < 3; i++) { var a = [1, { toJSON: function () { a.length = 3; a[2] = 'changed'; a.push('ignored?'); return 'T'; } }, 3, 4, 5, 6]; print(JSON.stringify(a), a.length); }
+for (var i = 0; i < 3; i++) { var a = [1, { toJSON: function () { a[2] = 1.5; a[3] = 'q'; return 0; } }, 3, 4]; print(JSON.stringify(a)); }
+Array.prototype[1] = 'inherited'; print(JSON.stringify([1, , 3]), JSON.stringify([1.5, , 3.5])); delete Array.prototype[1]; print(JSON.stringify([1, , 3]), JSON.stringify(new Array(3)));
+var out = []; for (var n of [0, 1, 1022, 1023, 1024, 1025, 1026, 5000]) { var s = 'a'.repeat(n); out.push(JSON.stringify([s, { k: s }, s + '"']).length, JSON.stringify({ k: s, l: ('zz' + s).slice(2), r: s + 'tail' + n, q: ('"' + s).slice(0, 5) }).length); } print(out.join());
+var rope = 'left part of it ' + make(1).b, r2 = rope + rope; print(JSON.stringify({ r: rope + r2, s: r2.slice(5, 40), u: '\u4e2d' + rope, v: '\ud800', w: 1 }), JSON.stringify(['\u4e2d', 1, 'a', '\u00e9', true, null, 2.5]));
+for (var v of [{ a: 1, b: 10n }, [1, 10n], [{ a: 1 }, { a: 10n }]]) try { print(JSON.stringify(v)); } catch (e) { print(e.name); }
+BigInt.prototype.toJSON = function () { return 'big' + this; }; print(JSON.stringify([1n, { a: 2n }])); delete BigInt.prototype.toJSON;
+String.prototype.toJSON = function () { return 'never'; }; Number.prototype.toJSON = function () { return 'never'; }; print(JSON.stringify(['s', 1, 1.5, { s: 's', n: 1 }])); delete String.prototype.toJSON; delete Number.prototype.toJSON;
+"##,
+        &[
+            "{\"a\":0,\"b\":\"b0\",\"c\":null,\"d\":true,\"e\":0,\"n\":null,\"z\":0,\"w\":0,\"t\":\"t0\",\"l\":[0,null,\"x\",[],{}],\"y\":1e+21}",
+            "{\"a\":1,\"b\":\"b1\",\"c\":null,\"d\":false,\"e\":0.25,\"n\":null,\"z\":0,\"w\":1,\"t\":\"t1\",\"l\":[1,null,\"x\",[],{}],\"y\":1e+21}",
+            "{\"a\":2,\"b\":\"b2\",\"c\":null,\"d\":true,\"e\":0.5,\"n\":null,\"z\":0,\"w\":2,\"t\":\"t2\",\"l\":[2,null,\"x\",[],{}],\"y\":1e+21}",
+            "{\"a\":3,\"b\":\"b3\",\"c\":null,\"d\":false,\"e\":0.75,\"n\":null,\"z\":0,\"w\":3,\"t\":\"t3\",\"l\":[3,null,\"x\",[],{}],\"y\":1e+21}",
+            "{\"a\":1} {} {\"a\":1} [null,1,null,null]",
+            "{\"a\":1} {} {\"a\":1} [null,1,null,null]",
+            "{\"a\":1} {} {\"a\":1} [null,1,null,null]",
+            "{\"a\":1,\"g\":\"G\",\"c\":\"late\",\"d\":4} {\"a\":1,\"g\":\"G\",\"c\":\"late\",\"d\":4,\"x\":\"new\"}",
+            "{\"a\":1,\"g\":\"G\",\"c\":\"late\",\"d\":4} {\"a\":1,\"g\":\"G\",\"c\":\"late\",\"d\":4,\"x\":\"new\"}",
+            "{\"a\":1,\"g\":\"G\",\"c\":\"late\",\"d\":4} {\"a\":1,\"g\":\"G\",\"c\":\"late\",\"d\":4,\"x\":\"new\"}",
+            "[1,\"T\",\"changed\",\"ignored?\",null,null] 4",
+            "[1,\"T\",\"changed\",\"ignored?\",null,null] 4",
+            "[1,\"T\",\"changed\",\"ignored?\",null,null] 4",
+            "[1,0,1.5,\"q\"]",
+            "[1,0,1.5,\"q\"]",
+            "[1,0,1.5,\"q\"]",
+            "[1,\"inherited\",3] [1.5,\"inherited\",3.5]",
+            "[1,null,3] [null,null,null]",
+            "18,36,21,40,3084,3109,3087,3112,3090,3115,3093,3118,3096,3121,15018,15043",
+            "{\"r\":\"left part of it b1left part of it b1left part of it b1\",\"s\":\"part of it b1left part of it b1\",\"u\":\"\u{4e2d}left part of it b1\",\"v\":\"\\ud800\",\"w\":1} [\"\u{4e2d}\",1,\"a\",\"\u{e9}\",true,null,2.5]",
+            "TypeError",
+            "TypeError",
+            "TypeError",
+            "[\"big1\",{\"a\":\"big2\"}]",
+            "[\"s\",1,1.5,{\"s\":\"s\",\"n\":1}]",
+        ],
+        &[
+            "json-members",
+            "json-quote",
+            "json-number",
+            "json-no-tojson",
+        ],
+        true,
+        false,
+    ),
+    (
+        // The buffer of a text stays for the next one: a long text then short ones, a stringify inside
+        // toJSON, a getter and a replacer (each has its own buffer), a throw in the middle, a two-byte
+        // text, an undefined result, in turn. No text has a unit of another one.
+        "the text buffer of the last call",
+        r##"
+var big = []; for (var i = 0; i < 3000; i++) big.push({ i: i, s: 'text ' + i }); var want = null, out = [];
+for (var i = 0; i < 6; i++) {
+  var s = JSON.stringify(big); if (want === null) want = s; out.push(s === want, JSON.stringify(1), JSON.stringify('a'), JSON.stringify({}), JSON.stringify(undefined), JSON.stringify([]));
+  out.push(JSON.stringify({ a: 'x', t: { toJSON: function () { return JSON.stringify({ inner: [1, 2, { toJSON: function () { return JSON.stringify('deep'); } }] }); } }, b: 'y' }));
+  try { JSON.stringify([1, 2, { get x() { throw 'S'; } }]); } catch (e) { out.push(e); }
+  out.push(JSON.stringify({ u: '\u4e2d', v: 1 }), JSON.stringify([1, 'z'], function (k, v) { return k === '1' ? JSON.stringify(['r', v]) : v; }), JSON.stringify(big.slice(0, 2), null, 1).length);
+}
+print(want.length, want.slice(0, 60)); for (var i = 0; i < 6; i++) print(out.slice(i * 11, i * 11 + 11).join(' '));
+"##,
+        &[
+            "78781 [{\"i\":0,\"s\":\"text 0\"},{\"i\":1,\"s\":\"text 1\"},{\"i\":2,\"s\":\"text ",
+            "true 1 \"a\" {}  [] {\"a\":\"x\",\"t\":\"{\\\"inner\\\":[1,2,\\\"\\\\\\\"deep\\\\\\\"\\\"]}\",\"b\":\"y\"} S {\"u\":\"\u{4e2d}\",\"v\":1} [1,\"[\\\"r\\\",\\\"z\\\"]\"] 68",
+            "true 1 \"a\" {}  [] {\"a\":\"x\",\"t\":\"{\\\"inner\\\":[1,2,\\\"\\\\\\\"deep\\\\\\\"\\\"]}\",\"b\":\"y\"} S {\"u\":\"\u{4e2d}\",\"v\":1} [1,\"[\\\"r\\\",\\\"z\\\"]\"] 68",
+            "true 1 \"a\" {}  [] {\"a\":\"x\",\"t\":\"{\\\"inner\\\":[1,2,\\\"\\\\\\\"deep\\\\\\\"\\\"]}\",\"b\":\"y\"} S {\"u\":\"\u{4e2d}\",\"v\":1} [1,\"[\\\"r\\\",\\\"z\\\"]\"] 68",
+            "true 1 \"a\" {}  [] {\"a\":\"x\",\"t\":\"{\\\"inner\\\":[1,2,\\\"\\\\\\\"deep\\\\\\\"\\\"]}\",\"b\":\"y\"} S {\"u\":\"\u{4e2d}\",\"v\":1} [1,\"[\\\"r\\\",\\\"z\\\"]\"] 68",
+            "true 1 \"a\" {}  [] {\"a\":\"x\",\"t\":\"{\\\"inner\\\":[1,2,\\\"\\\\\\\"deep\\\\\\\"\\\"]}\",\"b\":\"y\"} S {\"u\":\"\u{4e2d}\",\"v\":1} [1,\"[\\\"r\\\",\\\"z\\\"]\"] 68",
+            "true 1 \"a\" {}  [] {\"a\":\"x\",\"t\":\"{\\\"inner\\\":[1,2,\\\"\\\\\\\"deep\\\\\\\"\\\"]}\",\"b\":\"y\"} S {\"u\":\"\u{4e2d}\",\"v\":1} [1,\"[\\\"r\\\",\\\"z\\\"]\"] 68",
+        ],
+        &["json-members", "json-key-text", "json-no-tojson"],
+        true,
+        false,
     ),
 ];
 
