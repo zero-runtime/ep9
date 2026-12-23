@@ -44,6 +44,8 @@
 
 use std::fmt;
 
+use oxc_ast::ast::Program;
+
 use crate::{ByteSpan, CompileError, DepthLayer, FrontEnd, RangeError, recognize::Skipped};
 
 mod collect;
@@ -770,7 +772,24 @@ pub(crate) const SYNTHETIC: &str = "#.";
 const NONE: u32 = u32::MAX;
 
 impl ScopeAnalysis {
-    /// Nothing, in the buffers of this analysis: for the next one (`one.rs`).
+    /// The bytes of the buffers that [`ScopeAnalysis::cleared`] keeps.
+    pub(crate) fn buffer_bytes(&self) -> usize {
+        fn of<T>(buffer: &Vec<T>) -> usize {
+            buffer.capacity() * size_of::<T>()
+        }
+        self.names.text.capacity()
+            + of(&self.names.ends)
+            + of(&self.functions)
+            + of(&self.scopes)
+            + of(&self.bindings)
+            + of(&self.references)
+            + of(&self.declared_at)
+            + of(&self.implicit)
+            + of(&self.function_at)
+            + of(&self.synthetic_blocks)
+    }
+
+    /// Nothing, in the buffers of this analysis: for the next one (`buffers.rs`).
     pub(crate) fn cleared(mut self) -> Self {
         self.names.text.clear();
         self.names.ends.clear();
@@ -980,44 +999,67 @@ pub(crate) fn analyze(fe: &FrontEnd<'_>) -> Result<ScopeAnalysis, CompileError> 
 }
 
 /// [`analyze`] for eval code (a Script-goal `fe`): the root becomes a [`ScopeKind::Eval`]
-/// scope after collection, and resolution and allocation follow the module doc table. `skipped`:
-/// `fe` is of a skeleton text, and these are the facts of its blank bodies (`recognize`).
+/// scope after collection, and resolution and allocation follow the module doc table.
 ///
 /// # Errors
 ///
 /// As [`analyze`].
-pub(crate) fn analyze_eval<'a>(
-    fe: &FrontEnd<'a>,
+pub(crate) fn analyze_eval(
+    fe: &FrontEnd<'_>,
     kind: EvalKind,
-    skipped: Option<&'a Skipped<'a>>,
 ) -> Result<ScopeAnalysis, CompileError> {
-    analyze_full(fe, crate::AST_CAP, Some(kind), skipped)
+    analyze_full(fe, crate::AST_CAP, Some(kind))
 }
 
 /// [`analyze`] with a given depth cap (tests use a small one to reach layer 3).
 pub(crate) fn analyze_with_cap(fe: &FrontEnd<'_>, cap: u32) -> Result<ScopeAnalysis, CompileError> {
-    analyze_full(fe, cap, None, None)
+    analyze_full(fe, cap, None)
 }
 
 /// The scope pass for a script or module (`eval` = `None`) or for eval code.
-fn analyze_full<'a>(
-    fe: &FrontEnd<'a>,
+fn analyze_full(
+    fe: &FrontEnd<'_>,
     cap: u32,
     eval: Option<EvalKind>,
-    skipped: Option<&'a Skipped<'a>>,
 ) -> Result<ScopeAnalysis, CompileError> {
     let module = fe.opts.goal() == crate::Goal::Module;
     let ids = Some(fe.semantic.scoping());
     let buffers = ScopeAnalysis::default();
-    let mut builder = collect::Builder::new(ids, module, cap, skipped, buffers);
-    builder.collect(fe.program);
+    let builder = collect::Builder::new(ids, module, cap, None, buffers);
+    analyze_with(builder, fe.program, fe.source, eval)
+}
+
+/// [`analyze_eval`] of the skeleton `source` of an indirect eval text that the recognizer took, with
+/// the facts of its blank bodies (`recognize`). `oxc_semantic` did not run: the walk gives the nodes
+/// their ids. `buffers`: [`ScopeAnalysis::cleared`].
+///
+/// # Errors
+///
+/// As [`analyze`].
+pub(crate) fn analyze_skeleton<'a>(
+    program: &'a Program<'a>,
+    source: &str,
+    skipped: &'a Skipped<'a>,
+    buffers: ScopeAnalysis,
+) -> Result<ScopeAnalysis, CompileError> {
+    let builder = collect::Builder::new(None, false, crate::AST_CAP, Some(skipped), buffers);
+    analyze_with(builder, program, source, Some(EvalKind::Indirect))
+}
+
+fn analyze_with<'a>(
+    mut builder: collect::Builder<'a>,
+    program: &Program<'a>,
+    source: &str,
+    eval: Option<EvalKind>,
+) -> Result<ScopeAnalysis, CompileError> {
+    builder.collect(program);
     if let Some((at, stack_limit)) = builder.too_deep {
         // Review R2 F1: a stop of the layer-1 backstop is StackLimit, as in layer 2 and
         // BytecodeGen; a stop at the cap stays the layer-3 RangeError.
         let error = if stack_limit {
-            RangeError::stack_limit(fe.source, Some(at))
+            RangeError::stack_limit(source, Some(at))
         } else {
-            RangeError::too_deep(DepthLayer::Pass, fe.source, Some(at))
+            RangeError::too_deep(DepthLayer::Pass, source, Some(at))
         };
         return Err(error.into());
     }

@@ -17,7 +17,7 @@ fn script(src: &str) -> ScopeAnalysis {
 /// Indirect eval code.
 fn eval_analysis(src: &str) -> ScopeAnalysis {
     let opts = SourceOpts::script(Strictness::Sloppy);
-    with_front_end(src, opts, |fe| analyze_eval(fe, EvalKind::Indirect, None))
+    with_front_end(src, opts, |fe| analyze_eval(fe, EvalKind::Indirect))
         .unwrap_or_else(|e| panic!("{e}\n{src}"))
 }
 

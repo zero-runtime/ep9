@@ -37,7 +37,7 @@
 //! | E8 | (M7-P2 FE-SHIM; H05-Q3) `source` is shim text: the VM writes a lone surrogate of the JS string as U+FDD0 and 4 hex digits, and U+FDD0 as U+FDD0 U+FDD0 (`eval_source_text`). This function decodes it (surrogate.rs): oxc parses the text with U+FFFD for each lone surrogate, regex literals with one are checked again with escapes, and string, template and regex values get the real code units. Before M7-P2 the VM threw a not-implemented Error for such text. [2026-12-13, SHIM-TOSTRING:] [`compile_shim_script_with_completion`] (the test262 runner's `$262.evalScript` of a text with a lone surrogate) decodes its shim text the same way and compiles it as `compile_script_with_completion` does (`script_completion_job`) | The hook type stays `fn(&str, ..)` (the H20 core golden); 07-runtime.md §7 |
 //! | E9 | (M3-P4) A `#x` that only the caller's class declares (`EvalContext::private_names`) resolves `Dynamic` in the scope pass; BytecodeGen compiles it by its kind from the `EvalContext` lists (`ScopeAnalysis::caller_private`; bytecodegen/private.rs `caller_private`): a field by `LdaLookupSlot "#x"` (the key), a method or accessor by the slots of the `#x` class context (`ResolveLookupSlot` once, then `LoadLookupSlotResolved` of `#x`, the brand and `#.set-x`). Before M3-P4 it was Unsupported | No new id or opcode (ABI 5). The kind is not in the unit's slot modes (all `const`), so the scope pass adds kind marker slots to a class whose body holds a direct eval (scope/collect.rs `private_kind_markers`), and the VM reads them (ep9_bytecode `eval_context.rs`) |
 //! | E10 | (A2 PREPARSE) `on_worker` does not run 3 walks whose result it knows: the allowed set when the caller permits nothing (W1), the second layer-2 check when the bound of the new depth passes it (W2, `rewritten_depth`), the post-checks when no check can fail (W3). The job of a lazy text also parks with its parse state for the first call (keep.rs) | Speed only: the units, the errors and their order are the same. A build with debug assertions, and each test build of this crate (the corpus run of CI is one, in release), runs each walk and asserts the known result (`check_skip`) |
-//! | E11 | (H04-Q2) The lazy unit of an indirect eval text comes from its skeleton when `recognize` proves every function body of its top level valid: oxc, the scope pass and BytecodeGen then see blanks for the bodies, and the scope pass gets the names that the bodies use. Direct eval, a `Function()` text, a text with no such body, and every text that the recognizer does not take run the full path. The recognizer never reports an error. This job keeps no parse state (E10), only what the recognizer noted of each function (`recognize/kept.rs`): a first call compiles its function alone (`one.rs`), or the whole text, and layer 0 lets a text pass that the recognizer takes (`recognized`) | A bundle of 2 MB runs few of its functions, and its parse is the largest part of the eval. The checks: `recognize/tests.rs` (corpus and mutations against the full path); a test or debug build compiles each such text on the full path too (`check_skeleton_unit`) |
+//! | E11 | (H04-Q2) The lazy unit of an indirect eval text comes from its skeleton when `recognize` proves every function body of its top level valid: oxc, the scope pass and BytecodeGen then see blanks for the bodies, and the scope pass gets the names that the bodies use. `oxc_semantic` does not run on it: the recognizer takes only what the full path takes, so it has no error to find (`on_skeleton`). Direct eval, a `Function()` text, a text with no such body, and every text that the recognizer does not take run the full path. The recognizer never reports an error. This job keeps no parse state (E10), only what the recognizer noted of each function (`recognize/kept.rs`): a first call compiles its function alone (`one.rs`), or the whole text, and layer 0 lets a text pass that the recognizer takes (`recognized`) | A bundle of 2 MB runs few of its functions, and its parse is the largest part of the eval. The checks: `recognize/tests.rs` (corpus and mutations against the full path); a test or debug build compiles each such text on the full path too (`check_skeleton_unit`), and runs `oxc_semantic` on the skeleton (`check_skip`) |
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -62,7 +62,6 @@ use oxc_span::{GetSpan, SPAN, SourceType, Span};
 use crate::bytecodegen::{
     self, CodegenError, CompileOptions, EVAL_RESULT, Lazy, LazyEval, LazyMode,
 };
-use crate::keep;
 use crate::recognize::{self, Skipped};
 use crate::regex_check::{self, Literals};
 use crate::scope::{self, EvalKind, PrivateKind};
@@ -71,6 +70,7 @@ use crate::{
     AST_CAP, ByteSpan, CompileError, DepthLayer, EarlyErrors, FrontEnd, Goal, LineMap, PRESCAN_CAP,
     RangeError, RangeErrorKind, SourceOpts, Strictness, SyntaxError,
 };
+use crate::{buffers, keep};
 
 /// Compile `source` as eval code for the caller described by `ctx`.
 ///
@@ -176,10 +176,9 @@ pub(crate) fn compile_lazy_at(
         }
         _ => crate::l1::run(stack, move || {
             let lazy = lazy.map(|mode| Lazy { mode, eager: &[] });
-            let (unit, stubs) =
-                on_worker(&owned, None, &allow, &mut shim, |parsed, analysis, _| {
-                    bytecodegen::lazy_unit::generate_lazy(parsed, analysis, options, lazy)
-                })?;
+            let (unit, stubs) = on_worker(&owned, &allow, &mut shim, |parsed, analysis, _| {
+                bytecodegen::lazy_unit::generate_lazy(parsed, analysis, options, lazy)
+            })?;
             Ok((shim.finish(unit)?, stubs))
         }),
     };
@@ -258,22 +257,15 @@ fn skeleton_unit(
     // side by side as nested; for a text that the recognizer takes it does not decide
     // (`recognized`).
     let skeleton = recognize::skeleton::build(text, &facts);
-    let allow = Allow::from_context(&EvalContext::default());
     let skipped = Skipped::new(text, &facts);
-    let made = on_worker(
-        &skeleton,
-        Some(&skipped),
-        &allow,
-        &mut Shim::default(),
-        |parsed, analysis, _| {
-            let lazy = Lazy {
-                // No H-CALL: a function that function 0 calls compiles alone, or with it (L7).
-                mode: LazyMode::Force,
-                eager: &facts.eager,
-            };
-            bytecodegen::lazy_unit::generate_lazy(parsed, analysis, options, Some(lazy))
-        },
-    );
+    let made = on_skeleton(&skeleton, &skipped, |parsed, analysis| {
+        let lazy = Lazy {
+            // No H-CALL: a function that function 0 calls compiles alone, or with it (L7).
+            mode: LazyMode::Force,
+            eager: &facts.eager,
+        };
+        bytecodegen::lazy_unit::generate_lazy(parsed, analysis, options, Some(lazy))
+    });
     // One function: that unit is of the skeleton, so it is no eager unit of the text.
     let unit = made.ok().filter(|&(_, stubs)| stubs)?.0;
     check_skeleton_unit(text, options, &facts, &unit);
@@ -342,7 +334,6 @@ fn kept_job(
     move |desk| {
         on_worker(
             desk.text(),
-            None,
             &allow,
             &mut Shim::default(),
             |parsed, analysis, arena| {
@@ -468,13 +459,105 @@ impl Allow {
     }
 }
 
+/// Why [`on_skeleton`] has no unit. None of them is an error of the text: it takes the full path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NoUnit {
+    /// The thread has no room for the walks.
+    Room,
+    /// oxc found an error in the skeleton, or its stack check stopped the parse.
+    Parse,
+    /// The stack check of the completion rewrite.
+    Rewrite,
+    /// The scope pass found the skeleton too deep.
+    Scopes,
+    /// A skipped body has no function in the skeleton.
+    Bodies,
+    /// The generator has an error or a limit.
+    Code,
+}
+
+/// The most AST levels of a skeleton after [`rewrite_completion`]. The recognizer counts
+/// `STEP_HEIGHT` levels for the statement that an `if`, a loop or a `with` holds, so there is room
+/// for the block that the rewrite puts around it. The value of the last statement adds at most 4
+/// ([`rewritten_depth`]).
+const SKELETON_HEIGHT: u32 = recognize::MAX_HEIGHT + 4;
+
+/// [`on_worker`] for the skeleton `source` of a text that the recognizer took. The text has no
+/// error, so `oxc_semantic` has none to find: it does not run, and the walk of the scope pass gives
+/// the nodes their ids (as in `one.rs`, F6). Debug builds run it (`check_skip`).
+///
+/// It runs with a stack limit ([`crate::l1::LimitScope::small`]). What stops each walk there:
+///
+/// | Walk | Its stop |
+/// |---|---|
+/// | oxc_parser | the stack check of layer 1 at each recursion |
+/// | the regex parser | does not run: the recognizer has read the literals ([`Literals::Checked`]) |
+/// | [`rewrite_completion`], the scope pass, BytecodeGen | their own backstops (l1.rs) |
+/// | the walks of `check_skip` | none, so they start only with the room for [`SKELETON_HEIGHT`] levels |
+/// | the end of the AST | no walk: its nodes have no drop code |
+fn on_skeleton<R>(
+    source: &str,
+    skipped: &Skipped<'_>,
+    codegen: impl FnOnce(bytecodegen::Parsed<'_>, &scope::ScopeAnalysis) -> Result<R, CodegenError>,
+) -> Result<R, NoUnit> {
+    // The recognizer bounds the height of the AST (R6), far below the caps of the full path.
+    if !crate::l1::passes_fit(SKELETON_HEIGHT) {
+        return Err(NoUnit::Room);
+    }
+    const { assert!(!std::mem::needs_drop::<Program<'static>>()) };
+    buffers::with(source.len(), |allocator, kept| {
+        let script = SourceType::script();
+        let mut parsed = regex_check::parse_with(allocator, source, script, Literals::Checked)
+            .map_err(|_| NoUnit::Parse)?;
+        if parsed.fatal_error || parsed.diagnostics.has_errors() {
+            return Err(NoUnit::Parse);
+        }
+        #[cfg(test)]
+        let _limit = no_stack_at(NoUnit::Rewrite);
+        if !rewrite_completion(&AstBuilder::new(allocator), &mut parsed.program) {
+            return Err(NoUnit::Rewrite);
+        }
+        let program = &parsed.program;
+        check_skip(|| {
+            let built = SemanticBuilder::new_compiler().build(program);
+            !built.diagnostics.has_errors()
+                && !PrivateNode::any(program)
+                && crate::check_depth_of(program, source).is_ok_and(|d| d <= SKELETON_HEIGHT)
+        });
+        #[cfg(test)]
+        let _limit = no_stack_at(NoUnit::Scopes);
+        let analysis = scope::analyze_skeleton(program, source, skipped, std::mem::take(kept))
+            .map_err(|_| NoUnit::Scopes)?;
+        if !skipped.all_taken() {
+            return Err(NoUnit::Bodies);
+        }
+        let parsed = bytecodegen::Parsed {
+            source: skipped.text,
+            opts: SourceOpts::script(Strictness::Sloppy),
+            program,
+        };
+        let made = codegen(parsed, &analysis).map_err(|_| NoUnit::Code);
+        *kept = analysis;
+        made
+    })
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// The step of [`on_skeleton`] that has no stack. A text that the recognizer takes stops at none
+    /// of these checks.
+    static NO_STACK_AT: std::cell::Cell<Option<NoUnit>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn no_stack_at(step: NoUnit) -> Option<crate::l1::LimitScope> {
+    (NO_STACK_AT.get() == Some(step)).then(|| crate::l1::LimitScope::room(0))
+}
+
 /// Everything after the pre-scan, on the front-end worker: the checks and the scope pass,
-/// then `codegen`, which also gets the arena of the AST. With `skipped`, `source` is a skeleton
-/// text and the unit is of `skipped.text`; an error is then no error of the text. The recognizer
-/// has checked its regex literals.
+/// then `codegen`, which also gets the arena of the AST.
 fn on_worker<R>(
     source: &str,
-    skipped: Option<&Skipped<'_>>,
     allow: &Allow,
     shim: &mut Shim,
     codegen: impl FnOnce(
@@ -486,12 +569,7 @@ fn on_worker<R>(
     let allocator = Allocator::default();
     // As crate::parse: oxc_parser, then the regex literal check (regex_check::parse). A
     // layer-1 stop is read before the diagnostics.
-    let literals = match skipped {
-        Some(_) => Literals::Checked,
-        None => Literals::Unknown,
-    };
-    let parsed = regex_check::parse_with(&allocator, source, SourceType::script(), literals);
-    let mut parsed = match parsed {
+    let mut parsed = match regex_check::parse(&allocator, source, SourceType::script()) {
         Ok(parsed) => parsed,
         Err(stopped) => return Err(stopped.into_error(source).into()),
     };
@@ -503,7 +581,7 @@ fn on_worker<R>(
     }
     // Layer 2 before any walk of the AST (the walks below recurse), and the run-time budget
     // check of layer 1 (the oxc walks below have no backstop).
-    let depth = match known_depth(&parsed.program, source, skipped.is_some()) {
+    let depth = match crate::check_depth_of(&parsed.program, source) {
         Ok(depth) => depth,
         Err(_) if has_parse_errors => return Err(syntax(source, parsed.diagnostics.errors())),
         Err(range) => return Err(CompileError::Range(range).into()),
@@ -588,34 +666,18 @@ fn on_worker<R>(
             semantic: &built.semantic,
         };
         debug_assert_eq!(fe.opts.goal(), Goal::Script);
-        scope::analyze_eval(&fe, kind, skipped)?
+        scope::analyze_eval(&fe, kind)?
     };
-    if skipped.is_some_and(|s| !s.all_taken()) {
-        return Err(CodegenError::Internal(
-            "a skipped body with no function in the skeleton".into(),
-        ));
-    }
     // `oxc_semantic` (~10-15 MiB on a 1 MB bundle) is read only by the scope pass.
     // Drop it before codegen and before `desk.park` to cut peak RSS and kept memory.
     drop(built);
     analysis.set_caller_private(allow.caller_private());
     let parsed = bytecodegen::Parsed {
-        source: skipped.map_or(source, |s| s.text),
+        source,
         opts,
         program: &program,
     };
     codegen(parsed, &analysis, &allocator)
-}
-
-/// The depth of the AST, or an upper bound of it: the recognizer gives the bound of a skeleton
-/// text (`recognize` R6), and no walk is needed.
-fn known_depth(program: &Program<'_>, source: &str, skeleton: bool) -> Result<u32, RangeError> {
-    let bound = recognize::MAX_HEIGHT;
-    if !skeleton || !crate::l1::passes_fit(bound) {
-        return crate::check_depth_of(program, source);
-    }
-    debug_assert!(crate::check_depth_of(program, source).is_ok_and(|depth| depth <= bound));
-    Ok(bound)
 }
 
 /// Layer 1: the backstop of `rewrite_completion` stopped the walk.
@@ -1426,13 +1488,9 @@ pub(crate) fn analyzed<R>(
         return Err(too_deep(DepthLayer::PreScan, source, estimate.at));
     }
     let allow = Allow::from_context(&EvalContext::default());
-    on_worker(
-        source,
-        None,
-        &allow,
-        &mut Shim::default(),
-        |parsed, sa, _| Ok(f(parsed, sa)),
-    )
+    on_worker(source, &allow, &mut Shim::default(), |parsed, sa, _| {
+        Ok(f(parsed, sa))
+    })
 }
 
 /// Test only, the T-PASS columns of `probe::measure_forms`: the 4 walks of the eval path after
@@ -1509,7 +1567,7 @@ mod tests {
         let allow = Allow::from_context(ctx);
         let owned = src.to_owned();
         let r = crate::worker::run(crate::stack::WORKER_STACK_BYTES, move || {
-            on_worker(&owned, None, &allow, &mut Shim::default(), |_, _, _| Ok(()))
+            on_worker(&owned, &allow, &mut Shim::default(), |_, _, _| Ok(()))
         })
         .expect("a worker");
         match r {
@@ -2393,5 +2451,176 @@ mod tests {
                 assert_eq!(word, want, "{n} {lazy:?}: {before} -> {after}");
             }
         }
+    }
+
+    /// The lazy unit of `text` from its skeleton, on this thread. `None`: the full path.
+    fn from_skeleton(text: &str) -> Option<VerifiedUnit> {
+        let made = skeleton_unit(text, CompileOptions::default(), LazyMode::Force);
+        made.map(|(unit, _)| unit)
+    }
+
+    /// Texts whose skeletons use each buffer of the scope pass.
+    fn skeleton_texts() -> Vec<String> {
+        let many = |n: usize| {
+            let part = |i| format!("var v{i} = w{i}; function f{i}(a) {{ return a + v{i}; }}\n");
+            (0..n).map(part).collect::<String>()
+        };
+        let mut texts: Vec<String> = [
+            "function f() { return 1; }",
+            "'use strict'; let a = 1; function f() { return a; } f",
+            "var o = { m() { return super.x; }, get g() { return this; } }; o",
+            "class C { constructor() { this.a = 1; } m() { return C; } } class D extends C {}",
+            "for (let i = 0; i < 3; i++) { fs.push(function () { return i; }); }",
+            "try { a; } catch ({ b }) { c = function () { return b; }; } finally { d }",
+            "if (a) 1; else (() => { function g() { return this; } return g; })()",
+            "l: while (a) { switch (b) { case 1: let c = () => function () { return c; }; } }",
+        ]
+        .map(String::from)
+        .into();
+        texts.extend([many(3), many(300), many(3)]);
+        texts
+    }
+
+    /// The buffers that a thread keeps do not change a unit: each text gives the unit that it has on
+    /// a new thread, in each order, and after each kind of job that stops.
+    #[test]
+    fn a_thread_that_keeps_buffers_makes_the_units_of_a_new_thread() {
+        let texts = skeleton_texts();
+        let new = |text: &String| on_big_stack(|| from_skeleton(text));
+        let want: Vec<_> = texts.iter().map(new).collect();
+        for (text, want) in texts.iter().zip(&want) {
+            assert!(want.is_some(), "the recognizer does not take {text}");
+        }
+        on_big_stack(|| {
+            let facts = recognize::recognize("1").expect("valid");
+            let skipped = || Skipped::new("1", &facts);
+            let between: [&dyn Fn(); 4] = [
+                &|| (),
+                &|| assert!(from_skeleton("function f() { return }}").is_none()),
+                &|| {
+                    let made = on_skeleton("(", &skipped(), |_, _| Ok(()));
+                    assert_eq!(made, Err(NoUnit::Parse));
+                },
+                &|| {
+                    let stop = |_: bytecodegen::Parsed<'_>, _: &scope::ScopeAnalysis| {
+                        std::panic::resume_unwind(Box::new("a test"))
+                    };
+                    let job = || on_skeleton::<()>("a; b; c", &skipped(), stop);
+                    let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+                    assert!(made.is_err());
+                    assert_eq!(buffers::kept_bytes(), None);
+                },
+            ];
+            for before in between {
+                for (text, want) in texts.iter().zip(&want) {
+                    before();
+                    assert!(from_skeleton(text) == *want, "{text}");
+                }
+                for (text, want) in texts.iter().zip(&want).rev() {
+                    before();
+                    assert!(from_skeleton(text) == *want, "{text}");
+                }
+            }
+            // A compile inside the codegen of another text.
+            let mut inside = None;
+            let made = on_skeleton("a; b", &skipped(), |parsed, analysis| {
+                inside = from_skeleton(&texts[9]);
+                let names = analysis.references().iter().map(|r| analysis.name(r.name));
+                assert!(names.eq(["a", EVAL_RESULT, "b"]));
+                Ok(parsed.program.body.len())
+            });
+            assert_eq!(made, Ok(2));
+            assert!(inside == want[9]);
+        });
+    }
+
+    /// A thread keeps the buffers of small texts, and never more than the limits.
+    #[test]
+    fn a_thread_keeps_buffers_up_to_the_limits() {
+        let limit = 1 << 20;
+        on_big_stack(|| {
+            let after = |text: &str| {
+                assert!(from_skeleton(text).is_some());
+                buffers::kept_bytes().expect("buffers")
+            };
+            let small = "var a = b; function f() { return a; }";
+            let (arena, analysis) = after(small);
+            assert!(arena > 0 && analysis > 0);
+            for _ in 0..50 {
+                assert_eq!(after(small), (arena, analysis));
+            }
+            // 60 KB: a larger arena than a thread keeps, and too many references. 80 KB and more:
+            // the arena is of that job only.
+            let many = |n: usize| format!("{} function f() {{}}", "a;".repeat(n));
+            let long_name = format!("{} = 1; function f() {{}}", "a".repeat(limit + 1));
+            for (text, kept) in [(many(30_000), 0), (many(40_000), arena), (long_name, arena)] {
+                assert_eq!(after(&text), (kept, 0));
+                assert_eq!(after(small).0, arena);
+            }
+        });
+    }
+
+    /// Each way out of [`on_skeleton`].
+    #[test]
+    fn a_skeleton_with_no_unit_says_why() {
+        let blocks = format!("{}0{}", "{".repeat(150), "}".repeat(150));
+        let function = "function f() {}";
+        let run = |text: &str, skeleton: &str| {
+            let facts = recognize::recognize(text).expect("valid");
+            on_skeleton(skeleton, &Skipped::new(text, &facts), |_, _| Ok(()))
+        };
+        on_big_stack(|| {
+            let _limit = crate::l1::LimitScope::small();
+            assert_eq!(run(&blocks, &blocks), Ok(()));
+            assert_eq!(run(function, function), Ok(()));
+            {
+                let _limit = crate::l1::LimitScope::room(256 << 10);
+                assert_eq!(run("1", "1"), Err(NoUnit::Room));
+            }
+            // A fatal error, one that the parser recovers from, and the stack check of the parser.
+            let deep = format!("{}0{}", "(".repeat(200_000), ")".repeat(200_000));
+            for skeleton in ["(", "new.target", &deep] {
+                assert_eq!(run("1", skeleton), Err(NoUnit::Parse));
+            }
+            for step in [NoUnit::Rewrite, NoUnit::Scopes] {
+                NO_STACK_AT.set(Some(step));
+                assert_eq!(run(&blocks, &blocks), Err(step));
+                NO_STACK_AT.set(None);
+            }
+            assert_eq!(run(function, "1"), Err(NoUnit::Bodies));
+            let facts = recognize::recognize("1").expect("valid");
+            let made = on_skeleton("1", &Skipped::new("1", &facts), |_, _| {
+                Err::<(), _>(CodegenError::Internal("a test".into()))
+            });
+            assert_eq!(made, Err(NoUnit::Code));
+        });
+    }
+
+    /// The check of the test builds that `oxc_semantic` finds nothing.
+    #[test]
+    #[should_panic(expected = "a skipped walk has another result")]
+    fn a_skeleton_with_an_early_error_is_found() {
+        on_big_stack(|| {
+            let facts = recognize::recognize("1").expect("valid");
+            let _ = on_skeleton("let a; let a", &Skipped::new("1", &facts), |_, _| Ok(()));
+        });
+    }
+
+    /// [`SKELETON_HEIGHT`]: the rewrite of the deepest texts that the recognizer takes, with a block
+    /// around each statement of the nest.
+    #[test]
+    fn a_rewritten_skeleton_stays_within_its_height() {
+        on_big_stack(|| {
+            for open in ["if (a) ", "while (a) ", "for (;;) ", "if (a) ; else "] {
+                let mut most = 0;
+                for n in 150..=200 {
+                    let text = format!("{}1; function f() {{}}", open.repeat(n));
+                    if from_skeleton(&text).is_some() {
+                        most = n;
+                    }
+                }
+                assert!((150..200).contains(&most), "{open}: {most}");
+            }
+        });
     }
 }

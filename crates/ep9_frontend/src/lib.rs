@@ -646,6 +646,8 @@ pub use keep::{KeepCounts, keep_counts, release_kept};
 mod recognize;
 pub use l1::run_small_jobs_here;
 pub use recognize::set_eval_recognizer;
+// The buffers that a thread keeps from one skeleton or first call to the next.
+mod buffers;
 #[cfg(test)]
 mod probe;
 #[cfg(test)]
