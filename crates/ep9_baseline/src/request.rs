@@ -22,6 +22,8 @@ use crate::ops::{LastField, PolyFacts, SmiField, StubCase};
 /// The FunctionInfo flag bits that the translator reads (H14 header; `ep9_vm`
 /// `function_info::fi_flags`).
 pub mod flags {
+    /// Strict code: its receiver can be a number, a boolean, undefined or null.
+    pub const STRICT: u32 = 1;
     /// A class constructor (compiled since route T1-CLASS-CTOR; kept for flag reporting).
     pub const CLASS_CONSTRUCTOR: u32 = 64;
     /// A generator function.
@@ -474,6 +476,8 @@ pub struct NumberFacts {
     pub symbol_hint: u32,
     /// CompareOp slot: mixed or other operands.
     pub other_hint: u32,
+    /// The bit of the value half of a BinaryOp slot for 2 int32 whose result is no int32.
+    pub overflow_hint: u32,
 }
 
 /// The site word of the direct call (T1 S6 head 3): the operand of `RtEntries::call_frame`

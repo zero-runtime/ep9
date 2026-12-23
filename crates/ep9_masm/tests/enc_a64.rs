@@ -262,6 +262,8 @@ fn cases() -> Vec<Case> {
         ("and wsp, w30, #0xdfdfdfdf", and_w_imm(SP, LR, 0xdfdf_dfdf)),
         ("tst w8, #0xf", tst_w_imm(X8, 0xf)),
         ("tst w30, #0x80000001", tst_w_imm(LR, 0x8000_0001)),
+        ("ucvtf d1, w0", ucvtf_dw(D1, X0)),
+        ("ucvtf d2, w17", ucvtf_dw(D2, X17)),
     ]
 }
 

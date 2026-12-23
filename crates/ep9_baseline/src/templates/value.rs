@@ -8,15 +8,21 @@
 //! | `LogicalNot`, `TestNull` | a bit compare of the accumulator | none |
 //! | `ToBooleanLogicalNot` | the tests of `JumpIfToBooleanTrue` | `step1` |
 //! | `ThrowReferenceErrorIfHole` | `acc == hole` misses | `step1` (it throws) |
-//! | `ToNumeric`, `ToNumber` | an int32 stays | `step1` (it records or calls) |
+//! | `ToNumeric`, `ToNumber` | an int32 stays; a double: `templates/number.rs` | `step1` (it records or calls) |
 //!
 //! The T0 bodies of these paths record nothing (H38 R11): the opcodes have no feedback slot,
 //! or (`ToNumeric`, `ToNumber`) T0 leaves the slot as it is for an int32.
 //!
+//! A context load or store has no test when an access before it proved the context and the slot
+//! (`templates/block.rs`).
+//!
 //! A boolean result before a `JumpIfTrue` or `JumpIfFalse` jumps for it, as a compare does
-//! (rules CB-1 to CB-3, `templates/inline.rs`).
+//! (rules CB-1 to CB-3, `templates/inline.rs`): [`Emitter::ways`] for the tests that jump,
+//! [`Emitter::bool_result`] for the flags. The accumulator gets the boolean only when an instruction
+//! on one of the 2 ways can read it, and the plain jump is in a cold block when only the miss goes
+//! there.
 
-use ep9_bytecode::{Instruction, Opcode, TypeOfLiteral};
+use ep9_bytecode::{Instruction, Opcode, TypeOfLiteral, decode_at};
 use ep9_masm::Label;
 
 use super::Emitter;
@@ -24,13 +30,42 @@ use crate::classes::Miss;
 use crate::ops::{Base, Cc, R};
 use crate::request::Refusal;
 
+/// A compare that jumps for the instruction after it.
+#[derive(Clone, Copy, Debug)]
+struct Fused {
+    /// Where the jump goes on true.
+    yes: Label,
+    /// Where it goes on false.
+    no: Label,
+    /// Nothing reads the accumulator on the 2 ways.
+    dead: bool,
+    /// The way whose instruction comes right after the compare in the text: `yes` for true. `None`:
+    /// neither (the plain jump comes there).
+    falls: Option<bool>,
+}
+
+/// The 2 ways out of the tests of an instruction that gives a boolean ([`Emitter::ways`]).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Ways {
+    /// The tests go here for true.
+    pub(super) yes: Label,
+    /// The tests go here for false.
+    pub(super) no: Label,
+    /// With a boolean to write at `yes` and `no`: where they go on.
+    write: Option<(Label, Label)>,
+    /// The instruction that comes right after the tests in the text.
+    falls: Option<Label>,
+}
+
 /// The most steps up the context chain with an inline path (the text size).
 const CONTEXT_DEPTH: i64 = 2;
 
 impl Emitter<'_, '_> {
     /// The places of a context load or store: the register of its first context (`None`: the
     /// current context), the slot index, the depth, the `Star` register. `None`: neither.
-    fn context_operands(insn: &Instruction<'_>) -> Option<(Option<i64>, i64, i64, Option<i64>)> {
+    pub(super) fn context_operands(
+        insn: &Instruction<'_>,
+    ) -> Option<(Option<i64>, i64, i64, Option<i64>)> {
         use Opcode as O;
         let o = |i: usize| insn.operand(i);
         Some(match insn.opcode {
@@ -51,7 +86,8 @@ impl Emitter<'_, '_> {
             .is_some_and(|(_, i, depth, _)| depth <= CONTEXT_DEPTH && (0..(1 << 27)).contains(&i))
     }
 
-    /// Walks the context chain for `insn` into `R::T0` and checks that `i` is below its length.
+    /// Walks the context chain for `insn` into `R::T0` and checks that `i` is below its length. No
+    /// test when an access before it did them all on every way (`templates/block.rs`).
     fn context_walk_and_check(
         &mut self,
         from: Option<i64>,
@@ -67,13 +103,19 @@ impl Emitter<'_, '_> {
             }
             None => self.ops.ld(R::T0, Base::Fp, i64::from(h.fp_context))?,
         }
+        let known = self.known_slots(from, depth) > i + i64::from(self.req.tests.slot_bias / 8);
         for hop in 0..=depth {
             if hop != 0 {
                 self.ops
                     .ld(R::T0, Base::R(R::T0), i64::from(h.context_previous))?;
             }
-            self.ops.is_cell(R::T0, v.not_cell_mask, miss)?;
-            self.ops.is_kind(R::T0, h.kind_off, h.kind_context, miss)?;
+            if !known {
+                self.ops.is_cell(R::T0, v.not_cell_mask, miss)?;
+                self.ops.is_kind(R::T0, h.kind_off, h.kind_context, miss)?;
+            }
+        }
+        if known {
+            return Ok(());
         }
         // The length is an int32 Value, 0 or more: the index is below it when `i + 1` is not
         // above it.
@@ -220,39 +262,118 @@ impl Emitter<'_, '_> {
     /// `acc = cc` over the flags, and the jump of a `JumpIfTrue` or `JumpIfFalse` after `insn`.
     pub(super) fn bool_result(&mut self, insn: &Instruction<'_>, cc: Cc) -> Result<(), Refusal> {
         let v = self.req.layout.values;
-        match self.fused_jump(insn)? {
-            // The flags stay over both moves; the accumulator gets the boolean on both ways, as
-            // the 2 instructions give it.
-            Some((yes, no)) => {
-                self.ops.mov_keep(R::Acc, v.true_)?;
-                self.ops.jcc(cc, yes)?;
-                self.ops.mov_keep(R::Acc, v.false_)?;
-                self.ops.jmp(no)?;
-            }
-            None => self.ops.set_bool(R::Acc, cc, v.true_, v.false_)?,
+        let Some(f) = self.fused(insn, true)? else {
+            return Ok(self.ops.set_bool(R::Acc, cc, v.true_, v.false_)?);
+        };
+        // The flags stay over both moves; the accumulator gets the boolean on both ways, as the 2
+        // instructions give it, but where nothing reads it.
+        let (yes, no) = ((v.true_, f.yes), (v.false_, f.no));
+        // The way that jumps, on `cc`, and the other one.
+        let (cc, far, near) = if f.falls == Some(true) {
+            (cc.not(), no, yes)
+        } else {
+            (cc, yes, no)
+        };
+        if !f.dead {
+            self.ops.mov_keep(R::Acc, far.0)?;
+        }
+        self.ops.jcc(cc, far.1)?;
+        if !f.dead {
+            self.ops.mov_keep(R::Acc, near.0)?;
+        }
+        if f.falls.is_none() {
+            self.ops.jmp(near.1)?;
         }
         Ok(())
     }
 
-    /// [`Emitter::bool_result`] with 2 labels: `acc = true` at `yes`, `acc = false` at `no`.
-    pub(super) fn bool_ways(
-        &mut self,
-        insn: &Instruction<'_>,
-        yes: Label,
-        no: Label,
-    ) -> Result<(), Refusal> {
-        let v = self.req.layout.values;
-        let ways = match self.fused_jump(insn)? {
-            Some(ways) => ways,
-            None => {
-                let next = self.label(insn.next_offset())?;
-                (next, next)
-            }
+    /// The jump that `insn` does for the `JumpIfTrue` or `JumpIfFalse` after it
+    /// ([`Emitter::fused_jump`]). `body`: the text after `insn` is the next instruction, so the plain
+    /// jump can go out of it (`templates/block.rs`).
+    fn fused(&mut self, insn: &Instruction<'_>, body: bool) -> Result<Option<Fused>, Refusal> {
+        let at = insn.next_offset();
+        let Some((yes, no)) = self.fused_jump(insn)? else {
+            return Ok(None);
         };
-        for (at, value, to) in [(yes, v.true_, ways.0), (no, v.false_, ways.1)] {
+        let jump = decode_at(self.req.bytecode, at).map_err(|_| Refusal::Bytecode(at))?;
+        let target = jump.jump_target().ok_or(Refusal::Bytecode(at))?;
+        let moved = body && self.move_jump(at);
+        Ok(Some(Fused {
+            yes,
+            no,
+            dead: self.acc_dead(target) && self.acc_dead(jump.next_offset()),
+            falls: moved.then_some(jump.opcode == Opcode::JumpIfFalse),
+        }))
+    }
+
+    /// The labels for the tests of `insn`, which gives a boolean; [`Emitter::end_ways`] ends them.
+    pub(super) fn ways(&mut self, insn: &Instruction<'_>, body: bool) -> Result<Ways, Refusal> {
+        let next = self.label(insn.next_offset())?;
+        let fused = self.fused(insn, body)?;
+        let f = fused.unwrap_or(Fused {
+            yes: next,
+            no: next,
+            dead: false,
+            falls: Some(true),
+        });
+        let falls = f.falls.filter(|_| body);
+        let falls = falls.map(|yes| if yes { f.yes } else { f.no });
+        Ok(if f.dead {
+            Ways {
+                yes: f.yes,
+                no: f.no,
+                write: None,
+                falls,
+            }
+        } else {
+            Ways {
+                yes: self.new_label(),
+                no: self.new_label(),
+                write: Some((f.yes, f.no)),
+                falls,
+            }
+        })
+    }
+
+    /// The end of the tests, on the way `yes`: `acc = true` at `Ways::yes` and `acc = false` at
+    /// `Ways::no` when something reads it, then the instruction where that way goes on.
+    pub(super) fn end_ways(&mut self, w: Ways, yes: bool) -> Result<(), Refusal> {
+        let v = self.req.layout.values;
+        let Some((to_yes, to_no)) = w.write else {
+            let to = if yes { w.yes } else { w.no };
+            if w.falls != Some(to) {
+                self.ops.jmp(to)?;
+            }
+            return Ok(());
+        };
+        let mut blocks = [(w.yes, v.true_, to_yes), (w.no, v.false_, to_no)];
+        if !yes {
+            blocks.reverse();
+        }
+        for (i, (at, value, to)) in blocks.into_iter().enumerate() {
             self.ops.bind(at)?;
             self.ops.mov_imm(R::Acc, value)?;
-            self.ops.jmp(to)?;
+            if i == 0 || w.falls != Some(to) {
+                self.ops.jmp(to)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The end of an instruction whose result is false here. `write`: also where nothing reads it (an
+    /// instruction with no text has no site).
+    pub(super) fn always_false(
+        &mut self,
+        insn: &Instruction<'_>,
+        write: bool,
+    ) -> Result<(), Refusal> {
+        let v = self.req.layout.values;
+        let fused = self.fused(insn, true)?;
+        if write || fused.is_none_or(|f| !f.dead) {
+            self.ops.mov_imm(R::Acc, v.false_)?;
+        }
+        if let Some(f) = fused.filter(|f| f.falls != Some(false)) {
+            self.ops.jmp(f.no)?;
         }
         Ok(())
     }
@@ -274,30 +395,34 @@ impl Emitter<'_, '_> {
         let miss = self.miss(entry, insn)?;
         self.ops.cmp_imm(R::Acc, v.true_)?;
         self.ops.jcc(Cc::Eq, yes)?;
-        for falsy in [v.false_, v.undefined, v.null] {
-            self.ops.cmp_imm(R::Acc, falsy)?;
-            self.ops.jcc(Cc::Eq, no)?;
-        }
-        let (not_int, not_obj) = (self.new_label(), self.new_label());
-        self.ops.is_int32(R::Acc, v.int32_tag, not_int)?;
-        self.ops.jz32(R::Acc, no)?;
-        self.ops.jmp(yes)?;
-        self.ops.bind(not_int)?;
-        self.ops.is_cell(R::Acc, v.not_cell_mask, miss)?;
+        let (no_cell, no_object) = (self.new_label(), self.new_label());
+        self.ops.is_cell(R::Acc, v.not_cell_mask, no_cell)?;
         self.ops.kind_outside(
             R::Acc,
             h.kind_off,
             h.kind_object,
             h.kind_object_last,
-            not_obj,
+            no_object,
         )?;
         self.ops.jmp(yes)?;
-        self.ops.bind(not_obj)?;
+        self.ops.bind(no_cell)?;
+        for falsy in [v.false_, v.undefined, v.null] {
+            self.ops.cmp_imm(R::Acc, falsy)?;
+            self.ops.jcc(Cc::Eq, no)?;
+        }
+        self.ops.is_int32(R::Acc, v.int32_tag, miss)?;
+        self.ops.jz32(R::Acc, no)?;
+        self.ops.jmp(yes)?;
+        self.ops.bind(no_object)?;
         self.ops.is_string(R::Acc, h.kind_off, n.kind_last, miss)?;
         self.ops
             .ld_len(R::T0, R::Acc, n.string_length, v.int32_tag)?;
         self.ops.jz32(R::T0, no)?;
-        self.ops.jmp(yes)?;
+        // `ToBooleanLogicalNot` goes on with the way `yes`, a jump with the next instruction.
+        let falls = insn.opcode == Opcode::ToBooleanLogicalNot;
+        if !falls && self.label(insn.next_offset())? != yes {
+            self.ops.jmp(yes)?;
+        }
         Ok(())
     }
 
@@ -315,47 +440,42 @@ impl Emitter<'_, '_> {
                 self.ops.cmp_imm(R::Acc, v.undefined)?;
                 return self.bool_result(insn, Cc::Eq);
             }
-            TypeOfLiteral::Other => {
-                self.ops.mov_imm(R::Acc, v.false_)?;
-                if let Some((_, no_to)) = self.fused_jump(insn)? {
-                    self.ops.jmp(no_to)?;
-                }
-                return Ok(());
-            }
+            TypeOfLiteral::Other => return self.always_false(insn, true),
             _ => {}
         }
-        let (yes, no) = (self.new_label(), self.new_label());
+        let ways = self.ways(insn, true)?;
+        let (yes, no) = (ways.yes, ways.no);
         let callables = [
             h.kind_function,
             h.kind_bound_function,
             h.kind_proxy_callable,
         ];
-        match lit {
+        let last = match lit {
             TypeOfLiteral::Number => {
                 self.ops.is_no_number(R::Acc, l.number.double_offset, yes)?;
-                self.ops.jmp(no)?;
+                false
             }
             TypeOfLiteral::String => {
                 self.ops.is_cell(R::Acc, v.not_cell_mask, no)?;
                 self.ops.is_string(R::Acc, h.kind_off, n.kind_last, no)?;
-                self.ops.jmp(yes)?;
+                true
             }
             TypeOfLiteral::Symbol => {
                 self.ops.is_cell(R::Acc, v.not_cell_mask, no)?;
                 self.ops.is_kind(R::Acc, h.kind_off, h.kind_symbol, no)?;
-                self.ops.jmp(yes)?;
+                true
             }
             TypeOfLiteral::Boolean => {
                 self.ops.cmp_imm(R::Acc, v.true_)?;
                 self.ops.jcc(Cc::Eq, yes)?;
                 self.ops.cmp_imm(R::Acc, v.false_)?;
                 self.ops.jcc(Cc::Eq, yes)?;
-                self.ops.jmp(no)?;
+                false
             }
             TypeOfLiteral::BigInt => {
                 self.ops.is_cell(R::Acc, v.not_cell_mask, no)?;
                 self.ops.is_kind(R::Acc, h.kind_off, h.kind_bigint, no)?;
-                self.ops.jmp(yes)?;
+                true
             }
             TypeOfLiteral::Function => {
                 self.ops.is_cell(R::Acc, v.not_cell_mask, no)?;
@@ -365,7 +485,7 @@ impl Emitter<'_, '_> {
                     self.ops.jmp(yes)?;
                     self.ops.bind(next_k)?;
                 }
-                self.ops.jmp(no)?;
+                false
             }
             TypeOfLiteral::Object => {
                 self.ops.cmp_imm(R::Acc, v.null)?;
@@ -379,11 +499,11 @@ impl Emitter<'_, '_> {
                     self.ops.jmp(no)?;
                     self.ops.bind(next_k)?;
                 }
-                self.ops.jmp(yes)?;
+                true
             }
             TypeOfLiteral::Undefined | TypeOfLiteral::Other => unreachable!(),
-        }
-        self.bool_ways(insn, yes, no)
+        };
+        self.end_ways(ways, last)
     }
 
     /// The tests of the accumulator that give a boolean, and the hole check.
@@ -401,9 +521,9 @@ impl Emitter<'_, '_> {
             }
             // `ToBooleanLogicalNot`.
             _ => {
-                let (yes, no) = (self.new_label(), self.new_label());
-                self.truthy(insn, miss, no, yes)?;
-                return self.bool_ways(insn, yes, no);
+                let ways = self.ways(insn, true)?;
+                self.truthy(insn, miss, ways.no, ways.yes)?;
+                return self.end_ways(ways, false);
             }
         };
         self.ops.cmp_imm(R::Acc, word)?;

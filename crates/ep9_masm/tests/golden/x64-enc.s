@@ -229,3 +229,7 @@ cmp dword ptr [r11 + 0x80], 5
 cmp dword ptr [rcx + 4], 0x1000
 add dword ptr [r11 + 16], 1
 add dword ptr [rbx], -0x81
+cvtsi2sd xmm0, r11
+cvtsi2sd xmm2, rax
+sub qword ptr [r15 + 64], 1
+sub qword ptr [rbx + 0x80], -128

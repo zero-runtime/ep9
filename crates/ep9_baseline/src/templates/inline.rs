@@ -36,6 +36,13 @@
 //! An int32 path tests the tag of each operand and writes nothing before its last miss branch,
 //! so the entry of a miss sees the state that the instruction started with (T1 S6, rule I-2).
 //!
+//! `Emitter::wide` (`templates/number.rs`) comes before the table: it has `AddSmi`, `SubSmi`, `Inc`,
+//! `Dec`, `>>>`, `ToNumeric` and `ToNumber` with a cold block for a double and for a result that is no
+//! int32, and `JumpLoop`. The arms of the table are for a slot whose IC word is out of reach.
+//!
+//! B can be in a cold block, after the text of A goes on with the instruction after B
+//! (`templates/block.rs`).
+//!
 //! None of these inline paths records feedback: T0 records nothing on them either (the S4
 //! design section 9, first row). A miss calls the entry that runs the T0 body, which records.
 
@@ -57,6 +64,9 @@ impl Emitter<'_, '_> {
         let off = insn.offset;
         let tag = v.int32_tag;
         let int32 = |n: i64| tag | u64::from(n as i32 as u32);
+        if self.wide(insn, miss)? {
+            return Ok(());
+        }
         match insn.opcode {
             O::LdaZero => self.ops.mov_imm(R::Acc, int32(0))?,
             O::LdaSmi => self.ops.mov_imm(R::Acc, int32(insn.operand(0)))?,

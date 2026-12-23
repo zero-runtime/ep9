@@ -408,6 +408,7 @@ pub(crate) fn layout() -> VmLayout {
             boolean_hint: layout::COMPARE_HINT_BOOLEAN,
             symbol_hint: layout::COMPARE_HINT_SYMBOL,
             other_hint: layout::COMPARE_HINT_OTHER,
+            overflow_hint: layout::BINARY_HINT_INT32_OVERFLOW,
         },
         length: LengthFacts {
             array: layout::SMI_ARRAY_LENGTH as u32,

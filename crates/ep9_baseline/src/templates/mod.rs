@@ -17,6 +17,9 @@
 //! | step result 0 (`Zero`) | for a jump with 1 target: if `out_fp == fp` and `out_pc == code + target`, take the accumulator and jump; else the shared tail of the function (`templates/tail.rs`): the leave seam with the accumulator of `Cx.out_acc` |
 //! | another case (`Near`, `NearCases`) | the call of a shared routine (`templates/shared.rs`); a hit goes on in the body, a miss falls into the next block |
 //! | inline miss (`Miss`) | the family entry or `step1` with the accumulator; not 0: resume at the next instruction; 0: as `Zero` |
+//! | an operand or a result that is no int32 (`Wide`), 2 equal cells (`Same`) | the work, then the next instruction (`templates/number.rs`) |
+//! | the jump after a compare (`Jump`) | its plain template (`templates/block.rs`) |
+//! | a receiver that is no cell (`Leave`) | the leave seam (`templates/block.rs`) |
 //! | poll (`Poll`) | `poll_loop(slot)`; not 0: jump to the loop head; 0: the throw seam |
 //! | throw seam (`Throw`) | `acc = unwind_frame(off)` (the walk stops at this frame), then the leave seam |
 //! | the leave seam | `acc = run_t0(off, acc)`, then the return seam |
@@ -42,6 +45,7 @@
 //! | `Resume` (form T) | - | the leave with `Cx.out_acc`; R: `marker`; P: the pad, `enter_record_t`; DP: the pad, the data register; jump to the next instruction |
 //! | step result 0 (the tail) | the leave with `Cx.out_acc` | the same; but `Cx.out_acc` 0 (a throw with no handler in this frame: the step entry stopped its walk at this frame) goes to the throw seam first |
 
+mod block;
 mod elements;
 mod ic;
 mod inline;
@@ -59,12 +63,14 @@ use ep9_masm::Label;
 use ep9_unit::sites::SiteTableBuilder;
 
 use crate::classes::{Class, Family, class_of};
+use crate::ops::known::Known;
 use crate::ops::{
     Arg, Base, Cc, OpError, OpResult, Ops, R, STUB_CONSTRUCT, STUB_ENTER, STUB_RESUME, UnwindRow,
 };
 use crate::request::{CompileRequest, Control, DataReg, Refusal};
 use crate::translate::{CallSite, Share, TextClass};
-use number::NumberOp;
+use block::{Block, Facts};
+use number::{NumberOp, Wide};
 use shared::Near;
 
 /// A cold block, emitted after the return seam and the shared routines.
@@ -196,6 +202,31 @@ enum Cold {
         pad: Label,
         next: u32,
     },
+    /// The first named access of a receiver that is no cell (`templates/block.rs`): the frame goes on
+    /// in T0 at `off`.
+    Leave { label: Label, off: u32 },
+    /// The plain template of the jump at `off`, which the compare before it does in its text
+    /// (`templates/block.rs`).
+    Jump { label: Label, off: u32 },
+    /// An equality test of 2 values that are not 2 int32, before the shared routine at `other`: 2
+    /// objects, 2 atoms and 2 symbols (`templates/number.rs`).
+    Same {
+        label: Label,
+        off: u32,
+        cell: u32,
+        other: Label,
+        miss: Label,
+    },
+    /// A number operator whose operands or result are no int32 (`templates/number.rs`). `cell` is the
+    /// IC word of its hints.
+    Wide {
+        label: Label,
+        off: u32,
+        cell: u32,
+        op: Wide,
+        next: Label,
+        miss: Label,
+    },
 }
 
 /// What an instruction still does with the result of a call that `access_push` pushed a frame for,
@@ -243,6 +274,15 @@ pub(crate) struct Emitter<'r, 'a> {
     last: Option<Opcode>,
     /// The shared routines that a site calls, with their labels (`templates/shared.rs`).
     near: Vec<(Near, Label)>,
+    /// What the bytecode says about each instruction (`templates/block.rs`), and about this one.
+    block: Block,
+    facts: Facts,
+    /// The knowledge of the op set.
+    known: Known,
+    /// The equality tests with a block of their own (`SharedFacts::own_sites`).
+    same_sites: u32,
+    /// The jump that the compare before it took out of the body.
+    moved: Option<u32>,
 }
 
 /// The emit error of an op, as a refusal.
@@ -257,6 +297,8 @@ impl<'r, 'a> Emitter<'r, 'a> {
         let mut ops = crate::ops::new(req.arch);
         let epilogue = ops.asm().new_label();
         let ret_exit = ops.asm().new_label();
+        let known = Known::default();
+        let ops = known.over(ops);
         Emitter {
             ops,
             req,
@@ -277,6 +319,11 @@ impl<'r, 'a> Emitter<'r, 'a> {
             own_sites: [0; 4],
             last: None,
             near: Vec::new(),
+            block: Block::new(req),
+            facts: Facts::default(),
+            known,
+            same_sites: 0,
+            moved: None,
         }
     }
 
@@ -654,12 +701,18 @@ impl<'r, 'a> Emitter<'r, 'a> {
     /// class at this place.
     fn instruction(&mut self, insn: &Instruction<'_>) -> Result<Class, Refusal> {
         let off = insn.offset;
+        if self.moved_jump(insn)? {
+            let class = class_of(insn.opcode);
+            self.share.add(class);
+            return Ok(class);
+        }
         let label = self.label(off)?;
         self.ops.bind(label)?;
         self.site(off)?;
         if self.req.tests.leave_at == Some(off) {
             self.leave_here(off)?;
         }
+        self.know(insn)?;
         let class = self.class_here(insn)?;
         if self.req.count {
             let at = self.req.layout.cx_tier_ops + 8 * class.ops_index() as u32;
@@ -948,6 +1001,39 @@ impl<'r, 'a> Emitter<'r, 'a> {
                 self.ops
                     .ld(R::Acc, Base::Cx, i64::from(self.req.layout.cx_out_acc))?;
                 self.leave_or_enter()?;
+            }
+            Cold::Leave { label, off } => {
+                self.ops.bind(label)?;
+                self.site(off)?;
+                self.leave_here(off)?;
+            }
+            Cold::Jump { label, off } => {
+                self.ops.bind(label)?;
+                self.site(off)?;
+                self.jump_block(off)?;
+            }
+            Cold::Same {
+                label,
+                off,
+                cell,
+                other,
+                miss,
+            } => {
+                self.ops.bind(label)?;
+                self.site(off)?;
+                self.same_block(off, cell, other, miss)?;
+            }
+            Cold::Wide {
+                label,
+                off,
+                cell,
+                op,
+                next,
+                miss,
+            } => {
+                self.ops.bind(label)?;
+                self.site(off)?;
+                self.wide_block(cell, op, next, miss)?;
             }
         }
         Ok(())

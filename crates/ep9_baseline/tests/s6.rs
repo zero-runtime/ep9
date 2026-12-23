@@ -207,8 +207,10 @@ fn site_size(src: &str, op: Opcode, arch: Arch, sites_max: u32) -> u32 {
     r.layout.ic.sites_max = sites_max;
     let t = translate(&r).expect("translates");
     let sites = SiteTable::parse(&t.sites).expect("sites");
-    let pc = |off| sites.pc_of(off).expect("a site");
-    pc(insn.next_offset()) - pc(insn.offset)
+    let pc = sites.pc_of(insn.offset).expect("a site");
+    // The next site in the text: the jump after a compare can be in a cold block.
+    let next = sites.iter().map(|s| s.0).filter(|&at| at > pc).min();
+    next.expect("a next site") - pc
 }
 
 #[test]
@@ -281,8 +283,8 @@ fn the_site_sizes() {
             "function f(a, b) { if (a > b) return 1; return 2; }",
             O::TestGreaterThan,
             1,
-            40,
-            51,
+            28,
+            32,
         ),
     ];
     let got: Vec<_> = rows
@@ -350,29 +352,29 @@ fn the_site_sizes_with_their_blocks() {
             "a context slot",
             "function f() { let c = 1; const g = () => c++; return c; }",
             O::LdaCurrentContextSlot,
-            76,
-            99,
+            44,
+            51,
         ),
         (
             "a - b",
             "function f(a, b) { return a - b; }",
             O::Sub,
-            200,
-            292,
+            212,
+            330,
         ),
         (
             "a > b",
             "function f(a, b) { return a > b; }",
             O::TestGreaterThan,
-            168,
-            231,
+            160,
+            215,
         ),
         (
             "a == null",
             "function f(a) { return a == null; }",
             O::TestEqual,
-            112,
-            153,
+            104,
+            143,
         ),
         (
             "a[i]",
@@ -465,7 +467,8 @@ fn a_far_cell_takes_the_family_entry() {
             });
             if far.is_none() {
                 let [a, b, c, d] = blocks;
-                assert_eq!((a, b, c, d), (a, a, a - 1, a - 1), "{op:?} {arch:?}");
+                // The double block, and the block of an overflow.
+                assert_eq!((a, b, c, d), (a, a, a - 2, a - 2), "{op:?} {arch:?}");
             }
         }
     }
@@ -532,7 +535,8 @@ fn head_3b_the_text_by_class() {
         assert_eq!(row(C::Load), (2, all), "{arch:?}");
         assert_eq!(row(C::Keyed), (1, all));
         assert_eq!(row(C::Truth), (1, [true, true, false]));
-        assert_eq!(row(C::Number), (1, [true, true, false]));
+        // The third part: the block of an overflow and of a double.
+        assert_eq!(row(C::Number), (1, all));
         assert_eq!(row(C::Call), (1, [true, false, true]));
         assert_eq!(row(C::Store), (0, [false; 3]));
         assert_eq!(row(C::Context), (0, [false; 3]));

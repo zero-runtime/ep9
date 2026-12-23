@@ -468,6 +468,11 @@ impl Assembler {
         }
     }
 
+    /// The offset of `label`, once it is bound.
+    pub fn bound(&self, label: Label) -> Option<u32> {
+        self.labels.get(label.0 as usize).copied().flatten()
+    }
+
     /// Records a relocation at the field `at`, which is already written. The record's
     /// instruction start is `at` ([`Reloc::new`]): an x86-64 register-relative field recorded
     /// here fails the unit check, so x86-64 code uses [`Assembler::x64`].

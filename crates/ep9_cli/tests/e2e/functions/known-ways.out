@@ -1,0 +1,16 @@
+first: 7 23 5 23 11 NaN TypeError 23 g0
+getter: 12 25 13 12 NaN NaN TypeError 25 g6
+store: 2 10 1 10 TypeError TypeError TypeError 10 g9 2 10 1 10 TypeError TypeError TypeError 10 g15
+joined: 2 10 1 10 4 NaN TypeError 10 g0 4 20 2 20 8 NaN TypeError 20 g0 5 21 3 21 9 NaN TypeError 21 g0
+falls: 6 26 6 26 NaN NaN TypeError 26 g0 4 16 5 16 NaN NaN TypeError 16 g0 3 13 3 13 NaN NaN TypeError 13 g0 1 3 2 3 NaN NaN TypeError 3 g0
+logical: 3 7 5 7 NaN NaN TypeError 7 g0 5 23 4 23 NaN NaN TypeError 23 g0
+sumTo: 2 10 1 10 4 0 TypeError 10 g0 42 17 27 17 4 0 TypeError 17 g0 910 320 455 320 4 0 TypeError 320 g0
+around: 0 0 0 0 0 0 0 0 g0 8 36 7 36 NaN NaN TypeError 36 g0 20 92 16 92 NaN NaN TypeError 92 g0
+after: 4 16 5 16 NaN NaN TypeError 16 g0 14 66 10 66 NaN NaN TypeError 66 g0
+thrown: 4 16 5 16 NaN NaN TypeError 16 g0 6 26 6 26 NaN NaN TypeError 26 g0 7 33 5 33 NaN NaN TypeError 33 g0
+class: 0,0,0,29,0
+class: 6,6,48,38,36
+class: 45,45,630,56,270
+head: 6,6,353
+head: 6,6,353
+head: 5,6,353

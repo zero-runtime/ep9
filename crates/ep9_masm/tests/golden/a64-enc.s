@@ -219,3 +219,5 @@ and w9, w4, #0xffdfffdf
 and wsp, w30, #0xdfdfdfdf
 tst w8, #0xf
 tst w30, #0x80000001
+ucvtf d1, w0
+ucvtf d2, w17

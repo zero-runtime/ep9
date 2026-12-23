@@ -1,0 +1,92 @@
+receiver: 2 6 0 9 9 1 5
+ object: objecttruePfalse undefined 1
+ string: stringtrueStringfalse undefined TypeError
+ number: numbertrueNumberfalse undefined TypeError
+ number: numbertrueNumberfalse undefined TypeError
+ boolean: booleantrueBooleanfalse undefined TypeError
+ symbol: symboltrueSymbolfalse undefined TypeError
+ bigint: biginttrueBigIntfalse undefined TypeError
+ object: objecttrueArrayfalse undefined 1
+ function: functiontrueFunctionfalse undefined 1
+ undefined: TypeError TypeError TypeError
+ object: TypeError TypeError TypeError
+receiver: 6 12 1 9 9 1 5
+ object: objecttruePfalse undefined 1
+ string: stringtrueStringfalse undefined TypeError
+ number: numbertrueNumberfalse undefined TypeError
+ number: numbertrueNumberfalse undefined TypeError
+ boolean: booleantrueBooleanfalse undefined TypeError
+ symbol: symboltrueSymbolfalse undefined TypeError
+ bigint: biginttrueBigIntfalse undefined TypeError
+ object: objecttrueArrayfalse undefined 1
+ function: functiontrueFunctionfalse undefined 1
+ undefined: TypeError TypeError TypeError
+ object: TypeError TypeError TypeError
+receiver: 10 18 2 9 9 1 5
+ object: objecttruePfalse undefined 1
+ string: stringtrueStringfalse undefined TypeError
+ number: numbertrueNumberfalse undefined TypeError
+ number: numbertrueNumberfalse undefined TypeError
+ boolean: booleantrueBooleanfalse undefined TypeError
+ symbol: symboltrueSymbolfalse undefined TypeError
+ bigint: biginttrueBigIntfalse undefined TypeError
+ object: objecttrueArrayfalse undefined 1
+ function: functiontrueFunctionfalse undefined 1
+ undefined: TypeError TypeError TypeError
+ object: TypeError TypeError TypeError
+receiver: 14 24 3 9 9 1 5
+ object: objecttruePfalse undefined 1
+ string: stringtrueStringfalse undefined TypeError
+ number: numbertrueNumberfalse undefined TypeError
+ number: numbertrueNumberfalse undefined TypeError
+ boolean: booleantrueBooleanfalse undefined TypeError
+ symbol: symboltrueSymbolfalse undefined TypeError
+ bigint: biginttrueBigIntfalse undefined TypeError
+ object: objecttrueArrayfalse undefined 1
+ function: functiontrueFunctionfalse undefined 1
+ undefined: TypeError TypeError TypeError
+ object: TypeError TypeError TypeError
+loop: 0 4
+loop: 3 6
+loop: 14 6
+loop: 0 NaN
+loop: NaN NaN
+loop: NaN NaN
+loop: 0 TypeError
+loop: TypeError TypeError
+loop: TypeError TypeError
+loop: 0 NaN
+loop: NaN NaN
+loop: NaN NaN
+loop: 0 12
+loop: 7 18
+loop: 38 18
+contexts: 78:2 12382:2,366,362,3,382,363,384,365,388,520,364,522,366,524,368,5,171,708,365,710,367,712,369,714,371,6
+shadow: 10 14 18 24
+tdz: 5 ReferenceError 5
+chain: 13 18 NaN 8589934597 1,2,2,2 TypeError TypeError
+chain: 17 18 NaN 8589934597 1,2,2,2 TypeError TypeError
+chain: 21 18 NaN 8589934597 1,2,2,2 TypeError TypeError
+jumps: 3479ACEHKLRfalse,false,falsetrue
+jumps: 3479ACEGKLPRfalse,false,falsetrue
+jumps: 3479ACEHKLRfalse,false,falsetrue
+jumps: 3479ACEKLPRfalse,false,falsetrue
+jumps: 3479ACEKLRfalse,false,falsetrue
+jumps: 3479ACEKLPRfalse,false,falsetrue
+jumps: 24579ACEMPRfalse,false,falsefalse
+jumps: 1379ACEMRfalse,true,falseTtruetrue
+jumps: 24579ACEIMPRfalse,false,falsefalse
+jumps: 24579ACEIMPRfalse,false,falsefalse
+jumps: 3479ABCDLORfalse,false,trueUtrue
+jumps: 3479ADLNRfalse,false,trueUtrue
+jumps: 3479ACEJLPRfalse,false,falsetrue
+jumps: 3479ACELRfalse,false,falsetrue
+jumps: 3568CELOPRtrue,true,falseSTUfalse
+jumps: 3579ACELOPRfalse,false,falsetrue
+jumps: 3479ACELPRfalse,false,falsetrue
+jumps: 3479ACELPRfalse,false,falsetrue
+jumps: 1659676231
+nulls: 22 22 0 0 22
+loops: 402
+later: 27
+later: 55

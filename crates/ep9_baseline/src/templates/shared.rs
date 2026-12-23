@@ -727,7 +727,10 @@ impl Emitter<'_, '_> {
 
     /// acc = T0 `op` acc for 2 numbers.
     fn arith_body(&mut self, op: FOp, done: Label, miss: Label) -> Result<(), Refusal> {
+        let go = self.new_label();
+        self.wide_pair(go, miss)?;
         self.two_doubles(self.req.layout.number.binary_hint, miss)?;
+        self.ops.bind(go)?;
         self.arith(op, done)
     }
 

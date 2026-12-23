@@ -886,3 +886,8 @@ pub fn and_w_imm(rd: Reg, rn: Reg, imm: u32) -> Result<u32, EncError> {
 pub fn tst_w_imm(rn: Reg, imm: u32) -> Result<u32, EncError> {
     w(tst_imm(rn, twice(imm)))
 }
+
+/// `ucvtf dd, wn`: the u32 in the low half of `xn` as a double.
+pub fn ucvtf_dw(dd: FReg, rn: Reg) -> Result<u32, EncError> {
+    Ok(0x1e63_0000 | zr(rn)? << 5 | dd.code())
+}
