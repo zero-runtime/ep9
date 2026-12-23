@@ -9,8 +9,8 @@ license.workspace = true
 # RX1: the Rust port of V8's irregexp (docs/plan/04-execution.md section 3): the parser and
 # the class sets (port steps 1 and 2, M7), the node graph (step 3, M8-P3), the code generator
 # and the bytecode (step 4, M16), the interpreter and the `Regex` API (step 5, lane L9). No
-# normal or build dependencies. Nothing in the workspace depends on this crate yet; later only
-# ep9_vm may (.github/scripts/dep-guards.sh check 22, the check 14 form).
+# normal or build dependencies. Only ep9_vm and ep9_rx2 (the machine code, RX2) depend on this crate
+# (.github/scripts/dep-guards.sh check 22, the check 14 form).
 
 [dev-dependencies]
 # RX0 (the regress fork, root Cargo.toml) for the parse-equality and set-equality tests

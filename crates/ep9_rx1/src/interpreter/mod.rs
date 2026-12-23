@@ -42,6 +42,7 @@
 //! Later levers, not here: threaded dispatch and unchecked reads.
 
 pub(crate) mod decode;
+pub mod native;
 pub(crate) mod skip;
 pub(crate) mod stack;
 pub(crate) mod verify;

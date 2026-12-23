@@ -143,7 +143,7 @@ fi
 
 # 5) The jitless ep9 (ep9_cli without default features) links no JIT crate (H27).
 if grep -q "ep9_cli" <<< "$members"; then
-  for c in ep9_masm ep9_baseline ep9_opt; do
+  for c in ep9_masm ep9_baseline ep9_opt ep9_rx2; do
     if absent_from -p ep9_cli --no-default-features -e normal,build -i "$c"; then ok "(5) jitless ep9 has no $c"; else bad "(5) jitless ep9 links $c"; fi
   done
 fi
@@ -456,15 +456,22 @@ fi
 deps_within 21 ep9_masm
 
 # 22) ep9_rx1 (RX1, the irregexp port; plan v12 section 7.2, decisions-log M6-ORCH-300) is
-#     reached only from ep9_vm, as ep9_regexp in check 14: no other workspace member has an
-#     edge to it, of any kind (normal, build or dev). ep9_vm has it as an optional dependency
-#     (feature `rx1`; its lines are at the file end); no dependent passes too. Control: check
-#     14's query on its sample graph (above).
+#     reached only from ep9_vm and from ep9_rx2 (its machine code, RX2), as ep9_regexp in check 14:
+#     no other workspace member has an edge to it, of any kind (normal, build or dev). ep9_vm has
+#     both as optional dependencies (features `rx1`, `rx2`), and is the only dependent of ep9_rx2;
+#     no dependent passes too. Control: check 14's query on its sample graph (above).
 if ! member_exists ep9_rx1; then
   ok "(22) ep9_rx1 does not exist yet"
 else
   users="$(dependents_of ep9_rx1 "$meta" | paste -sd ' ' -)"
-  if [ "$users" = ep9_vm ] || [ -z "$users" ]; then ok "(22) ep9_rx1 has no dependent but ep9_vm (${users:-none yet})"; else bad "(22) ep9_rx1 must have ep9_vm as its only dependent; it has: $users"; fi
+  case $users in
+    "ep9_rx2 ep9_vm" | ep9_vm | "") ok "(22) ep9_rx1 has no dependent but ep9_vm and ep9_rx2 (${users:-none yet})" ;;
+    *) bad "(22) ep9_rx1 must have no dependent but ep9_vm and ep9_rx2; it has: $users" ;;
+  esac
+  if member_exists ep9_rx2; then
+    users="$(dependents_of ep9_rx2 "$meta" | paste -sd ' ' -)"
+    if [ "$users" = ep9_vm ] || [ -z "$users" ]; then ok "(22) ep9_rx2 has no dependent but ep9_vm (${users:-none yet})"; else bad "(22) ep9_rx2 must have ep9_vm as its only dependent; it has: $users"; fi
+  fi
 fi
 
 # 23) The jitless ep9 has the ep9_platform `unwind` feature, and no `jit` (H27-Q3, H28; DL

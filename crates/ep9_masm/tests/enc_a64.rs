@@ -227,6 +227,41 @@ fn cases() -> Vec<Case> {
         ("ldr x0, [x1, x2]", ldr_x(X0, X1, X2)),
         ("ldr x16, [sp, x30]", ldr_x(X16, SP, LR)),
         ("str xzr, [x9, x17]", str_x(XZR, X9, X17)),
+        // The RegExp machine code (RX2).
+        ("ldrh w0, [x1]", ldrh(X0, X1, 0)),
+        ("ldrh w30, [sp, #8190]", ldrh(LR, SP, 8190)),
+        ("ldr w4, [x10, #4]", ldr_w(X4, X10, 4)),
+        ("ldr wzr, [sp, #16380]", ldr_w(XZR, SP, 16380)),
+        ("str w9, [x7]", str_w(X9, X7, 0)),
+        ("str wzr, [x7, #16380]", str_w(XZR, X7, 16380)),
+        ("ldurb w4, [x10, #-1]", ldurb(X4, X10, -1)),
+        ("ldurb w30, [sp, #255]", ldurb(LR, SP, 255)),
+        ("ldurh w4, [x10, #-256]", ldurh(X4, X10, -256)),
+        ("ldur w4, [x10, #3]", ldur_w(X4, X10, 3)),
+        ("ldur w4, [sp, #-4]", ldur_w(X4, SP, -4)),
+        ("ldr w9, [x5, #-4]!", ldr_w_pre(X9, X5, -4)),
+        ("ldr w30, [sp, #255]!", ldr_w_pre(LR, SP, 255)),
+        ("str w9, [x5], #4", str_w_post(X9, X5, 4)),
+        ("str wzr, [sp], #-256", str_w_post(XZR, SP, -256)),
+        ("ldrb w4, [x1, x2]", ldrb_x(X4, X1, X2)),
+        ("ldrb w30, [sp, xzr]", ldrb_x(LR, SP, XZR)),
+        ("ldrh w4, [x1, x2, lsl #1]", ldrh_x(X4, X1, X2)),
+        ("ldrh w30, [sp, x17, lsl #1]", ldrh_x(LR, SP, X17)),
+        ("ldr w4, [x1, x2]", ldr_w_x(X4, X1, X2)),
+        ("ldr wzr, [sp, x30]", ldr_w_x(XZR, SP, LR)),
+        ("mov w9, w0", mov_w(X9, X0)),
+        ("add w9, w2, w10", add_w(X9, X2, X10)),
+        ("sub w9, w3, w30", sub_w(X9, X3, LR)),
+        ("add w2, w2, #1", add_w_imm(X2, X2, 1, false)),
+        ("add w9, w2, #4095, lsl #12", add_w_imm(X9, X2, 4095, true)),
+        ("sub w2, w2, #4095", sub_w_imm(X2, X2, 4095, false)),
+        ("and w9, w4, w10", and_w(X9, X4, X10)),
+        ("tst w4, w30", tst_w(X4, LR)),
+        ("and w9, w4, #0x7f", and_w_imm(X9, X4, 0x7f)),
+        ("and w9, w4, #0xffdfffdf", and_w_imm(X9, X4, 0xffdf_ffdf)),
+        ("and wsp, w30, #0xdfdfdfdf", and_w_imm(SP, LR, 0xdfdf_dfdf)),
+        ("tst w8, #0xf", tst_w_imm(X8, 0xf)),
+        ("tst w30, #0x80000001", tst_w_imm(LR, 0x8000_0001)),
     ]
 }
 
@@ -338,6 +373,19 @@ fn immediates_offsets_and_distances_out_of_range_are_refused() {
     assert_eq!(ldr(X0, X1, -8), Err(Range));
     assert_eq!(ldr(X0, X1, 4), Err(Alignment));
     assert_eq!(a64::str(X0, X1, 12), Err(Alignment));
+    // The short loads and stores of RX2: the scale is the size.
+    assert_eq!(ldrh(X0, X1, 8192), Err(Range));
+    assert_eq!(ldrh(X0, X1, 1), Err(Alignment));
+    assert_eq!(ldr_w(X0, X1, 16384), Err(Range));
+    assert_eq!(str_w(X0, X1, 6), Err(Alignment));
+    assert_eq!(str_w(X0, X1, -4), Err(Range));
+    assert_eq!(ldurb(X0, X1, 256), Err(Range));
+    assert_eq!(ldur_w(X0, X1, -257), Err(Range));
+    assert_eq!(ldr_w_pre(X5, X5, -4), Err(Unpredictable));
+    assert_eq!(str_w_post(X5, X5, 4), Err(Unpredictable));
+    assert_eq!(and_w_imm(X0, X1, 0), Err(Range));
+    assert_eq!(and_w_imm(X0, X1, u32::MAX), Err(Range));
+    assert_eq!(tst_w_imm(X0, 0x1234), Err(Range));
     // LDUR, STUR: -256 to 255.
     assert_eq!(ldur(X0, FP, -257), Err(Range));
     assert_eq!(stur(X0, FP, 256), Err(Range));

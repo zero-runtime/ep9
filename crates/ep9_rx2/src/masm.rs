@@ -1,0 +1,208 @@
+//! The operations that [`crate::lower`] asks of a CPU. Each backend (`a64.rs`,
+//! `x64.rs`) keeps the state of the matcher in fixed registers:
+//!
+//! | Role | aarch64 | x86-64 |
+//! |---|---|---|
+//! | the [`crate::frame::Call`] record | x0 | rbx |
+//! | the first unit of the subject | x1 | r8 |
+//! | the position, in units | w2 | r9d |
+//! | the length, in units | w3 | esi |
+//! | the loaded unit or units | w4 | edx |
+//! | the next free entry of the backtrack stack | x5 | r10 |
+//! | the end of the room for pushes | x6 | `[rbx + ROOM]` |
+//! | the registers of the pattern | x7 | r11 |
+//! | the ticks to the next poll | w8 | edi |
+//! | the upper half of the code addresses | x14 | `[rbx + HIGH]` |
+//! | the word class map | x15 | `[rbx + WORDS]` |
+//! | scratch | x9 to x13, x16, x17 | rax, rcx |
+//!
+//! No register here but rbx (and rsi and rdi on Windows) is one that a function has to keep, so the
+//! entry and the exit are short: most execs are. The host call ([`Masm::call_host`]) is the one
+//! place that saves the state, in the record; it is on no hot path.
+
+use ep9_masm::{CodeDesc, Label};
+use ep9_rx1::interpreter::native::Case;
+
+/// A condition after a compare.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Cond {
+    Eq,
+    Ne,
+    /// Unsigned below.
+    Lo,
+    /// Unsigned above or equal.
+    Hs,
+    /// Unsigned below or equal.
+    Ls,
+    /// Unsigned above.
+    Hi,
+    /// Signed below.
+    Lt,
+    /// Signed above or equal.
+    Ge,
+}
+
+/// What the machine code asks of the host ([`crate::enter`]): a kind in the top bits, and an index
+/// or the parts of a back reference in the others.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Ask {
+    /// The ticks are used up.
+    Poll,
+    /// More room for pushes.
+    Grow,
+    /// The rest of the scan with this index.
+    Scan(u32),
+    /// The rest of the table scan of the masked scan with this index.
+    ScanMasked(u32),
+    /// The turns of the loop with this index that change nothing.
+    Skip(u32),
+    /// The same, after a step back.
+    SkipBack(u32),
+    /// A back reference.
+    BackRef { r: u16, case: Case, backward: bool },
+}
+
+/// The bits of an [`Ask`] under its kind.
+const ARGUMENT_BITS: u32 = 28;
+
+impl Ask {
+    /// The word that the code passes; `None` for an index that does not fit.
+    pub(crate) fn to_word(self) -> Option<u32> {
+        let (kind, argument) = match self {
+            Ask::Poll => (0, 0),
+            Ask::Grow => (1, 0),
+            Ask::Scan(i) => (2, i),
+            Ask::ScanMasked(i) => (3, i),
+            Ask::Skip(i) => (4, i),
+            Ask::SkipBack(i) => (5, i),
+            Ask::BackRef { r, case, backward } => {
+                let case = match case {
+                    Case::Exact => 0,
+                    Case::Ignore => 1,
+                    Case::IgnoreUnicode => 2,
+                };
+                (6, u32::from(r) | case << 16 | u32::from(backward) << 18)
+            }
+        };
+        (argument >> ARGUMENT_BITS == 0).then_some(kind << ARGUMENT_BITS | argument)
+    }
+
+    /// The inverse of [`Ask::to_word`].
+    pub(crate) fn from_word(word: u32) -> Ask {
+        let i = word & ((1 << ARGUMENT_BITS) - 1);
+        match word >> ARGUMENT_BITS {
+            0 => Ask::Poll,
+            1 => Ask::Grow,
+            2 => Ask::Scan(i),
+            3 => Ask::ScanMasked(i),
+            4 => Ask::Skip(i),
+            5 => Ask::SkipBack(i),
+            6 => Ask::BackRef {
+                r: i as u16,
+                case: match i >> 16 & 3 {
+                    0 => Case::Exact,
+                    1 => Case::Ignore,
+                    _ => Case::IgnoreUnicode,
+                },
+                backward: i >> 18 & 1 != 0,
+            },
+            kind => unreachable!("the kind {kind} of an ask"),
+        }
+    }
+}
+
+/// The text of one object, and where its code ends (the tables come after it).
+#[derive(Debug)]
+pub(crate) struct Text {
+    pub(crate) desc: CodeDesc,
+    /// The bytes of code.
+    pub(crate) code: usize,
+    /// The offset of the epilogue, the last code of the text. The unwind data of Windows does not
+    /// name it: the system finds an epilogue by its instructions.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(crate) epilogue: usize,
+}
+
+/// A CPU backend. A `compare_*` function sets the flags for the next [`Masm::jump_if`]; nothing
+/// may come between the two.
+pub(crate) trait Masm: Sized {
+    /// The bytes written so far.
+    fn offset(&self) -> usize;
+    fn new_label(&mut self) -> Label;
+    fn bind(&mut self, label: Label);
+    fn jump(&mut self, to: Label);
+    fn jump_if(&mut self, cond: Cond, to: Label);
+
+    /// The entry of the text. `words`: the code uses the word class map.
+    fn prologue(&mut self, words: bool);
+    /// Ends the run with this code.
+    fn exit(&mut self, code: u32);
+    /// The shared parts at the end of the code: the host call and the epilogue.
+    fn finish(self) -> Option<(Self, usize)>;
+    /// The object: `tables` after the code, each one at its label.
+    fn into_text(self, epilogue: usize, tables: &[(Label, [u8; 128])]) -> Option<Text>;
+
+    /// Asks the host; after it the flags are those of a compare of the answer with 0.
+    fn call_host(&mut self, ask: u32);
+    /// One tick; [`Cond::Eq`]: it was the last one.
+    fn tick(&mut self);
+    /// One tick; [`Cond::Eq`]: `mask` and the ticks left have no bit in common (so also at the last
+    /// one).
+    fn tick_masked(&mut self, mask: u32);
+
+    fn advance(&mut self, by: i32);
+    /// The position + `cp` with the length: [`Cond::Hs`] is outside the subject.
+    fn compare_place(&mut self, cp: i32);
+    /// Jumps if the position + `cp` is the start of the subject (or if not).
+    fn jump_at_start(&mut self, cp: i32, at_start: bool, to: Label);
+    /// The position with the length.
+    fn compare_position_length(&mut self);
+    /// The position = the length - `cp`.
+    fn position_from_end(&mut self, cp: i32);
+    /// The units left, with `n` (signed).
+    fn compare_left(&mut self, n: i32);
+
+    /// Loads 1, 2 or 4 units at the position + `cp`, which are in the subject.
+    fn load(&mut self, units: u8, cp: i32);
+    fn compare_unit(&mut self, with: u32);
+    /// `unit & mask` with `with`.
+    fn compare_unit_and(&mut self, mask: u32, with: u32);
+    /// `(unit - minus) & mask` with `with`.
+    fn compare_unit_minus_and(&mut self, minus: u32, mask: u32, with: u32);
+    /// [`Cond::Ls`]: `from <= unit <= last`.
+    fn compare_unit_range(&mut self, from: u32, last: u32);
+    /// Jumps if the entry of the unit modulo 128 in the table is set (or if not).
+    fn jump_table(&mut self, table: Label, set: bool, to: Label);
+    /// Jumps if the unit, which is below 256, is in the word class (or if not).
+    fn jump_word(&mut self, word: bool, to: Label);
+
+    fn set_register(&mut self, r: u16, v: i32);
+    /// Registers `from..=to` = -1.
+    fn clear_registers(&mut self, from: u16, to: u16);
+    fn advance_register(&mut self, r: u16, by: i32);
+    fn position_to_register(&mut self, r: u16, cp: i32);
+    fn register_to_position(&mut self, r: u16);
+    fn compare_register(&mut self, r: u16, v: i32);
+    fn compare_register_position(&mut self, r: u16);
+
+    /// [`Cond::Hs`]: no room for [`crate::frame::ROOM_ENTRIES`] pushes.
+    fn compare_room(&mut self);
+    fn push_position(&mut self);
+    fn push_register(&mut self, r: u16);
+    /// Pushes the place `to` in the code.
+    fn push_code(&mut self, to: Label);
+    fn pop_position(&mut self);
+    fn pop_register(&mut self, r: u16);
+    /// Pops a place in the code and goes there.
+    fn pop_code(&mut self);
+    /// Register `r` = the entries on the stack.
+    fn stack_to_register(&mut self, r: u16);
+    /// The stack has as many entries as register `r` says, not more than now (debug builds stop the
+    /// process else).
+    fn register_to_stack(&mut self, r: u16);
+    /// The top entry with the position.
+    fn compare_top_position(&mut self);
+    fn drop_top(&mut self);
+    /// Stops the process if the stack is empty (debug builds: a fault of the code generator).
+    fn assert_not_empty(&mut self);
+}

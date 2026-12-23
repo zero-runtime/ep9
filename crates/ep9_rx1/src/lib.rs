@@ -25,8 +25,8 @@
 //! ```
 //!
 //! Nothing in the engine calls this crate yet: RX0 (`ep9_regexp`, the regress fork) is the
-//! RegExp backend of every mode until the RX1 gate (M5 exit). Only `ep9_vm` may depend on it
-//! later (.github/scripts/dep-guards.sh check 22, the form of check 14).
+//! RegExp backend of every mode until the RX1 gate (M5 exit). Only `ep9_vm` and `ep9_rx2` (the
+//! machine code) depend on it (.github/scripts/dep-guards.sh check 22, the form of check 14).
 //!
 //! | File | Ported from (V8 at 40f4b69c3bc25f2a9c1c4137e27c545b6b1183d0) |
 //! |---|---|
@@ -44,6 +44,7 @@
 //! | `macro_assembler.rs` | `src/regexp/regexp-macro-assembler.h`, `regexp-macro-assembler.cc` (the calls the code generator makes) |
 //! | `bytecode/` | `src/regexp/regexp-bytecodes.h`, `regexp-bytecodes-inl.h`, `regexp-bytecodes.cc` (the list, the layout, the disassembler), `regexp-bytecode-generator.h`, `regexp-bytecode-generator.cc`, `regexp-bytecode-generator-inl.h` ([`BytecodeGenerator`]), `regexp-bytecode-peephole.cc`; test only: `regexp-interpreter.cc` (`bytecode/runner.rs`, the oracle of the interpreter tests) |
 //! | `interpreter/` | `src/regexp/regexp-interpreter.cc` (`RawMatch`, `MatchInternal`, `BacktrackStack`), `regexp-stack.h` (the stack cap), `regexp-macro-assembler.cc` (the case-insensitive back reference compares) ([`interpreter::run`]); `verify.rs` is ep9 only ([`interpreter::verify()`]) |
+//! | `interpreter/native.rs` | not V8: the seat for another way to run the decoded steps, the machine code of RX2 (`ep9_rx2`) ([`interpreter::native`]) |
 //! | `regex.rs` | `src/regexp/regexp.cc` (`RegExpImpl::Compile`, `IrregexpExec`), `src/objects/js-regexp.cc` (`QuickCheckRejects`) ([`Regex`]) |
 //!
 //! Known gaps of the parser port, each by name (none changes which patterns parse, except the

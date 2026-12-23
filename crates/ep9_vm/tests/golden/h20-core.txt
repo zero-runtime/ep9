@@ -1136,3 +1136,4 @@ abi: impl<'s> Cx<'s> :: pub fn regexp_split_kept(&mut self, impl Into<Local<'s>>
 abi: impl<'s> Cx<'s> :: pub fn single_units(&mut self, impl Into<Local<'s, JsString>>, usize) -> Option<Local<'s, JsArray>>
 abi: impl<'s> Cx<'s> :: pub fn split_keep(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>, impl Into<Local<'s>>)
 abi: impl<'s> Cx<'s> :: pub fn split_kept(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>) -> Option<Local<'s, JsArray>>
+embed (not core): #[doc(hidden)] #[cfg(feature = "fastdiff-hits")] pub fn regexp_code_made(&Isolate) -> Option<u32>

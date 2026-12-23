@@ -118,6 +118,19 @@ type Program = <Engine as Backend>::Program;
 /// The reusable exec memory of [`Engine`]: Rust memory, no Value.
 type Scratch = <Engine as Backend>::Scratch;
 
+/// Lets the engine make machine code (RX2) in an isolate with a tier table, that is, with T1 on.
+/// `exec::install` calls it before any JS runs. Else, and in a build with no RX2, the bytecode
+/// runs all.
+pub(crate) fn arm_native(rt: &Runtime, exec: &crate::ExecOptions) {
+    #[cfg(all(feature = "rx1", feature = "rx2", not(feature = "rx0")))]
+    if exec.tier_table().is_some() {
+        let forced = exec.tier_start() == crate::tier::TierStart::FirstEntry;
+        rt.regexp_programs.scratch.borrow_mut().arm(forced);
+    }
+    #[cfg(not(all(feature = "rx1", feature = "rx2", not(feature = "rx0"))))]
+    let _ = (rt, exec);
+}
+
 /// The `[[GroupName]]` of each capture group of a program, by group number - 1 (`None` for
 /// an unnamed group), as UTF-16 code units. Empty when the pattern has no named group
 /// (shared: every match record of the program holds a clone of the `Rc`). Rust memory, no
@@ -453,6 +466,17 @@ pub(crate) struct ProgramTable {
 }
 
 impl ProgramTable {
+    /// The counts of RX2, if this isolate makes machine code.
+    #[cfg(all(
+        any(test, feature = "fastdiff-hits"),
+        feature = "rx1",
+        feature = "rx2",
+        not(feature = "rx0")
+    ))]
+    pub(crate) fn native_stats(&self) -> Option<ep9_rx2::Stats> {
+        self.scratch.borrow().native_stats()
+    }
+
     /// The empty table of a new isolate. `heap` is the isolate's heap, before its first
     /// allocation: the table's weak source (it holds an `Rc` clone of the entries) frees the
     /// entries whose owner died, after marking, and drops the legacy state of a dead realm;
@@ -2099,15 +2123,43 @@ fn with_engine<R>(cx: &Cx, program: i32, flat: u64, f: impl FnOnce(&mut Runner<'
     })
 }
 
+/// If a hot program found no room for its machine code (RX2) and asks for a GC: runs one, and says
+/// so. The code of dead programs goes with it; their RegExp objects are a few small cells, so the
+/// heap has no reason of its own for a GC. Most of them are young: a major GC runs only if the minor
+/// one was not enough. GC point.
+fn collect_for_code(rt: &Runtime) -> bool {
+    #[cfg(all(feature = "rx1", feature = "rx2", not(feature = "rx0")))]
+    {
+        let scratch = &rt.regexp_programs.scratch;
+        if !scratch.borrow().take_gc_request() {
+            return false;
+        }
+        rt.heap.collect_minor();
+        if scratch.borrow().is_full() {
+            rt.heap.collect();
+        }
+        true
+    }
+    #[cfg(not(all(feature = "rx1", feature = "rx2", not(feature = "rx0"))))]
+    {
+        let _ = rt;
+        false
+    }
+}
+
 /// After an exec that ended with `r`, not a match and not a miss: `Ok` if the caller tries the same
 /// exec again. Interrupts: the backend polls the interrupt word, and a pending request runs
-/// `slow::interrupt` (callbacks, termination). GC point.
+/// `slow::interrupt` (callbacks, termination); or RX2 asks for a GC ([`collect_for_code`]), and an
+/// interrupt that is there too stops the next try. GC point.
 #[cold]
 #[inline(never)]
 fn stopped(cx: &mut Cx, re: u64, r: ExecResult) -> Res<()> {
     match r {
         ExecResult::Match | ExecResult::NoMatch => Ok(()),
         ExecResult::Interrupted => {
+            if collect_for_code(cx.rt()) {
+                return Ok(());
+            }
             if slow::interrupt(cx, core::ptr::null_mut()) == 0 {
                 return Err(Throw);
             }

@@ -250,3 +250,19 @@ pub use set_arm_init::prepare_process;
 // The answers of the local time zone lookup, per thread: `tz_offsets.rs`, for `abi/time.rs`.
 // Here, after the cited lines above, so their line numbers stay.
 mod tz_offsets;
+
+/// Tests (not a stable API): how many RegExp programs of `iso` got machine code (RX2; one with code
+/// for both text forms counts twice). `None`: the isolate makes none, as each one in a build with no
+/// RX2. The feature is that of `internals::take_fastdiff_hits`: the tests of `ep9_builtins` turn it
+/// on. Here, after the cited lines above, so their line numbers stay.
+#[doc(hidden)]
+#[cfg(feature = "fastdiff-hits")]
+pub fn regexp_code_made(iso: &Isolate) -> Option<u32> {
+    #[cfg(all(feature = "rx1", feature = "rx2", not(feature = "rx0")))]
+    return iso.rt.regexp_programs.native_stats().map(|s| s.made);
+    #[cfg(not(all(feature = "rx1", feature = "rx2", not(feature = "rx0"))))]
+    {
+        let _ = iso;
+        None
+    }
+}

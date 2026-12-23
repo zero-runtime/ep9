@@ -50,15 +50,23 @@ rx1 = ["dep:ep9_rx1"]
 # RX0 as the RegExp backend even with `rx1` on: the RX0 side of the differential checks
 # (rx-compare, the mjsunit RX0 column) only. Never in an ep9 build (dep-guards.sh check 22). H27.
 rx0 = []
+# RX2: machine code for the programs of RX1, in an isolate with a T1 tier table (`regexp_rx1.rs`).
+# The `jit` feature of ep9_tier, which gives that table, turns it on; never in the jitless ep9 (H27).
+rx2 = ["jit", "dep:ep9_rx2"]
 # RX1 is the RegExp backend of every ep9 build since the RX switch (H27); `rx0` gives RX0 back.
 default = ["rx1"]
 
 [lints]
 workspace = true
 
-# RX1 (the irregexp port), the RegExp backend behind the `rx1` feature. ep9_vm is its only
-# dependent (.github/scripts/dep-guards.sh check 22). A table of its own here, after the cited
+# RX1 (the irregexp port), the RegExp backend behind the `rx1` feature. Its dependents are ep9_vm
+# and ep9_rx2 (.github/scripts/dep-guards.sh check 22). A table of its own here, after the cited
 # lines above, so their line numbers stay.
 [dependencies.ep9_rx1]
 path = "../ep9_rx1"
+optional = true
+
+# RX2 (machine code for RX1), behind the `rx2` feature. ep9_vm is its only dependent.
+[dependencies.ep9_rx2]
+path = "../ep9_rx2"
 optional = true

@@ -183,3 +183,37 @@ f2407f9f ; tst x28, #0xffffffff
 f8626820 ; ldr x0, [x1, x2]
 f87e6bf0 ; ldr x16, [sp, x30]
 f831693f ; str xzr, [x9, x17]
+79400020 ; ldrh w0, [x1]
+797ffffe ; ldrh w30, [sp, #0x1ffe]
+b9400544 ; ldr w4, [x10, #0x4]
+b97fffff ; ldr wzr, [sp, #0x3ffc]
+b90000e9 ; str w9, [x7]
+b93ffcff ; str wzr, [x7, #0x3ffc]
+385ff144 ; ldurb w4, [x10, #-0x1]
+384ff3fe ; ldurb w30, [sp, #0xff]
+78500144 ; ldurh w4, [x10, #-0x100]
+b8403144 ; ldur w4, [x10, #0x3]
+b85fc3e4 ; ldur w4, [sp, #-0x4]
+b85fcca9 ; ldr w9, [x5, #-0x4]!
+b84ffffe ; ldr w30, [sp, #0xff]!
+b80044a9 ; str w9, [x5], #0x4
+b81007ff ; str wzr, [sp], #-0x100
+38626824 ; ldrb w4, [x1, x2]
+387f6bfe ; ldrb w30, [sp, xzr]
+78627824 ; ldrh w4, [x1, x2, lsl #1]
+78717bfe ; ldrh w30, [sp, x17, lsl #1]
+b8626824 ; ldr w4, [x1, x2]
+b87e6bff ; ldr wzr, [sp, x30]
+2a0003e9 ; mov w9, w0
+0b0a0049 ; add w9, w2, w10
+4b1e0069 ; sub w9, w3, w30
+11000442 ; add w2, w2, #0x1
+117ffc49 ; add w9, w2, #0xfff, lsl #12 // =0xfff000
+513ffc42 ; sub w2, w2, #0xfff
+0a0a0089 ; and w9, w4, w10
+6a1e009f ; tst w4, w30
+12001889 ; and w9, w4, #0x7f
+120ab889 ; and w9, w4, #0xffdfffdf
+1202dbdf ; and wsp, w30, #0xdfdfdfdf
+72000d1f ; tst w8, #0xf
+720107df ; tst w30, #0x80000001

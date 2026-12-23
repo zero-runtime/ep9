@@ -126,7 +126,7 @@ export const JOBS = {
   builtins: {
     head: `name: crate tests (\${{ matrix.name }}, ${PARTS_NAME}) ${ON_ROWS}`,
     steps: [
-      `- name: ep9_builtins tests (debug) ${inPart("ep9_builtins")} run: ${FAST} test -p ep9_builtins --features ep9_vm/jit --locked`,
+      `- name: ep9_builtins tests (debug) ${inPart("ep9_builtins")} run: ${FAST} test -p ep9_builtins --features ep9_vm/jit,ep9_vm/rx2 --locked`,
       `- name: ep9_intl, ep9_temporal, ep9_bigint, ep9_rx1 tests (debug) ${inPart("text and numbers")} run: ${FAST} test -p ep9_intl -p ep9_temporal --features ep9_vm/jit,ep9_vm/fastdiff-hits --locked && ${FAST} test -p ep9_bigint -p ep9_rx1 --locked`,
       `- name: opt-level 0, the ep9_vm lib and ep9_heap ${inPart("level 0")} run: cargo test --locked -p ep9_vm --features jit,fastdiff-hits --lib && cargo test --locked -p ep9_heap`,
       `- name: xtask tests ${inPart("xtask")} run: cargo test --locked -p xtask`,
@@ -214,8 +214,8 @@ export const JOBS = {
       `- name: release tests (ep9_vm, ep9_frontend) ${inPart("ep9_vm and ep9_frontend")} run: cargo test --release --locked -p ep9_vm -p ep9_frontend --features ep9_vm/fastdiff-hits`,
       `- name: release tests (ep9_builtins) ${inPart("ep9_builtins")} run: cargo test --release --locked -p ep9_builtins --lib --test all && cargo test --release --locked -p ep9_builtins --test all_serial -- --test-threads=1` +
         " && cargo test --release --locked -p ep9_builtins --doc",
-      `- name: release tests with jit (ep9_vm lib) ${inPart("ep9_vm with jit")} run: cargo test --release --locked -p ep9_vm --features ep9_vm/jit --lib`,
-      `- name: release tests with jit (ep9_tier) ${inPart("ep9_tier")} run: cargo test --release --locked -p ep9_tier`,
+      `- name: release tests with jit (ep9_vm lib) ${inPart("ep9_vm with jit")} run: cargo test --release --locked -p ep9_vm --features ep9_vm/jit,ep9_vm/rx2 --lib`,
+      `- name: release tests with jit (ep9_tier) ${inPart("ep9_tier")} run: cargo test --release --locked -p ep9_tier -p ep9_rx2`,
       `- name: release tests (ep9_opt) ${inPart("ep9_opt")} run: cargo test --release --locked -p ep9_opt`,
     ],
   },

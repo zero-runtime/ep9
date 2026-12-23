@@ -23,9 +23,10 @@ use ep9_frontend::{
     Strictness,
 };
 use ep9_heap::HeapConfig;
+use ep9_vm::tier::{TierHooks, TierStart};
 use ep9_vm::{
-    Args, CompileFailure, Cx, Isolate, IsolateConfig, JsResult, LazyCompileResult, LazyEvalHooks,
-    LazyUnit, Local,
+    Args, CompileFailure, Cx, ExecOptions, Isolate, IsolateConfig, JsResult, LazyCompileResult,
+    LazyEvalHooks, LazyUnit, Local, Preset,
 };
 
 thread_local! {
@@ -52,7 +53,12 @@ fn print<'s>(
 /// A new isolate with `ep9_builtins::TABLE` and `print`. `stress`: a collection before every
 /// allocation, then the heap verifier.
 pub fn isolate(stress: bool) -> Isolate {
-    let mut iso = Isolate::new(IsolateConfig {
+    isolate_with(stress, ExecOptions::default())
+}
+
+/// [`isolate`] with these execution options.
+fn isolate_with(stress: bool, exec: ExecOptions) -> Isolate {
+    let config = IsolateConfig {
         heap: HeapConfig {
             gc_stress: u32::from(stress),
             verify_after_gc: stress,
@@ -60,8 +66,8 @@ pub fn isolate(stress: bool) -> Isolate {
         },
         builtins: Some(&ep9_builtins::TABLE),
         ..IsolateConfig::default()
-    })
-    .expect("an isolate");
+    };
+    let mut iso = Isolate::new_with(config, exec).expect("an isolate");
     iso.register_host_function("print", 1, print);
     iso
 }
@@ -171,13 +177,43 @@ fn lazy_unit(r: Result<LazyCompiled, CodegenError>) -> LazyCompileResult {
 /// Runs the sloppy script `src` on a fresh isolate: the printed lines, or the uncaught
 /// exception as "Name: message". Then collects and verifies the heap.
 pub fn run(src: &str, stress: bool) -> Result<Vec<String>, String> {
+    run_on(&mut isolate(stress), src)
+}
+
+/// [`run`] in an isolate that makes machine code for each RegExp program at its first exec (RX2).
+/// The tier table compiles no function, so T0 runs the JS. The second value: how many programs got
+/// machine code. `None` in a build with no jit.
+///
+/// # Panics
+///
+/// In a jit build without the ep9_vm feature `rx2`: it would test the interpreter a second time.
+pub fn run_rx2(src: &'static str) -> Option<(Result<Vec<String>, String>, u32)> {
+    static NO_TIER: TierHooks = TierHooks {
+        on_hot: |_, _, _| {},
+        on_osr: |_, _, _| 0,
+        on_invalidate: |_, _| {},
+    };
+    if !Preset::JIT.available() {
+        return None;
+    }
+    let exec = ExecOptions::jit().tier_hooks(&NO_TIER, TierStart::FirstEntry);
+    Some(on_big_stack(move || {
+        let mut iso = isolate_with(false, exec);
+        let lines = run_on(&mut iso, src);
+        let made = ep9_vm::regexp_code_made(&iso);
+        let made = made.expect("with ep9_vm/jit these tests need the feature ep9_vm/rx2 too");
+        (lines, made)
+    }))
+}
+
+/// [`run`] on this fresh isolate.
+fn run_on(iso: &mut Isolate, src: &str) -> Result<Vec<String>, String> {
     let unit = ep9_frontend::compile(
         src,
         SourceOpts::script(Strictness::Sloppy),
         CompileOptions::default(),
     )
     .map_err(|e| format!("compile error: {e:?}"))?;
-    let mut iso = isolate(stress);
     OUT.with(|o| o.borrow_mut().clear());
     let r = iso.with_cx_checkpoint(|cx| cx.run_script(unit, "test.js").map(|_| ()));
     let out = OUT.with(|o| core::mem::take(&mut *o.borrow_mut()));

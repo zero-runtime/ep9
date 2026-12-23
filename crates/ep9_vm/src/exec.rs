@@ -245,6 +245,7 @@ pub(crate) fn install(rt: &crate::runtime::Runtime, exec: ExecOptions) -> Result
         return Err("tier hooks need the jit preset: a jitless isolate installs none");
     }
     rt.exec.set(exec);
+    crate::regexp::arm_native(rt, &exec);
     Ok(())
 }
 

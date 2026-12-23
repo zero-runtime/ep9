@@ -185,3 +185,37 @@ cbnz w16, .-8
 ldr x0, [x1, x2]
 ldr x16, [sp, x30]
 str xzr, [x9, x17]
+ldrh w0, [x1]
+ldrh w30, [sp, #8190]
+ldr w4, [x10, #4]
+ldr wzr, [sp, #16380]
+str w9, [x7]
+str wzr, [x7, #16380]
+ldurb w4, [x10, #-1]
+ldurb w30, [sp, #255]
+ldurh w4, [x10, #-256]
+ldur w4, [x10, #3]
+ldur w4, [sp, #-4]
+ldr w9, [x5, #-4]!
+ldr w30, [sp, #255]!
+str w9, [x5], #4
+str wzr, [sp], #-256
+ldrb w4, [x1, x2]
+ldrb w30, [sp, xzr]
+ldrh w4, [x1, x2, lsl #1]
+ldrh w30, [sp, x17, lsl #1]
+ldr w4, [x1, x2]
+ldr wzr, [sp, x30]
+mov w9, w0
+add w9, w2, w10
+sub w9, w3, w30
+add w2, w2, #1
+add w9, w2, #4095, lsl #12
+sub w2, w2, #4095
+and w9, w4, w10
+tst w4, w30
+and w9, w4, #0x7f
+and w9, w4, #0xffdfffdf
+and wsp, w30, #0xdfdfdfdf
+tst w8, #0xf
+tst w30, #0x80000001

@@ -65,7 +65,7 @@ impl UnitSet {
 // ---- top-level entry points (called by interpreter/mod.rs) ---------------------------------
 
 /// First index `i` in `hay` where `u32::from(hay[i]) == ch`.
-#[inline]
+#[inline(always)]
 pub(crate) fn find_char_u8(hay: &[u8], ch: u32) -> Option<usize> {
     let Ok(ch) = u8::try_from(ch) else {
         return None;
@@ -77,7 +77,7 @@ pub(crate) fn find_char_u8(hay: &[u8], ch: u32) -> Option<usize> {
 }
 
 /// First index `i` in `hay` where `u32::from(hay[i]) == ch`.
-#[inline]
+#[inline(always)]
 pub(crate) fn find_char_u16(hay: &[u16], ch: u32) -> Option<usize> {
     let Ok(ch) = u16::try_from(ch) else {
         return None;
@@ -89,7 +89,7 @@ pub(crate) fn find_char_u16(hay: &[u16], ch: u32) -> Option<usize> {
 }
 
 /// First index `i` in `hay` where `(u32::from(hay[i]) & mask) == ch`.
-#[inline]
+#[inline(always)]
 pub(crate) fn find_char_and_u8(hay: &[u8], ch: u32, mask: u32) -> Option<usize> {
     if ch > 0xFF || (ch & !mask) != 0 {
         return None;
@@ -109,7 +109,7 @@ pub(crate) fn find_char_and_u8(hay: &[u8], ch: u32, mask: u32) -> Option<usize> 
 }
 
 /// First index `i` in `hay` where `(u32::from(hay[i]) & mask) == ch`.
-#[inline]
+#[inline(always)]
 pub(crate) fn find_char_and_u16(hay: &[u16], ch: u32, mask: u32) -> Option<usize> {
     if ch > 0xFFFF || (ch & !mask) != 0 {
         return None;
@@ -129,7 +129,7 @@ pub(crate) fn find_char_and_u16(hay: &[u16], ch: u32, mask: u32) -> Option<usize
 }
 
 /// First index `i` in `hay` where `u32::from(hay[i]) == ch1 || u32::from(hay[i]) == ch2`.
-#[inline]
+#[inline(always)]
 pub(crate) fn find_char_or_char_u8(hay: &[u8], ch1: u32, ch2: u32) -> Option<usize> {
     let (c1, c2) = match (u8::try_from(ch1).ok(), u8::try_from(ch2).ok()) {
         (None, None) => return None,
@@ -144,7 +144,7 @@ pub(crate) fn find_char_or_char_u8(hay: &[u8], ch1: u32, ch2: u32) -> Option<usi
 }
 
 /// First index `i` in `hay` where `u32::from(hay[i]) == ch1 || u32::from(hay[i]) == ch2`.
-#[inline]
+#[inline(always)]
 pub(crate) fn find_char_or_char_u16(hay: &[u16], ch1: u32, ch2: u32) -> Option<usize> {
     let (c1, c2) = match (u16::try_from(ch1).ok(), u16::try_from(ch2).ok()) {
         (None, None) => return None,
@@ -159,7 +159,7 @@ pub(crate) fn find_char_or_char_u16(hay: &[u16], ch1: u32, ch2: u32) -> Option<u
 }
 
 /// First index `i` in `hay` whose mod-128 bit is set in `table`.
-#[inline]
+#[inline(always)]
 pub(crate) fn find_bit_in_table_u8(hay: &[u8], table: &[u8; 16]) -> Option<usize> {
     if *table == [0u8; 16] {
         return None;
@@ -174,7 +174,7 @@ pub(crate) fn find_bit_in_table_u8(hay: &[u8], table: &[u8; 16]) -> Option<usize
 }
 
 /// First index `i` in `hay` whose mod-128 bit is set in `table`.
-#[inline]
+#[inline(always)]
 pub(crate) fn find_bit_in_table_u16(hay: &[u16], table: &[u8; 16]) -> Option<usize> {
     if *table == [0u8; 16] {
         return None;
@@ -189,7 +189,7 @@ pub(crate) fn find_bit_in_table_u16(hay: &[u16], table: &[u8; 16]) -> Option<usi
 }
 
 /// First index `i` in `hay` where `u32::from(hay[i]) > limit || !bit_in_table(hay[i], table)`.
-#[inline]
+#[inline(always)]
 pub(crate) fn find_gt_or_not_bit_in_table_u8(
     hay: &[u8],
     limit: u32,
@@ -210,7 +210,7 @@ pub(crate) fn find_gt_or_not_bit_in_table_u8(
 }
 
 /// First index `i` in `hay` where `u32::from(hay[i]) > limit || !bit_in_table(hay[i], table)`.
-#[inline]
+#[inline(always)]
 pub(crate) fn find_gt_or_not_bit_in_table_u16(
     hay: &[u16],
     limit: u32,

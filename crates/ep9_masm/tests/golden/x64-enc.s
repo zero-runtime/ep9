@@ -202,3 +202,30 @@ rol rcx, 15
 rol r9, 1
 btc r10, 49
 btc rax, 63
+movzx edx, byte ptr [r8 + r9]
+movzx edx, byte ptr [r8 + r9 - 1]
+movzx r12d, byte ptr [rcx + rdx]
+movzx eax, byte ptr [r13 + rax + 0x100]
+movzx edx, word ptr [r8 + r9*2 + 6]
+movzx ecx, word ptr [rbp + rcx*2]
+mov edx, dword ptr [r8 + r9 + 4]
+mov eax, dword ptr [rcx + rdx*2]
+mov r15d, dword ptr [rsp + r12*4 - 0x81]
+cmp byte ptr [rax + rcx], 0
+cmp byte ptr [r13 + r9 + 8], -1
+mov dword ptr [r10], eax
+mov dword ptr [r11 + 0x100], r9d
+mov dword ptr [rsp + 4], ecx
+mov dword ptr [rbp], ecx
+mov dword ptr [r11 + 8], -1
+mov dword ptr [rcx], 0x12345678
+mov qword ptr [r11 + 8], -1
+mov qword ptr [rax], 0x7fffffff
+cmp r10, qword ptr [rbx + 40]
+cmp rax, qword ptr [r12]
+cmp r9d, dword ptr [r10 - 4]
+cmp ecx, dword ptr [rbx]
+cmp dword ptr [r11 + 0x80], 5
+cmp dword ptr [rcx + 4], 0x1000
+add dword ptr [r11 + 16], 1
+add dword ptr [rbx], -0x81

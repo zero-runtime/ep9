@@ -38,6 +38,7 @@ use crate::compiler::{
 use crate::error::Error;
 use crate::flags::Flags;
 use crate::interpreter::decode::{Ops, decode};
+use crate::interpreter::native::Seat;
 use crate::interpreter::{self, BacktrackStack, Limits, Outcome};
 use crate::parser::Pattern;
 
@@ -80,6 +81,8 @@ impl Subject<'_> {
 pub struct Scratch {
     registers: Vec<i32>,
     stack: BacktrackStack,
+    /// The backtrack stack of machine code ([`Seat`]).
+    native: Vec<i32>,
 }
 
 impl Scratch {
@@ -260,6 +263,62 @@ impl Regex {
         self.run(subject, start, registers, scratch, poll, true)
     }
 
+    /// [`Regex::exec_registers`], with `seat` asked first: it runs the exec or not. (Not asked for a
+    /// text search, and not when the quick check ends the exec.)
+    ///
+    /// # Panics
+    ///
+    /// As [`Regex::exec`].
+    #[inline(always)]
+    pub fn exec_registers_with<S: Seat>(
+        &self,
+        subject: Subject<'_>,
+        start: usize,
+        registers: &mut Vec<i32>,
+        scratch: &mut Scratch,
+        seat: &S,
+        poll: &mut dyn FnMut() -> bool,
+    ) -> Outcome {
+        if self.atom.is_none()
+            && start <= subject.len()
+            && subject.len() < i32::MAX as usize
+            && let Some(built) = self.built(subject)
+        {
+            if let Subject::Latin1(units) = subject
+                && rejects(&built.filters, units, start)
+            {
+                return if poll() {
+                    Outcome::Interrupted
+                } else {
+                    Outcome::NoMatch
+                };
+            }
+            let stack = &mut scratch.native;
+            let done = seat.exec(&built.ops, subject, start, registers, stack, poll);
+            if let Some(outcome) = done {
+                registers.truncate(2 * (self.capture_count() + 1));
+                return outcome;
+            }
+        }
+        // Not `exec_registers`: it is inline in the one caller that has no seat, and stays so.
+        self.run(subject, start, registers, scratch, poll, true)
+    }
+
+    /// The code for the form of `subject`, made now if need be; `None` if it is too large.
+    #[inline(always)]
+    fn built(&self, subject: Subject<'_>) -> Option<&Built> {
+        #[cold]
+        #[inline(never)]
+        fn make<'a>(regex: &'a Regex, subject: Subject<'_>) -> Option<&'a Built> {
+            let code = &regex.code[subject.form()];
+            code.get_or_init(|| regex.build(subject)).as_ref().ok()
+        }
+        match self.code[subject.form()].get() {
+            Some(Ok(built)) => Some(built),
+            _ => make(self, subject),
+        }
+    }
+
     /// [`Regex::exec`] in general: plain text, an exec that makes the code, a start past the end.
     #[inline(never)]
     fn run(
@@ -381,7 +440,8 @@ impl Regex {
         } else {
             QuickCheckFilters::default()
         };
-        let ops = decode(&code);
+        let mut ops = decode(&code);
+        ops.searches = program.has_search_prefix() && program.position_from_end().is_none();
         Ok(Built { code, ops, filters })
     }
 }
@@ -393,6 +453,13 @@ pub(crate) fn quick_check_rejects(
     subject: &[u8],
     index: usize,
 ) -> bool {
+    rejects(filters, subject, index)
+}
+
+/// [`quick_check_rejects`] for the exec with a seat: a second caller of that one would change how it
+/// is compiled into the exec with no seat.
+#[inline(always)]
+fn rejects(filters: &QuickCheckFilters, subject: &[u8], index: usize) -> bool {
     debug_assert!(index <= subject.len());
     let remaining = subject.len() - index;
     // The mask compares four characters at once: it needs four left.
