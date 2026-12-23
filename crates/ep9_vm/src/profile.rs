@@ -108,6 +108,7 @@
 //!     `BUDGET` is tested in the record path only. The poll
 //!     (`interp::slow::interrupt`) calls [`budget_after_poll`]; the isolate start keeps
 //!     `BUDGET`.
+//!     Near a GC the poll gives fewer units (`Heap::poll_units`): no window then.
 //!   - **An int32 `+`, `-`, `Inc` or `Dec` that overflows** records `INT32_OVERFLOW` on
 //!     the overflow arm of its fast body only, the branch the checked operation already
 //!     takes ([`INT32_OVERFLOW`]; MODES-D16, M5-P1 PROFILE5): the int32 result that fits

@@ -1344,3 +1344,44 @@ fn the_short_calls_from_rust_sample_their_callee() {
         assert_eq!(got, [want.clone(), want], "{label}");
     }
 }
+
+/// While a budget GC waits for a loop poll (`Heap::gc_asked`), each call polls. These polls give no
+/// sample: a function that runs once then would get T1 code.
+#[test]
+fn a_call_gives_no_sample_while_a_gc_waits() {
+    if !jit_runs() {
+        return;
+    }
+    for d in Dispatch::ALL {
+        let c = IsolateConfig {
+            feedback_threshold: 1,
+            ..config(*d, false)
+        };
+        let got = on_big_stack(move || {
+            let mut iso = loaded(c, ExecOptions::jit().tier_hooks(&COUNT, TierStart::Sampled));
+            call(&mut iso, "h", None);
+            [false, true].map(|waits| {
+                reset(Mode::Count);
+                iso.with_cx(|cx| {
+                    let h = cx.global_binding("h")?.expect("h");
+                    let cb = cx.callback(h, crate::Local::undefined());
+                    let mut left = 100_000;
+                    while waits && !cx.inner().rt().heap.gc_asked() {
+                        assert!(left > 0, "no GC waits");
+                        left -= 1;
+                        cx.new_string(&"y".repeat(4096))?;
+                    }
+                    for budget in [1, 0] {
+                        cx.inner().budget = budget;
+                        assert_eq!(cx.call_back(&cb, [])?.bits(), int(7));
+                    }
+                    assert_eq!(cx.inner().rt().heap.gc_asked(), waits);
+                    Ok(())
+                })
+                .expect("no throw");
+                seen().len()
+            })
+        });
+        assert_eq!(got, [2, 0], "{}", d.name());
+    }
+}

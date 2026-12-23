@@ -49,6 +49,8 @@
 //!   policy: a minor GC when the allocation budget is spent (budget = s1_budget: LEVER-7 and
 //!     GC-BUDGET, see there); a major GC once the old bytes pass twice the last
 //!     major GC's live bytes (est.), after a minor GC with high survival (after_gc), or no memory
+//!   polls: a budget GC waits for the next poll of the owner (Heap::set_gc_at_polls), up to 1/16
+//!     of the budget, but not for a cell of more than a page; every other GC runs in place
 //!   job loops: a GC between two jobs (Heap::quiet_point) before the budget is spent, and a
 //!     larger budget when the budget GCs come in the middle of a turn (quiet.rs)
 //!
@@ -294,6 +296,9 @@ pub struct Heap {
     pub(crate) handles: RefCell<Handles>,
     pub(crate) scratch: RefCell<Vec<u64>>,
     pub(crate) scratch_depth: Cell<u32>,
+    /// 0: no GC waits for a poll. Else 1 plus the polls since then that could run none
+    /// ([`Heap::gc_asked`]).
+    gc_asked: Cell<u32>,
     _not_send: PhantomData<*mut ()>,
     external: ExternalBytes,
     /// The kinds whose cells hold raw text from [`Heap::RAW_TEXT_OFFSET`] on ([`Heap::set_raw_text`]),
@@ -547,6 +552,8 @@ pub(crate) struct Inner {
     jobs: u64,
     /// V1 runs so far (one before each minor GC with `verify_after_gc` or GC-stress).
     pub(crate) v1_runs: u64,
+    /// When a budget GC runs: at a poll of the owner, or at the allocation ([`PollGc`]).
+    poll_gc: PollGc,
 }
 
 impl Heap {
@@ -650,11 +657,13 @@ impl Heap {
                 #[cfg(test)]
                 jobs: 0,
                 v1_runs: 0,
+                poll_gc: PollGc::default(),
             }),
             roots: RefCell::new(Roots::default()),
             handles: RefCell::new(Handles::default()),
             scratch: RefCell::new(Vec::new()),
             scratch_depth: Cell::new(0),
+            gc_asked: Cell::new(0),
             _not_send: PhantomData,
             external: ExternalBytes::default(),
             raw_text: Cell::new([0; 4]),
@@ -888,8 +897,18 @@ impl Heap {
 
     /// The GC that an allocation of `size` bytes triggers (GC-stress, the budget), if any.
     /// True if it was a full (major) GC: the out-of-memory path then needs no second one.
+    /// With polls ([`Heap::set_gc_at_polls`]) most budget GCs do not run here: they wait for the
+    /// next poll ([`Inner::waits_for_poll`]).
     fn collect_if_triggered(&self, size: usize) -> bool {
-        let trigger = self.inner.borrow_mut().gc_trigger(size);
+        let trigger = {
+            let mut inner = self.inner.borrow_mut();
+            let trigger = inner.gc_trigger(size);
+            if trigger.is_some() && inner.waits_for_poll(size) {
+                self.gc_asked.set(self.gc_asked.get().max(1));
+                return false;
+            }
+            trigger
+        };
         match trigger {
             Some(kind) => {
                 self.collect_kind(GcReq::auto(kind));
@@ -1044,6 +1063,8 @@ impl Heap {
     }
 
     fn collect_kind(&self, req: GcReq) {
+        // Every GC answers a request that waits for a poll.
+        self.gc_asked.set(0);
         #[cfg(not(miri))]
         ep9_platform::with_spilled_registers(|regs| self.collect_at(regs.sp(), req));
         #[cfg(miri)]
@@ -1514,11 +1535,28 @@ impl Inner {
         if self.allocated_since_gc + size <= self.budget {
             return None;
         }
-        Some(if self.s.generational && !self.next_major {
+        Some(self.budget_kind())
+    }
+
+    /// The kind of the next budget GC.
+    fn budget_kind(&self) -> GcKind {
+        if self.s.generational && !self.next_major {
             GcKind::Minor
         } else {
             GcKind::Major
-        })
+        }
+    }
+
+    /// The GC that [`Inner::gc_trigger`] gave for `size` bytes may wait for the next poll. Not for
+    /// a cell of more than a page: it is a large part of the bound, and a program that doubles a
+    /// table keeps its GCs right before the new one. (JetStream hash-map: GCs some 100 KB later
+    /// than that make its peak 60% larger.)
+    fn waits_for_poll(&self, size: usize) -> bool {
+        self.poll_gc.on
+            && size <= PAGE_SIZE
+            && self.s.gc_stress == 0
+            && self.allocated_since_gc + size
+                <= self.budget.saturating_add(self.budget / POLL_SLACK_DIV)
     }
 
     /// GC-stress: a full GC without the flag; with it, every `stress_major_every`th GC is
@@ -1562,6 +1600,7 @@ impl Inner {
         promoted_bytes: usize,
     ) -> usize {
         let initial = self.s.initial_budget;
+        self.poll_gc.young = None;
         if !self.s.generational {
             // S0: the heap may double between collections.
             self.budget = initial.max(marked_bytes);
@@ -3452,6 +3491,126 @@ impl Heap {
             e.majors.set(majors);
         }
         e.limit.get()
+    }
+}
+
+// ---- the budget GC at a poll (GC-AT-POLL) -----------------------------------------------------
+
+/// The part of the budget that the allocations may go on past the trigger while a GC waits for a
+/// poll. Then the GC runs in place, so a long loop of a builtin (`JSON.parse`, a sort) with no
+/// poll keeps a bound: 17/16 of the budget. (est.: a sixteenth of the first budget is two pages.)
+const POLL_SLACK_DIV: usize = 16;
+/// The polls in a row that come again after one unit when a GC waits and the poll is no place for
+/// one ([`Heap::poll_units`]): the next loop back edge is near in most programs (est.).
+const POLL_RETRIES: u32 = 32;
+/// The least part of a full period that [`Heap::poll_units`] gives.
+const POLL_PART: i64 = 16;
+/// The short periods in a row, then comes a full one. Only a full period measures the speed, and
+/// only in its first units does the owner sample calls: without a bound, a program that stops
+/// allocating near the trigger would have short periods, and no samples, until its next GC. A low
+/// bound makes GCs late: the peak of JetStream hash-map, a mean over 128 starts, is 98 MB with 15,
+/// 99 MB with 31 and 89 MB with 63 or no bound.
+const POLL_SHORT: u32 = 63;
+
+/// The state of a heap whose owner polls: a budget GC runs at a poll, where the owner has cleared
+/// the dead stack, and not in the allocation that finds the trigger. The conservative scan then
+/// reads no word that an old frame left in a hole of a newer one (css.rs).
+///
+/// ```text
+///   alloc_slow: budget spent --> gc_asked, the allocation goes on --> ... --> poll: the GC
+///                                  17/16 of the budget spent, or no memory, or a cell of more
+///                                  than a page --> the GC in place
+///   polls:  |------ full ------|------ full ------|- part -|GC|------ full ------|
+///                                                ^ the trigger
+/// ```
+///
+/// A poll cannot be called from here (the units belong to the owner), so each poll asks how many
+/// units the next one is away ([`Heap::poll_units`]): the last period before the trigger is
+/// shorter.
+#[derive(Debug, Default)]
+struct PollGc {
+    on: bool,
+    /// The bytes allocated since the last GC, at the last poll; `None` if that poll gave less than
+    /// a full period, or a GC ran since.
+    young: Option<usize>,
+    /// The bytes allocated in the last full period that no GC divided.
+    rate: usize,
+    /// The short periods since the last full one, at most [`POLL_SHORT`].
+    short: u32,
+}
+
+/// The units until the next poll: `full`, or less if the `left` bytes of the budget are spent
+/// before that, with `rate` bytes in a full period. The poll then comes right after the trigger.
+pub(crate) fn units_to_trigger(full: i64, left: usize, rate: usize) -> i64 {
+    if left >= rate {
+        return full;
+    }
+    // `left` is below `rate`, so the quotient is below `full`.
+    let near = (full as u128 * left as u128 / rate as u128) as i64;
+    (near + full / POLL_PART).clamp(1, full)
+}
+
+impl Heap {
+    /// `on`: the owner of the heap polls, and calls [`Heap::collect_asked`] there when
+    /// [`Heap::gc_asked`] is true. The budget GCs then wait for a poll. Off in a new heap. A GC
+    /// for GC-stress, for external bytes, for lack of memory, or of an explicit call never waits.
+    pub fn set_gc_at_polls(&self, on: bool) {
+        self.inner.borrow_mut().poll_gc.on = on;
+        self.gc_asked.set(0);
+    }
+
+    /// An allocation spent the budget, and the GC waits for a poll. One load.
+    #[inline(always)]
+    pub fn gc_asked(&self) -> bool {
+        self.gc_asked.get() != 0
+    }
+
+    /// Runs the budget GC that waits ([`Heap::gc_asked`]), if any. The owner calls it at a poll
+    /// that is a GC point, after it has cleared the dead stack below.
+    ///
+    /// This is a GC point: it may collect before it returns.
+    pub fn collect_asked(&self) {
+        if self.gc_asked() {
+            let kind = self.inner.borrow().budget_kind();
+            self.collect_kind(GcReq::auto(kind));
+        }
+    }
+
+    /// The owner polls now and would poll again after `full` units: gives the units that it
+    /// should take. Less than `full` when the budget will be spent before that (the allocation
+    /// goes on as in the last full period), and when a GC waits: this poll was no place for it,
+    /// so the next ones come soon. But after `POLL_SHORT` short periods in a row it is `full`.
+    /// No GC point.
+    pub fn poll_units(&self, full: i64) -> i64 {
+        let asked = self.gc_asked.get();
+        if asked != 0 {
+            self.gc_asked.set(asked.saturating_add(1));
+            if asked <= POLL_RETRIES {
+                return 1;
+            }
+        }
+        let mut inner = self.inner.borrow_mut();
+        if !inner.poll_gc.on || inner.s.gc_stress > 0 {
+            return full;
+        }
+        let (young, budget) = (inner.allocated_since_gc, inner.budget);
+        let p = &mut inner.poll_gc;
+        if let Some(last) = p.young {
+            p.rate = young.saturating_sub(last);
+        }
+        let mut units = if asked != 0 {
+            (full / POLL_PART).max(1)
+        } else {
+            units_to_trigger(full, budget.saturating_sub(young), p.rate)
+        };
+        if units < full && p.short < POLL_SHORT {
+            p.short += 1;
+        } else {
+            p.short = 0;
+            units = full;
+        }
+        p.young = (units == full).then_some(young);
+        units
     }
 }
 

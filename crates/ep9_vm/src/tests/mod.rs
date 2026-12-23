@@ -440,3 +440,5 @@ mod lookup_cache;
 // RX2: machine code for the programs of RX1 (regexp_rx1.rs `exec_native`). At the file end.
 #[cfg(all(feature = "rx1", feature = "rx2", not(feature = "rx0")))]
 mod regexp_rx2;
+// The budget GC at an interrupt poll (`interp/stack_clear.rs`). At the file end.
+mod gc_at_poll;

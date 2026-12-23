@@ -887,7 +887,7 @@ impl<'t> FunctionRef<'t> {
 #[cold]
 #[inline(never)]
 pub(crate) fn sample_callee(rt: &Runtime, fp: *mut u64, pc: *const u8) {
-    if rt.exec.get().tier_table().is_none() {
+    if rt.exec.get().tier_table().is_none() || rt.heap.gc_asked() {
         return;
     }
     let site = crate::call::decode_call(fp, pc);
@@ -905,7 +905,8 @@ pub(crate) fn sample_callee(rt: &Runtime, fp: *mut u64, pc: *const u8) {
 
 /// [`sample`] of a function that has a vector; no sample of another one.
 pub(crate) fn sample_with_vector(rt: &Runtime, fi: &FunctionInfo, reason: HotReason) {
-    if !fi.feedback.get().is_null() {
+    // As `slow::call::sample_call_poll`: no sample while a GC waits for a loop poll.
+    if !fi.feedback.get().is_null() && !rt.heap.gc_asked() {
         sample(rt, fi, reason);
     }
 }
