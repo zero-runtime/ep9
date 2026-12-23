@@ -180,6 +180,10 @@ pub use native::{
     native_target, uninstall_native,
 };
 
+// JSON-OBJECT-BUILD (`abi/json_object.rs`): the key tree and the values of a JSON.parse. Here, so no
+// cited line above moves.
+pub use abi::{JsonNode, JsonObjects, JsonValues};
+
 /// Facts for tests and tools (not a stable API).
 #[doc(hidden)]
 pub mod internals {

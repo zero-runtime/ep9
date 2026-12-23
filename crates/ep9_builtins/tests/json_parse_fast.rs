@@ -176,9 +176,9 @@ print(show(JSON.parse('[{"x":1,"y":2},{"x":"s","y":2.5},{"x":null,"y":{}},{"y":1
     );
 }
 
-/// The key cache (from the 33rd key): 200 records with 109 distinct keys (past the 64 entries), keys of 23, 24 and 25 units (the longest cached is 24), 7 and 8 bytes (the 2 compare forms), keys that differ only in a middle byte or the last byte.
+/// Records with 109 distinct keys in one text, keys of 23, 24 and 25 units, 7 and 8 bytes, keys that differ only in a middle byte or the last byte.
 #[test]
-fn the_key_cache() {
+fn records_with_many_keys() {
     check(
         r##"
 var recs = [];
@@ -485,7 +485,7 @@ print(count, h.toString(16));
 }
 
 /// Big and deep texts: 100,000 nested arrays and 20,000 nested objects (no Rust recursion in
-/// either loop: the open containers are on a ScratchList), 200,001 elements, an object of
+/// either loop: the open containers are in a list), 200,001 elements, an object of
 /// 1,100 keys (past the 1,020 fast properties: dictionary mode in both paths), 100 objects
 /// that give one shape 100 transitions. GC stress: a collection every 16,384th allocation (a
 /// collection at each one would make the 100,000 open arrays quadratic).
@@ -616,4 +616,302 @@ fn termination_stops_a_long_parse() {
 fn global_text(iso: &mut Isolate, name: &str) -> Option<String> {
     iso.with_cx(|cx| Ok(cx.global_binding(name)?.map(|v| cx.display(v))))
         .expect("the read does not throw")
+}
+
+/// The key tree (ep9_vm `abi/json_object.rs`), each key that it does not take, at each place of an
+/// object, in texts parsed twice (the second time the tree knows the keys before it): a duplicate,
+/// an index key, a key with an escape (also one that spells a known key), and `__proto__`, which it
+/// does take. The members before, at and after such a key keep their order and values.
+#[test]
+fn the_keys_that_leave_the_key_tree() {
+    check(
+        r##"
+var odd = ['"a":9', '"b":9', '"0":9', '"4294967294":9', '"4294967295":9', '"\\u0061":9', '"\\n":9', '"q\\"q":9', '"__proto__":{"a":1}', '"":9'];
+var base = ['"a":1', '"b":[2]', '"c":{"a":3}', '"d":"4"'];
+for (var i = 0; i < odd.length; i++) {
+  var out = [];
+  for (var at = 0; at <= base.length; at++) {
+    var m = base.slice(); m.splice(at, 0, odd[i]);
+    var t = '{' + m.join(',') + '}', one = show(JSON.parse(t)), two = show(JSON.parse('[' + t + ',' + t + ']'));
+    out.push(one, two === '[' + one + ',' + one + ']');
+  }
+  print(out.join(' '));
+}
+print(show(JSON.parse('{"a":1,"a":2,"a":3}')), show(JSON.parse('{"a":1,"b":2,"a":{"a":1,"a":2},"b":[{"b":1,"b":2}]}')), show(JSON.parse('{"0":{"0":1,"x":{"1":2}},"x":{"0":3}}')));
+print(show(JSON.parse('{ "a" : 1 , "b" :2,"c": 3 ,"a"  :4}')), show(JSON.parse('{"a" :1}')), show(JSON.parse('{\n"a"\t:\r1}')));
+"##,
+        &[
+            "{\"a\":1,\"b\":[2],\"c\":{\"a\":3},\"d\":\"4\"} true {\"a\":9,\"b\":[2],\"c\":{\"a\":3},\"d\":\"4\"} true {\"a\":9,\"b\":[2],\"c\":{\"a\":3},\"d\":\"4\"} true {\"a\":9,\"b\":[2],\"c\":{\"a\":3},\"d\":\"4\"} true {\"a\":9,\"b\":[2],\"c\":{\"a\":3},\"d\":\"4\"} true",
+            "{\"b\":[2],\"a\":1,\"c\":{\"a\":3},\"d\":\"4\"} true {\"a\":1,\"b\":[2],\"c\":{\"a\":3},\"d\":\"4\"} true {\"a\":1,\"b\":9,\"c\":{\"a\":3},\"d\":\"4\"} true {\"a\":1,\"b\":9,\"c\":{\"a\":3},\"d\":\"4\"} true {\"a\":1,\"b\":9,\"c\":{\"a\":3},\"d\":\"4\"} true",
+            "{\"0\":9,\"a\":1,\"b\":[2],\"c\":{\"a\":3},\"d\":\"4\"} true {\"0\":9,\"a\":1,\"b\":[2],\"c\":{\"a\":3},\"d\":\"4\"} true {\"0\":9,\"a\":1,\"b\":[2],\"c\":{\"a\":3},\"d\":\"4\"} true {\"0\":9,\"a\":1,\"b\":[2],\"c\":{\"a\":3},\"d\":\"4\"} true {\"0\":9,\"a\":1,\"b\":[2],\"c\":{\"a\":3},\"d\":\"4\"} true",
+            "{\"4294967294\":9,\"a\":1,\"b\":[2],\"c\":{\"a\":3},\"d\":\"4\"} true {\"4294967294\":9,\"a\":1,\"b\":[2],\"c\":{\"a\":3},\"d\":\"4\"} true {\"4294967294\":9,\"a\":1,\"b\":[2],\"c\":{\"a\":3},\"d\":\"4\"} true {\"4294967294\":9,\"a\":1,\"b\":[2],\"c\":{\"a\":3},\"d\":\"4\"} true {\"4294967294\":9,\"a\":1,\"b\":[2],\"c\":{\"a\":3},\"d\":\"4\"} true",
+            "{\"4294967295\":9,\"a\":1,\"b\":[2],\"c\":{\"a\":3},\"d\":\"4\"} true {\"a\":1,\"4294967295\":9,\"b\":[2],\"c\":{\"a\":3},\"d\":\"4\"} true {\"a\":1,\"b\":[2],\"4294967295\":9,\"c\":{\"a\":3},\"d\":\"4\"} true {\"a\":1,\"b\":[2],\"c\":{\"a\":3},\"4294967295\":9,\"d\":\"4\"} true {\"a\":1,\"b\":[2],\"c\":{\"a\":3},\"d\":\"4\",\"4294967295\":9} true",
+            "{\"a\":1,\"b\":[2],\"c\":{\"a\":3},\"d\":\"4\"} true {\"a\":9,\"b\":[2],\"c\":{\"a\":3},\"d\":\"4\"} true {\"a\":9,\"b\":[2],\"c\":{\"a\":3},\"d\":\"4\"} true {\"a\":9,\"b\":[2],\"c\":{\"a\":3},\"d\":\"4\"} true {\"a\":9,\"b\":[2],\"c\":{\"a\":3},\"d\":\"4\"} true",
+            "{\"\\a;\":9,\"a\":1,\"b\":[2],\"c\":{\"a\":3},\"d\":\"4\"} true {\"a\":1,\"\\a;\":9,\"b\":[2],\"c\":{\"a\":3},\"d\":\"4\"} true {\"a\":1,\"b\":[2],\"\\a;\":9,\"c\":{\"a\":3},\"d\":\"4\"} true {\"a\":1,\"b\":[2],\"c\":{\"a\":3},\"\\a;\":9,\"d\":\"4\"} true {\"a\":1,\"b\":[2],\"c\":{\"a\":3},\"d\":\"4\",\"\\a;\":9} true",
+            "{\"q\"q\":9,\"a\":1,\"b\":[2],\"c\":{\"a\":3},\"d\":\"4\"} true {\"a\":1,\"q\"q\":9,\"b\":[2],\"c\":{\"a\":3},\"d\":\"4\"} true {\"a\":1,\"b\":[2],\"q\"q\":9,\"c\":{\"a\":3},\"d\":\"4\"} true {\"a\":1,\"b\":[2],\"c\":{\"a\":3},\"q\"q\":9,\"d\":\"4\"} true {\"a\":1,\"b\":[2],\"c\":{\"a\":3},\"d\":\"4\",\"q\"q\":9} true",
+            "{\"__proto__\":{\"a\":1},\"a\":1,\"b\":[2],\"c\":{\"a\":3},\"d\":\"4\"} true {\"a\":1,\"__proto__\":{\"a\":1},\"b\":[2],\"c\":{\"a\":3},\"d\":\"4\"} true {\"a\":1,\"b\":[2],\"__proto__\":{\"a\":1},\"c\":{\"a\":3},\"d\":\"4\"} true {\"a\":1,\"b\":[2],\"c\":{\"a\":3},\"__proto__\":{\"a\":1},\"d\":\"4\"} true {\"a\":1,\"b\":[2],\"c\":{\"a\":3},\"d\":\"4\",\"__proto__\":{\"a\":1}} true",
+            "{\"\":9,\"a\":1,\"b\":[2],\"c\":{\"a\":3},\"d\":\"4\"} true {\"a\":1,\"\":9,\"b\":[2],\"c\":{\"a\":3},\"d\":\"4\"} true {\"a\":1,\"b\":[2],\"\":9,\"c\":{\"a\":3},\"d\":\"4\"} true {\"a\":1,\"b\":[2],\"c\":{\"a\":3},\"\":9,\"d\":\"4\"} true {\"a\":1,\"b\":[2],\"c\":{\"a\":3},\"d\":\"4\",\"\":9} true",
+            "{\"a\":3} {\"a\":{\"a\":2},\"b\":[{\"b\":2}]} {\"0\":{\"0\":1,\"x\":{\"1\":2}},\"x\":{\"0\":3}}",
+            "{\"a\":4,\"b\":2,\"c\":3} {\"a\":1} {\"a\":1}",
+        ],
+        13,
+    );
+}
+
+/// Keys of 1 to 300 units in the key tree: for each length, keys that differ only in the first, a
+/// middle or the last unit, and the prefix and the extension by one unit; each is read as itself,
+/// also when another of them is the expected key. Keys of 256 units are in the tree, of 257 not.
+#[test]
+fn keys_that_differ_in_one_unit() {
+    check(
+        r##"
+var lens = [1, 2, 3, 7, 8, 9, 15, 16, 17, 23, 24, 25, 31, 32, 33, 40, 41, 255, 256, 257, 300], bad = 0, n = 0;
+for (var li = 0; li < lens.length; li++) {
+  var len = lens[li], keys = ['k'.repeat(len)];
+  for (var at of [0, 1, 7, 8, len >> 1, len - 9, len - 8, len - 1]) if (at >= 0 && at < len) keys.push('k'.repeat(at) + 'X' + 'k'.repeat(len - at - 1));
+  keys.push('k'.repeat(len - 1), 'k'.repeat(len + 1)); keys = Array.from(new Set(keys));
+  for (var i = 0; i < keys.length; i++) for (var j = 0; j < keys.length; j++) {
+    var o = JSON.parse('[{"' + keys[i] + '":1,"z":2},{"' + keys[j] + '":3,"z":4}]'); n++;
+    if (o[0][keys[i]] !== 1 || o[1][keys[j]] !== 3 || Object.keys(o[0]).join() !== keys[i] + ',z' || Object.keys(o[1]).join() !== keys[j] + ',z') bad++;
+  }
+}
+print(n, bad);
+var a = JSON.parse('[{"\u00e9":1},{"\u00e9\u00e9":1},{"\u00ff":2},{"e":3},{"\u00e9":4}]'); print(show(a));
+var b = JSON.parse('[{"\u00e9":1},{"\u4e2d":1},{"\u00e9\u4e2d":2},{"e":3},{"\u00e9":4},{"\u4e2d":5},{"ab":6}]'); print(show(b));
+var c = JSON.parse('[{"\u00e9":1},{"-":1},{"N":2},{"ab":3},{"a":4,"b":5}]'); print(show(c));
+"##,
+        &[
+            "1917 0",
+            "[{\"\\e9;\":1},{\"\\e9;\\e9;\":1},{\"\\ff;\":2},{\"e\":3},{\"\\e9;\":4}]",
+            "[{\"\\e9;\":1},{\"\\4e2d;\":1},{\"\\e9;\\4e2d;\":2},{\"e\":3},{\"\\e9;\":4},{\"\\4e2d;\":5},{\"ab\":6}]",
+            "[{\"\\e9;\":1},{\"-\":1},{\"N\":2},{\"ab\":3},{\"a\":4,\"b\":5}]",
+        ],
+        101,
+    );
+}
+
+/// A key of two-byte units stays that key: the hash of the first one is 0 and that of the second one
+/// the bytes of `oJR`, and a later one-byte text with a key of the same length, at each place of an
+/// object and at the end of the text, has its own key.
+#[test]
+fn a_two_byte_key_is_no_later_one_byte_key() {
+    check(
+        r##"
+var wide = ['\u5f25\u5417\u714b\u6089\u5390', '\u7131\u1012\u658d'], plain = [['admin', 'hello', 'token'], ['oJR', 'abc', 'xyz']];
+for (var i = 0; i < 2; i++) for (var t of ['{"K":true,"b":2}', '{"user":{"K":1}}', '{"x":1,"K":"abc"}', '{"K":1}', '[{"K":1},{"K":2}]']) {
+  var w = JSON.parse(t.replaceAll('K', wide[i])); print(show(w), plain[i].map(function (k) { return JSON.stringify(JSON.parse(t.replaceAll('K', k))); }).join(' '));
+}
+"##,
+        &[
+            "{\"\\5f25;\\5417;\\714b;\\6089;\\5390;\":true,\"b\":2} {\"admin\":true,\"b\":2} {\"hello\":true,\"b\":2} {\"token\":true,\"b\":2}",
+            "{\"user\":{\"\\5f25;\\5417;\\714b;\\6089;\\5390;\":1}} {\"user\":{\"admin\":1}} {\"user\":{\"hello\":1}} {\"user\":{\"token\":1}}",
+            "{\"x\":1,\"\\5f25;\\5417;\\714b;\\6089;\\5390;\":\"abc\"} {\"x\":1,\"admin\":\"abc\"} {\"x\":1,\"hello\":\"abc\"} {\"x\":1,\"token\":\"abc\"}",
+            "{\"\\5f25;\\5417;\\714b;\\6089;\\5390;\":1} {\"admin\":1} {\"hello\":1} {\"token\":1}",
+            "[{\"\\5f25;\\5417;\\714b;\\6089;\\5390;\":1},{\"\\5f25;\\5417;\\714b;\\6089;\\5390;\":2}] [{\"admin\":1},{\"admin\":2}] [{\"hello\":1},{\"hello\":2}] [{\"token\":1},{\"token\":2}]",
+            "{\"\\7131;\\1012;\\658d;\":true,\"b\":2} {\"oJR\":true,\"b\":2} {\"abc\":true,\"b\":2} {\"xyz\":true,\"b\":2}",
+            "{\"user\":{\"\\7131;\\1012;\\658d;\":1}} {\"user\":{\"oJR\":1}} {\"user\":{\"abc\":1}} {\"user\":{\"xyz\":1}}",
+            "{\"x\":1,\"\\7131;\\1012;\\658d;\":\"abc\"} {\"x\":1,\"oJR\":\"abc\"} {\"x\":1,\"abc\":\"abc\"} {\"x\":1,\"xyz\":\"abc\"}",
+            "{\"\\7131;\\1012;\\658d;\":1} {\"oJR\":1} {\"abc\":1} {\"xyz\":1}",
+            "[{\"\\7131;\\1012;\\658d;\":1},{\"\\7131;\\1012;\\658d;\":2}] [{\"oJR\":1},{\"oJR\":2}] [{\"abc\":1},{\"abc\":2}] [{\"xyz\":1},{\"xyz\":2}]",
+        ],
+        1,
+    );
+}
+
+/// A text with no container (a number, a string, `true`, `false`, `null`), with whitespace around it,
+/// with an escape, and each with something wrong before, in or after it.
+#[test]
+fn texts_with_no_container() {
+    check(
+        r##"
+var ok = ['17', '-0', '0', '-1.5e3', '1234567890123', '"abc"', '""', '"a"', '"\u4e2d"', '"a\\nb"', '"\\u0041"', 'true', 'false', 'null'];
+print(ok.map(function (t) { return show(JSON.parse(t)) + show(JSON.parse(' \n' + t + '\t\r ')); }).join(' '));
+var bad = ['', ' ', '01', '-', '1.', '1e', '+1', '.5', '"abc', '"a\nb"', '"\\x"', '"\\u12"', "'a'", 'tru', 'trux', 'nul', 'falsey', 'nullnull', '1 2', '"a" "b"', 'true,', '1]', '"a"}', '\u00a01', '\u4e2d', '"a"\u4e2d', 'undefined', 'NaN'];
+print(bad.map(function (t) { try { return 'value ' + show(JSON.parse(t)); } catch (e) { return e.name; } }).join(' '));
+"##,
+        &[
+            "1717 -0-0 00 -1500-1500 12345678901231234567890123 \"abc\"\"abc\" \"\"\"\" \"a\"\"a\" \"\\4e2d;\"\"\\4e2d;\" \"a\\a;b\"\"a\\a;b\" \"A\"\"A\" truetrue falsefalse nullnull",
+            "SyntaxError SyntaxError SyntaxError SyntaxError SyntaxError SyntaxError SyntaxError SyntaxError SyntaxError SyntaxError SyntaxError SyntaxError SyntaxError SyntaxError SyntaxError SyntaxError SyntaxError SyntaxError SyntaxError SyntaxError SyntaxError SyntaxError SyntaxError SyntaxError SyntaxError SyntaxError SyntaxError SyntaxError",
+        ],
+        1,
+    );
+}
+
+/// The bounds of the key tree: objects of 127 to 300 keys (128 is the most on a path), 70 keys
+/// after one key (64 is the most), 600 first keys (512), 2,500 keys in all (2,048 nodes), an object
+/// of 1,100 keys (dictionary mode). After each the known texts still parse as before.
+#[test]
+fn more_keys_than_the_key_tree_takes() {
+    check(
+        r##"
+function obj(n, p, v) { var a = []; for (var i = 0; i < n; i++) a.push('"' + p + i + '":' + v(i)); return '{' + a.join(',') + '}'; }
+function ok(o, n, p, v) { var k = Object.keys(o); if (k.length !== n) return false; for (var i = 0; i < n; i++) if (k[i] !== p + i || JSON.stringify(o[p + i]) !== v(i)) return false; return true; }
+var id = function (i) { return String(i); }, nest = function (i) { return i % 7 ? '"s' + i + '"' : '{"in":[' + i + ',{"d":' + i + '}]}'; };
+var out = [];
+for (var n of [1, 8, 9, 16, 17, 63, 64, 65, 127, 128, 129, 130, 300, 1100]) for (var f of [id, nest]) { var t = obj(n, 'k' + n + '_', f), a = JSON.parse('[' + t + ',' + t + ']'); out.push(ok(a[0], n, 'k' + n + '_', f) && ok(a[1], n, 'k' + n + '_', f)); }
+print(out.join());
+var after = JSON.parse('[' + Array.from({ length: 70 }, function (_, i) { return '{"same":' + i + ',"n' + i + '":[' + i + ']}'; }).join(',') + ']'); print(after.length, show(after[0]), show(after[63]), show(after[64]), show(after[69]));
+var first = JSON.parse('[' + Array.from({ length: 600 }, function (_, i) { return '{"f' + i + '":' + i + ',"g":1}'; }).join(',') + ']'); print(first.length, show(first[0]), show(first[511]), show(first[512]), show(first[599]));
+var many = JSON.parse('[' + Array.from({ length: 50 }, function (_, i) { return obj(50, 'm' + i + '_', id); }).join(',') + ']'); print(many.length, many.every(function (o, i) { return ok(o, 50, 'm' + i + '_', id); }));
+print(show(JSON.parse('[{"same":1,"n0":2},{"same":1,"n69":2},{"f599":1,"g":{"f0":1}}]')));
+"##,
+        &[
+            "true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true",
+            "70 {\"same\":0,\"n0\":[0]} {\"same\":63,\"n63\":[63]} {\"same\":64,\"n64\":[64]} {\"same\":69,\"n69\":[69]}",
+            "600 {\"f0\":0,\"g\":1} {\"f511\":511,\"g\":1} {\"f512\":512,\"g\":1} {\"f599\":599,\"g\":1}",
+            "50 true",
+            "[{\"same\":1,\"n0\":2},{\"same\":1,\"n69\":2},{\"f599\":1,\"g\":{\"f0\":1}}]",
+        ],
+        1009,
+    );
+}
+
+/// The stack of values (64 on the native stack, older ones in cells, 32 at a time): arrays of each length
+/// around these numbers, flat and with arrays, objects and wide objects at each place, and objects
+/// whose values cross the window. Under GC stress the cells are the only holders of the older
+/// values.
+#[test]
+fn more_values_than_the_window() {
+    check(
+        r##"
+function item(i, k) { switch (k) { case 0: return String(i); case 1: return '"s' + i + '"'; case 2: return '{"a":"x' + i + '","b":[' + i + ',"y' + i + '"]}'; case 3: return '[[],["z' + i + '"],{}]'; default: return i % 5 ? i + '.5' : '{' + Array.from({ length: 70 }, function (_, j) { return '"w' + j + '":"v' + i + '_' + j + '"'; }).join(',') + '}'; } }
+var out = [];
+for (var n of [0, 1, 31, 32, 33, 64, 65, 96, 97, 129, 202]) for (var k = 0; k < (n % 32 === 1 ? 5 : 4); k++) {
+  var t = '[' + Array.from({ length: n }, function (_, i) { return item(i, k); }).join(',') + ']', v = JSON.parse(t);
+  out.push(v.length === n && JSON.stringify(v) === t && JSON.stringify(JSON.parse('{"p":"q","r":' + t + ',"s":[7,' + t + ']}')) === '{"p":"q","r":' + t + ',"s":[7,' + t + ']}');
+}
+print(out.length, out.every(Boolean));
+var d = 40, s = '1'; for (var i = 0; i < d; i++) s = '["a' + i + '","b' + i + '",' + s + ',"c' + i + '"]'; print(JSON.stringify(JSON.parse(s)) === s);
+s = '1'; for (var i = 0; i < d; i++) s = '{"x":"a' + i + '","y":"b' + i + '","0":' + i + ',"z":' + s + ',"w":"c' + i + '"}'; print(JSON.stringify(JSON.parse(s)) === s.replace(/"x":"a(\d+)","y":"b\d+","0":\d+/g, function (_, i) { return '"0":' + i + ',"x":"a' + i + '","y":"b' + i + '"'; }));
+"##,
+        &["49 true", "true", "true"],
+        997,
+    );
+}
+
+/// Arrays whose values go over the ends of the cells of the stack (a new cell comes with value 65, 97,
+/// 129, ... 353, 417, 481, ... 3,937, 4,449): alone, and as the first values of an array with short
+/// arrays and an object after them, compared with the values that a loop makes. The kinds: int32,
+/// doubles, strings, some arrays and objects, all mixed.
+#[test]
+fn arrays_across_the_ends_of_the_cells() {
+    check(
+        r##"
+function val(i, k) { switch (k) { case 0: return i; case 1: return i + 0.5; case 2: return 's' + i; case 3: return i % 3 ? i : i % 2 ? [i] : { a: i }; default: return [i, -i - 0.25, 't' + i, null, true, [i, 'u'], { b: 'v' + i, c: [] }][i % 7]; } }
+function make(n, k) { var a = []; for (var i = 0; i < n; i++) a.push(val(i, k)); return a; }
+function same(a, b) {
+  if (typeof a !== 'object' || a === null || b === null) return a === b;
+  var x = Object.keys(a), y = Object.keys(b);
+  if (Array.isArray(a) !== Array.isArray(b) || a.length !== b.length || x.length !== y.length) return false;
+  for (var i = 0; i < x.length; i++) if (x[i] !== y[i] || !same(a[x[i]], b[y[i]])) return false;
+  return true;
+}
+function starts(v, n, k) { for (var i = 0; i < n; i++) if (!same(v[i], val(i, k))) return false; return true; }
+function flat(n, k) { var v = JSON.parse(JSON.stringify(make(n, k))); return v.length === n && starts(v, n, k); }
+function nested(n, k) {
+  var rest = [{ x: make(33, k), y: [make(65, 4), make(n % 200, k)] }, 'end'], v;
+  for (var m = 40; m <= 100; m += 12) { rest.push(make(m, (k + m) % 5)); if (m % 5) rest.push(m); }
+  v = JSON.parse(JSON.stringify(make(n, k).concat(rest)));
+  return v.length === n + rest.length && starts(v, n, k) && same(v.slice(n), rest);
+}
+var out = [], n, k;
+for (n of [31, 32, 33, 63, 64, 65, 95, 96, 97, 127, 128, 129, 192, 193, 224, 225, 352, 353]) { for (k = 0; k < 5; k++) out.push(flat(n, k)); out.push(nested(n, n % 5), nested(n, (n + 2) % 5)); }
+for (n of [1152, 1153, 3936, 3937, 4000, 4200, 4449]) out.push(flat(n, n % 5), nested(n, (n + 1) % 5));
+print(out.length, out.every(Boolean), flat(100000, 4));
+"##,
+        &["140 true true"],
+        30011,
+    );
+}
+
+/// An array gets one elements cell of its final size and kind (int32, double, any): -0, doubles and
+/// int32 mixed, a double among strings; then a push, a hole, a store of another kind, a sort and a
+/// length change, on two arrays of one text, as for an array made one element at a time.
+#[test]
+fn arrays_have_the_kind_of_their_elements() {
+    check(
+        r##"
+var ts = ['[]', '[0]', '[-0]', '[1,2,3]', '[1,-0,3]', '[1,2.5,3]', '[2147483647,2147483648]', '[1.5,"a",2]', '[1,null]', '["a",1.5]', '[[],1]', '[true,1.5,-0]', '[1e400,1]'];
+for (var i = 0; i < ts.length; i++) {
+  var a = JSON.parse(ts[i]), b = JSON.parse(ts[i]), c = JSON.parse(ts[i]), d = JSON.parse(ts[i]), out = [show(a), a.length];
+  a.push(7); a.push(1.25); out.push(show(a)); b.push('s'); b[b.length + 2] = -0; out.push(b.length, (b.length - 2) in b, Object.is(b[b.length - 1], -0));
+  c[0] = { x: 1 }; c.reverse(); out.push(show(c)); d.length = 1; d.sort(); out.push(show(d.concat([1])), Object.keys(d).join());
+  print(out.join(' '));
+}
+"##,
+        &[
+            "[] 0 [7,1.25] 4 false true [{\"x\":1}] [,1] ",
+            "[0] 1 [0,7,1.25] 5 false true [{\"x\":1}] [0,1] 0",
+            "[-0] 1 [-0,7,1.25] 5 false true [{\"x\":1}] [-0,1] 0",
+            "[1,2,3] 3 [1,2,3,7,1.25] 7 false true [3,2,{\"x\":1}] [1,1] 0",
+            "[1,-0,3] 3 [1,-0,3,7,1.25] 7 false true [3,-0,{\"x\":1}] [1,1] 0",
+            "[1,2.5,3] 3 [1,2.5,3,7,1.25] 7 false true [3,2.5,{\"x\":1}] [1,1] 0",
+            "[2147483647,2147483648] 2 [2147483647,2147483648,7,1.25] 6 false true [2147483648,{\"x\":1}] [2147483647,1] 0",
+            "[1.5,\"a\",2] 3 [1.5,\"a\",2,7,1.25] 7 false true [2,\"a\",{\"x\":1}] [1.5,1] 0",
+            "[1,null] 2 [1,null,7,1.25] 6 false true [null,{\"x\":1}] [1,1] 0",
+            "[\"a\",1.5] 2 [\"a\",1.5,7,1.25] 6 false true [1.5,{\"x\":1}] [\"a\",1] 0",
+            "[[],1] 2 [[],1,7,1.25] 6 false true [1,{\"x\":1}] [[],1] 0",
+            "[true,1.5,-0] 3 [true,1.5,-0,7,1.25] 7 false true [-0,1.5,{\"x\":1}] [true,1] 0",
+            "[Infinity,1] 2 [Infinity,1,7,1.25] 6 false true [1,{\"x\":1}] [Infinity,1] 0",
+        ],
+        1,
+    );
+}
+
+/// Objects of one place in the text share a shape and nothing else: a store of another
+/// representation, a new property, a delete, a freeze, an accessor, a prototype change in one
+/// leaves the others and the next parse as they are.
+#[test]
+fn objects_of_one_text_are_their_own() {
+    check(
+        r##"
+var t = '[{"id":1,"v":1,"s":"x","o":{"p":1}},{"id":2,"v":2,"s":"y","o":{"p":2}},{"id":3,"v":2.5,"s":null,"o":{"p":"q"}}]';
+var a = JSON.parse(t); a[0].v = 1.5; a[0].o.p = { deep: 1 }; a[1].extra = 'e'; delete a[1].v; a[1].v = 'again'; Object.freeze(a[2]); a[2].v = 0; print(show(a));
+var b = JSON.parse(t); print(show(b)); Object.defineProperty(b[0], 'v', { get: function () { return 'got'; }, enumerable: true }); Object.setPrototypeOf(b[1], { inherited: 1 }); print(b[0].v, b[1].inherited, b[2].inherited, Object.isFrozen(b[2]));
+var c = JSON.parse(t); print(show(c), c[0].v + c[1].v + c[2].v);
+for (var i = 0; i < 6; i++) { var e = JSON.parse('{"n":' + [1, 1.5, '"s"', 'null', '[1]', '-0'][i] + ',"m":[{"n":' + ['"s"', 1, 2.5, 'true', '{}', 'null'][i] + '}]}'); e.n = i; print(show(e)); }
+Object.defineProperty(Object.prototype, 'id', { set: function () { print('setter ran'); }, get: function () { return 'inherited'; }, configurable: true }); print(show(JSON.parse(t)[1]), JSON.parse('{}').id); delete Object.prototype.id;
+"##,
+        &[
+            "[{\"id\":1,\"v\":1.5,\"s\":\"x\",\"o\":{\"p\":{\"deep\":1}}},{\"id\":2,\"s\":\"y\",\"o\":{\"p\":2},\"extra\":\"e\",\"v\":\"again\"},{\"id\"!:3,\"v\"!:2.5,\"s\"!:null,\"o\"!:{\"p\":\"q\"}}]",
+            "[{\"id\":1,\"v\":1,\"s\":\"x\",\"o\":{\"p\":1}},{\"id\":2,\"v\":2,\"s\":\"y\",\"o\":{\"p\":2}},{\"id\":3,\"v\":2.5,\"s\":null,\"o\":{\"p\":\"q\"}}]",
+            "got 1 undefined false",
+            "[{\"id\":1,\"v\":1,\"s\":\"x\",\"o\":{\"p\":1}},{\"id\":2,\"v\":2,\"s\":\"y\",\"o\":{\"p\":2}},{\"id\":3,\"v\":2.5,\"s\":null,\"o\":{\"p\":\"q\"}}] 5.5",
+            "{\"n\":0,\"m\":[{\"n\":\"s\"}]}",
+            "{\"n\":1,\"m\":[{\"n\":1}]}",
+            "{\"n\":2,\"m\":[{\"n\":2.5}]}",
+            "{\"n\":3,\"m\":[{\"n\":true}]}",
+            "{\"n\":4,\"m\":[{\"n\":{}}]}",
+            "{\"n\":5,\"m\":[{\"n\":null}]}",
+            "{\"id\":2,\"v\":2,\"s\":\"y\",\"o\":{\"p\":2}} inherited",
+        ],
+        1,
+    );
+}
+
+/// The table of the last strings: texts of 0 to 300 units, each one many times, with strings of
+/// equal ends and another middle, more strings than places, equal texts as key and value, one-byte
+/// and two-byte texts in turn. Each string has its own text.
+#[test]
+fn strings_of_the_text_and_strings_kept() {
+    check(
+        r##"
+var mids = 'abcdefgh'.split(''), bad = 0, n = 0;
+for (var len of [0, 1, 2, 3, 7, 8, 9, 15, 16, 17, 18, 24, 25, 33, 100, 255, 256, 257, 300]) {
+  var ss = mids.map(function (m) { return len < 3 ? (m + 'zz').slice(0, len) : 'h'.repeat((len - 1) >> 1) + m + 't'.repeat(len - 1 - ((len - 1) >> 1)); });
+  for (var r = 0; r < 3; r++) { var t = JSON.stringify(ss.concat(ss)), v = JSON.parse(r === 1 ? t.replace(']', ',"\u4e2d"]') : t); for (var i = 0; i < 16; i++) { n++; if (v[i] !== ss[i % 8] || v[i].length !== len) bad++; } }
+}
+print(n, bad);
+var all = Array.from({ length: 900 }, function (_, i) { return 'string ' + i % 700; }); print(JSON.parse(JSON.stringify(all)).join() === all.join(), JSON.parse(JSON.stringify(all.slice(0, 300).concat(all.slice(0, 300)))).join() === all.slice(0, 300).concat(all.slice(0, 300)).join());
+var m = JSON.parse('[{"key1":"key1","key2":"key1"},{"key1":"key2","key2":"key2"}]'); print(show(m), m[0].key1 === Object.keys(m[0])[0], m[0][m[1].key1]);
+print(show(JSON.parse('["\u00e9\u00e9","\u00e9\u00e9","\\u00e9\u00e9","\u4e2d","\u4e2d","-N","ab"]')), show(JSON.parse('["\u00e9\u00e9","-N","ab","\\u4e2d"]')));
+"##,
+        &[
+            "912 0",
+            "true true",
+            "[{\"key1\":\"key1\",\"key2\":\"key1\"},{\"key1\":\"key2\",\"key2\":\"key2\"}] true key1",
+            "[\"\\e9;\\e9;\",\"\\e9;\\e9;\",\"\\e9;\\e9;\",\"\\4e2d;\",\"\\4e2d;\",\"-N\",\"ab\"] [\"\\e9;\\e9;\",\"-N\",\"ab\",\"\\4e2d;\"]",
+        ],
+        53,
+    );
 }

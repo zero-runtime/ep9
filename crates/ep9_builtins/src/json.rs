@@ -8,6 +8,8 @@
 //!   ToString(text) -> code units -> one loop over the text (no Rust recursion):
 //!     the open arrays and objects and the pending keys are on a ScratchList (precise roots),
 //!     so the nesting depth is bounded by the heap, not by the native stack (as in V8)
+//!   no callable reviver -> json/parse/fast.rs: the text in place, each object and array made at
+//!     its end in one step (ep9_vm `abi/json_object.rs`); the same texts, errors and depth
 //!   reviver callable -> the same loop also makes the JSON Parse Records (json-parse-with-
 //!     source: each value, its source range, its elements or entries), then
 //!     InternalizeJSONProperty: recursive, Cx::check_native_stack per level (and at most
@@ -17,7 +19,8 @@
 //!   SerializeJSONProperty / SerializeJSONObject / SerializeJSONArray: recursive,
 //!     Cx::check_native_stack per level and at most MAX_DEPTH levels (a RangeError at the
 //!     limit, as in V8)
-//!   the cycle stack is a ScratchList; the property list of an array replacer is another one
+//!   the cycle stack is a list on the native stack, past 32 objects a ScratchList; the property
+//!     list of an array replacer is another one
 //!   the text is a Rust Vec<u16> of code units (no Values), made a string once at the end
 //!   a raw JSON object (the [[IsRawJSON]] class) -> its `rawJSON` string, as it is
 //! JSON.rawJSON(text), JSON.isRawJSON(O)  json/raw.rs
@@ -30,6 +33,7 @@
 //! | `[[NumberData]]`, `[[StringData]]`, `[[BooleanData]]`, `[[BigIntData]]` tests (SerializeJSONProperty step 4, the replacer list, `space`) | `primitive_data` |
 //! | EnumerableOwnProperties(O, key) (§7.3.23) | `enumerable_own_keys`: the keys array of `[[OwnPropertyKeys]]`, compacted in place |
 //! | SerializeJSONObject steps 6 and 8 with no PropertyList and no ReplacerFunction, on a plain object (JSON-STRINGIFY-FAST) | `Cx::json_members` (ep9_vm `abi/json.rs`): K and each Get from the shape and the fields, then the same member steps; from the second object of a shape on `Cx::json_shape_members`, with the quoted key from the shape's text too (JSON-KEY-FAST) |
+//! | the members and elements with a primitive value, with no gap too (JSON-PLAIN) | `Cx::json_write_members`, `Cx::json_write_elements`: key and value in one step, with no call back for each of them |
 //! | Number::toString of a finite number | `Cx::json_push_number` (JSON-NUM-DIRECT: int32 digits in place, else numconv `number_to_ascii`, with the even-tie rule of §6.1.6.1.20 step 5); with the fast paths off `Cx::to_string` |
 //!
 //! json-parse-with-source (M6-P1 SPEC-B; the proposal's spec text; test262 lists it as a

@@ -13,9 +13,12 @@
 //!               shape and the fields, the quoted key from the shape's text
 //!               (Cx::json_shape_members); else EnumerableOwnProperties and Get (or the
 //!               PropertyList); then the same member steps for each key (`member`)
+//!               no gap: a member or an element with a primitive value is written by the VM in
+//!               one step (Cx::json_write_members, Cx::json_write_elements)
 //! state       out: the text so far (a JsonText: one-byte until the first code unit above
-//!             0xFF, then two-byte; no Values), indent depth, the cycle stack (a ScratchList:
-//!             the objects being serialized, innermost last)
+//!             0xFF, then two-byte; no Values; its buffer stays for the next call), indent depth,
+//!             the cycle stack (the objects being serialized, innermost last: the first NEAR in
+//!             the state, the others in a ScratchList)
 //! ```
 //!
 //! The text is written into one buffer as it is made, not as the spec's list of partial
@@ -31,7 +34,7 @@
 //! per code unit); toJSON is not read while `Cx::json_lacks_to_json` says that the object and
 //! its prototype chain have none (JSON-KEY-FAST); the digits of a number go into the text with no string cell
 //! (`Cx::json_push_number`), raw JSON text goes in with `Cx::json_push_flat`, and the result is
-//! one copy of the one-byte text (`Cx::json_text_finish`).
+//! one copy of the one-byte text (`Cx::json_text_end`).
 
 use ep9_vm::{
     Args, Cx, JsKey, JsObject, JsResult, JsString, JsonText, Local, ObjectClass, ScratchList,
@@ -45,6 +48,10 @@ use super::{MAX_DEPTH, enumerable_own_keys, primitive_data, too_deep};
 /// The unit tests use 64, so that they reach the limit fast.
 const MAX_STRING_LENGTH: usize = if cfg!(test) { 64 } else { (1 << 29) - 24 };
 
+/// The objects of `[[Stack]]` on the native stack: each object looks at all of them, and few texts
+/// are deeper.
+const NEAR: usize = 32;
+
 /// The JSON Serialization Record (§25.5.2.1) and the text being made.
 struct State<'s, 'l> {
     /// `[[ReplacerFunction]]`: a callable or undefined.
@@ -53,8 +60,10 @@ struct State<'s, 'l> {
     /// `None`. (`ScratchList::len` of an outer list also counts the entries of the lists
     /// made after it, so the count is kept here.)
     property_list: Option<(&'l ScratchList<'s>, usize)>,
-    /// `[[Stack]]`: the objects being serialized (entries `0..depth`; the entries from
-    /// `depth` to `stack_len` are stale).
+    /// `[[Stack]]`: the objects being serialized, the first NEAR of them (the entries from
+    /// `depth` on are stale). The state stays on the native stack, as a `Local` must.
+    near: [Local<'s>; NEAR],
+    /// The others: object NEAR + i is entry i (the entries from `depth` on are stale).
     stack: &'l ScratchList<'s>,
     /// The entries `stack` holds.
     stack_len: usize,
@@ -191,13 +200,14 @@ pub(super) fn stringify<'s>(
     let mut state = State {
         replacer_function,
         property_list: has_property_list.then_some((&property_list, property_count)),
+        near: [Local::undefined(); NEAR],
         stack: &stack,
         stack_len: 0,
         depth: 0,
         gap,
         to_json: None,
         raw_json: None,
-        out: JsonText::new(),
+        out: cx.json_text_begin(),
         overflow: false,
     };
     // 13. Return ? SerializeJSONProperty(state, the empty String, wrapper).
@@ -208,7 +218,16 @@ pub(super) fn stringify<'s>(
     if state.overflow {
         return Err(cx.throw_range_error("Invalid string length"));
     }
-    Ok(cx.json_text_finish(state.out)?.value())
+    Ok(cx.json_text_end(state.out)?.value())
+}
+
+impl State<'_, '_> {
+    /// True with no ReplacerFunction and no gap: a member or an element with a primitive value is
+    /// its text and nothing else (`Cx::json_write_members`).
+    #[inline(always)]
+    fn plain(&self) -> bool {
+        self.replacer_function.is_undefined() && self.gap.is_empty()
+    }
 }
 
 /// The name of a property: a key, the empty String of the wrapper, or an array index (the
@@ -444,12 +463,18 @@ fn enter<'s>(
     }
     // 1. If state.[[Stack]] contains value, throw a TypeError exception because the
     //    structure is cyclical.
-    if (0..state.depth).any(|i| state.stack.get(i).is_same_bits(&value)) {
+    let near = &state.near[..state.depth.min(NEAR)];
+    let far = state.depth.saturating_sub(NEAR);
+    if near.iter().any(|o| o.is_same_bits(&value))
+        || (0..far).any(|i| state.stack.get(i).is_same_bits(&value))
+    {
         return Err(cx.throw_type_error("Converting circular structure to JSON"));
     }
     // 2. Append value to state.[[Stack]].
-    if state.depth < state.stack_len {
-        state.stack.set(state.depth, value);
+    if state.depth < NEAR {
+        state.near[state.depth] = value.value();
+    } else if far < state.stack_len {
+        state.stack.set(far, value);
     } else {
         state.stack.push(value);
         state.stack_len += 1;
@@ -489,8 +514,32 @@ fn serialize_object<'s>(
     // Steps 6 and 8 from the shape (JSON-STRINGIFY-FAST and JSON-KEY-FAST,
     // `Cx::json_shape_members`): K and each Get(value, P) are read from the shape and the
     // fields of a plain object, and the quoted key from the shape's text; each member then
-    // takes the steps below (`member`). Not with a PropertyList (its K is the list) or
-    // a ReplacerFunction (the spec steps run for each call).
+    // takes the steps below (`member`). With no gap a member with a primitive value goes into the
+    // text with no step here (JSON-PLAIN, `Cx::json_write_members`). Not with a PropertyList (its
+    // K is the list) or a ReplacerFunction (the spec steps run for each call).
+    if state.property_list.is_none()
+        && state.plain()
+        && let Some(any) = cx.json_write_members(
+            value,
+            MAX_STRING_LENGTH,
+            state,
+            |state| &mut state.out,
+            |cx, state, key, text, v, mut any| {
+                member(
+                    cx,
+                    state,
+                    value,
+                    indent,
+                    &mut any,
+                    MemberKey { key, text },
+                    v,
+                )?;
+                Ok(any)
+            },
+        )?
+    {
+        return close_object(cx, state, indent, any);
+    }
     if state.property_list.is_none()
         && state.replacer_function.is_undefined()
         && cx.json_shape_members(value, |cx, key, text, v| {
@@ -638,8 +687,24 @@ fn serialize_array<'s>(
     // 6. Let len be ? LengthOfArrayLike(value).
     let len = length_of_array_like(cx, value)?;
     state.out.push_ascii(b"[");
-    // 7. Let index be 0. 8. Repeat, while index < len,
-    for index in 0..len {
+    // 7. Let index be 0. 8. Repeat, while index < len, (JSON-PLAIN: an Array with no gap and no
+    //    ReplacerFunction)
+    let written = state.plain()
+        && cx.json_write_elements(
+            value,
+            len,
+            MAX_STRING_LENGTH,
+            state,
+            |state| &mut state.out,
+            |cx, state, index, v| {
+                let v = resolve(cx, state, Name::Index(index), Some(value), v)?;
+                if !write_value(cx, state, v)? {
+                    push_ascii(cx, state, "null")?;
+                }
+                check_length(cx, state)
+            },
+        )?;
+    for index in if written { 0..0 } else { 0..len } {
         cx.poll_interrupt()?;
         if index > 0 {
             state.out.push_ascii(b",");

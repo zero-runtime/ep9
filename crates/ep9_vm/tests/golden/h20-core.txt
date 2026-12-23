@@ -1142,3 +1142,37 @@ embed (not core): forms: no item in the source text (a macro makes it: M3-P3-H20
 path: ep9_vm::internals::Leaf = leaf::Leaf
 path: ep9_vm::internals::leaf = leaf::forms as leaf
 tables: impl BuiltinTable :: #[doc(hidden)] pub const fn with_leaves(mut self, &'static [(BuiltinId, leaf::Leaf)]) -> BuiltinTable
+abi: #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub struct JsonNode(_)
+abi: impl Default for JsonValues<'_>
+abi: impl JsonNode :: pub const ROOT: JsonNode = JsonNode(0)
+abi: impl JsonObjects<'_> :: pub fn find_key(&mut self, JsonNode, JsonNode, JsStr<'_>) -> Option<JsonNode>
+abi: impl JsonObjects<'_> :: pub fn first_key(&self, JsonNode, JsStr<'_>, usize) -> Option<(JsonNode, usize)>
+abi: impl JsonObjects<'_> :: pub fn key_count(&self, JsonNode) -> usize
+abi: impl JsonObjects<'_> :: pub fn next_key(&self, JsonNode, JsStr<'_>, usize) -> Option<(JsonNode, usize)>
+abi: impl<'s> Cx<'s> :: pub fn json_add_key(&mut self, &mut JsonObjects<'s>, JsonNode, JsonNode, Local<'s, JsKey>) -> Option<JsonNode>
+abi: impl<'s> Cx<'s> :: pub fn json_array(&mut self, &mut JsonObjects<'s>, &mut JsonValues<'s>, usize) -> JsResult<Local<'s, JsArray>>
+abi: impl<'s> Cx<'s> :: pub fn json_known_string(&self, JsStr<'_>) -> Option<Local<'s, JsString>>
+abi: impl<'s> Cx<'s> :: pub fn json_object(&mut self, &mut JsonObjects<'s>, JsonNode, &mut JsonValues<'s>) -> JsResult<Local<'s, JsObject>>
+abi: impl<'s> Cx<'s> :: pub fn json_objects(&mut self) -> JsonObjects<'s>
+abi: impl<'s> Cx<'s> :: pub fn json_objects_keep(&mut self, JsonObjects<'s>)
+abi: impl<'s> Cx<'s> :: pub fn json_spill(&mut self, &mut JsonValues<'s>)
+abi: impl<'s> Cx<'s> :: pub fn json_text_begin(&self) -> JsonText
+abi: impl<'s> Cx<'s> :: pub fn json_text_end(&mut self, JsonText) -> JsResult<Local<'s, JsString>>
+abi: impl<'s> Cx<'s> :: pub fn json_write_elements<T>(&mut self, Local<'s, JsObject>, u64, usize, &mut T, impl Fn(&mut T) -> &mut JsonText, impl FnMut(&mut Self, &mut T, u64, Local<'s>) -> JsResult<()>) -> JsResult<bool>
+abi: impl<'s> Cx<'s> :: pub fn json_write_members<T>(&mut self, Local<'s, JsObject>, usize, &mut T, impl Fn(&mut T) -> &mut JsonText, impl FnMut(&mut Self, &mut T, Local<'s, JsKey>, Option<&[u8]>, Local<'s>, bool) -> JsResult<bool>) -> JsResult<Option<bool>>
+abi: impl<'s> Cx<'s> :: pub fn poll_interrupts(&mut self, u32) -> JsResult<()>
+abi: impl<'s> JsonValues<'s> :: pub fn has_room(&self, usize) -> bool
+abi: impl<'s> JsonValues<'s> :: pub fn is_empty(&self) -> bool
+abi: impl<'s> JsonValues<'s> :: pub fn last(&mut self, usize) -> Local<'s>
+abi: impl<'s> JsonValues<'s> :: pub fn len(&self) -> usize
+abi: impl<'s> JsonValues<'s> :: pub fn pop(&mut self) -> Local<'s>
+abi: impl<'s> JsonValues<'s> :: pub fn push(&mut self, impl Into<Local<'s>>)
+abi: impl<'s> JsonValues<'s> :: pub fn set_last(&mut self, impl Into<Local<'s>>)
+abi: pub struct JsonObjects<'s> { .. }
+abi: pub struct JsonValues<'s> { .. }
+path: ep9_vm::JsonNode = abi::JsonNode
+path: ep9_vm::JsonObjects = abi::JsonObjects
+path: ep9_vm::JsonValues = abi::JsonValues
+path: ep9_vm::abi::JsonNode
+path: ep9_vm::abi::JsonObjects
+path: ep9_vm::abi::JsonValues

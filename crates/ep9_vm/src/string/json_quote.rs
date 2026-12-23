@@ -1627,6 +1627,15 @@ mod wasm {
     }
 }
 
+// ---- the units of a flat string for JSON.parse (JSON-OBJECT-BUILD) ----------------------------
+
+/// The code units of the flat string `b`, for VM code that keeps `b` live while it reads them
+/// (H10: a cell never moves). Not a GC point.
+#[inline(always)]
+pub(crate) fn units_of<'a>(b: u64) -> super::JsStr<'a> {
+    super::units(b)
+}
+
 /// Test hooks: one chunk body into a buffer of exactly the room of the bound, with a canary
 /// after it (a store past the bound changes the canary).
 #[cfg(test)]

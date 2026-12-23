@@ -405,18 +405,29 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn is_shared_array_buffer(&self, impl core::con
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn is_strictly_equal(&self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn iterator_close<T>(&mut self, &IteratorRecord<'s>, ep9_value::JsResult<T>) -> ep9_value::JsResult<T>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn iterator_step_value(&mut self, &mut IteratorRecord<'s>) -> ep9_value::JsResult<core::option::Option<Local<'s>>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_add_key(&mut self, &mut JsonObjects<'s>, JsonNode, JsonNode, Local<'s, JsKey>) -> core::option::Option<JsonNode>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_array(&mut self, &mut JsonObjects<'s>, &mut JsonValues<'s>, usize) -> ep9_value::JsResult<Local<'s, JsArray>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_key(&mut self, Local<'s, FlatStr>, usize, usize) -> Local<'s, JsKey>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_known_string(&self, JsStr<'_>) -> core::option::Option<Local<'s, JsString>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_lacks_to_json(&mut self, Local<'s>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_member(&mut self, Local<'s, JsObject>, Local<'s, JsKey>, impl core::convert::Into<Local<'s>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_members(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl core::ops::function::FnMut(&mut Self, Local<'s, JsKey>, Local<'s>) -> ep9_value::JsResult<()>) -> ep9_value::JsResult<bool>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_object(&mut self, &mut JsonObjects<'s>, JsonNode, &mut JsonValues<'s>) -> ep9_value::JsResult<Local<'s, JsObject>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_objects(&mut self) -> JsonObjects<'s>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_objects_keep(&mut self, JsonObjects<'s>)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_parse_text(&mut self, impl core::convert::Into<Local<'s, JsString>>) -> core::option::Option<Local<'s, FlatStr>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_push_flat(&self, Local<'s, FlatStr>, &mut JsonText)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_push_number(&self, Local<'s>, &mut JsonText) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_quote_into(&self, Local<'s, FlatStr>, &mut JsonText)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_shape_members(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl core::ops::function::FnMut(&mut Self, Local<'s, JsKey>, core::option::Option<&[u8]>, Local<'s>) -> ep9_value::JsResult<()>) -> ep9_value::JsResult<bool>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_spill(&mut self, &mut JsonValues<'s>)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_string(&mut self, Local<'s, FlatStr>, usize, usize) -> Local<'s, JsString>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_text_begin(&self) -> JsonText
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_text_end(&mut self, JsonText) -> ep9_value::JsResult<Local<'s, JsString>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_text_finish(&mut self, JsonText) -> ep9_value::JsResult<Local<'s, JsString>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_units(&self, Local<'s, FlatStr>) -> JsStr<'_>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_write_elements<T>(&mut self, Local<'s, JsObject>, u64, usize, &mut T, impl core::ops::function::Fn(&mut T) -> &mut JsonText, impl core::ops::function::FnMut(&mut Self, &mut T, u64, Local<'s>) -> ep9_value::JsResult<()>) -> ep9_value::JsResult<bool>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_write_members<T>(&mut self, Local<'s, JsObject>, usize, &mut T, impl core::ops::function::Fn(&mut T) -> &mut JsonText, impl core::ops::function::FnMut(&mut Self, &mut T, Local<'s, JsKey>, core::option::Option<&[u8]>, Local<'s>, bool) -> ep9_value::JsResult<bool>) -> ep9_value::JsResult<core::option::Option<bool>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn key(&mut self, &str) -> Local<'s, JsKey>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn key_for(&self, Local<'s, JsSymbol>) -> core::option::Option<Local<'s, JsString>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn local_tz_offset_ms(&mut self, f64, bool) -> f64
@@ -456,6 +467,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn perform_microtask_checkpoint(&mut self) -> e
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn perform_promise_then(&mut self, Local<'s, JsObject>, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, core::option::Option<PromiseCapability<'s>>) -> Local<'s>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn perform_promise_then_derived(&mut self, Local<'s, JsObject>, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> Local<'s, JsObject>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn poll_interrupt(&mut self) -> ep9_value::JsResult<()>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn poll_interrupts(&mut self, u32) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn prevent_extensions(&mut self, impl core::convert::Into<Local<'s, JsObject>>) -> ep9_value::JsResult<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn primitive_data(&self, impl core::convert::Into<Local<'s>>) -> core::option::Option<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn promise_finally_fast(&mut self, Local<'s, JsObject>, impl core::convert::Into<Local<'s>>) -> core::option::Option<Local<'s, JsObject>>
@@ -1057,6 +1069,26 @@ ep9_vm::JsValue :: enum JsValue
 ep9_vm::JsValue :: impl Downcast for JsValue
 ep9_vm::JsValue :: impl core::marker::Send for JsValue (auto)
 ep9_vm::JsValue :: impl core::marker::Sync for JsValue (auto)
+ep9_vm::JsonNode :: impl JsonNode
+ep9_vm::JsonNode :: impl JsonNode :: const ROOT: JsonNode
+ep9_vm::JsonNode :: impl core::clone::Clone for JsonNode
+ep9_vm::JsonNode :: impl core::clone::TrivialClone for JsonNode
+ep9_vm::JsonNode :: impl core::cmp::Eq for JsonNode
+ep9_vm::JsonNode :: impl core::cmp::PartialEq for JsonNode
+ep9_vm::JsonNode :: impl core::fmt::Debug for JsonNode
+ep9_vm::JsonNode :: impl core::marker::Copy for JsonNode
+ep9_vm::JsonNode :: impl core::marker::Send for JsonNode (auto)
+ep9_vm::JsonNode :: impl core::marker::StructuralPartialEq for JsonNode
+ep9_vm::JsonNode :: impl core::marker::Sync for JsonNode (auto)
+ep9_vm::JsonNode :: struct JsonNode(_)
+ep9_vm::JsonObjects :: impl JsonObjects<'_>
+ep9_vm::JsonObjects :: impl JsonObjects<'_> :: fn find_key(&mut self, JsonNode, JsonNode, JsStr<'_>) -> core::option::Option<JsonNode>
+ep9_vm::JsonObjects :: impl JsonObjects<'_> :: fn first_key(&self, JsonNode, JsStr<'_>, usize) -> core::option::Option<(JsonNode, usize)>
+ep9_vm::JsonObjects :: impl JsonObjects<'_> :: fn key_count(&self, JsonNode) -> usize
+ep9_vm::JsonObjects :: impl JsonObjects<'_> :: fn next_key(&self, JsonNode, JsStr<'_>, usize) -> core::option::Option<(JsonNode, usize)>
+ep9_vm::JsonObjects :: impl<'s> !core::marker::Send for JsonObjects<'s> (auto)
+ep9_vm::JsonObjects :: impl<'s> !core::marker::Sync for JsonObjects<'s> (auto)
+ep9_vm::JsonObjects :: struct JsonObjects<'s> { .. }
 ep9_vm::JsonText :: impl JsonText
 ep9_vm::JsonText :: impl JsonText :: const fn new() -> JsonText
 ep9_vm::JsonText :: impl JsonText :: fn is_empty(&self) -> bool
@@ -1068,6 +1100,18 @@ ep9_vm::JsonText :: impl core::fmt::Debug for JsonText
 ep9_vm::JsonText :: impl core::marker::Send for JsonText (auto)
 ep9_vm::JsonText :: impl core::marker::Sync for JsonText (auto)
 ep9_vm::JsonText :: struct JsonText { .. }
+ep9_vm::JsonValues :: impl core::default::Default for JsonValues<'_>
+ep9_vm::JsonValues :: impl<'s> !core::marker::Send for JsonValues<'s> (auto)
+ep9_vm::JsonValues :: impl<'s> !core::marker::Sync for JsonValues<'s> (auto)
+ep9_vm::JsonValues :: impl<'s> JsonValues<'s>
+ep9_vm::JsonValues :: impl<'s> JsonValues<'s> :: fn has_room(&self, usize) -> bool
+ep9_vm::JsonValues :: impl<'s> JsonValues<'s> :: fn is_empty(&self) -> bool
+ep9_vm::JsonValues :: impl<'s> JsonValues<'s> :: fn last(&mut self, usize) -> Local<'s>
+ep9_vm::JsonValues :: impl<'s> JsonValues<'s> :: fn len(&self) -> usize
+ep9_vm::JsonValues :: impl<'s> JsonValues<'s> :: fn pop(&mut self) -> Local<'s>
+ep9_vm::JsonValues :: impl<'s> JsonValues<'s> :: fn push(&mut self, impl core::convert::Into<Local<'s>>)
+ep9_vm::JsonValues :: impl<'s> JsonValues<'s> :: fn set_last(&mut self, impl core::convert::Into<Local<'s>>)
+ep9_vm::JsonValues :: struct JsonValues<'s> { .. }
 ep9_vm::LastMatch :: field end: u32
 ep9_vm::LastMatch :: field groups: u32
 ep9_vm::LastMatch :: field named: bool
@@ -1604,6 +1648,9 @@ ep9_vm::abi::JsObject :: enum JsObject
 ep9_vm::abi::JsString :: enum JsString
 ep9_vm::abi::JsSymbol :: enum JsSymbol
 ep9_vm::abi::JsValue :: enum JsValue
+ep9_vm::abi::JsonNode :: struct JsonNode(_)
+ep9_vm::abi::JsonObjects :: struct JsonObjects<'s> { .. }
+ep9_vm::abi::JsonValues :: struct JsonValues<'s> { .. }
 ep9_vm::abi::LastMatch :: struct LastMatch {}
 ep9_vm::abi::Local :: #[repr(transparent)] struct Local<'s, T = JsValue> { .. }
 ep9_vm::abi::MatchBatch :: struct MatchBatch { .. }
