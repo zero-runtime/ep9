@@ -22,15 +22,18 @@
 //! - Replacing the pair of a prototype bumps the epoch (`shape::note_change`), so an IC that
 //!   caches a getter or setter found on a prototype is valid while the epoch holds.
 
-use ep9_heap::{CellKind, CellSize, Heap, Tracer};
+use ep9_bytecode::{Opcode, OperandScale};
+use ep9_heap::{CellKind, CellPtr, CellSize, Heap, Tracer};
+use ep9_value::Throw;
 
 use crate::call;
 use crate::conv::Res;
 use crate::descriptor::Desc;
 use crate::frame::UNDEFINED;
+use crate::ic::{self, known_cell};
 use crate::interp::Cx;
 use crate::kinds::{self as kind, is_callable};
-use crate::object::{attr, cell, init, rd, trace_from_8};
+use crate::object::{self, attr, cell, init, rd, trace_from_8};
 use crate::runtime::Runtime;
 
 mod pairf {
@@ -111,8 +114,19 @@ pub(crate) fn call_getter(cx: &mut Cx, pair: u64, receiver: u64) -> Res<u64> {
     if g == UNDEFINED {
         return Ok(UNDEFINED);
     }
+    // A primitive receiver has neither the direct read nor the short call.
+    if !kind::is_object(receiver) {
+        return call::call_function(cx, g, receiver, &[]);
+    }
+    // A getter that only reads a field of its receiver: the read, with no call.
+    if let Some(v) = direct_read(cx.rt(), g, receiver) {
+        return Ok(v);
+    }
     // GC: `g` and `receiver` live in Rust locals; the call copies them into its frame.
-    call::call_function(cx, g, receiver, &[])
+    match call::call_accessor(cx, g, receiver, None) {
+        0 => Err(Throw),
+        v => Ok(v),
+    }
 }
 
 /// The setter step of OrdinarySetWithOwnDescriptor (§10.1.9.2 steps 4-7): false without a
@@ -124,6 +138,115 @@ pub(crate) fn call_setter(cx: &mut Cx, pair: u64, receiver: u64, v: u64) -> Res<
     if s == UNDEFINED {
         return Ok(false);
     }
-    call::call_function(cx, s, receiver, &[v])?;
-    Ok(true)
+    match call::call_accessor(cx, s, receiver, Some(v)) {
+        0 => Err(Throw),
+        _ => Ok(true),
+    }
+}
+
+// ---- a getter that only reads a field (GETTER-DIRECT) -------------------------------------------
+//
+// `get x() { return this._x }` and `get x() { return this.#x }` are the usual getters of a class.
+// Their whole run is one load that the feedback of the getter knows already:
+//
+// ```text
+//  body of the getter                            the answer comes from
+//  GetNamedProperty <this>, name, slot; Return   the IC entry `slot` of the getter's own vector
+//  LdaCurrentContextSlot i;                      the private name in slot i of the getter's context,
+//    GetKeyedProperty <this>, slot; Return         then its load case in the stub cache (ic/private.rs)
+//
+//  a hit of that cache  ─► the value: no frame, no call
+//  anything else        ─► the call, as before (it also fills the caches)
+// ```
+//
+// Why the result is the one of the call:
+// - A hit of either cache reads a data property (or says that no object of the chain has the
+//   name): it runs no JS, does not throw and does not allocate. So no step is left out that JS can
+//   see, and no error needs a stack line of the getter.
+// - The receiver is an object, so OrdinaryCallBindThis (§10.2.1.2) gives it to the body as it is,
+//   in sloppy and in strict code. A primitive receiver takes the call.
+// - A class constructor has code too, but its [[Call]] throws (§10.2.1 step 2): it takes the call.
+// - The test reads bytecode, which never changes. So nothing is kept beside the pair: the caller
+//   reads the pair of the property at each load, as for the call (H17 "Accessor ICs").
+// - A hit has no code of its realm to run, so a getter of another realm needs no switch.
+// - A proxy, a changed shape, a missing private name, a getter that has not run often enough to
+//   have a vector: no case, so the call.
+
+/// The one-byte register operand of `this`.
+const THIS: u8 = 0xFF;
+const _: () = {
+    use crate::frame::slot;
+    use crate::interp::dsl::R;
+    assert!(R::from_operand(THIS as i8 as i32).0 == slot::RECEIVER);
+    let s = OperandScale::Single;
+    assert!(Opcode::GetNamedProperty.info().size(s) == 4);
+    assert!(Opcode::LdaCurrentContextSlot.info().size(s) == 2);
+    assert!(Opcode::GetKeyedProperty.info().size(s) == 3);
+};
+
+/// `[[Get]]` of the ACCESSOR_PAIR cell `pair`: [`getter`] with no test of the word.
+#[inline(always)]
+pub(crate) fn getter_of(pair: CellPtr) -> u64 {
+    rd(pair, pairf::GET)
+}
+
+/// What the call of `g` with `this` = `o` gives, if the body of `g` only reads a field of `this`
+/// and a cache has the case (above); `None`: call it. `g` is a callable or undefined, `o` an object
+/// (both callers know it). The first opcode of `g` is the first test that most other getters fail, so
+/// they lose little time here. No allocation, no JS, no call: not a GC point.
+#[inline(always)]
+pub(crate) fn direct_read(rt: &Runtime, g: u64, o: u64) -> Option<u64> {
+    debug_assert!(kind::is_object(o), "a primitive receiver takes the call");
+    if g == UNDEFINED {
+        return None;
+    }
+    debug_assert!(is_callable(g));
+    let f = known_cell(g);
+    // SAFETY: `f` is live (crate invariant, object.rs).
+    if unsafe { f.header() }.kind() != kind::FUNCTION.get() {
+        return None;
+    }
+    let fi = object::function_info(g);
+    // A function with a vector ran before: it has bytecode, and it is compiled.
+    if fi.vector.get() == UNDEFINED {
+        return None;
+    }
+    debug_assert!(fi.is_bytecode());
+    let code = fi.code;
+    // SAFETY: `code` is verified bytecode. Each byte that is read lies in an instruction whose
+    // start is known, or it is the opcode byte after an instruction that does not end the
+    // function (`&&` stops at the first byte that does not fit). Every opcode here is a one-byte
+    // form, whose sizes the asserts above check.
+    let at = |i: usize| unsafe { *code.add(i) };
+    const NAMED: u8 = Opcode::GetNamedProperty as u8;
+    const CONTEXT: u8 = Opcode::LdaCurrentContextSlot as u8;
+    const KEYED: u8 = Opcode::GetKeyedProperty as u8;
+    const RETURN: u8 = Opcode::Return as u8;
+    let v = match at(0) {
+        // The [[Call]] of a class constructor throws.
+        NAMED if at(1) == THIS && at(4) == RETURN && !fi.is_class_constructor() => {
+            ic::load_this(rt, fi, o, u32::from(at(3)), u32::from(at(2)))
+        }
+        CONTEXT
+            if at(2) == KEYED && at(3) == THIS && at(5) == RETURN && !fi.is_class_constructor() =>
+        {
+            // With type feedback the keyed load records its site (`profile::record_keyed_cold`),
+            // so the getter runs until the bits are there.
+            if crate::exec::records(rt) && !ic::private::recorded(fi, u32::from(at(4)), o) {
+                return None;
+            }
+            let c = rd(f, object::fun::CONTEXT);
+            ic::private::load_this(rt, o, object::context_get(c, u32::from(at(1)))?)
+        }
+        _ => None,
+    };
+    #[cfg(test)]
+    DIRECT_READS.with(|n| n.set(n.get() + u32::from(v.is_some())));
+    v
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: how many getters [`direct_read`] answered with no call.
+    pub(crate) static DIRECT_READS: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
 }

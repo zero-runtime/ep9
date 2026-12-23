@@ -13,14 +13,19 @@
 use core::cell::Cell;
 use std::hint::black_box;
 
-use ep9_bytecode::{FeedbackSlotKind, FunctionBuilder, FunctionCode, FunctionFlags, FunctionId};
+use ep9_bytecode::{
+    FeedbackSlotKind, FunctionBuilder, FunctionCode, FunctionFlags, FunctionId, ScopeId, ScopeKind,
+    VariableMode,
+};
 
 use super::ic::{
     MASK, SLOT, Site, T, below_a_pad, collect_after_a_pad, each, int, key, object_prototype,
     object_with, own,
 };
-use super::{Asm, meta, unit};
+use super::{Asm, meta, unit, unit_with_scopes};
 use crate::accessor;
+use crate::call;
+use crate::feedback;
 use crate::frame::UNDEFINED;
 use crate::ic::{self, KEY_STRING, State, hk, smi};
 use crate::object::{self, attr};
@@ -28,6 +33,7 @@ use crate::props;
 use crate::realm;
 use crate::runtime::{Root, Runtime};
 use crate::shape;
+use crate::symbol;
 use crate::validity;
 use crate::{Args, Cx, ExecOptions, Feedback, HostFn, Isolate, IsolateConfig, JsResult, Local};
 
@@ -909,5 +915,236 @@ fn setters_at_megamorphic_store_sites_run_on_every_store() {
         t.release_all(kept_d);
         t.release(kept_h);
         t.release_all(kept);
+    });
+}
+
+// ---- a getter that only reads a field, and the short call (GETTER-DIRECT, GETTER-CALL) ----------
+
+/// The getters and the setter of [`getters_t`], as globals: `return this.y`, `return this.#p` (the
+/// name is in slot 0 of the context), `return this`, and a setter with an empty body. The first two
+/// have the bytecode that the frontend makes (`ep9_builtins/tests/getter_direct.rs` checks it).
+const BODIES: [&str; 4] = ["named", "keyed", "plain", "setter"];
+
+fn body(name: &str) -> FunctionCode {
+    let mut b = FunctionBuilder::new(meta(name, u32::from(name == "setter"), 0, 0, 0));
+    let this = b.receiver();
+    match name {
+        "named" => {
+            let (s, k) = (
+                b.feedback_slot(FeedbackSlotKind::LoadNamed),
+                b.string_constant("y"),
+            );
+            b.get_named_property(this, k, s);
+        }
+        "keyed" => {
+            let s = b.feedback_slot(FeedbackSlotKind::LoadKeyed);
+            b.lda_current_context_slot(0).get_keyed_property(this, s);
+        }
+        "plain" => _ = b.ldar(this),
+        _ => _ = b.lda_undefined(),
+    }
+    b.return_();
+    b.finish().unwrap()
+}
+
+/// `f0`: `return a.x`, `f1`: `a.x = b`, and [`BODIES`]. All closures are made in one block context,
+/// whose slot 0 is the private name of `keyed` ([`private_name`] puts it there).
+fn getters_t(c: IsolateConfig, exec: ExecOptions) -> T {
+    let mut s = Asm::script(0);
+    let ctx = s.b.new_register();
+    let scope = s.b.scope_constant(ScopeId(0));
+    s.b.create_block_context(scope).push_context(ctx);
+    let names = ["f0", "f1"].iter().chain(&BODIES);
+    for (i, name) in names.enumerate() {
+        let k = s.b.function_constant(FunctionId(i as u32 + 1));
+        s.b.create_closure(k, s.closure, 0);
+        s.sta_global(name);
+    }
+    s.b.pop_context(ctx).lda_undefined().return_();
+    let mut fns = vec![s.finish(), site_function(0, false), site_function(1, true)];
+    fns.extend(BODIES.iter().map(|name| body(name)));
+    let scopes = vec![(ScopeKind::Block, None, vec![("#p", VariableMode::Const)])];
+    let program = unit_with_scopes("", scopes, fns);
+    let mut iso = Isolate::new_with(c, exec).unwrap();
+    iso.with_cx_checkpoint(|cx| cx.run_script(program, "getters.js").map(|_| ()))
+        .unwrap();
+    T { iso }
+}
+
+/// A new private name in slot 0 of the context of the function `keyed`. GC point.
+fn private_name(t: &T, keyed: u64) -> u64 {
+    let p = symbol::new_private(t.rt(), key(t.rt(), "#p"));
+    let c = object::rd(object::cell(keyed), object::fun::CONTEXT);
+    assert!(object::context_set(t.rt(), c, 0, p));
+    p
+}
+
+/// The getters that `accessor::direct_read` answered, and the accessors that ran through
+/// `call::call_accessor`'s own frame, since the last call.
+fn direct_and_short() -> (u32, u32) {
+    (
+        accessor::DIRECT_READS.with(|c| c.replace(0)),
+        call::SHORT_CALLS.with(|c| c.replace(0)),
+    )
+}
+
+/// Runs `test` with and without type feedback, under every dispatch expansion, with and without GC
+/// stress, with eager feedback.
+fn each_mode(test: fn(T, bool)) {
+    for feedback in [Feedback::ICS_ONLY, Feedback::FULL] {
+        for &d in crate::Dispatch::ALL {
+            for stress in [false, true] {
+                super::on_big_stack(move || {
+                    let mut c = super::config(d, stress);
+                    c.feedback_threshold = 0;
+                    c.heap.verify_after_gc = true;
+                    let exec = ExecOptions::jitless().feedback(feedback);
+                    test(getters_t(c, exec), stress);
+                });
+            }
+        }
+    }
+}
+
+/// A warm getter of the two forms is no call, any other warm getter and setter is the short call.
+/// Under GC stress only the values count: each collection empties the stub cache.
+#[test]
+fn a_getter_that_only_reads_a_field_is_not_called() {
+    each_mode(|mut t, stress| {
+        let f = |t: &T, name: &str| t.iso.global_raw(name).unwrap().to_bits();
+        let [named, keyed, plain, setter] = BODIES.map(|n| f(&t, n));
+        let p = private_name(&t, keyed);
+        let op = object_prototype(t.rt());
+        // One shape, so one case of each site serves all three.
+        let make = |t: &T, get: u64| {
+            let o = object_with(t.rt(), op, &[("y", int(7))]);
+            props::own_define(t.rt(), o, p, int(9), attr::WRITABLE);
+            define_accessor(t.rt(), o, "x", get, setter);
+            o
+        };
+        let all = [
+            (make(&t, named), int(7)),
+            (make(&t, keyed), int(9)),
+            (make(&t, plain), 0),
+        ];
+        let kept = t.keep_all(&all.map(|(o, _)| o));
+        let load = |t: &mut T, i: usize| {
+            let (o, want) = all[i];
+            assert_eq!(t.ok(0, o, UNDEFINED), if i == 2 { o } else { want }, "{i}");
+            let n = direct_and_short();
+            // Under GC stress: only that the load gave the right value.
+            if stress { None } else { Some(n) }
+        };
+        // The first call of a getter makes its vector: the general call. Then its cache has the case.
+        for i in 0..3 {
+            assert_eq!(load(&mut t, i), (!stress).then_some((0, 0)), "cold {i}");
+        }
+        for _ in 0..4 {
+            for (i, want) in [(1, 0), (1, 0), (0, 1)].into_iter().enumerate() {
+                assert_eq!(load(&mut t, i), (!stress).then_some(want), "warm {i}");
+            }
+        }
+        // A keyed site with no record of this access: with type feedback the getter runs and records.
+        let v = feedback::vector(object::function_info(keyed)).unwrap();
+        let bits = feedback::value(v, 0);
+        // An int32 is not a cell: no barrier (E1).
+        object::init(
+            object::cell(v),
+            feedback::fv::SLOTS + feedback::fv::VALUE,
+            int(0),
+        );
+        let records = crate::exec::records(t.rt());
+        let want = if records { (0, 1) } else { (1, 0) };
+        assert_eq!(load(&mut t, 1), (!stress).then_some(want), "no record");
+        assert_eq!(feedback::value(v, 0), bits, "the record is there again");
+        assert_eq!(load(&mut t, 1), (!stress).then_some((1, 0)));
+        // The setter: the first call makes its vector.
+        for i in 0..4 {
+            t.ok(1, all[2].0, int(i));
+            assert_eq!(direct_and_short(), (0, u32::from(i > 0)), "setter {i}");
+        }
+        t.release_all(kept);
+    });
+}
+
+/// What `call::call_accessor` leaves to the general call: no vector, a primitive receiver, a due
+/// interrupt poll, a host function. The result is the same.
+#[test]
+fn the_short_call_takes_only_the_usual_accessor() {
+    each_mode(|mut t, _| {
+        let plain = t.iso.global_raw("plain").unwrap().to_bits();
+        let ga = host(t.rt(), get_this, "ga");
+        let o = object_with(t.rt(), object_prototype(t.rt()), &[("y", int(7))]);
+        direct_and_short();
+        let call = |t: &mut T, f: u64, this: u64| {
+            let r = call::call_accessor(&mut t.iso.cx, f, this, None);
+            assert_ne!(r, 0, "no exception");
+            (r, direct_and_short().1)
+        };
+        assert_eq!(call(&mut t, plain, o), (o, 0), "no vector");
+        assert_eq!(call(&mut t, plain, o), (o, 1), "the usual one");
+        // Sloppy code gets a wrapper of a primitive.
+        let (r, n) = call(&mut t, plain, int(5));
+        assert!(object::is_object(r) && n == 0, "a primitive receiver");
+        t.iso.cx.budget = 0;
+        assert_eq!(call(&mut t, plain, o), (o, 0), "a due poll");
+        assert!(t.iso.cx.budget > 0, "the poll ran");
+        assert_eq!(call(&mut t, ga, o), (o, 0), "a host function");
+        assert_eq!(call(&mut t, plain, o), (o, 1));
+    });
+}
+
+/// What the front of a named load answers (`ic::front`) before the miss path: a getter, a stored
+/// property of a dictionary-mode receiver or holder, or `[[Get]]` for a case that says so.
+#[test]
+fn the_front_of_a_named_load_reads_the_case() {
+    each(|c| {
+        let mut t = T::new(c, &[Site::Get("length")]);
+        let op = object_prototype(t.rt());
+        let ga = host(t.rt(), get_two, "ga");
+        let x = key(t.rt(), "length");
+        let own_getter = object_with(t.rt(), op, &[]);
+        define_accessor(t.rt(), own_getter, "length", ga, UNDEFINED);
+        let dictionary = object_with(t.rt(), op, &[("a", int(0)), ("length", int(3))]);
+        props::own_delete(t.rt(), dictionary, key(t.rt(), "a"));
+        assert!(shape::is_dictionary(shape_of(dictionary)));
+        let wrapper = {
+            let s = crate::string::new_string(t.rt(), "four");
+            crate::conv::to_object(&mut t.iso.cx, s).unwrap()
+        };
+        let below = object::new_object(t.rt(), dictionary);
+        let data = object_with(t.rt(), op, &[("length", int(1))]);
+        let text = crate::string::new_string(t.rt(), "text");
+        let ask = |t: &T, o: u64| {
+            let units = t.rt().units.borrow();
+            match ic::front(t.rt(), &units.last().unwrap().infos[1], o, SLOT, x) {
+                None => "miss",
+                Some(ic::Front::Getter(g)) if g == ga => "getter",
+                Some(ic::Front::Getter(_)) => "another getter",
+                Some(ic::Front::Dictionary) => "dictionary",
+                Some(ic::Front::Holder(h)) if h == dictionary => "holder",
+                Some(ic::Front::Holder(_)) => "another holder",
+                Some(ic::Front::Generic) => "generic",
+            }
+        };
+        for (o, want, value) in [
+            (own_getter, "getter", int(2)),
+            (dictionary, "dictionary", int(3)),
+            (below, "holder", int(3)),
+            (wrapper, "generic", int(4)),
+            (data, "miss", int(1)),
+            (text, "miss", int(4)),
+        ] {
+            assert_eq!(ask(&t, o), "miss", "no case yet");
+            for _ in 0..3 {
+                assert_eq!(t.ok(0, o, UNDEFINED), value, "{want}");
+                assert_eq!(ask(&t, o), want);
+            }
+        }
+        // A change of the holder pops the case.
+        props::own_delete(t.rt(), dictionary, x);
+        assert_eq!(ask(&t, below), "miss");
+        assert_eq!(t.ok(0, below, UNDEFINED), UNDEFINED);
+        black_box([own_getter, dictionary, below, wrapper, data, text]);
     });
 }

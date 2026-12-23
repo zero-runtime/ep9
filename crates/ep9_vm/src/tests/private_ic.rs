@@ -835,12 +835,17 @@ fn the_cached_path_and_the_own_path_agree() {
     });
 }
 
-/// The hits of the cold bodies on this thread; every other hit is one of a runtime call.
+/// The hits of the fast and cold bodies on this thread; every other hit is one of a runtime call.
 fn probes() -> u64 {
-    counts::PROBES.with(|c| c.get())
+    counts::PROBES.with(|c| c.get()) + fast()
 }
 
-/// U13: with an entry in the primary table, each keyed cold body gives the result with no runtime
+/// The hits of the `GetKeyedProperty` fast body on this thread.
+fn fast() -> u64 {
+    counts::FAST.with(|c| c.get())
+}
+
+/// U13: with an entry in the primary table, each keyed body gives the result with no runtime
 /// call, also in a `Wide` form. A case in the victim entry is for the runtime call, which moves it
 /// to the primary one. Other keys on the same receiver take the generic operation.
 #[test]
@@ -886,7 +891,8 @@ fn the_keyed_cold_bodies_hit_with_no_runtime_call() {
             p.did(&get, &[q, sym], Ok(UNDEFINED), NONE);
             p.did(&format!("set{wide}"), &[q, sym, int(3)], Ok(int(3)), NONE);
             p.did(&format!("has{wide}"), &[q, sym], Ok(TRUE), NONE);
-            p.did(&get, &[q, sym], Ok(int(3)), NONE);
+            // An own public symbol has a load case too, from the walk (U16).
+            p.did(&get, &[q, sym], Ok(int(3)), FILL);
             assert_eq!(probes(), n);
         }
     });
@@ -930,4 +936,111 @@ fn a_cold_body_hit_keeps_the_keyed_profile_bits() {
         profile_bits(p, keyed::SYMBOL | keyed::OBJECT);
     });
     each_with(Feedback::ICS_ONLY, |p| profile_bits(p, 0));
+}
+
+/// U15: `GetKeyedProperty` answers a private name in its fast body when the primary entry has the
+/// case and the site has nothing new to record: always in an isolate with no type feedback, else
+/// from the second access of a kind of receiver on. A name that the object does not have, a value
+/// that is no object, a symbol with no case and an empty cache take the cold body.
+#[test]
+fn the_fast_body_loads_a_private_name() {
+    for mode in [Feedback::FULL, Feedback::ICS_ONLY] {
+        each_with(mode, |p| {
+            let records = crate::exec::records(p.rt());
+            let k = p.name("#x");
+            let (o, q) = (p.object(1), p.object(1));
+            let a = object::new_array(p.rt(), 0);
+            for x in [o, q, a] {
+                p.def(x, k, int(4), if x == q { HIT } else { FILL });
+            }
+            // Fills the cases of both shapes from another site, so `get` has no record yet.
+            for x in [o, a] {
+                p.did("getWide", &[x, k], Ok(int(4)), FILL);
+            }
+            for (x, hit) in [
+                (o, !records),
+                (o, true),
+                (q, true),
+                (a, !records),
+                (a, true),
+                (q, true),
+            ] {
+                let n = fast();
+                p.get(x, k, int(4), HIT);
+                assert!(
+                    p.stress || fast() == n + u64::from(hit),
+                    "records {records}"
+                );
+            }
+            let n = fast();
+            let other = p.name("#y");
+            let sym = symbol::new_symbol(p.rt(), UNDEFINED);
+            assert!(p.call("get", &[q, other]).is_err());
+            assert!(p.call("get", &[int(1), k]).is_err());
+            assert_eq!(p.call("get", &[q, sym]), Ok(UNDEFINED));
+            stub_cache::flush_for_test(p.rt());
+            assert_eq!(p.call("get", &[q, k]), Ok(int(4)));
+            assert_eq!(fast(), n);
+            // A public symbol: an own data property has a case, an accessor and a deleted
+            // property (another shape) have none.
+            p.did("set", &[q, sym, int(6)], Ok(int(6)), NONE);
+            p.did("get", &[q, sym], Ok(int(6)), FILL);
+            p.did("get", &[q, sym], Ok(int(6)), HIT);
+            assert!(p.stress || fast() == n + 1);
+            props::own_delete(p.rt(), q, sym);
+            p.did("get", &[q, sym], Ok(UNDEFINED), NONE);
+            assert!(p.stress || fast() == n + 1);
+        });
+    }
+}
+
+/// U16: a public symbol key has a case only as an own data property of a fast shape. On the
+/// prototype, missing, as an accessor or in a dictionary it has none, and the load asks no cache
+/// again after the fast body. A field with the hole (a lazy key) is no hit.
+#[test]
+fn a_public_symbol_has_a_case_only_as_an_own_data_property() {
+    use crate::frame::HOLE;
+    use crate::ic::private::symbol_hit;
+    for mode in [Feedback::FULL, Feedback::ICS_ONLY] {
+        each_with(mode, |p| {
+            let sym = symbol::new_symbol(p.rt(), UNDEFINED);
+            let with = |p: &P, v: u64, a: i32| {
+                let o = p.object(2);
+                props::own_define(p.rt(), o, sym, v, a);
+                o
+            };
+            let proto = with(p, int(1), attr::DEFAULT);
+            let below = object::new_object(p.rt(), proto);
+            let pair = crate::accessor::new_pair(p.rt(), UNDEFINED, UNDEFINED);
+            let accessor = with(p, pair, attr::ACCESSOR | attr::CONFIGURABLE);
+            let dictionary = with(p, int(2), attr::DEFAULT);
+            props::own_delete(p.rt(), dictionary, key(p.rt(), "p0"));
+            assert!(shape::is_dictionary(shape::shape_of(dictionary)));
+            for (x, want) in [
+                (below, int(1)),
+                (p.object(3), UNDEFINED),
+                (accessor, UNDEFINED),
+                (dictionary, int(2)),
+            ] {
+                for f in ["get", "get", "getWide"] {
+                    p.did(f, &[x, sym], Ok(want), NONE);
+                }
+                p.no_entry(shape::shape_of(x), sym);
+                assert_eq!(symbol_hit(p.rt(), x, sym), None);
+            }
+            let (o, q) = (
+                with(p, int(3), attr::DEFAULT),
+                with(p, int(4), attr::DEFAULT),
+            );
+            let hole = with(p, HOLE, attr::DEFAULT);
+            assert_eq!(shape::shape_of(o), shape::shape_of(hole));
+            p.did("get", &[o, sym], Ok(int(3)), FILL);
+            p.did("get", &[q, sym], Ok(int(4)), HIT);
+            // A `Wide` site has no fast body: it walks, and it does not fill the case again.
+            p.did("getWide", &[q, sym], Ok(int(4)), NONE);
+            assert!(p.stress || symbol_hit(p.rt(), q, sym) == Some(int(4)));
+            assert_eq!(symbol_hit(p.rt(), hole, sym), None);
+            black_box([o, q, hole, below, proto]);
+        });
+    }
 }

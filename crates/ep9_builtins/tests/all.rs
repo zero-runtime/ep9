@@ -48,6 +48,8 @@ mod function;
 mod function_to_string;
 #[path = "generator.rs"]
 mod generator;
+#[path = "getter_direct.rs"]
+mod getter_direct;
 #[path = "global.rs"]
 mod global;
 #[path = "intern_at_load.rs"]
