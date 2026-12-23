@@ -9,7 +9,7 @@ fetches them from https://www.unicode.org/Public/<version>/ and checks their sha
 
     IdnaMappingTable.txt           idna/            UTS 46 status and mapping
     UnicodeData.txt                ucd/             General_Category, ccc, Bidi_Class, decomposition
-    DerivedNormalizationProps.txt  ucd/             Full_Composition_Exclusion
+    DerivedNormalizationProps.txt  ucd/             Full_Composition_Exclusion, NFC_Quick_Check
     DerivedCoreProperties.txt      ucd/             ID_Start, ID_Continue
     DerivedBidiClass.txt           ucd/extracted/   Bidi_Class (checked against UnicodeData.txt)
     DerivedJoiningType.txt         ucd/extracted/   Joining_Type
@@ -45,6 +45,9 @@ Sections (ada's names; the per-code-point meaning is the one ada's lookup code r
   second code point (the primary composites: a canonical decomposition of 2 code points that is
   not Full_Composition_Exclusion). Both data arrays start with one 0. A block with no
   decomposition (or no starter) gets the shared zero row; other rows hold absolute offsets.
+  One table that ada has not (step S6 of the URL parser): NFC_QUICK, the same index into rows of
+  256 bits, bit = the code point has NFC_Quick_Check Yes and class 0. A string of such code
+  points is in NFC (UAX #15, "Detecting Normalization Forms").
 - Identifier: one [first, last] pair per ID_Start or ID_Continue line, sorted.
 - Validity: the General_Category M ranges (Mn, Mc, Me), merged; Bidi_Class ranges of the
   assigned code points (UnicodeData.txt; an unassigned code point has none, ada's NONE), merged;
@@ -355,6 +358,29 @@ def normalization_tables(ud, fce):
     return decomposition, ccc, composition
 
 
+def nfc_quick_table(ud, path):
+    """The index and the rows of NFC_QUICK (8 words of 32 bits each): the code points with
+    NFC_Quick_Check Yes (no line in DerivedNormalizationProps.txt) and combining class 0."""
+    slow = {cp for cp, (_, ccc, _, _) in ud.items() if ccc}
+    lines = [f for f in data_lines(path) if f[1] == "NFC_QC"]
+    if not lines or any(len(f) != 3 or f[2] not in ("N", "M") for f in lines):
+        die("DerivedNormalizationProps.txt: no NFC_QC line, or one that is not N or M")
+    for f in lines:
+        lo, hi = cp_range(f[0])
+        slow.update(range(lo, hi + 1))
+    rows, row_ix, index = [], {}, []
+    for blk in range(0x110000 >> 8):
+        row = tuple(sum(((blk << 8) + word * 32 + bit not in slow) << bit for bit in range(32))
+                    for word in range(8))
+        if row not in row_ix:
+            row_ix[row] = len(rows)
+            rows.append(row)
+        index.append(row_ix[row])
+    if len(rows) > 256:
+        die("the NFC quick rows pass the 8-bit index")
+    return index, rows
+
+
 # ---------------------------------------------------------------------------------------------
 # Identifier and validity
 
@@ -459,8 +485,8 @@ def byte_string(data, indent=4, width=WIDTH):
     return lines
 
 
-def render(ver, shas, m, decomposition, ccc, composition, id_start, id_continue, combining, bidi,
-           joining):
+def render(ver, shas, m, decomposition, ccc, composition, nfc_quick, id_start, id_continue,
+           combining, bidi, joining):
     o = []
     w = o.append
     w("// Ported for ep9 from ada-url src/ada_idna.cpp at "
@@ -603,6 +629,24 @@ def render(ver, shas, m, decomposition, ccc, composition, id_start, id_continue,
     o.extend(wrap(hexs(kdata)))
     w("];")
     w("")
+    qi, qrows = nfc_quick
+    w("/// The words of an NFC quick row: 256 code points, 32 bits each.")
+    w("pub(crate) const NFC_QUICK_BLOCK_WORDS: usize = 8;")
+    w("")
+    w("/// The NFC quick row of each 256 code points (not a table of ada).")
+    w("pub(crate) static NFC_QUICK_INDEX: &[u8] = &[")
+    o.extend(wrap(decs(qi)))
+    w("];")
+    w("")
+    w("/// The NFC quick rows: bit `c % 32` of word `c % 256 / 32` = `c` has NFC_Quick_Check Yes and")
+    w(f"/// Canonical_Combining_Class 0 ({len(qrows)} rows).")
+    w("pub(crate) static NFC_QUICK_BLOCK: &[[u32; NFC_QUICK_BLOCK_WORDS]] = &[")
+    for row in qrows:
+        w("    [")
+        o.extend(wrap(hexs(row, 8), indent=8))
+        w("    ],")
+    w("];")
+    w("")
     w("// --- Identifier (ada: identifier.cpp; id_tables.cpp) -------------------------------")
     w("")
     w(f"/// ID_Continue: one [first, last] pair per line of `DerivedCoreProperties.txt`, sorted "
@@ -708,6 +752,9 @@ const _: () = assert!(COMPOSITION_INDEX.len() == 0x11_0000 / INDEX_SPAN);
 const _: () = assert!(all_below(DECOMPOSITION_INDEX, DECOMPOSITION_BLOCK.len()));
 const _: () = assert!(all_below(CCC_INDEX, CCC_BLOCK.len()));
 const _: () = assert!(all_below(COMPOSITION_INDEX, COMPOSITION_BLOCK.len()));
+const _: () = assert!(NFC_QUICK_INDEX.len() == 0x11_0000 / INDEX_SPAN);
+const _: () = assert!(all_below(NFC_QUICK_INDEX, NFC_QUICK_BLOCK.len()));
+const _: () = assert!(NFC_QUICK_BLOCK_WORDS * 32 == INDEX_SPAN);
 const _: () = assert!(DECOMPOSITION_BLOCK_COLS == INDEX_SPAN + 1);
 const _: () = assert!(CCC_BLOCK_COLS == INDEX_SPAN);
 const _: () = assert!(COMPOSITION_BLOCK_COLS == INDEX_SPAN + 1);
@@ -911,6 +958,7 @@ def generate(d):
         die("DerivedNormalizationProps.txt: no Full_Composition_Exclusion line")
     m = mapping_tables(paths["IdnaMappingTable.txt"])
     decomposition, ccc, composition = normalization_tables(ud, fce)
+    nfc_quick = nfc_quick_table(ud, paths["DerivedNormalizationProps.txt"])
     id_start = property_lines(paths["DerivedCoreProperties.txt"], "ID_Start")
     id_continue = property_lines(paths["DerivedCoreProperties.txt"], "ID_Continue")
     if not id_start or not id_continue:
@@ -918,8 +966,8 @@ def generate(d):
     combining = combining_ranges(ud)
     bidi = bidi_ranges(ud, paths["DerivedBidiClass.txt"])
     joining = joining_ranges(paths["DerivedJoiningType.txt"])
-    return render(ver, shas, m, decomposition, ccc, composition, id_start, id_continue,
-                  combining, bidi, joining)
+    return render(ver, shas, m, decomposition, ccc, composition, nfc_quick, id_start,
+                  id_continue, combining, bidi, joining)
 
 
 def main():

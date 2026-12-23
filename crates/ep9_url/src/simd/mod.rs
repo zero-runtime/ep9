@@ -10,8 +10,7 @@
 //!  url-delim  src/helpers.cpp find_next_host_delimiter          sse2 ssse3 neon simd128        delim.rs
 //!             and find_next_host_delimiter_special
 //!  url-scan   src/parser.cpp:421-979 scan_plain_host,           sse2 ssse3 neon simd128        scan.rs
-//!             scan_path_run, scan_query_run, scan_hash_run,
-//!             authority_has_at
+//!             scan_path_run, scan_query_run, scan_hash_run
 //!  url-pct    src/unicode_percent_encode.cpp                    ssse3 neon simd128             pct.rs
 //!             percent_encode_suffix (48 bytes or more left)
 //!
@@ -182,7 +181,7 @@ pub(crate) enum Table {
     Tabs,
     /// `find_next_host_delimiter`, `find_next_host_delimiter_special` (delim.rs).
     Delim,
-    /// The 5 scanners of the fast paths (scan.rs).
+    /// The 4 scanners of the fast paths (scan.rs).
     Scan,
     /// `percent_encode_suffix` (pct.rs).
     Pct,

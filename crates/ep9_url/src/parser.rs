@@ -10,7 +10,8 @@
 //!  parse_url_impl::<STORE_VALUES>(input, base, limit)               parser.cpp:1840-2863
 //!   input longer than the limit                    -> Err            :1886-1891
 //!   STORE_VALUES: the simple absolute and relative fast entries      :1902-1946
-//!     (fast_entry, fast.rs); a hit: its href against the limit, the URL out
+//!     (parse_fast_first, fast.rs); a hit: its href against the limit, the URL out
+//!     (parse_or_same: a hit whose href is the input gives only the offsets)
 //!   tabs and newlines out (a copy only when there is one)            :1950-1960
 //!   C0 controls and spaces off both ends                             :1964
 //!   STORE_VALUES: reserve the next power of two of the input length  :1966-1983
@@ -25,8 +26,8 @@
 //! not the credentials, the path, the query or the fragment; it returns at the opaque path, the
 //! path start and the path state, because nothing after them can fail. Its `Url` is used only
 //! as the base of the next `false` parse inside `can_parse` (`lib.rs`): it never leaves the
-//! crate. The `%40` of a second `@` in the credentials is appended in both forms, as in ada
-//! (`parser.cpp:2177-2191` is outside `if constexpr (store_values)`).
+//! crate. (ada appends the `%40` of a second `@` in the credentials in both forms,
+//! `parser.cpp:2177-2191`; the port writes no credentials in the `false` form.)
 //!
 //! **Rule P-2.** ada keeps the result in the URL's `is_valid` flag and returns the URL. Here
 //! each `is_valid = false` line is an `Err` that names its ada line, and each `return url`
@@ -54,8 +55,8 @@
 //!
 //! Not here: the simple absolute and relative fast paths and their scanners
 //! (`parser.cpp:1-1839`) are in `fast.rs` (phase U5a, R38 section 3); this file has their
-//! call (`:1902-1946`, [`fast_entry`]). Each gives the result of the general parser below, or
-//! declines; [`parse_fast_first`] runs the entry and, on a miss, the general parser
+//! call (`:1902-1946`, [`parse_fast_first`]). Each gives the result of the general parser below, or
+//! declines; [`parse_fast_first`] runs one of them and, on a miss, the general parser
 //! ([`parse_general`]), each into the parse's own result (lever UP-30, DL URL-SPEED-SLOT).
 //! [`parse_url_body`] with `FAST_ENTRIES = false` is the general parser alone: the
 //! tests and the fuzz target `url_fast_paths` compare the 2. The `ada::url` form of the
@@ -70,6 +71,7 @@
 
 use std::borrow::Cow;
 
+use crate::Parsed;
 use crate::character_sets;
 use crate::checkers;
 use crate::components::OMITTED;
@@ -81,7 +83,7 @@ use crate::scheme::SchemeType;
 use crate::simd::{self, Table};
 use crate::state::State;
 use crate::unicode;
-use crate::url::{Flow, HostType, Url, ix};
+use crate::url::{Flow, Url, ix};
 
 /// Parses `user_input` (UTF-8 bytes) against `base_url` into a URL with the length limit
 /// `max_input_length`: ada `parser::parse_url_impl<url_aggregator, store_values>`
@@ -203,10 +205,10 @@ fn reserve_relative(input_len: usize, base: &Url, rest: &[u8]) -> u32 {
 /// `flow.too_long`. Invariants I-1 (an ASCII href) and I-2 (`validate`) are checked in debug
 /// builds (R38 section 4.2).
 fn finish<const STORE_VALUES: bool>(
-    url: Url,
+    url: &Url,
     flow: &Flow,
     max_input_length: u32,
-) -> Result<Url, ParseError> {
+) -> Result<(), ParseError> {
     if flow.too_long {
         return Err(ParseError::Invalid); // P-3
     }
@@ -215,7 +217,7 @@ fn finish<const STORE_VALUES: bool>(
     }
     debug_assert!(url.validate(), "{}", url.to_diagram());
     debug_assert!(url.buffer.is_ascii(), "invariant I-1: {}", url.to_diagram());
-    Ok(url)
+    Ok(())
 }
 
 /// The body of [`parse_url_impl`] with the flow of the parse given: the tests of rule P-3 give
@@ -229,17 +231,254 @@ pub(crate) fn parse_url_with_flow<const STORE_VALUES: bool>(
     parse_url_body::<STORE_VALUES, true>(user_input, base_url, max_input_length, flow)
 }
 
-/// The fast entry of a parse that stores values: ada `parser.cpp:1902-1926`. With no base the
-/// simple absolute path runs when the host is not an IP literal and no `@` comes before the
-/// first `/ ? #` (ada skips the call for those, so IPv4, IPv6 and credentials do not pay for a
-/// miss); with a base the simple relative path runs. `None` is a miss; a hit whose href is the
-/// input is [`fast::Hit::Input`] (lever UP-31), any other hit [`fast::Hit::Built`]. The fast
-/// paths run on a new flow with the bound of the parse: a break there is a miss, and `flow`
-/// stays as it is. `scan` is the body of table url-scan for the gate and every scanner call of
-/// the paths: [`parse_url_body`] picks it once and calls `simd::scan::parse_fast_first_with`,
-/// which on x86-64 runs this function inside the function of an SSE2 or SSSE3 body (lever
-/// UP-7; so inline there, as the fast paths are), through [`parse_fast_first`].
-#[cfg_attr(target_arch = "x86_64", inline(always))]
+/// What a parse that stores values gives: the [`Url`] ([`parse_url_impl`]), or [`Parsed`], which
+/// holds no `Url` when the href is the input ([`parse_or_same`], step C1). [`parse_fast_first`]
+/// makes it in place, so there is one body of the fast entries for the 2 forms (and one
+/// `unsafe` call per SIMD body: the type of the result picks the form).
+pub(crate) trait Answer: Sized {
+    /// A hit whose href is `input`.
+    fn same(input: &[u8], same: fast::Same, max_len: u32) -> Self;
+    /// A hit of the simple absolute path with another href.
+    fn built(url: Url, max_len: u32) -> Self;
+    /// A hit whose href is `text`, which is not the input (`fast::ipv6_hit`).
+    fn rewritten(text: &[u8], same: fast::Same, max_len: u32) -> Self;
+    /// A hit of the simple relative path.
+    fn relative(base: &Url, input: &[u8], hit: &fast::RelativeHit, max_len: u32) -> Self;
+    /// The general parser ([`parse_general`]), after a miss: its `Url` is made in the result.
+    fn general(input: &[u8], base: Option<&Url>, max_len: u32, flow: Flow) -> Self;
+    /// A failure.
+    fn failed(e: ParseError) -> Self;
+}
+
+impl Answer for Result<Url, ParseError> {
+    /// The `Url` is made here, in the parse's result, from the input (lever UP-31), with the 6
+    /// fields of `fast::hit_url`; debug builds check that `Url`, the one returned (one href, one
+    /// heap block past 126 bytes). The href is the input, at most `max_len` bytes (the caller
+    /// checked it): ada :1931 holds.
+    #[inline(always)]
+    fn same(input: &[u8], same: fast::Same, max_len: u32) -> Self {
+        debug_assert!(input.len() as u64 <= u64::from(max_len));
+        let url = Url {
+            buffer: Href::from_slice(input),
+            components: same.components,
+            max_len,
+            scheme_type: same.scheme_type,
+            host_type: same.host_type,
+            has_opaque_path: false,
+        };
+        debug_check(&url);
+        Ok(url)
+    }
+
+    #[inline(always)]
+    fn built(url: Url, max_len: u32) -> Self {
+        check_href_len(url.buffer.len(), max_len)?;
+        debug_check(&url);
+        Ok(url)
+    }
+
+    #[inline(always)]
+    fn rewritten(text: &[u8], same: fast::Same, max_len: u32) -> Self {
+        check_href_len(text.len(), max_len)?;
+        let url = fast::Hit::Input(same).into_url(text, max_len);
+        debug_check(&url);
+        Ok(url)
+    }
+
+    /// Out of line: the 3 bodies of the parse share it, and its `Url` is made in the result.
+    #[inline(never)]
+    fn relative(base: &Url, input: &[u8], hit: &fast::RelativeHit, max_len: u32) -> Self {
+        check_href_len(hit.href_len(input), max_len)?;
+        let url = hit.url(base, input, max_len);
+        debug_check(&url);
+        Ok(url)
+    }
+
+    #[inline(always)]
+    fn general(input: &[u8], base: Option<&Url>, max_len: u32, flow: Flow) -> Self {
+        general_url::<true>(input, base, max_len, flow)
+    }
+
+    #[inline(always)]
+    fn failed(e: ParseError) -> Self {
+        Err(e)
+    }
+}
+
+impl Answer for Result<Parsed, ParseError> {
+    /// The offsets and the scheme type: no `Url`, no copy of the input. Debug builds make the
+    /// `Url` and check it.
+    #[inline(always)]
+    fn same(input: &[u8], same: fast::Same, max_len: u32) -> Self {
+        debug_assert!(<Result<Url, ParseError> as Answer>::same(input, same, max_len).is_ok());
+        Ok(Parsed::Same {
+            components: same.components,
+            scheme_type: same.scheme_type,
+        })
+    }
+
+    #[inline(always)]
+    fn built(url: Url, max_len: u32) -> Self {
+        check_href_len(url.buffer.len(), max_len)?;
+        debug_check(&url);
+        Ok(Parsed::Url(url))
+    }
+
+    #[inline(always)]
+    fn rewritten(text: &[u8], same: fast::Same, max_len: u32) -> Self {
+        check_href_len(text.len(), max_len)?;
+        let url = fast::Hit::Input(same).into_url(text, max_len);
+        debug_check(&url);
+        Ok(Parsed::Url(url))
+    }
+
+    /// As for the `Url` form, and written out here for the same reason: a `map` of that result moves
+    /// the `Url` once more.
+    #[inline(never)]
+    fn relative(base: &Url, input: &[u8], hit: &fast::RelativeHit, max_len: u32) -> Self {
+        check_href_len(hit.href_len(input), max_len)?;
+        let url = hit.url(base, input, max_len);
+        debug_check(&url);
+        Ok(Parsed::Url(url))
+    }
+
+    /// Out of line, as [`general_url`]: the 2 differ only in the type around the `Url`.
+    #[inline(never)]
+    fn general(input: &[u8], base: Option<&Url>, max_len: u32, flow: Flow) -> Self {
+        if has_no_scheme(input, base) {
+            return Err(ParseError::Invalid);
+        }
+        let mut out = Ok(Parsed::Url(Url::new(max_len)));
+        if let Ok(Parsed::Url(url)) = &mut out
+            && let Err(e) = parse_general::<true>(input, base, max_len, flow, url)
+        {
+            out = Err(e);
+        }
+        out
+    }
+
+    #[inline(always)]
+    fn failed(e: ParseError) -> Self {
+        Err(e)
+    }
+}
+
+/// The limit of the parse for the href of a fast hit, `len` bytes long (ada `parser.cpp:1931`).
+#[inline(always)]
+fn check_href_len(len: usize, max_len: u32) -> Result<(), ParseError> {
+    if over_the_limit(len, max_len) {
+        return Err(ParseError::Invalid); // ada :1931
+    }
+    Ok(())
+}
+
+/// Whether the general parser would fail in its no scheme state (ada `parser.cpp:2100`): there is
+/// no base, and no `:` in the input (the tabs, newlines, spaces and controls that the parser drops
+/// first are none). Tested before it, so such a text costs no `Url`.
+#[inline(always)]
+fn has_no_scheme(input: &[u8], base: Option<&Url>) -> bool {
+    base.is_none() && helpers::find_byte(input, b':').is_none()
+}
+
+/// [`parse_url_impl`] in the form of [`crate::parse_or_same`].
+pub(crate) fn parse_or_same(
+    user_input: &[u8],
+    base_url: Option<&Url>,
+    max_input_length: u32,
+) -> Result<Parsed, ParseError> {
+    parse_stored(user_input, base_url, max_input_length, Flow::new())
+}
+
+/// The scheme of an input that takes the simple absolute path; any other input with a base takes the
+/// simple relative path (ada `parser.cpp:1902-1926`). The absolute path runs with no base, and with a
+/// base for an input that starts with one of its 5 schemes and `//` (step C4: such an input does not
+/// read the base, so the base changes nothing; ada runs its relative path, which declines, and then
+/// the general parser). ada skips the absolute path for a host that starts with a digit or `[` and
+/// for an `@` in the first 16 bytes of the authority (`authority_has_at`); here the path takes the
+/// IPv4 hosts that are their own serialization and the IPv6 hosts (steps U1 and U3), and declines
+/// any other form of an IPv4 host and an `@` itself. So a URL with no `@` (most URLs) does not pay
+/// for a gate, and one with credentials pays for a miss of the path.
+#[inline(always)]
+pub(crate) fn absolute_scheme(input: &[u8], base: Option<&Url>) -> Option<fast::SimpleScheme> {
+    // Most inputs with a base have no scheme: the first byte tells.
+    if base.is_none() || matches!(input.first(), Some(b'h' | b'w' | b'f')) {
+        fast::simple_special_scheme(input)
+    } else {
+        None
+    }
+}
+
+/// A parse that stores values with the fast entries on: the simple absolute or the simple relative
+/// path ([`absolute_scheme`]) with body `scan`, and on a miss the general parser
+/// ([`parse_general`]). Each writes this function's result (lever UP-30, DL URL-SPEED-SLOT): the
+/// `Url` is not moved again into another `Result` (on x86-64 a move of its 168 bytes is a libc
+/// call). A hit whose href is the input (lever UP-31) and a hit of the relative path give no `Url`:
+/// it is made in the result ([`Answer`]). The 2 paths have their own branches, so a hit of one does
+/// not carry the result type of the other. The fast paths run on a new flow with the bound of the
+/// parse: a break there is a miss, and `flow` stays as it is. ada `parser.cpp:1902-1946`, then
+/// `:1948-2863` on a miss. The caller has checked the input length (ada :1890). `scan` is the body
+/// of table url-scan for every scanner call of the paths: [`parse_stored`] picks it once and calls
+/// `simd::scan::parse_fast_first_with`, which on x86-64 and aarch64 runs this function inside the
+/// function of the SIMD body (lever UP-7; so inline there, as the fast paths are); the general
+/// parser stays one call there.
+#[cfg_attr(any(target_arch = "x86_64", target_arch = "aarch64"), inline(always))]
+pub(crate) fn parse_fast_first<R: Answer>(
+    scan: impl fast::Scan,
+    user_input: &[u8],
+    base_url: Option<&Url>,
+    max_input_length: u32,
+    flow: Flow,
+) -> R {
+    // Each arm is in tail place and writes the result in place (a Result kept in a local and
+    // returned later is copied again).
+    let bound = flow.same_bound();
+    if let Some(scheme) = absolute_scheme(user_input, base_url) {
+        return match fast::after_simple_scheme(scan, user_input, scheme, max_input_length, bound) {
+            Some(fast::Hit::Input(same)) => R::same(user_input, same, max_input_length),
+            Some(fast::Hit::Built(url)) => R::built(url, max_input_length),
+            None if scheme.host_starts_with_bracket(user_input) => {
+                parse_ipv6_url(user_input, base_url, scheme, max_input_length, flow)
+            }
+            None => R::general(user_input, base_url, max_input_length, flow),
+        };
+    }
+    if let Some(base) = base_url
+        && let Some(hit) = fast::try_parse_simple_relative(scan, user_input, base, bound)
+    {
+        return R::relative(base, user_input, &hit, max_input_length);
+    }
+    R::general(user_input, base_url, max_input_length, flow)
+}
+
+/// [`parse_fast_first`] for an input whose host starts with a `[` (step U3): [`fast::ipv6_hit`], and on
+/// a miss the general parser. Out of line: few URLs have such a host, and the bodies of the parse share
+/// this copy.
+#[inline(never)]
+fn parse_ipv6_url<R: Answer>(
+    user_input: &[u8],
+    base_url: Option<&Url>,
+    scheme: fast::SimpleScheme,
+    max_input_length: u32,
+    flow: Flow,
+) -> R {
+    let mut text = Href::new();
+    let bound = flow.same_bound();
+    match fast::ipv6_hit(user_input, scheme, max_input_length, bound, &mut text) {
+        Some(fast::Hit::Input(same)) if text.is_empty() => {
+            R::same(user_input, same, max_input_length)
+        }
+        Some(fast::Hit::Input(same)) => R::rewritten(&text, same, max_input_length),
+        Some(fast::Hit::Built(url)) => R::built(url, max_input_length),
+        None => R::general(user_input, base_url, max_input_length, flow),
+    }
+}
+
+/// The fast part of [`parse_fast_first`] alone, for the tests and the fuzz hook: the hit, or `None` on
+/// a miss. A relative hit comes as the `Url` that the parse makes of it.
+#[allow(
+    dead_code,
+    reason = "the tests and the fuzz hook (a cargo fuzz build only) call it; the parse does not"
+)]
 pub(crate) fn fast_entry(
     scan: impl fast::Scan,
     user_input: &[u8],
@@ -247,84 +486,50 @@ pub(crate) fn fast_entry(
     max_input_length: u32,
     flow: &Flow,
 ) -> Option<fast::Hit> {
-    let Some(base_url) = base_url else {
-        let p = user_input;
-        // ada compares the 3 bytes of "://" one by one (n >= 8, then n >= 9); a slice pattern
-        // gives the same byte compares (a compare of 2 slices calls bcmp), and the host's first
-        // byte with them.
-        let (host_start, host_first) = match p {
-            [_, _, _, _, b':', b'/', b'/', first, ..] => (7, *first),
-            [_, _, _, _, _, b':', b'/', b'/', first, ..] => (8, *first),
-            _ => (0, 0),
-        };
-        let skip_ip = host_first == b'[' || host_first.is_ascii_digit();
-        if skip_ip {
-            return None;
-        }
-        if host_start != 0 && fast::authority_has_at(scan, p, host_start) {
-            return None;
-        }
-        return fast::simple_absolute_hit(scan, user_input, max_input_length, flow.same_bound());
-    };
-    fast::try_parse_simple_relative(
-        scan,
+    let bound = flow.same_bound();
+    if let Some(scheme) = absolute_scheme(user_input, base_url) {
+        return fast::after_simple_scheme(scan, user_input, scheme, max_input_length, bound)
+            .or_else(|| {
+                fast::ipv6_hit_built(user_input, scheme, max_input_length, flow.same_bound())
+            });
+    }
+    let base = base_url?;
+    let hit = fast::try_parse_simple_relative(scan, user_input, base, bound)?;
+    Some(fast::Hit::Built(hit.url(
+        base,
         user_input,
-        base_url,
         max_input_length,
-        flow.same_bound(),
-    )
-    .map(fast::Hit::Built)
+    )))
 }
 
-/// A parse that stores values with the fast entries on: [`fast_entry`] with body `scan`, and on
-/// a miss the general parser ([`parse_general`]), both written into this function's result
-/// (lever UP-30, DL URL-SPEED-SLOT): the hit is not moved again into another `Result` (on
-/// x86-64 a move of the 168-byte `Url` is a libc call). A hit whose href is the input is made
-/// here, in the result, from the input (lever UP-31): no `Url` is built in the fast path and
-/// moved out. ada `parser.cpp:1902-1946`, then `:1948-2863` on a miss. The caller has checked
-/// the input length (ada :1890). On x86-64 inline in the function of each SSE2 or SSSE3 body
-/// (`simd::scan::parse_fast_first_with`), as [`fast_entry`] is; the general parser stays one
-/// call there.
-#[cfg_attr(target_arch = "x86_64", inline(always))]
-pub(crate) fn parse_fast_first(
-    scan: impl fast::Scan,
+/// Whether an input of `len` bytes is longer than the limit of the parse (the limit of the
+/// Options, ada's `ada::get_max_input_length()`; `u64`, so a 32-bit `usize` cannot cut it).
+#[inline(always)]
+fn over_the_limit(len: usize, max_input_length: u32) -> bool {
+    len as u64 > u64::from(max_input_length)
+}
+
+/// A parse that stores values with the fast entries on, in the form `R`: the length check
+/// (ada :1890), then the simple absolute and relative fast paths (before the tab and newline
+/// scan) and the general parser on a miss, both writing this function's result (lever UP-30):
+/// one dispatch on the body of table url-scan, picked once.
+#[inline]
+fn parse_stored<R: Answer>(
     user_input: &[u8],
     base_url: Option<&Url>,
     max_input_length: u32,
     flow: Flow,
-) -> Result<Url, ParseError> {
-    // The match with the Ok(..) arms and the general call in tail place: each arm writes the
-    // result in place (a Result kept in a local and returned later is copied again).
-    match fast_entry(scan, user_input, base_url, max_input_length, &flow) {
-        Some(fast::Hit::Input {
-            components,
-            scheme_type,
-        }) => {
-            // The href is the input, at most max_input_length bytes (the caller checked it):
-            // ada :1931 holds. The Url is made in this function's result (lever UP-31), with
-            // the 6 fields of fast::hit_url; debug builds check that Url, the one returned
-            // (one href, one heap block past 126 bytes).
-            debug_assert!(user_input.len() as u64 <= u64::from(max_input_length));
-            let url = Url {
-                buffer: Href::from_slice(user_input),
-                components,
-                max_len: max_input_length,
-                scheme_type,
-                host_type: HostType::Default,
-                has_opaque_path: false,
-            };
-            debug_check(&url);
-            Ok(url)
-        }
-        Some(fast::Hit::Built(url)) => {
-            if url.buffer.len() as u64 > u64::from(max_input_length) {
-                return Err(ParseError::Invalid); // ada :1931
-            }
-            debug_check(&url);
-            Ok(url)
-        }
-        None => parse_general::<true>(user_input, base_url, max_input_length, flow),
+) -> R {
+    if over_the_limit(user_input.len(), max_input_length) {
+        return R::failed(ParseError::Invalid);
     }
+    simd::scan::parse_fast_first_with(
+        simd::pick(Table::Scan),
+        user_input,
+        base_url,
+        max_input_length,
+        flow,
+    )
 }
 
 /// The invariants of a fast hit, in debug builds: `validate` (I-2) and an ASCII href (I-1).
@@ -343,40 +548,54 @@ pub(crate) fn parse_url_body<const STORE_VALUES: bool, const FAST_ENTRIES: bool>
     max_input_length: u32,
     flow: Flow,
 ) -> Result<Url, ParseError> {
-    // We refuse to parse URL strings that exceed the maximum input length (the limit of the
-    // Options, ada's ada::get_max_input_length(); u64, so a 32-bit usize cannot cut it).
-    if user_input.len() as u64 > u64::from(max_input_length) {
+    if STORE_VALUES && FAST_ENTRIES {
+        return parse_stored(user_input, base_url, max_input_length, flow);
+    }
+    // We refuse to parse URL strings that exceed the maximum input length.
+    if over_the_limit(user_input.len(), max_input_length) {
         return Err(ParseError::Invalid); // ada :1890
     }
     // ada :1895-1897 `url.is_valid &= base_url->is_valid`: a Url is always a URL that parsed.
-    if STORE_VALUES && FAST_ENTRIES {
-        // Simple absolute / relative fast paths (before the tab and newline scan), then the
-        // general parser on a miss, both writing this function's result (lever UP-30): one
-        // dispatch on the body of table url-scan, picked once.
-        return simd::scan::parse_fast_first_with(
-            simd::pick(Table::Scan),
-            user_input,
-            base_url,
-            max_input_length,
-            flow,
-        );
+    general_url::<STORE_VALUES>(user_input, base_url, max_input_length, flow)
+}
+
+/// The general parser ([`parse_general`]) with its `Url` in this function's result. ada makes
+/// the URL first; here it is made after the fast entry, which builds its own.
+#[inline(never)]
+fn general_url<const STORE_VALUES: bool>(
+    user_input: &[u8],
+    base_url: Option<&Url>,
+    max_input_length: u32,
+    flow: Flow,
+) -> Result<Url, ParseError> {
+    if has_no_scheme(user_input, base_url) {
+        return Err(ParseError::Invalid);
     }
-    parse_general::<STORE_VALUES>(user_input, base_url, max_input_length, flow)
+    let mut out = Ok(Url::new(max_input_length));
+    if let Ok(url) = &mut out
+        && let Err(e) =
+            parse_general::<STORE_VALUES>(user_input, base_url, max_input_length, flow, url)
+    {
+        out = Err(e);
+    }
+    out
 }
 
 /// The general parser: the state machine of ada `parser.cpp:1948-2863` (the part of
-/// `parse_url_impl` after the fast entries). Out of line, so the SSE2, SSSE3 and picked
-/// bodies of the parse (`simd::scan::parse_fast_first_with`) share one copy of it. The caller
-/// has checked the input length (ada :1890).
+/// `parse_url_impl` after the fast entries). `url` is a new `Url` with the limit of the parse,
+/// in the place where the caller wants the result (ada builds its result in place too): no
+/// move of the 168 bytes at the end, and one body for the 2 forms of the result ([`Answer`]).
+/// On an `Err` it holds a part of a URL, which the caller drops. Out of line, so the SSE2, SSSE3
+/// and picked bodies of the parse (`simd::scan::parse_fast_first_with`) share one copy of it.
+/// The caller has checked the input length (ada :1890).
 #[inline(never)]
 fn parse_general<const STORE_VALUES: bool>(
     user_input: &[u8],
     base_url: Option<&Url>,
     max_input_length: u32,
     mut flow: Flow,
-) -> Result<Url, ParseError> {
-    // ada makes the URL first; here it is made after the fast entry, which builds its own.
-    let mut url = Url::new(max_input_length);
+    url: &mut Url,
+) -> Result<(), ParseError> {
     let mut state = State::SchemeStart;
 
     let tmp_buffer: Cow<'_, [u8]> = if unicode::has_tabs_or_newline(user_input) {
@@ -495,7 +714,7 @@ fn parse_general<const STORE_VALUES: bool>(
                     url.copy_scheme(base, &mut flow);
                     url.has_opaque_path = base.has_opaque_path;
                     url.update_base_pathname(base.get_pathname(), &mut flow);
-                    copy_base_search(&mut url, base, &mut flow);
+                    copy_base_search(url, base, &mut flow);
                     url.update_unencoded_base_hash(fragment.unwrap_or_default(), &mut flow);
                     return finish::<STORE_VALUES>(url, &flow, max_input_length);
                 } else if base.scheme_type != SchemeType::File {
@@ -513,105 +732,51 @@ fn parse_general<const STORE_VALUES: bool>(
                     state = State::Host;
                     continue;
                 }
-                let mut at_sign_seen = false;
-                let mut password_token_seen = false;
                 // https://user:pass@example.com:1234/foo/bar?baz#quux
                 // --------^
-                loop {
-                    let view = helpers::substring_from(url_data, input_position);
+                // The userinfo ends at the last '@' of the authority, and its first ':' splits it.
+                // '@' and ':' are in the userinfo percent-encode set, so each part is encoded in
+                // one step (step S8). ada walks the '@' one by one and appends each piece to the
+                // username or the password, with "%40" between 2 of them (:2146-2264): the same
+                // bytes.
+                let view = helpers::substring_from(url_data, input_position);
+                let mut last_at = None;
+                let mut from = 0;
+                let end_of_authority = loop {
+                    let rest = view.get(from..).unwrap_or_default();
                     // The delimiters are @, /, ? and \ (special).
-                    let location = if url.is_special() {
-                        helpers::find_authority_delimiter_special(view)
-                    } else {
-                        helpers::find_authority_delimiter(view)
-                    };
-                    let authority_view = view.get(..location).unwrap_or(view);
-                    let end_of_authority = input_position + authority_view.len();
-                    let at_end = url_data.get(end_of_authority).copied();
-                    if at_end == Some(b'@') {
-                        // If c is U+0040 (@): if atSignSeen is true, prepend "%40" to buffer.
-                        if at_sign_seen {
-                            if password_token_seen {
-                                url.append_base_password(b"%40", &mut flow);
-                            } else {
-                                url.append_base_username(b"%40", &mut flow);
-                            }
-                        }
-
-                        at_sign_seen = true;
-
-                        if !password_token_seen {
-                            let password_token_location = helpers::find_byte(authority_view, b':');
-                            password_token_seen = password_token_location.is_some();
-
-                            if STORE_VALUES {
-                                match password_token_location {
-                                    None => url.append_base_username(
-                                        &unicode::percent_encode(
-                                            authority_view,
-                                            &character_sets::USERINFO_PERCENT_ENCODE,
-                                        ),
-                                        &mut flow,
-                                    ),
-                                    Some(colon) => {
-                                        let username =
-                                            authority_view.get(..colon).unwrap_or_default();
-                                        let password =
-                                            authority_view.get(colon + 1..).unwrap_or_default();
-                                        url.append_base_username(
-                                            &unicode::percent_encode(
-                                                username,
-                                                &character_sets::USERINFO_PERCENT_ENCODE,
-                                            ),
-                                            &mut flow,
-                                        );
-                                        url.append_base_password(
-                                            &unicode::percent_encode(
-                                                password,
-                                                &character_sets::USERINFO_PERCENT_ENCODE,
-                                            ),
-                                            &mut flow,
-                                        );
-                                    }
-                                }
-                            }
-                        } else if STORE_VALUES {
-                            url.append_base_password(
-                                &unicode::percent_encode(
-                                    authority_view,
-                                    &character_sets::USERINFO_PERCENT_ENCODE,
-                                ),
-                                &mut flow,
-                            );
-                        }
-                    } else if at_end.is_none()
-                        || at_end == Some(b'/')
-                        || at_end == Some(b'?')
-                        || (url.is_special() && at_end == Some(b'\\'))
-                    {
-                        // Otherwise, if c is the EOF code point, U+002F (/), U+003F (?), or
-                        // U+0023 (#), or url is special and c is U+005C (\): if atSignSeen is
-                        // true and authority_view is the empty string, validation error,
-                        // return failure.
-                        if at_sign_seen && authority_view.is_empty() {
-                            return Err(ParseError::Invalid); // ada :2249
-                        }
-                        state = State::Host;
-                        break;
+                    let found = from
+                        + if url.is_special() {
+                            helpers::find_authority_delimiter_special(rest)
+                        } else {
+                            helpers::find_authority_delimiter(rest)
+                        };
+                    if view.get(found) != Some(&b'@') {
+                        break found;
                     }
-                    // The finder stops only at the bytes of the 2 branches above, so this exit
-                    // is not reached; it is kept as ada has it (parser.cpp:2255-2263).
-                    if end_of_authority == input_size {
-                        if STORE_VALUES && let Some(hash) = fragment {
-                            url.update_unencoded_base_hash(hash, &mut flow);
-                        }
-                        return finish::<STORE_VALUES>(url, &flow, max_input_length);
+                    last_at = Some(found);
+                    from = found + 1;
+                };
+                if let Some(at) = last_at {
+                    // If atSignSeen is true and the bytes after the last '@' are the empty string,
+                    // validation error, return failure.
+                    if at + 1 >= end_of_authority {
+                        return Err(ParseError::Invalid); // ada :2249
                     }
-                    input_position = end_of_authority + 1;
-                    if flow.too_long {
-                        return Err(ParseError::Invalid); // P-3
+                    if STORE_VALUES {
+                        let userinfo = view.get(..at).unwrap_or_default();
+                        let (username, password) = match helpers::find_byte(userinfo, b':') {
+                            Some(colon) => (
+                                userinfo.get(..colon).unwrap_or_default(),
+                                userinfo.get(colon + 1..).unwrap_or_default(),
+                            ),
+                            None => (userinfo, &b""[..]),
+                        };
+                        url.write_credentials(username, password, &mut flow);
                     }
+                    input_position += at + 1;
                 }
+                state = State::Host;
             }
             State::SpecialRelativeOrAuthority => {
                 // If c is U+002F (/) and remaining starts with U+002F (/), then set state to
@@ -641,26 +806,27 @@ fn parse_general<const STORE_VALUES: bool>(
                 let Some(base) = base_url else {
                     return Err(ParseError::Invalid);
                 };
-                // Set url's scheme to base's scheme.
-                url.copy_scheme(base, &mut flow);
-
-                if c == Some(b'/') {
-                    // If c is U+002F (/), then set state to relative slash state.
-                    state = State::RelativeSlash;
-                } else if url.is_special() && c == Some(b'\\') {
-                    // Otherwise, if url is special and c is U+005C (\), validation error, set
-                    // state to relative slash state.
+                if c == Some(b'/') || (base.is_special() && c == Some(b'\\')) {
+                    // Set url's scheme to base's scheme. If c is U+002F (/), or url is special
+                    // and c is U+005C (\) (a validation error), then set state to relative slash
+                    // state.
+                    url.copy_scheme(base, &mut flow);
                     state = State::RelativeSlash;
                 } else {
-                    // Set url's username to base's username, url's password to base's
-                    // password, url's host to base's host, url's port to base's port, url's
-                    // path to a clone of base's path, and url's query to base's query.
-                    copy_base_authority(&mut url, base, &mut flow);
-                    // Cloning the base path includes cloning the has_opaque_path flag.
-                    url.has_opaque_path = base.has_opaque_path;
-                    url.update_base_pathname(base.get_pathname(), &mut flow);
-                    copy_base_search(&mut url, base, &mut flow);
-
+                    // Set url's scheme to base's scheme, url's username to base's username, url's
+                    // password to base's password, url's host to base's host, url's port to
+                    // base's port, url's path to a clone of base's path, and url's query to
+                    // base's query.
+                    if base.has_authority() {
+                        url.copy_base_prefix(base, copied_of_base(base, c), &mut flow);
+                    } else {
+                        url.copy_scheme(base, &mut flow);
+                        copy_base_authority(url, base, &mut flow);
+                        // Cloning the base path includes cloning the has_opaque_path flag.
+                        url.has_opaque_path = base.has_opaque_path;
+                        url.update_base_pathname(base.get_pathname(), &mut flow);
+                        copy_base_search(url, base, &mut flow);
+                    }
                     url.has_opaque_path = base.has_opaque_path;
 
                     if c == Some(b'?') {
@@ -671,7 +837,7 @@ fn parse_general<const STORE_VALUES: bool>(
                         // Otherwise, if c is not the EOF code point: set url's query to null.
                         url.clear_search_in(&mut flow);
                         // Shorten url's path.
-                        shorten_pathname(&mut url, &mut flow);
+                        shorten_pathname(url, &mut flow);
                         // Set state to path state and decrease pointer by 1.
                         state = State::Path;
                         continue;
@@ -695,7 +861,11 @@ fn parse_general<const STORE_VALUES: bool>(
                     // Otherwise, set url's username to base's username, url's password to
                     // base's password, url's host to base's host, url's port to base's port,
                     // state to path state, and then, decrease pointer by 1.
-                    copy_base_authority(&mut url, base, &mut flow);
+                    if base.has_authority() {
+                        url.copy_base_prefix(base, ix(base.components.pathname_start), &mut flow);
+                    } else {
+                        copy_base_authority(url, base, &mut flow);
+                    }
                     state = State::Path;
                     continue;
                 }
@@ -800,22 +970,21 @@ fn parse_general<const STORE_VALUES: bool>(
                 }
                 url.has_opaque_path = true;
 
-                // ada: "This is a really unlikely scenario in real world. We should not seek
-                // to optimize it."
-                if let Some((&b' ', head)) = view.split_last() {
-                    let modified_view = [head, b"%20"].concat();
-                    url.update_base_pathname(
-                        &unicode::percent_encode(
-                            &modified_view,
-                            &character_sets::C0_CONTROL_PERCENT_ENCODE,
-                        ),
-                        &mut flow,
-                    );
-                } else {
-                    url.update_base_pathname(
-                        &unicode::percent_encode(view, &character_sets::C0_CONTROL_PERCENT_ENCODE),
-                        &mut flow,
-                    );
+                // A final space is written as "%20". The buffer holds only the scheme, and an
+                // opaque path takes no "/." guard, so the path is encoded straight into its end
+                // (step S5; ada: update_base_pathname with an encoded copy).
+                debug_assert!(flow.too_long || url.is_at_path());
+                let (view, final_space) = match view.split_last() {
+                    Some((&b' ', head)) => (head, true),
+                    _ => (view, false),
+                };
+                unicode::percent_encode_append(
+                    view,
+                    &character_sets::C0_CONTROL_PERCENT_ENCODE,
+                    &mut url.buffer,
+                );
+                if final_space {
+                    url.buffer.extend_from_slice(b"%20");
                 }
             }
             State::Port => {
@@ -836,9 +1005,11 @@ fn parse_general<const STORE_VALUES: bool>(
                     state = State::Path;
 
                     // A URL that ends at its path start (as "https://host") skips the path
-                    // state.
+                    // state. ada: update_base_pathname("/"); the path start is the end of the
+                    // buffer, so the '/' is appended (step S4).
                     if c.is_none() {
-                        url.update_base_pathname(b"/", &mut flow);
+                        debug_assert!(flow.too_long || url.is_at_path());
+                        url.buffer.push(b'/');
                         if let Some(hash) = fragment {
                             url.update_unencoded_base_hash(hash, &mut flow);
                         }
@@ -966,10 +1137,8 @@ fn parse_general<const STORE_VALUES: bool>(
                 {
                     // Otherwise, if base is non-null and base's scheme is "file": set url's
                     // host to base's host, url's path to a clone of base's path, and url's
-                    // query to base's query.
-                    url.update_host_to_base_host(base.get_hostname(), &mut flow);
-                    url.update_base_pathname(base.get_pathname(), &mut flow);
-                    copy_base_search(&mut url, base, &mut flow);
+                    // query to base's query. A file URL always has its "//".
+                    url.copy_base_prefix(base, copied_of_base(base, c), &mut flow);
                     url.has_opaque_path = base.has_opaque_path;
 
                     if c == Some(b'?') {
@@ -983,7 +1152,7 @@ fn parse_general<const STORE_VALUES: bool>(
                             // If the code point substring from pointer to the end of input
                             // does not start with a Windows drive letter, then shorten url's
                             // path.
-                            shorten_pathname(&mut url, &mut flow);
+                            shorten_pathname(url, &mut flow);
                         } else {
                             // Otherwise: set url's path to an empty list.
                             url.clear_pathname(&mut flow);
@@ -1022,10 +1191,24 @@ fn starts_with_two_slashes(url_data: &[u8], input_position: usize) -> bool {
         .is_some_and(|rest| rest.starts_with(b"//"))
 }
 
-/// Copies the query of `base` (the `?` too, for an empty query): the 3 copies of
-/// `parser.cpp:2116-2122, 2349-2355, 2800-2806`. `get_search()` gives "" for an empty query
-/// (a URL that ends with `?`), and `update_base_search("")` would clear the query, so `?` is
-/// passed to keep it.
+/// How much of `base` (a URL with an authority) a path-relative input copies
+/// ([`Url::copy_base_prefix`]): up to its fragment, with the query, for an empty input (`c`, its
+/// first byte, is `None`); else up to its query, which the caller would cut again.
+fn copied_of_base(base: &Url, c: Option<u8>) -> usize {
+    let b = &base.components;
+    if c.is_some() && b.search_start != OMITTED {
+        ix(b.search_start)
+    } else if b.hash_start != OMITTED {
+        ix(b.hash_start)
+    } else {
+        base.buffer.len()
+    }
+}
+
+/// Copies the query of `base` (the `?` too, for an empty query): 2 of the 3 copies of
+/// `parser.cpp:2116-2122, 2349-2355, 2800-2806` (the 3rd: [`Url::copy_base_prefix`]).
+/// `get_search()` gives "" for an empty query (a URL that ends with `?`), and
+/// `update_base_search("")` would clear the query, so `?` is passed to keep it.
 fn copy_base_search(url: &mut Url, base: &Url, flow: &mut Flow) {
     if base.has_search() {
         let s = base.get_search();
@@ -1942,17 +2125,138 @@ mod tests {
         // The validation-only form has no fast entry (ada: `if constexpr (store_values)`).
         let checked = parse_url_impl::<false>(input, None, u32::MAX).unwrap();
         assert_eq!(checked.href(), "https://example.com");
-        // The gate: the host start after "????://" or "?????://", no IP literal, no '@'
-        // before the first / ? #.
+        // The entry takes a plain host, a dotted IPv4 host in its own form and an IPv6 host;
+        // another number form and an '@' before the first / ? # go to the general parser.
         let gate = |s: &str| {
             let scan = simd::pick(Table::Scan);
             fast_entry(scan, s.as_bytes(), None, u32::MAX, &Flow::new()).is_some()
         };
         assert!(gate("wss://h/") && gate("http://h/") && gate("https://h/u@x"));
-        assert!(!gate("http://1.2.3.4/") && !gate("http://[::1]/") && !gate("http://u@h/"));
+        assert!(gate("http://1.2.3.4/") && gate("http://[::1]/") && gate("http://[::01]/"));
+        assert!(!gate("http://1.2.3/") && !gate("http://[::1") && !gate("http://u@h/"));
         // A hit over the limit fails at :1931, with no general parse after it.
         assert!(parse_url_impl::<true>(b"http://h", None, 8).is_err());
         assert!(parse_url_impl::<true>(b"http://h", None, 9).is_ok());
+    }
+
+    /// Step C4: with a base, an input that starts with one of the 5 schemes and `//` takes the
+    /// simple absolute path, whose result does not depend on the base; each way out of that path
+    /// is a miss, and the parse is the general one. `parse_or_same` is the parse in each case:
+    /// the 8 offsets, the scheme type, the URL, the failure, and the limit.
+    #[test]
+    fn an_absolute_input_with_a_base() {
+        let bases = [
+            "https://example.com/a/b/c?query#hash",
+            "http://u:p@h.example:81/d/f?q",
+            "http://[::1]/a",
+            "file:///C:/d",
+            "mailto:x",
+        ]
+        .map(|b| parse(b, None).unwrap());
+        // The kind of the entry: an input hit, a built hit, a miss.
+        let rows = [
+            ("http://h.example/p?q#f", 'I'),
+            ("https://h.example/", 'I'),
+            ("ws://h.example/chat", 'I'),
+            ("wss://h.example:81/chat", 'I'),
+            ("ftp://h.example/a", 'I'),
+            ("http://127.0.0.1:3000/x", 'I'),
+            ("http://h.example", 'B'),
+            ("http://H.example/p", 'B'),
+            ("https://h.example/a b", 'B'),
+            ("https://10.0.0.1", 'B'),
+            // The ways out: a miss of the absolute path, then the general parser.
+            ("hxyz://h.example/", '-'),
+            ("wx://h.example/", '-'),
+            ("fxx://h.example/", '-'),
+            ("http://", '-'),
+            ("http:///h.example/", '-'),
+            ("http://u@h.example/", '-'),
+            ("http://u:p@h.example/", '-'),
+            ("http://[::1]:81/", 'I'),
+            ("http://[::1]?q", 'B'),
+            // An IPv6 host in another form, and its ways out.
+            ("http://[::01]/", 'B'),
+            ("http://[::01]:81/a?q#f", 'B'),
+            ("http://[::1.2.3.4]/a b", 'B'),
+            ("http://[1::3:4:5:6:7:8]", 'B'),
+            ("http://[::01", '-'),
+            ("http://[::g]/", '-'),
+            ("http://[::01]x/", '-'),
+            ("http://[::01]\\x", '-'),
+            ("http://[::01]@h.example/", '-'),
+            ("http://[::01]:x/", '-'),
+            ("http://[::01]/a b ", '-'),
+            ("http://127.1/", '-'),
+            ("http://1.2.3.4./", '-'),
+            ("http://1.2.3.256/", '-'),
+            ("http://h.example:99999/", '-'),
+            ("http://a%41.example/", '-'),
+            ("http://h.example/a b ", '-'),
+        ];
+        for (input, want) in rows {
+            let bytes = input.as_bytes();
+            for base in bases.iter().map(Some).chain([None]) {
+                let scan = simd::pick(Table::Scan);
+                let kind = match fast_entry(scan, bytes, base, u32::MAX, &Flow::new()) {
+                    Some(fast::Hit::Input(_)) => 'I',
+                    Some(fast::Hit::Built(_)) => 'B',
+                    None => '-',
+                };
+                assert_eq!(kind, want, "{input}");
+                let general = parse_url_body::<true, false>(bytes, base, u32::MAX, Flow::new());
+                assert_eq!(parse(input, base), general, "{input}");
+                match (parse_or_same(bytes, base, u32::MAX), &general) {
+                    (
+                        Ok(Parsed::Same {
+                            components,
+                            scheme_type,
+                        }),
+                        Ok(url),
+                    ) => {
+                        assert_eq!(want, 'I', "{input}");
+                        assert_eq!(url.href(), input);
+                        assert_eq!(components, url.components, "{input}");
+                        assert_eq!(scheme_type, url.scheme_type, "{input}");
+                    }
+                    (Ok(Parsed::Url(got)), Ok(url)) => {
+                        assert_ne!(want, 'I', "{input}");
+                        assert_eq!(got, *url, "{input}");
+                    }
+                    (got, general) => assert_eq!((got.is_err(), general.is_err()), (true, true)),
+                }
+            }
+        }
+        // An input with no "://" at its place takes the relative path, as before.
+        for input in [
+            "http",
+            "h/a/://x",
+            "h12/x",
+            "ws",
+            "w",
+            "x",
+            "/http://h.example/",
+        ] {
+            let got = parse(input, Some(&bases[0]));
+            let scan = simd::pick(Table::Scan);
+            let hit = fast_entry(
+                scan,
+                input.as_bytes(),
+                Some(&bases[0]),
+                u32::MAX,
+                &Flow::new(),
+            );
+            assert!(matches!(hit, Some(fast::Hit::Built(_))), "{input}");
+            assert_eq!(
+                hit.unwrap().into_url(input.as_bytes(), u32::MAX),
+                got.unwrap()
+            );
+        }
+        // The limit holds for the input, and for a href that is longer.
+        for (input, fits) in [("http://h.example/", 17), ("http://h.example", 17)] {
+            assert!(parse_or_same(input.as_bytes(), None, fits).is_ok());
+            assert!(parse_or_same(input.as_bytes(), None, fits - 1).is_err());
+        }
     }
 
     #[test]
@@ -1995,6 +2299,149 @@ mod tests {
                 parse_url_with_flow::<true>(input, Some(&base), u32::MAX, Flow::with_max_offset(8))
                     .is_err()
             );
+        }
+    }
+
+    /// Step S8: the userinfo is cut at the last `@` of the authority and at its first `:`, and
+    /// each part is encoded. Every authority over `@ : a % / \ space` of 0-5 bytes (19,608; 0-3
+    /// under Miri), special and not, against that rule written out here.
+    #[test]
+    fn credentials_equal_the_split_rule() {
+        const ALPHABET: &[u8; 7] = b"@:a%/\\ ";
+        let encode = |part: &[u8]| {
+            let mut out = String::new();
+            for &c in part {
+                match c {
+                    b'a' | b'%' => out.push(char::from(c)),
+                    _ => out.push_str(&format!("%{c:02X}")),
+                }
+            }
+            out
+        };
+        let max = if cfg!(miri) { 3 } else { 5 };
+        let (mut parsed, mut with_credentials) = (0, 0);
+        let mut buf = Vec::new();
+        for len in 0..=max {
+            for mut n in 0..7usize.pow(len) {
+                buf.clear();
+                for _ in 0..len {
+                    buf.push(ALPHABET[n % 7]);
+                    n /= 7;
+                }
+                for special in [true, false] {
+                    let scheme = if special { "http://" } else { "foo://" };
+                    let input = [scheme.as_bytes(), &buf[..], b"h/p"].concat();
+                    // The slashes after a special scheme are skipped.
+                    let skipped = buf
+                        .iter()
+                        .take_while(|&&c| special && matches!(c, b'/' | b'\\'))
+                        .count();
+                    let view = &input[scheme.len() + skipped..];
+                    let end = view
+                        .iter()
+                        .position(|&c| c == b'/' || (special && c == b'\\'))
+                        .unwrap();
+                    let Some(at) = view[..end].iter().rposition(|&c| c == b'@') else {
+                        continue;
+                    };
+                    let got = parse_url_impl::<true>(&input, None, u32::MAX);
+                    let checked = parse_url_impl::<false>(&input, None, u32::MAX);
+                    assert_eq!(got.is_ok(), checked.is_ok(), "{}", input.escape_ascii());
+                    if at + 1 == end {
+                        assert!(got.is_err(), "{}", input.escape_ascii());
+                    }
+                    // Any other failure is one of the host (a space, a '%', a port).
+                    let Ok(got) = got else {
+                        continue;
+                    };
+                    parsed += 1;
+                    let mut parts = view[..at].splitn(2, |&c| c == b':');
+                    let username = encode(parts.next().unwrap());
+                    let password = encode(parts.next().unwrap_or_default());
+                    assert_eq!(got.username(), username, "{}", input.escape_ascii());
+                    assert_eq!(got.password(), password, "{}", input.escape_ascii());
+                    let credentials = match (username.is_empty(), password.is_empty()) {
+                        (true, true) => String::new(),
+                        (false, true) => format!("{username}@"),
+                        _ => format!("{username}:{password}@"),
+                    };
+                    with_credentials += usize::from(!credentials.is_empty());
+                    assert!(
+                        got.href().starts_with(&format!("{scheme}{credentials}"))
+                            && got.has_credentials() != credentials.is_empty()
+                            && got.validate(),
+                        "{}: {}",
+                        input.escape_ascii(),
+                        got.to_diagram()
+                    );
+                }
+            }
+        }
+        assert!(cfg!(miri) || (parsed > 2_000 && with_credentials > 1_500));
+    }
+
+    /// An input with no ':' and no base fails before the general parser, which fails too: every
+    /// text over `a / ? # tab space` of 0-5 bytes (9,331; 0-3 under Miri). With one ':' in it, or
+    /// with a base, the general parser decides.
+    #[test]
+    fn no_colon_and_no_base_fails() {
+        const ALPHABET: &[u8; 6] = b"a/?#\t ";
+        let base = parse("http://h.example/a", None).unwrap();
+        let max = if cfg!(miri) { 3 } else { 5 };
+        let mut buf = Vec::new();
+        for len in 0..=max {
+            for mut n in 0..6usize.pow(len) {
+                buf.clear();
+                for _ in 0..len {
+                    buf.push(ALPHABET[n % 6]);
+                    n /= 6;
+                }
+                assert!(has_no_scheme(&buf, None) && !has_no_scheme(&buf, Some(&base)));
+                let mut url = Url::new(u32::MAX);
+                let general = parse_general::<true>(&buf, None, u32::MAX, Flow::new(), &mut url);
+                assert!(general.is_err(), "{}", buf.escape_ascii());
+                assert!(crate::parse(&buf, None).is_err());
+                assert!(crate::parse_or_same(&buf, None).is_err());
+                let general =
+                    parse_url_body::<true, false>(&buf, Some(&base), u32::MAX, Flow::new());
+                assert_eq!(crate::parse(&buf, Some(&base)), general);
+            }
+        }
+        for (input, ok) in [
+            ("a:", true),
+            ("\ta\n: ", true),
+            (":", false),
+            ("/a:", false),
+        ] {
+            assert_eq!(
+                crate::parse(input.as_bytes(), None).is_ok(),
+                ok,
+                "{input:?}"
+            );
+        }
+    }
+
+    /// Step S5: an opaque path is encoded into the end of the href; its final space is "%20".
+    #[test]
+    fn opaque_path_goldens() {
+        for (input, href, pathname) in [
+            ("data:", "data:", ""),
+            ("data:a b", "data:a b", "a b"),
+            ("data:a ?x", "data:a%20?x", "a%20"),
+            ("data:a  #x", "data:a %20#x", "a %20"),
+            ("data: ?x", "data:%20?x", "%20"),
+            ("data:?x", "data:?x", ""),
+            ("data:a\u{7f}\u{e9} b", "data:a%7F%C3%A9 b", "a%7F%C3%A9 b"),
+            (
+                "data:0123456789abcdef\u{1} ?",
+                "data:0123456789abcdef%01%20?",
+                "0123456789abcdef%01%20",
+            ),
+        ] {
+            let url = parse(input, None).unwrap();
+            assert_eq!((url.href(), url.pathname()), (href, pathname), "{input:?}");
+            assert!(url.has_opaque_path && url.validate(), "{input:?}");
+            assert!(parse_url_impl::<false>(input.as_bytes(), None, u32::MAX).is_ok());
         }
     }
 

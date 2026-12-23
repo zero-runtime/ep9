@@ -504,6 +504,25 @@ pub(crate) fn percent_encode_append_scalar<S: Sink>(input: &[u8], set: &[u8; 32]
     }
 }
 
+/// Appends `text` to `out` as `application/x-www-form-urlencoded` writes a name or a value
+/// (`crate::form_urlencode_append`): the bytes of the form-urlencoded set as `%XX`, then each
+/// space as `+`. The set has no space, and an encoded byte gives none, so the spaces of the new
+/// bytes are those of `text`. ada has this in `url_search_params` (`url_search_params-inl.h`,
+/// `to_string`: the encode, then `std::ranges::replace`), which the port leaves out.
+pub(crate) fn form_urlencode_append(text: &[u8], out: &mut Vec<u8>) {
+    let start = out.len();
+    percent_encode_append(
+        text,
+        &character_sets::WWW_FORM_URLENCODED_PERCENT_ENCODE,
+        out,
+    );
+    for byte in out.get_mut(start..).unwrap_or_default() {
+        if *byte == b' ' {
+            *byte = b'+';
+        }
+    }
+}
+
 /// The index of the first byte of `input` in `set` (the length of the prefix that needs no
 /// encoding), or the input length: ada `percent_encode_index` (`unicode-inl.h:24-52`, declared
 /// at `unicode.h:242`; ada checks 8 bytes a step, the result is the same).
@@ -586,6 +605,48 @@ mod tests {
         &PATH_PERCENT_ENCODE,
         &WWW_FORM_URLENCODED_PERCENT_ENCODE,
     ];
+
+    /// The form-urlencoded writer against its definition (the URL Standard, "urlencoded
+    /// serializer"), byte by byte: every byte alone, and seeded texts of 0 to 80 bytes after a
+    /// prefix that holds a space, which stays.
+    #[test]
+    fn form_urlencode_equals_the_definition() {
+        let want = |text: &[u8]| {
+            let mut out = Vec::new();
+            for &c in text {
+                match c {
+                    b' ' => out.push(b'+'),
+                    b'*' | b'-' | b'.' | b'_' => out.push(c),
+                    _ if c.is_ascii_alphanumeric() => out.push(c),
+                    _ => out.extend_from_slice(format!("%{c:02X}").as_bytes()),
+                }
+            }
+            out
+        };
+        let check = |text: &[u8]| {
+            let mut out = b"a b=".to_vec();
+            form_urlencode_append(text, &mut out);
+            assert_eq!(out.strip_prefix(b"a b="), Some(&want(text)[..]), "{text:?}");
+        };
+        for c in 0..=255u8 {
+            check(&[c]);
+        }
+        let mut rng = Rng(0xf0e1);
+        let cases = if cfg!(miri) { 50 } else { 5000 };
+        for _ in 0..cases {
+            let dense = rng.below(3) == 0;
+            let text: Vec<u8> = (0..rng.below(81))
+                .map(|_| {
+                    if dense {
+                        rng.below(256) as u8
+                    } else {
+                        b"abcXYZ019 *-._ &=\xc3"[rng.below(18)]
+                    }
+                })
+                .collect();
+            check(&text);
+        }
+    }
 
     // ada tests/basic_tests.cpp:794-857, TEST(basic_tests,
     // percent_encode_index_and_encode_match_scalar).

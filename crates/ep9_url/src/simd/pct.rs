@@ -23,8 +23,14 @@
 //!  16 are left, then the last 16 bytes once more with the lanes already written cut from the
 //!  mask (W2; ada: the scalar loop for the last 1-15 bytes; an input under 16 bytes takes the
 //!  scalar loop); clean windows join a run that goes out in one copy (Run: ada copies each
-//!  clean pair); in a window with bytes to encode, encode_mask_window copies each clean run
-//!  and writes %XX for each marked byte
+//!  clean pair); in a window with bytes to encode, ada's encode_mask_window (:59-77) copies each
+//!  clean run and writes %XX for each marked byte, one append each. Here (step S1) `spread` makes
+//!  the window with its %XX in a 64-byte stack buffer and appends it once:
+//!
+//!    bytes   b0 b1 b2 b3    4 bytes a step: the bytes, their high digits, their low digits and
+//!    high    h0 h1 h2 h3    4 '%' in one vector; one table lookup by EXPAND[mask of the 4]
+//!    low     l0 l1 l2 l3    puts them in order (mask 0b0010: b0 % h1 l1 b2 b3); the next step
+//!    '%'     %  %  %  %     writes EXPAND_LEN[mask] bytes later
 //! ```
 //!
 //! ada's x86-64 SSSE3 body runs after a run-time test (`__builtin_cpu_supports("ssse3")`);
@@ -138,23 +144,76 @@ fn reserve_worst(out: &mut Vec<u8>, n: usize) {
     let _ = out.try_reserve(n.saturating_mul(3));
 }
 
-/// Appends one window `p` whose set bits in `mask` mark the bytes to encode: ada
-/// `encode_mask_window` (`unicode_percent_encode.cpp:59-77`).
-fn encode_mask_window<S: Sink>(p: &[u8], mask: u32, out: &mut S) {
-    let mut bits = u64::from(mask);
-    let mut off = 0usize;
-    while bits != 0 {
-        let zero_run = (bits as u32).trailing_zeros() as usize;
-        out.extend_from_slice(p.get(off..off + zero_run).unwrap_or_default());
-        off += zero_run;
-        if let Some(&c) = p.get(off) {
-            out.extend_from_slice(&tables::at(&character_sets::HEX, c));
+/// The order of the bytes of one step of `spread` (step S1), by the 4-bit mask of the bytes to
+/// encode: a lookup in the vector of 4 bytes (0-3), their high digits (4-7), their low digits
+/// (8-11) and `%` (12). A clean byte gives itself, a marked one `%`, its high and its low digit.
+/// The lanes past [`EXPAND_LEN`] hold 0; the next step writes over them.
+#[allow(
+    clippy::indexing_slicing,
+    reason = "a const: an index out of range fails the build"
+)]
+const EXPAND: [[u8; 16]; 16] = {
+    let mut t = [[0xFFu8; 16]; 16];
+    let mut mask = 0;
+    while mask < 16 {
+        let mut n = 0;
+        let mut lane = 0;
+        while lane < 4 {
+            if (mask >> lane) & 1 == 1 {
+                t[mask][n] = 12;
+                t[mask][n + 1] = 4 + lane as u8;
+                t[mask][n + 2] = 8 + lane as u8;
+                n += 3;
+            } else {
+                t[mask][n] = lane as u8;
+                n += 1;
+            }
+            lane += 1;
         }
-        off += 1;
-        bits >>= zero_run + 1;
+        mask += 1;
     }
-    if off < p.len() {
-        out.extend_from_slice(p.get(off..).unwrap_or_default());
+    t
+};
+
+/// The number of bytes that one step of `spread` writes: 4, and 2 more for each byte to encode.
+const EXPAND_LEN: [u8; 16] = [4, 6, 6, 8, 6, 8, 8, 10, 6, 8, 8, 10, 8, 10, 10, 12];
+
+/// The upper-case hex digits, as a lookup table.
+const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
+
+/// The lanes `0 .. 16` as bytes: with `k` added, the lookup that moves lane `k` to lane 0.
+const LANES: &[u8; 16] = &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+
+/// The stack buffer of `spread`: 4 steps of at most 12 bytes, each a write of 16.
+struct Spread {
+    bytes: [u8; 64],
+    len: usize,
+}
+
+impl Spread {
+    #[inline(always)]
+    const fn new() -> Spread {
+        Spread {
+            bytes: [0; 64],
+            len: 0,
+        }
+    }
+
+    /// Puts the 16 bytes `lo`, `hi` of a step at the end; [`EXPAND_LEN`] of them count.
+    #[inline(always)]
+    fn put(&mut self, lo: u64, hi: u64, mask: u32) {
+        if let Some(dst) = self.bytes.get_mut(self.len..self.len + 16) {
+            let word = u128::from(lo) | (u128::from(hi) << 64);
+            dst.copy_from_slice(&word.to_le_bytes());
+        }
+        self.len += usize::from(EXPAND_LEN.get(mask as usize & 15).copied().unwrap_or(0));
+    }
+
+    /// Appends all but the last `cut` bytes to `out`.
+    #[inline(always)]
+    fn append<S: Sink>(&self, cut: usize, out: &mut S) {
+        let len = self.len.saturating_sub(cut);
+        out.extend_from_slice(self.bytes.get(..len).unwrap_or_default());
     }
 }
 
@@ -201,33 +260,38 @@ impl Run {
         }
     }
 
-    /// The 16-byte window of `p` at `at` whose set bits in `mask` mark the bytes to encode:
-    /// nothing when `mask` is 0 (its bytes join the run); else the run, then the window by
-    /// `encode_mask_window`, and the run starts after it.
-    #[inline]
-    fn window<S: Sink>(&mut self, p: &[u8], at: usize, mask: u32, out: &mut S) {
-        if mask != 0 {
-            self.flush(p, at, out);
-            encode_mask_window(p.get(at..at + 16).unwrap_or_default(), mask, out);
-            self.from = at + 16;
-        }
+    /// The 16-byte window of `p` at `at` with bytes to encode: the run, then the window by
+    /// `spread(out)`, and the run starts after it. (A clean window is not passed here: its bytes
+    /// join the run.)
+    #[inline(always)]
+    fn window<S: Sink>(&mut self, p: &[u8], at: usize, out: &mut S, spread: impl FnOnce(&mut S)) {
+        self.flush(p, at, out);
+        spread(out);
+        self.from = at + 16;
     }
 
     /// The last bytes of `p` from `at` (1-15 of them, `p` of 16 bytes or more) by the mask
     /// `last_mask` of the last 16-byte window of `p` (W2, lever UP-21): lane `k` of that window
-    /// is byte `n - 16 + k`, so the lanes below `at - (n - 16)` were read by the windows before
-    /// and are cut by a shift; the mask that is left marks the bytes of `p[at..]` in order.
-    /// Clean: the run and these bytes in one append; else the run, then `encode_mask_window`.
-    #[inline]
-    fn tail<S: Sink>(&mut self, p: &[u8], at: usize, last_mask: u32, out: &mut S) {
-        let rest = p.get(at..).unwrap_or_default();
-        let done = 16usize.saturating_sub(rest.len());
+    /// is byte `n - 16 + k`, so the lanes below `done = at - (n - 16)` were read by the windows
+    /// before and are cut by a shift; the mask that is left marks the bytes of `p[at..]` in order.
+    /// Clean: the run and these bytes in one append; else the run, then `spread(mask, done, out)`,
+    /// which moves lane `done` to lane 0 and leaves the last `done` bytes out.
+    #[inline(always)]
+    fn tail<S: Sink>(
+        &mut self,
+        p: &[u8],
+        at: usize,
+        last_mask: u32,
+        out: &mut S,
+        spread: impl FnOnce(u32, usize, &mut S),
+    ) {
+        let done = 16usize.saturating_sub(p.len().saturating_sub(at));
         let mask = last_mask.checked_shr(done as u32).unwrap_or(0);
         if mask == 0 {
             out.extend_from_slice(p.get(self.from..).unwrap_or_default());
         } else {
             self.flush(p, at, out);
-            encode_mask_window(rest, mask, out);
+            spread(mask, done, out);
         }
     }
 
@@ -243,22 +307,18 @@ impl Run {
 }
 
 /// The encode sets of `character_sets.rs`, for the twin compare: the 6 of the parser and the
-/// setters, and in the tests the form-urlencoded set too (it has no caller outside the tests,
-/// R38 D-2; a fuzz build leaves it out, so the dead-code expectation of `character_sets` holds).
+/// setters, and the form-urlencoded set.
 #[cfg(any(test, fuzzing))]
 fn sets() -> Vec<&'static [u8; 32]> {
-    #[cfg_attr(not(test), allow(unused_mut, reason = "the 7th set is test-only"))]
-    let mut sets: Vec<&'static [u8; 32]> = vec![
+    vec![
         &character_sets::C0_CONTROL_PERCENT_ENCODE,
         &character_sets::SPECIAL_QUERY_PERCENT_ENCODE,
         &character_sets::QUERY_PERCENT_ENCODE,
         &character_sets::FRAGMENT_PERCENT_ENCODE,
         &character_sets::USERINFO_PERCENT_ENCODE,
         &character_sets::PATH_PERCENT_ENCODE,
-    ];
-    #[cfg(test)]
-    sets.push(&character_sets::WWW_FORM_URLENCODED_PERCENT_ENCODE);
-    sets
+        &character_sets::WWW_FORM_URLENCODED_PERCENT_ENCODE,
+    ]
 }
 
 /// The twin compare of body `b` on `input[start..]` (`simd::twin`): for each set of [`sets`],
@@ -299,13 +359,14 @@ pub(crate) fn twin(b: Picked, input: &[u8], start: usize) -> Result<(), &'static
 #[cfg(target_arch = "x86_64")]
 mod x86 {
     use core::arch::x86_64::{
-        __m128i, _mm_and_si128, _mm_andnot_si128, _mm_cmpeq_epi8, _mm_cmpgt_epi8,
-        _mm_movemask_epi8, _mm_or_si128, _mm_set1_epi8, _mm_setr_epi8, _mm_setzero_si128,
-        _mm_shuffle_epi8, _mm_srli_epi16,
+        __m128i, _mm_add_epi8, _mm_and_si128, _mm_andnot_si128, _mm_cmpeq_epi8, _mm_cmpgt_epi8,
+        _mm_cvtsi128_si64, _mm_movemask_epi8, _mm_or_si128, _mm_set1_epi8, _mm_setr_epi8,
+        _mm_setzero_si128, _mm_shuffle_epi8, _mm_srli_epi16, _mm_unpackhi_epi32,
+        _mm_unpackhi_epi64, _mm_unpacklo_epi32, _mm_unpacklo_epi64,
     };
 
-    use super::super::x86::{load, load_window};
-    use super::{Run, Sink, percent_encode_to_scalar};
+    use super::super::x86::{load, load_window, table};
+    use super::{DIGITS, EXPAND, LANES, Run, Sink, Spread, percent_encode_to_scalar};
 
     /// ada `ssse3_percent_tables` (`unicode_percent_encode.cpp:96-118`).
     #[derive(Clone, Copy)]
@@ -338,6 +399,44 @@ mod x86 {
         (_mm_movemask_epi8(_mm_cmpeq_epi8(hits, t.zero)) as u32 ^ 0xFFFF) & 0xFFFF
     }
 
+    /// The window `word` with `%XX` for the bytes of `mask`, but for the last `cut` bytes (clean
+    /// ones), in one append (step S1, module docs).
+    #[target_feature(enable = "ssse3")]
+    fn spread<S: Sink>(word: __m128i, mask: u32, cut: usize, out: &mut S) {
+        let digits = table(DIGITS);
+        let nibble = _mm_set1_epi8(0x0f);
+        let high = _mm_shuffle_epi8(digits, _mm_and_si128(_mm_srli_epi16::<4>(word), nibble));
+        let low = _mm_shuffle_epi8(digits, _mm_and_si128(word, nibble));
+        let percent = _mm_set1_epi8(b'%' as i8);
+        let bytes_high = (
+            _mm_unpacklo_epi32(word, high),
+            _mm_unpackhi_epi32(word, high),
+        );
+        let low_percent = (
+            _mm_unpacklo_epi32(low, percent),
+            _mm_unpackhi_epi32(low, percent),
+        );
+        let steps = [
+            _mm_unpacklo_epi64(bytes_high.0, low_percent.0),
+            _mm_unpackhi_epi64(bytes_high.0, low_percent.0),
+            _mm_unpacklo_epi64(bytes_high.1, low_percent.1),
+            _mm_unpackhi_epi64(bytes_high.1, low_percent.1),
+        ];
+        let mut done = Spread::new();
+        let mut mask = mask;
+        for step in steps {
+            let order = EXPAND.get(mask as usize & 15).unwrap_or(LANES);
+            let v = _mm_shuffle_epi8(step, table(order));
+            done.put(
+                _mm_cvtsi128_si64(v) as u64,
+                _mm_cvtsi128_si64(_mm_unpackhi_epi64(v, v)) as u64,
+                mask,
+            );
+            mask >>= 4;
+        }
+        done.append(cut, out);
+    }
+
     /// SSSE3: ada `percent_encode_to_ssse3` (`unicode_percent_encode.cpp:135-172`).
     #[target_feature(enable = "ssse3")]
     pub(super) fn percent_encode_to_ssse3<S: Sink>(
@@ -366,22 +465,34 @@ mod x86 {
             };
             let mask0 = mask(word0, t);
             let mask1 = mask(word1, t);
-            // A clean pair joins the run.
-            if mask0 | mask1 != 0 {
-                run.window(p, at, mask0, out);
-                run.window(p, at + 16, mask1, out);
+            // A clean window joins the run.
+            if mask0 != 0 {
+                run.window(p, at, out, |out| spread(word0, mask0, 0, out));
+            }
+            if mask1 != 0 {
+                run.window(p, at + 16, out, |out| spread(word1, mask1, 0, out));
             }
             at += 32;
         }
         if at + 16 <= n
             && let Some(word) = load(p, at)
         {
-            run.window(p, at, mask(word, t), out);
+            let m = mask(word, t);
+            if m != 0 {
+                run.window(p, at, out, |out| spread(word, m, 0, out));
+            }
             at += 16;
         }
         // W2: the last 16 bytes once more, the lanes already read cut from the mask.
         match p.last_chunk::<16>() {
-            Some(last) if at < n => run.tail(p, at, mask(load_window(last), t), out),
+            Some(last) if at < n => {
+                let word = load_window(last);
+                run.tail(p, at, mask(word, t), out, |m, done, out| {
+                    // pshufb reads an index past 15 mod 16: those lanes are the `done` cut bytes.
+                    let order = _mm_add_epi8(table(LANES), _mm_set1_epi8(done as i8));
+                    spread(_mm_shuffle_epi8(word, order), m, done, out);
+                });
+            }
             _ => run.finish(p, at, character_set, out),
         }
     }
@@ -391,13 +502,14 @@ mod x86 {
 #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
 mod neon {
     use core::arch::aarch64::{
-        uint8x16_t, uint8x16x2_t, vaddv_u8, vandq_u8, vcgtq_u8, vdupq_n_u8, vget_high_u8,
-        vget_low_u8, vmaxvq_u32, vqtbl2q_u8, vreinterpretq_s8_u8, vreinterpretq_u32_u8, vshlq_u8,
-        vshrq_n_u8,
+        uint8x16_t, uint8x16x2_t, vaddq_u8, vaddv_u8, vandq_u8, vcgtq_u8, vdupq_n_u8, vget_high_u8,
+        vget_low_u8, vgetq_lane_u64, vmaxvq_u32, vqtbl1q_u8, vqtbl2q_u8, vreinterpretq_s8_u8,
+        vreinterpretq_u8_u64, vreinterpretq_u32_u8, vreinterpretq_u64_u8, vreinterpretq_u64_u32,
+        vshlq_u8, vshrq_n_u8, vzip1q_u32, vzip1q_u64, vzip2q_u32, vzip2q_u64,
     };
 
     use super::super::neon::{load, load_window, table};
-    use super::{Run, Sink, percent_encode_to_scalar};
+    use super::{DIGITS, EXPAND, LANES, Run, Sink, Spread, percent_encode_to_scalar};
 
     /// ada `neon_percent_hits` (`unicode_percent_encode.cpp:184-190`): the set byte of each
     /// input byte (`vqtbl2q_u8` of the 32-byte set by `b >> 3`) ANDed with `1 << (b & 7)`.
@@ -430,6 +542,42 @@ mod neon {
         u32::from(vaddv_u8(vget_low_u8(masked))) | (u32::from(vaddv_u8(vget_high_u8(masked))) << 8)
     }
 
+    /// The window `word` with `%XX` for the bytes of `mask`, but for the last `cut` bytes (clean
+    /// ones), in one append (step S1, module docs).
+    #[target_feature(enable = "neon")]
+    fn spread<S: Sink>(word: uint8x16_t, mask: u32, cut: usize, out: &mut S) {
+        let digits = table(DIGITS);
+        let high = vqtbl1q_u8(digits, vshrq_n_u8::<4>(word));
+        let low = vqtbl1q_u8(digits, vandq_u8(word, vdupq_n_u8(0x0f)));
+        let word = vreinterpretq_u32_u8(word);
+        let high = vreinterpretq_u32_u8(high);
+        let low = vreinterpretq_u32_u8(low);
+        let percent = vreinterpretq_u32_u8(vdupq_n_u8(b'%'));
+        let bytes_high = (
+            vreinterpretq_u64_u32(vzip1q_u32(word, high)),
+            vreinterpretq_u64_u32(vzip2q_u32(word, high)),
+        );
+        let low_percent = (
+            vreinterpretq_u64_u32(vzip1q_u32(low, percent)),
+            vreinterpretq_u64_u32(vzip2q_u32(low, percent)),
+        );
+        let steps = [
+            vzip1q_u64(bytes_high.0, low_percent.0),
+            vzip2q_u64(bytes_high.0, low_percent.0),
+            vzip1q_u64(bytes_high.1, low_percent.1),
+            vzip2q_u64(bytes_high.1, low_percent.1),
+        ];
+        let mut done = Spread::new();
+        let mut mask = mask;
+        for step in steps {
+            let order = EXPAND.get(mask as usize & 15).unwrap_or(LANES);
+            let v = vreinterpretq_u64_u8(vqtbl1q_u8(vreinterpretq_u8_u64(step), table(order)));
+            done.put(vgetq_lane_u64::<0>(v), vgetq_lane_u64::<1>(v), mask);
+            mask >>= 4;
+        }
+        done.append(cut, out);
+    }
+
     /// NEON: ada `percent_encode_to_neon` (`unicode_percent_encode.cpp:201-239`).
     #[target_feature(enable = "neon")]
     pub(super) fn percent_encode_to_neon<S: Sink>(p: &[u8], character_set: &[u8; 32], out: &mut S) {
@@ -451,10 +599,10 @@ mod neon {
             // A clean pair joins the run; the mask only of a window with hits.
             if !(clean0 && clean1) {
                 if !clean0 {
-                    run.window(p, at, mask(hits0), out);
+                    run.window(p, at, out, |out| spread(word0, mask(hits0), 0, out));
                 }
                 if !clean1 {
-                    run.window(p, at + 16, mask(hits1), out);
+                    run.window(p, at + 16, out, |out| spread(word1, mask(hits1), 0, out));
                 }
             }
             at += 32;
@@ -464,15 +612,21 @@ mod neon {
         {
             let h = hits(word, set);
             if !clean(h) {
-                run.window(p, at, mask(h), out);
+                run.window(p, at, out, |out| spread(word, mask(h), 0, out));
             }
             at += 16;
         }
         // W2: the last 16 bytes once more, the lanes already read cut from the mask.
         match p.last_chunk::<16>() {
             Some(last) if at < n => {
-                let h = hits(load_window(last), set);
-                run.tail(p, at, if clean(h) { 0 } else { mask(h) }, out);
+                let word = load_window(last);
+                let h = hits(word, set);
+                let m = if clean(h) { 0 } else { mask(h) };
+                run.tail(p, at, m, out, |m, done, out| {
+                    // A lookup past lane 15 gives 0: those lanes are the `done` cut bytes.
+                    let order = vaddq_u8(table(LANES), vdupq_n_u8(done as u8));
+                    spread(vqtbl1q_u8(word, order), m, done, out);
+                });
             }
             _ => run.finish(p, at, character_set, out),
         }
@@ -483,12 +637,12 @@ mod neon {
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 mod wasm {
     use core::arch::wasm32::{
-        i8x16_lt, u8x16_bitmask, u8x16_ne, u8x16_shr, u8x16_splat, u8x16_swizzle, v128, v128_and,
-        v128_bitselect,
+        i8x16_lt, u8x16_add, u8x16_bitmask, u8x16_ne, u8x16_shr, u8x16_splat, u8x16_swizzle,
+        u32x4_shuffle, u64x2_extract_lane, u64x2_shuffle, v128, v128_and, v128_bitselect,
     };
 
     use super::super::wasm::{load, load_window, table};
-    use super::{Run, Sink, percent_encode_to_scalar};
+    use super::{DIGITS, EXPAND, LANES, Run, Sink, Spread, percent_encode_to_scalar};
 
     /// The mask of the bytes of `word` in the set (the form of ada's `ssse3_percent_mask`):
     /// a swizzle of each half of the set by bits 3-6, the half by the sign of the byte, the
@@ -502,6 +656,38 @@ mod wasm {
         let cs_byte = v128_bitselect(hi, lo, i8x16_lt(word, zero));
         let bits = u8x16_swizzle(pow2, v128_and(word, u8x16_splat(7)));
         u32::from(u8x16_bitmask(u8x16_ne(v128_and(cs_byte, bits), zero)))
+    }
+
+    /// The window `word` with `%XX` for the bytes of `mask`, but for the last `cut` bytes (clean
+    /// ones), in one append (step S1, module docs).
+    fn spread<S: Sink>(word: v128, mask: u32, cut: usize, out: &mut S) {
+        let digits = table(DIGITS);
+        let high = u8x16_swizzle(digits, u8x16_shr(word, 4));
+        let low = u8x16_swizzle(digits, v128_and(word, u8x16_splat(0x0f)));
+        let percent = u8x16_splat(b'%');
+        let bytes_high = (
+            u32x4_shuffle::<0, 4, 1, 5>(word, high),
+            u32x4_shuffle::<2, 6, 3, 7>(word, high),
+        );
+        let low_percent = (
+            u32x4_shuffle::<0, 4, 1, 5>(low, percent),
+            u32x4_shuffle::<2, 6, 3, 7>(low, percent),
+        );
+        let steps = [
+            u64x2_shuffle::<0, 2>(bytes_high.0, low_percent.0),
+            u64x2_shuffle::<1, 3>(bytes_high.0, low_percent.0),
+            u64x2_shuffle::<0, 2>(bytes_high.1, low_percent.1),
+            u64x2_shuffle::<1, 3>(bytes_high.1, low_percent.1),
+        ];
+        let mut done = Spread::new();
+        let mut mask = mask;
+        for step in steps {
+            let order = EXPAND.get(mask as usize & 15).unwrap_or(LANES);
+            let v = u8x16_swizzle(step, table(order));
+            done.put(u64x2_extract_lane::<0>(v), u64x2_extract_lane::<1>(v), mask);
+            mask >>= 4;
+        }
+        done.append(cut, out);
     }
 
     /// simd128: the SSSE3 form of ada's `percent_encode_to_ssse3`.
@@ -519,23 +705,34 @@ mod wasm {
             };
             let mask0 = mask(word0, cs_lo, cs_hi, pow2);
             let mask1 = mask(word1, cs_lo, cs_hi, pow2);
-            // A clean pair joins the run.
-            if mask0 | mask1 != 0 {
-                run.window(p, at, mask0, out);
-                run.window(p, at + 16, mask1, out);
+            // A clean window joins the run.
+            if mask0 != 0 {
+                run.window(p, at, out, |out| spread(word0, mask0, 0, out));
+            }
+            if mask1 != 0 {
+                run.window(p, at + 16, out, |out| spread(word1, mask1, 0, out));
             }
             at += 32;
         }
         if at + 16 <= n
             && let Some(word) = load(p, at)
         {
-            run.window(p, at, mask(word, cs_lo, cs_hi, pow2), out);
+            let m = mask(word, cs_lo, cs_hi, pow2);
+            if m != 0 {
+                run.window(p, at, out, |out| spread(word, m, 0, out));
+            }
             at += 16;
         }
         // W2: the last 16 bytes once more, the lanes already read cut from the mask.
         match p.last_chunk::<16>() {
             Some(last) if at < n => {
-                run.tail(p, at, mask(load_window(last), cs_lo, cs_hi, pow2), out);
+                let word = load_window(last);
+                let m = mask(word, cs_lo, cs_hi, pow2);
+                run.tail(p, at, m, out, |m, done, out| {
+                    // A swizzle past lane 15 gives 0: those lanes are the `done` cut bytes.
+                    let order = u8x16_add(table(LANES), u8x16_splat(done as u8));
+                    spread(u8x16_swizzle(word, order), m, done, out);
+                });
             }
             _ => run.finish(p, at, character_set, out),
         }
@@ -652,6 +849,45 @@ mod tests {
             }
         }
         println!("append_equals_scalar: {cases} buffers");
+    }
+
+    /// Step S1: a window with each of its 65,536 masks of bytes to encode (every 5th in a debug
+    /// build, every 97th under Miri), alone and as the last window of an input of 17-31 bytes,
+    /// equals the scalar loop. The bytes are seeded, each from 8 that every set leaves or from 8
+    /// that every set encodes.
+    #[test]
+    fn every_mask_of_a_window() {
+        const CLEAN: &[u8; 8] = b"aZ09-._x";
+        const MARKED: &[u8; 8] = &[0x00, 0x1F, 0x7F, 0x80, 0xA9, 0xC3, 0xEF, 0xFF];
+        let mut rng = Rng(0x51ab_5eed);
+        let set = &character_sets::PATH_PERCENT_ENCODE;
+        let bodies = bodies_under_test(Table::Pct);
+        let mut want = Vec::new();
+        let mut have = Vec::new();
+        let step = match (cfg!(miri), cfg!(debug_assertions)) {
+            (true, _) => 97,
+            (_, true) => 5,
+            _ => 1,
+        };
+        for mask in (0..=0xFFFFu32).step_by(step) {
+            let window: Vec<u8> = (0..16)
+                .map(|k| {
+                    let of = if mask >> k & 1 == 1 { MARKED } else { CLEAN };
+                    of[rng.below(8)]
+                })
+                .collect();
+            let head = 1 + rng.below(15);
+            let long = [&window[16 - head..], &window[..]].concat();
+            for input in [&window, &long] {
+                want.clear();
+                percent_encode_to_scalar(input, set, &mut want);
+                for &b in &bodies {
+                    have.clear();
+                    percent_encode_append_with(b, input, set, &mut have);
+                    assert_eq!(have, want, "{} mask {mask:#x}", b.body().name());
+                }
+            }
+        }
     }
 
     /// The room of a sink: an `Href` (inline or not, its capacity) or a `Vec` (its capacity).
