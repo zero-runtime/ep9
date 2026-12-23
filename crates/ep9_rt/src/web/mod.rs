@@ -79,6 +79,9 @@ use ep9_vm::{Cx, JsObject, JsResult, Local, PropertyDescriptor};
 
 use crate::keep;
 
+/// The JS files that [`install`] runs, in its order: every start of a runtime needs them.
+pub(crate) static START_SOURCES: [&str; 3] = [encoding::SOURCE, url::SOURCE, url_pattern::SOURCE];
+
 /// The globals of the record of `lib/encoding.js`.
 const ENCODING_GLOBALS: [&str; 2] = ["TextEncoder", "TextDecoder"];
 

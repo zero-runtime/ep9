@@ -421,6 +421,10 @@ impl Folder {
 }
 
 impl UnitSource for Folder {
+    fn files(&self) -> usize {
+        self.entries.len()
+    }
+
     fn name(&self, path: &Path) -> Option<&str> {
         self.entry(path).map(|e| e.file.as_str())
     }

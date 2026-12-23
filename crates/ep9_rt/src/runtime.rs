@@ -21,6 +21,7 @@
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::mpsc::Receiver;
 use std::time::Instant;
 
 use ep9_frontend::{CodegenError, CompileError, CompileOptions, Position, SourceOpts, Strictness};
@@ -28,11 +29,11 @@ use ep9_vm::{Isolate, IsolateConfig};
 
 use crate::error::{EXIT_INTERNAL, EXIT_JS_ERROR, EXIT_OK, RtError};
 use crate::hooks::{COMPILER, lazy_hooks};
-use crate::load::{self, Asked, Compile, UnitFolder};
+use crate::load::{self, Ahead, Asked, Compile, EntryFile, UnitFolder};
 use crate::loop_::{
     Clock, LoopState, MonotonicClock, ParkReactor, RunMode, Stop, TestClock, Waker,
 };
-use crate::module::{EVAL_NAME, Format, Loader, cjs, detect, file_url, plain, wrap_source};
+use crate::module::{EVAL_NAME, Format, Loader, cjs, detect, file_url, wrap_source};
 use crate::node::process;
 use crate::options::{ClockKind, Entry, EntryKind, RuntimeOptions};
 use crate::state::{self, ExitState, Out, ProcInfo, Shared};
@@ -48,7 +49,7 @@ pub(crate) const EVAL_MODULE_NAME: &str = "[eval1]";
 /// The host script of a module entry: its completion value is a function that imports its
 /// argument (`module::WRAP_NAME`, the entry wrapper; the loader resolves it from
 /// `module::BOOT_NAME`).
-const BOOT_SOURCE: &str = "(function (s) { return import(s); })";
+pub(crate) const BOOT_SOURCE: &str = include_str!("module/lib/boot.js");
 
 /// The phase trace of `EP9_RT_TRACE=startup` (`cli.rs` has its own one, for its phases).
 pub(crate) struct Trace(Option<Instant>);
@@ -79,6 +80,8 @@ pub struct Runtime {
     entry: Option<Entry>,
     /// `RuntimeOptions::units` until turn 0 opens the folder.
     units: Option<UnitFolder>,
+    /// What another thread opens for turn 0 ([`Start::runtime`]).
+    ahead: Option<Receiver<Ahead>>,
     /// `RuntimeOptions::cwd`, if set, made absolute: the base of a relative entry path.
     cwd: Option<PathBuf>,
     /// The absolute directory of `[eval]` code: `cwd`, or the current directory of the process.
@@ -185,6 +188,7 @@ impl Runtime {
             shared,
             entry: Some(opts.entry),
             units: opts.units,
+            ahead: None,
             cwd,
             base,
             main: None,
@@ -278,11 +282,14 @@ impl Runtime {
         let Some(entry) = self.entry.take() else {
             return Ok(());
         };
+        let mut read = None;
         if let Some(UnitFolder { dir, open }) = self.units.take() {
             let dir = self.entry_path(&dir);
-            self.shared.units.open(open, &dir, &self.shared.out);
+            // No answer: the other thread is gone, so this one does its work.
+            let ahead = self.ahead.take().and_then(|a| a.recv().ok());
+            read = self.shared.units.open(open, &dir, ahead, &self.shared.out);
         }
-        let job = self.entry_job(entry)?;
+        let job = self.entry_job(entry, read)?;
         self.trace.mark("compile");
         let r = VmHost::new(&mut self.isolate, Rc::clone(&self.shared)).run_entry(job);
         self.trace.mark("run");
@@ -319,7 +326,19 @@ impl Runtime {
         RtError::Js(status)
     }
 
-    fn entry_job(&mut self, entry: Entry) -> Result<EntryJob, RtError> {
+    /// The job of `entry`; `read`: the entry file, if the other thread read it.
+    fn entry_job(
+        &mut self,
+        entry: Entry,
+        mut read: Option<EntryFile>,
+    ) -> Result<EntryJob, RtError> {
+        let mut read_entry = |path: &Path| {
+            let text = match &mut read {
+                Some(e) => std::mem::replace(&mut e.text, Ok(String::new())),
+                None => read_entry(path),
+            };
+            text.map(|text| (path.display().to_string(), text))
+        };
         let (file, source, goal, path) = match entry {
             Entry::Eval { code, kind } => {
                 let goal = match kind {
@@ -363,10 +382,13 @@ impl Runtime {
         // A module or a CommonJS module is named by its canonical path (so an import or a
         // require of the same file is the same module, as node's real path; on Windows with
         // no `\\?\` prefix, as the resolver's names); `-e` code by `[eval]`.
-        let real = path
-            .as_ref()
-            .and_then(|p| std::fs::canonicalize(p).ok())
-            .map(plain);
+        let (real, ahead) = match read {
+            Some(e) => (e.real, Some(e.asked)),
+            None => {
+                let real = path.as_ref().and_then(|p| load::real_path(p).ok());
+                (real, None)
+            }
+        };
         let name = real
             .as_ref()
             .map_or_else(|| file.clone(), |c| c.display().to_string());
@@ -374,7 +396,9 @@ impl Runtime {
         let mut asked: Option<Asked> = None;
         if let Some(p) = &real {
             match goal {
-                Goal::Module | Goal::Detect => asked = load::ask(p, &source),
+                Goal::Module | Goal::Detect => {
+                    asked = ahead.unwrap_or_else(|| load::ask(p, &source));
+                }
                 Goal::Cjs(_) | Goal::Script => load::refuse(p),
                 Goal::Eval => {}
             }
@@ -460,18 +484,15 @@ impl Runtime {
                             .map_err(|e| self.entry_compile_error(&file, &e, false))?
                     }
                 };
-                load::count(Compile::Host);
-                let boot =
-                    ep9_frontend::compile_script_with_completion(BOOT_SOURCE, Strictness::Strict)
-                        .map_err(|e| {
-                        RtError::Isolate(format!("the boot script does not compile: {e:?}"))
-                    })?;
-                load::count(Compile::Host);
-                let wrap = ep9_frontend::compile(
-                    &wrap_source(self.serve_main),
-                    SourceOpts::module(),
-                    CompileOptions::default(),
-                )
+                let boot = load::host_code(BOOT_SOURCE, |text| {
+                    ep9_frontend::compile_script_with_completion(text, Strictness::Strict)
+                })
+                .map_err(|e| {
+                    RtError::Isolate(format!("the boot script does not compile: {e:?}"))
+                })?;
+                let wrap = load::host_code(wrap_source(self.serve_main), |text| {
+                    ep9_frontend::compile(text, SourceOpts::module(), CompileOptions::default())
+                })
                 .map_err(|e| {
                     RtError::Isolate(format!("the entry wrapper does not compile: {e:?}"))
                 })?;
@@ -579,13 +600,12 @@ fn is_syntax(e: &CodegenError) -> bool {
     matches!(e, CodegenError::Compile(CompileError::Syntax(_)))
 }
 
-/// Reads an entry file (UTF-8 only); the name is the path as given.
-fn read_entry(path: &Path) -> Result<(String, String), RtError> {
+/// Reads an entry file (UTF-8 only).
+pub(crate) fn read_entry(path: &Path) -> Result<String, RtError> {
     let bytes = std::fs::read(path)
         .map_err(|e| RtError::Io(format!("cannot read {}: {e}", path.display())))?;
-    let source = String::from_utf8(bytes)
-        .map_err(|_| RtError::Io(format!("{}: the file is not valid UTF-8", path.display())))?;
-    Ok((path.display().to_string(), source))
+    String::from_utf8(bytes)
+        .map_err(|_| RtError::Io(format!("{}: the file is not valid UTF-8", path.display())))
 }
 
 /// `file:line:col: ` for a compile error position. `cjs`: the position is in the CommonJS
@@ -625,25 +645,49 @@ fn compile_error_text(file: &str, e: &CodegenError, cjs: bool) -> String {
     }
 }
 
+/// What the isolate thread of [`spawn`] starts with.
+pub(crate) struct Start {
+    opts: RuntimeOptions,
+    ahead: Option<Receiver<Ahead>>,
+}
+
+impl Start {
+    /// The runtime of the run. Its turn 0 takes the unit folder and the entry from the other thread.
+    pub(crate) fn runtime(self) -> Result<Runtime, RtError> {
+        let mut rt = Runtime::new(self.opts)?;
+        rt.ahead = self.ahead;
+        Ok(rt)
+    }
+}
+
+/// Runs `body` on a new thread, the isolate thread of a run with `opts`. Before it returns, this thread
+/// opens units for that run ([`Ahead`]). [`run`] and the command line (`cli.rs`) both start here.
+pub(crate) fn spawn<T: Send + 'static>(
+    opts: RuntimeOptions,
+    body: impl FnOnce(Start) -> T + Send + 'static,
+) -> std::io::Result<std::thread::JoinHandle<T>> {
+    let (work, ahead) = Ahead::plan(&opts);
+    let thread = std::thread::Builder::new()
+        .name("ep9rt-isolate".into())
+        .stack_size(opts.stack_mib.saturating_mul(1 << 20));
+    let thread = thread.spawn(move || body(Start { opts, ahead }))?;
+    work.run();
+    Ok(thread)
+}
+
 /// Runs `opts` on a new thread with a `stack_mib` MiB stack ([`Runtime::new`], then
 /// [`Runtime::run_main`]) and gives the exit status. A runtime that cannot start gives its
 /// error's status (its text goes to the output of `opts.stdio`); a panic gives 70.
 pub fn run(opts: RuntimeOptions) -> u8 {
-    let stack = opts.stack_mib.saturating_mul(1 << 20);
     let out = Out::from(opts.stdio.clone());
-    let worker = std::thread::Builder::new()
-        .name("ep9rt-isolate".into())
-        .stack_size(stack)
-        .spawn(move || {
-            let err = Out::from(opts.stdio.clone());
-            match Runtime::new(opts) {
-                Ok(mut rt) => rt.run_main(),
-                Err(e) => {
-                    err.error_line(&format!("ep9rt: {e}"));
-                    e.exit_status()
-                }
-            }
-        });
+    let err = opts.stdio.clone();
+    let worker = spawn(opts, move |start| match start.runtime() {
+        Ok(mut rt) => rt.run_main(),
+        Err(e) => {
+            Out::from(err).error_line(&format!("ep9rt: {e}"));
+            e.exit_status()
+        }
+    });
     match worker.map(std::thread::JoinHandle::join) {
         Ok(Ok(status)) => status,
         Ok(Err(_)) => {

@@ -28,6 +28,7 @@ use crate::feedback::UnitFeedback;
 use crate::frame::{FALSE, HOLE, NULL, TRUE, UNDEFINED, int32_bits};
 use crate::runtime::{Runtime, val};
 
+use crate::function_info::FnName;
 pub(crate) use crate::function_info::FunctionInfo;
 
 /// The VM-side record that a context's SCOPE word points at (C5): the unit and one of its
@@ -240,16 +241,12 @@ impl LoadedUnit {
             .iter()
             .enumerate()
             .map(|(i, f)| {
-                let name = f
-                    .name
-                    .map(|id| match &lu.unit.strings[id.index()] {
-                        ep9_bytecode::UnitString::Latin1(b) => match core::str::from_utf8(b) {
-                            Ok(s) if b.is_ascii() => s.to_owned(),
-                            _ => b.iter().map(|&c| char::from(c)).collect(),
-                        },
-                        ep9_bytecode::UnitString::Utf16(u) => String::from_utf16_lossy(u),
-                    })
-                    .unwrap_or_default();
+                let name = match f.name {
+                    // SAFETY: the infos are dropped with the unit, whose strings never change (no
+                    // DerefMut) and stay where they are when the box is moved.
+                    Some(id) => unsafe { FnName::in_unit(&lu.unit.strings[id.index()]) },
+                    None => FnName::InUnit(""),
+                };
                 let consts = &lu.slots[pool..pool + f.constants.len()];
                 pool += consts.len();
                 FunctionInfo::bytecode(f, i as u32, consts.as_ptr(), unit_ptr, name)

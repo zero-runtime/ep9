@@ -1694,7 +1694,7 @@ impl UnitBuilder {
                 constants,
                 feedback_slots: f.feedback_slots,
                 handlers: f.handlers,
-                positions: f.positions,
+                positions: f.positions.into(),
                 mapped_parameters: f.mapped_parameters,
             });
         }

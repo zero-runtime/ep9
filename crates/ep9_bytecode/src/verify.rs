@@ -28,7 +28,10 @@
 //! checked), register initialization.
 
 use std::cell::Cell;
+use std::ops::Range;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::beside::{HASH_BESIDE, MORE_THREADS, beside, share};
 use crate::decode::{DecodeError, decode_at};
 use crate::feedback::{RuntimeId, TypeOfLiteral};
 use crate::opcodes::{MAX_OPERANDS, OPCODE_COUNT, OPCODES, Opcode, OpcodeFlags};
@@ -179,13 +182,26 @@ fn verify_unit(unit: &CompiledUnit, scan: &mut Scan) -> Result<(), VerifyError> 
     if h.code_kind == CodeKind::Module && !h.strict {
         return unit_err(VerifyErrorKind::Strictness);
     }
-    if let Some(src) = &unit.source
-        && (src.len() != h.source_len as usize
-            // The hash that the unit builder made of this text object needs no second look.
-            || !h.source_hash.is_of(src))
-    {
+    let Some(src) = &unit.source else {
+        return verify_tables(unit, scan);
+    };
+    if src.len() != h.source_len as usize {
         return unit_err(VerifyErrorKind::Source);
     }
+    // The hash of a big text is made on a second thread. The hash that the unit builder made of this
+    // text object needs no second look.
+    let big = src.len() >= HASH_BESIDE && !h.source_hash.is_made_of(src);
+    beside(
+        big,
+        || h.source_hash.is_of(src),
+        || verify_tables(unit, scan),
+    )
+    .unwrap_or_else(|| unit_err(VerifyErrorKind::Source))
+}
+
+/// The checks behind the one of the source.
+fn verify_tables(unit: &CompiledUnit, scan: &mut Scan) -> Result<(), VerifyError> {
+    let h = &unit.header;
     if let Some(i) = unit.strings.iter().position(|s| !s.is_canonical()) {
         return unit_err(VerifyErrorKind::NonCanonicalString(i as u32));
     }
@@ -262,10 +278,53 @@ fn verify_unit(unit: &CompiledUnit, scan: &mut Scan) -> Result<(), VerifyError> 
         }
     }
     // Function bodies, after the whole tree is known to be valid.
-    for (i, f) in unit.functions.iter().enumerate() {
-        verify_function(unit, i as u32, f, max_ctx_slots, scan)?;
-    }
+    verify_functions(unit, max_ctx_slots, scan)?;
     verify_module_records(unit)
+}
+
+/// The code of a unit that is worth one more thread, in bytes: about 0.3 ms of [`verify_function`].
+const CODE_PER_THREAD: usize = 64 << 10;
+/// The functions that a thread takes at a time.
+const FUNCTIONS_AT_A_TIME: usize = 32;
+
+/// [`verify_function`] of each function: the first error, in the order of the functions.
+fn verify_functions(
+    unit: &CompiledUnit,
+    max_ctx_slots: u64,
+    scan: &mut Scan,
+) -> Result<(), VerifyError> {
+    let all = unit.functions.len();
+    let check = |ids: Range<usize>, scan: &mut Scan| {
+        for (i, f) in ids.clone().zip(&unit.functions[ids]) {
+            verify_function(unit, i as u32, f, max_ctx_slots, scan)?;
+        }
+        Ok(())
+    };
+    let code: usize = unit.functions.iter().map(|f| f.bytecode.len()).sum();
+    let parts = all.div_ceil(FUNCTIONS_AT_A_TIME);
+    let more = (code / CODE_PER_THREAD).min(MORE_THREADS).min(parts - 1);
+    if more == 0 {
+        return check(0..all, scan);
+    }
+    // The threads take the functions in their order, and one that found an error takes no more. So
+    // when the last one ends, each function before the first error was taken, and has none.
+    let next = AtomicUsize::new(0);
+    let errors = share(more, || {
+        let mut scan = Scan::default();
+        loop {
+            let from = next.fetch_add(FUNCTIONS_AT_A_TIME, Ordering::Relaxed);
+            if from >= all {
+                return None;
+            }
+            let to = all.min(from + FUNCTIONS_AT_A_TIME);
+            if let Err(e) = check(from..to, &mut scan) {
+                next.fetch_max(all, Ordering::Relaxed);
+                return Some((from, e));
+            }
+        }
+    });
+    let first = errors.into_iter().flatten().min_by_key(|(from, _)| *from);
+    first.map_or(Ok(()), |(_, e)| Err(e))
 }
 
 /// ABI 5: the module records section (present exactly in a module unit).
@@ -1134,21 +1193,24 @@ fn verify_handlers(cx: &Ctx<'_>, starts: &Starts) -> Result<(), VerifyError> {
 }
 
 fn verify_positions(cx: &Ctx<'_>, starts: &Starts) -> Result<(), VerifyError> {
+    let source_len = cx.unit.header.source_len;
     let mut prev: Option<u32> = None;
-    for (j, p) in cx.func.positions.iter().enumerate() {
-        let bad = |what| cx.err(None, VerifyErrorKind::Position(j as u32, what));
-        if prev.is_some_and(|q| q >= p.bytecode_offset) {
-            return bad("offsets not increasing");
-        }
-        prev = Some(p.bytecode_offset);
-        if !starts.has(i64::from(p.bytecode_offset)) {
-            return bad("not an instruction start");
-        }
-        if p.source_offset > cx.unit.header.source_len {
-            return bad("source offset past the end");
-        }
-    }
-    Ok(())
+    let mut error = None;
+    cx.func.positions.all(|j, p| {
+        let what = if prev.is_some_and(|q| q >= p.bytecode_offset) {
+            "offsets not increasing"
+        } else if !starts.has(i64::from(p.bytecode_offset)) {
+            "not an instruction start"
+        } else if p.source_offset > source_len {
+            "source offset past the end"
+        } else {
+            prev = Some(p.bytecode_offset);
+            return true;
+        };
+        error = Some(VerifyErrorKind::Position(j as u32, what));
+        false
+    });
+    error.map_or(Ok(()), |kind| cx.err(None, kind))
 }
 
 #[cfg(test)]
@@ -1196,6 +1258,106 @@ mod tests {
             }
         }
         assert!(good > 10_000 && bad > 10_000, "{good} {bad}");
+    }
+
+    /// A unit with `count` functions of about `size` bytes and a text of `text` bytes.
+    fn wide(count: u32, size: usize, text: usize) -> CompiledUnit {
+        let text = " ".repeat(text);
+        let mut unit = crate::UnitBuilder::new(
+            &text,
+            crate::UnitOptions {
+                code_kind: CodeKind::Script,
+                strict: false,
+                typescript: None,
+                engine_build_id: [0; 16],
+                embed_source: true,
+            },
+        );
+        let entry = crate::FunctionMeta::entry(CodeKind::Script, false, text.len() as u32);
+        let mut code = crate::FunctionBuilder::new(entry.clone());
+        for id in 1..count {
+            let k = code.function_constant(crate::FunctionId(id));
+            let slot = code.feedback_slot(crate::FeedbackSlotKind::CreateClosure);
+            code.create_closure(k, slot, 0);
+        }
+        code.return_();
+        unit.set_function(crate::FunctionId(0), code.finish().unwrap());
+        for id in 1..count {
+            let mut code = crate::FunctionBuilder::new(crate::FunctionMeta {
+                kind: FunctionKind::Normal,
+                parent: Some(crate::FunctionId(0)),
+                ..entry.clone()
+            });
+            for _ in 0..size {
+                code.lda_zero();
+            }
+            code.return_();
+            unit.set_function(crate::FunctionId(id), code.finish().unwrap());
+        }
+        unit.finish().unwrap().into_inner()
+    }
+
+    /// The threads of a big unit find the error that one thread finds: the first function with one.
+    #[test]
+    fn many_threads_find_the_first_error() {
+        let good = wide(1_500, 200, 100);
+        assert!(
+            good.functions
+                .iter()
+                .map(|f| f.bytecode.len())
+                .sum::<usize>()
+                > 3 * CODE_PER_THREAD
+        );
+        assert_eq!(verify_functions(&good, 0, &mut Scan::default()), Ok(()));
+        let breaks: [fn(&mut Function); 4] = [
+            |f| f.bytecode[3] = 0xff,
+            |f| f.bytecode.truncate(4),
+            |f| f.bytecode.clear(),
+            |f| f.register_count = u32::MAX,
+        ];
+        let mut found = std::collections::BTreeSet::new();
+        for round in 0..60_usize {
+            let mut bad = good.clone();
+            let places = [
+                round * 7 % 1_500,
+                round * 389 % 1_500,
+                round * 1_013 % 1_500,
+            ];
+            for (i, at) in places.into_iter().take(round % 3 + 1).enumerate() {
+                breaks[(round + i) % 4](&mut bad.functions[at]);
+            }
+            let mut scan = Scan::default();
+            let want = (0..)
+                .zip(&bad.functions)
+                .try_for_each(|(i, f)| verify_function(&bad, i, f, 0, &mut scan));
+            assert!(want.is_err());
+            found.insert(want.as_ref().unwrap_err().function);
+            assert_eq!(verify_functions(&bad, 0, &mut Scan::default()), want);
+        }
+        assert!(found.len() > 20, "{found:?}");
+    }
+
+    /// The hash of a big text is made beside the other checks, and its error comes first.
+    #[test]
+    fn a_wrong_big_text_comes_before_the_errors_behind_it() {
+        for text in [100, HASH_BESIDE] {
+            let good = wide(3, 10, text);
+            let source = |e: Result<(), VerifyError>| e == unit_err(VerifyErrorKind::Source);
+            let check = |unit: &CompiledUnit| verify_unit(unit, &mut Scan::default());
+            // From here on the text is another object than the one that the builder hashed.
+            let mut bad = CompiledUnit {
+                source: good.source.as_deref().map(Into::into),
+                ..good
+            };
+            assert_eq!(check(&bad), Ok(()));
+            bad.functions[1].bytecode.clear();
+            assert!(check(&bad).is_err_and(|e| e.function == Some(1)));
+            let other = format!("{};", &" ".repeat(text)[1..]);
+            bad.source = Some(other.as_str().into());
+            assert!(source(check(&bad)));
+            bad.source = Some(" ".repeat(text + 1).as_str().into());
+            assert!(source(check(&bad)));
+        }
     }
 
     /// The room of the 3 buffers that this thread keeps after a unit of `functions`: the chain,

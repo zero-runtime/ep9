@@ -3,15 +3,16 @@
 //!
 //! The "unit folder" of a test is a folder `u` with a file `index`: one line `<file> <how>` for
 //! each listed file. `how`: `unit` (a unit of the text that is asked for) or the name of an outcome
-//! that gives no unit; `native` gives a unit with the outcome `bytecode`.
+//! that gives no unit; `native` gives a unit with the outcome `bytecode`; `slow` waits first.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
-use ep9_frontend::{CompileOptions, SourceOpts};
+use ep9_frontend::{CompileOptions, SourceOpts, Strictness};
 
 use super::*;
+use crate::module::wrap_source;
 use crate::options::{ClockKind, Entry, EntryKind, RuntimeOptions, Stdio};
 
 /// The time guard of each run: the programs here end in much less than a second.
@@ -24,6 +25,7 @@ impl Dir {
         let d = std::env::temp_dir().join(format!("ep9-rt-load-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("u")).expect("a test directory");
+        std::fs::create_dir_all(d.join("lib")).expect("a test directory");
         for (file, text) in files {
             std::fs::write(d.join(file), text).expect("a test file");
         }
@@ -39,7 +41,31 @@ impl Drop for Dir {
 
 struct Listed(Vec<(PathBuf, String, String)>);
 
+/// Each call of [`Listed::open`]: the file, and whether the isolate thread of [`crate::run`] made it.
+static OPENS: Mutex<Vec<(PathBuf, bool)>> = Mutex::new(Vec::new());
+
+/// Takes the calls for the files of `d` out of [`OPENS`]: the files that the isolate thread opened, and
+/// the ones that another thread did.
+fn opens(d: &Dir) -> [Vec<String>; 2] {
+    let root = real_path(&d.0).expect("the folder");
+    let mut opens = lock(&OPENS);
+    let mut found = [Vec::new(), Vec::new()];
+    opens.retain(|(path, isolate)| {
+        let Ok(name) = path.strip_prefix(&root) else {
+            return true;
+        };
+        let name = name.display().to_string().replace('\\', "/");
+        found[usize::from(!isolate)].push(name);
+        false
+    });
+    found
+}
+
 impl UnitSource for Listed {
+    fn files(&self) -> usize {
+        self.0.len()
+    }
+
     fn name(&self, path: &Path) -> Option<&str> {
         let e = self.0.iter().find(|(p, ..)| p == path)?;
         Some(&e.1)
@@ -47,6 +73,8 @@ impl UnitSource for Listed {
 
     fn open(&self, path: &Path, text: &str) -> Option<Asked> {
         let (_, file, how) = self.0.iter().find(|(p, ..)| p == path)?;
+        let isolate = std::thread::current().name() == Some("ep9rt-isolate");
+        lock(&OPENS).push((path.to_path_buf(), isolate));
         let unit =
             || ep9_frontend::compile(text, SourceOpts::module(), CompileOptions::default()).ok();
         let (outcome, unit) = match how.as_str() {
@@ -54,6 +82,15 @@ impl UnitSource for Listed {
             "native" => (Outcome::Bytecode, unit()),
             "stale" => (Outcome::Stale, None),
             "missing" => (Outcome::Missing, None),
+            // Ends when the test writes `<file>.go`.
+            "slow" => {
+                let start = std::time::Instant::now();
+                while !path.with_extension("go").exists() {
+                    assert!(start.elapsed() < LIMIT, "no {path:?} go");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                (Outcome::Load, unit())
+            }
             other => panic!("{other}"),
         };
         Some(Asked {
@@ -77,8 +114,24 @@ fn open(dir: &Path) -> Result<Box<dyn UnitSource>, String> {
     Ok(Box::new(Listed(listed.collect())))
 }
 
-/// Runs `entry` in `d` (with the units of `u/index` if it has one): the status and the output.
+/// Runs `entry` in `d` (with the units of `u/index` if it has one): the status and the output. Once with
+/// the units opened ahead ([`Ahead`]) and once with all work on the isolate thread: the same answer.
 fn run(d: &Dir, entry: Entry, units: bool, load_stats: bool) -> (u8, String) {
+    let on_one_thread = |opts| crate::Runtime::new(opts).expect("a runtime").run_main();
+    let alone = run_with(d, entry.clone(), units, load_stats, on_one_thread);
+    let ahead = run_with(d, entry, units, load_stats, crate::run);
+    assert_eq!(ahead, alone);
+    ahead
+}
+
+/// [`run`] with `run` on a new thread.
+fn run_with(
+    d: &Dir,
+    entry: Entry,
+    units: bool,
+    load_stats: bool,
+    run: impl FnOnce(RuntimeOptions) -> u8 + Send + 'static,
+) -> (u8, String) {
     let buf = Arc::new(Mutex::new(Vec::new()));
     let opts = RuntimeOptions {
         entry,
@@ -93,8 +146,10 @@ fn run(d: &Dir, entry: Entry, units: bool, load_stats: bool) -> (u8, String) {
         ..RuntimeOptions::default()
     };
     let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || tx.send(crate::run(opts)));
+    let thread = std::thread::Builder::new().stack_size(opts.stack_mib << 20);
+    let thread = thread.spawn(move || tx.send(run(opts)));
     let status = rx.recv_timeout(LIMIT).expect("the run ends in 60 s");
+    drop(thread);
     let out = String::from_utf8(buf.lock().expect("the output").clone()).expect("UTF-8");
     (status, out)
 }
@@ -477,6 +532,303 @@ fn a_host_unit_serves_its_own_text_only() {
             let mut unit = unit.into_inner();
             unit.header.engine_build_id = [0; 16];
             assert_eq!(unit, compile(one).into_inner(), "byte {at}");
+        }
+    }
+}
+
+/// Each unit of the start is opened by the thread that comes first, and once: the runtime gets it from
+/// the other thread, or gets nothing and opens it itself.
+#[test]
+fn the_units_of_the_start_are_opened_once() {
+    let compile = |text: &str| {
+        let module = text == wrap_source(false) || text == wrap_source(true);
+        if module {
+            ep9_frontend::compile(text, SourceOpts::module(), CompileOptions::default())
+        } else {
+            ep9_frontend::compile_script_with_completion(text, Strictness::Strict)
+        }
+        .expect("it compiles")
+    };
+    let texts = HostAhead::texts();
+    let units: Vec<HostUnit> = texts
+        .iter()
+        .map(|text| {
+            let mut unit = compile(text).into_inner();
+            unit.source = None;
+            HostUnit {
+                source_len: text.len(),
+                bytes: Box::leak(unit.to_bytes().into_boxed_slice()),
+            }
+        })
+        .collect();
+    let new = || HostAhead([const { Mutex::new(Slot::Free) }; 6]);
+    // (the entry is a file, with the port rule) -> the texts that are opened
+    for (file, serve_main, opened) in [
+        (true, false, [true, true, true, true, true, false]),
+        (true, true, [true, true, true, true, false, true]),
+        (false, true, [true, true, true, false, false, false]),
+    ] {
+        let ahead = new();
+        // The runtime comes first for the second text.
+        assert_eq!(ahead.take(texts[1]), None);
+        ahead.open(&units, file, serve_main);
+        for (i, text) in texts.into_iter().enumerate() {
+            // The text can be at another place.
+            let unit = ahead.take(&String::from(text));
+            let expected = (opened[i] && i != 1).then(|| unit_in(&units, text).expect("a unit"));
+            assert_eq!(unit, expected, "text {i}");
+            assert_eq!(ahead.take(text), None, "text {i}, the second time");
+        }
+        // A second runtime opens its own.
+        ahead.open(&units, file, serve_main);
+        assert!(texts.iter().all(|text| ahead.take(text).is_none()));
+    }
+    // A text with no unit, and one that no start needs.
+    let ahead = new();
+    ahead.open(&units[..1], true, false);
+    assert!(ahead.take(texts[0]).is_some());
+    assert_eq!(ahead.take(texts[2]), None);
+    assert_eq!(ahead.take("(() => 1)"), None);
+}
+
+/// The units of static imports are opened on the other thread, in the order of the loader, and each kind
+/// of answer is as with one thread: a diamond, a cycle, files with no unit or no entry in the index, a
+/// file that is CommonJS, a name that is no plain one, a module that is not there.
+#[test]
+fn the_units_of_the_static_imports_are_opened_ahead() {
+    let files = [
+        (
+            "main.mjs",
+            "import { b } from './lib/b.mjs';\nimport { a } from './a.mjs';\nimport c from './c.cjs';\n\
+             import { q } from './lib//q.mjs';\nimport j from './j.json' with { type: 'json' };\n\
+             import { x } from './lib/../x.mjs';\nimport { d } from './d.js';\n\
+             print(a, b, c.c, q, j.j, x, d);\n",
+        ),
+        (
+            "a.mjs",
+            "export { b as a } from './lib/b.mjs';\nimport './main.mjs';\n",
+        ),
+        (
+            "lib/b.mjs",
+            "import { n } from './n.mjs';\nexport const b = n + 1;\n",
+        ),
+        ("lib/n.mjs", "import '../a.mjs';\nexport const n = 1;\n"),
+        ("lib/q.mjs", "export const q = 'q';\n"),
+        ("c.cjs", "exports.c = 'c';\n"),
+        ("j.json", "{ \"j\": \"j\" }"),
+        ("x.mjs", "export const x = 'x';\n"),
+        ("d.js", "export const d = 'd';\n"),
+        (
+            "u/index",
+            "main.mjs unit\na.mjs stale\nlib/b.mjs unit\nlib/n.mjs native\nlib/q.mjs unit\n\
+             c.cjs unit\nx.mjs missing\n",
+        ),
+        (
+            "bad.mjs",
+            "import './a2.mjs';\nimport './no.mjs';\nimport './a.mjs';\n",
+        ),
+        ("a2.mjs", "print('never');\n"),
+        (
+            "throws.mjs",
+            "import './a2.mjs';\nimport './lib/q.mjs';\nthrow new Error('x');\n",
+        ),
+    ];
+    let d = Dir::new("ahead", &files);
+    let index = std::fs::read_to_string(d.0.join("u/index")).expect("the index");
+    let all = format!("{index}bad.mjs unit\na2.mjs unit\nthrows.mjs unit\n");
+    std::fs::write(d.0.join("u/index"), all).expect("written");
+
+    let (status, out) = run(&d, file("main.mjs"), true, true);
+    assert_eq!((status, program(&out).as_str()), (0, "2 2 c q j x d"));
+    assert_eq!(
+        units(&out),
+        [
+            "bytecode lib/n.mjs",
+            "load lib/b.mjs",
+            "load lib/q.mjs",
+            "load main.mjs",
+            "missing x.mjs",
+            "not-a-module c.cjs",
+            "stale a.mjs",
+        ]
+    );
+    // The other thread does its part: each unit is opened once, and the isolate thread opens only those
+    // that no plain name leads to.
+    opens(&d);
+    run_with(&d, file("main.mjs"), true, false, crate::run);
+    let [isolate, other] = opens(&d);
+    assert_eq!(isolate, ["lib/q.mjs", "x.mjs"]);
+    let in_order = ["main.mjs", "lib/b.mjs", "a.mjs", "c.cjs", "lib/n.mjs"];
+    assert_eq!(other, in_order);
+
+    let (status, out) = run(&d, file("bad.mjs"), true, true);
+    assert_eq!(status, 1);
+    assert!(out.contains("no.mjs") && !out.contains("never"), "{out}");
+    assert_eq!(units(&out), ["load a2.mjs", "load bad.mjs"]);
+    let (status, out) = run(&d, file("throws.mjs"), true, true);
+    assert_eq!(status, 1);
+    assert!(out.contains("never") && out.contains("Error: x"), "{out}");
+}
+
+/// The unit of a file whose text changed after the other thread opened it is not used, and each unit is
+/// given once.
+#[test]
+fn a_unit_opened_ahead_is_for_the_text_that_runs() {
+    let walk = Walk::default();
+    let mut next = VecDeque::new();
+    let paths = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+    let open = |name: &str, text: &str| Import::Open {
+        text: text.to_string(),
+        asked: Box::new(not_a_module(format!("{name} {text}"))),
+    };
+    let ask = |name: &str, text: &str| walk.opened(Path::new(name), text).map(|a| a.file);
+    // The isolate thread comes first for f.
+    assert_eq!(ask("f", "6"), None);
+    let imports = paths(&["a", "b", "c", "f", "b", "e"]);
+    walk.note("main".into(), Import::Gone, imports, &mut next);
+    assert_eq!(next, paths(&["a", "b", "c", "e"]));
+    let imports = paths(&["main", "c", "d"]);
+    walk.note("a".into(), open("a", "1"), imports, &mut next);
+    assert_eq!(next, paths(&["a", "b", "c", "e", "d"]));
+    walk.note("b".into(), open("b", "2"), Vec::new(), &mut next);
+    walk.note("c".into(), open("c", "3"), Vec::new(), &mut next);
+    assert_eq!(ask("c", "3").as_deref(), Some("c 3"));
+    assert_eq!(ask("b", "other"), None);
+    assert_eq!(ask("b", "2"), None);
+    // The isolate thread waits for a file that the other thread comes to, and only for that one.
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            std::thread::sleep(Duration::from_millis(20));
+            walk.note("e".into(), open("e", "5"), Vec::new(), &mut VecDeque::new());
+        });
+        assert_eq!(ask("e", "5").as_deref(), Some("e 5"));
+    });
+    assert_eq!(ask("no such file", ""), None);
+    // At the end nobody waits, and what nobody took is still there.
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            std::thread::sleep(Duration::from_millis(20));
+            drop(EndOfWalk(&walk));
+        });
+        assert_eq!(ask("d", "4"), None);
+    });
+    assert_eq!(ask("a", "1").as_deref(), Some("a 1"));
+    assert_eq!(ask("a", "1"), None);
+    assert!(lock(&walk.files).by_path.is_empty());
+}
+
+/// [`FileWork::run`] for `main.mjs` of `d` on a second thread, and what the runtime gets from it. The
+/// thread gives whether it opened the units of the runtime too.
+fn work(d: &Dir) -> (Ahead, std::thread::JoinHandle<bool>) {
+    let (runtime, ahead) = mpsc::sync_channel(1);
+    let work = FileWork {
+        units: UnitFolder {
+            dir: d.0.join("u"),
+            open,
+        },
+        entry: Some(d.0.join("main.mjs")),
+        runtime,
+    };
+    let thread = std::thread::spawn(move || {
+        let mut host = false;
+        work.run(|| host = true);
+        host
+    });
+    (ahead.recv_timeout(LIMIT).expect("an answer"), thread)
+}
+
+/// While the other thread opens a big unit, the isolate thread waits for no file that has no unit or that
+/// the other thread does not know: that file can have the error that ends the run.
+#[test]
+fn a_file_with_no_unit_does_not_wait_for_the_others() {
+    let main = "import './none.mjs';\nimport './big.mjs';\nimport './last.mjs';\nimport 'name';\n";
+    let d = Dir::new(
+        "wait",
+        &[
+            ("main.mjs", main),
+            ("none.mjs", "let let = 1;\n"),
+            ("big.mjs", "export {};\n"),
+            ("last.mjs", "export {};\n"),
+            ("u/index", "main.mjs unit\nbig.mjs slow\nlast.mjs unit\n"),
+        ],
+    );
+    let (ahead, thread) = work(&d);
+    let root = real_path(&d.0).expect("the folder");
+    let ask = |name: &str, text: &str| ahead.walk.opened(&root.join(name), text);
+    assert!(ahead.entry.as_ref().is_some_and(|e| e.asked.is_some()));
+    assert!(ask("none.mjs", "let let = 1;\n").is_none());
+    assert!(ask("name.mjs", "").is_none());
+    // Now the big unit may end.
+    std::fs::write(d.0.join("big.go"), "").expect("written");
+    assert!(ask("big.mjs", "export {};\n").is_some());
+    assert!(ask("last.mjs", "export {};\n").is_some());
+    thread.join().expect("the other thread");
+    // The loader never asks for a link, so its file is not read ahead.
+    #[cfg(unix)]
+    {
+        let link = d.0.join("link.mjs");
+        std::os::unix::fs::symlink(d.0.join("last.mjs"), &link).expect("a link");
+        assert!(read_text(&link).is_none() && read_text(&d.0.join("last.mjs")).is_some());
+    }
+}
+
+/// The other thread opens the units of the runtime first, but not before a program of many files or a big
+/// one. An entry with no text has no size.
+#[test]
+fn the_units_of_the_runtime_come_first_for_a_small_program() {
+    let long = " ".repeat(SMALL_ENTRY + 1);
+    for (name, files, main, first) in [
+        ("few", FEW_FILES, &long[1..], true),
+        ("many", FEW_FILES + 1, "", false),
+        ("long", 1, &long, false),
+    ] {
+        let index = "main.mjs unit\n".repeat(files);
+        let d = Dir::new(name, &[("main.mjs", main), ("u/index", &index)]);
+        let (ahead, thread) = work(&d);
+        assert!(ahead.entry.is_some_and(|e| e.asked.is_some()), "{name}");
+        assert_eq!(thread.join().expect("the other thread"), first, "{name}");
+    }
+    let d = Dir::new("no-text", &[("u/index", "")]);
+    std::fs::write(d.0.join("main.mjs"), b"\xff").expect("written");
+    let (ahead, thread) = work(&d);
+    assert!(ahead.entry.is_some_and(|e| e.text.is_err()));
+    assert!(thread.join().expect("the other thread"));
+}
+
+/// An entry whose text comes only once: a pipe, and on macOS each file that was opened before the run
+/// (`/dev/fd/N` goes on at the place of that handle). With and without a unit folder that opens, the
+/// program runs or its error comes.
+#[cfg(unix)]
+#[test]
+fn an_entry_is_read_once() {
+    use std::io::Write as _;
+    use std::os::fd::{AsRawFd as _, OwnedFd};
+    let with_folder = Dir::new("once", &[("u/index", "main.mjs unit\n"), ("main.mjs", "")]);
+    let with_none = Dir::new("once-none", &[]);
+    let texts: [(&[u8], u8, &str); 3] = [
+        (b"print('one');", 0, "one"),
+        (b"throw new Error('x');", 1, "Uncaught Error: x"),
+        (b"\xff", 2, "not valid UTF-8"),
+    ];
+    for d in [&with_folder, &with_none] {
+        for (text, status, want) in texts {
+            for pipe in [true, false] {
+                let entry: OwnedFd = if pipe {
+                    let (reader, mut writer) = std::io::pipe().expect("a pipe");
+                    writer.write_all(text).expect("written");
+                    reader.into()
+                } else {
+                    let path = d.0.join("main.mjs");
+                    std::fs::write(&path, text).expect("written");
+                    std::fs::File::open(&path).expect("opened").into()
+                };
+                let path = format!("/dev/fd/{}", entry.as_raw_fd());
+                let entry = Entry::Module(path.into());
+                let (got, out) = run_with(d, entry, true, false, crate::run);
+                assert_eq!(got, status, "pipe {pipe}: {out}");
+                let times = program(&out).matches(want).count();
+                assert_eq!(times, 1, "pipe {pipe}: {out}");
+            }
         }
     }
 }
