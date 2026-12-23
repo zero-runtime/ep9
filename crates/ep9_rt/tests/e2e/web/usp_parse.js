@@ -1,8 +1,9 @@
 // URLSearchParams parsing (map M4 W7 piece P4a USP): node's application/x-www-form-urlencoded
-// parser (a leading '?', empty pairs, '+', %XX, a bad %), the path where decodeURIComponent
-// throws (node's unescapeBuffer: the bytes, then UTF-8 with one U+FFFD per maximal subpart; a
-// code unit above 0xFF keeps its low 8 bits there, as in node), lone surrogates, and the
-// constructor's other inputs (a sequence of pairs, a record, another URLSearchParams).
+// parser (a leading '?', empty pairs, '+', %XX, a bad %), the path where node's
+// decodeURIComponent throws (the bytes, then UTF-8 with one U+FFFD per maximal subpart), lone
+// surrogates, and the constructor's other inputs (a sequence of pairs, a record, another
+// URLSearchParams). A bad %XX next to a raw character that is not ASCII is not here: node loses
+// that character, ep9 keeps it as the URL Standard does (web/url_params/tests.rs).
 const j = (sp) => JSON.stringify([...sp]);
 const esc = (s) => s.replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
 const row = (input) => print(esc(JSON.stringify(input)), '->', esc(j(new URLSearchParams(input))));
@@ -23,7 +24,7 @@ for (const s of ['a=%FF', 'a=%C3', 'a=%C3%28', 'a=%E2%82', 'a=%E2%82%28', 'a=%F0
 
 print('-- a bad %XX and a good one (the bytes path)');
 for (const s of ['a=%zz%41', 'a=%41%zz', 'a=%G0%C3%A9', 'a=x%y%41z', 'a=%C3%A9%', 'a=%C3%A9%2', 'a=%%C3%A9',
-  'a=é%zz%41', 'a=中%zz%41', 'a=ÿ%zz%41', 'a=Ā%zz%41', 'a=\u{1F600}%zz%41', 'a=%E2%82%zz%AC']) row(s);
+  'a=%E2%82%zz%AC']) row(s);
 
 print('-- lone surrogates');
 for (const s of ['\uD800', 'a=\uDC00', '😀=\uDE00\uD83D', 'a\uD800b=c', '%ED%A0%BD%ED%B8%80']) row(s);

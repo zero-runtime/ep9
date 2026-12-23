@@ -7,7 +7,7 @@
 //!   its ASCII text (0 allocations, node's `reuse_input`); the Latin-1 and UTF-16 paths (a lone
 //!   surrogate becomes U+FFFD, as node's `Utf8Value`); undefined for a bad input or a bad base,
 //!   with the holder left as it was.
-//! - `can_parse_*`: with and without a base, on each string path.
+//! - `can_parse_*`: `URL.canParse`, with and without a base, on each string path; the kept base.
 //! - `update_*`: each of the 10 actions; `false` for a refused value and for an href that does
 //!   not parse; a `TypeError` for an action outside 0..9.
 //! - `scratch_*`: a huge input does not keep its scratch memory.
@@ -18,7 +18,7 @@
 //! - `domain_*`: `n.domainToASCII` and `n.domainToUnicode` (node's hostname setter on `ws://x`).
 //! - `origin_*`: `n.getOrigin`.
 //! - `node_url_*`: the `node:url` object of the record, and a broken record.
-//! - R39 ticket A-1: the host object keeps its 13 functions in both builds; the default build
+//! - R39 ticket A-1: the host object keeps its 18 functions in both builds; the default build
 //!   has no global `ep9UrlBench`; with the cargo feature `url-bench`, `mod bench` tests its 4
 //!   steps (`bench.rs`) against `n.parse`.
 //! - R39 ticket A-3 P0: the 9 numbers on each holder form (the Set of each index in order with
@@ -36,8 +36,8 @@ use std::sync::{Arc, Mutex};
 use ep9_vm::{Cx, JsObject, JsResult, Local};
 
 use super::{
-    FileUrl, NODE_URL, PATH_ESCAPES, SCRATCH, SCRATCH_KEEP, encode_path_chars, host_object,
-    is_uncloneable, make_node_url, path_to_file_url,
+    BASE_KEEP, FileUrl, LAST_BASE, NODE_URL, PATH_ESCAPES, SCRATCH, SCRATCH_KEEP,
+    encode_path_chars, host_object, is_uncloneable, make_node_url, path_to_file_url,
 };
 use crate::options::{RuntimeOptions, Stdio};
 use crate::runtime::Runtime;
@@ -250,6 +250,8 @@ fn parse_failure_gives_undefined_and_keeps_the_holder() {
 #[test]
 fn can_parse_with_and_without_a_base() {
     with_n(|cx, _k, n| {
+        let missing = eval(cx, "() => { throw new RangeError('missing') }")?;
+        let can_parse = call_n(cx, n, "canParseMethod", &[missing])?;
         let cases: [(&str, Option<&str>, bool); 7] = [
             ("https://example.com", None, true),
             ("/a", None, false),
@@ -264,9 +266,9 @@ fn can_parse_with_and_without_a_base() {
             let r = match base {
                 Some(b) => {
                     let b = s(cx, b)?;
-                    call_n(cx, n, "canParse", &[i, b])?
+                    cx.call(can_parse, Local::undefined(), &[i, b])?
                 }
-                None => call_n(cx, n, "canParse", &[i])?,
+                None => cx.call(can_parse, Local::undefined(), &[i])?,
             };
             assert!(
                 r.is_same_bits(&Local::boolean(want)),
@@ -279,8 +281,60 @@ fn can_parse_with_and_without_a_base() {
             .chain([0xDC00])
             .collect::<Vec<u16>>();
         let i: Local<'_> = cx.new_string_utf16(&units)?.into();
-        let r = call_n(cx, n, "canParse", &[i])?;
+        let r = cx.call(can_parse, Local::undefined(), &[i])?;
         assert!(r.is_same_bits(&Local::boolean(true)));
+        // ToString of both arguments, the URL first; an undefined base is none.
+        let r = eval(
+            cx,
+            "(f) => { const log = []; const o = (s) => ({ toString() { log.push(s); return s; } }); \
+             const threw = (g) => { try { return g(); } catch (e) { return e.message; } }; \
+             return [f(o('/a'), o('http://h/')), f(o('http://h/'), undefined), f('http://h/', null), \
+             f(1), f('1', 'http://h/'), log.join(), threw(() => f()), threw(() => f('/a', Symbol())), \
+             f.name, f.length, 'prototype' in f].join(' | '); }",
+        )?;
+        let r = cx.call(r, Local::undefined(), &[can_parse])?;
+        assert_eq!(
+            text(cx, r)?,
+            "true | true | false | false | true | /a,http://h/,http://h/ | missing | \
+             Cannot convert a Symbol value to a string | canParse | 1 | false"
+        );
+        // The function needs its thrower.
+        let f = cx.get(n, "canParseMethod")?;
+        let r = cx.call(f, Local::undefined(), &[]);
+        assert!(threw(cx, r)?);
+        Ok(())
+    });
+}
+
+/// The URL of the last base stays for the next parse (`with_base`): the results do not depend on what
+/// it holds, a base that does not parse leaves it, and a long base is not kept.
+#[test]
+fn the_kept_base_changes_no_result() {
+    with_n(|cx, _k, n| {
+        let out = holder(cx)?;
+        let long = format!("http://long/{}/", "x".repeat(BASE_KEEP));
+        let kept = || LAST_BASE.with(|c| String::from_utf8_lossy(&c.borrow().text).into_owned());
+        let rows: [(&str, Option<&str>, &str); 8] = [
+            ("http://a/b/c", Some("http://a/b/d"), "http://a/b/c"),
+            ("http://a/b/c?q", Some("http://a/b/d"), "http://a/b/c?q"),
+            ("bad", None, "http://a/b/c?q"),
+            ("http://a/b/c?q", Some("http://a/b/d"), "http://a/b/c?q"),
+            (&long, Some(&format!("{long}d")), "http://a/b/c?q"),
+            ("http://\u{e9}/", Some("http://xn--9ca/d"), "http://\u{e9}/"),
+            // A base with an opaque path parses, and "d" has no meaning against it.
+            ("mailto:x", None, "mailto:x"),
+            ("http://a/b/c", Some("http://a/b/d"), "http://a/b/c"),
+        ];
+        for (base, want, after) in rows {
+            let input = s(cx, "d")?;
+            let b = s(cx, base)?;
+            let r = call_n(cx, n, "parse", &[input, b, out.into()])?;
+            match want {
+                Some(want) => assert_eq!(text(cx, r)?, want, "{base}"),
+                None => assert!(r.is_undefined(), "{base}"),
+            }
+            assert_eq!(kept(), after, "after {base}");
+        }
         Ok(())
     });
 }
@@ -665,16 +719,17 @@ fn node_url_object_and_a_broken_record() {
 }
 
 #[test]
-fn the_host_object_has_its_13_functions_and_platform() {
+fn the_host_object_has_its_18_functions_and_platform() {
     // The URL table does not change with the url-bench feature (R39 ticket A-1): the host object
-    // `n` of lib/url.js has the 13 functions of `TABLE` and `platform`, in both builds.
+    // `n` of lib/url.js has the 18 functions of `TABLE` and `platform`, in both builds.
     with_n(|cx, _k, n| {
         let names = eval(cx, "(o) => Object.getOwnPropertyNames(o).sort().join()")?;
         let names = cx.call(names, Local::undefined(), &[n.into()])?;
         assert_eq!(
             text(cx, names)?,
-            "canParse,domainToASCII,domainToUnicode,getOrigin,inspect,parse,parseParams,\
-             pathToFileURL,platform,resolvePosix,resolveWin32,slice,toUSVString,update"
+            "canParseMethod,copyList,domainToASCII,domainToUnicode,getOrigin,inspect,listOf,\
+             paramsMethods,parse,parseParams,pathToFileURL,plainParams,platform,\
+             resolvePosix,resolveWin32,serializeParams,slice,toUSVString,update"
         );
         Ok(())
     });

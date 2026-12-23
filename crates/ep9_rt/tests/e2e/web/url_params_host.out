@@ -1,0 +1,327 @@
+-- values that are no strings
+1 2 [["1","y"],["x","1"]] 1=y&x=1 y true true ["y"]
+1 [["1","y"]] 1=y
+0 2 [["0","y"],["x","0"]] 0=y&x=0 y true true ["y"]
+1 [["0","y"]] 0=y
+1.5 2 [["1.5","y"],["x","1.5"]] 1.5=y&x=1.5 y true true ["y"]
+1 [["1.5","y"]] 1.5=y
+true 2 [["true","y"],["x","true"]] true=y&x=true y true true ["y"]
+1 [["true","y"]] true=y
+null 2 [["null","y"],["x","null"]] null=y&x=null y true true ["y"]
+1 [["null","y"]] null=y
+undefined 2 [["undefined","y"],["x","undefined"]] undefined=y&x=undefined y true true ["y"]
+1 [["undefined","y"]] undefined=y
+10 2 [["10","y"],["x","10"]] 10=y&x=10 y true true ["y"]
+1 [["10","y"]] 10=y
+order | a,1,b,2,a,1,a,b,a,1 1 [["b","2"]] b=2
+an argument that changes the list | 3 2 [["b","2"],["c","3"]] b=2&c=3
+symbol | TypeError undefined Cannot convert a Symbol value to a string
+has(name, undefined) | true,false
+delete(name, undefined) | 0 [] 
+results | undefined,undefined,undefined,undefined,undefined
+extra arguments | 2 [["a","1"],["b","2"]] a=1&b=2
+long names | v,w,false
+a rope as a name | true,221
+-- many pairs
+29 [["k0","0"],["k1","1"],["k2","2"],["k3","one"],["k4","4"],["k6","6"],["k0","7"],["k1","8"],["k2","9"],["k4","11"],["k0","14"],["k1","15"],["k2","16"],["k4","18"],["k6","20"],["k0","21"],["k1","22"],["k2","23"],["k4","25"],["k6","27"],["k0","28"],["k1","29"],["k2","30"],["k4","32"],["k6","34"],["k0","35"],["k1","36"],["k2","37"],["k4","39"]] k0=0&k1=1&k2=2&k3=one&k4=4&k6=6&k0=7&k1=8&k2=9&k4=11&k0=14&k1=15&k2=16&k4=18&k6=20&k0=21&k1=22&k2=23&k4=25&k6=27&k0=28&k1=29&k2=30&k4=32&k6=34&k0=35&k1=36&k2=37&k4=39
+["6","20","27","34"] false true one
+29 [["k0","0"],["k0","7"],["k0","14"],["k0","21"],["k0","28"],["k0","35"],["k1","1"],["k1","8"],["k1","15"],["k1","22"],["k1","29"],["k1","36"],["k2","2"],["k2","9"],["k2","16"],["k2","23"],["k2","30"],["k2","37"],["k3","one"],["k4","4"],["k4","11"],["k4","18"],["k4","25"],["k4","32"],["k4","39"],["k6","6"],["k6","20"],["k6","27"],["k6","34"]] k0=0&k0=7&k0=14&k0=21&k0=28&k0=35&k1=1&k1=8&k1=15&k1=22&k1=29&k1=36&k2=2&k2=9&k2=16&k2=23&k2=30&k2=37&k3=one&k4=4&k4=11&k4=18&k4=25&k4=32&k4=39&k6=6&k6=20&k6=27&k6=34
+sort 0 true
+sort 1 true
+sort 2 true
+sort 49 true
+sort 50 true
+sort 51 true
+sort 200 true
+sort by code units [["","5"],["z","4"],["é","3"],["😀","1"],["😀","0"],["～","2"]]
+-- iteration while the list changes
+forEach append | a1true,b2true,x11true,x22true,x31true
+forEach delete | a,c 2 [["b","2"],["d","4"]] b=2&d=4
+forEach new list | a,y,z
+forEach this | true
+forEach no this | undefined
+forEach throws | RangeError undefined a
+iterator | a1,b2,n11,n22,n31
+iterator new list | y,z
+iterator kinds | [{"value":"a","done":false},{"value":"b","done":false},{"done":true},{"done":true}] [{"value":"1","done":false},{"value":"2","done":false},{"done":true},{"done":true}] [{"value":["a","1"],"done":false},{"value":["b","2"],"done":false},{"done":true},{"done":true}]
+-- an index accessor on a prototype
+Array.prototype 1 19 record:2 a=G&G;pairs:2 a=G&G;append:2 a=G&G d true false;set:2 a=G&G;delete:2 a=G&G;sort:2 a=G&G;forEach:aGcd;getAll:3;link:http://h/?a=G&G&e=f#x;
+Array.prototype 2 12 record:2 a=b&G=d;pairs:2 a=b&G=d;append:2 a=b&G=d null true true;set:2 a=x&G=d;delete:3 a=b&G=d&G;sort:2 G=b&G=d;forEach:abGd;getAll:2;link:http://h/?a=b&G=d&G#x;
+Object.prototype 1 19 record:2 a=G&G;pairs:2 a=G&G;append:2 a=G&G d true false;set:2 a=G&G;delete:2 a=G&G;sort:2 a=G&G;forEach:aGcd;getAll:3;link:http://h/?a=G&G&e=f#x;
+Object.prototype 2 12 record:2 a=b&G=d;pairs:2 a=b&G=d;append:2 a=b&G=d null true true;set:2 a=x&G=d;delete:3 a=b&G=d&G;sort:2 G=b&G=d;forEach:abGd;getAll:2;link:http://h/?a=b&G=d&G#x;
+accessor in the callback | a1,b2,c3,G4
+append with a setter at 2 of Array.prototype that reads the text | a=1 a=1,a=1&G=2 a=1 2 a=1&G=2 a=1&G=2 http://h/?a=1&G=2#x
+append with a setter at 3 of Array.prototype that reads the text | RangeError undefined Invalid array length
+set with a setter at 2 of Array.prototype that reads the text | a=1 a=1,a=1&G=2 a=1 2 a=1&G=2 a=1&G=2 http://h/?a=1&G=2#x
+set with a setter at 3 of Array.prototype that reads the text | RangeError undefined Invalid array length
+getAll with a setter of Array.prototype that calls delete | 1,1,,, 1 [["b","0"]] b=0
+getAll with a setter of Array.prototype that calls append | 1,3,2,3, 5 [["a","1"],["b","0"],["a","2"],["a","3"],["a","4"]] a=1&b=0&a=2&a=3&a=4
+getAll with a setter of Array.prototype that calls set | 1,1,,, 2 [["a","x"],["b","0"]] a=x&b=0
+getAll with a setter of Array.prototype that calls sort | 1,3,2,3, 4 [["a","1"],["a","2"],["a","3"],["b","0"]] a=1&a=2&a=3&b=0
+getAll with a setter of Array.prototype that calls delete and append | 1,4,2,3,4 4 [["a","1"],["a","2"],["a","3"],["a","4"]] a=1&a=2&a=3&a=4
+append with a setter at 2 of Object.prototype that reads the text | a=1 a=1,a=1&G=2 a=1 2 a=1&G=2 a=1&G=2 http://h/?a=1&G=2#x
+append with a setter at 3 of Object.prototype that reads the text | RangeError undefined Invalid array length
+set with a setter at 2 of Object.prototype that reads the text | a=1 a=1,a=1&G=2 a=1 2 a=1&G=2 a=1&G=2 http://h/?a=1&G=2#x
+set with a setter at 3 of Object.prototype that reads the text | RangeError undefined Invalid array length
+getAll with a setter of Object.prototype that calls delete | 1,1,,, 1 [["b","0"]] b=0
+getAll with a setter of Object.prototype that calls append | 1,3,2,3, 5 [["a","1"],["b","0"],["a","2"],["a","3"],["a","4"]] a=1&b=0&a=2&a=3&a=4
+getAll with a setter of Object.prototype that calls set | 1,1,,, 2 [["a","x"],["b","0"]] a=x&b=0
+getAll with a setter of Object.prototype that calls sort | 1,3,2,3, 4 [["a","1"],["a","2"],["a","3"],["b","0"]] a=1&a=2&a=3&b=0
+getAll with a setter of Object.prototype that calls delete and append | 1,4,2,3,4 4 [["a","1"],["a","2"],["a","3"],["a","4"]] a=1&a=2&a=3&a=4
+sort of a list with a hole, undefined | TypeError Cannot read properties of undefined (reading 'length') - 3 undefined http://h/#x - 
+sort of a list with a hole, getter | no error length,length 3 object http://h/?a=&b=1&c=#x - ?a=&b=1&c=
+-- the record form
+empty | 0 [] 
+plain | 5 [["a","1"],["b c","d&e"],["f","null"],["g","undefined"],["h","false"]] a=1&b+c=d%26e&f=null&g=undefined&h=false
+index keys first | 4 [["1","y"],["2","x"],["b","1"],["a","2"]] 1=y&2=x&b=1&a=2
+not enumerable | 2 [["a","1"],["b","2"]] a=1&b=2
+getter | 2 [["a","1"],["b","2"]] a=1&b=2
+inherited | 1 [["b","2"]] b=2
+null prototype | 1 [["a","1"]] a=1
+class | 1 [["a","1"]] a=1
+function | 1 [["a","1"]] a=1
+same USVString | 2 [["�","4"],["a","2"]] %EF%BF%BD=4&a=2
+70 fields | 70 [["k0","0"],["k1","1"],["k2","2"],["k3","3"],["k4","4"],["k5","5"],["k6","6"],["k7","7"],["k8","8"],["k9","9"],["k10","10"],["k11","11"],["k12","12"],["k13","13"],["k14","14"],["k15","15"],["k16","16"],["k17","17"],["k18","18"],["k19","19"],["k20","20"],["k21","21"],["k22","22"],["k23","23"],["k24","24"],["k25","25"],["k26","26"],["k27","27"],["k28","28"],["k29","29"],["k30","30"],["k31","31"],["k32","32"],["k33","33"],["k34","34"],["k35","35"],["k36","36"],["k37","37"],["k38","38"],["k39","39"],["k40","40"],["k41","41"],["k42","42"],["k43","43"],["k44","44"],["k45","45"],["k46","46"],["k47","47"],["k48","48"],["k49","49"],["k50","50"],["k51","51"],["k52","52"],["k53","53"],["k54","54"],["k55","55"],["k56","56"],["k57","57"],["k58","58"],["k59","59"],["k60","60"],["k61","61"],["k62","62"],["k63","63"],["k64","64"],["k65","65"],["k66","66"],["k67","67"],["k68","68"],["k69","69"]] k0=0&k1=1&k2=2&k3=3&k4=4&k5=5&k6=6&k7=7&k8=8&k9=9&k10=10&k11=11&k12=12&k13=13&k14=14&k15=15&k16=16&k17=17&k18=18&k19=19&k20=20&k21=21&k22=22&k23=23&k24=24&k25=25&k26=26&k27=27&k28=28&k29=29&k30=30&k31=31&k32=32&k33=33&k34=34&k35=35&k36=36&k37=37&k38=38&k39=39&k40=40&k41=41&k42=42&k43=43&k44=44&k45=45&k46=46&k47=47&k48=48&k49=49&k50=50&k51=51&k52=52&k53=53&k54=54&k55=55&k56=56&k57=57&k58=58&k59=59&k60=60&k61=61&k62=62&k63=63&k64=64&k65=65&k66=66&k67=67&k68=68&k69=69
+symbol key | TypeError undefined Cannot convert a Symbol value to a string
+symbol key, not enumerable | 1 [["a","1"]] a=1
+symbol value | TypeError undefined Cannot convert a Symbol value to a string
+iterator null | TypeError undefined Cannot convert a Symbol value to a string
+order | a,1,get b,2,3 3 [["a","1"],["b","2"],["c","3"]] a=1&b=2&c=3
+a value that changes the record | 2 [["a","1"],["c","new"]] a=1&c=new
+proxy | get Symbol(Symbol.iterator),ownKeys,gopd a,get a,gopd b,get b 2 [["a","1"],["b","2"]] a=1&b=2
+-- the sequence form
+empty | 0 [] 
+entries | 2 [["a","1"],["b","x y"]] a=1&b=x+y
+Map | 2 [["a","1"],["b","2"]] a=1&b=2
+numbers | 2 [["1","2"],["3.5","4"]] 1=2&3.5=4
+nested | 2 [["a","1,2"],["b,c","null"]] a=1%2C2&b%2Cc=null
+mixed | 2 [["a","b"],["c","d"]] a=b&c=d
+hole | TypeError ERR_INVALID_TUPLE Each query pair must be an iterable [name, value] tuple
+hole in a pair | 1 [["a","undefined"]] a=undefined
+3 items | TypeError ERR_INVALID_TUPLE Each query pair must be an iterable [name, value] tuple
+a string | TypeError ERR_INVALID_TUPLE Each query pair must be an iterable [name, value] tuple
+typed array | 1 [["1","2"]] 1=2
+subclass | 2 [["a","b"],["c","d"]] a=b&c=d
+own iterator | 1 [["x","y"]] x=y
+own iterator getter | get,get 1 [["a","b"]] a=b
+patched next | 3 a=b&c=d
+patched values | values a=b&c=d
+a pair that changes the list | 3 [["k","v"],["new","2"],["late","1"]] k=v&new=2&late=1
+a subclass that fills itself first | 2 early=1&a=1 2 early=1&b=2
+a new.target with a proxy as its prototype |  -; a=1 -; a=1 get Symbol(Symbol.iterator); a=1 get Symbol(Symbol.iterator); a=1 get Symbol(Symbol.iterator)
+a new.target with a trap that throws | a=1
+a new.target with an iterator of its own | a=1,a=1,a=1
+-- a copy
+copy | a=1&b=2 a=1&b=2&c=3
+copy of 0 pairs | 0,0,,false
+copy of 1 pairs | 1,4,0,false
+copy of 32 pairs | 32,203,31,false
+copy of 33 pairs | 33,210,32,false
+copy of 80 pairs | 80,539,79,false
+copy to and from a subclass | it,it,it,it,it a=1&b=2,c=3,a=1&b=2,d=4
+copy with a species | species a=1
+copy with a constructor | a=1
+an object with the prototype | TypeError ERR_INVALID_THIS Value of "this" must be of type URLSearchParams
+an iterator of Object.prototype | from=object,a=1
+an iterator getter of the class | get,get,get,get a=1,b=1,c=1
+copy of a changed iterator | x=y
+-- the link to the URL
+http://h/p?a=1#x append | /p #x h http:   | http://h/p?a=1&b=3+4#x ?a=1&b=3+4 /p #x h 2
+http://h/p?a=1#x set | /p #x h http:   | http://h/p?a=2#x ?a=2 /p #x h 1
+http://h/p?a=1#x delete | /p #x h http:   | http://h/p#x  /p #x h 0
+http://h/p?a=1#x sort | /p #x h http:   | http://h/p?a=1#x ?a=1 /p #x h 1
+http://h/p?a=1#x delete all, append | /p #x h http:   | http://h/p?c=1#x ?c=1 /p #x h 1
+http://h/p?a=1#x twice | /p #x h http:   | http://h/p?a=1&b=1&b=2#x ?a=1&b=1&b=2 /p #x h 3
+http://h/p?a=1#x append, delete all | /p #x h http:   | http://h/p#x  /p #x h 0
+http://h/p?a=1#x no match | /p #x h http:   | http://h/p?a=1#x ?a=1 /p #x h 1
+http://h/p append | /p  h http:   | http://h/p?b=3+4 ?b=3+4 /p  h 1
+http://h/p set | /p  h http:   | http://h/p?a=2 ?a=2 /p  h 1
+http://h/p delete | /p  h http:   | http://h/p  /p  h 0
+http://h/p sort | /p  h http:   | http://h/p  /p  h 0
+http://h/p delete all, append | /p  h http:   | http://h/p?c=1 ?c=1 /p  h 1
+http://h/p twice | /p  h http:   | http://h/p?b=1&b=2 ?b=1&b=2 /p  h 2
+http://h/p append, delete all | /p  h http:   | http://h/p  /p  h 0
+http://h/p no match | /p  h http:   | http://h/p  /p  h 0
+http://h/p? append | /p  h http:   | http://h/p?b=3+4 ?b=3+4 /p  h 1
+http://h/p? set | /p  h http:   | http://h/p?a=2 ?a=2 /p  h 1
+http://h/p? delete | /p  h http:   | http://h/p  /p  h 0
+http://h/p? sort | /p  h http:   | http://h/p  /p  h 0
+http://h/p? delete all, append | /p  h http:   | http://h/p?c=1 ?c=1 /p  h 1
+http://h/p? twice | /p  h http:   | http://h/p?b=1&b=2 ?b=1&b=2 /p  h 2
+http://h/p? append, delete all | /p  h http:   | http://h/p  /p  h 0
+http://h/p? no match | /p  h http:   | http://h/p  /p  h 0
+http://h/p?#x append | /p #x h http:   | http://h/p?b=3+4#x ?b=3+4 /p #x h 1
+http://h/p?#x set | /p #x h http:   | http://h/p?a=2#x ?a=2 /p #x h 1
+http://h/p?#x delete | /p #x h http:   | http://h/p#x  /p #x h 0
+http://h/p?#x sort | /p #x h http:   | http://h/p#x  /p #x h 0
+http://h/p?#x delete all, append | /p #x h http:   | http://h/p?c=1#x ?c=1 /p #x h 1
+http://h/p?#x twice | /p #x h http:   | http://h/p?b=1&b=2#x ?b=1&b=2 /p #x h 2
+http://h/p?#x append, delete all | /p #x h http:   | http://h/p#x  /p #x h 0
+http://h/p?#x no match | /p #x h http:   | http://h/p#x  /p #x h 0
+data:x  ?a=1#h append | x %20 #h  data:   | data:x %20?a=1&b=3+4#h ?a=1&b=3+4 x %20 #h  2
+data:x  ?a=1#h set | x %20 #h  data:   | data:x %20?a=2#h ?a=2 x %20 #h  1
+data:x  ?a=1#h delete | x %20 #h  data:   | data:x %20#h  x %20 #h  0
+data:x  ?a=1#h sort | x %20 #h  data:   | data:x %20?a=1#h ?a=1 x %20 #h  1
+data:x  ?a=1#h delete all, append | x %20 #h  data:   | data:x %20?c=1#h ?c=1 x %20 #h  1
+data:x  ?a=1#h twice | x %20 #h  data:   | data:x %20?a=1&b=1&b=2#h ?a=1&b=1&b=2 x %20 #h  3
+data:x  ?a=1#h append, delete all | x %20 #h  data:   | data:x %20#h  x %20 #h  0
+data:x  ?a=1#h no match | x %20 #h  data:   | data:x %20?a=1#h ?a=1 x %20 #h  1
+data:x  ?a=1 append | x %20   data:   | data:x %20?a=1&b=3+4 ?a=1&b=3+4 x %20   2
+data:x  ?a=1 set | x %20   data:   | data:x %20?a=2 ?a=2 x %20   1
+data:x  ?a=1 delete | x %20   data:   | data:x %20  x %20   0
+data:x  ?a=1 sort | x %20   data:   | data:x %20?a=1 ?a=1 x %20   1
+data:x  ?a=1 delete all, append | x %20   data:   | data:x %20?c=1 ?c=1 x %20   1
+data:x  ?a=1 twice | x %20   data:   | data:x %20?a=1&b=1&b=2 ?a=1&b=1&b=2 x %20   3
+data:x  ?a=1 append, delete all | x %20   data:   | data:x %20  x %20   0
+data:x  ?a=1 no match | x %20   data:   | data:x %20?a=1 ?a=1 x %20   1
+data:x   append | x   data:   | data:x?b=3+4 ?b=3+4 x   1
+data:x   set | x   data:   | data:x?a=2 ?a=2 x   1
+data:x   delete | x   data:   | data:x  x   0
+data:x   sort | x   data:   | data:x  x   0
+data:x   delete all, append | x   data:   | data:x?c=1 ?c=1 x   1
+data:x   twice | x   data:   | data:x?b=1&b=2 ?b=1&b=2 x   2
+data:x   append, delete all | x   data:   | data:x  x   0
+data:x   no match | x   data:   | data:x  x   0
+mailto:x@y?a=1 append | x@y   mailto:   | mailto:x@y?a=1&b=3+4 ?a=1&b=3+4 x@y   2
+mailto:x@y?a=1 set | x@y   mailto:   | mailto:x@y?a=2 ?a=2 x@y   1
+mailto:x@y?a=1 delete | x@y   mailto:   | mailto:x@y  x@y   0
+mailto:x@y?a=1 sort | x@y   mailto:   | mailto:x@y?a=1 ?a=1 x@y   1
+mailto:x@y?a=1 delete all, append | x@y   mailto:   | mailto:x@y?c=1 ?c=1 x@y   1
+mailto:x@y?a=1 twice | x@y   mailto:   | mailto:x@y?a=1&b=1&b=2 ?a=1&b=1&b=2 x@y   3
+mailto:x@y?a=1 append, delete all | x@y   mailto:   | mailto:x@y  x@y   0
+mailto:x@y?a=1 no match | x@y   mailto:   | mailto:x@y?a=1 ?a=1 x@y   1
+web+demo:/.//p?a=1 append | //p   web+demo:   | web+demo:/.//p?a=1&b=3+4 ?a=1&b=3+4 //p   2
+web+demo:/.//p?a=1 set | //p   web+demo:   | web+demo:/.//p?a=2 ?a=2 //p   1
+web+demo:/.//p?a=1 delete | //p   web+demo:   | web+demo:/.//p  //p   0
+web+demo:/.//p?a=1 sort | //p   web+demo:   | web+demo:/.//p?a=1 ?a=1 //p   1
+web+demo:/.//p?a=1 delete all, append | //p   web+demo:   | web+demo:/.//p?c=1 ?c=1 //p   1
+web+demo:/.//p?a=1 twice | //p   web+demo:   | web+demo:/.//p?a=1&b=1&b=2 ?a=1&b=1&b=2 //p   3
+web+demo:/.//p?a=1 append, delete all | //p   web+demo:   | web+demo:/.//p  //p   0
+web+demo:/.//p?a=1 no match | //p   web+demo:   | web+demo:/.//p?a=1 ?a=1 //p   1
+file:///C:/p?a=1 append | /C:/p   file:   | file:///C:/p?a=1&b=3+4 ?a=1&b=3+4 /C:/p   2
+file:///C:/p?a=1 set | /C:/p   file:   | file:///C:/p?a=2 ?a=2 /C:/p   1
+file:///C:/p?a=1 delete | /C:/p   file:   | file:///C:/p  /C:/p   0
+file:///C:/p?a=1 sort | /C:/p   file:   | file:///C:/p?a=1 ?a=1 /C:/p   1
+file:///C:/p?a=1 delete all, append | /C:/p   file:   | file:///C:/p?c=1 ?c=1 /C:/p   1
+file:///C:/p?a=1 twice | /C:/p   file:   | file:///C:/p?a=1&b=1&b=2 ?a=1&b=1&b=2 /C:/p   3
+file:///C:/p?a=1 append, delete all | /C:/p   file:   | file:///C:/p  /C:/p   0
+file:///C:/p?a=1 no match | /C:/p   file:   | file:///C:/p?a=1 ?a=1 /C:/p   1
+http://h/?a='"<>#y append | / #y h http:   | http://h/?a=%27%22%3C%3E&b=3+4#y ?a=%27%22%3C%3E&b=3+4 / #y h 2
+http://h/?a='"<>#y set | / #y h http:   | http://h/?a=2#y ?a=2 / #y h 1
+http://h/?a='"<>#y delete | / #y h http:   | http://h/#y  / #y h 0
+http://h/?a='"<>#y sort | / #y h http:   | http://h/?a=%27%22%3C%3E#y ?a=%27%22%3C%3E / #y h 1
+http://h/?a='"<>#y delete all, append | / #y h http:   | http://h/?c=1#y ?c=1 / #y h 1
+http://h/?a='"<>#y twice | / #y h http:   | http://h/?a=%27%22%3C%3E&b=1&b=2#y ?a=%27%22%3C%3E&b=1&b=2 / #y h 3
+http://h/?a='"<>#y append, delete all | / #y h http:   | http://h/#y  / #y h 0
+http://h/?a='"<>#y no match | / #y h http:   | http://h/?a=%27%22%3C%3E#y ?a=%27%22%3C%3E / #y h 1
+protocol append | https://h/p?a=1&a=1#x ?a=1&a=1 /p #x h 2 | https://h/p?a=1&a=1&t=1#x ?a=1&a=1&t=1 /p #x h 4 | a,1;a,1;t,1;in,protocol
+protocol delete | https://h/p#x  /p #x h 0 | https://h/p?t=1&in=protocol#x ?t=1&in=protocol /p #x h 2 | t,1;in,protocol
+username append | http://me@h/p?a=1&a=1#x ?a=1&a=1 /p #x h 2 | http://me@h/p?a=1&a=1&t=1#x ?a=1&a=1&t=1 /p #x h 4 | a,1;a,1;t,1;in,username
+username delete | http://me@h/p#x  /p #x h 0 | http://me@h/p?t=1&in=username#x ?t=1&in=username /p #x h 2 | t,1;in,username
+password append | http://:pw@h/p?a=1&a=1#x ?a=1&a=1 /p #x h 2 | http://:pw@h/p?a=1&a=1&t=1#x ?a=1&a=1&t=1 /p #x h 4 | a,1;a,1;t,1;in,password
+password delete | http://:pw@h/p#x  /p #x h 0 | http://:pw@h/p?t=1&in=password#x ?t=1&in=password /p #x h 2 | t,1;in,password
+host append | http://g:81/p?a=1&a=1#x ?a=1&a=1 /p #x g:81 2 | http://g:81/p?a=1&a=1&t=1#x ?a=1&a=1&t=1 /p #x g:81 4 | a,1;a,1;t,1;in,host
+host delete | http://g:81/p#x  /p #x g:81 0 | http://g:81/p?t=1&in=host#x ?t=1&in=host /p #x g:81 2 | t,1;in,host
+hostname append | http://g2/p?a=1&a=1#x ?a=1&a=1 /p #x g2 2 | http://g2/p?a=1&a=1&t=1#x ?a=1&a=1&t=1 /p #x g2 4 | a,1;a,1;t,1;in,hostname
+hostname delete | http://g2/p#x  /p #x g2 0 | http://g2/p?t=1&in=hostname#x ?t=1&in=hostname /p #x g2 2 | t,1;in,hostname
+port append | http://h:99/p?a=1&a=1#x ?a=1&a=1 /p #x h:99 2 | http://h:99/p?a=1&a=1&t=1#x ?a=1&a=1&t=1 /p #x h:99 4 | a,1;a,1;t,1;in,port
+port delete | http://h:99/p#x  /p #x h:99 0 | http://h:99/p?t=1&in=port#x ?t=1&in=port /p #x h:99 2 | t,1;in,port
+pathname append | http://h/z%20y?a=1&a=1#x ?a=1&a=1 /z%20y #x h 2 | http://h/z%20y?a=1&a=1&t=1#x ?a=1&a=1&t=1 /z%20y #x h 4 | a,1;a,1;t,1;in,pathname
+pathname delete | http://h/z%20y#x  /z%20y #x h 0 | http://h/z%20y?t=1&in=pathname#x ?t=1&in=pathname /z%20y #x h 2 | t,1;in,pathname
+search append | http://h/p?n=1#x ?n=1 /p #x h 1 | http://h/p?n=1#x ?n=1 /p #x h 1 | n,1
+search delete | http://h/p?n=1#x ?n=1 /p #x h 1 | http://h/p?n=1#x ?n=1 /p #x h 1 | n,1
+hash append | http://h/p?a=1&a=1#new ?a=1&a=1 /p #new h 2 | http://h/p?a=1&a=1&t=1#new ?a=1&a=1&t=1 /p #new h 4 | a,1;a,1;t,1;in,hash
+hash delete | http://h/p#new  /p #new h 0 | http://h/p?t=1&in=hash#new ?t=1&in=hash /p #new h 2 | t,1;in,hash
+href append | http://i/?m=1 ?m=1 /  i 1 | http://i/?m=1 ?m=1 /  i 1 | m,1
+href delete | http://i/?m=1 ?m=1 /  i 1 | http://i/?m=1 ?m=1 /  i 1 | m,1
+refused values | bad http://h/?a=1&b=2 ?a=1&b=2 /  h 2
+toJSON | ["http://h/?a=1&b=2"]
+toString | http://h/?a=1&b=2
+new URL(u) | http://h/?a=1&b=2http://h/?q
+inspect | URL {
+  href: 'http://h/?a=1&b=2',
+  origin: 'http://h',
+  protocol: 'http:',
+  username: '',
+  password: '',
+  host: 'h',
+  hostname: 'h',
+  port: '',
+  pathname: '/',
+  search: '?a=1&b=2',
+  searchParams: URLSearchParams { 'a' => '1', 'b' => '2' },
+  hash: '',
+  Symbol(context): URLContext {
+    href: 'http://h/?a=1&b=2',
+    protocol_end: 5,
+    username_end: 7,
+    host_start: 7,
+    host_end: 8,
+    pathname_start: 8,
+    search_start: 9,
+    hash_start: 4294967295,
+    port: 4294967295,
+    scheme_type: 0,
+    [hasPort]: [Getter],
+    [hasSearch]: [Getter],
+    [hasHash]: [Getter]
+  }
+}
+inspect the list | [
+  URLSearchParams { 'a' => '1', 'b' => '2' },
+  URLSearchParams Iterator { 'a', 'b' },
+  URLSearchParams Iterator { [ 'a', '1' ], [ 'b', '2' ] }
+]
+-- patches of size and toString
+size | change size change size http://h/p?a=1&before=1&b=2&c=3#x - ?a=1&before=1&b=2&c=3 - after http://h/p?a=1&before=1&b=2&c=3&d=4#x
+size 0 | change - change - http://h/p#x -  - after http://h/p?a=1&before=1&b=2&c=3&d=4#x
+toString | change toString change toString http://h/p?pa=1&before=1&b=2&c=3#x - ?pa=1&before=1&b=2&c=3 - after http://h/p?pa=1&before=1&b=2&c=3&d=4#x
+own toString | change own change own http://h/p?own=1#x - ?own=1 - after http://h/p?own=1#x
+own size | change - change - http://h/p#x -  - after http://h/p?a=1&before=1&b=2&c=3&d=4#x
+toPrimitive | change string change string http://h/p?prim=1#x - ?prim=1 - after http://h/p?prim=1#x
+toPrimitive of Object | change - change - http://h/p?oprim=1#x - ?oprim=1 - after http://h/p?oprim=1#x
+other prototype | change - change - http://h/p?proto=1#x - ?proto=1 - after http://h/p?proto=1#x
+reads the URL | change [http://h/p#x] change [http://h/p#x] http://h/p?a=1&before=1&b=2&c=3#x - ?a=1&before=1&b=2&c=3 - after http://h/p?a=1&before=1&b=2&c=3&d=4#x
+toString throws | no http://h/p#x  /p #x h 2
+a patch between the change and the read | http://h/p?a=1&b=2#x http://h/p?patched=1#x
+http://h/p?a=1#x, own toString changes hash | http://h/p?a=2#x a=1&b=2 http://h/p?a=2#x
+http://h/p?a=1#x, own size changes hash | http://h/p?a=1&b=2#x a=1&b=2 http://h/p?a=1&b=2#x
+http://h/p?a=1#x, toString of the class changes hash | http://h/p?a=1&b=2#x a=1&b=2 http://h/p?a=1&b=2#x
+http://h/p?a=1#x, own toString changes pathname | http://h/p?a=2#x a=1&b=2 http://h/p?a=2#x
+http://h/p?a=1#x, own size changes pathname | http://h/p?a=1&b=2#x a=1&b=2 http://h/p?a=1&b=2#x
+http://h/p?a=1#x, toString of the class changes pathname | http://h/p?a=1&b=2#x a=1&b=2 http://h/p?a=1&b=2#x
+http://h/p?a=1#x, own toString changes search | http://h/p?a=2#x in=1 http://h/p?a=2#x
+http://h/p?a=1#x, own size changes search | http://h/p?in=1#x in=1 http://h/p?in=1#x
+http://h/p?a=1#x, toString of the class changes search | http://h/p?in=1#x in=1 http://h/p?in=1#x
+http://h/p?a=1#x, own toString changes href | http://h/p?a=2#x a=1&b=2 http://h/p?a=2#x
+http://h/p?a=1#x, own size changes href | http://h/p?a=1&b=2#x a=1&b=2 http://h/p?a=1&b=2#x
+http://h/p?a=1#x, toString of the class changes href | http://h/p?a=1&b=2#x a=1&b=2 http://h/p?a=1&b=2#x
+http://h/p?a=1#x, own toString changes append | http://h/p?a=2#x a=1&b=2&in=1 http://h/p?a=2#x
+http://h/p?a=1#x, own size changes append | http://h/p?a=1&b=2&in=1#x a=1&b=2&in=1 http://h/p?a=1&b=2&in=1#x
+http://h/p?a=1#x, toString of the class changes append | http://h/p?a=1&b=2&in=1#x a=1&b=2&in=1 http://h/p?a=1&b=2&in=1#x
+http://h/p#x, own toString changes hash | http://h/p?a=2#x b=2 http://h/p?a=2#x
+http://h/p#x, own size changes hash | http://h/p?b=2#x b=2 http://h/p?b=2#x
+http://h/p#x, toString of the class changes hash | http://h/p?b=2#x b=2 http://h/p?b=2#x
+http://h/p#x, own toString changes pathname | http://h/p?a=2#x b=2 http://h/p?a=2#x
+http://h/p#x, own size changes pathname | http://h/p?b=2#x b=2 http://h/p?b=2#x
+http://h/p#x, toString of the class changes pathname | http://h/p?b=2#x b=2 http://h/p?b=2#x
+http://h/p#x, own toString changes search | http://h/p?a=2#x in=1 http://h/p?a=2#x
+http://h/p#x, own size changes search | http://h/p?in=1#x in=1 http://h/p?in=1#x
+http://h/p#x, toString of the class changes search | http://h/p?in=1#x in=1 http://h/p?in=1#x
+http://h/p#x, own toString changes href | http://h/p?a=2#x b=2 http://h/p?a=2#x
+http://h/p#x, own size changes href | http://h/p?b=2#x b=2 http://h/p?b=2#x
+http://h/p#x, toString of the class changes href | http://h/p?b=2#x b=2 http://h/p?b=2#x
+http://h/p#x, own toString changes append | http://h/p?a=2#x b=2&in=1 http://h/p?a=2#x
+http://h/p#x, own size changes append | http://h/p?b=2&in=1#x b=2&in=1 http://h/p?b=2&in=1#x
+http://h/p#x, toString of the class changes append | http://h/p?b=2&in=1#x b=2&in=1 http://h/p?b=2&in=1#x
+-- the functions
+append append 2 length,name TypeError true
+delete delete 1 length,name TypeError true
+get get 1 length,name TypeError true
+getAll getAll 1 length,name TypeError true
+has has 1 length,name TypeError true
+set set 2 length,name TypeError true
+sort sort 0 length,name TypeError true
+forEach forEach 1 length,name TypeError true
+a proxy as this | TypeError ERR_INVALID_THIS Value of "this" must be of type URLSearchParams
+an instance with another prototype | 1

@@ -16,7 +16,7 @@
 
 use ep9_vm::{Args, Cx, HostFn, JsObject, JsResult, Local, PropertyDescriptor};
 
-use super::{host_parse, href_string, opt_string_arg, string_arg, utf8_of, with_scratch};
+use super::{host_parse, opt_string_arg, parse_with, string_arg, utf8_of, with_scratch};
 use crate::node::object_of;
 
 /// The name of the global.
@@ -95,41 +95,13 @@ fn bench_scan<'s, const PARSE: bool>(
     Ok(Local::boolean(r))
 }
 
-/// Step 4 without the 9 numbers (R39 ticket A-3, mode s4n): `host_parse` statement for
-/// statement, with no `write_components` (the holder is not written). It ends with the same
-/// `href_string`, so a change to the href string is in this step too.
+/// Step 4 without the 9 numbers (R39 ticket A-3, mode s4n): the steps of `host_parse` with no
+/// `write_components` (the holder is not written).
 fn bench_parse_no_numbers<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let input = string_arg(cx, &args, 0, "parseNoNumbers")?;
-    let base = opt_string_arg(&args, 1);
-    // Both flattens (GC points) come before the views, as in host_parse.
-    let flat_input = cx.flatten(input)?;
-    let flat_base = match base {
-        Some(b) => Some(cx.flatten(b)?),
-        None => None,
-    };
-    let parsed = with_scratch(|a, b| {
-        let base_url = match flat_base {
-            Some(fb) => {
-                let (bytes, _) = utf8_of(cx.json_units(fb), b);
-                match ep9_url::parse(bytes, None) {
-                    Ok(u) => Some(u),
-                    Err(_) => return None,
-                }
-            }
-            None => None,
-        };
-        let (bytes, ascii) = utf8_of(cx.json_units(flat_input), a);
-        let url = ep9_url::parse(bytes, base_url.as_ref()).ok()?;
-        let reuse = ascii && url.as_bytes() == bytes;
-        Some((url, reuse))
-    });
-    let Some((url, reuse)) = parsed else {
-        return Ok(Local::undefined());
-    };
-    href_string(cx, &url, input, reuse)
+    parse_with(cx, &args, "parseNoNumbers", |_, _, _| Ok(()))
 }
