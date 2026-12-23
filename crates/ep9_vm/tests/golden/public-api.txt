@@ -1720,6 +1720,8 @@ ep9_vm::internals::leaf::WEAK_MAP_GET :: const WEAK_MAP_GET: Leaf
 ep9_vm::internals::leaf::WEAK_MAP_HAS :: const WEAK_MAP_HAS: Leaf
 ep9_vm::internals::leaf::WEAK_SET_HAS :: const WEAK_SET_HAS: Leaf
 ep9_vm::layout :: #[doc(hidden)] mod layout
+ep9_vm::layout::ACCESS_PUSHED :: const ACCESS_PUSHED: u64
+ep9_vm::layout::ACCESS_SLOTS :: const ACCESS_SLOTS: usize
 ep9_vm::layout::ARRAY_ELEMENTS :: const ARRAY_ELEMENTS: u32
 ep9_vm::layout::ARRAY_LENGTH :: const ARRAY_LENGTH: u32
 ep9_vm::layout::BINARY_HINT_NUMBER :: const BINARY_HINT_NUMBER: u32
@@ -1755,9 +1757,12 @@ ep9_vm::layout::CX_REALM :: const CX_REALM: usize
 ep9_vm::layout::CX_RT_INLINE :: const CX_RT_INLINE: usize
 ep9_vm::layout::CX_RUNTIME_TABLE :: const CX_RUNTIME_TABLE: usize
 ep9_vm::layout::CX_STACK_LIMIT :: const CX_STACK_LIMIT: usize
+ep9_vm::layout::CX_STUB_LOADS :: const CX_STUB_LOADS: usize
+ep9_vm::layout::CX_STUB_STORES :: const CX_STUB_STORES: usize
 ep9_vm::layout::CX_TABLE :: const CX_TABLE: usize
 ep9_vm::layout::CX_TIER_OPS :: const CX_TIER_OPS: usize
 ep9_vm::layout::CX_UNIT_DATA :: const CX_UNIT_DATA: usize
+ep9_vm::layout::DEFINE_PRIVATE_FLAGS :: const DEFINE_PRIVATE_FLAGS: u8
 ep9_vm::layout::DESCRIPTORS_DETAILS :: const DESCRIPTORS_DETAILS: u32
 ep9_vm::layout::DESCRIPTOR_SIZE_LOG2 :: const DESCRIPTOR_SIZE_LOG2: u32
 ep9_vm::layout::DETAILS_REP_SHIFT :: const DETAILS_REP_SHIFT: u32
@@ -1824,10 +1829,13 @@ ep9_vm::layout::IC_HANDLER_LOCATION :: const IC_HANDLER_LOCATION: u32
 ep9_vm::layout::IC_HANDLER_MISSING :: const IC_HANDLER_MISSING: i32
 ep9_vm::layout::IC_HANDLER_PROTO_LOAD :: const IC_HANDLER_PROTO_LOAD: i32
 ep9_vm::layout::IC_HANDLER_REF :: const IC_HANDLER_REF: u32
+ep9_vm::layout::IC_MEGA :: const IC_MEGA: u64
 ep9_vm::layout::INSTANCEOF_CELL :: const INSTANCEOF_CELL: u32
 ep9_vm::layout::INSTANCEOF_FIELD :: const INSTANCEOF_FIELD: u32
 ep9_vm::layout::INSTANCEOF_SHAPE :: const INSTANCEOF_SHAPE: u32
 ep9_vm::layout::KEYED_KINDS_SET_SHIFT :: const KEYED_KINDS_SET_SHIFT: u32
+ep9_vm::layout::KEYED_OBJECT_BIT :: const KEYED_OBJECT_BIT: u32
+ep9_vm::layout::KEYED_SYMBOL_BIT :: const KEYED_SYMBOL_BIT: u32
 ep9_vm::layout::KIND_ARRAY :: const KIND_ARRAY: u8
 ep9_vm::layout::KIND_BIGINT :: const KIND_BIGINT: u8
 ep9_vm::layout::KIND_BOUND_FUNCTION :: const KIND_BOUND_FUNCTION: u8
@@ -1875,6 +1883,7 @@ ep9_vm::layout::REALM_GLOBAL_LEXICAL :: const REALM_GLOBAL_LEXICAL: u32
 ep9_vm::layout::REPS_HEAP :: const REPS_HEAP: u32
 ep9_vm::layout::REPS_INT32 :: const REPS_INT32: u32
 ep9_vm::layout::REPS_NUMBER :: const REPS_NUMBER: u32
+ep9_vm::layout::RT_ACCESS_PUSH :: const RT_ACCESS_PUSH: usize
 ep9_vm::layout::RT_ADD :: const RT_ADD: usize
 ep9_vm::layout::RT_ALLOC_SITE :: const RT_ALLOC_SITE: usize
 ep9_vm::layout::RT_CALL_ANY :: const RT_CALL_ANY: usize
@@ -1925,6 +1934,7 @@ ep9_vm::layout::RuntimeTable :: impl core::fmt::Debug for RuntimeTable
 ep9_vm::layout::RuntimeTable :: impl core::marker::Send for RuntimeTable (auto)
 ep9_vm::layout::RuntimeTable :: impl core::marker::Sync for RuntimeTable (auto)
 ep9_vm::layout::RuntimeTableTail :: #[repr(c)] struct RuntimeTableTail {}
+ep9_vm::layout::RuntimeTableTail :: field access_push: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field call_frame: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field call_push: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field construct: RtFn1
@@ -1965,7 +1975,18 @@ ep9_vm::layout::SMI_STRING_LENGTH :: const SMI_STRING_LENGTH: i32
 ep9_vm::layout::STRING_CELL_LENGTH :: const STRING_CELL_LENGTH: u32
 ep9_vm::layout::STUB_CONSTRUCT_RETURN :: const STUB_CONSTRUCT_RETURN: u8
 ep9_vm::layout::STUB_ENTER_NATIVE :: const STUB_ENTER_NATIVE: u8
+ep9_vm::layout::STUB_ENTRIES_LOG2 :: const STUB_ENTRIES_LOG2: u32
+ep9_vm::layout::STUB_ENTRY_LOG2 :: const STUB_ENTRY_LOG2: u32
+ep9_vm::layout::STUB_OP_DEFINE :: const STUB_OP_DEFINE: u32
+ep9_vm::layout::STUB_OP_LOAD :: const STUB_OP_LOAD: u32
+ep9_vm::layout::STUB_OP_STORE :: const STUB_OP_STORE: u32
+ep9_vm::layout::STUB_OP_SYMBOL_DEFINE :: const STUB_OP_SYMBOL_DEFINE: u32
+ep9_vm::layout::STUB_OP_SYMBOL_LOAD :: const STUB_OP_SYMBOL_LOAD: u32
+ep9_vm::layout::STUB_OP_SYMBOL_STORE :: const STUB_OP_SYMBOL_STORE: u32
 ep9_vm::layout::STUB_RESUME_NATIVE :: const STUB_RESUME_NATIVE: u8
+ep9_vm::layout::STUB_VICTIM_LOADS :: const STUB_VICTIM_LOADS: usize
+ep9_vm::layout::STUB_VICTIM_LOG2 :: const STUB_VICTIM_LOG2: u32
+ep9_vm::layout::STUB_VICTIM_STORES :: const STUB_VICTIM_STORES: usize
 ep9_vm::layout::VALIDITY_STATE :: const VALIDITY_STATE: u32
 ep9_vm::layout::VALIDITY_VALID :: const VALIDITY_VALID: u64
 ep9_vm::layout::VALUE_UNDEFINED :: const VALUE_UNDEFINED: u64
@@ -2007,6 +2028,9 @@ ep9_vm::tier::Family :: impl core::marker::StructuralPartialEq for Family
 ep9_vm::tier::Family :: impl core::marker::Sync for Family (auto)
 ep9_vm::tier::Family :: variant Access
 ep9_vm::tier::Family :: variant Number
+ep9_vm::tier::FunctionRef :: impl FunctionRef<'_>
+ep9_vm::tier::FunctionRef :: impl FunctionRef<'_> :: fn accessor_site(self, &ep9_bytecode::decode::Instruction<'_>) -> bool
+ep9_vm::tier::FunctionRef :: impl FunctionRef<'_> :: fn private_site(self, &ep9_bytecode::decode::Instruction<'_>) -> bool
 ep9_vm::tier::FunctionRef :: impl core::fmt::Debug for FunctionRef<'_>
 ep9_vm::tier::FunctionRef :: impl<'t> !core::marker::Send for FunctionRef<'t> (auto)
 ep9_vm::tier::FunctionRef :: impl<'t> !core::marker::Sync for FunctionRef<'t> (auto)

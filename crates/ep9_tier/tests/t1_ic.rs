@@ -618,11 +618,11 @@ fn the_inline_load_is_what_runs() {
                 "3,4,1,2,4",
             ),
             (
-                "1 shape, then 2, then 5: the site hits inline up to 4",
+                "1 shape, then 2, then 5: the site hits inline up to 4, then in the stub cache",
                 "const o = {a: 1, b: 2}; go(o); go(o); go({c: 0, a: 3, b: 4}); go(o);
                  go({d: 0, a: 5, b: 6}); go({e: 0, a: 7, b: 8}); go({g: 0, a: 9, b: 10}); go(o); go(o);",
                 "1,1,3,1,5,7,9,1,1",
-                "1,2,3,2,5,7,9,1,1",
+                "1,2,3,2,5,7,9,1,2",
             ),
             (
                 "a value that changes its type under the same shape",
@@ -1843,7 +1843,8 @@ fn head_3b_the_verifier_finds_a_dropped_barrier() {
 
 /// The arm for 2 to 4 shapes, with the biases: at a site with `n` shapes, seen in order, each
 /// shape hits inline from its second turn on, first and last case alike; the fifth shape makes
-/// the site megamorphic, and then none does. The rows have each handler that a case can hold.
+/// the site megamorphic, and then the shared routine takes the handler from the stub cache, which
+/// the miss of each shape has filled. The rows have each handler that a case can hold.
 #[test]
 fn head_3b_2_to_4_shapes_hit_inline() {
     // A receiver of the shape `i`, whose `a` is an own field (in the object or out of line), or
@@ -1878,11 +1879,12 @@ fn head_3b_2_to_4_shapes_hit_inline() {
                         "r += f(o);"
                     }
                 );
-                // Each shape misses 1 time, in turn 1; the turns 2 to 4 of a poly site hit.
+                // Each shape misses 1 time, in turn 1; the turns 2 to 4 of a poly site hit. The first
+                // 4 of 5 shapes miss again in turn 2: a case of a poly site is not in the stub cache.
                 let hits = |yes: bool| {
-                    let first = "1".repeat(n);
-                    let rest = if yes { "2" } else { "1" }.repeat(3 * n);
-                    first + &rest
+                    let misses = if n <= 4 { n } else { n + 4 };
+                    let rest = if yes { "2" } else { "1" }.repeat(4 * n - misses);
+                    "1".repeat(misses) + &rest
                 };
                 for (control, dispatch) in ARMS {
                     for bias in [0, 8] {
@@ -1896,7 +1898,7 @@ fn head_3b_2_to_4_shapes_hit_inline() {
                         let (r, offers) = run(&mut iso, &src, Some(p));
                         let what = format!("{make} {n} shapes {control:?} bias {bias}");
                         all_compiled(&offers, &what);
-                        assert_eq!(r.text, Ok(hits(bias != 0 && n <= 4)), "{what}");
+                        assert_eq!(r.text, Ok(hits(bias != 0)), "{what}");
                     }
                 }
             }

@@ -43,7 +43,7 @@ use ep9_bytecode::{Instruction, Opcode};
 use ep9_masm::Label;
 
 use super::shared::{Near, Own};
-use super::{Cold, Emitter};
+use super::{After, Cold, Emitter};
 use crate::classes::Miss;
 use crate::ops::{Base, Cc, R};
 use crate::request::Refusal;
@@ -70,11 +70,12 @@ impl Emitter<'_, '_> {
             other,
             off: insn.offset,
             value,
+            name: insn.operand(1) as u32,
             to: [Near::LoadPoly, Near::LoadHandler],
             done,
             miss,
         });
-        self.miss_at(miss, entry, insn)?;
+        self.miss_push_at(miss, entry, insn, After::Load(done))?;
         let (field, mut no_field) = (self.new_label(), other);
         let star = insn.opcode == Opcode::GetNamedPropertyStar;
         if self.own_site(if star { Own::Method } else { Own::Load }) {

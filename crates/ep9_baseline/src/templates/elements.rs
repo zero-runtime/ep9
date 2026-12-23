@@ -3,14 +3,15 @@
 //!
 //! ```text
 //! GetKeyedProperty object, slot (the key is the accumulator)
+//!  the key              an int32, else the shared routine for a symbol (`templates/shared.rs`)
 //!  Cx.budget            at or below the window floor, else miss (in the window T0 records)
 //!  T0 = the object      a cell of kind ARRAY, else miss
-//!  the key              an int32 below the length and below the capacity, else miss
+//!  the key              below the length and below the capacity, else miss
 //!  T0 = its elements    not undefined; a cell of kind ELEMENTS, else DOUBLES
 //!  acc = element        the hole: miss
 //!
 //! SetKeyedProperty object, key, slot (the value is the accumulator)
-//!  T0 = the object      a cell of kind ARRAY, else miss
+//!  T0 = the object      a cell of kind ARRAY; another cell: the shared routine for a private name
 //!  IC word 2s (the key half)   its low 32 bits = the ShapeId of the object, else the shared
 //!                       routine for the hole (a site with many shapes, `templates/shared.rs`)
 //!  T1 = the key, then the same bounds and elements tests
@@ -63,13 +64,30 @@ impl Emitter<'_, '_> {
         let (v, h) = (l.values, l.heap);
         let object = self.slot(insn.operand(0));
         let entry = self.miss_entry(miss, insn)?;
-        let miss = self.miss(entry, insn)?;
+        let miss = self.new_label();
+        let other = match self.hint_word(insn)? {
+            // A key that is no int32: a symbol. Then the miss block, which the stub falls into.
+            Some(value) => {
+                let next = self.label(insn.next_offset())?;
+                let word = Some((R::T3, value));
+                self.near_stub(
+                    insn.offset,
+                    Some(object),
+                    word,
+                    Near::SymbolLoad,
+                    next,
+                    None,
+                )
+            }
+            None => miss,
+        };
+        self.miss_at(miss, entry, insn)?;
+        self.ops.is_int32(R::Acc, v.int32_tag, other)?;
         self.ops.ld(R::T1, Base::Cx, i64::from(l.cx_budget))?;
         self.ops.cmp_imm(R::T1, h.window_floor)?;
         self.ops.jcc(Cc::Gt, miss)?;
-        self.ops.is_int32(R::Acc, v.int32_tag, miss)?;
         self.ops.ld_slot(R::T0, object)?;
-        self.array(miss)?;
+        self.array(miss, miss)?;
         self.element_cell(R::Acc, miss)?;
         let doubles = self.doubles(insn, None, miss)?;
         self.ops
@@ -92,10 +110,19 @@ impl Emitter<'_, '_> {
         let (object, key) = (self.slot(insn.operand(0)), self.slot(insn.operand(1)));
         let (word, _) = Self::ic_words(insn)?.ok_or(Refusal::Bytecode(insn.offset))?;
         let entry = self.miss_entry(miss, insn)?;
-        let miss = self.miss(entry, insn)?;
-        self.ops.ld_slot(R::T0, object)?;
-        self.array(miss)?;
+        let miss = self.new_label();
         let next = self.label(insn.next_offset())?;
+        let other = match self.hint_word(insn)? {
+            // Another object: a private name. Then the miss block, which the stub falls into.
+            Some(value) => {
+                let (word, to) = (Some((R::T3, value)), Near::SymbolStore { define: false });
+                self.near_stub(insn.offset, Some(key), word, to, next, None)
+            }
+            None => miss,
+        };
+        self.miss_at(miss, entry, insn)?;
+        self.ops.ld_slot(R::T0, object)?;
+        self.array(miss, other)?;
         let shapes = self.near_stub(
             insn.offset,
             Some(key),
@@ -213,12 +240,32 @@ impl Emitter<'_, '_> {
         self.req.layout.heap.elements_data + self.req.tests.slot_bias
     }
 
-    /// The value in T0 is a cell of kind ARRAY, else `miss`.
-    fn array(&mut self, miss: Label) -> Result<(), Refusal> {
+    /// The value in T0 is a cell of kind ARRAY; a value that is no cell goes to `miss`, another cell
+    /// to `other`.
+    fn array(&mut self, miss: Label, other: Label) -> Result<(), Refusal> {
         let (v, h) = (self.req.layout.values, self.req.layout.heap);
         self.ops.is_cell(R::T0, v.not_cell_mask, miss)?;
-        self.ops.is_kind(R::T0, h.kind_off, h.kind_array, miss)?;
+        self.ops.is_kind(R::T0, h.kind_off, h.kind_array, other)?;
         Ok(())
+    }
+
+    /// `DefineKeyedOwnProperty object, key, flags, slot` that adds a private name: the call of the
+    /// shared routine.
+    pub(super) fn private_define(
+        &mut self,
+        insn: &Instruction<'_>,
+        miss: Miss,
+    ) -> Result<(), Refusal> {
+        let (object, key) = (self.slot(insn.operand(0)), self.slot(insn.operand(1)));
+        let (_, value) = Self::ic_words(insn)?.ok_or(Refusal::Bytecode(insn.offset))?;
+        let entry = self.miss_entry(miss, insn)?;
+        let miss = self.miss(entry, insn)?;
+        self.ops.ld_slot(R::T0, object)?;
+        self.ops.ld_slot(R::T1, key)?;
+        self.ops.ld_ic(R::T3, value)?;
+        let to = self.near(Near::SymbolStore { define: true });
+        self.ops.near_call(to)?;
+        Ok(self.ops.jcc(Cc::Ne, miss)?)
     }
 
     /// T0 = the elements cell of the Array in T0, with the int32 in `key` below the length and

@@ -2,7 +2,7 @@
 //!
 //! | Test | It shows |
 //! |---|---|
-//! | `a_routine_is_a_leaf` | aarch64, for each function of the corpus: a routine has no call (it would lose the return address), no access through the frame pointer or the data register, and ends in `ret` |
+//! | `a_routine_is_a_leaf` | aarch64, for each function of the corpus: a routine has no call (it would lose the return address), no access through the data register, none through the frame pointer but the read of the function word, and ends in `ret` |
 //! | `each_routine_is_there_one_time` | 100 sites of 1 kind in 1 function have the routine text of 20 sites |
 //! | `the_sizes_of_the_site_forms` | the text bytes of a site with a block of its own, of one that calls the routine, and of a named access past the site cap |
 //! | `a_function_of_more_than_1_mib_finalizes` | text of more than 1 MiB, with a routine call in the body, in the cold blocks, and in both: each call reaches its routine (aarch64: `adr` reaches 1 MiB) |
@@ -36,7 +36,10 @@ fn sites(site: &str, n: usize) -> String {
 
 #[test]
 fn a_routine_is_a_leaf() {
-    let mut words = 0;
+    let (mut words, mut reads) = (0, 0);
+    // `ldur x?, [x26, #fp_function_info]`: the same word at each site, which no text writes.
+    let at = common::layout().fp_function_info as u32 & 0x1ff;
+    let function = 0xf840_0000 | at << 12 | 26 << 5;
     for src in CORPUS {
         for f in &unit(src).functions {
             for control in [Control::Nested, Control::Threaded] {
@@ -59,7 +62,12 @@ fn a_routine_is_a_leaf() {
                     // A load or a store (bits 25 to 27 = x100 or x110): the base is in bits 5 to 9.
                     let memory = w >> 25 & 0b101 == 0b100;
                     let base = w >> 5 & 31;
-                    assert!(!memory || ![26, 27, 31].contains(&base), "{at}: {w:#x}");
+                    let read = w & !31 == function;
+                    reads += u32::from(read);
+                    assert!(
+                        !memory || read || ![26, 27, 31].contains(&base),
+                        "{at}: {w:#x}"
+                    );
                 }
                 if !near.is_empty() {
                     assert_eq!(word(near.end - 4), 0xd65f_03c0, "the last word is `ret`");
@@ -68,6 +76,7 @@ fn a_routine_is_a_leaf() {
         }
     }
     assert!(words > 10_000, "{words} words of routines");
+    assert!(reads > 0, "no routine reads the name of a megamorphic site");
 }
 
 #[test]
@@ -95,9 +104,9 @@ fn the_sizes_of_the_site_forms() {
     // The site; for aarch64 and x86-64: its bytes with a block of its own, with the routine, and
     // past the site cap. The statement ends in the site, so nothing else is in the bytes.
     let rows: [(&str, [u32; 3], [u32; 3]); 6] = [
-        ("o.a;", [176, 120, 60], [243, 161, 72]),
-        ("o.a();", [364, 236, 176], [487, 291, 202]),
-        ("o.a = v;", [208, 152, 64], [279, 190, 76]),
+        ("o.a;", [180, 124, 60], [250, 168, 72]),
+        ("o.a();", [368, 240, 176], [494, 298, 202]),
+        ("o.a = v;", [212, 156, 64], [286, 197, 76]),
         ("o - v;", [204, 88, 88], [296, 114, 114]),
         ("o < v;", [172, 92, 92], [235, 111, 111]),
         ("o === v;", [92, 92, 92], [111, 111, 111]),

@@ -385,6 +385,39 @@ f9400551 ; ldr x17, [x10, #0x8]
 53047d6c ; lsr w12, w11, #4
 6b11019f ; cmp w12, w17
 54000022 ; b.hs 0x600 <.text+0x600>
+ca4b2d71 ; eor x17, x11, x11, lsr #11
+ca4a2d4c ; eor x12, x10, x10, lsr #11
+d343fe31 ; lsr x17, x17, #3
+8b4c0e31 ; add x17, x17, x12, lsr #3
+f946438d ; ldr x13, [x28, #0xc80]
+92402a31 ; and x17, x17, #0x7ff
+8b1115ad ; add x13, x13, x17, lsl #5
+a94031b1 ; ldp x17, x12, [x13]
+eb0a019f ; cmp x12, x10
+540000c1 ; b.ne 0x63c <.text+0x63c>
+d2c0008c ; mov x12, #0x400000000 // =17179869184
+8b2b418c ; add x12, x12, w11, uxtw
+eb0c023f ; cmp x17, x12
+54000041 ; b.ne 0x63c <.text+0x63c>
+f94009ad ; ldr x13, [x13, #0x10]
+d3607dad ; lsl x13, x13, #32
+8b2b41ab ; add x11, x13, w11, uxtw
+53037d71 ; lsr w17, w11, #3
+53037d4c ; lsr w12, w10, #3
+ca0c2e31 ; eor x17, x17, x12, lsl #11
+ca518231 ; eor x17, x17, x17, lsr #32
+ca512a2c ; eor x12, x17, x17, lsr #10
+ca515191 ; eor x17, x12, x17, lsr #20
+92402631 ; and x17, x17, #0x3ff
+f946438d ; ldr x13, [x28, #0xc80]
+8b1115ad ; add x13, x13, x17, lsl #5
+914061ad ; add x13, x13, #0x18, lsl #12 // =0x18000
+a94031b1 ; ldp x17, x12, [x13]
+eb0a019f ; cmp x12, x10
+54000081 ; b.ne 0x684 <.text+0x684>
+eb0b023f ; cmp x17, x11
+54000041 ; b.ne 0x684 <.text+0x684>
+f94009ad ; ldr x13, [x13, #0x10]
 530c7d6d ; lsr w13, w11, #12
 92401dad ; and x13, x13, #0xff
 53007d6b ; lsr w11, w11, #0
@@ -396,19 +429,19 @@ b24f3a20 ; orr x0, x17, #0xfffe000000000000
 b24f3a20 ; orr x0, x17, #0xfffe000000000000
 1ac02531 ; lsr w17, w9, w0
 f261023f ; tst x17, #0x80000000
-54000041 ; b.ne 0x634 <.text+0x634>
+54000041 ; b.ne 0x6b8 <.text+0x6b8>
 b24f3a20 ; orr x0, x17, #0xfffe000000000000
 9e780011 ; fcvtzs x17, d0
 b100063f ; cmn x17, #0x1
-540000a6 ; b.vs 0x650 <.text+0x650>
+540000a6 ; b.vs 0x6d4 <.text+0x6d4>
 f100063f ; cmp x17, #0x1
-54000066 ; b.vs 0x650 <.text+0x650>
+54000066 ; b.vs 0x6d4 <.text+0x6d4>
 53007e31 ; lsr w17, w17, #0
 b24f3a20 ; orr x0, x17, #0xfffe000000000000
 9e780031 ; fcvtzs x17, d1
 b100063f ; cmn x17, #0x1
-540000a6 ; b.vs 0x66c <.text+0x66c>
+540000a6 ; b.vs 0x6f0 <.text+0x6f0>
 f100063f ; cmp x17, #0x1
-54000066 ; b.vs 0x66c <.text+0x66c>
+54000066 ; b.vs 0x6f0 <.text+0x6f0>
 53007e31 ; lsr w17, w17, #0
 b24f3a29 ; orr x9, x17, #0xfffe000000000000

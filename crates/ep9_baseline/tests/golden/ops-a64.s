@@ -577,6 +577,43 @@ lsr w12, w11, #4
 cmp w12, w17
 b.hs .Lhas_room
 .Lhas_room:
+// op stub_case
+eor x17, x11, x11, lsr #11
+eor x12, x10, x10, lsr #11
+lsr x17, x17, #3
+add x17, x17, x12, lsr #3
+ldr x13, [x28, #3200]
+and x17, x17, #0x7ff
+add x13, x13, x17, lsl #5
+ldp x17, x12, [x13]
+cmp x12, x10
+b.ne .Lstub_case
+movz x12, #4, lsl #32
+add x12, x12, w11, uxtw
+cmp x17, x12
+b.ne .Lstub_case
+ldr x13, [x13, #16]
+.Lstub_case:
+// op stub_victim
+lsl x13, x13, #32
+add x11, x13, w11, uxtw
+lsr w17, w11, #3
+lsr w12, w10, #3
+eor x17, x17, x12, lsl #11
+eor x17, x17, x17, lsr #32
+eor x12, x17, x17, lsr #10
+eor x17, x12, x17, lsr #20
+and x17, x17, #0x3ff
+ldr x13, [x28, #3200]
+add x13, x13, x17, lsl #5
+add x13, x13, #24, lsl #12
+ldp x17, x12, [x13]
+cmp x12, x10
+b.ne .Lstub_victim
+cmp x17, x11
+b.ne .Lstub_victim
+ldr x13, [x13, #16]
+.Lstub_victim:
 // op bits32
 lsr w13, w11, #12
 and x13, x13, #0xff

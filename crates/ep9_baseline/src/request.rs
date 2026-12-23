@@ -17,7 +17,7 @@
 pub use ep9_bytecode::{Constant, Handler};
 pub use ep9_masm::Arch;
 
-use crate::ops::{LastField, PolyFacts, SmiField};
+use crate::ops::{LastField, PolyFacts, SmiField, StubCase};
 
 /// The FunctionInfo flag bits that the translator reads (H14 header; `ep9_vm`
 /// `function_info::fi_flags`).
@@ -97,6 +97,8 @@ pub struct RtEntries {
     pub call_push: u32,
     /// 23, `call_frame` (the direct call of form T).
     pub call_frame: u32,
+    /// 24, `access_push` (the access entry of form T).
+    pub access_push: u32,
 }
 
 /// The Value bits that T1 code compares with or makes (`ep9_value::encoding`).
@@ -266,6 +268,8 @@ pub struct VmLayout {
     pub module: ModuleFacts,
     /// The facts of the shared routines.
     pub shared: SharedFacts,
+    /// The result of `RtEntries::access_push`.
+    pub access: AccessFacts,
 }
 
 /// The test controls of a request (none in production code).
@@ -546,6 +550,8 @@ pub struct SharedFacts {
     pub instance: InstanceFacts,
     /// The facts of a string in an equality test.
     pub string: StringFacts,
+    /// The facts of the stub cache.
+    pub stub: StubFacts,
 }
 
 /// The sets of field representations (`ep9_vm` `shape::rep`, 1 bit per number) that hold a value
@@ -594,4 +600,79 @@ pub struct StringFacts {
     pub atom_hint: u32,
     /// CompareOp slot: 2 strings that are not 2 atoms.
     pub string_hint: u32,
+}
+
+/// The facts of the stub cache (`ep9_vm::stub_cache`), which a routine reads for a megamorphic named
+/// site and for a private name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct StubFacts {
+    /// `Cx`: the address of the entries of the loads.
+    pub loads: u32,
+    /// `Cx`: the address of the entries of the stores and defines.
+    pub stores: u32,
+    /// log2 of the entries at each of the 2 addresses.
+    pub entries_log2: u32,
+    /// log2 of the size of an entry.
+    pub entry_log2: u32,
+    /// The byte offset of the second entries from [`StubFacts::loads`].
+    pub loads_victim: u32,
+    /// The byte offset of the second entries from [`StubFacts::stores`].
+    pub stores_victim: u32,
+    /// log2 of the second entries at each of the 2 places.
+    pub victim_log2: u32,
+    /// The operation of a named load.
+    pub load: u32,
+    /// The operation of `SetNamedProperty`.
+    pub store: u32,
+    /// The operation of `DefineNamedOwnProperty`.
+    pub define: u32,
+    /// The operation of a load of a private name, or of an own public symbol.
+    pub symbol_load: u32,
+    /// The operation of a store to a private name.
+    pub symbol_store: u32,
+    /// The operation of the add of a private name.
+    pub symbol_define: u32,
+    /// The low half of the value word of a megamorphic named site.
+    pub mega: u32,
+    /// Keyed slot, value word: the bit of a symbol key.
+    pub symbol_bit: u32,
+    /// Keyed slot, value word: the bit of a receiver that is an object but no Array.
+    pub object_bit: u32,
+    /// The flags operand of a `DefineKeyedOwnProperty` that adds a private name.
+    pub private_flags: u8,
+}
+
+impl StubFacts {
+    /// The entries of the loads for the operation `op`.
+    pub(crate) const fn load_case(&self, op: u32) -> StubCase {
+        self.case(self.loads, self.loads_victim, op)
+    }
+
+    /// The entries of the stores and defines for the operation `op`.
+    pub(crate) const fn store_case(&self, op: u32) -> StubCase {
+        self.case(self.stores, self.stores_victim, op)
+    }
+
+    const fn case(&self, table: u32, victim: u32, op: u32) -> StubCase {
+        StubCase {
+            table,
+            entries_log2: self.entries_log2,
+            entry_log2: self.entry_log2,
+            op,
+            victim,
+            victim_log2: self.victim_log2,
+        }
+    }
+}
+
+/// The result 0 of `RtEntries::access_push` that pushed a frame (`ep9_vm::layout::ACCESS_*`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct AccessFacts {
+    /// `Cx.out_acc` for a pushed frame.
+    pub pushed: u64,
+    /// The slots between the registers of the caller and that frame: the first one is for the text,
+    /// the last one holds the value of a store.
+    pub slots: u32,
+    /// The runtime id of `RunClassFieldsInitializer`.
+    pub initializer: u32,
 }

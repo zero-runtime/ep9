@@ -15,9 +15,28 @@
 //! in the site table (H38 R9). The calls of the tail get the offset from the register; the
 //! translation lists each jump to the tail with the offset that it sets
 //! (`Translation::tail_jumps`).
+//!
+//! **The frame of a getter, a setter or a class field initializer** (form T, `access_push`). The site
+//! jumps to a second shared tail, with the place where it goes on:
+//!
+//! ```text
+//!  site   the table call; result not 0: go on
+//!         T0 = K; off register = the bytecode offset; jump to PUSHED
+//!  PUSHED Cx.out_acc is not the mark of a pushed frame -> TAIL
+//!         frame[registers] = K (a native word; the new frame starts above it)
+//!         the return pc of the new frame = R; the jump to its code, or the leave to T0
+//!         R: the way back of a call; T0 = frame[registers]; jump to T0
+//!  K      a getter: the accumulator is the value of the load
+//!         a setter: the accumulator = the last slot below the new frame, the value of the store
+//!         the initializer: the accumulator = undefined
+//! ```
+//!
+//! So 1 way back serves every site, and a site has a few instructions of its own.
 
-use super::Emitter;
-use crate::ops::{Arg, Base, R};
+use ep9_bytecode::{Instruction, Opcode};
+
+use super::{After, Cold, Emitter};
+use crate::ops::{Arg, Base, Cc, R};
 use crate::request::Refusal;
 use crate::translate::{CallSite, OFF_IN_REGISTER};
 
@@ -54,6 +73,91 @@ impl Emitter<'_, '_> {
             let epilogue = self.epilogue;
             self.ops.jmp(epilogue)?;
         }
+        Ok(())
+    }
+
+    /// The code after a result 0 of `access_push` for the instruction at `off`: the jump to the shared
+    /// tail, and K, where the site goes on after the call.
+    pub(super) fn after_push(&mut self, off: u32, after: After) -> Result<(), Refusal> {
+        let l = self.req.layout;
+        let tail = match self.push_tail {
+            Some(l) => l,
+            None => *self.push_tail.insert(self.ops.asm().new_label()),
+        };
+        let go_on = self.new_label();
+        self.ops.addr(R::T0, go_on)?;
+        self.ops.set_off(off)?;
+        self.tail_jumps.push((self.ops.asm().offset(), off));
+        self.ops.jmp(tail)?;
+        self.ops.bind(go_on)?;
+        self.ops.pad_jc()?;
+        let to = match after {
+            After::Load(to) => to,
+            After::Store(to) => {
+                let kept = i64::from(self.req.register_count) + i64::from(l.access.slots) - 1;
+                self.ops.ld_slot(R::Acc, kept)?;
+                to
+            }
+            After::Runtime(to) => {
+                self.ops.mov_imm(R::Acc, l.values.undefined)?;
+                to
+            }
+        };
+        Ok(self.ops.jmp(to)?)
+    }
+
+    /// The shared tail of the sites of `access_push`, if one jumps to it.
+    pub(super) fn push_tail(&mut self) -> Result<(), Refusal> {
+        let Some(label) = self.push_tail else {
+            return Ok(());
+        };
+        let l = self.req.layout;
+        let tail = match self.tail {
+            Some(l) => l,
+            None => *self.tail.insert(self.ops.asm().new_label()),
+        };
+        let place = i64::from(self.req.register_count);
+        let [marker, pad] = [0; 2].map(|_| self.new_label());
+        self.ops.bind(label)?;
+        self.site(0)?;
+        self.ops.ld(R::Acc, Base::Cx, i64::from(l.cx_out_acc))?;
+        self.ops.cmp_imm(R::Acc, l.access.pushed)?;
+        self.ops.jcc(Cc::Ne, tail)?;
+        self.ops.untag_native(R::T0, l.native_word_offset)?;
+        self.ops.st_slot(R::T0, place)?;
+        self.ops.ld(R::T1, Base::Cx, i64::from(l.cx_out_fp))?;
+        self.ops.addr(R::T0, marker)?;
+        self.ops.untag_native(R::T0, l.native_word_offset)?;
+        self.ops
+            .st(R::T0, Base::R(R::T1), i64::from(l.fp_return_pc))?;
+        self.ops.mov_imm(R::Acc, l.values.undefined)?;
+        self.leave_or_enter()?;
+        self.ops.bind(marker)?;
+        self.resume_point(pad)?;
+        self.ops.ld_slot(R::T0, place)?;
+        self.ops.untag_native(R::T0, l.native_word_offset)?;
+        Ok(self.ops.jmp_at(R::T0, 0)?)
+    }
+
+    /// Form T: the `CallRuntime` of the class field initializer in its one-byte form.
+    pub(super) fn is_initializer_call(&self, insn: &Instruction<'_>) -> bool {
+        self.threaded()
+            && insn.opcode == Opcode::CallRuntime
+            && insn.operand(0) == i64::from(self.req.layout.access.initializer)
+    }
+
+    /// [`Emitter::is_initializer_call`]: `access_push`, which pushes the frame of the initializer.
+    pub(super) fn initializer_call(&mut self, insn: &Instruction<'_>) -> Result<(), Refusal> {
+        let off = insn.offset;
+        self.call(self.req.layout.rt.access_push, off, Arg::R(R::Acc))?;
+        let zero = self.new_label();
+        self.ops.jz(R::Acc, zero)?;
+        let after = After::Runtime(self.label(insn.next_offset())?);
+        self.cold.push(Cold::Pushed {
+            label: zero,
+            off,
+            after,
+        });
         Ok(())
     }
 

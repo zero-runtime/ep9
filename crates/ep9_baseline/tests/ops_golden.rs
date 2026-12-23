@@ -7,7 +7,7 @@
 
 use ep9_baseline::ops::{
     self, Arg, Base, Bit, Cc, F, FOp, LastField, NumberBits, OpError, OpResult, Ops, PolyFacts, R,
-    ShiftOp, SmiField,
+    ShiftOp, SmiField, StubCase,
 };
 use ep9_masm::{Arch, JitEnv, Label, finalize_jit};
 
@@ -32,6 +32,15 @@ const NUMBER: NumberBits = NumberBits {
     tag: TAG,
     offset: 1 << 49,
     nan: 0x7ffa << 48,
+};
+/// The stub cache entries of the cases.
+const STUB: StubCase = StubCase {
+    table: 3200,
+    entries_log2: 11,
+    entry_log2: 5,
+    op: 4,
+    victim: 3 << 15,
+    victim_log2: 10,
 };
 /// The last field of a shape in the cases (OBJECT_LAYOUT).
 const LAST_FIELD: LastField = LastField {
@@ -293,6 +302,12 @@ fn cases() -> Vec<Case> {
         ("shape_of", |o, _| o.shape_of(R::T2, R::T0, 64 << 30)),
         ("rep_in", |o, l| o.rep_in(R::T3, R::T2, LAST_FIELD, l)),
         ("has_room", |o, l| o.has_room(R::T1, R::T2, FIELD, 8, 16, l)),
+        ("stub_case", |o, l| {
+            o.stub_case(R::T3, R::T2, R::T1, STUB, l)
+        }),
+        ("stub_victim", |o, l| {
+            o.stub_victim(R::T3, R::T2, R::T1, STUB, l)
+        }),
         ("bits32", |o, _| o.bits32(R::T3, R::T2, 12, 8)),
         ("bits32_low", |o, _| o.bits32(R::T2, R::T2, 0, 4)),
         ("bits32_top", |o, _| o.bits32(R::T2, R::T1, 28, 4)),

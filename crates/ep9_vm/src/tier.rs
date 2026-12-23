@@ -79,8 +79,9 @@ pub enum HotReason {
     LoopPoll,
     /// The budget poll at a call (`slow::call`): the caller, with its vector, then the callee.
     /// Also the callee of the call that takes the last budget unit. The function is called from
-    /// form T code, which calls form T code directly (not at a construct, a spread call, `f.call`
-    /// or `f.apply`); else the reason is `DispatchCall`.
+    /// form T code, which calls form T code directly: at a plain call, a getter, a setter, and the
+    /// construct of a class constructor (not at another construct, a spread call, `f.call` or
+    /// `f.apply`); else the reason is `DispatchCall`.
     CallPoll,
     /// The function just got its feedback vector (`feedback::make`).
     VectorMade,
@@ -585,7 +586,7 @@ fn sample_slow(rt: &Runtime, table: &'static TierHooks, fi: &FunctionInfo, reaso
 pub const RT_INLINE_CAP: usize = 128;
 
 const RT_ENTRIES: usize = size_of::<RuntimeTable>() / size_of::<usize>();
-const _: () = assert!(RT_ENTRIES <= RT_INLINE_CAP);
+const _: () = assert!(RT_ENTRIES <= RT_INLINE_CAP - 2);
 const _: () = assert!(size_of::<RuntimeTable>() == RT_ENTRIES * size_of::<usize>());
 
 /// The last field of `Cx` (VM_LAYOUT 2, S4 design §11 row 1): the words that T1 code reads
@@ -602,19 +603,22 @@ pub(crate) struct CxWords {
     pub tier_ops: [u64; 4],
     /// A copy of the process RuntimeTable (`native::RUNTIME_TABLE`), entry `i` at word `i`, so
     /// a table call is 1 load from the isolate register (S4 design §2, K4). Made once, with
-    /// the `Cx`; nothing writes it later. Words past the table are 0.
+    /// the `Cx`; nothing writes it later. Words past the table are 0, but the last 2: the stub cache
+    /// entries of the loads, and of the stores and defines (`layout::CX_STUB_LOADS`).
     pub rt_inline: [usize; RT_INLINE_CAP],
 }
 
 impl CxWords {
-    /// The words of a new `Cx` whose isolate heap is `heap`.
-    pub(crate) fn new(heap: &Heap) -> CxWords {
+    /// The words of a new `Cx` of the isolate `rt`.
+    pub(crate) fn new(rt: &Runtime) -> CxWords {
+        let heap: &Heap = &rt.heap;
         let mut rt_inline = [0usize; RT_INLINE_CAP];
         let table: *const RuntimeTable = &crate::native::RUNTIME_TABLE;
         // SAFETY: `RuntimeTable` is `repr(C)` and holds `RT_ENTRIES` function pointers (the
         // asserts above), each one word, so it reads as that many `usize` words.
         let words = unsafe { core::slice::from_raw_parts(table.cast::<usize>(), RT_ENTRIES) };
         rt_inline[..RT_ENTRIES].copy_from_slice(words);
+        rt_inline[RT_INLINE_CAP - 2..].copy_from_slice(&rt.stub_cache.tables());
         CxWords {
             out_acc: UNDEFINED,
             heap: core::ptr::from_ref(heap).cast(),
@@ -893,8 +897,10 @@ pub(crate) fn sample_callee(rt: &Runtime, fp: *mut u64, pc: *const u8) {
     let site = crate::call::decode_call(fp, pc);
     if crate::object::is_function(site.callee) {
         let callee = crate::object::function_info(site.callee);
-        // T1 text has a direct call for the plain call opcodes only.
-        let reason = if site.construct || site.spread {
+        // T1 text enters the callee of a plain call or of a construct from its own way back, and the
+        // others through the dispatch. The construct of a plain function counts as one of them: such
+        // constructors are small, and with code for them x86-64 lost time ([`HotReason::CallPoll`]).
+        let reason = if site.spread || site.construct && !callee.is_class_constructor() {
             HotReason::DispatchCall
         } else {
             callee_reason(fp, callee)
@@ -911,9 +917,9 @@ pub(crate) fn sample_with_vector(rt: &Runtime, fi: &FunctionInfo, reason: HotRea
     }
 }
 
-/// The reason of a sample of `callee`, which the live frame `fp` calls with a plain call: with form
-/// T code of the caller the call is direct, and a call of the function itself is direct once it has
-/// code.
+/// The reason of a sample of `callee`, which the live frame `fp` calls with a plain call, the construct
+/// of a class or an accessor access: with form T code of the caller the call is direct, and a call of
+/// the function itself is direct once it has code.
 pub(crate) fn callee_reason(fp: *mut u64, callee: &FunctionInfo) -> HotReason {
     let caller = crate::error::FrameRef(fp).info();
     if crate::native::is_threaded(caller) || core::ptr::eq(caller, callee) {
@@ -930,11 +936,20 @@ pub(crate) fn caller_reason(fp: *mut u64) -> HotReason {
     let f = crate::error::FrameRef(fp);
     // SAFETY: the return pc of a frame that runs points to an instruction of its caller, to a
     // resume marker or to a stub byte.
-    match unsafe { *f.return_pc() } {
+    let from = |frame: crate::error::FrameRef| unsafe { *frame.return_pc() };
+    // The caller of a constructor is the stub frame of its construct, whose caller is the function
+    // with the construct. Only that of a class constructor counts as direct ([`sample_callee`]).
+    let class = f.info().is_class_constructor();
+    let below = if class && from(f) == crate::interp::OP_CONSTRUCT_RETURN {
+        f.caller()
+    } else {
+        f
+    };
+    match from(below) {
         crate::interp::OP_RESUME_NATIVE => HotReason::CallPoll,
-        // Rust, or a construct.
+        // Rust, or the construct of a plain function.
         crate::interp::OP_EXIT | crate::interp::OP_CONSTRUCT_RETURN => HotReason::DispatchCall,
-        _ => callee_reason(f.caller().0, f.info()),
+        _ => callee_reason(below.caller().0, f.info()),
     }
 }
 
@@ -952,10 +967,10 @@ impl<'t> FunctionRef<'t> {
     ///
     /// | Slot | [`SiteUse::Step`] |
     /// |---|---|
-    /// | LoadKeyed, StoreKeyed | a key that is no index (a private name is a symbol); a receiver that is no Array |
+    /// | LoadKeyed, StoreKeyed | a key that is no index; a receiver that is no Array ([`FunctionRef::private_site`] tells a private name) |
     /// | BinaryOp | an operand that is no number; a double at an operator that is inline for int32 only (`is_int32_only`) |
     /// | CompareOp | equality: BigInts; another compare: operands that are no numbers |
-    /// | LoadNamed, StoreNamed, DefineNamedOwn | a case with an accessor, a dictionary or another slow handler |
+    /// | LoadNamed, StoreNamed, DefineNamedOwn | a case with an accessor ([`FunctionRef::accessor_site`] tells it), a dictionary or another slow handler |
     /// | LoadGlobal, LoadGlobalInsideTypeof | the same, and a site with 2 cases |
     /// | Call | a host function |
     ///
@@ -963,7 +978,7 @@ impl<'t> FunctionRef<'t> {
     /// record each run whose case an IC can keep.
     pub fn site_use(self, insn: &ep9_bytecode::Instruction<'_>) -> SiteUse {
         use crate::profile::keyed;
-        use ep9_bytecode::{FeedbackSlotKind as K, Opcode as O, OperandParam};
+        use ep9_bytecode::{FeedbackSlotKind as K, Opcode as O};
         use ep9_facts::{BinaryHint, CompareHint};
 
         const KEYED: u32 = keyed::NAME
@@ -978,21 +993,9 @@ impl<'t> FunctionRef<'t> {
             | BinaryHint::OTHER.bits()) as u32;
         const NUMBERS: u32 = (CompareHint::INT32.bits() | CompareHint::NUMBER.bits()) as u32;
 
-        let Some(v) = crate::feedback::vector(self.fi) else {
+        let Some((kind, key, value)) = self.site(insn) else {
             return SiteUse::Plain;
         };
-        let operands = insn.opcode.info().operands.iter().enumerate();
-        let site = operands.rev().find_map(|(i, o)| match o.param {
-            OperandParam::Slot(kind) => Some((insn.operand(i) as u32, kind)),
-            _ => None,
-        });
-        let Some((slot, kind)) = site.filter(|s| s.0 < crate::feedback::slot_count(v)) else {
-            return SiteUse::Plain;
-        };
-        let (key, value) = (
-            crate::feedback::key(v, slot),
-            crate::feedback::value(v, slot),
-        );
         // The value half of the first 3 kinds is an int32 of bits, or undefined.
         let bits = if value >= crate::frame::int32_bits(0) {
             int32_of(value) as u32
@@ -1057,8 +1060,8 @@ pub enum SiteUse {
     Inline,
     /// The text calls a table entry each time: the site has a case with no inline path.
     Step,
-    /// A named or global site with more shapes than an IC keeps: a table entry, which finds the
-    /// case in the stub cache as T0 does.
+    /// A named or global site with more shapes than an IC keeps: the case is in the stub cache, which
+    /// a routine of the text asks for a named one.
     Megamorphic,
     /// A named or global site with no record: it never ran, or never with a case that an IC keeps (a
     /// number as the receiver).
@@ -1111,4 +1114,111 @@ fn handler_steps(h: u64) -> bool {
             crate::object::rd_i32(crate::object::cell(h), hc::KIND),
             hk::PROTO_LOAD | hk::MISSING | hk::ADD | hk::GLOBAL
         )
+}
+
+// ---- the sites whose table entry is no whole step in form T (T1-ACCESS, T1-STUB) ---------------
+
+impl FunctionRef<'_> {
+    /// The kind, the key half and the value half of the last feedback slot that `insn` names; `None`
+    /// with no vector or no slot.
+    fn site(
+        self,
+        insn: &ep9_bytecode::Instruction<'_>,
+    ) -> Option<(ep9_bytecode::FeedbackSlotKind, u64, u64)> {
+        let v = crate::feedback::vector(self.fi)?;
+        let operands = insn.opcode.info().operands.iter().enumerate();
+        let (slot, kind) = operands.rev().find_map(|(i, o)| match o.param {
+            ep9_bytecode::OperandParam::Slot(kind) => Some((insn.operand(i) as u32, kind)),
+            _ => None,
+        })?;
+        (slot < crate::feedback::slot_count(v)).then(|| {
+            let (key, value) = (
+                crate::feedback::key(v, slot),
+                crate::feedback::value(v, slot),
+            );
+            (kind, key, value)
+        })
+    }
+
+    /// True for a [`SiteUse::Step`] site of `GetNamedProperty`, `GetNamedPropertyStar` or
+    /// `SetNamedProperty` whose slow cases are all getters or setters with bytecode: form T pushes
+    /// their frames (`native::rt_access_push`), as for a call.
+    pub fn accessor_site(self, insn: &ep9_bytecode::Instruction<'_>) -> bool {
+        use crate::ic::{POLY_CASES, pc};
+        use ep9_bytecode::FeedbackSlotKind as K;
+        let Some((kind @ (K::LoadNamed | K::StoreNamed), _, h)) = self.site(insn) else {
+            return false;
+        };
+        let load = kind == K::LoadNamed;
+        let one = |h: u64| !handler_steps(h) || accessor_code(h, load);
+        if !is_poly(h) {
+            return handler_steps(h) && one(h);
+        }
+        let handler = |i: usize| pc::CASES + i * pc::CASE + pc::HANDLER;
+        named_steps(h)
+            && (0..POLY_CASES).all(|i| one(crate::object::rd(crate::object::cell(h), handler(i))))
+    }
+
+    /// True for a [`SiteUse::Step`] site of a keyed load, store or define whose keys were symbols on
+    /// objects that are no Array, in a function inside a class with a private name: the access to a
+    /// private name, which a routine of T1 text finds in the stub cache. (The symbol of a public key
+    /// in such a class counts too. Elsewhere most symbol keys name a property of a prototype or a
+    /// store, which the text does not have.)
+    pub fn private_site(self, insn: &ep9_bytecode::Instruction<'_>) -> bool {
+        use crate::profile::keyed;
+        use ep9_bytecode::FeedbackSlotKind as K;
+        const KEY: u32 = keyed::INDEX | keyed::NAME | keyed::SYMBOL | keyed::OTHER_KEY;
+        const RECEIVER: u32 = keyed::ARRAY | keyed::OBJECT | keyed::STRING | keyed::PRIMITIVE;
+        let Some((K::LoadKeyed | K::StoreKeyed | K::DefineKeyedOwn, _, bits)) = self.site(insn)
+        else {
+            return false;
+        };
+        bits >= crate::frame::int32_bits(0)
+            && int32_of(bits) as u32 & (KEY | RECEIVER) == keyed::SYMBOL | keyed::OBJECT
+            && self.sees_private_names()
+    }
+
+    /// True if a scope around the function has a private name: `#x`. (No variable has such a name, and
+    /// the hidden slots of a class are `#.brand`, `#.class-field-0` and so on.)
+    fn sees_private_names(self) -> bool {
+        let Some(u) = self.fi.loaded_unit() else {
+            return false;
+        };
+        let unit = &u.unit;
+        let first = unit.functions.get(self.fi.function_id as usize);
+        let first = first.and_then(|f| f.outer_scope);
+        let mut scopes = core::iter::successors(first, |s| unit.scopes[s.index()].outer);
+        scopes.any(|s| {
+            let mut slots = unit.scopes[s.index()].slots.iter();
+            slots.any(|slot| {
+                let name = &unit.strings[slot.name.index()];
+                name.len() > 1
+                    && name.code_unit(0) == u16::from(b'#')
+                    && name.code_unit(1) != u16::from(b'.')
+            })
+        })
+    }
+}
+
+/// True for the GETTER or SETTER handler `h` of an accessor with bytecode. The pair of an own accessor
+/// is in the receiver, which the site does not keep: it counts as one with bytecode.
+fn accessor_code(h: u64, load: bool) -> bool {
+    use crate::ic::{hc, hk};
+    if !crate::kinds::is_cell_bits(h)
+        || crate::kinds::cell_kind(h) != crate::kinds::IC_HANDLER.get()
+    {
+        return false;
+    }
+    let c = crate::object::cell(h);
+    if crate::object::rd_i32(c, hc::KIND) != if load { hk::GETTER } else { hk::SETTER } {
+        return false;
+    }
+    crate::ic::holder_pair(c).is_none_or(|pair| {
+        let f = if load {
+            crate::accessor::getter(pair)
+        } else {
+            crate::accessor::setter(pair)
+        };
+        crate::object::is_function(f) && crate::object::function_info(f).is_bytecode()
+    })
 }

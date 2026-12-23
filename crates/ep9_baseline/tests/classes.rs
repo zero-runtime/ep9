@@ -109,6 +109,7 @@ fn the_inline_subset_is_named() {
         O::ToNumeric,
         O::GetKeyedProperty,
         O::SetKeyedProperty,
+        O::DefineKeyedOwnProperty,
         O::Mul,
         O::Div,
         O::LdaGlobal,

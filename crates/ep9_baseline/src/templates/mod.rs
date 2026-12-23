@@ -76,13 +76,15 @@ enum Cold {
         off: u32,
         jump: Option<u32>,
     },
-    /// An inline miss: `entry` with the accumulator, then resume at `next`.
+    /// An inline miss: `entry` with the accumulator, then resume at `next`. `after`: the entry is
+    /// `access_push` ([`Emitter::miss_push_at`]).
     Miss {
         label: Label,
         off: u32,
         entry: u32,
         next: u32,
         jump: Option<u32>,
+        after: Option<After>,
     },
     /// The call of the shared routine `to` (`templates/shared.rs`), with the frame slot `slot` in
     /// T1 and an IC word in its register: a hit goes on at `done`, a miss at `miss`, or with none it
@@ -98,12 +100,14 @@ enum Cold {
     },
     /// The 2 other cases of a named access: `poly` (the ShapeId of the object in T2 is not the one
     /// of the site) and `other` (its handler in T1 is not the one of the inline path). `value` is
-    /// the IC word of the handler, `to` the 2 entries of the shared routine; then as `Near`.
+    /// the IC word of the handler, `name` the constant of the name, `to` the 2 entries of the shared
+    /// routine; then as `Near`.
     NearCases {
         poly: Label,
         other: Label,
         off: u32,
         value: u32,
+        name: u32,
         to: [Near; 2],
         done: Label,
         miss: Label,
@@ -169,6 +173,12 @@ enum Cold {
     Throw { label: Label, off: u32 },
     /// The native stack check of the enter seam failed.
     Overflow { label: Label },
+    /// Form T: `access_push` gave 0 at the instruction at `off` ([`Emitter::after_push`]).
+    Pushed {
+        label: Label,
+        off: u32,
+        after: After,
+    },
     /// Form T: `call_push` gave 0 at the call at `off`: the direct entry of the callee or the
     /// leave (`Emitter::leave_or_enter`), then the way back (`Emitter::resume_point`) with the pad
     /// P (`pad`), and the jump to `next`.
@@ -186,6 +196,18 @@ enum Cold {
         pad: Label,
         next: u32,
     },
+}
+
+/// What an instruction still does with the result of a call that `access_push` pushed a frame for,
+/// and where it goes on (form T).
+#[derive(Clone, Copy, Debug)]
+enum After {
+    /// A getter: the accumulator is the value; the label writes a Star register.
+    Load(Label),
+    /// A setter: the accumulator is the stored value again, not the result.
+    Store(Label),
+    /// The class field initializer: the accumulator is undefined.
+    Runtime(Label),
 }
 
 /// The emitter of one function.
@@ -209,6 +231,8 @@ pub(crate) struct Emitter<'r, 'a> {
     /// The shared tail of a step result 0, when a site uses it, and the jumps to it
     /// (`Translation::tail_jumps`).
     tail: Option<Label>,
+    /// The same for a result 0 of `access_push` (`Emitter::push_tail`).
+    push_tail: Option<Label>,
     pub(crate) tail_jumps: Vec<(u32, u32)>,
     /// The sites that [`Emitter::take_site`] gave an inline path, of each kind (the limit
     /// `IcFacts::sites_max`).
@@ -247,6 +271,7 @@ impl<'r, 'a> Emitter<'r, 'a> {
             unwind: Vec::new(),
             share: Share::default(),
             tail: None,
+            push_tail: None,
             tail_jumps: Vec::new(),
             ic_sites: 0,
             own_sites: [0; 4],
@@ -477,7 +502,29 @@ impl<'r, 'a> Emitter<'r, 'a> {
             entry,
             next,
             jump: insn.jump_target(),
+            after: None,
         });
+        Ok(())
+    }
+
+    /// [`Emitter::miss_at`] of a named access that can end in the call of a getter or a setter. Form T
+    /// asks `access_push`, which pushes the frame of that call; form N the entry `entry`.
+    fn miss_push_at(
+        &mut self,
+        label: Label,
+        entry: u32,
+        insn: &Instruction<'_>,
+        after: After,
+    ) -> Result<(), Refusal> {
+        self.miss_at(label, entry, insn)?;
+        if self.threaded()
+            && let Some(Cold::Miss {
+                entry, after: a, ..
+            }) = self.cold.last_mut()
+        {
+            *entry = self.req.layout.rt.access_push;
+            *a = Some(after);
+        }
         Ok(())
     }
 
@@ -533,6 +580,7 @@ impl<'r, 'a> Emitter<'r, 'a> {
             self.cold_block(c)?;
             from = self.text_since(from, class, column);
         }
+        self.push_tail()?;
         self.tail()?;
         self.text_since(from, TextClass::Other, 2);
         Ok(())
@@ -626,6 +674,7 @@ impl<'r, 'a> Emitter<'r, 'a> {
                     self.step_call(entry, insn)?;
                 }
             }
+            Class::Step if self.is_initializer_call(insn) => self.initializer_call(insn)?,
             Class::Step => self.step_call(self.req.layout.rt.step1, insn)?,
             Class::Seam(s) => self.seam(insn, s)?,
             // `Instructions` decodes a prefix with its instruction.
@@ -683,6 +732,17 @@ impl<'r, 'a> Emitter<'r, 'a> {
                     Class::Step
                 }
             }
+            // The add of a private name; another define keeps the call form.
+            Opcode::DefineKeyedOwnProperty => {
+                let private =
+                    insn.operand(2) == i64::from(self.req.layout.shared.stub.private_flags);
+                let word = Self::ic_words(insn)?.map(|(_, value)| value);
+                if private && self.take_site(word) {
+                    class_of(insn.opcode)
+                } else {
+                    Class::Step
+                }
+            }
             Opcode::TestInstanceOf if self.hint_word(insn)?.is_none() => Class::Step,
             Opcode::SwitchOnSmi | Opcode::SwitchOnGeneratorState if !self.switch_inline(insn) => {
                 Class::Step
@@ -725,13 +785,22 @@ impl<'r, 'a> Emitter<'r, 'a> {
                 entry,
                 next,
                 jump,
+                after,
             } => {
                 self.ops.bind(label)?;
                 self.site(off)?;
                 self.call(entry, off, Arg::R(R::Acc))?;
                 let resume = self.label(next)?;
                 self.ops.jnz(R::Acc, resume)?;
-                self.zero(off, jump)?;
+                match after {
+                    Some(after) => self.after_push(off, after)?,
+                    None => self.zero(off, jump)?,
+                }
+            }
+            Cold::Pushed { label, off, after } => {
+                self.ops.bind(label)?;
+                self.site(off)?;
+                self.after_push(off, after)?;
             }
             Cold::Near {
                 label,
@@ -751,12 +820,13 @@ impl<'r, 'a> Emitter<'r, 'a> {
                 other,
                 off,
                 value,
+                name,
                 to,
                 done,
                 miss,
             } => {
                 self.site(off)?;
-                self.near_cases_block([poly, other], value, to, done, miss)?;
+                self.near_cases_block([poly, other], [value, name], to, done, miss)?;
             }
             Cold::Field {
                 label,

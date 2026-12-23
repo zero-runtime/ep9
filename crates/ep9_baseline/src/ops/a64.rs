@@ -11,7 +11,8 @@ use ep9_masm::{Arch, Assembler, Form, Label, Target};
 
 use super::{
     Arg, Base, Bit, Cc, F, FOp, LastField, NumberBits, OpError, OpResult, Ops, PolyFacts, R,
-    STUB_RESUME, ShiftOp, SmiField, UnwindReg, UnwindRow, count32, halves, small, top_run,
+    STUB_RESUME, ShiftOp, SmiField, StubCase, UnwindReg, UnwindRow, count32, halves, small,
+    top_run,
 };
 
 /// The isolate register.
@@ -938,6 +939,54 @@ impl Ops for A64 {
         self.put(e::lsr_w_imm(S1, reg(h), f.shift))?;
         self.put(e::cmp_w(S1, S0))?;
         self.jcc(Cc::Hs, miss)
+    }
+
+    fn stub_case(&mut self, h: R, id: R, name: R, s: StubCase, miss: Label) -> OpResult {
+        let (t, id, n) = (reg(h), reg(id), reg(name));
+        // `ep9_vm` `stub_cache::index_lean`. The index has the low bits of the sum only, so the
+        // high half of `id` changes nothing.
+        let fold = Shift::Lsr(s.entries_log2);
+        self.put(e::eor(S0, id, id, fold))?;
+        self.put(e::eor(S1, n, n, fold))?;
+        self.put(e::lsr_imm(S0, S0, 3))?;
+        self.put(e::add(S0, S0, S1, Shift::Lsr(3)))?;
+        self.put(e::ldr(t, CX, i64::from(s.table)))?;
+        self.put(e::and_imm(S0, S0, (1 << s.entries_log2) - 1))?;
+        self.put(e::add(t, t, S0, Shift::Lsl(s.entry_log2)))?;
+        self.put(e::ldp(S0, S1, t, 0, PairMode::Offset))?;
+        self.put(e::cmp(S1, n, Shift::NONE))?;
+        self.jcc(Cc::Ne, miss)?;
+        let op = u16::try_from(s.op).map_err(|_| OpError::Range)?;
+        self.put(e::movz(S1, op, 32))?;
+        self.put(e::add_uxtw(S1, S1, id, 0))?;
+        self.put(e::cmp(S0, S1, Shift::NONE))?;
+        self.jcc(Cc::Ne, miss)?;
+        self.put(e::ldr(t, t, 16))
+    }
+
+    fn stub_victim(&mut self, h: R, id: R, name: R, s: StubCase, miss: Label) -> OpResult {
+        let (t, id, n) = (reg(h), reg(id), reg(name));
+        // The key: the operation over the ShapeId.
+        self.put(e::lsl_imm(t, t, 32))?;
+        self.put(e::add_uxtw(id, t, id, 0))?;
+        // `ep9_vm` `stub_cache::victim_index`. The rotate is a shift in 64 bits and the xor of the
+        // 2 halves; the index has no bit above the low half.
+        self.put(e::lsr_w_imm(S0, id, 3))?;
+        self.put(e::lsr_w_imm(S1, n, 3))?;
+        self.put(e::eor(S0, S0, S1, Shift::Lsl(11)))?;
+        self.put(e::eor(S0, S0, S0, Shift::Lsr(32)))?;
+        self.put(e::eor(S1, S0, S0, Shift::Lsr(s.victim_log2)))?;
+        self.put(e::eor(S0, S1, S0, Shift::Lsr(2 * s.victim_log2)))?;
+        self.put(e::and_imm(S0, S0, (1 << s.victim_log2) - 1))?;
+        self.put(e::ldr(t, CX, i64::from(s.table)))?;
+        self.put(e::add(t, t, S0, Shift::Lsl(s.entry_log2)))?;
+        self.put(e::add_imm(t, t, s.victim >> 12, true))?;
+        self.put(e::ldp(S0, S1, t, 0, PairMode::Offset))?;
+        self.put(e::cmp(S1, n, Shift::NONE))?;
+        self.jcc(Cc::Ne, miss)?;
+        self.put(e::cmp(S0, id, Shift::NONE))?;
+        self.jcc(Cc::Ne, miss)?;
+        self.put(e::ldr(t, t, 16))
     }
 
     fn bits32(&mut self, dst: R, src: R, from: u32, width: u32) -> OpResult {

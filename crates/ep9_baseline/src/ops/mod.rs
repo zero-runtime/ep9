@@ -214,6 +214,25 @@ pub enum UnwindReg {
     Rsp,
 }
 
+/// The entries of the stub cache of 1 operation (`ep9_vm::stub_cache`), for [`Ops::stub_case`]. An
+/// entry is 32 bytes: the key (the ShapeId, and the operation in the high half), the name, the
+/// handler.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct StubCase {
+    /// The byte offset from the isolate register of the address of entry 0.
+    pub table: u32,
+    /// log2 of the number of entries.
+    pub entries_log2: u32,
+    /// log2 of the size of an entry.
+    pub entry_log2: u32,
+    /// The operation.
+    pub op: u32,
+    /// The byte offset from entry 0 of the second entries, which hold what another case pushed out.
+    pub victim: u32,
+    /// log2 of the number of second entries.
+    pub victim_log2: u32,
+}
+
 /// One unwind row of the native frame record, in text order. `at` is the text offset from
 /// which the row holds (the end of the instruction that makes it true). The caller maps the
 /// rows to its unwind format (DWARF CFI on unix, Win64 unwind codes on Windows x64).
@@ -525,6 +544,13 @@ pub trait Ops {
     /// `dst` = the int32 Value of ToInt32 of the double `f`; `miss` for a double outside int64 and,
     /// on x86-64, for NaN.
     fn f_to_int32(&mut self, dst: R, f: F, tag: u64, miss: Label) -> OpResult;
+    /// `h` = the handler of the stub cache entry of the ShapeId in the low half of `id` and the
+    /// name `name` (2 other registers, which it does not change); `miss` when the entry is not
+    /// theirs. Any bits may be in the high half of `id`.
+    fn stub_case(&mut self, h: R, id: R, name: R, s: StubCase, miss: Label) -> OpResult;
+    /// [`Ops::stub_case`] with the second entry of the ShapeId and the name, for the operation in
+    /// `h`. It changes the high half of `id`.
+    fn stub_victim(&mut self, h: R, id: R, name: R, s: StubCase, miss: Label) -> OpResult;
 }
 
 /// The stub byte at the start of a resume marker ([`Ops::marker`]): a return pc with this byte

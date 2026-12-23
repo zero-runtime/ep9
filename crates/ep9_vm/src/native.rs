@@ -42,7 +42,7 @@
 #![cfg_attr(not(feature = "spike-native"), allow(dead_code, unused_imports))]
 use core::ops::Range;
 
-use ep9_bytecode::Opcode;
+use ep9_bytecode::{Opcode, OperandScale};
 use ep9_value::{Throw, Value};
 
 use crate::call;
@@ -2036,11 +2036,12 @@ const RUNTIME_TABLE_TAIL: crate::layout::RuntimeTableTail = crate::layout::Runti
     unwind_frame: rt_unwind_frame,
     call_push: rt_call_lean,
     call_frame: rt_call_frame,
+    access_push: rt_access_push,
 };
 
 /// The entries from 14 on in declaration order (the tail of `RuntimeTable::ENTRIES`).
 #[cfg(feature = "spike-native")]
-const TAIL_ENTRIES: [(&str, usize, &str); 10] = [
+const TAIL_ENTRIES: [(&str, usize, &str); 11] = [
     ("step1", layout::RT_STEP1, "RtFn1"),
     ("run_t0", layout::RT_RUN_T0, "RtFn1"),
     ("record_call", layout::RT_RECORD_CALL, "RtFn1"),
@@ -2051,6 +2052,7 @@ const TAIL_ENTRIES: [(&str, usize, &str); 10] = [
     ("unwind_frame", layout::RT_UNWIND_FRAME, "RtFn0"),
     ("call_push", layout::RT_CALL_PUSH, "RtFn1"),
     ("call_frame", layout::RT_CALL_FRAME, "RtFn1"),
+    ("access_push", layout::RT_ACCESS_PUSH, "RtFn1"),
 ];
 
 /// The length of `RuntimeTable::ENTRIES`: the 14 entries of its literal, then [`TAIL_ENTRIES`].
@@ -3704,4 +3706,257 @@ native_fns! {
         // SAFETY: caller contract; `c` is not used again. No GC waits now, so it does not come back.
         unsafe { rt_poll_loop(cx, fp, off, slot) }
     }
+}
+
+// ---- T1-ACCESS: entry 24 `access_push` ---------------------------------------------------------
+//
+// ```text
+// T1 code (form T), the miss of a named load or store, or a CallRuntime --24--> rt_access_push
+//   the case of the site is a getter or a setter, or the runtime function runs the class field
+//   initializer:
+//     a getter that only reads a field (`accessor::direct_read`)  -> its value
+//     no initializer                                             -> undefined
+//     a warm bytecode function of this realm, room, a budget unit
+//                                                -> its frame; 0 with ACCESS_PUSHED (the text jumps)
+//   another case that the fast body never takes (another accessor, an object in dictionary mode, a
+//   megamorphic site, which the text has asked the stub cache for already)
+//                                                -> the runtime call of the cold body, at once
+//   anything else -> the step (`step_lean`), as entries 14 and 19
+// ```
+//
+// The conditions of the frame are those of `call::call_accessor`, whose call T0 makes with no
+// record: so a site, a count and the budget are the same as in T0. The call that takes the last budget
+// unit samples the callee first, as `call::last_units` does. What fails a condition (a due poll, a
+// full stack throws, another realm switches) takes the call from Rust, as in T0.
+//
+// The frame is a VM frame above the caller, as the one of a `Call*`, not a nested run of a loop: a
+// throw in the callee walks on to the handlers of the caller, and the stack trace names the caller by
+// its offset slot (H14).
+
+/// The sizes of the one-byte forms that [`push_access`] reads, and the places of their operands.
+const _: () = {
+    let s = OperandScale::Single;
+    assert!(Opcode::GetNamedProperty.info().size(s) == 4);
+    assert!(Opcode::GetNamedPropertyStar.info().size(s) == 5);
+    assert!(Opcode::SetNamedProperty.info().size(s) == 4);
+    assert!(Opcode::CallRuntime.info().size(s) == 5);
+};
+
+native_fns! {
+    /// [`RuntimeTableTail::access_push`](crate::layout::RuntimeTableTail::access_push).
+    ///
+    /// # Safety
+    /// As [`rt_step1`], for a frame `fp` of form T code.
+    unsafe fn rt_access_push(cx: *mut NativeCx, fp: *mut u64, off: u32, acc: u64) -> u64 {
+        // SAFETY: caller contract.
+        match unsafe { push_access(cx, fp, off, acc) } {
+            Some(r) => r,
+            // SAFETY: caller contract.
+            None => unsafe { step_lean(cx, fp, off, acc, None) },
+        }
+    }
+}
+
+/// The sample of `fi`, whose frame the access at `pc` of the frame `fp` pushes with the last budget
+/// unit. No GC point.
+#[cold]
+#[inline(never)]
+fn access_sample(cx: &mut Cx, fp: *mut u64, pc: *const u8, fi: &crate::unit::FunctionInfo) {
+    let rt = cx.rt();
+    rt.enter(fp, pc);
+    crate::tier::sample_with_vector(rt, fi, crate::tier::callee_reason(fp, fi));
+}
+
+/// The step result of the access of `len` bytes at `pc`, whose runtime call gave `r`: the value,
+/// which a load also writes to the register at `star`, or 0 for a pending exception, which goes to its
+/// handler ([`slow::unwind`]), as after a cold body ([`step_cold`]). GC point (the unwind).
+///
+/// # Safety
+/// `fp` is the live top frame, `pc` an instruction of its verified code, and `star` the offset of a
+/// register of that frame.
+#[inline(always)]
+unsafe fn access_result(
+    cx: &mut Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    len: usize,
+    star: Option<isize>,
+    r: u64,
+) -> u64 {
+    if r == 0 {
+        core::hint::cold_path();
+        let acc = slow::unwind(cx, fp, pc);
+        let to = (cx.out_fp, cx.out_pc, acc);
+        return crate::interp::dsl::step_result(cx, fp, pc.wrapping_add(len), to);
+    }
+    if let Some(at) = star {
+        // SAFETY: caller contract.
+        unsafe { *fp.offset(at) = r };
+    }
+    r
+}
+
+/// The ways of [`rt_access_push`] that need no step; `None`: nothing changed, the step does the whole
+/// instruction. GC point, but not before a pushed frame.
+///
+/// # Safety
+/// As [`rt_access_push`].
+#[inline(always)]
+unsafe fn push_access(cx: *mut NativeCx, fp: *mut u64, off: u32, acc: u64) -> Option<u64> {
+    const LOAD: u8 = Opcode::GetNamedProperty as u8;
+    const LOAD_STAR: u8 = Opcode::GetNamedPropertyStar as u8;
+    const STORE: u8 = Opcode::SetNamedProperty as u8;
+    const RUNTIME: u8 = Opcode::CallRuntime as u8;
+    const INITIALIZER: u16 = ep9_bytecode::RuntimeId::RunClassFieldsInitializer as u16;
+    let caller = FrameRef(fp).info();
+    if off >= caller.code_len || (cfg!(debug_assertions) && step_refused(fp, off, None)) {
+        return None;
+    }
+    let pc = caller.code.wrapping_add(off as usize);
+    // SAFETY: caller contract: `cx` came from `&mut Cx`, whose borrow is not used while native code
+    // runs.
+    let cx = unsafe { &mut *cx.cast::<Cx>() };
+    // SAFETY: each read below is in the one-byte form of the instruction at `pc` of verified code
+    // (the sizes are checked above). A `Wide` prefix is no opcode of the match.
+    let byte = |i: usize| unsafe { *pc.add(i) };
+    let slot_of = |i: usize| crate::interp::dsl::R::from_operand(i32::from(byte(i) as i8)).0;
+    // SAFETY: a register operand of verified code names a slot of the live frame `fp`.
+    let reg = |i: usize| unsafe { *fp.offset(slot_of(i)) };
+    let op = byte(0);
+    let (len, star) = match op {
+        LOAD_STAR => (5, Some(slot_of(4))),
+        RUNTIME => (5, None),
+        _ => (4, None),
+    };
+    // `None` for `f`: a case with no frame to push.
+    let (f, this, arg, case) = match op {
+        LOAD | LOAD_STAR => {
+            let (o, key) = (reg(1), caller.constant(u32::from(byte(2))));
+            let i = u32::from(byte(3));
+            match crate::ic::front(cx.rt(), caller, o, i, key) {
+                Some(crate::ic::Front::Getter(g)) => {
+                    if let Some(v) = crate::accessor::direct_read(cx.rt(), g, o) {
+                        crate::interp::dsl::count_step(op);
+                        // SAFETY: caller contract; `star` is an operand of the instruction.
+                        return Some(unsafe { access_result(cx, fp, pc, len, star, v) });
+                    }
+                    let case = Rest::Load(key, i, Some(crate::ic::Front::Getter(g)));
+                    (Some(g), o, None, case)
+                }
+                None if !crate::ic::is_mega_object(caller, i, o) => return None,
+                case => (None, o, None, Rest::Load(key, i, case)),
+            }
+        }
+        STORE => {
+            let (o, key) = (reg(1), caller.constant(u32::from(byte(2))));
+            let i = u32::from(byte(3));
+            let f = match crate::ic::store_front(cx.rt(), caller, o, i, key)? {
+                crate::ic::StoreFront::Setter(f) => Some(f),
+                crate::ic::StoreFront::Generic => None,
+            };
+            (f, o, Some(acc), Rest::Store(key, i))
+        }
+        RUNTIME if u16::from_le_bytes([byte(1), byte(2)]) == INITIALIZER && byte(4) == 2 => {
+            // SAFETY: the register list of 2 registers from operand 1 lies in the frame.
+            let this = unsafe { *fp.offset(slot_of(3) + 1) };
+            let Some(f) = slow::class_fields::class_fields_initializer(cx, reg(3)) else {
+                crate::interp::dsl::count_step(op);
+                return Some(UNDEFINED);
+            };
+            (Some(f), this, None, Rest::Step)
+        }
+        _ => return None,
+    };
+    if let Some(f) = f {
+        // SAFETY: caller contract; `f` is the callable of the case and `this` a live Value.
+        let pushed = unsafe { push_accessor(cx, fp, pc, caller, f, this, arg) };
+        if pushed.is_some() {
+            crate::interp::dsl::count_step(op);
+            return pushed;
+        }
+    }
+    let r = match case {
+        Rest::Step => return None,
+        Rest::Load(key, i, case) => slow::property::get_named_case(cx, fp, pc, this, key, i, case),
+        Rest::Store(key, i) => slow::property::set_named_miss(cx, fp, pc, this, key, acc, i, false),
+    };
+    crate::interp::dsl::count_step(op);
+    // SAFETY: caller contract; `star` is an operand of the instruction.
+    Some(unsafe { access_result(cx, fp, pc, len, star, r) })
+}
+
+/// What is left of an access whose frame [`push_access`] does not push: the runtime call that the cold
+/// body of T0 would make for the same case, or the whole step.
+enum Rest {
+    /// A load of the name (a constant) with a slot and the answer of its front.
+    Load(u64, u32, Option<crate::ic::Front>),
+    /// A store to the name with a slot.
+    Store(u64, u32),
+    Step,
+}
+
+/// The frame of the accessor `f` for the access at `pc` of the frame `fp` of `caller`, with `this` and
+/// the value `arg` of a store, and what the text reads of it (entry 24). `None`: nothing changed. No
+/// allocation, no JS: not a GC point.
+///
+/// # Safety
+/// As [`rt_access_push`]; `pc` is the start of the instruction at `off`.
+#[inline(always)]
+unsafe fn push_accessor(
+    cx: &mut Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    caller: &crate::unit::FunctionInfo,
+    f: u64,
+    this: u64,
+    arg: Option<u64>,
+) -> Option<u64> {
+    // `call::call_accessor` has the same conditions. An object as `this` needs no wrap.
+    if !object::is_function(f) || !object::is_object(this) || cx.budget <= 0 {
+        return None;
+    }
+    let fi = object::function_info(f);
+    // A function with a vector has bytecode and is compiled, and its calls are not counted.
+    if fi.vector.get() == UNDEFINED
+        || fi.is_class_constructor()
+        || object::function_realm(f) != cx.realm
+    {
+        return None;
+    }
+    if cx.budget == 1 {
+        // The callee gets its T1 sample here (`call::last_units`), with the reason of a direct call.
+        access_sample(cx, fp, pc, fi);
+    }
+    let start = call::start_pc(fi)?;
+    let base = fp.wrapping_add(caller.register_count as usize + layout::ACCESS_SLOTS);
+    // SAFETY: `fp` is the live top frame, so every slot from its top on is free, and `push_frame`
+    // tests that the frame ends below the limit before it writes. The return pc is null until the
+    // text writes the marker: nothing walks the frame before (no GC point and no call lies
+    // between).
+    let nfp = unsafe {
+        call::push_frame(
+            base,
+            cx.stack_limit,
+            fi,
+            f,
+            this,
+            u32::from(arg.is_some()),
+            |_| arg.unwrap_or(UNDEFINED),
+            fp,
+            core::ptr::null(),
+            object::function_context(f),
+            UNDEFINED,
+        )?
+    };
+    let off = (pc.addr() - caller.code.addr()) as i32;
+    // SAFETY: the offset slot of the live frame `fp`, and a slot below the new frame.
+    unsafe {
+        *fp.offset(slot::BYTECODE_OFFSET) = crate::frame::int32_bits(off);
+        *base.sub(1) = arg.unwrap_or(UNDEFINED);
+    }
+    cx.budget -= 1;
+    cx.out_fp = nfp;
+    cx.out_pc = start;
+    cx.tier.out_acc = layout::ACCESS_PUSHED;
+    Some(0)
 }

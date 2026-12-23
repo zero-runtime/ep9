@@ -48,8 +48,8 @@
 //! - The flush costs one flag test when nothing was inserted since the last GC (the GC-stress
 //!   mode collects at every allocation), else one store per entry. A new table costs no
 //!   store: it is zeroed memory ([`StubCache::new`]).
-//! - The table is not part of any export (facts, layout): compiled code reaches a megamorphic
-//!   site through the generic path (H16 CacheIR `Generic`; MC-w14 IC2 line).
+//! - T1 text reads the entries itself (`layout::CX_STUB_LOADS`, the `layout::STUB_*` facts; the end of
+//!   this file) and writes none. A routine of T1 text is no GC point, so the flush rule holds for it.
 
 use core::cell::Cell;
 use core::mem::MaybeUninit;
@@ -842,3 +842,44 @@ pub(crate) fn probe_private_at(
     let e = unsafe { &*e };
     e.holds(op.key(id), name).then(|| e.handler.get())
 }
+
+// ---- T1-STUB: the tables that T1 text reads ----------------------------------------------------
+// At the file end: no line above moves.
+//
+// The shared routines of T1 text (`ep9_baseline` `templates/shared.rs`) do the probe of a handler
+// themselves: the primary entry of `index_lean`, then the victim entry of `victim_index`, each with
+// the 2 compares. The facts that they bake in are `layout::CX_STUB_LOADS` and the `layout::STUB_*`
+// lines. They never write an entry: a victim hit moves nothing.
+
+impl StubCache {
+    /// The addresses of the primary entries: the loads, then the stores and defines ([`region`]).
+    /// They stay the same as long as the isolate lives.
+    pub(crate) fn tables(&self) -> [usize; 2] {
+        self.lean
+            .primary
+            .each_ref()
+            .map(|t| t.as_ptr().expose_provenance())
+    }
+}
+
+/// log2 of the primary entries of a region.
+pub(crate) const ENTRIES_LOG2: u32 = LEAN_BITS;
+/// log2 of the victim entries of a region.
+pub(crate) const VICTIM_LOG2: u32 = VICTIM_BITS;
+/// The byte offset of the victim entries of a region from its primary entries.
+pub(crate) const VICTIM_AT: [usize; 2] = {
+    let from = core::mem::offset_of!(Lean, victim) - core::mem::offset_of!(Lean, primary);
+    let (primary, victim) = (
+        size_of::<[LeanEntry; LEAN_ENTRIES]>(),
+        size_of::<[LeanEntry; VICTIM_ENTRIES]>(),
+    );
+    [from, from - primary + victim]
+};
+/// log2 of the size of an entry: its key at 0, its name at 8, its handler at 16.
+pub(crate) const ENTRY_LOG2: u32 = size_of::<LeanEntry>().trailing_zeros();
+const _: () = {
+    use core::mem::offset_of;
+    assert!(1 << ENTRY_LOG2 == size_of::<LeanEntry>());
+    assert!(offset_of!(LeanEntry, key) == 0 && offset_of!(LeanEntry, name) == 8);
+    assert!(offset_of!(LeanEntry, handler) == 16);
+};

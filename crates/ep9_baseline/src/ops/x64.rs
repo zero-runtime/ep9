@@ -14,7 +14,7 @@ use ep9_masm::{Arch, Assembler, Form, Label, Target};
 
 use super::{
     Arg, Base, Bit, Cc, F, FOp, LastField, NumberBits, OpError, OpResult, Ops, PolyFacts, R,
-    ShiftOp, SmiField, UnwindReg, UnwindRow, count32, small, top_run,
+    ShiftOp, SmiField, StubCase, UnwindReg, UnwindRow, count32, small, top_run,
 };
 
 /// The isolate register.
@@ -1002,6 +1002,66 @@ impl Ops for X64 {
         self.put_r(e::shr_r32_ri(S1, f.shift as u8))?;
         self.put(e::cmp_r32(S1, S0));
         self.jcc(Cc::Hs, miss)
+    }
+
+    fn stub_case(&mut self, h: R, id: R, name: R, s: StubCase, miss: Label) -> OpResult {
+        let (t, id, n) = (reg(h), reg(id), reg(name));
+        // `ep9_vm` `stub_cache::index_lean`.
+        for (d, r) in [(S0, id), (S1, n)] {
+            self.put(e::mov_r32(d, r));
+            self.put_r(e::shr_r32_ri(d, s.entries_log2 as u8))?;
+            self.put(e::xor(d, r));
+            self.put_r(e::shr_r32_ri(d, 3))?;
+        }
+        self.put(e::add_r32(S0, S1));
+        self.put(e::and_r32_ri(S0, small((1 << s.entries_log2) - 1)?));
+        self.put_r(e::shl_r32_ri(S0, s.entry_log2 as u8))?;
+        self.put(e::mov_load(t, Mem::new(CX, disp(i64::from(s.table))?)));
+        self.put(e::add(t, S0));
+        self.put(e::cmp_load(n, Mem::new(t, 8)));
+        self.jcc(Cc::Ne, miss)?;
+        self.put(e::cmp_r32_load(id, Mem::new(t, 0)));
+        self.jcc(Cc::Ne, miss)?;
+        self.put(e::cmp_m32_ri(Mem::new(t, 4), small(u64::from(s.op))?));
+        self.jcc(Cc::Ne, miss)?;
+        self.put(e::mov_load(t, Mem::new(t, 16)));
+        Ok(())
+    }
+
+    fn stub_victim(&mut self, h: R, id: R, name: R, s: StubCase, miss: Label) -> OpResult {
+        let (t, id, n) = (reg(h), reg(id), reg(name));
+        let at = |off: i64| disp(i64::from(s.victim) + off);
+        // The key: the operation over the ShapeId.
+        self.put_r(e::shl_ri(t, 32))?;
+        self.put(e::mov_r32(id, id));
+        self.put(e::or(id, t));
+        // `ep9_vm` `stub_cache::victim_index`. The rotate is a shift in 64 bits and the xor of the
+        // 2 halves; the index has no bit above the low half.
+        for (d, r) in [(S0, id), (S1, n)] {
+            self.put(e::mov_r32(d, r));
+            self.put_r(e::shr_r32_ri(d, 3))?;
+        }
+        self.put_r(e::shl_ri(S1, 11))?;
+        self.put(e::xor(S0, S1));
+        self.put(e::mov_rr(S1, S0));
+        self.put_r(e::shr_ri(S1, 32))?;
+        self.put(e::xor(S0, S1));
+        self.put(e::mov_rr(S1, S0));
+        self.put(e::mov_rr(t, S0));
+        self.put_r(e::shr_ri(S1, s.victim_log2 as u8))?;
+        self.put_r(e::shr_ri(t, 2 * s.victim_log2 as u8))?;
+        self.put(e::xor(S0, S1));
+        self.put(e::xor(S0, t));
+        self.put(e::and_r32_ri(S0, small((1 << s.victim_log2) - 1)?));
+        self.put_r(e::shl_r32_ri(S0, s.entry_log2 as u8))?;
+        self.put(e::mov_load(t, Mem::new(CX, disp(i64::from(s.table))?)));
+        self.put(e::add(t, S0));
+        self.put(e::cmp_load(n, Mem::new(t, at(8)?)));
+        self.jcc(Cc::Ne, miss)?;
+        self.put(e::cmp_load(id, Mem::new(t, at(0)?)));
+        self.jcc(Cc::Ne, miss)?;
+        self.put(e::mov_load(t, Mem::new(t, at(16)?)));
+        Ok(())
     }
 
     fn bits32(&mut self, dst: R, src: R, from: u32, width: u32) -> OpResult {

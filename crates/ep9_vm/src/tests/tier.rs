@@ -541,8 +541,8 @@ fn vm_layout_2_appends_and_moves_nothing() {
     assert!(size_of::<crate::layout::RuntimeTable>() <= 8 * layout::RT_INLINE_CAP);
 }
 
-/// `Cx` words of a new isolate: the heap's address, the process RuntimeTable word by word,
-/// UNDEFINED in `out_acc`, 0 counters.
+/// `Cx` words of a new isolate: the heap's address, the process RuntimeTable word by word, the 2 stub
+/// cache tables at its end, UNDEFINED in `out_acc`, 0 counters.
 #[test]
 fn the_cx_words_hold_the_heap_and_the_runtime_table() {
     let iso = Isolate::new_with(IsolateConfig::default(), ExecOptions::jitless()).unwrap();
@@ -554,7 +554,9 @@ fn the_cx_words_hold_the_heap_and_the_runtime_table() {
     // SAFETY: the table is `repr(C)` function pointers, one word each.
     let words = unsafe { core::slice::from_raw_parts(table.cast::<usize>(), n) };
     assert_eq!(&w.rt_inline[..n], words);
-    assert!(w.rt_inline[n..].iter().all(|&x| x == 0));
+    let (free, stub) = w.rt_inline[n..].split_at(layout::RT_INLINE_CAP - 2 - n);
+    assert!(free.iter().all(|&x| x == 0));
+    assert_eq!(stub, iso.rt.stub_cache.tables());
     // Through the exports, as T1 code reads them.
     let base = core::ptr::from_ref::<Cx>(&iso.cx).cast::<u8>();
     // SAFETY: the offsets are fields of the live `Cx`.

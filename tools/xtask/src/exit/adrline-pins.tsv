@@ -265,7 +265,7 @@ history	13-execution-modes.md	spikes/spike-c/src/vm_layout.rs:460-463	**The set 
 # builtins.rs:1024 by its full path (the bare `:1024` was an older H20 token of abi/mod.rs).
 pin	H20-builtin-abi.md	crates/ep9_vm/src/builtins.rs:1199	crates/ep9_vm/src/builtins.rs	^pub struct BuiltinDef \{	0
 pin	H22-isolates-and-realms.md	crates/ep9_vm/src/runtime.rs:185	crates/ep9_vm/src/runtime.rs	^pub\(crate\) struct Shared \{	0
-pin	13-execution-modes.md	crates/ep9_vm/src/ic.rs:606	crates/ep9_vm/src/ic.rs	if rd\_i32\(hcell\, hc\:\:KIND\) \!\= hk\:\:ADD	0
+pin	13-execution-modes.md	crates/ep9_vm/src/ic.rs:617	crates/ep9_vm/src/ic.rs	if rd\_i32\(hcell\, hc\:\:KIND\) \!\= hk\:\:ADD	0
 # spec-int merge (spec-temporal on m1m6/p5, 2026-11-05): dated record and Change-log rows keep the line of the
 # commit they name (M3-P1-REVIEWROW-REFS); the BigInt and Temporal code moved those lines.
 history	H05-always-linked-compiler.md	.github/scripts/dep-guards.sh:191-213	| 1 Reviewer	b34fd01e	\# 12\) H5\: the bytecode compiler is always linked\. ep9 \(the runtime crate\, ep9_cl
@@ -684,6 +684,8 @@ pin	H02-bytecode-abi.md	crates/ep9_frontend/src/bytecodegen/regopt.rs:31	crates/
 # GC rule, now 43-45), so the diff map would move the new cite too.
 pin	13-execution-modes.md	crates/ep9_vm/src/interp/keepcall.rs:40-42	crates/ep9_vm/src/interp/keepcall.rs	^//! \- \*\*Stack\.\*\* No `nostack` option	0	^//!   and 8 bytes; Win64\: 8 pushes	0
 # Wave 3 (2026-12-22): the probe of the cold 0x21 body keeps its line, but its text changed (no closure after it).
-pin	H16-ics-and-feedback.md	crates/ep9_vm/src/ic.rs:1851	crates/ep9_vm/src/ic.rs	^    let h \= stub_cache\:\:probe\(rt, stub_cache\:\:Op\:\:Load, id, key\)\?;	0
+pin	H16-ics-and-feedback.md	crates/ep9_vm/src/ic.rs:1862	crates/ep9_vm/src/ic.rs	^    let h \= stub_cache\:\:probe\(rt, stub_cache\:\:Op\:\:Load, id, key\)\?;	0
 # A budget GC at the poll (2026-12-23): the rule of the stale stack word keeps its line, but its text changed (which words these are).
 pin	H16-ics-and-feedback.md	crates/ep9_heap/src/css.rs:14	crates/ep9_heap/src/css.rs	^//! \- A stale word can keep a dead cell\.	0
+# T1 text reads the stub cache itself since 2026-12-23: the dated row cites the old rule of the module docs.
+history	H16-ics-and-feedback.md	crates/ep9_vm/src/stub_cache.rs:51	| 1 Reviewer (M17-P2 amendment: the 2026-12-05 rewrite row, car 3 MEGA-LEAN	6b1376dc8	^//! \- The table is not part of any export

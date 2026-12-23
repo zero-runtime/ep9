@@ -72,6 +72,7 @@ pub(crate) fn set_class_fields_initializer(
 
 /// The initializer that [`set_class_fields_initializer`] stored on `constructor` (an own
 /// entry only), or None. Not a GC point.
+#[inline(always)]
 pub(crate) fn class_fields_initializer(cx: &Cx, constructor: u64) -> Option<u64> {
     if !is_object(constructor) {
         return None;

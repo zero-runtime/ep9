@@ -25,6 +25,7 @@
 //! | other arithmetic (`Mul`, `Div`, `Mod`, `Exp`, the shifts by a register, `Negate`) | F (number family) |
 //! | calls and constructs | the call seam (`call_any`), for the `Call*` opcodes `call_any` takes; `Construct`: the construct seam (`construct`); the others S |
 //! | named load `GetNamedProperty`, `GetNamedPropertyStar` (S6) | I, the miss is the access family entry; a site past the limits of the request (`IcFacts`) is F |
+//! | `DefineKeyedOwnProperty` with the flags of a private name | I: a routine finds the case in the stub cache, and the miss is `step1`; with other flags S |
 //! | named store, global load, context slots, `LdaConstant` | F (access family) |
 //! | all other opcodes | S |
 //! | `Wide`, `ExtraWide` | decoded at compile time (never an instruction of their own) |
@@ -150,9 +151,9 @@ pub const fn class_of(op: Opcode) -> Class {
         // ---- properties ----
         O::GetNamedProperty | O::GetNamedPropertyStar => I(ACC),
         O::SetNamedProperty | O::DefineNamedOwnProperty => I(ACC),
-        O::GetKeyedProperty | O::SetKeyedProperty => I(Miss::Step),
+        // `DefineKeyedOwnProperty`: the add of a private name; another one is S.
+        O::GetKeyedProperty | O::SetKeyedProperty | O::DefineKeyedOwnProperty => I(Miss::Step),
         O::GetNamedPropertyFromSuper
-        | O::DefineKeyedOwnProperty
         | O::StaInArrayLiteral
         | O::DefineKeyedOwnPropertyInLiteral => S,
         // ---- arithmetic: the int32 add, subtract, logic and constant shift paths inline
