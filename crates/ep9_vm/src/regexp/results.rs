@@ -102,6 +102,13 @@ impl Key {
     fn place(self) -> usize {
         (self.mix() >> 58) as usize & (ENTRIES - 1)
     }
+
+    /// The mark of the key in [`Results::seen`], never 0: the bits below those of the place. The
+    /// low half of the product has only 3 bits of the address of a program.
+    #[inline]
+    fn mark(self) -> u32 {
+        (self.mix() >> 26) as u32 | 1
+    }
 }
 
 /// The bit of the subject `s` in [`Results::subjects`].
@@ -174,7 +181,7 @@ impl Results {
         if self.seen.is_empty() {
             self.seen = vec![[0; 2]; ENTRIES];
         }
-        let mark = key.mix() as u32 | 1;
+        let mark = key.mark();
         let marks = &mut self.seen[key.place()];
         if marks.contains(&mark) {
             return true;
@@ -836,6 +843,21 @@ impl ProgramTable {
 #[cfg(test)]
 mod tests {
     use super::{Key, Op, Results};
+
+    #[test]
+    fn programs_on_one_subject_have_marks_of_their_own() {
+        for step in [16, 208, 1024] {
+            let marks: std::collections::BTreeSet<u32> = (0..4096)
+                .map(|i| Key {
+                    subject: 0x12_3456_7890,
+                    by: 0x7f12_3456_0000 + i * step,
+                    op: Op::Replace,
+                })
+                .map(Key::mark)
+                .collect();
+            assert!(marks.len() > 4000, "step {step}: {}", marks.len());
+        }
+    }
 
     #[test]
     fn two_keys_of_one_place_do_not_take_each_others_mark_away() {
