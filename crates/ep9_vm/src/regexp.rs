@@ -177,6 +177,8 @@ struct Programs {
     regs: Vec<i32>,
     /// Where the match of the last [`exec_last`] is (Rust memory, no Value but the realm key).
     last: Last,
+    /// Results kept for the next time ([`results`]).
+    results: results::Results,
 }
 
 impl Programs {
@@ -231,6 +233,8 @@ struct ProgramCache {
     heads: Vec<u16>,
     /// The clock hand: an entry.
     hand: usize,
+    /// The last [`create`] compiled its program: no cache had it (`results::note_made`).
+    new: bool,
     /// Programs compiled so far (tests: the hit and miss counts).
     #[cfg(test)]
     compiles: usize,
@@ -1740,6 +1744,12 @@ pub(crate) fn create_literal(
     flags: u16,
 ) -> u64 {
     cx.rt().enter(fp, pc);
+    let source = FrameRef(fp).info().constant(pattern);
+    debug_assert!(kinds::is_string(source), "the pattern constant is a string");
+    // Every evaluation but the first one of a GC epoch.
+    if let Some(o) = results::literal_again(cx.rt(), source, flags) {
+        return o;
+    }
     let Ok(bits) = u8::try_from(flags) else {
         throw_error(
             cx,
@@ -1749,8 +1759,6 @@ pub(crate) fn create_literal(
         return 0;
     };
     let rt = cx.rt();
-    let source = FrameRef(fp).info().constant(pattern);
-    debug_assert!(kinds::is_string(source), "the pattern constant is a string");
     new_regexp(rt, literal_proto(rt), source, Flags::from_bits(bits))
 }
 
@@ -1780,6 +1788,7 @@ fn parse_flags(cx: &mut Cx, flags: u64) -> Res<Flags> {
 /// The program comes from the cache or compiles now. GC point.
 pub(crate) fn create(cx: &mut Cx, proto: u64, pattern: u64, flags: u64) -> Res<u64> {
     let f = parse_flags(cx, flags)?;
+    cx.rt().regexp_programs.cache.borrow_mut().new = false;
     // The object first: its slots cell owns the program. With a SyntaxError no one sees it.
     let o = new_regexp(cx.rt(), proto, pattern, f);
     program_index(cx, o)?;
@@ -1879,6 +1888,7 @@ fn compiled(cx: &mut Cx, source: u64, flags: Flags) -> Res<Rc<Compiled>> {
             {
                 cache.compiles += 1;
             }
+            cache.new = true;
             cache.insert(hash.unwrap_or(0), flags.bits(), &units, &c);
             c
         }
@@ -2997,6 +3007,8 @@ pub(crate) fn exec_direct(
     core::hint::black_box(&ctor);
     Some(a)
 }
+
+pub(crate) mod results;
 
 #[cfg(test)]
 mod group_name_tests {
