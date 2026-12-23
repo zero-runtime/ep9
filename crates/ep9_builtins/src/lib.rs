@@ -69,6 +69,8 @@ pub mod typed_array;
 pub mod atomics;
 // MOD-P1 (source phase imports): block 48.
 pub mod module_source;
+// The marks of the builtins with a leaf form (lane host-calls).
+mod leaves;
 
 use ep9_vm::{BuiltinModule, BuiltinTable};
 
@@ -147,7 +149,8 @@ pub const MODULES: &[BuiltinModule] = &[
 ];
 
 /// The engine's builtin table: `IsolateConfig { builtins: Some(&ep9_builtins::TABLE), .. }`.
-pub static TABLE: BuiltinTable = BuiltinTable::new("ep9_builtins", MODULES);
+pub static TABLE: BuiltinTable =
+    BuiltinTable::new("ep9_builtins", MODULES).with_leaves(leaves::LEAVES);
 
 /// The code blocks of `TEMPLATES.md` run as doctests, so the guide follows the ABI.
 #[cfg(doctest)]

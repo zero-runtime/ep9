@@ -1,0 +1,348 @@
+//! The leaf forms of the host functions (`ep9_vm/src/leaf.rs`, the FASTDIFF row `host-leaf`): a
+//! call instruction answers `Math.floor(x)`, `map.get(k)`, `a.push(v)` and the other functions of
+//! `ep9_builtins/src/leaves.rs` with no host frame, when the form knows the answer.
+//!
+//! ```text
+//! the_forms_equal_the_builtins    the scripts of host_leaf/: every value kind, the wrong
+//!                                 receivers, the errors with their messages, changed methods and
+//!                                 prototypes, both stack limits, Wide calls. Fast paths on and
+//!                                 off, each with and without a collection at every allocation:
+//!                                 the 4 outputs are equal
+//! each_form_takes_its_calls       1 call in a loop: the form answers it (the hit count)
+//! each_way_out_takes_no_form      1 call in a loop that a form must not answer: 0 hits
+//! ```
+//!
+//! With the fast paths off no form runs, so that output is the one of the builtins.
+
+use std::cell::RefCell;
+
+use ep9_frontend::{CompileOptions, SourceOpts, Strictness};
+use ep9_heap::HeapConfig;
+use ep9_vm::{Args, Cx, Isolate, IsolateConfig, JsResult, Local};
+
+thread_local! {
+    static OUT: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+fn print<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let mut parts = Vec::new();
+    for v in args.iter() {
+        parts.push(cx.to_rust_string(v)?);
+    }
+    OUT.with(|o| o.borrow_mut().push(parts.join(" ")));
+    Ok(Local::undefined())
+}
+
+/// `createRealm()`: a new realm; its global object.
+fn create_realm<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    _args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    Ok(cx.create_realm()?.into())
+}
+
+/// The printed lines and the uncaught exception of a run.
+type RunOut = (Vec<String>, Option<String>);
+
+/// Runs `src` in a new isolate with the fast paths `on` or off; `stress`: a collection at each
+/// allocation, then the heap verifier. Gives the output and the calls that a form answered. On
+/// its own thread with a big stack: the counters are per thread, and debug builds have no tail
+/// calls.
+fn run(src: String, on: bool, stress: bool) -> (RunOut, u64) {
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(move || {
+            let opts = SourceOpts::script(Strictness::Sloppy);
+            let unit = ep9_frontend::compile(&src, opts, CompileOptions::default())
+                .expect("the script compiles");
+            let mut iso = Isolate::new(IsolateConfig {
+                heap: HeapConfig {
+                    gc_stress: u32::from(stress),
+                    verify_after_gc: stress,
+                    ..HeapConfig::default()
+                },
+                builtins: Some(&ep9_builtins::TABLE),
+                ..IsolateConfig::default()
+            })
+            .expect("an isolate");
+            iso.register_host_function("print", 1, print);
+            iso.register_host_function("createRealm", 0, create_realm);
+            OUT.with(|o| o.borrow_mut().clear());
+            let _ = ep9_vm::internals::take_fastdiff_hits();
+            let r = iso.with_cx_checkpoint(|cx| {
+                cx.set_human_fast_paths(on);
+                cx.run_script(unit, "leaf.js").map(|_| ())
+            });
+            let out = OUT.with(|o| core::mem::take(&mut *o.borrow_mut()));
+            let hits = ep9_vm::internals::take_fastdiff_hits();
+            iso.collect_garbage();
+            iso.verify_heap().expect("a valid heap");
+            // The switch is process-wide and keyed by the isolate: leave no key behind.
+            let _ = iso.with_cx(|cx| {
+                cx.set_human_fast_paths(true);
+                Ok(())
+            });
+            let hits = hits
+                .iter()
+                .find(|(n, _)| *n == "host-leaf")
+                .expect("the row host-leaf")
+                .1;
+            ((out, r.err().map(|e| e.message)), hits)
+        })
+        .expect("a thread")
+        .join()
+        .expect("no panic")
+}
+
+/// An empty loop first: a call in the call record window of x86-64 (`profile::CALL_WINDOW`)
+/// takes no form.
+const WARM: &str = "for (var warm = 0; warm < 300; warm++) {}\n";
+
+/// A function with 90 x 12 calls: from the feedback slot 256 on they are `Wide` calls.
+fn wide() -> String {
+    let mut s = String::from(
+        "function w() { var t = [], a = [], m = new Map([['k', 4]]), o = { a: 1 }, \
+         h = o.hasOwnProperty, S = String;\n",
+    );
+    for i in 0..90 {
+        s += &format!(
+            "t.push(Math.floor({i}.5), Math.max({i}, 45)); a.push({i}); t.push(m.get('k'), \
+             'abc'.charCodeAt(1), S({i}), Array.isArray(a), h.call(o, 'a'), h.apply(o, ['b']), \
+             'ab'.concat({i}), Math.random() < 1, a.pop());\n"
+        );
+    }
+    s + "return t.join(); }\n var r = w(); for (var i = 0; i < R; i++) print(w() === r); print(r);"
+}
+
+#[test]
+fn the_forms_equal_the_builtins() {
+    let wide = wide();
+    let files = [
+        ("arr", include_str!("host_leaf/arr.js")),
+        ("coll", include_str!("host_leaf/coll.js")),
+        ("math", include_str!("host_leaf/math.js")),
+        ("obj", include_str!("host_leaf/obj.js")),
+        ("prom", include_str!("host_leaf/prom.js")),
+        ("str", include_str!("host_leaf/str.js")),
+        ("wide", wide.as_str()),
+    ];
+    std::thread::scope(|s| {
+        for (name, src) in files {
+            s.spawn(move || {
+                let text = |rounds: u32| format!("var R = {rounds};\n{WARM}{src}");
+                let (want, none) = run(text(3), false, false);
+                assert_eq!(want.1, None, "{name}");
+                assert!(want.0.len() > 1 || name == "wide", "{name}: {want:?}");
+                let (got, hits) = run(text(3), true, false);
+                assert_eq!(got, want, "{name}");
+                assert!(hits > 100 && none == 0, "{name}: hits {hits}, off {none}");
+                // One round: the loops of a script that ends in a full stack are not run with a
+                // collection at each call.
+                let src = text(1).replace(
+                    "function rec() {",
+                    "function rec() { if (depth > 200) throw new RangeError('');",
+                );
+                let (want, _) = run(src.clone(), false, false);
+                for on in [true, false] {
+                    assert_eq!(
+                        run(src.clone(), on, true).0,
+                        want,
+                        "{name}: GC stress, {on}"
+                    );
+                }
+            });
+        }
+    });
+}
+
+/// `setup`, then `call` 200 times in a function: the output with the fast paths on and off is the
+/// same. The number of the 200 calls that a form answered.
+fn hits_of(setup: &str, call: &str) -> u64 {
+    let script = |n: u32| {
+        format!(
+            "{setup}\n{WARM}function run() {{ var r; for (var i = 0; i < {n}; i++) r = {call}; return r; }}\n\
+             print(run());"
+        )
+    };
+    let (on, hits) = run(script(200), true, false);
+    let (off, none) = run(script(200), false, false);
+    assert_eq!(on, off, "{setup} {call}");
+    assert_eq!((on.1, none), (None, 0), "{setup} {call}");
+    // Without the calls of `setup`.
+    hits - run(script(0), true, false).1
+}
+
+#[test]
+fn each_form_takes_its_calls() {
+    let coll = "var o = {}, m = new Map([[1, 2], ['k', 3], [o, 4]]), s = new Set([1, 'k', o]), \
+                w = new WeakMap([[o, 5]]), ws = new WeakSet([o]);";
+    for (setup, call) in [
+        ("", "Math.floor(i / 3)"),
+        ("var f = Math.floor;", "f(i / 3)"),
+        // Such a form reads nothing of a realm.
+        ("var m = createRealm().Math;", "m.floor(i / 3)"),
+        ("", "Math.ceil(i / 3)"),
+        ("", "Math.trunc(-i / 3)"),
+        ("", "Math.round(i / 3)"),
+        ("", "Math.abs(-i)"),
+        ("", "Math.sqrt(i)"),
+        ("", "Math.sign(-i)"),
+        ("", "Math.max(i, 7.5)"),
+        ("", "Math.min(i, 7.5)"),
+        ("", "Math.imul(i, 77777)"),
+        ("", "Math.random() < 1"),
+        (coll, "m.get(o)"),
+        (coll, "m.get(i)"),
+        (coll, "m.has('k')"),
+        (coll, "s.has('k')"),
+        (coll, "w.get(o)"),
+        (coll, "w.has(o)"),
+        (coll, "ws.has(o)"),
+        ("var t = 'abc\\ud83c\\udca1';", "t.codePointAt(i % 5)"),
+        ("var t = 'abc';", "t.codePointAt(3)"),
+        ("var t = 'abcdef';", "t.charAt(i % 6)"),
+        ("var t = 'abc';", "t.charAt(3)"),
+        ("var t = 'ab\\u0100';", "t.charAt(2)"),
+        ("", "String.fromCharCode(i)"),
+        ("", "String.fromCharCode(i + 256)"),
+        ("var t = 'abc def';", "t.toLowerCase()"),
+        ("var t = 'Abc Def';", "t.toLowerCase()"),
+        // A rope, and a part of a string.
+        (
+            "var t = 'abcdefghijklm' + Math.sqrt(4) + 'Z';",
+            "t.toLowerCase()",
+        ),
+        (
+            "var t = ('ab' + 'Z'.repeat(40)).substring(1);",
+            "t.toLowerCase()",
+        ),
+        ("var t = 'ABC DEF';", "t.toUpperCase()"),
+        ("var t = 'a';", "t.toUpperCase()"),
+        ("", "String(i)"),
+        ("var t = 'text';", "String(t)"),
+        ("var a = [1];", "Array.isArray(a)"),
+        ("var a = []; a.push(1);", "Array.isArray(a) && a.length"),
+        (
+            "var a = []; for (var j = 0; j < 300; j++) a[j] = j;",
+            "a.pop()",
+        ),
+        ("var a = [];", "a.pop()"),
+        // The store grows, a new Array gets its first store, and the elements kind changes.
+        ("var a = [];", "a.push(i)"),
+        ("", "[].push(i)"),
+        ("var v = [1.5, 'x', {}];", "[1].push(v[i % 3])"),
+        ("var o = { a: 1 };", "o.hasOwnProperty('a')"),
+        ("var o = { a: 1 }, h = o.hasOwnProperty;", "h.call(o, 'a')"),
+        ("var f = Math.floor;", "f.call(null, i / 3)"),
+        ("", "Promise.resolve(i) instanceof Promise"),
+        ("var p = Promise.resolve(1);", "Promise.resolve(p) === p"),
+        // No promise was resolved with a promise: `catch` looks the place of `then` up.
+        ("var p = Promise.resolve(1);", "p.catch(null) !== p"),
+        (
+            "var p = Promise.resolve(1), g = function (x) { return x; };",
+            "p.then(g) !== p",
+        ),
+        (
+            "var g = function () {}, p = Promise.reject(1); p.catch(g);",
+            "p.catch(g) !== p",
+        ),
+        (
+            "var p = Promise.resolve(1), g = function (x) { return x; }, \
+             q = new Promise(function (r) { r(p); });",
+            "p.catch(g) !== p",
+        ),
+    ] {
+        let hits = hits_of(setup, call);
+        assert!((190..=210).contains(&hits), "{setup} {call}: {hits} hits");
+    }
+}
+
+/// The value, the receiver, the argument count, the method or the realm is not the one of a form.
+#[test]
+fn each_way_out_takes_no_form() {
+    for (setup, call) in [
+        // Another argument count.
+        ("", "Math.floor()"),
+        ("", "Math.floor(i / 3, 1)"),
+        ("", "Math.max(i)"),
+        ("var m = new Map();", "m.get()"),
+        // A value that a conversion must read.
+        ("", "Math.floor('7.5')"),
+        ("", "Math.max(i, '7')"),
+        ("", "Math.imul(1.5, 2)"),
+        ("var t = 'abc';", "t.codePointAt(1.5)"),
+        ("var t = 'abc';", "t.charAt(1.5)"),
+        ("", "String.fromCharCode(1.5)"),
+        ("var t = 'abc\\u00e9';", "t.toUpperCase()"),
+        ("", "String(true)"),
+        // Another receiver.
+        ("var t = new String('abc');", "t.charAt(1)"),
+        (
+            "var a = Object.freeze([1]); \
+             function f(m) { try { m === 1 ? a.push(1) : a.pop(); } catch (e) { return e.name; } }",
+            "f(i & 1)",
+        ),
+        ("var a = new Array(300);", "a.pop()"),
+        ("var a = [], o = Object.create(a);", "a.push(i)"),
+        ("Array.prototype[3] = 1; var a = [];", "a.push(i)"),
+        ("var p = new Proxy([], {});", "Array.isArray(p)"),
+        ("var o = new Proxy({ a: 1 }, {});", "o.hasOwnProperty('a')"),
+        ("var o = { a: 1 };", "o.hasOwnProperty(-1)"),
+        ("var o = { a: 1 };", "o.hasOwnProperty(1.5)"),
+        ("class P extends Promise { }", "P.resolve(1) instanceof P"),
+        ("var x = {};", "Promise.resolve(x) instanceof Promise"),
+        (
+            "var p = Promise.resolve(1); p.constructor = Promise;",
+            "p.then() !== p",
+        ),
+        (
+            "var p = Promise.resolve(1); p.constructor = Promise;",
+            "Promise.resolve(p) === p",
+        ),
+        // The first handler of a rejected promise: the embedder's hook hears of it.
+        (
+            "var g = function () {};",
+            "Promise.reject(i).catch(g) !== g",
+        ),
+        (
+            "var t = Promise.prototype.then, p = Promise.resolve(1); \
+             Promise.prototype.then = function (a, b) { return t.call(this, a, b); };",
+            "p.catch(null) !== p",
+        ),
+        // A function of another realm that makes an object, and one behind this realm's `call`.
+        (
+            "var P = createRealm().Promise;",
+            "P.resolve(i) instanceof P",
+        ),
+        (
+            "var o = { a: 1 }, h = createRealm().Object.prototype.hasOwnProperty; \
+             h.call = Function.prototype.call;",
+            "h.call(o, 'a')",
+        ),
+        // `apply` runs the host function with its frame (row `forward-apply`).
+        (
+            "var o = { a: 1 }, h = o.hasOwnProperty, l = ['a'];",
+            "h.apply(o, l)",
+        ),
+        // Another method under the name.
+        (
+            "Math.floor = function (x) { return x + 1; };",
+            "Math.floor(1.5)",
+        ),
+        (
+            "Map.prototype.get = function (x) { return x; }; var m = new Map();",
+            "m.get(1)",
+        ),
+        // `new` is no call.
+        ("", "typeof new String('abc')"),
+    ] {
+        assert_eq!(hits_of(setup, call), 0, "{setup} {call}");
+    }
+}

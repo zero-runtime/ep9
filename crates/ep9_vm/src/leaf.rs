@@ -1,0 +1,758 @@
+//! Leaf forms: host functions that a call instruction answers with no host frame (lane
+//! host-calls).
+//!
+//! A host call from bytecode writes a frame, calls the Rust function and takes the frame away
+//! (H14). For `Math.floor(x)` or `map.get(k)` that work is several times the work of the
+//! function. Nothing can see that frame while such a function runs: it calls no JS, throws
+//! nothing and reads no frame. So the call instruction runs a second, small body of the builtin
+//! first, as `charCodeAt` had it since M15-P1 CHARCODE and `new Array()` since LIST-FIT:
+//!
+//! ```text
+//! CallProperty0-2, CallUndefinedReceiver0-2 (cold body; T1: entry 22, the same functions)
+//!   interp/slow/call.rs call_fixed
+//!     the callee is a FUNCTION whose FunctionInfo has a leaf form for this argument count
+//!       answer: the fast paths are on, the 2 stack tests of the host call hold
+//!               a GC form: the callee is of this realm, and the caller's frame is published
+//!         --> the form: a result, or DECLINE with no state changed
+//!     DECLINE, or no form --> the host call with its frame, as before
+//! ```
+//!
+//! | Rule of a form | Why |
+//! |---|---|
+//! | It gives the result of the builtin, or [`DECLINE`] before it changes anything that JS can see | the host call then runs every step |
+//! | It runs no JS and throws nothing | no error stack, no handler search, no poll can read the frame that is not there |
+//! | [`Leaf::pure`]: nothing of a realm, and [`publish`] before an allocation (a string, the store of an Array) | the realm is not switched; the GC sees the frame of the caller |
+//! | [`Leaf::gc`]: it allocates, in the callee's realm, which is the current one | the caller's frame is published before the form, as before a host call |
+//! | It is for one argument count | a call with another count takes the host call |
+//!
+//! A call that a form gives up pays the tests twice, so a form also finishes the common cases that
+//! allocate (the first `push` of a new Array, a case mapping that changes the text).
+//!
+//! The marks (which `BuiltinId` has which form) are in the builtin table of the embedder
+//! (`BuiltinTable::with_leaves`, `ep9_builtins::TABLE`), so a form belongs to the function and
+//! not to its name. The VM knows its own 2 functions (`charCodeAt`, `push`) by their pointers
+//! ([`of_host_function`]). A program that replaces `Math.floor` calls another function.
+//! `apply` and `call` have the mark [`FORWARD`] and no form: they run the function that they get.
+
+use crate::abi::{self, Local};
+use crate::call;
+use crate::conv::as_number;
+use crate::frame::{FALSE, HOLE, NULL, TRUE, UNDEFINED, int32_bits, int32_of};
+use crate::interp::Cx;
+use crate::jobs;
+use crate::kinds::{self, is_object, is_string};
+use crate::object;
+use crate::ordered_table as table;
+use crate::string::{self, SeqRead};
+
+/// A form gives the call back to the host call. 0 is no Value.
+pub(crate) const DECLINE: u64 = 0;
+
+/// The body of a form: the receiver and the first 2 arguments (undefined past the argument
+/// count of the form) to the result, or [`DECLINE`].
+pub(crate) type LeafFn = fn(&mut Cx, u64, u64, u64) -> u64;
+
+/// The leaf form of a builtin: its body, the one argument count that it takes, and whether it
+/// may allocate. Or the mark `FORWARD`, with no body.
+#[derive(Clone, Copy)]
+pub struct Leaf {
+    f: Option<LeafFn>,
+    key: u8,
+}
+
+/// The bit of [`Leaf::key`] of a GC form ([`Leaf::gc`]).
+pub(crate) const GC_BIT: u8 = 0x80;
+
+/// The key of `Function.prototype.apply` and `call`: the key of no argument count, and no form. A
+/// hint only: entry 23 of T1 code gives such a call to entry 22 with no more tests
+/// (`native::call_frame`). An embedder's own `apply` does not have it.
+pub(crate) const FORWARD: u8 = 0x7F;
+
+/// The key of a form for `argc` arguments that is no GC form. 0 is the key of a function with
+/// no form.
+#[inline(always)]
+pub(crate) const fn key(argc: u32) -> u8 {
+    argc as u8 + 1
+}
+
+impl Leaf {
+    /// A form for `argc` arguments that reads nothing of a realm and calls [`publish`] before
+    /// it allocates, if it ever does.
+    const fn pure(argc: u32, f: LeafFn) -> Leaf {
+        Leaf {
+            f: Some(f),
+            key: key(argc),
+        }
+    }
+
+    /// A form for `argc` arguments that may allocate, in the current realm.
+    const fn gc(argc: u32, f: LeafFn) -> Leaf {
+        Leaf {
+            f: Some(f),
+            key: key(argc) | GC_BIT,
+        }
+    }
+
+    /// The body and the key, for the FunctionInfo.
+    pub(crate) const fn parts(self) -> (Option<LeafFn>, u8) {
+        (self.f, self.key)
+    }
+}
+
+/// Publishes the frame of the caller, as [`crate::runtime::Runtime::enter`] does before a host
+/// call: a form that is no GC form calls it before an allocation. The frame is in `out_fp`
+/// (`interp/slow/call.rs` `answer` sets it before the form runs). The offset is the last byte of
+/// the call instruction, whose source position and handler are those of the instruction.
+#[inline(never)]
+fn publish(cx: &Cx) {
+    cx.rt().enter(cx.out_fp, cx.out_pc.wrapping_sub(1));
+}
+
+// ---- values --------------------------------------------------------------------------------
+
+#[inline(always)]
+fn is_int32(v: u64) -> bool {
+    v & ep9_value::encoding::NUMBER_TAG == ep9_value::encoding::NUMBER_TAG
+}
+
+#[inline(always)]
+fn number(d: f64) -> u64 {
+    ep9_value::Value::number(d).to_bits()
+}
+
+#[inline(always)]
+fn boolean(b: bool) -> u64 {
+    if b { TRUE } else { FALSE }
+}
+
+// ---- Math (§21.3.2) ------------------------------------------------------------------------
+//
+// A number argument only: ToNumber of another value may run JS or throw. An int32 is its own
+// floor, ceil, round, trunc and (at or above 0) abs.
+
+/// The function `f` of a number that maps an int32 to itself.
+#[inline(always)]
+fn integral(a: u64, f: impl Fn(f64) -> f64) -> u64 {
+    if is_int32(a) {
+        return a;
+    }
+    match as_number(a) {
+        Some(d) => number(f(d)),
+        None => DECLINE,
+    }
+}
+
+/// Math.floor. x86-64 has no floor instruction below SSE4.1, so `f64::floor` is a call there: a
+/// double whose integer part is an int32 needs none. `t` is `d` without its fraction, so 1 more
+/// than the floor of a negative `d` with a fraction. A `d` in (-1, 0], NaN and the ends of int32
+/// take `f64::floor` (-0 is its own floor).
+fn floor(_: &mut Cx, _: u64, a: u64, _: u64) -> u64 {
+    #[cfg(target_arch = "x86_64")]
+    if !is_int32(a)
+        && let Some(d) = as_number(a)
+    {
+        let t = d as i32;
+        if (t != 0 || d > 0.0) && t != i32::MIN && t != i32::MAX {
+            return int32_bits(t - i32::from(f64::from(t) > d));
+        }
+    }
+    integral(a, f64::floor)
+}
+
+fn ceil(_: &mut Cx, _: u64, a: u64, _: u64) -> u64 {
+    integral(a, f64::ceil)
+}
+
+fn trunc(_: &mut Cx, _: u64, a: u64, _: u64) -> u64 {
+    integral(a, f64::trunc)
+}
+
+fn round(_: &mut Cx, _: u64, a: u64, _: u64) -> u64 {
+    integral(a, ep9_math::round_js)
+}
+
+fn abs(_: &mut Cx, _: u64, a: u64, _: u64) -> u64 {
+    if is_int32(a) && int32_of(a) >= 0 {
+        return a;
+    }
+    match as_number(a) {
+        Some(d) => number(d.abs()),
+        None => DECLINE,
+    }
+}
+
+fn sqrt(_: &mut Cx, _: u64, a: u64, _: u64) -> u64 {
+    match as_number(a) {
+        Some(d) => number(d.sqrt()),
+        None => DECLINE,
+    }
+}
+
+fn sign(_: &mut Cx, _: u64, a: u64, _: u64) -> u64 {
+    if is_int32(a) {
+        return int32_bits(int32_of(a).signum());
+    }
+    match as_number(a) {
+        // NaN, +0 and -0 are their own sign.
+        Some(d) if d > 0.0 => int32_bits(1),
+        Some(d) if d < 0.0 => int32_bits(-1),
+        Some(_) => a,
+        None => DECLINE,
+    }
+}
+
+/// max of 2 numbers: `MAX`, else min. NaN if one is NaN; +0 is above -0.
+#[inline(always)]
+fn extreme<const MAX: bool>(a: u64, b: u64) -> u64 {
+    if is_int32(a) && is_int32(b) {
+        let first = if MAX {
+            int32_of(a) >= int32_of(b)
+        } else {
+            int32_of(a) <= int32_of(b)
+        };
+        return if first { a } else { b };
+    }
+    let (Some(x), Some(y)) = (as_number(a), as_number(b)) else {
+        return DECLINE;
+    };
+    let (above, below) = if MAX { (x, y) } else { (y, x) };
+    if above > below {
+        return a;
+    }
+    if above < below {
+        return b;
+    }
+    if x != y {
+        // One of them is NaN.
+        return number(f64::NAN);
+    }
+    // Equal: the 2 differ only when they are +0 and -0.
+    if x.is_sign_negative() == MAX { b } else { a }
+}
+
+fn max(_: &mut Cx, _: u64, a: u64, b: u64) -> u64 {
+    extreme::<true>(a, b)
+}
+
+fn min(_: &mut Cx, _: u64, a: u64, b: u64) -> u64 {
+    extreme::<false>(a, b)
+}
+
+fn imul(_: &mut Cx, _: u64, a: u64, b: u64) -> u64 {
+    if !is_int32(a) || !is_int32(b) {
+        return DECLINE;
+    }
+    int32_bits(int32_of(a).wrapping_mul(int32_of(b)))
+}
+
+fn random(cx: &mut Cx, _: u64, _: u64, _: u64) -> u64 {
+    number(abi::Cx::new(cx).math_random())
+}
+
+// ---- Map, Set, WeakMap, WeakSet (§24) ------------------------------------------------------
+
+/// The table of `o` if it is a collection of the class with the id `class`.
+#[inline(always)]
+fn collection(o: u64, class: abi::ObjectClass) -> Option<u64> {
+    (object::slot_class(o) == Some(class.id())).then(|| table::table_of(o))
+}
+
+/// `get`: the value of the key, or undefined.
+#[inline(always)]
+fn get(cx: &Cx, o: u64, class: abi::ObjectClass, k: u64) -> u64 {
+    let Some(t) = collection(o, class) else {
+        return DECLINE;
+    };
+    match table::lookup(cx.rt(), t, k) {
+        Some(i) => table::value_at(t, i),
+        None => UNDEFINED,
+    }
+}
+
+#[inline(always)]
+fn has(cx: &Cx, o: u64, class: abi::ObjectClass, k: u64) -> u64 {
+    match collection(o, class) {
+        Some(t) => boolean(table::lookup(cx.rt(), t, k).is_some()),
+        None => DECLINE,
+    }
+}
+
+fn map_get(cx: &mut Cx, o: u64, k: u64, _: u64) -> u64 {
+    get(cx, o, abi::ObjectClass::Map, k)
+}
+
+fn map_has(cx: &mut Cx, o: u64, k: u64, _: u64) -> u64 {
+    has(cx, o, abi::ObjectClass::Map, k)
+}
+
+fn set_has(cx: &mut Cx, o: u64, k: u64, _: u64) -> u64 {
+    has(cx, o, abi::ObjectClass::Set, k)
+}
+
+fn weak_map_get(cx: &mut Cx, o: u64, k: u64, _: u64) -> u64 {
+    get(cx, o, abi::ObjectClass::WeakMap, k)
+}
+
+fn weak_map_has(cx: &mut Cx, o: u64, k: u64, _: u64) -> u64 {
+    has(cx, o, abi::ObjectClass::WeakMap, k)
+}
+
+fn weak_set_has(cx: &mut Cx, o: u64, k: u64, _: u64) -> u64 {
+    has(cx, o, abi::ObjectClass::WeakSet, k)
+}
+
+// ---- String (§22.1) ------------------------------------------------------------------------
+
+/// Code unit `i` of the flat string `s`, `Some(None)` for an int32 `i` outside it. `None` says
+/// nothing: `i` is no int32, or `s` is a rope or no string.
+#[inline(always)]
+fn unit(s: u64, i: u64) -> Option<Option<u16>> {
+    // As a u32, a negative index is above every length.
+    if !is_int32(i) {
+        return None;
+    }
+    let i = int32_of(i) as u32;
+    match string::seq_read(s, i) {
+        SeqRead::Unit(u) => Some(Some(u)),
+        SeqRead::Range => Some(None),
+        SeqRead::Other => string::flat_unit_at(s, i as usize).map(Some),
+        SeqRead::Rope | SeqRead::NotString => None,
+    }
+}
+
+/// The string of the one code unit `u`: the atom of a Latin-1 unit, else a new string.
+#[inline(always)]
+fn char_string(cx: &Cx, u: u16) -> u64 {
+    if let Ok(c) = u8::try_from(u) {
+        let made = cx.rt().single_char(c);
+        if made != UNDEFINED {
+            return made;
+        }
+    }
+    new_char_string(cx, u)
+}
+
+/// [`char_string`] of a unit above Latin-1, and at the first use of another one. GC point.
+#[inline(never)]
+fn new_char_string(cx: &Cx, u: u16) -> u64 {
+    publish(cx);
+    match u8::try_from(u) {
+        Ok(c) => string::single_char(cx.rt(), c),
+        Err(_) => string::new_string_utf16(cx.rt(), &[u]),
+    }
+}
+
+/// CodePointAt (§11.1.4): the unit, or the code point of the surrogate pair that starts there;
+/// undefined outside the string.
+fn code_point_at(_: &mut Cx, s: u64, i: u64, _: u64) -> u64 {
+    let first = match unit(s, i) {
+        Some(Some(first)) => first,
+        Some(None) => return UNDEFINED,
+        None => return DECLINE,
+    };
+    if first & 0xFC00 != 0xD800 {
+        return int32_bits(i32::from(first));
+    }
+    // `i` is below the length, so `i` + 1 is an int32; past the end there is no pair.
+    match unit(s, int32_bits(int32_of(i) + 1)) {
+        Some(Some(second)) if second & 0xFC00 == 0xDC00 => {
+            let (high, low) = (i32::from(first) - 0xD800, i32::from(second) - 0xDC00);
+            int32_bits(0x10000 + (high << 10) + low)
+        }
+        _ => int32_bits(i32::from(first)),
+    }
+}
+
+fn char_at(cx: &mut Cx, s: u64, i: u64, _: u64) -> u64 {
+    match unit(s, i) {
+        Some(Some(u)) => char_string(cx, u),
+        Some(None) => cx.rt().atom(crate::atoms::Atom::Empty),
+        None => DECLINE,
+    }
+}
+
+fn from_char_code(cx: &mut Cx, _: u64, u: u64, _: u64) -> u64 {
+    if !is_int32(u) {
+        return DECLINE;
+    }
+    // ToUint16.
+    char_string(cx, int32_of(u) as u16)
+}
+
+/// toLowerCase and toUpperCase of ASCII text, as `Cx::string_ascii_case`: the 26 letters from
+/// `FIRST` on change. The same string when it has none of them. The builtin takes other text.
+#[inline(always)]
+fn ascii_case<const FIRST: u8>(cx: &mut Cx, s: u64) -> u64 {
+    let flat = match kinds::cell_kind(s) {
+        1 => s,
+        3..=5 => flat_form(cx, s),
+        _ => return DECLINE,
+    };
+    let string::JsStr::Latin1(text) = string::view(cx, flat) else {
+        return DECLINE;
+    };
+    // No early exit: a vector loop.
+    let (all, any) = text.iter().fold((0, false), |(all, any), &b| {
+        (all | b, any | (b.wrapping_sub(FIRST) < 26))
+    });
+    if !all.is_ascii() {
+        return DECLINE;
+    }
+    if any {
+        changed_case::<FIRST>(cx, flat)
+    } else {
+        s
+    }
+}
+
+/// The flat form of the CONS, SLICED or THIN string `s`, which keeps it alive. A rope is flattened,
+/// as the builtin does it: JS cannot see that. GC point.
+#[inline(never)]
+fn flat_form(cx: &mut Cx, s: u64) -> u64 {
+    publish(cx);
+    string::flatten(cx, s)
+}
+
+/// [`ascii_case`] of the flat text `s` that changes. GC point: `s` is the receiver or its flat
+/// form, and the receiver is in a register of the caller's frame.
+#[inline(never)]
+fn changed_case<const FIRST: u8>(cx: &Cx, s: u64) -> u64 {
+    publish(cx);
+    let map = |b: u8| b ^ (u8::from(b.wrapping_sub(FIRST) < 26) << 5);
+    let string::JsStr::Latin1(text) = string::view(cx, s) else {
+        unreachable!("the caller read this text");
+    };
+    if let [one] = text {
+        return string::single_char(cx.rt(), map(*one));
+    }
+    string::new_latin1_with(cx.rt(), text.len(), |out| {
+        for (o, &b) in out.iter_mut().zip(text) {
+            *o = map(b);
+        }
+    })
+}
+
+fn to_lower_case(cx: &mut Cx, s: u64, _: u64, _: u64) -> u64 {
+    ascii_case::<b'A'>(cx, s)
+}
+
+fn to_upper_case(cx: &mut Cx, s: u64, _: u64, _: u64) -> u64 {
+    ascii_case::<b'a'>(cx, s)
+}
+
+/// String ( value ) as a function: a string is its own result; the string of a number may be a
+/// new cell (`conv::number_string`).
+fn string_of(cx: &mut Cx, _: u64, v: u64, _: u64) -> u64 {
+    if is_string(v) {
+        return v;
+    }
+    let Some(d) = as_number(v) else {
+        return DECLINE;
+    };
+    if let Some(s) = crate::atoms::cached_number_string(cx.rt(), d) {
+        return s;
+    }
+    publish(cx);
+    crate::conv::number_string(cx, d)
+}
+
+// ---- Array (§23.1) -------------------------------------------------------------------------
+
+/// Array.isArray: a proxy asks its target, or throws once revoked.
+fn is_array(_: &mut Cx, _: u64, v: u64, _: u64) -> u64 {
+    if crate::proxy::is_proxy(v) {
+        return DECLINE;
+    }
+    boolean(kinds::is_array(v))
+}
+
+/// The Array `a` if its last elements change by plain stores: a dense kind, no level (sealed,
+/// frozen, not extensible), no prototype object. So `length` is writable and an element that
+/// comes or goes is no structural change.
+#[inline(always)]
+fn plain_array(a: u64) -> bool {
+    kinds::is_array(a)
+        && !crate::shape::is_prototype_object(a)
+        && crate::elements::integrity_of(a) == 0
+        && crate::elements::kind_of(a) != crate::elements::kind::DICTIONARY
+        && crate::property::is_extensible(a)
+}
+
+/// Array.prototype.push ( v ) on a plain Array: the one store of `natives::array_push`.
+fn push(cx: &mut Cx, a: u64, v: u64, _: u64) -> u64 {
+    if !kinds::is_array(a) {
+        return DECLINE;
+    }
+    // Not a GC point: no kind change, inside the store.
+    if let Some(n) = abi::dense::push_in_place(cx.rt(), a, v) {
+        return int32_bits(n as i32);
+    }
+    if !plain_array(a) || crate::shape::push_walks(cx.rt(), a) {
+        return DECLINE;
+    }
+    push_grows(cx, a, v, object::array_len_dense(a))
+}
+
+/// [`push`] at the index `n` when the store must grow (also the first store of an Array) or the
+/// elements kind must change. GC point: `a` and `v` are the receiver and the argument, in
+/// registers of the caller's frame.
+#[inline(never)]
+fn push_grows(cx: &Cx, a: u64, v: u64, n: u32) -> u64 {
+    // At the dense limit the Array moves to DICTIONARY: the builtin's.
+    if n >= object::arr::MAX_LENGTH {
+        return DECLINE;
+    }
+    publish(cx);
+    // `array_set` refuses such an index only for a DICTIONARY or a FROZEN Array.
+    let stored = object::array_set(cx.rt(), a, n, v);
+    debug_assert!(stored);
+    int32_bits(n as i32 + 1)
+}
+
+/// Array.prototype.pop of a dense Array whose last element is there, or that is empty (`length`
+/// is writable, so Set(O, "length", 0) changes nothing). The builtin takes a hole (a prototype may
+/// have the index) and every other receiver.
+fn pop(cx: &mut Cx, a: u64, _: u64, _: u64) -> u64 {
+    if !plain_array(a) {
+        return DECLINE;
+    }
+    let n = object::array_len_dense(a);
+    if n == 0 {
+        return UNDEFINED;
+    }
+    let Some(v) = object::array_get(a, n - 1) else {
+        return DECLINE;
+    };
+    debug_assert!(v != HOLE);
+    // Not a GC point: a cut of a dense store.
+    let cut = object::array_set_length(cx.rt(), a, n - 1);
+    debug_assert!(cut);
+    v
+}
+
+// ---- Object (§20.1.3) ----------------------------------------------------------------------
+
+/// Object.prototype.hasOwnProperty ( key ) of an object that is no proxy and has no hook of its
+/// own, with a string or symbol key or an int32 at or above 0. A GC point only for a key that is
+/// no atom yet.
+fn has_own_property(cx: &mut Cx, o: u64, k: u64, _: u64) -> u64 {
+    let simple = is_string(k) || kinds::is_symbol(k) || (is_int32(k) && int32_of(k) >= 0);
+    let kind = kinds::cell_kind(o);
+    if !simple || !is_object(o) || crate::exotic::is_routed(kind) {
+        return DECLINE;
+    }
+    let key = if string::is_atom(k) {
+        k
+    } else {
+        publish(cx);
+        // No JS and no throw: the key is no object.
+        match crate::key::to_property_key(cx, k) {
+            Ok(key) => key,
+            Err(_) => unreachable!("a string, a symbol or a number is a key"),
+        }
+    };
+    boolean(crate::property::has_own_property(cx, o, key))
+}
+
+// ---- Promise (§27.2) -----------------------------------------------------------------------
+
+/// Promise.resolve ( x ) of this realm's %Promise% (`Cx::promise_resolve`,
+/// PROMISE-RESOLVE-FAST). `x` is no object: a new fulfilled promise. `x` is a promise whose
+/// `constructor` is %Promise%, known from the place of the last lookup: `x` itself. The builtin
+/// takes another object (it may have a `then`).
+fn promise_resolve(cx: &mut Cx, c: u64, x: u64, _: u64) -> u64 {
+    if c != crate::builtins::intrinsic(cx.rt(), crate::builtins::IntrinsicId::Promise)
+        || !is_object(c)
+    {
+        return DECLINE;
+    }
+    if is_object(x) {
+        let cache = cx.rt().jobs.promise_cache();
+        let same = object::slot_class(x) == Some(abi::ObjectClass::Promise.id())
+            && cache.is_plain(x)
+            && cache.constructor_holds();
+        if !same {
+            return DECLINE;
+        }
+        call::fast_hit!(22);
+        return x;
+    }
+    let mut hcx = abi::Cx::new(cx);
+    let c: Local<'_> = Local::from_bits(c);
+    let Some(c) = c.as_object() else {
+        return DECLINE;
+    };
+    let x: Local<'_> = Local::from_bits(x);
+    match hcx.promise_resolve(c, x) {
+        Ok(p) => p.bits(),
+        // It throws nothing for such an `x`.
+        Err(_) => unreachable!("a plain value resolves"),
+    }
+}
+
+/// True if a new reaction of `p` calls no hook of the embedder: `p` is a promise, and not a rejected
+/// one that has no handler yet. The builtin takes that one.
+#[inline(always)]
+fn calls_no_hook(p: u64) -> bool {
+    if object::slot_class(p) != Some(abi::ObjectClass::Promise.id()) {
+        return false;
+    }
+    let fields = jobs::PromiseFields::of(p);
+    fields.state() != jobs::promise::REJECTED || fields.is_handled()
+}
+
+/// `p.then(f, r)` for a promise `p` for which [`calls_no_hook`] holds and whose species is the
+/// intrinsic one, known from the places of the last lookup (PROMISE-SPECIES-FAST,
+/// `Cx::promise_species_is_intrinsic`): the builtin looks them up when they are not known.
+#[inline(always)]
+fn derive(cx: &mut Cx, p: u64, f: u64, r: u64) -> u64 {
+    let rt = cx.rt();
+    let cache = rt.jobs.promise_cache();
+    if !crate::builtins::promise_ids(rt).is_some_and(|(id, _)| cache.is_for_species(id))
+        || !cache.species_path_holds(p)
+    {
+        return DECLINE;
+    }
+    let mut hcx = abi::Cx::new(cx);
+    let p: Local<'_> = Local::from_bits(p);
+    let Some(p) = p.as_object() else {
+        return DECLINE;
+    };
+    let f: Local<'_> = Local::from_bits(f);
+    let r: Local<'_> = Local::from_bits(r);
+    hcx.perform_promise_then_derived(p, f, r).bits()
+}
+
+fn promise_then1(cx: &mut Cx, p: u64, f: u64, _: u64) -> u64 {
+    if !calls_no_hook(p) {
+        return DECLINE;
+    }
+    derive(cx, p, f, UNDEFINED)
+}
+
+/// Promise.prototype.catch ( r ): Invoke(p, "then", undefined, r), when `then` of a plain promise
+/// is the built-in one with no JS run (`jobs::PromiseCache::then_holds`).
+fn promise_catch(cx: &mut Cx, p: u64, r: u64, _: u64) -> u64 {
+    if !calls_no_hook(p) || !(cx.rt().jobs.promise_cache().then_holds() || find_then(cx)) {
+        return DECLINE;
+    }
+    derive(cx, p, UNDEFINED, r)
+}
+
+/// Finds the place of `then` for the next calls, and says if the built-in one is there. The cache
+/// has none before the first promise that was resolved with a promise, which makes the key: a
+/// program that only calls `catch` would never get one. Nothing that JS can see changes. GC point
+/// (the key).
+#[cold]
+#[inline(never)]
+fn find_then(cx: &Cx) -> bool {
+    let rt = cx.rt();
+    if rt.jobs.then_key() == UNDEFINED {
+        rt.jobs.set_then_key(crate::atoms::intern_str(rt, "then"));
+    }
+    let cache = rt.jobs.promise_cache();
+    cache.fill(rt);
+    cache.then_holds()
+}
+
+// ---- the charCodeAt arm (M15-P1 CHARCODE) --------------------------------------------------
+
+/// `s.charCodeAt(i)`: the code unit. A test can turn it off on its thread
+/// (`call::CHAR_CODE_ARM_OFF`); with feature `ic-stats` each way out has its count
+/// (`abi::strings::char_code_stats`).
+fn char_code_at(_: &mut Cx, s: u64, i: u64, _: u64) -> u64 {
+    #[cfg(test)]
+    if call::CHAR_CODE_ARM_OFF.get() {
+        return DECLINE;
+    }
+    if !is_int32(i) {
+        abi::strings::char_code_count!(Index);
+        return DECLINE;
+    }
+    // As a u32, a negative index is at or above 2^31, above every length.
+    let i = int32_of(i) as u32;
+    let u = match string::seq_read(s, i) {
+        SeqRead::Unit(u) => u,
+        SeqRead::Other => match string::flat_unit_at(s, i as usize) {
+            Some(u) => u,
+            None => {
+                abi::strings::char_code_count!(Index);
+                return DECLINE;
+            }
+        },
+        SeqRead::Rope => {
+            abi::strings::char_code_count!(Rope);
+            return DECLINE;
+        }
+        SeqRead::Range => {
+            abi::strings::char_code_count!(Index);
+            return DECLINE;
+        }
+        SeqRead::NotString => {
+            abi::strings::char_code_count!(NotString);
+            return DECLINE;
+        }
+    };
+    #[cfg(test)]
+    call::CHAR_CODE_ARM_HITS.with(|h| h.set(h.get() + 1));
+    call::fast_hit!(9);
+    abi::strings::char_code_count!(Arm);
+    int32_bits(i32::from(u))
+}
+
+/// The forms, by name. The builtin table names them (`ep9_vm::internals::leaf`).
+pub mod forms {
+    use super::Leaf;
+
+    pub const MATH_FLOOR: Leaf = Leaf::pure(1, super::floor);
+    pub const MATH_CEIL: Leaf = Leaf::pure(1, super::ceil);
+    pub const MATH_TRUNC: Leaf = Leaf::pure(1, super::trunc);
+    pub const MATH_ROUND: Leaf = Leaf::pure(1, super::round);
+    pub const MATH_ABS: Leaf = Leaf::pure(1, super::abs);
+    pub const MATH_SQRT: Leaf = Leaf::pure(1, super::sqrt);
+    pub const MATH_SIGN: Leaf = Leaf::pure(1, super::sign);
+    pub const MATH_MAX: Leaf = Leaf::pure(2, super::max);
+    pub const MATH_MIN: Leaf = Leaf::pure(2, super::min);
+    pub const MATH_IMUL: Leaf = Leaf::pure(2, super::imul);
+    pub const MATH_RANDOM: Leaf = Leaf::pure(0, super::random);
+    pub const MAP_GET: Leaf = Leaf::pure(1, super::map_get);
+    pub const MAP_HAS: Leaf = Leaf::pure(1, super::map_has);
+    pub const SET_HAS: Leaf = Leaf::pure(1, super::set_has);
+    pub const WEAK_MAP_GET: Leaf = Leaf::pure(1, super::weak_map_get);
+    pub const WEAK_MAP_HAS: Leaf = Leaf::pure(1, super::weak_map_has);
+    pub const WEAK_SET_HAS: Leaf = Leaf::pure(1, super::weak_set_has);
+    pub const STRING_CODE_POINT_AT: Leaf = Leaf::pure(1, super::code_point_at);
+    pub const STRING_CHAR_AT: Leaf = Leaf::pure(1, super::char_at);
+    pub const STRING_FROM_CHAR_CODE: Leaf = Leaf::pure(1, super::from_char_code);
+    pub const STRING_TO_LOWER_CASE: Leaf = Leaf::pure(0, super::to_lower_case);
+    pub const STRING_TO_UPPER_CASE: Leaf = Leaf::pure(0, super::to_upper_case);
+    pub const STRING: Leaf = Leaf::pure(1, super::string_of);
+    pub const ARRAY_IS_ARRAY: Leaf = Leaf::pure(1, super::is_array);
+    pub const ARRAY_POP: Leaf = Leaf::pure(0, super::pop);
+    pub const OBJECT_HAS_OWN_PROPERTY: Leaf = Leaf::pure(1, super::has_own_property);
+    pub const PROMISE_RESOLVE: Leaf = Leaf::gc(1, super::promise_resolve);
+    pub const PROMISE_THEN: Leaf = Leaf::gc(1, super::promise_then1);
+    pub const PROMISE_CATCH: Leaf = Leaf::gc(1, super::promise_catch);
+    /// The mark of `Function.prototype.apply` and `call`.
+    pub const FUNCTION_FORWARD: Leaf = Leaf {
+        f: None,
+        key: super::FORWARD,
+    };
+}
+
+/// The form and the key of the host function `f` if it is one of the VM's own functions with a
+/// form (`FunctionInfo::host` asks for each host function): known by its pointer, under any name
+/// and in any table. Neither function is generic, so each has one address; a compare that failed
+/// would only leave the call to the host call.
+pub(crate) fn of_host_function(f: crate::host::HostFn) -> (Option<LeafFn>, u8) {
+    let is = |g: crate::host::HostFn| core::ptr::fn_addr_eq(f, g);
+    if is(abi::strings::char_code_at) {
+        Leaf::pure(1, char_code_at).parts()
+    } else if is(crate::natives::array_push) {
+        Leaf::pure(1, push).parts()
+    } else {
+        (None, 0)
+    }
+}
+
+const _: () = assert!(NULL != DECLINE && UNDEFINED != DECLINE && FALSE != DECLINE);

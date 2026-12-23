@@ -188,6 +188,7 @@ ep9_vm::BuiltinModule :: struct BuiltinModule {}
 ep9_vm::BuiltinTable :: field modules: &'static [BuiltinModule]
 ep9_vm::BuiltinTable :: field name: &'static str
 ep9_vm::BuiltinTable :: impl BuiltinTable
+ep9_vm::BuiltinTable :: impl BuiltinTable :: #[doc(hidden)] const fn with_leaves(self, &'static [(BuiltinId, Leaf)]) -> BuiltinTable
 ep9_vm::BuiltinTable :: impl BuiltinTable :: const fn new(&'static str, &'static [BuiltinModule]) -> BuiltinTable
 ep9_vm::BuiltinTable :: impl core::fmt::Debug for BuiltinTable
 ep9_vm::BuiltinTable :: impl core::marker::Send for BuiltinTable (auto)
@@ -1630,10 +1631,47 @@ ep9_vm::build_info :: fn build_info() -> BuildInfo
 ep9_vm::check_tables :: fn check_tables(&[&BuiltinTable]) -> core::result::Result<(), alloc::string::String>
 ep9_vm::internals :: #[doc(hidden)] mod internals
 ep9_vm::internals::COLD_OPCODES :: const COLD_OPCODES: usize
+ep9_vm::internals::Leaf :: impl core::clone::Clone for Leaf
+ep9_vm::internals::Leaf :: impl core::clone::TrivialClone for Leaf
+ep9_vm::internals::Leaf :: impl core::marker::Copy for Leaf
+ep9_vm::internals::Leaf :: impl core::marker::Send for Leaf (auto)
+ep9_vm::internals::Leaf :: impl core::marker::Sync for Leaf (auto)
+ep9_vm::internals::Leaf :: struct Leaf { .. }
 ep9_vm::internals::STRING_CHAR_CODE_AT :: #[doc(hidden)] const STRING_CHAR_CODE_AT: HostFn
 ep9_vm::internals::THREADED_HANDLERS :: const THREADED_HANDLERS: usize
 ep9_vm::internals::VM_BUILTINS :: static VM_BUILTINS: &BuiltinTable
 ep9_vm::internals::count_regexp_hit :: fn count_regexp_hit(bool)
+ep9_vm::internals::leaf :: mod forms
+ep9_vm::internals::leaf::ARRAY_IS_ARRAY :: const ARRAY_IS_ARRAY: Leaf
+ep9_vm::internals::leaf::ARRAY_POP :: const ARRAY_POP: Leaf
+ep9_vm::internals::leaf::FUNCTION_FORWARD :: const FUNCTION_FORWARD: Leaf
+ep9_vm::internals::leaf::MAP_GET :: const MAP_GET: Leaf
+ep9_vm::internals::leaf::MAP_HAS :: const MAP_HAS: Leaf
+ep9_vm::internals::leaf::MATH_ABS :: const MATH_ABS: Leaf
+ep9_vm::internals::leaf::MATH_CEIL :: const MATH_CEIL: Leaf
+ep9_vm::internals::leaf::MATH_FLOOR :: const MATH_FLOOR: Leaf
+ep9_vm::internals::leaf::MATH_IMUL :: const MATH_IMUL: Leaf
+ep9_vm::internals::leaf::MATH_MAX :: const MATH_MAX: Leaf
+ep9_vm::internals::leaf::MATH_MIN :: const MATH_MIN: Leaf
+ep9_vm::internals::leaf::MATH_RANDOM :: const MATH_RANDOM: Leaf
+ep9_vm::internals::leaf::MATH_ROUND :: const MATH_ROUND: Leaf
+ep9_vm::internals::leaf::MATH_SIGN :: const MATH_SIGN: Leaf
+ep9_vm::internals::leaf::MATH_SQRT :: const MATH_SQRT: Leaf
+ep9_vm::internals::leaf::MATH_TRUNC :: const MATH_TRUNC: Leaf
+ep9_vm::internals::leaf::OBJECT_HAS_OWN_PROPERTY :: const OBJECT_HAS_OWN_PROPERTY: Leaf
+ep9_vm::internals::leaf::PROMISE_CATCH :: const PROMISE_CATCH: Leaf
+ep9_vm::internals::leaf::PROMISE_RESOLVE :: const PROMISE_RESOLVE: Leaf
+ep9_vm::internals::leaf::PROMISE_THEN :: const PROMISE_THEN: Leaf
+ep9_vm::internals::leaf::SET_HAS :: const SET_HAS: Leaf
+ep9_vm::internals::leaf::STRING :: const STRING: Leaf
+ep9_vm::internals::leaf::STRING_CHAR_AT :: const STRING_CHAR_AT: Leaf
+ep9_vm::internals::leaf::STRING_CODE_POINT_AT :: const STRING_CODE_POINT_AT: Leaf
+ep9_vm::internals::leaf::STRING_FROM_CHAR_CODE :: const STRING_FROM_CHAR_CODE: Leaf
+ep9_vm::internals::leaf::STRING_TO_LOWER_CASE :: const STRING_TO_LOWER_CASE: Leaf
+ep9_vm::internals::leaf::STRING_TO_UPPER_CASE :: const STRING_TO_UPPER_CASE: Leaf
+ep9_vm::internals::leaf::WEAK_MAP_GET :: const WEAK_MAP_GET: Leaf
+ep9_vm::internals::leaf::WEAK_MAP_HAS :: const WEAK_MAP_HAS: Leaf
+ep9_vm::internals::leaf::WEAK_SET_HAS :: const WEAK_SET_HAS: Leaf
 ep9_vm::layout :: #[doc(hidden)] mod layout
 ep9_vm::layout::ARRAY_ELEMENTS :: const ARRAY_ELEMENTS: u32
 ep9_vm::layout::ARRAY_LENGTH :: const ARRAY_LENGTH: u32

@@ -39,6 +39,7 @@ use crate::feedback;
 use crate::frame::{HOLE, UNDEFINED, int32_bits};
 use crate::interp::{CONSTRUCT_RETURN_STUB, Cx};
 use crate::kinds::{is_bound, is_callable};
+use crate::leaf;
 use crate::object::{self, is_array};
 use crate::runtime::{ErrorKind, Runtime, frame_top};
 use crate::unit::FunctionInfo;
@@ -1006,8 +1007,37 @@ fn forward(
         return None;
     }
     let func = this;
-    let fi = call::forward_target(cx, func)?;
     let this_arg = if argc > 0 { arg(0) } else { UNDEFINED };
+    // A host target (HOST-FORWARD, `call_forwarder`): it runs with the shifted arguments.
+    let fi = object::function_info(func);
+    if let Some(h) = fi.host {
+        let list = if apply {
+            Some(call::forward_list(
+                cx,
+                if argc > 1 { arg(1) } else { UNDEFINED },
+            )?)
+        } else {
+            None
+        };
+        let n = match list {
+            Some(ForwardList::Arguments(_, n) | ForwardList::Array(n)) => n,
+            None => argc.saturating_sub(1),
+        };
+        let at = |i: u32| match &list {
+            Some(ForwardList::Arguments(src, _)) => src.get(i),
+            Some(ForwardList::Array(_)) => object::array_get(arg(1), i).unwrap_or(UNDEFINED),
+            None => arg(i + 1),
+        };
+        call::fast_hit!(if apply { 1 } else { 2 });
+        let r =
+            call::call_host_from_bytecode(cx, func, fi, h, this_arg, n, at, UNDEFINED, fp, next);
+        if r.is_ok() {
+            cx.out_fp = fp;
+            cx.out_pc = next;
+        }
+        return Some(r);
+    }
+    let fi = call::forward_target(cx, func)?;
     let this_arg = call::try_bind_this(fi, this_arg, rt.global())?;
     // T1: the last unit samples `func` (`slow::call` sampled `apply` or `call`, a host function).
     if cx.budget == 1 {
@@ -1335,42 +1365,41 @@ fn construct_native_cold(
     call::construct_result(cx, r?, this)
 }
 
-// ---- the host call of CallProperty0-2 (M9 OXC-W2-HOSTCALL) ---------------------------------
+// ---- the host call of CallProperty0-2 and CallUndefinedReceiver0-2 --------------------------
 //
-// The cold body of `CallProperty0`, `CallProperty1` and `CallProperty2` (`interp/ops.rs`
-// `call_property_cold`) calls [`call_property`] for `N` = 0, 1 and 2 in place of [`call`]. A
-// host callee (`s.charCodeAt(i)`, `a.push(x)`, `Math.max(a, b)`) is the common case there:
-// on x86-64 octane-typescript `call` ran about 15.1 M times, nearly always for a host callee
-// and mostly from these 3 opcodes, at about 193 instructions each before the builtin body
-// (cachegrind, m8-p5).
+// The cold bodies of these opcodes (`interp/ops.rs` `call_property_cold`, `call_undefined_cold`)
+// call [`call_property`] and [`call_undefined`] for `N` = 0, 1 and 2 in place of [`call`]
+// (M9 OXC-W2-HOSTCALL, the lane host-calls). A host callee is the common case there. T1 code runs
+// a host callee with the same functions (`native::rt_call_host`).
 //
 // ```text
-// <op>_cold --N known--> call_property::<N>
-//   not ExtraWide, budget > 0, host FUNCTION callee, fast paths on, and not `apply` or `call`
-//   with a FUNCTION receiver
-//     --> enter, call::call_host_from_bytecode (argc N, operands at fixed places), out_fp/out_pc
-//   anything else --> call (as before: the poll, the forward, decode_call, do_call)
+// <op>_cold --N known--> call_short::<N, RECEIVER>
+//   ExtraWide, a poll due, or a callee that is no FUNCTION       --> call
+//   a leaf form for N arguments (leaf.rs) --> answer             --> the result, no host frame
+//     the form declines, or a stack test fails                   --> host_call
+//   a bytecode callee                                            --> call
+//   host_call: `apply` or `call` of a FUNCTION                   --> call_forwarder
+//              another realm, or the fast paths off              --> call
+//              else                                              --> call::call_host_at
+//   call_forwarder: a host target of this realm                  --> its form, or call_host_at
+//                   else                                         --> call (forward)
 // ```
 //
-// The tests read only the instruction, the callee's FunctionInfo, the receiver and the
-// budget, so a refused call reaches `call` with no state changed. A taken call does the steps
-// of `call` with `host_entry` for the same call, in the same order: `enter`, then
-// `call_host_from_bytecode` with the receiver, the arguments, the return pc and the result of
-// `host_entry`, and `error::unwind` at the call on a throw. It differs only in what it does
-// not decode: the opcode and `N` are constants, so there is no opcode match, no `Fixed`, no
-// `Option` result, and the argument copy of the frame push is unrolled. The poll
-// (`budget <= 0`), the forward of `apply` and `call` (a FUNCTION receiver), an `ExtraWide` call
-// and the fast paths off take `call`. A `Wide` call runs the same steps at its scale. On x86-64
-// (not spike-native) a FUNCTION receiver gets here from `interp/ops.rs` `forward_or_call` only,
-// for a callee that is not `apply` or `call`.
+// The tests read only the instruction, the callee's FunctionInfo, the receiver and the budget, so
+// a refused call reaches `call` with no state changed. `call_host_at` does the steps of `call`
+// with `host_entry` for the same call, in the same order: the offset slot and the frame of the
+// caller, the 2 stack tests, the 8 header words, the receiver and the arguments, the host
+// function with its tail-call request (H20-Q3), and `error::unwind` at the call on a throw. It
+// differs only in what it does not decode or test again: the opcode, `N` and the realm are known.
+// A `Wide` call runs the same steps at its scale. On x86-64 (not spike-native) a FUNCTION
+// receiver gets here from `interp/ops.rs` `forward_or_call`.
 
 /// The call at `pc` of an unprefixed or `Wide` `CallProperty0`, `CallProperty1` or `CallProperty2`
-/// (`N` its argument count) from the cold body of its handler: a host callee runs as
-/// [`host_entry`] runs it (for `N` = 1, a call of the builtin `charCodeAt` meets its arm first:
-/// the block comment at the file end); every other call takes [`call()`], with `acc` (the
-/// accumulator of the cold body, as before). `this` is the receiver, which the cold body read
-/// already (its register is operand 1). Gives the result and sets `cx.out_fp`/`cx.out_pc` as
-/// [`call()`] does.
+/// (`N` its argument count) from the cold body of its handler: a host callee is answered by its
+/// leaf form ([`answer`]) or runs as [`host_entry`] runs it ([`host_call`]); every other call
+/// takes [`call()`], with `acc` (the accumulator of the cold body, as before). `this` is the
+/// receiver, which the cold body read already (its register is operand 1). Gives the result and
+/// sets `cx.out_fp`/`cx.out_pc` as [`call()`] does.
 ///
 /// # Safety
 /// `pc` is the `CallProperty<N>` instruction (or its `Wide`/`ExtraWide` prefix) of verified
@@ -1386,96 +1415,255 @@ pub(crate) unsafe fn call_property<const N: u32>(
     this: u64,
     acc: u64,
 ) -> u64 {
-    use ep9_bytecode::Opcode as O;
+    // SAFETY: caller contract.
+    unsafe { call_short::<N, true>(cx, fp, pc, this, acc) }
+}
 
+/// [`call_property`] of `CallUndefinedReceiver0`, `1` or `2`: the receiver is undefined, and the
+/// arguments follow the callee.
+///
+/// # Safety
+/// As [`call_property`], for that opcode.
+#[inline(never)]
+pub(crate) unsafe fn call_undefined<const N: u32>(
+    cx: &mut Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    acc: u64,
+) -> u64 {
+    // SAFETY: caller contract.
+    unsafe { call_short::<N, false>(cx, fp, pc, UNDEFINED, acc) }
+}
+
+/// The opcode of [`call_property`] (`RECEIVER`) or [`call_undefined`] for `n` arguments.
+const fn short_opcode(n: u32, receiver: bool) -> u8 {
+    use ep9_bytecode::Opcode as O;
+    let first = if receiver {
+        O::CallProperty0
+    } else {
+        O::CallUndefinedReceiver0
+    };
+    first as u8 + n as u8
+}
+
+/// The size of that opcode at scale `S`: the callee, the receiver, `n` arguments and the Call
+/// slot.
+#[inline(always)]
+const fn short_size<S: crate::interp::dsl::Scale>(n: u32, receiver: bool) -> usize {
+    S::PREFIX + 1 + (2 + receiver as usize + n as usize) * S::SCALE.bytes()
+}
+
+/// The body of [`call_property`] and [`call_undefined`]. It keeps no register over a call: each
+/// path ends in a tail call.
+///
+/// # Safety
+/// As [`call_property`]; `this` is undefined without `RECEIVER`.
+#[inline(always)]
+unsafe fn call_short<const N: u32, const RECEIVER: bool>(
+    cx: &mut Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    this: u64,
+    acc: u64,
+) -> u64 {
     const { assert!(N <= 2) };
     // SAFETY: caller contract: `pc` is a byte of verified code.
     let first = unsafe { *pc };
-    // The opcode CallProperty0 + N (checked below).
-    if first != O::CallProperty0 as u8 + N as u8 || cx.budget <= 0 {
-        #[cfg(feature = "ic-stats")]
-        if N == 1 {
-            // SAFETY: caller contract.
-            unsafe { char_code_poll_count(fp, pc) };
-        }
-        if first == O::Wide as u8 && cx.budget > 0 {
-            // SAFETY: caller contract, and the tests above.
-            return unsafe { call_property_wide::<N>(cx, fp, pc, this, acc) };
-        }
-        return call(cx, fp, pc, acc);
+    if first != const { short_opcode(N, RECEIVER) } || cx.budget <= 0 {
+        // SAFETY: caller contract.
+        return unsafe { call_short_rest::<N, RECEIVER>(cx, fp, pc, this, acc) };
     }
     // SAFETY: caller contract, and the tests above.
-    unsafe { call_property_at::<N, crate::interp::dsl::S1>(cx, fp, pc, this, acc) }
+    unsafe { call_fixed::<N, RECEIVER, crate::interp::dsl::S1>(cx, fp, pc, this, acc) }
 }
 
-/// [`call_property`] of a `Wide` call: the same steps with operands of 2 bytes (a function with
-/// more than 255 feedback slots has its later calls in this form).
+/// [`call_short`] of a call with a poll due, which takes [`call()`], and of a prefixed call: a
+/// `Wide` one runs the same steps with operands of 2 bytes (a function with more than 255
+/// feedback slots has its later calls in this form).
 ///
 /// # Safety
-/// As [`call_property`], `pc` is the `Wide` prefix and no poll is due.
+/// As [`call_short`].
 #[inline(never)]
-unsafe fn call_property_wide<const N: u32>(
+unsafe fn call_short_rest<const N: u32, const RECEIVER: bool>(
     cx: &mut Cx,
     fp: *mut u64,
     pc: *const u8,
     this: u64,
     acc: u64,
 ) -> u64 {
-    // On x86-64 a prefixed call with a FUNCTION receiver goes to `slow::call`, so the debug test
-    // of `call_property_at` holds here too.
-    // SAFETY: caller contract.
-    unsafe { call_property_at::<N, crate::interp::dsl::S2>(cx, fp, pc, this, acc) }
+    #[cfg(feature = "ic-stats")]
+    if N == 1 && RECEIVER {
+        // SAFETY: caller contract.
+        unsafe { char_code_poll_count(fp, pc) };
+    }
+    // SAFETY: caller contract: `pc` is a byte of verified code.
+    if unsafe { *pc } == ep9_bytecode::Opcode::Wide as u8 && cx.budget > 0 {
+        // On x86-64 a prefixed call with a FUNCTION receiver goes to `slow::call`, so the debug
+        // test of `host_call` holds here too.
+        // SAFETY: caller contract, and the tests above.
+        return unsafe { call_fixed::<N, RECEIVER, crate::interp::dsl::S2>(cx, fp, pc, this, acc) };
+    }
+    call(cx, fp, pc, acc)
 }
 
-/// The body of [`call_property`] for a call at operand scale `S`, with no poll due.
+/// The slot of register operand `i` of the call at `pc` (scale `S`).
 ///
 /// # Safety
-/// As [`call_property`]; `pc` is the call at scale `S` (its prefix, if `S` has one), and
+/// `pc` is a verified call instruction of [`call_short`] at scale `S`, and `i` one of its
+/// register operands.
+#[inline(always)]
+unsafe fn call_reg<S: crate::interp::dsl::Scale>(pc: *const u8, i: usize) -> isize {
+    use crate::interp::dsl::{Operand, kind};
+    // SAFETY: caller contract; the verifier checked that the whole instruction lies in the code.
+    unsafe { <kind::Reg as Operand>::read::<S>(pc.add(S::PREFIX + 1 + i * S::SCALE.bytes())).0 }
+}
+
+/// [`call_short`] at operand scale `S` with no poll due: which path the callee takes.
+///
+/// # Safety
+/// As [`call_short`]; `pc` is the call at scale `S` (its prefix, if `S` has one), and
 /// `cx.budget` is above 0.
 #[inline(always)]
-unsafe fn call_property_at<const N: u32, S: crate::interp::dsl::Scale>(
+unsafe fn call_fixed<const N: u32, const RECEIVER: bool, S: crate::interp::dsl::Scale>(
     cx: &mut Cx,
     fp: *mut u64,
     pc: *const u8,
     this: u64,
     acc: u64,
 ) -> u64 {
-    use crate::interp::dsl::{Operand, kind};
-    use ep9_bytecode::Opcode as O;
-
     // SAFETY: caller contract.
-    debug_assert!(unsafe { *pc.add(S::PREFIX) } == O::CallProperty0 as u8 + N as u8);
-    // SAFETY: operand `i` of the instruction (`i` < 3 + N, each one of `S::SCALE.bytes()`
-    // bytes: checked below); the verifier checked that the whole instruction lies in the code.
-    let reg = |i: usize| unsafe {
-        <kind::Reg as Operand>::read::<S>(pc.add(S::PREFIX + 1 + i * S::SCALE.bytes())).0
-    };
-    // SAFETY: slots named by register operands of this verified instruction, which lie in the
-    // live frame `fp`.
-    let rd = move |s: isize| unsafe { *fp.offset(s) };
-    let callee = rd(reg(0));
+    debug_assert!(unsafe { *pc.add(S::PREFIX) } == short_opcode(N, RECEIVER));
+    // SAFETY: operand 0 is the callee register, a slot of the live frame `fp`.
+    let callee = unsafe { *fp.offset(call_reg::<S>(pc, 0)) };
     if !object::is_function(callee) {
         return call(cx, fp, pc, acc);
     }
     let fi = object::function_info(callee);
-    let Some(h) = fi.host else {
-        return call(cx, fp, pc, acc);
-    };
-    let next =
-        pc.wrapping_add(O::CallProperty0.info().size(S::SCALE) + N as usize * S::SCALE.bytes());
-    // The `charCodeAt` arm (M15-P1 CHARCODE; SET-16 car 2 C', the block comment at the file
-    // end): after the host test (seam rule R-A). Another host callee pays one compare of `h`;
-    // only a call of the builtin runs the arm. A decline changes no state.
-    if N == 1 && is_char_code_at(h) && char_code_arm_on() {
-        // Tests 1 and 2 of the arm held, and operand 2 is the argument register.
-        let arm = char_code_arm(cx, fp, next, this, fi, rd(reg(2)));
-        if let Some(v) = arm {
+    // SAFETY: caller contract; a function with a leaf form is a host function
+    // (`builtins::function_infos`).
+    unsafe {
+        if fi.leaf_key == const { leaf::key(N) } {
+            return answer::<N, RECEIVER, false, S>(cx, fp, pc, this, callee, fi);
+        }
+        if fi.leaf_key == const { leaf::key(N) | leaf::GC_BIT } {
+            return answer::<N, RECEIVER, true, S>(cx, fp, pc, this, callee, fi);
+        }
+        if fi.host.is_none() {
+            return call(cx, fp, pc, acc);
+        }
+        host_call::<N, RECEIVER, S>(cx, fp, pc, this, callee, fi)
+    }
+}
+
+/// The call of a builtin with a leaf form for `N` arguments (`leaf.rs`; `GC`: a form that may
+/// allocate): the result of the form, or [`host_call`] when the form declines or one of these
+/// does not hold:
+///
+/// - the human fast paths of the isolate are on (FASTDIFF row `host-leaf`);
+/// - the 2 stack tests of the host call (`call::leaf_call_fits`, redesign D-11), so a full stack
+///   throws its RangeError at the same call as before;
+/// - `GC`: the callee is of the current realm, so the form makes its objects there. The frame
+///   is published first ([`enter`]), as before a host call (`leaf::publish` does it for the
+///   others).
+///
+/// `out_fp` and `out_pc` get their values before the form runs: it runs no JS, so nothing else
+/// writes them, and only `cx` lives across it.
+///
+/// # Safety
+/// As [`call_fixed`], and `callee` is the callee, a FUNCTION with the info `fi`.
+#[inline(never)]
+unsafe fn answer<
+    const N: u32,
+    const RECEIVER: bool,
+    const GC: bool,
+    S: crate::interp::dsl::Scale,
+>(
+    cx: &mut Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    this: u64,
+    callee: u64,
+    fi: &FunctionInfo,
+) -> u64 {
+    if let Some(form) = fi.leaf
+        && call::human_fast_paths(cx.rt())
+        && (!GC || object::function_realm(callee) == cx.realm)
+        && call::leaf_call_fits(cx, fp, N)
+    {
+        // SAFETY: argument `i` is a register operand (`i` < N) after the callee and the receiver,
+        // a slot of the live frame `fp`.
+        let arg =
+            |i: u32| unsafe { *fp.offset(call_reg::<S>(pc, 1 + RECEIVER as usize + i as usize)) };
+        let a = if N > 0 { arg(0) } else { UNDEFINED };
+        let b = if N > 1 { arg(1) } else { UNDEFINED };
+        if GC {
+            enter(cx, fp, pc);
+        }
+        cx.out_fp = fp;
+        cx.out_pc = pc.wrapping_add(const { short_size::<S>(N, RECEIVER) });
+        let v = form(cx, this, a, b);
+        if v != leaf::DECLINE {
+            #[cfg(test)]
+            call::LEAF_HITS.with(|h| h.set(h.get() + 1));
+            call::fast_hit!(39);
             return v;
         }
+    } else {
+        core::hint::cold_path();
+        (cx.out_fp, cx.out_pc) = (fp, pc.wrapping_add(const { short_size::<S>(N, RECEIVER) }));
     }
+    // SAFETY: caller contract; `out_fp` and `out_pc` are as set above.
+    unsafe { answer_declined::<N, RECEIVER, S>(cx) }
+}
+
+/// The host call after [`answer`] gave none: it reads the call again from `out_fp` and `out_pc`.
+///
+/// # Safety
+/// `cx.out_fp` is the live top frame and `cx.out_pc` the end of its call instruction, as
+/// [`answer`] sets them.
+#[inline(never)]
+unsafe fn answer_declined<const N: u32, const RECEIVER: bool, S: crate::interp::dsl::Scale>(
+    cx: &mut Cx,
+) -> u64 {
+    let fp = cx.out_fp;
+    let pc = cx
+        .out_pc
+        .wrapping_sub(const { short_size::<S>(N, RECEIVER) });
+    // SAFETY: caller contract: register operands of the verified call at `pc`.
+    unsafe {
+        let callee = *fp.offset(call_reg::<S>(pc, 0));
+        let this = if RECEIVER {
+            *fp.offset(call_reg::<S>(pc, 1))
+        } else {
+            UNDEFINED
+        };
+        host_call::<N, RECEIVER, S>(cx, fp, pc, this, callee, object::function_info(callee))
+    }
+}
+
+/// The host call of [`call_fixed`]: the steps of [`call()`] with [`host_entry`] for the same
+/// call, with nothing to decode. `callee` is a host FUNCTION with the info `fi`.
+///
+/// A callee of another realm, the fast paths off, and `apply` or `call` with a FUNCTION receiver
+/// take [`call()`].
+///
+/// # Safety
+/// As [`call_fixed`].
+#[inline(never)]
+unsafe fn host_call<const N: u32, const RECEIVER: bool, S: crate::interp::dsl::Scale>(
+    cx: &mut Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    this: u64,
+    callee: u64,
+    fi: &FunctionInfo,
+) -> u64 {
+    let Some(h) = fi.host else {
+        return call(cx, fp, pc, UNDEFINED);
+    };
     #[cfg(feature = "ic-stats")]
-    if N == 1 {
-        char_code_seam_count(h);
+    if N == 1 && RECEIVER {
+        char_code_seam_count(cx, fp, h);
     }
     // A FUNCTION receiver: `forward` may push the frame of `this`, when the callee is `apply`
     // or `call` (RESOLVE-RECEIVER: any other host callee goes on here). On x86-64 (not
@@ -1487,226 +1675,207 @@ unsafe fn call_property_at<const N: u32, S: crate::interp::dsl::Scale>(
         "forward_or_call takes apply and call"
     );
     #[cfg(not(all(not(feature = "spike-native"), target_arch = "x86_64")))]
-    if object::is_function(this) && call::may_forward(cx, callee) {
-        return call(cx, fp, pc, acc);
+    if RECEIVER && object::is_function(this) && call::may_forward(cx, callee) {
+        // SAFETY: caller contract, and the test above.
+        return unsafe { call_forwarder::<N, S>(cx, fp, pc, this, callee) };
     }
-    if !call::human_fast_paths(cx.rt()) {
-        return call(cx, fp, pc, acc);
+    if !call::human_fast_paths(cx.rt()) || object::function_realm(callee) != cx.realm {
+        return call(cx, fp, pc, UNDEFINED);
     }
-    enter(cx, fp, pc);
     #[cfg(test)]
     call::HOST_ENTRY_HITS.with(|h| h.set(h.get() + 1));
     #[cfg(test)]
-    call::HOST_PROPERTY_HITS.with(|h| h.set(h.get() + 1));
+    if RECEIVER {
+        call::HOST_PROPERTY_HITS.with(|h| h.set(h.get() + 1));
+    }
     call::fast_hit!(6);
-    let (a, b) = (
-        if N > 0 { reg(2) } else { 0 },
-        if N > 1 { reg(3) } else { 0 },
-    );
-    let arg = move |i: u32| rd(if i == 0 { a } else { b });
-    match call::call_host_from_bytecode(cx, callee, fi, h, this, N, arg, UNDEFINED, fp, next) {
-        Ok(v) => {
-            cx.out_fp = fp;
-            cx.out_pc = next;
-            v
-        }
-        Err(Throw) => error::unwind(cx, fp, pc),
+    // SAFETY: argument `i` is a register operand (`i` < N) after the callee and the receiver, a
+    // slot of the live frame `fp`.
+    let arg = |i: u32| unsafe { *fp.offset(call_reg::<S>(pc, 1 + RECEIVER as usize + i as usize)) };
+    // SAFETY: caller contract: `pc` is the call instruction of the live top frame `fp`, `next` is
+    // the instruction after it, and `callee` is of the current realm.
+    unsafe {
+        let next = pc.wrapping_add(const { short_size::<S>(N, RECEIVER) });
+        call::call_host_at(cx, callee, fi, h, this, N, arg, fp, pc, next)
     }
 }
 
-/// The opcodes and operands that [`call_property`] reads: `CallProperty<N>` is
-/// `CallProperty0 + N`, with the callee, the receiver, `N` argument registers and the Call
-/// slot, one byte each at single scale and two after `Wide`.
+/// `h.call(o, ..)` and `h.apply(o, list)` for a host function `h` (HOST-FORWARD): the steps of
+/// [`forward`] for a host target. The call `CallProperty<N>` at `pc` (scale `S`) has the callee
+/// `callee`, a `call::may_forward`, and the receiver `func`, a FUNCTION. The function `func` runs
+/// (or its leaf form answers) with the shifted arguments, as if the program had called it: no
+/// frame of `apply` or `call`, no tail-call request (H20-Q3), no copy of the list but the one
+/// into the frame. What the two builtins do besides that call has no effect that JS can see, in
+/// the cases of the table of [`forward`]; an error stack has no host frame
+/// (`error::capture`).
+///
+/// [`call()`] takes a target that is bytecode, bound or of another realm, a list that
+/// `call::forward_list` refuses, the first run of `apply` and `call` (it records them), and
+/// every call with the fast paths off.
+///
+/// # Safety
+/// As [`call_fixed`], for that call.
+#[inline(never)]
+pub(crate) unsafe fn call_forwarder<const N: u32, S: crate::interp::dsl::Scale>(
+    cx: &mut Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    func: u64,
+    callee: u64,
+) -> u64 {
+    let fi = object::function_info(func);
+    // First the test that sends the most calls away: a bytecode target.
+    let Some(h) = fi.host else {
+        return call(cx, fp, pc, UNDEFINED);
+    };
+    let Some(apply) = call::forwarder(cx, callee) else {
+        return call(cx, fp, pc, UNDEFINED);
+    };
+    if cx.budget <= 0
+        || !call::human_fast_paths(cx.rt())
+        || object::function_realm(func) != cx.realm
+    {
+        return call(cx, fp, pc, UNDEFINED);
+    }
+    // SAFETY: argument `i` is a register operand (`i` < N) after the callee and the receiver, a
+    // slot of the live frame `fp`; past N it is not there.
+    let arg = |i: u32| unsafe {
+        if i < N {
+            *fp.offset(call_reg::<S>(pc, 2 + i as usize))
+        } else {
+            UNDEFINED
+        }
+    };
+    let this = arg(0);
+    let next = pc.wrapping_add(const { short_size::<S>(N, true) });
+    // SAFETY: caller contract: `pc` is the call instruction of the live top frame `fp`, `next` the
+    // instruction after it, `func` a host function of this realm; the arguments are registers of
+    // `fp`, or elements of the list in one of them.
+    unsafe {
+        if apply {
+            return match call::forward_list(cx, arg(1)) {
+                Some(ForwardList::Array(n)) => {
+                    let list = arg(1);
+                    let at = |i| object::array_get(list, i).unwrap_or(UNDEFINED);
+                    call::fast_hit!(1);
+                    call::call_host_at(cx, func, fi, h, this, n, at, fp, pc, next)
+                }
+                Some(ForwardList::Arguments(src, n)) => {
+                    call::fast_hit!(1);
+                    call::call_host_at(cx, func, fi, h, this, n, |i| src.get(i), fp, pc, next)
+                }
+                None => call(cx, fp, pc, UNDEFINED),
+            };
+        }
+        call::fast_hit!(2);
+        let argc = N.saturating_sub(1);
+        // `o.hasOwnProperty`-like: the form of the target.
+        if fi.leaf_key & !leaf::GC_BIT == leaf::key(argc)
+            && let Some(form) = fi.leaf
+            && call::leaf_call_fits(cx, fp, argc)
+        {
+            enter(cx, fp, pc);
+            (cx.out_fp, cx.out_pc) = (fp, next);
+            let v = form(cx, this, arg(1), UNDEFINED);
+            if v != leaf::DECLINE {
+                #[cfg(test)]
+                call::LEAF_HITS.with(|h| h.set(h.get() + 1));
+                call::fast_hit!(39);
+                return v;
+            }
+        }
+        call::call_host_at(cx, func, fi, h, this, argc, |i| arg(i + 1), fp, pc, next)
+    }
+}
+
+/// The opcodes and operands that [`call_short`] reads: `CallProperty<N>` is
+/// `CallProperty0 + N` and `CallUndefinedReceiver<N>` is `CallUndefinedReceiver0 + N`, with the
+/// callee, the receiver of the first, `N` argument registers and the Call slot, one byte each at
+/// single scale and two after `Wide`.
 const _: () = {
-    use ep9_bytecode::{OperandKind, OperandScale};
+    use crate::interp::dsl::{S1, S2};
+    use ep9_bytecode::{Opcode as O, OperandKind, OperandScale};
     let ops = [
-        ep9_bytecode::Opcode::CallProperty0,
-        ep9_bytecode::Opcode::CallProperty1,
-        ep9_bytecode::Opcode::CallProperty2,
+        [
+            O::CallUndefinedReceiver0,
+            O::CallUndefinedReceiver1,
+            O::CallUndefinedReceiver2,
+        ],
+        [O::CallProperty0, O::CallProperty1, O::CallProperty2],
     ];
     let mut n = 0;
-    while n < ops.len() {
-        let info = ops[n].info();
-        assert!(ops[n] as u8 == ops[0] as u8 + n as u8);
-        assert!(info.operands.len() == 3 + n);
-        assert!(info.size(OperandScale::Single) == 1 + info.operands.len());
-        assert!(info.size(OperandScale::Wide) == 2 + 2 * info.operands.len());
+    while n < 6 {
+        let (receiver, argc) = (n >= 3, n % 3);
+        let op = ops[receiver as usize][argc];
+        let info = op.info();
+        let regs = 1 + receiver as usize + argc;
+        assert!(op as u8 == short_opcode(argc as u32, receiver));
+        assert!(info.operands.len() == regs + 1);
+        assert!(info.size(OperandScale::Single) == short_size::<S1>(argc as u32, receiver));
+        assert!(info.size(OperandScale::Wide) == short_size::<S2>(argc as u32, receiver));
         let mut i = 0;
-        while i < 2 + n {
+        while i < regs {
             assert!(info.operands[i].kind as u8 == OperandKind::Reg as u8);
             i += 1;
         }
-        assert!(info.operands[2 + n].kind as u8 == OperandKind::Slot as u8);
+        assert!(info.operands[regs].kind as u8 == OperandKind::Slot as u8);
         n += 1;
     }
 };
 
-// ---- the charCodeAt arm of CallProperty1 (M15-P1 CHARCODE; SET-16 car 2, C') ----------------
+// ---- the counts of the charCodeAt form (feature `ic-stats`; M15-P1 CHARCODE) ----------------
 //
-// For `N` = 1, `call_property` answers `s.charCodeAt(i)` with no host call, as V8's
-// `StringPrototypeCharCodeAt` and JSC's `charCodeAtThunkGenerator` do. The arm is inline in
-// `call_property::<1>`, after the host test of the base body (seam rule R-A):
-//
-// ```text
-// call_property::<1>
-//   1 CallProperty1 (also Wide), budget > 0                    else --> call (base)
-//   2 the callee is a FUNCTION with a host function h            else --> call (base)
-//   ── the seam: h is abi::strings::char_code_at (the builtin itself, under any name; not its
-//      name); a test can turn the arm off on its thread (char_code_arm_on)
-//        another h: one compare --> the base steps below the seam
-//   3 the human fast paths of the isolate are on
-//   4 the argument is an int32
-//   5 the receiver is a SEQ string or a flattened CONS of a SEQ part (inline), or SLICED, THIN
-//     (char_code_other, out of line)
-//   6 index < length (one unsigned compare: a negative index fails too)
-//   7 the 2 stack tests of the host call (call::host_call_fits; redesign D-11)
-//     --> acc = int32(code unit), out_fp/out_pc   (no enter, no host frame, no realm switch)
-//   a test of 3-7 fails --> the base steps below the seam, with no state changed
-// ```
-//
-// The arm reads registers and string cells and writes the accumulator: no GC point, no throw,
-// no call out, no feedback, no budget unit (a host call takes none, H23). So it needs none of
-// the steps of the host call but its 2 stack tests: `enter` (only a GC point or a throw reads
-// the saved offset), the host frame and the realm switch (the arm makes no object and throws
-// nothing). Test 7 keeps the behaviour of the base at the stack limits (D-11): where the base
-// throws a RangeError at the call (the native stack or the VM stack is full), the arm declines
-// and the base throws it. A rope (a CONS that is not flattened), an index that is not an int32
-// in range, and every other receiver take the builtin, which gives NaN, flattens the rope, or
-// runs the spec steps (ToString, ToIntegerOrInfinity). A changed `String.prototype.charCodeAt`
-// is another callee: the seam test fails. The functions below are at the end of the file, so
-// the cited lines keep their places.
-
-/// The `charCodeAt` arm (the block comment above): tests 3 to 7, then the code unit. `None`
-/// when a test fails: the caller runs the base steps, with no state changed.
-///
-/// Tests 1 and 2 hold: the call is a `CallProperty1` of the live top frame `fp` with no poll due
-/// (`cx.budget` > 0), `next` is the instruction after it, `a0` its argument, and `fi` is the
-/// FunctionInfo of its callee, which holds [`crate::abi::strings::char_code_at`].
-#[inline(always)]
-fn char_code_arm(
-    cx: &mut Cx,
-    fp: *mut u64,
-    next: *const u8,
-    this: u64,
-    fi: &FunctionInfo,
-    a0: u64,
-) -> Option<u64> {
-    use crate::frame::int32_of;
-    use crate::string::{self, SeqRead};
-    use ep9_value::encoding::NUMBER_TAG;
-
-    // Test 3: the human fast paths of the isolate (FASTDIFF).
-    if !call::human_fast_paths(cx.rt()) {
-        crate::abi::strings::char_code_count!(Off);
-        return None;
-    }
-    // Test 4: an int32 index. As a u32, a negative index is at or above 2^31, which is above
-    // every length (`MAX_STRING_LENGTH` < 2^29), so test 6 is one unsigned compare.
-    if a0 & NUMBER_TAG != NUMBER_TAG {
-        crate::abi::strings::char_code_count!(Index);
-        return None;
-    }
-    let i = int32_of(a0) as u32;
-    // Tests 5 and 6: a flat string receiver (one kind read) and `i` < its length. SEQ and a
-    // flattened CONS of a SEQ part inline; SLICED and THIN out of line; a rope, the reserved
-    // kinds 6-7 and every other value take the base steps.
-    let unit = match string::seq_read(this, i) {
-        SeqRead::Unit(u) => u,
-        SeqRead::Other => match char_code_other(this, i) {
-            Some(u) => u,
-            None => {
-                crate::abi::strings::char_code_count!(Index);
-                return None;
-            }
-        },
-        SeqRead::Rope => {
-            crate::abi::strings::char_code_count!(Rope);
-            return None;
-        }
-        SeqRead::Range => {
-            crate::abi::strings::char_code_count!(Index);
-            return None;
-        }
-        SeqRead::NotString => {
-            crate::abi::strings::char_code_count!(NotString);
-            return None;
-        }
-    };
-    // Test 7 (redesign D-11): the 2 stack tests of the host call, last. Where the base would
-    // throw a RangeError at this call, the base runs and throws it.
-    if !call::host_call_fits(cx, fp, fi, 1) {
-        crate::abi::strings::char_code_count!(Stack);
-        return None;
-    }
-    Some(char_code_taken(cx, fp, next, unit))
-}
-
-/// The end of a call that the arm took: the counters, then the result and the next pc.
-#[inline(always)]
-fn char_code_taken(cx: &mut Cx, fp: *mut u64, next: *const u8, unit: u16) -> u64 {
-    #[cfg(test)]
-    call::CHAR_CODE_ARM_HITS.with(|h| h.set(h.get() + 1));
-    call::fast_hit!(9);
-    crate::abi::strings::char_code_count!(Arm);
-    cx.out_fp = fp;
-    cx.out_pc = next;
-    crate::frame::int32_bits(i32::from(unit))
-}
-
-/// The SLICED and THIN receivers of the arm (and a flattened CONS whose first part is not
-/// SEQ): code unit `i` by `string::flat_unit_at`, or `None` at and above the length. Out of
-/// line: these are rare (0.76% of the TS calls). `this` is a string of one of those kinds
-/// (`string::seq_read` gave `Other`).
-#[inline(never)]
-fn char_code_other(this: u64, i: u32) -> Option<u16> {
-    crate::string::flat_unit_at(this, i as usize)
-}
+// The form is `leaf::char_code_at`. These functions count the calls of the builtin that never
+// reach it.
 
 /// Is the host function `h` the builtin `String.prototype.charCodeAt` (`BuiltinId` 6.2), the
-/// host function `abi::strings::char_code_at`? The seam reads `h` from the callee's
+/// host function `abi::strings::char_code_at`? The caller reads `h` from the callee's
 /// FunctionInfo, so this holds under any name and in any realm (one FunctionInfo per isolate),
 /// and is false for another host function (also one named "charCodeAt"). The function is not
 /// generic and never inlined, so it has one address, and the compare reads equal only for it.
 /// Not a GC point.
+#[cfg(feature = "ic-stats")]
 #[inline(always)]
 fn is_char_code_at(h: crate::host::HostFn) -> bool {
     core::ptr::fn_addr_eq(h, crate::abi::strings::char_code_at as crate::host::HostFn)
 }
 
 /// The `other=` and `off=` counts of the `ic-stats` line (`abi::strings` `char_code_stats`) at
-/// the seam of `call_property::<1>`: a host callee that is not the builtin (`other=`), or the
-/// builtin with the arm off by a test (`off=`). Only the count build has this code; it changes
+/// the host call of `CallProperty1`: a host callee that is not the builtin (`other=`), or the
+/// builtin with the form or the fast paths off (`off=`), or at a stack limit (`stack=`); the form
+/// itself counts the other ways out. Only the count build has this code; it changes
 /// no state.
 #[cfg(feature = "ic-stats")]
 #[cold]
 #[inline(never)]
-fn char_code_seam_count(h: crate::host::HostFn) {
+fn char_code_seam_count(cx: &Cx, fp: *mut u64, h: crate::host::HostFn) {
     if !is_char_code_at(h) {
         crate::abi::strings::char_code_count!(Other);
-    } else if !char_code_arm_on() {
+    } else if !char_code_arm_on() || !call::human_fast_paths(cx.rt()) {
         crate::abi::strings::char_code_count!(Off);
+    } else if !call::leaf_call_fits(cx, fp, 1) {
+        crate::abi::strings::char_code_count!(Stack);
     }
 }
 
-/// The arm is on in every build that is not a test.
-#[cfg(not(test))]
+/// The form is on in every build that is not a test.
+#[cfg(all(feature = "ic-stats", not(test)))]
 #[inline(always)]
 const fn char_code_arm_on() -> bool {
     true
 }
 
-/// A test can turn the arm off on its thread (`call::CHAR_CODE_ARM_OFF`), to compare the arm
-/// with the base steps in one process.
-#[cfg(test)]
+/// A test can turn the form off on its thread (`call::CHAR_CODE_ARM_OFF`), to compare it with
+/// the builtin in one process.
+#[cfg(all(feature = "ic-stats", test))]
 #[inline(always)]
 fn char_code_arm_on() -> bool {
     !call::CHAR_CODE_ARM_OFF.get()
 }
 
 /// The `poll=` count of the `ic-stats` line (`abi::strings` `char_code_stats`): a call of the
-/// builtin that test 1 of `call_property::<1>` sent to `call` because a poll is due. Only the
-/// count build has this code: it reads the callee register after test 1 failed, and changes no
-/// state.
+/// builtin that `call_short_rest` sends to `call` because a poll is due. Only the count build
+/// has this code: it reads the callee register, and changes no state.
 ///
 /// # Safety
 /// As `call_property` with `N` = 1.

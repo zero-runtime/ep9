@@ -42,7 +42,7 @@
 #![cfg_attr(not(feature = "spike-native"), allow(dead_code, unused_imports))]
 use core::ops::Range;
 
-use ep9_bytecode::{Opcode, OperandScale};
+use ep9_bytecode::Opcode;
 use ep9_value::{Throw, Value};
 
 use crate::call;
@@ -3063,7 +3063,7 @@ unsafe fn step_cold_nested(
 //
 // ```text
 // T1 code (form T) --22--> rt_call_lean(cx, fp, off, P): the bound test; the offset slot = off
-//   --> call_host_method: a CallProperty0-2 of a host callee, which entry 23 refuses
+//   entry 23 ran the call already (a host callee, `rt_call_host`): its step result
 //   --> step_call::TABLE[*pc](cx, pc, fp, P): a tail jump
 //         a lean call: the T0 fast body --> 0 + Cx.out_* (the new frame returns to R) | cold
 //         any other byte: call_generic --> rt_call_push
@@ -3080,6 +3080,17 @@ native_fns! {
     /// # Safety
     /// As [`rt_call_push`].
     unsafe fn rt_call_lean(cx: *mut NativeCx, fp: *mut u64, off: u32, resume: u64) -> u64 {
+        // Entry 23 ran the call of a host callee ([`rt_call_host`]): its step result is here.
+        // SAFETY: caller contract, as below.
+        let done = unsafe { (*cx.cast::<Cx>()).out_fp };
+        if done.addr() & HOST_RAN != 0 {
+            // SAFETY: as above.
+            let cx = unsafe { &mut *cx.cast::<Cx>() };
+            cx.out_fp = done.map_addr(|a| a & !HOST_RAN);
+            // Null: the call ran to its end, or a throw leaves the dispatch of the first frame of
+            // the stack, whose caller is null: then `out_acc` is 0, the result for that state.
+            return if cx.out_fp.is_null() { cx.tier.out_acc } else { 0 };
+        }
         let fi = FrameRef(fp).info();
         if off >= fi.code_len || (cfg!(debug_assertions) && call_refused(fp, off, resume)) {
             core::hint::cold_path();
@@ -3095,69 +3106,9 @@ native_fns! {
         };
         // SAFETY: caller contract, as in `step_lean`.
         let cx = unsafe { &mut *cx.cast::<Cx>() };
-        let n = op.wrapping_sub(Opcode::CallProperty0 as u8);
-        if n <= 2 {
-            // SAFETY: `pc` is a `CallProperty<n>` of verified code: operands 0 and 1 are
-            // registers of 1 byte (checked at `call_host_method`), and they name slots of the
-            // live frame `fp`.
-            let reg = |i: usize| unsafe {
-                *fp.offset(crate::interp::dsl::R::from_operand(i32::from(*pc.add(1 + i) as i8)).0)
-            };
-            let (callee, this) = (reg(0), reg(1));
-            if !object::is_function(this)
-                && object::is_function(callee)
-                && object::function_info(callee).host.is_some()
-                && cx.budget > 0
-                && !crate::profile::call_window_after_unit(cx.budget - 1)
-            {
-                crate::interp::dsl::count_step(op);
-                // SAFETY: caller contract, and the tests above.
-                return unsafe {
-                    match n {
-                        0 => call_host_method::<0>(cx, pc, fp, this),
-                        1 => call_host_method::<1>(cx, pc, fp, this),
-                        _ => call_host_method::<2>(cx, pc, fp, this),
-                    }
-                };
-            }
-        }
         // SAFETY: caller contract, as in `step_lean`.
         unsafe { crate::interp::step_call::TABLE[op as usize](cx, pc, fp, resume) }
     }
-}
-
-/// The `CallProperty<N>` at `pc` with a host callee and the receiver `this`, which is no FUNCTION
-/// (so no forwarded `apply` or `call`), with no poll and no call record due. The cold body of the
-/// opcode runs `slow::call_property` for such a call; so does this, with neither the callee
-/// tests of the T0 fast body nor the return pc work of [`step_call_cold`] before and after it.
-/// The step result: the call ran to its end, or a throw. It pushes no frame above `fp`.
-///
-/// # Safety
-/// As the functions of `interp::step_call`, for that call.
-#[inline(never)]
-unsafe fn call_host_method<const N: u32>(
-    cx: &mut Cx,
-    pc: *const u8,
-    fp: *mut u64,
-    this: u64,
-) -> u64 {
-    // The 3 opcodes have consecutive bytes and registers of 1 byte.
-    const {
-        assert!(N <= 2);
-        let op = [
-            Opcode::CallProperty0,
-            Opcode::CallProperty1,
-            Opcode::CallProperty2,
-        ][N as usize];
-        assert!(op as u8 == Opcode::CallProperty0 as u8 + N as u8);
-        assert!(op.info().size(OperandScale::Single) == 4 + N as usize);
-    };
-    // SAFETY: caller contract.
-    let acc = unsafe { crate::interp::slow::call_property::<N>(cx, fp, pc, this, UNDEFINED) };
-    let to = (cx.out_fp, cx.out_pc, acc);
-    let r = crate::interp::dsl::step_result(cx, fp, pc.wrapping_add(4 + N as usize), to);
-    debug_assert!(r != 0 || cx.out_fp.addr() <= fp.addr());
-    r
 }
 
 /// Debug builds: whether [`rt_call_push`] refuses the call at `off` (`off` < `code_len`).
@@ -3304,6 +3255,8 @@ crate::interp::dsl::handler! {
 // ```text
 // T1 code (form T) --23--> rt_call_frame(cx, fp, off, w): a leaf for a callee with form T code;
 //                          for another one a tail jump to rt_call_frame_t0, the same steps
+//   a host callee: rt_call_host runs the call --> 0 with the mark HOST_RAN (the text: entry 22,
+//     which gives the step result)
 //   each test of the T0 call path (`interp::ops::call_fast`) with no write
 //     a call that T0 polls, records, or does not push --> 0, nothing changed (the text: entry 22)
 //   then the writes: the budget unit, the offset slot, the header and the registers, `out_fp`
@@ -3323,8 +3276,8 @@ pub(crate) enum CallFrame {
     T0,
     /// The callee is no FUNCTION cell (a bound function, a proxy, no callable).
     NotFunction,
-    /// The callee runs neither in form T code nor in T0 (a host function, form N code), or it is
-    /// a class constructor.
+    /// The callee runs neither in form T code nor in T0 (a host function, whose call entry 23 runs
+    /// if it can: [`rt_call_host`]; form N code), or it is a class constructor.
     Slot,
     /// The callee gets its feedback vector at this call.
     Count,
@@ -3364,7 +3317,8 @@ native_fns! {
 /// The body of [`rt_call_frame`] (`THREADED`: form T code; another callee goes to
 /// [`rt_call_frame_t0`]) and of [`rt_call_frame_t0`] (bytecode).
 ///
-/// All tests come before the first write: a result 0 changes no word, also above the top frame.
+/// All tests come before the first write: a result 0 changes no word, also above the top frame. Not
+/// so for a host callee, whose call may run here ([`rt_call_host`]).
 ///
 /// # Safety
 /// As [`rt_call_frame`].
@@ -3393,6 +3347,14 @@ unsafe fn call_frame<const THREADED: bool>(
     }
     let fi = object::function_info(callee);
     if THREADED && fi.slot.form() != crate::dispatch::FORM_THREADED {
+        if fi.host.is_some() {
+            // `apply` and `call`: they may push a frame, so entry 22 makes the call.
+            if fi.leaf_key == crate::leaf::FORWARD {
+                return refused(CallFrame::Slot);
+            }
+            // SAFETY: caller contract, and the callee is a host function.
+            return unsafe { rt_call_host(native_cx, fp, off, w) };
+        }
         // SAFETY: caller contract.
         return unsafe { rt_call_frame_t0(native_cx, fp, off, w) };
     }
@@ -3468,6 +3430,122 @@ unsafe fn call_frame<const THREADED: bool>(
     count_call_frame(CallFrame::T0);
     cx.out_pc = fi.code;
     layout::CALL_FRAME_T0
+}
+
+/// The bit of `Cx::out_fp` that says that entry 23 ran the call ([`rt_call_host`]). Every value
+/// that `out_fp` has else is null or a slot of the VM stack, which is 8-aligned.
+const HOST_RAN: usize = 1;
+
+native_fns! {
+    /// Entry 23 for a host callee of the call at `off` (lane host-calls): it runs the
+    /// call, so the text makes one table call with the tests of a call, not two. The result is 0
+    /// for the text, which then calls entry 22 for the same call (`Cold::Slow`): [`rt_call_lean`]
+    /// finds the mark [`HOST_RAN`] and gives the step result at once.
+    ///
+    /// ```text
+    ///   entry 23: slow::call_property / call_undefined ──> the step result r of the call
+    ///     r != 0 (it ran to its end)   out_acc = r, out_fp = 0 | HOST_RAN
+    ///     r == 0 (a throw)             out_fp, out_pc, out_acc = the state, out_fp | HOST_RAN
+    ///   the text: 0 ──> entry 22: the mark? clear it ──> out_acc | 0
+    /// ```
+    ///
+    /// Nothing runs between the two entries but the text of this call, so no other call finds the
+    /// mark, and no GC point lies between (`out_acc` is no root).
+    ///
+    /// It refuses (0, nothing changed, no mark) what entry 22 must see: another opcode than
+    /// `CallProperty0`-`2` and `CallUndefinedReceiver0`-`2`, a poll or a call record due, and a
+    /// callee that may push a frame (`apply` and `call` of a FUNCTION). The tests are here and the
+    /// call is in [`host_ran`], so a refusal saves no register.
+    ///
+    /// # Safety
+    /// As [`rt_call_frame`]; the callee of that call is a host FUNCTION.
+    #[inline(never)]
+    unsafe fn rt_call_host(cx: *mut NativeCx, fp: *mut u64, off: u32, w: u64) -> u64 {
+        count_call_frame(CallFrame::Slot);
+        // SAFETY: caller contract, as in `call_frame`.
+        let cx = unsafe { &mut *cx.cast::<Cx>() };
+        let pc = FrameRef(fp).info().code.wrapping_add(off as usize);
+        // SAFETY: `pc` is a call instruction of verified code (caller contract).
+        let op = unsafe { *pc };
+        let n = op.wrapping_sub(Opcode::CallProperty0 as u8);
+        let m = op.wrapping_sub(Opcode::CallUndefinedReceiver0 as u8);
+        if cx.budget <= 0 || crate::profile::call_window_after_unit(cx.budget - 1) {
+            return 0;
+        }
+        if n <= 2 {
+            // SAFETY: operand 1 of the `CallProperty<n>` at `pc` is a register of 1 byte
+            // (checked in `slow/call.rs`), a slot of the live frame `fp`.
+            let this = unsafe {
+                *fp.offset(crate::interp::dsl::R::from_operand(i32::from(*pc.add(2) as i8)).0)
+            };
+            if object::is_function(this) {
+                // SAFETY: the site word names the callee register (caller contract).
+                let callee = unsafe { *fp.offset((w >> layout::CALL_FRAME_CALLEE) as i16 as isize) };
+                if object::function_info(callee).leaf.is_none() && call::may_forward(cx, callee) {
+                    return 0;
+                }
+            }
+            // SAFETY: `pc` is a `CallProperty<n>` of verified code in the live top frame `fp`,
+            // with no scratch area above it, `this` its receiver, and its callee no `apply` or
+            // `call` of a FUNCTION.
+            return unsafe {
+                match n {
+                    0 => host_ran::<0, true>(cx, fp, pc, this),
+                    1 => host_ran::<1, true>(cx, fp, pc, this),
+                    _ => host_ran::<2, true>(cx, fp, pc, this),
+                }
+            };
+        }
+        // SAFETY: as above, for a `CallUndefinedReceiver<m>`.
+        unsafe {
+            match m {
+                0 => host_ran::<0, false>(cx, fp, pc, UNDEFINED),
+                1 => host_ran::<1, false>(cx, fp, pc, UNDEFINED),
+                2 => host_ran::<2, false>(cx, fp, pc, UNDEFINED),
+                _ => 0,
+            }
+        }
+    }
+}
+
+/// The call of [`rt_call_host`] at `pc`: the opcode is `CallProperty<N>` (`RECEIVER`: `this` is
+/// its receiver) or `CallUndefinedReceiver<N>`. It leaves the step result and the mark; gives 0.
+///
+/// # Safety
+/// As the functions of `interp::slow::call_property` and `call_undefined`; it pushes no frame
+/// above `fp` that stays.
+#[inline(never)]
+unsafe fn host_ran<const N: u32, const RECEIVER: bool>(
+    cx: &mut Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    this: u64,
+) -> u64 {
+    #[cfg(feature = "tier-stats")]
+    // SAFETY: caller contract: a byte of verified code.
+    crate::interp::dsl::count_step(unsafe { *pc });
+    // SAFETY: caller contract.
+    let acc = unsafe {
+        let off = pc.offset_from(FrameRef(fp).info().code);
+        *fp.offset(slot::BYTECODE_OFFSET) = crate::frame::int32_bits(off as i32);
+        if RECEIVER {
+            slow::call_property::<N>(cx, fp, pc, this, UNDEFINED)
+        } else {
+            slow::call_undefined::<N>(cx, fp, pc, UNDEFINED)
+        }
+    };
+    // The opcode, the callee, the receiver, the arguments and the Call slot, 1 byte each
+    // (checked in `slow/call.rs`).
+    let end = pc.wrapping_add(3 + RECEIVER as usize + N as usize);
+    let to = (cx.out_fp, cx.out_pc, acc);
+    let r = crate::interp::dsl::step_result(cx, fp, end, to);
+    if r != 0 {
+        cx.tier.out_acc = r;
+        cx.out_fp = core::ptr::null_mut();
+    }
+    debug_assert!(cx.out_fp.addr() & HOST_RAN == 0 && cx.out_fp.addr() <= fp.addr());
+    cx.out_fp = cx.out_fp.map_addr(|a| a | HOST_RAN);
+    0
 }
 
 /// The slots that a pass of [`fill_frame_registers`] writes.

@@ -2131,7 +2131,7 @@ fn a_host_method_call_takes_the_fixed_property_path_in_each_arity() {
 /// A host callee of the fixed property path that throws: the exception unwinds from the call
 /// (a handler in the same function catches it), with the same message and stack as the
 /// general path, and the script goes on after it. A host function of another realm runs in
-/// its realm on this path (H20 R5), and the caller's realm is current again after it.
+/// its realm (H20 R5: `slow::call` takes it), and the caller's realm is current again after it.
 #[test]
 fn a_host_method_call_throws_and_switches_realms_as_the_general_path() {
     fn make() -> VerifiedUnit {
@@ -2223,8 +2223,8 @@ fn a_host_method_call_throws_and_switches_realms_as_the_general_path() {
             assert_eq!(on.0, off.0, "{label}");
             assert_eq!(on.1, [true; 3], "{label}");
             assert_eq!(on.1, off.1, "{label}");
-            // On: hthrow, f and mine take the path. Off: none.
-            assert_eq!((on.2, off.2), (3, 0), "{label}");
+            // On: hthrow and mine take the path; f, of another realm, takes `slow::call`. Off: none.
+            assert_eq!((on.2, off.2), (2, 0), "{label}");
         }
     }
 }

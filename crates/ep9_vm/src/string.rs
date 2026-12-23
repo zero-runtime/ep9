@@ -1622,7 +1622,7 @@ fn cell_of(b: u64) -> Option<CellPtr> {
 /// CONS whose first part is SEQ: one kind read, one unsigned compare with the u32 length at +8
 /// and one load from +16 (for a CONS, first the loads of its 2 parts). Every other value gives
 /// its class, with no read of its units. Inline and with no call (not even a panic path), so
-/// the `charCodeAt` arm of `interp/slow/call.rs` keeps no stack frame. Not a GC point.
+/// `leaf::char_code_at` keeps no stack frame. Not a GC point.
 #[inline(always)]
 pub(crate) fn seq_read(b: u64, i: u32) -> SeqRead {
     let Some(mut c) = cell_of(b) else {

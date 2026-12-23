@@ -56,7 +56,9 @@ mod runtime;
 
 #[cfg(test)]
 pub(crate) use call::DIRECT_FRAMES;
-pub(crate) use call::{call, call_property, call_spread, construct};
+#[cfg(all(not(feature = "spike-native"), target_arch = "x86_64"))]
+pub(crate) use call::call_forwarder;
+pub(crate) use call::{call, call_property, call_spread, call_undefined, construct};
 #[cfg(test)]
 pub(crate) use eval::PROLOGUE_DECODES;
 pub(crate) use generator::{resume_generator, suspend_generator, switch_on_generator_state};
