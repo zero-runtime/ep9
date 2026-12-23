@@ -319,8 +319,15 @@ pub(crate) fn transition(rt: &Runtime, o: u64, to: u8) {
     } else {
         None
     };
-    // GC point: `o` and the new cell live in Rust locals (CSS).
-    let ns = match shape::with_elements_kind(rt, shape::shape_of(o), to) {
+    // GC point: `o` and the new cell live in Rust locals (CSS). A new Array has a shape that
+    // `ready.rs` keeps, and so has a new Array of the kind `to`.
+    let (ready, old) = (crate::abi::ready::of(rt), shape::shape_of(o));
+    let next = if ready.is_array_shape(rt, old, from) {
+        Some(ready.array_shape(rt, to))
+    } else {
+        shape::with_elements_kind(rt, old, to)
+    };
+    let ns = match next {
         Some(s) => s,
         None => {
             // A transition limit on the way: dictionary mode, then its shape of kind `to`.

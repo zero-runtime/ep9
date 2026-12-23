@@ -24,12 +24,12 @@
 use ep9_value::{JsResult, Throw};
 
 use super::dense::first_room;
-use super::{Cx, JsArray, JsObject, Local};
+use super::{Cx, JsArray, JsObject, JsString, Local};
 use crate::dispatch::DispatchKind;
 use crate::frame::UNDEFINED;
 use crate::function_info::FunctionInfo;
 use crate::interp::{self, EXIT_STUB};
-use crate::{call, elements, kinds, object};
+use crate::{call, elements, kinds, object, string};
 
 /// A function and its `this` value for many calls ([`Cx::callback`]). Stack-only (H20 R2): it
 /// holds `Local`s.
@@ -43,6 +43,95 @@ pub struct Callback<'s> {
     bound_this: Local<'s>,
 }
 
+/// The FunctionInfo and the frame's `this` of a call of `f` with `this` that [`run_direct`] can
+/// make: `f` is a FUNCTION of the current realm with bytecode, no class constructor, and `this`
+/// needs no wrapper. `None` with the human fast paths off too. Not a GC point.
+#[inline(always)]
+fn direct<'a>(cx: &interp::Cx, f: u64, this: u64) -> Option<(&'a FunctionInfo, u64)> {
+    let rt = cx.rt();
+    if !kinds::is_function(f)
+        || !call::human_fast_paths(rt)
+        || object::function_realm(f) != cx.realm
+    {
+        return None;
+    }
+    let fi = object::function_info(f);
+    if fi.host.is_some() || !fi.is_bytecode() || fi.is_class_constructor() {
+        return None;
+    }
+    let bound = call::try_bind_this(fi, this, rt.global())?;
+    Some((fi, bound))
+}
+
+/// Call(`f`, `this`, `args`) (§7.3.14) for a call that [`direct`] took. `None` (nothing done): one
+/// of the checks "at each call" of the module docs fails, and the caller takes the general call.
+/// GC point; runs JS.
+#[inline(always)]
+fn run_direct<const N: usize>(
+    cx: &mut interp::Cx,
+    fi: &FunctionInfo,
+    f: u64,
+    this: u64,
+    args: [u64; N],
+) -> Option<JsResult<u64>> {
+    let rt = cx.rt();
+    if fi.slot.kind_byte() != DispatchKind::Interp as u8 || cx.budget <= 1 || !rt.native_stack_ok()
+    {
+        return None;
+    }
+    let (caller, saved) = (rt.stack().fp(), rt.stack().scratch_top());
+    let base = call::top_of(cx, caller);
+    // SAFETY: `base` is the first free slot above the top frame and its scratch area, the
+    // limit is the stack end, and each argument is a valid Value.
+    let fp = unsafe {
+        call::push_frame(
+            base,
+            cx.stack_limit,
+            fi,
+            f,
+            this,
+            N as u32,
+            |i| args[i as usize],
+            caller,
+            EXIT_STUB.as_ptr(),
+            object::function_context(f),
+            UNDEFINED,
+        )
+    };
+    // `None`: the RangeError of a full VM stack. Nothing was written.
+    let fp = fp?;
+    cx.budget -= 1;
+    rt.stack().set_fp(fp);
+    rt.stack().clear_scratch();
+    // SAFETY: `fp` is a frame for `fi` that `push_frame` just wrote; its code is verified.
+    let r = unsafe { interp::run(cx, fi.code, fp) };
+    rt.stack().set_fp(caller);
+    // The scratch top that this host frame had (null: none).
+    if saved.is_null() {
+        rt.stack().clear_scratch();
+    } else {
+        rt.stack().set_scratch_top(saved);
+    }
+    Some(if r == 0 { Err(Throw) } else { Ok(r) })
+}
+
+/// Call(`f`, `this`, `args`) (§7.3.14) of the VM itself, with the short form of
+/// [`Cx::call_back`] when `f` allows it (a trap of a proxy). GC point; runs JS.
+#[inline]
+pub(crate) fn call_with_args<const N: usize>(
+    cx: &mut interp::Cx,
+    f: u64,
+    this: u64,
+    args: [u64; N],
+) -> JsResult<u64> {
+    if let Some((fi, bound)) = direct(cx, f, this)
+        && let Some(r) = run_direct(cx, fi, f, bound, args)
+    {
+        return r;
+    }
+    call::call_function(cx, f, this, &args)
+}
+
 impl<'s> Cx<'s> {
     /// Prepares the calls Call(`f`, `this`, ...) of a loop (the module docs). `f` is any Value:
     /// a call of one that is not callable throws the TypeError of [`Cx::call`]. Not a GC point.
@@ -54,20 +143,9 @@ impl<'s> Cx<'s> {
             info: core::ptr::null(),
             bound_this: this,
         };
-        let (rt, b) = (self.rt(), f.bits());
-        if !kinds::is_function(b)
-            || !call::human_fast_paths(rt)
-            || object::function_realm(b) != self.cx.realm
-        {
-            return cb;
-        }
-        let fi = object::function_info(b);
-        if fi.host.is_some() || !fi.is_bytecode() || fi.is_class_constructor() {
-            return cb;
-        }
-        if let Some(t) = call::try_bind_this(fi, this.bits(), rt.global()) {
+        if let Some((fi, bound)) = direct(self.cx, f.bits(), this.bits()) {
             cb.info = fi;
-            cb.bound_this = Self::local(t);
+            cb.bound_this = Self::local(bound);
         }
         cb
     }
@@ -84,52 +162,10 @@ impl<'s> Cx<'s> {
         }
         // SAFETY: the FunctionInfo of a function lives as long as the isolate (`function_info`).
         let fi = unsafe { &*cb.info };
-        let rt = self.cx.rt();
-        if fi.slot.kind_byte() != DispatchKind::Interp as u8
-            || self.cx.budget <= 1
-            || !rt.native_stack_ok()
-        {
-            return self.call(cb.f, cb.this, &args);
-        }
-        let (caller, saved) = (rt.stack().fp(), rt.stack().scratch_top());
-        let (f, base) = (cb.f.bits(), call::top_of(self.cx, caller));
-        // SAFETY: `base` is the first free slot above the top frame and its scratch area, the
-        // limit is the stack end, and each argument is a valid Value.
-        let fp = unsafe {
-            call::push_frame(
-                base,
-                self.cx.stack_limit,
-                fi,
-                f,
-                cb.bound_this.bits(),
-                N as u32,
-                |i| args[i as usize].bits(),
-                caller,
-                EXIT_STUB.as_ptr(),
-                object::function_context(f),
-                UNDEFINED,
-            )
-        };
-        let Some(fp) = fp else {
-            // The RangeError of a full VM stack. Nothing was written.
-            return self.call(cb.f, cb.this, &args);
-        };
-        self.cx.budget -= 1;
-        rt.stack().set_fp(fp);
-        rt.stack().clear_scratch();
-        // SAFETY: `fp` is a frame for `fi` that `push_frame` just wrote; its code is verified.
-        let r = unsafe { interp::run(self.cx, fi.code, fp) };
-        rt.stack().set_fp(caller);
-        // The scratch top that this host frame had (null: none).
-        if saved.is_null() {
-            rt.stack().clear_scratch();
-        } else {
-            rt.stack().set_scratch_top(saved);
-        }
-        if r == 0 {
-            Err(Throw)
-        } else {
-            Ok(Self::local(r))
+        let words = args.map(|a| a.bits());
+        match run_direct(self.cx, fi, cb.f.bits(), cb.bound_this.bits(), words) {
+            Some(r) => r.map(Self::local),
+            None => self.call(cb.f, cb.this, &args),
         }
     }
 
@@ -145,6 +181,16 @@ impl<'s> Cx<'s> {
         }
         let k = u32::try_from(k).ok()?;
         object::array_get(a, k).map(Self::local)
+    }
+
+    /// The order of the code units of `x` and `y` (IsLessThan on two Strings, §7.2.13 step 3). Not a
+    /// GC point.
+    pub fn string_order(
+        &self,
+        x: impl Into<Local<'s, JsString>>,
+        y: impl Into<Local<'s, JsString>>,
+    ) -> core::cmp::Ordering {
+        string::compare(x.into().bits(), y.into().bits())
     }
 
     /// CreateDataPropertyOrThrow(`a`, `k`, `v`) for a result Array that no JS has seen (made by

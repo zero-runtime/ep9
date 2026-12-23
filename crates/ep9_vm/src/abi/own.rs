@@ -89,12 +89,16 @@ impl<'s> Cx<'s> {
         if self.own_units(n)? && plain_shape(self.rt(), o) != Some(s) {
             return Ok(None);
         }
-        let listed = |i: usize| is_enumerable(s, i) && !kinds::is_symbol(shape::key_at(s, i));
+        // The key of property `i`, if it is in the list.
+        let listed = |i: usize| {
+            let (k, d) = shape::entry_at(s, i);
+            (d.attrs() & attr::ENUMERABLE != 0 && !kinds::is_symbol(k)).then_some(k)
+        };
         let (mut count, mut need) = (0, elements::kind::PACKED_INT32);
         for i in 0..n {
-            if listed(i) {
+            if let Some(k) = listed(i) {
                 let v = match kind {
-                    OwnKind::Keys => shape::key_at(s, i),
+                    OwnKind::Keys => k,
                     _ => match value_at(o, s, i) {
                         Some(v) => v,
                         None => return Ok(None),
@@ -107,21 +111,21 @@ impl<'s> Cx<'s> {
         // GC points below: `o`, `s` and `a` live in Rust locals (CSS). No JS runs, so `o` keeps
         // the shape `s` and its values.
         let rt = self.rt();
-        let listed = (0..n).filter(|&i| listed(i));
+        let listed = (0..n).filter_map(|i| listed(i).map(|k| (i, k)));
         if kind != OwnKind::Entries && elements::storage(need) == Some(elements::Storage::Values) {
-            let word = |i| match kind {
-                OwnKind::Keys => shape::key_at(s, i),
+            let word = |(i, k)| match kind {
+                OwnKind::Keys => k,
                 _ => value_at(o, s, i).unwrap_or(HOLE),
             };
             let a = new_array_of(rt, need, count, listed.map(word));
             return Ok(Some(Self::local(a)));
         }
         let a = object::new_array(rt, count as usize);
-        for (at, i) in (0..count).zip(listed) {
+        for (at, (i, k)) in (0..count).zip(listed) {
             let mut v = value_at(o, s, i).unwrap_or(HOLE);
             debug_assert!(v != HOLE, "checked above");
             if kind == OwnKind::Entries {
-                let pair = [shape::key_at(s, i), v];
+                let pair = [k, v];
                 v = new_array_of(rt, elements::kind::PACKED_ELEMENTS, 2, pair.into_iter());
             }
             object::array_set(rt, a, at, v);

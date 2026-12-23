@@ -534,8 +534,8 @@ fn invariant(cx: &mut Cx, parts: &[crate::error::Part<'_>]) -> Throw {
 
 /// Call(trap, handler, args) of a [`Trap`] with a defined trap. GC point, runs JS.
 #[inline]
-fn call_trap(cx: &mut Cx, t: &Trap, args: &[u64]) -> Res<u64> {
-    call::call_function(cx, t.trap, t.handler, args)
+fn call_trap<const N: usize>(cx: &mut Cx, t: &Trap, args: [u64; N]) -> Res<u64> {
+    crate::abi::call_with_args(cx, t.trap, t.handler, args)
 }
 
 /// IsExtensible(target) (§7.2.5) for any object. GC point.
@@ -715,7 +715,7 @@ pub(crate) fn get_prototype_of(cx: &mut Cx, p: u64) -> Res<u64> {
         return property::try_get_prototype_of(cx, t.target);
     }
     // 8. Let handlerProto be ? Call(trap, handler, « target »).
-    let handler_proto = call_trap(cx, &t, &[t.target])?;
+    let handler_proto = call_trap(cx, &t, [t.target])?;
     // 9. If handlerProto is not an Object and handlerProto is not null, throw a TypeError.
     if handler_proto != NULL && !is_object(handler_proto) {
         return Err(invariant(
@@ -753,7 +753,7 @@ pub(crate) fn set_prototype_of(cx: &mut Cx, p: u64, v: u64) -> Res<bool> {
     }
     // 8. Let booleanTrapResult be ToBoolean(? Call(trap, handler, « target, V »)).
     // 9. If booleanTrapResult is false, return false.
-    if !to_boolean(call_trap(cx, &t, &[t.target, v])?) {
+    if !to_boolean(call_trap(cx, &t, [t.target, v])?) {
         return Ok(false);
     }
     // 10-11. If ? IsExtensible(target) is true, return true.
@@ -782,7 +782,7 @@ pub(crate) fn is_extensible(cx: &mut Cx, p: u64) -> Res<bool> {
         return target_extensible(cx, t.target);
     }
     // 7. Let booleanTrapResult be ToBoolean(? Call(trap, handler, « target »)).
-    let result = to_boolean(call_trap(cx, &t, &[t.target])?);
+    let result = to_boolean(call_trap(cx, &t, [t.target])?);
     // 8-9. If booleanTrapResult is not ? IsExtensible(target), throw a TypeError.
     let target_result = target_extensible(cx, t.target)?;
     if result != target_result {
@@ -811,7 +811,7 @@ pub(crate) fn prevent_extensions(cx: &mut Cx, p: u64) -> Res<bool> {
         return property::try_prevent_extensions(cx, t.target);
     }
     // 7. Let booleanTrapResult be ToBoolean(? Call(trap, handler, « target »)).
-    let result = to_boolean(call_trap(cx, &t, &[t.target])?);
+    let result = to_boolean(call_trap(cx, &t, [t.target])?);
     // 8. If booleanTrapResult is true, then: if ? IsExtensible(target) is true, throw.
     if result && target_extensible(cx, t.target)? {
         return Err(invariant(
@@ -836,7 +836,7 @@ pub(crate) fn get_own_property(cx: &mut Cx, p: u64, key: u64) -> Res<Option<(u64
         return property::own_property_stored(cx, t.target, key);
     }
     // 8. Let trapResultObj be ? Call(trap, handler, « target, P »).
-    let result = call_trap(cx, &t, &[t.target, key])?;
+    let result = call_trap(cx, &t, [t.target, key])?;
     // 9. If trapResultObj is not an Object and not undefined, throw a TypeError.
     if result != UNDEFINED && !is_object(result) {
         return Err(invariant(
@@ -1009,7 +1009,7 @@ fn define_with_trap(cx: &mut Cx, t: &Trap, key: u64, desc: Desc) -> Res<bool> {
     // 8. Let descObj be FromPropertyDescriptor(Desc).
     let desc_obj = from_property_descriptor(cx, &desc)?;
     // 9-10. ToBoolean(? Call(trap, handler, « target, P, descObj »)); false: return false.
-    if !to_boolean(call_trap(cx, t, &[t.target, key, desc_obj])?) {
+    if !to_boolean(call_trap(cx, t, [t.target, key, desc_obj])?) {
         return Ok(false);
     }
     // 11. Let targetDesc be ? target.[[GetOwnProperty]](P).
@@ -1124,7 +1124,7 @@ pub(crate) fn has_property(cx: &mut Cx, p: u64, key: u64) -> Res<bool> {
         return property::try_has_property(cx, t.target, key);
     }
     // 8. Let booleanTrapResult be ToBoolean(? Call(trap, handler, « target, P »)).
-    let result = to_boolean(call_trap(cx, &t, &[t.target, key])?);
+    let result = to_boolean(call_trap(cx, &t, [t.target, key])?);
     // 9. If booleanTrapResult is false, then (a target without the property has no invariant)
     if !result
         && target_attrs(cx.rt(), t.target, key) != Some(None)
@@ -1166,7 +1166,7 @@ pub(crate) fn get(cx: &mut Cx, p: u64, key: u64, receiver: u64) -> Res<u64> {
         return property::get_with_receiver(cx, t.target, key, receiver);
     }
     // 8. Let trapResult be ? Call(trap, handler, « target, P, Receiver »).
-    let result = call_trap(cx, &t, &[t.target, key, receiver])?;
+    let result = call_trap(cx, &t, [t.target, key, receiver])?;
     if any_value_ok(target_attrs(cx.rt(), t.target, key)) {
         return Ok(result);
     }
@@ -1224,7 +1224,7 @@ pub(crate) fn set(cx: &mut Cx, p: u64, key: u64, v: u64, receiver: u64) -> Res<b
         return property::set_with_receiver(cx, t.target, key, v, receiver);
     }
     // 8-9. ToBoolean(? Call(trap, handler, « target, P, V, Receiver »)); false: return false.
-    if !to_boolean(call_trap(cx, &t, &[t.target, key, v, receiver])?) {
+    if !to_boolean(call_trap(cx, &t, [t.target, key, v, receiver])?) {
         return Ok(false);
     }
     if any_value_ok(target_attrs(cx.rt(), t.target, key)) {
@@ -1278,7 +1278,7 @@ pub(crate) fn delete(cx: &mut Cx, p: u64, key: u64) -> Res<bool> {
         return property::internal_delete(cx, t.target, key);
     }
     // 8-9. ToBoolean(? Call(trap, handler, « target, P »)); false: return false.
-    if !to_boolean(call_trap(cx, &t, &[t.target, key])?) {
+    if !to_boolean(call_trap(cx, &t, [t.target, key])?) {
         return Ok(false);
     }
     // 10-11. Let targetDesc be ? target.[[GetOwnProperty]](P); undefined: return true.
@@ -1340,7 +1340,7 @@ pub(crate) fn own_property_keys(cx: &mut Cx, p: u64) -> Res<u64> {
         return property::try_own_property_keys(cx, t.target);
     }
     // 8. Let trapResultArray be ? Call(trap, handler, « target »).
-    let array = call_trap(cx, &t, &[t.target])?;
+    let array = call_trap(cx, &t, [t.target])?;
     // 9. Let trapResult be ? CreateListFromArrayLike(trapResultArray, property-key).
     //    The list is a new array (`keys`, a Rust local: a root). Every element is read and
     //    type-checked before the duplicate check of step 10 (a later getter runs, and a
@@ -1657,7 +1657,7 @@ pub(crate) fn call(cx: &mut Cx, p: u64, this: u64, args: &[u64]) -> Res<u64> {
     // 8. Let argArray be CreateArrayFromList(argumentsList).
     let arg_array = array_from_list(cx, args)?;
     // 9. Return ? Call(trap, handler, « target, thisArgument, argArray »).
-    call_trap(cx, &t, &[t.target, this, arg_array])
+    call_trap(cx, &t, [t.target, this, arg_array])
 }
 
 /// `p.[[Construct]](args, newTarget)` (§10.5.13) of a callable proxy whose target is a
@@ -1674,7 +1674,7 @@ pub(crate) fn construct(cx: &mut Cx, p: u64, args: &[u64], new_target: u64) -> R
     // 8. Let argArray be CreateArrayFromList(argumentsList).
     let arg_array = array_from_list(cx, args)?;
     // 9. Let newObj be ? Call(trap, handler, « target, argArray, newTarget »).
-    let new_obj = call_trap(cx, &t, &[t.target, arg_array, new_target])?;
+    let new_obj = call_trap(cx, &t, [t.target, arg_array, new_target])?;
     // 10. If newObj is not an Object, throw a TypeError exception.
     if !is_object(new_obj) {
         return Err(invariant(

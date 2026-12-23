@@ -1,0 +1,462 @@
+plain ints 1,2,3 | 1,2,3 | 1,3,0
+plain doubles 0.5,NaN | 0.5,NaN | 0.5,none,0
+plain mixed a,null,1,undefined,([object Object]) | a,null,1,undefined,([object Object]) | a,1,2
+plain holes 1,undefined,3,undefined,5 | 1,undefined,3,undefined,5 | 1,3,2
+plain none  |  | ,none,0
+plain frozen 1,f | 1,f | 1,none,0
+plain keys 0,1 | 0,1 | 0,none,0
+plain entries (0,x),(1,1.5),(2,),(3,7) | (0,x),(1,1.5),(2,),(3,7) | 0,x,2,,1
+plain values 4,5,6 | 4,5,6 | 4,6,0
+plain map (k,1),(2,v),(NaN,),(0,4) | (k,1),(2,v),(NaN,),(0,4) | k,1,NaN,,1
+plain set a,2,2.5,undefined | a,2,2.5,undefined | a,2.5,1
+plain mapKeys k,2,NaN,0 | k,2,NaN,0 | k,NaN,1
+plain mapValues 1,v,null,4 | 1,v,null,4 | 1,,1
+plain mapEntries (k,1),(2,v),(NaN,),(0,4) | (k,1),(2,v),(NaN,),(0,4) | k,1,NaN,,1
+plain setValues a,2,2.5,undefined | a,2,2.5,undefined | a,2.5,1
+plain setEntries (a,a),(2,2),(2.5,2.5),(,) | (a,a),(2,2),(2.5,2.5),(,) | a,a,2.5,2.5,1
+plain empties  |  | ,none,0
+plain emptySet  |  | ,none,0
+plain gen 0,1,2,3 | 0,1,2,3 | 0,2,1
+plain own o0,o1,o2 | o0,o1,o2 | o0,o2,0
+plain deep o0,o1,o2,o3 | o0,o1,o2,o3 | o0,o2,1
+plain self 1,2,3 | 1,2,3 | 1,3,0
+plain string h,😀,i | h,😀,i | h,i,0
+plain wrapped a,b | a,b | a,none,0
+plain typed 1,2,44 | 1,2,44 | 1,44,0
+plain args 1,b | 1,b | 1,none,0
+plain half 2,2.5,undefined | 2,2.5,undefined | 2,none,0
+plain halfMap (2,v),(NaN,),(0,4) | (2,v),(NaN,),(0,4) | 2,v,0,4,0
+plain halfArray 2,3 | 2,3 | 2,none,0
+plain done  |  | ,none,0
+plain proto 7,8 | 7,8 | 7,none,0
+plain bare 1,2 | 1,2 | 1,none,0
+again ints 1,2,3 | 1,2,3 | 1,3,0
+again doubles 0.5,NaN | 0.5,NaN | 0.5,none,0
+again mixed a,null,1,undefined,([object Object]) | a,null,1,undefined,([object Object]) | a,1,2
+again holes 1,undefined,3,undefined,5 | 1,undefined,3,undefined,5 | 1,3,2
+again none  |  | ,none,0
+again frozen 1,f | 1,f | 1,none,0
+again keys 0,1 | 0,1 | 0,none,0
+again entries (0,x),(1,1.5),(2,),(3,7) | (0,x),(1,1.5),(2,),(3,7) | 0,x,2,,1
+again values 4,5,6 | 4,5,6 | 4,6,0
+again map (k,1),(2,v),(NaN,),(0,4) | (k,1),(2,v),(NaN,),(0,4) | k,1,NaN,,1
+again set a,2,2.5,undefined | a,2,2.5,undefined | a,2.5,1
+again mapKeys k,2,NaN,0 | k,2,NaN,0 | k,NaN,1
+again mapValues 1,v,null,4 | 1,v,null,4 | 1,,1
+again mapEntries (k,1),(2,v),(NaN,),(0,4) | (k,1),(2,v),(NaN,),(0,4) | k,1,NaN,,1
+again setValues a,2,2.5,undefined | a,2,2.5,undefined | a,2.5,1
+again setEntries (a,a),(2,2),(2.5,2.5),(,) | (a,a),(2,2),(2.5,2.5),(,) | a,a,2.5,2.5,1
+again empties  |  | ,none,0
+again emptySet  |  | ,none,0
+again gen 0,1,2,3 | 0,1,2,3 | 0,2,1
+again own o0,o1,o2 | o0,o1,o2 | o0,o2,0
+again deep o0,o1,o2,o3 | o0,o1,o2,o3 | o0,o2,1
+again self 1,2,3 | 1,2,3 | 1,3,0
+again string h,😀,i | h,😀,i | h,i,0
+again wrapped a,b | a,b | a,none,0
+again typed 1,2,44 | 1,2,44 | 1,44,0
+again args 1,b | 1,b | 1,none,0
+again half 2,2.5,undefined | 2,2.5,undefined | 2,none,0
+again halfMap (2,v),(NaN,),(0,4) | (2,v),(NaN,),(0,4) | 2,v,0,4,0
+again halfArray 2,3 | 2,3 | 2,none,0
+again done  |  | ,none,0
+again proto 7,8 | 7,8 | 7,none,0
+again bare 1,2 | 1,2 | 1,none,0
+TypeError TypeError TypeError TypeError TypeError
+{"value":1,"done":false} 3 [{"value":2,"done":false},{"value":3,"done":false},{"done":true}] 4 {"done":true} true
+[{"value":6,"done":false,"extra":1},{"done":true}] value,done true
+1,2,3,p,0.5
+1,filled,3
+1,3,11
+1,g3,3 1,g3,3
+1,2,3
+TypeError TypeError TypeError
+array iterator ints n1,n2 | n1,n2 | n1,none,0
+array iterator doubles n1,n2 | n1,n2 | n1,none,0
+array iterator mixed n1,n2 | n1,n2 | n1,none,0
+array iterator holes n1,n2 | n1,n2 | n1,none,0
+array iterator none n1,n2 | n1,n2 | n1,none,0
+array iterator frozen n1,n2 | n1,n2 | n1,none,0
+array iterator keys 0,1 | 0,1 | 0,none,0
+array iterator entries (0,x),(1,1.5),(2,),(3,7) | (0,x),(1,1.5),(2,),(3,7) | 0,x,2,,1
+array iterator values 4,5,6 | 4,5,6 | 4,6,0
+array iterator map (k,1),(2,v),(NaN,),(0,4) | (k,1),(2,v),(NaN,),(0,4) | k,1,NaN,,1
+array iterator set 1,3,11 | 1,3,11 | 1,11,0
+array iterator mapKeys k,2,NaN,0 | k,2,NaN,0 | k,NaN,1
+array iterator mapValues 1,v,null,4 | 1,v,null,4 | 1,,1
+array iterator mapEntries (k,1),(2,v),(NaN,),(0,4) | (k,1),(2,v),(NaN,),(0,4) | k,1,NaN,,1
+array iterator setValues 1,3,11 | 1,3,11 | 1,11,0
+array iterator setEntries (1,1),(3,3),(11,11) | (1,1),(3,3),(11,11) | 1,1,11,11,0
+array iterator empties  |  | ,none,0
+array iterator emptySet  |  | ,none,0
+array iterator gen 0,1,2,3 | 0,1,2,3 | 0,2,1
+array iterator own o0,o1,o2 | o0,o1,o2 | o0,o2,0
+array iterator deep o0,o1,o2,o3 | o0,o1,o2,o3 | o0,o2,1
+array iterator self 1,2,3 | 1,2,3 | 1,3,0
+array iterator string h,😀,i | h,😀,i | h,i,0
+array iterator wrapped a,b | a,b | a,none,0
+array iterator typed 0,0 | 0,0 | 0,none,0
+array iterator args 1,b | 1,b | 1,none,0
+array iterator half 3,11 | 3,11 | 3,none,0
+array iterator halfMap (2,v),(NaN,),(0,4) | (2,v),(NaN,),(0,4) | 2,v,0,4,0
+array iterator halfArray 2,3 | 2,3 | 2,none,0
+array iterator done  |  | ,none,0
+array iterator proto n1,n2 | n1,n2 | n1,none,0
+array iterator bare 1,2 | 1,2 | 1,none,0
+array next ints a1,a2 | a1,a2 | a1,none,0
+array next doubles a1,a2 | a1,a2 | a1,none,0
+array next mixed a1,a2 | a1,a2 | a1,none,0
+array next holes a1,a2 | a1,a2 | a1,none,0
+array next none a1,a2 | a1,a2 | a1,none,0
+array next frozen a1,a2 | a1,a2 | a1,none,0
+array next keys a1,a2 | a1,a2 | a1,none,0
+array next entries a1,a2 | a1,a2 | a1,none,0
+array next values a1,a2 | a1,a2 | a1,none,0
+array next map (k,1),(2,v),(NaN,),(0,4) | (k,1),(2,v),(NaN,),(0,4) | k,1,NaN,,1
+array next set 1,3,11 | 1,3,11 | 1,11,0
+array next mapKeys k,2,NaN,0 | k,2,NaN,0 | k,NaN,1
+array next mapValues 1,v,null,4 | 1,v,null,4 | 1,,1
+array next mapEntries (k,1),(2,v),(NaN,),(0,4) | (k,1),(2,v),(NaN,),(0,4) | k,1,NaN,,1
+array next setValues 1,3,11 | 1,3,11 | 1,11,0
+array next setEntries (1,1),(3,3),(11,11) | (1,1),(3,3),(11,11) | 1,1,11,11,0
+array next empties  |  | ,none,0
+array next emptySet  |  | ,none,0
+array next gen 0,1,2,3 | 0,1,2,3 | 0,2,1
+array next own o0,o1,o2 | o0,o1,o2 | o0,o2,0
+array next deep o0,o1,o2,o3 | o0,o1,o2,o3 | o0,o2,1
+array next self 1,2,3 | 1,2,3 | 1,3,0
+array next string h,😀,i | h,😀,i | h,i,0
+array next wrapped a,b | a,b | a,none,0
+array next typed a1,a2 | a1,a2 | a1,none,0
+array next args a1,a2 | a1,a2 | a1,none,0
+array next half 3,11 | 3,11 | 3,none,0
+array next halfMap (2,v),(NaN,),(0,4) | (2,v),(NaN,),(0,4) | 2,v,0,4,0
+array next halfArray a2 | a2 | a2,none,0
+array next done  |  | ,none,0
+array next proto a1,a2 | a1,a2 | a1,none,0
+array next bare a1,a2 | a1,a2 | a1,none,0
+set iterator ints 1,2,3 | 1,2,3 | 1,3,0
+set iterator doubles 0.5,NaN | 0.5,NaN | 0.5,none,0
+set iterator mixed a,null,1,undefined,([object Object]) | a,null,1,undefined,([object Object]) | a,1,2
+set iterator holes 1,undefined,3,undefined,5 | 1,undefined,3,undefined,5 | 1,3,2
+set iterator none  |  | ,none,0
+set iterator frozen 1,f | 1,f | 1,none,0
+set iterator keys 0,1 | 0,1 | 0,none,0
+set iterator entries (0,x),(1,1.5),(2,),(3,7) | (0,x),(1,1.5),(2,),(3,7) | 0,x,2,,1
+set iterator values 4,5,6 | 4,5,6 | 4,6,0
+set iterator map (k,1),(2,v),(NaN,),(0,4) | (k,1),(2,v),(NaN,),(0,4) | k,1,NaN,,1
+set iterator set n1,n2 | n1,n2 | n1,none,0
+set iterator mapKeys k,2,NaN,0 | k,2,NaN,0 | k,NaN,1
+set iterator mapValues 1,v,null,4 | 1,v,null,4 | 1,,1
+set iterator mapEntries (k,1),(2,v),(NaN,),(0,4) | (k,1),(2,v),(NaN,),(0,4) | k,1,NaN,,1
+set iterator setValues 1,3,11 | 1,3,11 | 1,11,0
+set iterator setEntries (1,1),(3,3),(11,11) | (1,1),(3,3),(11,11) | 1,1,11,11,0
+set iterator empties  |  | ,none,0
+set iterator emptySet n1,n2 | n1,n2 | n1,none,0
+set iterator gen 0,1,2,3 | 0,1,2,3 | 0,2,1
+set iterator own o0,o1,o2 | o0,o1,o2 | o0,o2,0
+set iterator deep o0,o1,o2,o3 | o0,o1,o2,o3 | o0,o2,1
+set iterator self 1,2,3 | 1,2,3 | 1,3,0
+set iterator string h,😀,i | h,😀,i | h,i,0
+set iterator wrapped a,b | a,b | a,none,0
+set iterator typed 1,2,44 | 1,2,44 | 1,44,0
+set iterator args 1,b | 1,b | 1,none,0
+set iterator half 3,11 | 3,11 | 3,none,0
+set iterator halfMap (2,v),(NaN,),(0,4) | (2,v),(NaN,),(0,4) | 2,v,0,4,0
+set iterator halfArray 2,3 | 2,3 | 2,none,0
+set iterator done  |  | ,none,0
+set iterator proto 7,8 | 7,8 | 7,none,0
+set iterator bare 1,2 | 1,2 | 1,none,0
+set next ints 1,2,3 | 1,2,3 | 1,3,0
+set next doubles 0.5,NaN | 0.5,NaN | 0.5,none,0
+set next mixed a,null,1,undefined,([object Object]) | a,null,1,undefined,([object Object]) | a,1,2
+set next holes 1,undefined,3,undefined,5 | 1,undefined,3,undefined,5 | 1,3,2
+set next none  |  | ,none,0
+set next frozen 1,f | 1,f | 1,none,0
+set next keys 0,1 | 0,1 | 0,none,0
+set next entries (0,x),(1,1.5),(2,),(3,7) | (0,x),(1,1.5),(2,),(3,7) | 0,x,2,,1
+set next values 4,5,6 | 4,5,6 | 4,6,0
+set next map (k,1),(2,v),(NaN,),(0,4) | (k,1),(2,v),(NaN,),(0,4) | k,1,NaN,,1
+set next set  |  | ,none,0
+set next mapKeys k,2,NaN,0 | k,2,NaN,0 | k,NaN,1
+set next mapValues 1,v,null,4 | 1,v,null,4 | 1,,1
+set next mapEntries (k,1),(2,v),(NaN,),(0,4) | (k,1),(2,v),(NaN,),(0,4) | k,1,NaN,,1
+set next setValues  |  | ,none,0
+set next setEntries  |  | ,none,0
+set next empties  |  | ,none,0
+set next emptySet  |  | ,none,0
+set next gen 0,1,2,3 | 0,1,2,3 | 0,2,1
+set next own o0,o1,o2 | o0,o1,o2 | o0,o2,0
+set next deep o0,o1,o2,o3 | o0,o1,o2,o3 | o0,o2,1
+set next self 1,2,3 | 1,2,3 | 1,3,0
+set next string h,😀,i | h,😀,i | h,i,0
+set next wrapped a,b | a,b | a,none,0
+set next typed 1,2,44 | 1,2,44 | 1,44,0
+set next args 1,b | 1,b | 1,none,0
+set next half  |  | ,none,0
+set next halfMap (2,v),(NaN,),(0,4) | (2,v),(NaN,),(0,4) | 2,v,0,4,0
+set next halfArray 2,3 | 2,3 | 2,none,0
+set next done  |  | ,none,0
+set next proto 7,8 | 7,8 | 7,none,0
+set next bare 1,2 | 1,2 | 1,none,0
+map iterator ints 1,2,3 | 1,2,3 | 1,3,0
+map iterator doubles 0.5,NaN | 0.5,NaN | 0.5,none,0
+map iterator mixed a,null,1,undefined,([object Object]) | a,null,1,undefined,([object Object]) | a,1,2
+map iterator holes 1,undefined,3,undefined,5 | 1,undefined,3,undefined,5 | 1,3,2
+map iterator none  |  | ,none,0
+map iterator frozen 1,f | 1,f | 1,none,0
+map iterator keys 0,1 | 0,1 | 0,none,0
+map iterator entries (0,x),(1,1.5),(2,),(3,7) | (0,x),(1,1.5),(2,),(3,7) | 0,x,2,,1
+map iterator values 4,5,6 | 4,5,6 | 4,6,0
+map iterator map k,2,NaN,0 | k,2,NaN,0 | k,NaN,1
+map iterator set 1,3,11 | 1,3,11 | 1,11,0
+map iterator mapKeys k,2,NaN,0 | k,2,NaN,0 | k,NaN,1
+map iterator mapValues 1,v,null,4 | 1,v,null,4 | 1,,1
+map iterator mapEntries (k,1),(2,v),(NaN,),(0,4) | (k,1),(2,v),(NaN,),(0,4) | k,1,NaN,,1
+map iterator setValues 1,3,11 | 1,3,11 | 1,11,0
+map iterator setEntries (1,1),(3,3),(11,11) | (1,1),(3,3),(11,11) | 1,1,11,11,0
+map iterator empties  |  | ,none,0
+map iterator emptySet  |  | ,none,0
+map iterator gen 0,1,2,3 | 0,1,2,3 | 0,2,1
+map iterator own o0,o1,o2 | o0,o1,o2 | o0,o2,0
+map iterator deep o0,o1,o2,o3 | o0,o1,o2,o3 | o0,o2,1
+map iterator self 1,2,3 | 1,2,3 | 1,3,0
+map iterator string h,😀,i | h,😀,i | h,i,0
+map iterator wrapped a,b | a,b | a,none,0
+map iterator typed 1,2,44 | 1,2,44 | 1,44,0
+map iterator args 1,b | 1,b | 1,none,0
+map iterator half 3,11 | 3,11 | 3,none,0
+map iterator halfMap (2,v),(NaN,),(0,4) | (2,v),(NaN,),(0,4) | 2,v,0,4,0
+map iterator halfArray 2,3 | 2,3 | 2,none,0
+map iterator done  |  | ,none,0
+map iterator proto 7,8 | 7,8 | 7,none,0
+map iterator bare 1,2 | 1,2 | 1,none,0
+map next ints 1,2,3 | 1,2,3 | 1,3,0
+map next doubles 0.5,NaN | 0.5,NaN | 0.5,none,0
+map next mixed a,null,1,undefined,([object Object]) | a,null,1,undefined,([object Object]) | a,1,2
+map next holes 1,undefined,3,undefined,5 | 1,undefined,3,undefined,5 | 1,3,2
+map next none  |  | ,none,0
+map next frozen 1,f | 1,f | 1,none,0
+map next keys 0,1 | 0,1 | 0,none,0
+map next entries (0,x),(1,1.5),(2,),(3,7) | (0,x),(1,1.5),(2,),(3,7) | 0,x,2,,1
+map next values 4,5,6 | 4,5,6 | 4,6,0
+map next map  |  | ,none,0
+map next set 1,3,11 | 1,3,11 | 1,11,0
+map next mapKeys  |  | ,none,0
+map next mapValues  |  | ,none,0
+map next mapEntries  |  | ,none,0
+map next setValues 1,3,11 | 1,3,11 | 1,11,0
+map next setEntries (1,1),(3,3),(11,11) | (1,1),(3,3),(11,11) | 1,1,11,11,0
+map next empties  |  | ,none,0
+map next emptySet  |  | ,none,0
+map next gen 0,1,2,3 | 0,1,2,3 | 0,2,1
+map next own o0,o1,o2 | o0,o1,o2 | o0,o2,0
+map next deep o0,o1,o2,o3 | o0,o1,o2,o3 | o0,o2,1
+map next self 1,2,3 | 1,2,3 | 1,3,0
+map next string h,😀,i | h,😀,i | h,i,0
+map next wrapped a,b | a,b | a,none,0
+map next typed 1,2,44 | 1,2,44 | 1,44,0
+map next args 1,b | 1,b | 1,none,0
+map next half 3,11 | 3,11 | 3,none,0
+map next halfMap  |  | ,none,0
+map next halfArray 2,3 | 2,3 | 2,none,0
+map next done  |  | ,none,0
+map next proto 7,8 | 7,8 | 7,none,0
+map next bare 1,2 | 1,2 | 1,none,0
+iterator iterator ints 1,2,3 | 1,2,3 | 1,3,0
+iterator iterator doubles 0.5,NaN | 0.5,NaN | 0.5,none,0
+iterator iterator mixed a,null,1,undefined,([object Object]) | a,null,1,undefined,([object Object]) | a,1,2
+iterator iterator holes 1,undefined,3,undefined,5 | 1,undefined,3,undefined,5 | 1,3,2
+iterator iterator none  |  | ,none,0
+iterator iterator frozen 1,f | 1,f | 1,none,0
+iterator iterator keys 9,8 | 9,8 | 9,none,0
+iterator iterator entries 9,8 | 9,8 | 9,none,0
+iterator iterator values 9,8 | 9,8 | 9,none,0
+iterator iterator map (k,1),(2,v),(NaN,),(0,4) | (k,1),(2,v),(NaN,),(0,4) | k,1,NaN,,1
+iterator iterator set 1,3,11 | 1,3,11 | 1,11,0
+iterator iterator mapKeys 9,8 | 9,8 | 9,none,0
+iterator iterator mapValues 9,8 | 9,8 | 9,none,0
+iterator iterator mapEntries 9,8 | 9,8 | 9,none,0
+iterator iterator setValues 9,8 | 9,8 | 9,none,0
+iterator iterator setEntries 9,8 | 9,8 | 9,none,0
+iterator iterator empties  |  | ,none,0
+iterator iterator emptySet  |  | ,none,0
+iterator iterator gen 9,8 | 9,8 | 9,none,0
+iterator iterator own o0,o1,o2 | o0,o1,o2 | o0,o2,0
+iterator iterator deep o0,o1,o2,o3 | o0,o1,o2,o3 | o0,o2,1
+iterator iterator self 1,2,3 | 1,2,3 | 1,3,0
+iterator iterator string h,😀,i | h,😀,i | h,i,0
+iterator iterator wrapped a,b | a,b | a,none,0
+iterator iterator typed 1,2,44 | 1,2,44 | 1,44,0
+iterator iterator args 1,b | 1,b | 1,none,0
+iterator iterator half 9,8 | 9,8 | 9,none,0
+iterator iterator halfMap 9,8 | 9,8 | 9,none,0
+iterator iterator halfArray 9,8 | 9,8 | 9,none,0
+iterator iterator done 9,8 | 9,8 | 9,none,0
+iterator iterator proto 7,8 | 7,8 | 7,none,0
+iterator iterator bare 1,2 | 1,2 | 1,none,0
+own iterator ints 1,2,3 | 1,2,3 | 1,3,0
+own iterator doubles 0.5,NaN | 0.5,NaN | 0.5,none,0
+own iterator mixed a,null,1,undefined,([object Object]) | a,null,1,undefined,([object Object]) | a,1,2
+own iterator holes 1,undefined,3,undefined,5 | 1,undefined,3,undefined,5 | 1,3,2
+own iterator none  |  | ,none,0
+own iterator frozen 1,f | 1,f | 1,none,0
+own iterator keys 0,1 | 0,1 | 0,none,0
+own iterator entries (0,x),(1,1.5),(2,),(3,7) | (0,x),(1,1.5),(2,),(3,7) | 0,x,2,,1
+own iterator values 4,5,6 | 4,5,6 | 4,6,0
+own iterator map (k,1),(2,v),(NaN,),(0,4) | (k,1),(2,v),(NaN,),(0,4) | k,1,NaN,,1
+own iterator set 1,3,11 | 1,3,11 | 1,11,0
+own iterator mapKeys k,2,NaN,0 | k,2,NaN,0 | k,NaN,1
+own iterator mapValues 1,v,null,4 | 1,v,null,4 | 1,,1
+own iterator mapEntries (k,1),(2,v),(NaN,),(0,4) | (k,1),(2,v),(NaN,),(0,4) | k,1,NaN,,1
+own iterator setValues 1,3,11 | 1,3,11 | 1,11,0
+own iterator setEntries (1,1),(3,3),(11,11) | (1,1),(3,3),(11,11) | 1,1,11,11,0
+own iterator empties  |  | ,none,0
+own iterator emptySet  |  | ,none,0
+own iterator gen 0,1,2,3 | 0,1,2,3 | 0,2,1
+own iterator own x,y | x,y | x,none,0
+own iterator deep x,y | x,y | x,none,0
+own iterator self 1,2,3 | 1,2,3 | 1,3,0
+own iterator string h,😀,i | h,😀,i | h,i,0
+own iterator wrapped a,b | a,b | a,none,0
+own iterator typed 1,2,44 | 1,2,44 | 1,44,0
+own iterator args 1,b | 1,b | 1,none,0
+own iterator half 3,11 | 3,11 | 3,none,0
+own iterator halfMap (2,v),(NaN,),(0,4) | (2,v),(NaN,),(0,4) | 2,v,0,4,0
+own iterator halfArray 2,3 | 2,3 | 2,none,0
+own iterator done  |  | ,none,0
+own iterator proto 7,8 | 7,8 | 7,none,0
+own iterator bare 1,2 | 1,2 | 1,none,0
+nearer ints 1,2,3 | 1,2,3 | 1,3,0
+nearer doubles 0.5,NaN | 0.5,NaN | 0.5,none,0
+nearer mixed a,null,1,undefined,([object Object]) | a,null,1,undefined,([object Object]) | a,1,2
+nearer holes 1,undefined,3,undefined,5 | 1,undefined,3,undefined,5 | 1,3,2
+nearer none  |  | ,none,0
+nearer frozen 1,f | 1,f | 1,none,0
+nearer keys 0,1 | 0,1 | 0,none,0
+nearer entries (0,x),(1,1.5),(2,),(3,7) | (0,x),(1,1.5),(2,),(3,7) | 0,x,2,,1
+nearer values 4,5,6 | 4,5,6 | 4,6,0
+nearer map (k,1),(2,v),(NaN,),(0,4) | (k,1),(2,v),(NaN,),(0,4) | k,1,NaN,,1
+nearer set 1,3,11 | 1,3,11 | 1,11,0
+nearer mapKeys k,2,NaN,0 | k,2,NaN,0 | k,NaN,1
+nearer mapValues 1,v,null,4 | 1,v,null,4 | 1,,1
+nearer mapEntries (k,1),(2,v),(NaN,),(0,4) | (k,1),(2,v),(NaN,),(0,4) | k,1,NaN,,1
+nearer setValues 1,3,11 | 1,3,11 | 1,11,0
+nearer setEntries (1,1),(3,3),(11,11) | (1,1),(3,3),(11,11) | 1,1,11,11,0
+nearer empties  |  | ,none,0
+nearer emptySet  |  | ,none,0
+nearer gen 0,1,2,3 | 0,1,2,3 | 0,2,1
+nearer own o0,o1,o2 | o0,o1,o2 | o0,o2,0
+nearer deep n1,n2 | n1,n2 | n1,none,0
+nearer self 1,2,3 | 1,2,3 | 1,3,0
+nearer string h,😀,i | h,😀,i | h,i,0
+nearer wrapped a,b | a,b | a,none,0
+nearer typed 1,2,44 | 1,2,44 | 1,44,0
+nearer args 1,b | 1,b | 1,none,0
+nearer half 3,11 | 3,11 | 3,none,0
+nearer halfMap (2,v),(NaN,),(0,4) | (2,v),(NaN,),(0,4) | 2,v,0,4,0
+nearer halfArray 2,3 | 2,3 | 2,none,0
+nearer done  |  | ,none,0
+nearer proto 7,8 | 7,8 | 7,none,0
+nearer bare 1,2 | 1,2 | 1,none,0
+a getter ints n1,n2 | n1,n2 | n1,none,0
+a getter doubles n1,n2 | n1,n2 | n1,none,0
+a getter mixed n1,n2 | n1,n2 | n1,none,0
+a getter holes n1,n2 | n1,n2 | n1,none,0
+a getter none n1,n2 | n1,n2 | n1,none,0
+a getter frozen n1,n2 | n1,n2 | n1,none,0
+a getter keys 0,1 | 0,1 | 0,none,0
+a getter entries (0,x),(1,1.5),(2,),(3,7) | (0,x),(1,1.5),(2,),(3,7) | 0,x,2,,1
+a getter values 4,5,6 | 4,5,6 | 4,6,0
+a getter map (k,1),(2,v),(NaN,),(0,4) | (k,1),(2,v),(NaN,),(0,4) | k,1,NaN,,1
+a getter set 1,3,11 | 1,3,11 | 1,11,0
+a getter mapKeys k,2,NaN,0 | k,2,NaN,0 | k,NaN,1
+a getter mapValues 1,v,null,4 | 1,v,null,4 | 1,,1
+a getter mapEntries (k,1),(2,v),(NaN,),(0,4) | (k,1),(2,v),(NaN,),(0,4) | k,1,NaN,,1
+a getter setValues 1,3,11 | 1,3,11 | 1,11,0
+a getter setEntries (1,1),(3,3),(11,11) | (1,1),(3,3),(11,11) | 1,1,11,11,0
+a getter empties  |  | ,none,0
+a getter emptySet  |  | ,none,0
+a getter gen 0,1,2,3 | 0,1,2,3 | 0,2,1
+a getter own o0,o1,o2 | o0,o1,o2 | o0,o2,0
+a getter deep o0,o1,o2,o3 | o0,o1,o2,o3 | o0,o2,1
+a getter self 1,2,3 | 1,2,3 | 1,3,0
+a getter string h,😀,i | h,😀,i | h,i,0
+a getter wrapped a,b | a,b | a,none,0
+a getter typed 0,0 | 0,0 | 0,none,0
+a getter args 1,b | 1,b | 1,none,0
+a getter half 3,11 | 3,11 | 3,none,0
+a getter halfMap (2,v),(NaN,),(0,4) | (2,v),(NaN,),(0,4) | 2,v,0,4,0
+a getter halfArray 2,3 | 2,3 | 2,none,0
+a getter done  |  | ,none,0
+a getter proto n1,n2 | n1,n2 | n1,none,0
+a getter bare 1,2 | 1,2 | 1,none,0
+back ints 1,2,3 | 1,2,3 | 1,3,0
+back doubles 0.5,NaN | 0.5,NaN | 0.5,none,0
+back mixed a,null,1,undefined,([object Object]) | a,null,1,undefined,([object Object]) | a,1,2
+back holes 1,undefined,3,undefined,5 | 1,undefined,3,undefined,5 | 1,3,2
+back none  |  | ,none,0
+back frozen 1,f | 1,f | 1,none,0
+back keys 0,1 | 0,1 | 0,none,0
+back entries (0,x),(1,1.5),(2,),(3,7) | (0,x),(1,1.5),(2,),(3,7) | 0,x,2,,1
+back values 4,5,6 | 4,5,6 | 4,6,0
+back map (k,1),(2,v),(NaN,),(0,4) | (k,1),(2,v),(NaN,),(0,4) | k,1,NaN,,1
+back set 1,3,11 | 1,3,11 | 1,11,0
+back mapKeys k,2,NaN,0 | k,2,NaN,0 | k,NaN,1
+back mapValues 1,v,null,4 | 1,v,null,4 | 1,,1
+back mapEntries (k,1),(2,v),(NaN,),(0,4) | (k,1),(2,v),(NaN,),(0,4) | k,1,NaN,,1
+back setValues 1,3,11 | 1,3,11 | 1,11,0
+back setEntries (1,1),(3,3),(11,11) | (1,1),(3,3),(11,11) | 1,1,11,11,0
+back empties  |  | ,none,0
+back emptySet  |  | ,none,0
+back gen 0,1,2,3 | 0,1,2,3 | 0,2,1
+back own o0,o1,o2 | o0,o1,o2 | o0,o2,0
+back deep o0,o1,o2,o3 | o0,o1,o2,o3 | o0,o2,1
+back self 1,2,3 | 1,2,3 | 1,3,0
+back string h,😀,i | h,😀,i | h,i,0
+back wrapped a,b | a,b | a,none,0
+back typed 1,2,44 | 1,2,44 | 1,44,0
+back args 1,b | 1,b | 1,none,0
+back half 3,11 | 3,11 | 3,none,0
+back halfMap (2,v),(NaN,),(0,4) | (2,v),(NaN,),(0,4) | 2,v,0,4,0
+back halfArray 2,3 | 2,3 | 2,none,0
+back done  |  | ,none,0
+back proto 7,8 | 7,8 | 7,none,0
+back bare 1,2 | 1,2 | 1,none,0
+o0,o1
+1
+n1,n2
+1,P,3,undefined,5 | 1,P,3,undefined,5 | 1,3,2
+1,undefined,3,undefined,5 | 1,undefined,3,undefined,5 | 1,3,2
+1,undefined,3 1,2 1,2 0,4/1,5 1,2
+plain 1,2,3 3 4,5 5 1,2,3 3 7
+plain 1,2,3 3 4,5 5 1,2,3 3 7
+plain 1,2,3 3 4,5 5 1,2,3 3 7
+its next 1,2 5 4,5 5 7,8 11 7
+its next 13,14 17 4,5 5 19,20 23 7
+its next 25,26 29 4,5 5 31,32 35 7
+the next of the first realm 1,2,3 3 4,5 5 1,2,3 3 7
+the next of the first realm 1,2,3 3 4,5 5 1,2,3 3 7
+the next of the first realm 1,2,3 3 4,5 5 1,2,3 3 7
+no next TypeError 4,5 5 TypeError 7
+no next TypeError 4,5 5 TypeError 7
+no next TypeError 4,5 5 TypeError 7
+back 1,2,3 3 4,5 5 1,2,3 3 7
+back 1,2,3 3 4,5 5 1,2,3 3 7
+back 1,2,3 3 4,5 5 1,2,3 3 7
+the values of the first realm 1,2,3 3 4,5 5 1,2,3 3 7
+the values of the first realm 1,2,3 3 4,5 5 1,2,3 3 7
+the values of the first realm 1,2,3 3 4,5 5 1,2,3 3 7
+keys 0,1,2 2 4,5 5 0,1,2 2 7
+keys 0,1,2 2 4,5 5 0,1,2 2 7
+keys 0,1,2 2 4,5 5 0,1,2 2 7
+back again 1,2,3 3 4,5 5 1,2,3 3 7
+back again 1,2,3 3 4,5 5 1,2,3 3 7
+back again 1,2,3 3 4,5 5 1,2,3 3 7
+the first with the values of the second 1,2,3 3 4,5 5 1,2,3 3 7
+the first with the values of the second 1,2,3 3 4,5 5 1,2,3 3 7
+the first with the values of the second 1,2,3 3 4,5 5 1,2,3 3 7
+end 1,2,3 3 4,5 5 1,2,3 3 7
+end 1,2,3 3 4,5 5 1,2,3 3 7
+end 1,2,3 3 4,5 5 1,2,3 3 7
+true

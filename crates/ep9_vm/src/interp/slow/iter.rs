@@ -20,23 +20,21 @@
 //! `[@@iterator]` return, and the copy loops are the steps of their `next` (natives.rs). The
 //! intrinsic test (`builtins::existing_function`) runs once per GetIterator, not per step.
 
-use core::sync::atomic::{AtomicU32, Ordering};
-
 use ep9_value::Throw;
 
-use crate::abi::copy_elements;
+use crate::abi::ready::{self, At};
+use crate::abi::{collection_to_array, copy_elements, copy_plain};
+use crate::arguments::InitStores;
 use crate::builtins::{self, BuiltinId, IntrinsicId};
 use crate::call;
 use crate::conv::{Res, describe, num, to_boolean};
 use crate::error::{FrameRef, throw_error};
 use crate::frame::{HOLE, NULL, UNDEFINED, int32_bits};
 use crate::interp::Cx;
-use crate::key::Probe;
 use crate::kinds::is_callable;
 use crate::natives;
 use crate::object::{self, arr, elems, init, is_array, is_object, is_string, obj};
 use crate::property;
-use crate::props;
 use crate::runtime::{Atom, ErrorKind, Root, Runtime, val};
 use crate::symbol::{self, WellKnownSymbol};
 use crate::{elements, kinds, shape, typed_array};
@@ -216,8 +214,16 @@ fn iterator_method(cx: &mut Cx, v: u64) -> Res<u64> {
     if v == UNDEFINED || v == NULL {
         return Err(not_iterable(cx, v));
     }
-    let key = symbol::well_known(cx.rt(), WellKnownSymbol::Iterator);
-    let method = property::get(cx, v, key)?;
+    let rt = cx.rt();
+    let known = if is_object(v) && call::human_fast_paths(rt) {
+        ready::of(rt).iterator_above(rt, v)
+    } else {
+        None
+    };
+    let method = match known {
+        Some(m) => m,
+        None => property::get(cx, v, symbol::well_known(rt, WellKnownSymbol::Iterator))?,
+    };
     if !is_callable(method) {
         return Err(not_iterable(cx, v));
     }
@@ -233,6 +239,15 @@ enum Builtin {
     String,
     /// `method` is `%TypedArray.prototype.values%` of this realm and `v` is a TypedArray.
     TypedArray,
+    /// `method` is `%IteratorPrototype%[@@iterator]`, which returns its this value, and `v` is an
+    /// object.
+    Itself,
+}
+
+/// [`is_vm_builtin`] of a builtin that `ready.rs` keeps.
+#[inline(always)]
+fn is_kept_builtin(rt: &Runtime, f: u64, b: ready::Builtin, index: u16) -> bool {
+    ready::of(rt).builtin(rt, b, BuiltinId::new(natives::VM_BLOCK, index)) == Some(f)
 }
 
 /// True if `f` is the function object of VM builtin `index` in this realm.
@@ -243,8 +258,18 @@ fn is_vm_builtin(rt: &Runtime, f: u64, index: u16) -> bool {
 /// Which built-in iterator calling `method` on `v` makes, if the call can be skipped. Not a
 /// GC point.
 fn builtin_iterator(rt: &Runtime, v: u64, method: u64) -> Option<Builtin> {
-    if is_object(v) && is_vm_builtin(rt, method, natives::vm::ARRAY_VALUES) {
+    use ready::Builtin as Kept;
+    if is_object(v) && is_kept_builtin(rt, method, Kept::ArrayValues, natives::vm::ARRAY_VALUES) {
         Some(Builtin::Array)
+    } else if is_object(v)
+        && is_kept_builtin(
+            rt,
+            method,
+            Kept::IteratorIterator,
+            natives::vm::ITERATOR_ITERATOR,
+        )
+    {
+        Some(Builtin::Itself)
     } else if is_string(v) && is_vm_builtin(rt, method, natives::vm::STRING_ITERATOR) {
         Some(Builtin::String)
     } else if is_typed_array_values(rt, v, method) {
@@ -260,6 +285,7 @@ fn iterator_from_method(cx: &mut Cx, v: u64, method: u64) -> Res<u64> {
     match builtin_iterator(rt, v, method) {
         Some(Builtin::Array) => return Ok(natives::new_array_iterator(rt, v)),
         Some(Builtin::String) => return Ok(natives::new_string_iterator(rt, v)),
+        Some(Builtin::Itself) => return Ok(v),
         // `values` runs: its ValidateTypedArray gives the TypeError of an out-of-bounds view.
         Some(Builtin::TypedArray) | None => {}
     }
@@ -305,56 +331,43 @@ fn plain_array_iteration(rt: &Runtime, v: u64) -> bool {
         return false;
     }
     let iterator = symbol::well_known(rt, WellKnownSymbol::Iterator);
-    own_method_is(rt, proto, iterator, &VALUES_AT, natives::array_values)
-        && own_method_is(
-            rt,
-            rt.root(Root::ArrayIteratorPrototype),
-            rt.atom(Atom::Next),
-            &NEXT_AT,
-            natives::iterator_next,
-        )
+    let next = rt.atom(Atom::Next);
+    let steps = rt.root(Root::ArrayIteratorPrototype);
+    own_method_is(
+        rt,
+        (At::ArrayIterator, proto, iterator),
+        natives::array_values,
+    ) && own_method_is(rt, (At::ArrayNext, steps, next), natives::iterator_next)
 }
 
-/// The index of `@@iterator` in %Array.prototype%, and of `next` in %ArrayIteratorPrototype%,
-/// that [`own_method_is`] found last, in any isolate of the process: a hint, checked before use.
-static VALUES_AT: AtomicU32 = AtomicU32::new(0);
-static NEXT_AT: AtomicU32 = AtomicU32::new(0);
-
-/// True if the own property `key` (an atom or a symbol: bits compare) of `o` is a data property
-/// whose value is a function of the current realm that runs the host function `h`, so a call of
-/// it does the steps of `h` in this realm. `at`: where the key was the last time (a wrong index
-/// costs one lookup). Not a GC point.
+/// True if the own property `key` (an atom or a symbol: bits compare) of the well-known object
+/// `o`, at the place `at`, is a data property whose value is a function of the current realm that
+/// runs the host function `h`, so a call of it does the steps of `h` in this realm. The common
+/// answer is two kept facts (`ready.rs`): the field of `key`, and the function that passed the
+/// test before. Each place has one `h`. Not a GC point.
 #[inline(always)]
-fn own_method_is(rt: &Runtime, o: u64, key: u64, at: &AtomicU32, h: crate::host::HostFn) -> bool {
-    let s = shape::shape_of(o);
-    let i = at.load(Ordering::Relaxed) as usize;
-    // The count of a dictionary shape is 0.
-    let f = if i < shape::count(s) && shape::key_at(s, i) == key {
-        props::field_get(o, s, i)
-    } else {
-        find_method(rt, o, key, at)
+fn own_method_is(rt: &Runtime, (at, o, key): (At, u64, u64), h: crate::host::HostFn) -> bool {
+    ready::of(rt).own_is_proved(rt, at, o, key) || find_method(rt, (at, o, key), h)
+}
+
+/// The test of [`own_method_is`]: after a GC, in another realm, or when the property has another
+/// value.
+#[cold]
+#[inline(never)]
+fn find_method(rt: &Runtime, (at, o, key): (At, u64, u64), h: crate::host::HostFn) -> bool {
+    let ready = ready::of(rt);
+    let Some((f, false)) = ready.own(rt, at, o, key) else {
+        return false;
     };
-    // An accessor's value is its pair cell, which is no function.
-    object::is_function(f)
+    let ok = object::is_function(f)
         && object::function_info(f)
             .host
             .is_some_and(|g| core::ptr::fn_addr_eq(g, h))
-        && object::function_realm(f) == rt.root(Root::Realm)
-}
-
-/// The lookup of [`own_method_is`]: the value of the own property `key` of `o`, or undefined;
-/// the index of a fast one goes into `at`. Not a GC point.
-#[cold]
-#[inline(never)]
-fn find_method(rt: &Runtime, o: u64, key: u64, at: &AtomicU32) -> u64 {
-    let s = shape::shape_of(o);
-    if !shape::is_dictionary(s)
-        && let Some(found) = shape::lookup(rt, s, key)
-    {
-        at.store(found.index as u32, Ordering::Relaxed);
-        return props::field_get(o, s, found.index);
+        && object::function_realm(f) == rt.root(Root::Realm);
+    if ok {
+        ready.prove(rt, at, f);
     }
-    props::own_get_with(rt, o, key, Probe::Bits).map_or(UNDEFINED, |(v, _)| v)
+    ok
 }
 
 /// IterableToList(v) (§7.4.15, with GetIterator) as a new Array: the values of
@@ -370,6 +383,9 @@ pub(super) fn iterable_to_array(cx: &mut Cx, v: u64) -> Res<u64> {
 
 /// [`iterable_to_array`] of a value that is not a [`plain_array_iteration`]. GC point.
 fn iterate_to_array(cx: &mut Cx, v: u64) -> Res<u64> {
+    if let Some(a) = collection_to_array(cx, v)? {
+        return Ok(a);
+    }
     let method = iterator_method(cx, v)?;
     let rt = cx.rt();
     match builtin_iterator(rt, v, method) {
@@ -441,41 +457,6 @@ fn iterate_to_array(cx: &mut Cx, v: u64) -> Res<u64> {
     Ok(a)
 }
 
-/// The most elements [`copy_packed`] copies: a longer copy goes in blocks with a poll between
-/// two of them (est.).
-const SMALL_COPY: u32 = 256;
-
-/// A new Array with the elements of the Array `v`, when `v` is short, packed, not frozen or
-/// sealed, and has a store of Values: the shape of a new array of `v`'s kind is `v`'s own shape
-/// ([`plain_array_iteration`] or an equal test held: no own property, this realm's
-/// %Array.prototype%). It takes one budget unit per element, as [`copy_elements`]. `None`: the
-/// caller copies step by step. GC point.
-#[inline(always)]
-fn copy_packed(cx: &mut Cx, v: u64) -> Option<u64> {
-    use elements::kind as ek;
-    let s = shape::shape_of(v);
-    let n = object::array_len(v);
-    if !matches!(
-        shape::elements_kind(s),
-        ek::PACKED_INT32 | ek::PACKED_ELEMENTS
-    ) || shape::flags(s) != shape::flag::EXTENSIBLE
-        || shape::proto(s) != cx.rt().root(Root::ArrayPrototype)
-        || shape::count(s) != 0
-        || n == 0
-        || n > SMALL_COPY
-        || cx.budget <= i64::from(n)
-    {
-        return None;
-    }
-    let src = object::cell(object::rd(object::cell(v), obj::ELEMENTS));
-    debug_assert!(n as usize <= object::rd_i32(src, elems::CAPACITY) as usize);
-    cx.budget -= i64::from(n);
-    // GC points: `v` lives in a Rust local, and it keeps `src` (no JS runs).
-    Some(array_of(cx.rt(), s, n, |i| {
-        object::rd(src, elems::DATA + 8 * i as usize)
-    }))
-}
-
 /// A new Array of `n` elements: `value(i)` for each index, none of them a hole. `shape` is the
 /// shape of a new array of this realm whose elements kind keeps Values and fits each value
 /// (`shape::new_array_shape`). GC point: `value` reads what the caller keeps rooted.
@@ -483,11 +464,13 @@ fn copy_packed(cx: &mut Cx, v: u64) -> Option<u64> {
 fn array_of(rt: &Runtime, shape: u64, n: u32, value: impl Fn(u32) -> u64) -> u64 {
     let e = if n > 0 {
         let e = rt.alloc(kinds::ELEMENTS, elems::DATA + 8 * n as usize);
-        init(e, elems::CAPACITY, int32_bits(n as i32));
+        // E2: `e` is the newest cell.
+        let put = InitStores::new();
+        put.init(e, elems::CAPACITY, int32_bits(n as i32));
         for i in 0..n {
             let x = value(i);
             debug_assert!(x != HOLE, "a hole in a packed array");
-            init(e, elems::DATA + 8 * i as usize, x);
+            put.init(e, elems::DATA + 8 * i as usize, x);
         }
         e.to_value().to_bits()
     } else {
@@ -503,10 +486,10 @@ fn array_of(rt: &Runtime, shape: u64, n: u32, value: impl Fn(u32) -> u64) -> u64
 
 /// The steps of %ArrayIteratorPrototype%.next over the Array `v`: element `i` while `i` is
 /// below the length (read at each step), a hole through `[[Get]]`. A run of elements goes over
-/// in one block ([`copy_packed`], or `abi::dense::copy_elements`: up to a hole; no JS runs in
-/// it). GC point.
+/// in one block (`abi::dense::copy_plain`, or `abi::dense::copy_elements`: up to a hole; no JS
+/// runs in it). GC point.
 fn copy_array(cx: &mut Cx, v: u64) -> Res<u64> {
-    if let Some(a) = copy_packed(cx, v) {
+    if let Some(a) = copy_plain(cx, v) {
         return Ok(a);
     }
     let rt = cx.rt();
@@ -635,7 +618,7 @@ pub(crate) fn arguments(cx: &mut Cx, fp: *mut u64, pc: *const u8, rest: bool) ->
         #[cfg(test)]
         RESTS_DIRECT.with(|n| n.set(n.get() + 1));
         // GC points: the arguments are in the frame.
-        return array_of(rt, shape::new_array_shape(rt, k), n, |i| f.arg(from + i));
+        return array_of(rt, ready::of(rt).array_shape(rt, k), n, |i| f.arg(from + i));
     }
     let a = object::new_array(rt, n as usize);
     for i in 0..n {

@@ -149,17 +149,16 @@ fn alloc_array(rt: &Runtime, shape: u64, n: usize, value: impl Fn(usize) -> u64)
 }
 
 /// A new array for a nested array boilerplate of [`nested_object`] (the T0 hit and the cold
-/// path [`cold_object`]): as [`alloc_array`], with the shape of elements kind `ek` over
-/// `root`, the realm's array root shape. `ek` is the kind the array's values need (a hole
+/// path [`cold_object`]): as [`alloc_array`], with the shape of a new array of this realm of
+/// elements kind `ek` (`ready.rs` keeps it). `ek` is the kind the array's values need (a hole
 /// makes it holey; a DOUBLE kind gives an ELEMENTS_DOUBLE cell, a string ELEMENTS). It is
 /// found once at site birth from the constants ([`NestedPlan`]), not per value per hit: the
 /// constants of a pool never change, so the kind of the same values is the same each time.
-/// GC points: the cells of [`alloc_array`]; `root` and the shape of kind `ek` live in Rust
-/// locals.
+/// GC points: the shape when it is not kept, and the cells of [`alloc_array`]; the shape lives in
+/// a Rust local.
 #[inline(always)]
-fn alloc_nested_array(rt: &Runtime, root: u64, ek: u8, n: usize, v: impl Fn(usize) -> u64) -> u64 {
-    // A root array shape of the realm: never `None`.
-    let shape = shape::with_elements_kind(rt, root, ek).expect("a root array shape");
+fn alloc_nested_array(rt: &Runtime, ek: u8, n: usize, v: impl Fn(usize) -> u64) -> u64 {
+    let shape = crate::abi::ready::of(rt).array_shape(rt, ek);
     alloc_array(rt, shape, n, v)
 }
 
@@ -696,6 +695,10 @@ pub(crate) fn cold_object(cx: &mut Cx, fp: *mut u64, pc: *const u8, k: u32) -> O
     // No vector, no recorded shape: decode no instruction (most cold runs of a literal are
     // the runs of a function before its vector exists).
     feedback::vector(fi)?;
+    // Without a plan for one of its sites the function has no use for the slot.
+    if fi.shared_slots.get()?.1.is_empty() {
+        return None;
+    }
     let (i, _) = slot_at(fi, pc)?;
     let o = nested_object(rt, fi, i, k)?;
     #[cfg(test)]
@@ -749,11 +752,10 @@ fn nested_object(rt: &Runtime, fi: &FunctionInfo, i: u32, k: u32) -> Option<u64>
     {
         return None;
     }
-    // GC points. The array shape of the current realm (made once, then found).
-    let ashape = shape::initial_shape(rt, rt.root(Root::ArrayPrototype), kind::ARRAY, 0);
+    // GC points.
     let mut arrays = [UNDEFINED; crate::call::INLINE_ARGS];
     for (j, a) in plan.arrays.iter().enumerate() {
-        arrays[j] = alloc_nested_array(rt, ashape, a.kind, a.items.len(), |x| {
+        arrays[j] = alloc_nested_array(rt, a.kind, a.items.len(), |x| {
             let c = a.items[x];
             if c == NO_CONST { HOLE } else { fi.constant(c) }
         });

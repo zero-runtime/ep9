@@ -26,7 +26,7 @@ mod map;
 mod set;
 mod weak;
 
-use ep9_vm::abi::{IteratorRecord, JsObject, ObjectClass, Walk, WalkIds};
+use ep9_vm::abi::{COLLECTION_IDS, IteratorRecord, JsObject, ObjectClass, Walk, WalkIds};
 use ep9_vm::{
     Args, Atom, BuiltinDef, BuiltinId, BuiltinModule, ConstValue, Cx, IntrinsicDef, IntrinsicId,
     IntrinsicValue, JsResult, Local, ObjectProps, PropAttrs, PropDef, PropKey, WellKnownSymbol,
@@ -421,6 +421,19 @@ pub(crate) const WALK: WalkIds = WalkIds {
     set_next: BuiltinId::new(BLOCK, def::SET_ITERATOR_NEXT),
     map_entries: BuiltinId::new(BLOCK, def::MAP_ENTRIES),
     map_next: BuiltinId::new(BLOCK, def::MAP_ITERATOR_NEXT),
+};
+
+// The VM's own iteration of a Map or a Set names the same builtins.
+const _: () = {
+    const fn same(a: BuiltinId, b: BuiltinId) -> bool {
+        a.bits() == b.bits()
+    }
+    assert!(
+        same(WALK.set_values, COLLECTION_IDS.set_values)
+            && same(WALK.set_next, COLLECTION_IDS.set_next)
+            && same(WALK.map_entries, COLLECTION_IDS.map_entries)
+            && same(WALK.map_next, COLLECTION_IDS.map_next)
+    );
 };
 
 /// The builtin that is the adder of the collections of `class` (Map or Set).

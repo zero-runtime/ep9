@@ -32,7 +32,7 @@
 use ep9_value::{JsResult, Throw};
 
 use super::dense::first_room;
-use super::ready::{self, Builtin, Name};
+use super::ready::{self, At, Builtin, Name};
 use super::{ArrayIterKind, CollectionCursor, Cx, JsArray, JsObject, Local, ObjectClass};
 use crate::builtins::{self, BuiltinId, IntrinsicId};
 use crate::frame::UNDEFINED;
@@ -54,6 +54,37 @@ pub struct WalkIds {
     pub map_entries: BuiltinId,
     /// `%MapIteratorPrototype%.next`.
     pub map_next: BuiltinId,
+}
+
+/// The builtins of Map and Set of the builtin crate, for the VM's own iteration (`[...set]`). Ids
+/// are append-only; the crate that owns them checks at compile time that these are its own.
+pub const COLLECTION_IDS: WalkIds = {
+    const BLOCK: u8 = 13;
+    WalkIds {
+        set_values: BuiltinId::new(BLOCK, 30),
+        set_next: BuiltinId::new(BLOCK, 31),
+        map_entries: BuiltinId::new(BLOCK, 8),
+        map_next: BuiltinId::new(BLOCK, 13),
+    }
+};
+
+/// IterableToList(`v`) (§7.4.15, with GetIterator) of a Set, a Map, or a Set or Map Iterator as a
+/// new Array, when [`Cx::walk`] stands for its iteration; `None` (nothing ran) for any other value.
+/// GC point; runs no JS.
+pub(crate) fn collection_to_array(cx: &mut interp::Cx, v: u64) -> JsResult<Option<u64>> {
+    // Every Map and Set, and their iterators, are SLOT_OBJECTs.
+    if !kinds::is_object(v) || kinds::cell_kind(v) != kinds::SLOT_OBJECT.get() {
+        return Ok(None);
+    }
+    if ready::of(cx.rt()).in_later_realm(cx.rt()) {
+        // (`walk` would find no builtin)
+        return Ok(None);
+    }
+    let mut cx = Cx::new(cx);
+    match cx.walk(Local::<JsObject>::from_bits(v), &COLLECTION_IDS) {
+        Some(w) => cx.walk_to_array(w).map(|a| Some(a.bits())),
+        None => Ok(None),
+    }
 }
 
 /// The most entries that [`Cx::walk_reserve`] makes room for when some values can have the same
@@ -100,6 +131,12 @@ fn own_is(rt: &Runtime, o: u64, key: u64, f: Option<u64>) -> bool {
     }
 }
 
+/// [`own_is`] for a well-known object `o`: `ready.rs` keeps the field of `key`.
+#[inline(always)]
+fn known_is(rt: &Runtime, at: At, o: u64, key: u64, f: Option<u64>) -> bool {
+    f.is_some_and(|f| ready::of(rt).own(rt, at, o, key) == Some((f, false)))
+}
+
 /// `o` has the `[[Prototype]]` `proto` and no own property `key`. Not a GC point.
 #[inline(always)]
 fn inherits(rt: &Runtime, o: u64, proto: u64, key: u64) -> bool {
@@ -130,14 +167,16 @@ impl<'s> Cx<'s> {
         if kinds::is_array(b) {
             let proto = rt.root(Root::ArrayPrototype);
             let ok = inherits(rt, b, proto, key)
-                && own_is(
+                && known_is(
                     rt,
+                    At::ArrayIterator,
                     proto,
                     key,
                     ready.builtin(rt, Builtin::ArrayValues, vm(vm::ARRAY_VALUES)),
                 )
-                && own_is(
+                && known_is(
                     rt,
+                    At::ArrayNext,
                     rt.root(Root::ArrayIteratorPrototype),
                     next,
                     ready.builtin(rt, Builtin::ArrayNext, vm(vm::ITERATOR_NEXT)),
@@ -147,34 +186,38 @@ impl<'s> Cx<'s> {
         let class = ObjectClass::from_id(object::slot_class(b)?)?;
         let known = |id| builtins::intrinsic(rt, id);
         let step = |map: bool| {
-            let (proto, f) = if map {
+            let (at, proto, f) = if map {
                 (
+                    At::MapNext,
                     known(IntrinsicId::MapIteratorPrototype),
                     ready.builtin(rt, Builtin::MapNext, ids.map_next),
                 )
             } else {
                 (
+                    At::SetNext,
                     known(IntrinsicId::SetIteratorPrototype),
                     ready.builtin(rt, Builtin::SetNext, ids.set_next),
                 )
             };
-            own_is(rt, proto, next, f).then_some(proto)
+            known_is(rt, at, proto, next, f).then_some(proto)
         };
         match class {
             ObjectClass::Set | ObjectClass::Map => {
                 let map = class == ObjectClass::Map;
-                let (proto, f) = if map {
+                let (at, proto, f) = if map {
                     (
+                        At::MapIterator,
                         known(IntrinsicId::MapPrototype),
                         ready.builtin(rt, Builtin::MapEntries, ids.map_entries),
                     )
                 } else {
                     (
+                        At::SetIterator,
                         known(IntrinsicId::SetPrototype),
                         ready.builtin(rt, Builtin::SetValues, ids.set_values),
                     )
                 };
-                if !inherits(rt, b, proto, key) || !own_is(rt, proto, key, f) {
+                if !inherits(rt, b, proto, key) || !known_is(rt, at, proto, key, f) {
                     return None;
                 }
                 step(map)?;
@@ -188,8 +231,9 @@ impl<'s> Cx<'s> {
                     && !shape::is_dictionary(s)
                     && shape::count(s) == 0
                     && inherits(rt, proto, top, key)
-                    && own_is(
+                    && known_is(
                         rt,
+                        At::IteratorIterator,
                         top,
                         key,
                         ready.builtin(rt, Builtin::IteratorIterator, vm(vm::ITERATOR_ITERATOR)),
@@ -346,6 +390,25 @@ impl<'s> Cx<'s> {
         let proto = rt.root(Root::ArrayPrototype);
         let key = symbol::well_known(rt, WellKnownSymbol::IsConcatSpreadable);
         inherits(rt, o, proto, key) && ready::no_spreadable_above(rt, proto, key)
+    }
+
+    /// Starts the elements loop of a `toLocaleString` on `o`: false if a `join` or `toLocaleString`
+    /// of this realm runs on `o` already, further out on the stack (`natives::join`): the result
+    /// is then the empty string. After true, the caller calls [`Cx::close_join`] at the end of
+    /// its loop, also when a step throws, and holds `o` up to then. Not a GC point.
+    pub fn open_join(&mut self, o: impl Into<Local<'s, JsObject>>) -> bool {
+        let (rt, o) = (self.rt(), o.into().bits());
+        let ready = ready::of(rt);
+        let free = !ready.join_is_open(rt, o);
+        if free {
+            ready.open_join(rt, o);
+        }
+        free
+    }
+
+    /// The end of the loop that the last [`Cx::open_join`] with the answer true started.
+    pub fn close_join(&mut self) {
+        ready::of(self.rt()).close_join();
     }
 
     /// How many values `w` gives if nothing changes; 0 when it is not known.

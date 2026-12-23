@@ -73,17 +73,22 @@
 use ep9_heap::{CellPtr, Slot};
 use ep9_value::{JsResult, Throw, Value};
 
-use super::ready::{self, Builtin};
+use super::ready::{self, At, Builtin};
 use super::{Cx, JsArray, JsObject, Local, Rest};
 use crate::arguments::InitStores;
 use crate::builtins::{self, BuiltinId, IntrinsicId};
 use crate::frame::{HOLE, NULL, UNDEFINED, int32_bits};
 use crate::key::Probe;
-use crate::object::{self, attr, delems, elems, obj};
+use crate::object::{self, delems, elems, obj};
 use crate::runtime::{Atom, Root, Runtime};
 use crate::{accessor, call, conv, elements, interp, kinds, props, shape, string, symbol};
 
+mod late;
 mod scan;
+mod whole;
+pub use late::LateArray;
+
+pub(crate) use self::whole::copy_plain;
 
 /// The answer of a dense element loop ([`Cx::dense_index_of`], [`Cx::dense_last_index_of`],
 /// [`Cx::dense_includes`]).
@@ -188,10 +193,11 @@ impl<'s> Cx<'s> {
             end = store.movable(k, k + n, true);
         }
         // Steps 7-8: DeletePropertyOrThrow(O, len - 1), then Set(O, "length", len - 1): the
-        // cut writes the hole at len - 1 and the new `length`, and keeps the kind. Not a GC
-        // point (a cut allocates nothing; not a prototype, not a level).
-        let cut = object::array_set_length(self.rt(), a, len - 1);
-        debug_assert!(cut, "the cut of an extensible dense Array");
+        // hole at len - 1 and the new `length`, as `dense_pop`; the kind stays. (`store` was read
+        // after the last poll, and it holds an element at len - 1: `movable`.)
+        let rt = self.rt();
+        store.clear(rt, len - 1, len);
+        object::set_array_len(rt, a, len - 1);
         // Step 9.
         Ok(Some(DenseShift::Done(first)))
     }
@@ -452,6 +458,8 @@ struct Store {
     cell: CellPtr,
     /// The cell holds raw f64 words (the DOUBLE kinds), not Values.
     doubles: bool,
+    /// The kind is packed (H18): each index below `end` holds an element.
+    packed: bool,
     /// min(`length`, capacity): an index at or past it has no element.
     end: u32,
 }
@@ -461,10 +469,12 @@ impl Store {
     /// below which an index can hold an element. `None` for DICTIONARY. Not a GC point.
     fn of(a: u64) -> Option<Store> {
         debug_assert!(kinds::is_array(a));
-        match elements::storage(elements::kind_of(a)) {
+        let kind = elements::kind_of(a);
+        match elements::storage(kind) {
             Some(elements::Storage::Values | elements::Storage::Doubles) => {}
             _ => return None,
         }
+        let packed = kind & elements::kind::HOLEY_BIT == 0;
         let e = object::rd(object::cell(a), obj::ELEMENTS);
         if e == UNDEFINED {
             // No cell: every index is a hole (or the Array is empty). The cell field of a
@@ -472,6 +482,7 @@ impl Store {
             return Some(Store {
                 cell: object::cell(a),
                 doubles: false,
+                packed,
                 end: 0,
             });
         }
@@ -483,6 +494,7 @@ impl Store {
         Some(Store {
             cell,
             doubles,
+            packed,
             end: object::array_len(a).min(cap),
         })
     }
@@ -648,13 +660,17 @@ impl Store {
     }
 
     /// How many of the `n` elements from `from` on come before the first hole (`from + n` at
-    /// most `end`; with `n` 0 it reads nothing).
+    /// most `end`; with `n` 0 it reads nothing). A packed kind has none.
     fn full(&self, from: u32, n: u32) -> u32 {
         if n == 0 {
             return 0;
         }
         #[cfg(test)]
         guard::WORDS.set(guard::WORDS.get() + u64::from(n));
+        if self.packed {
+            debug_assert!((from..from + n).all(|i| self.at(i).is_some()));
+            return n;
+        }
         let hole = scan::first_of(self.words(from, n), [self.hole()]);
         hole.map_or(n, |i| i as u32)
     }
@@ -733,10 +749,53 @@ impl Store {
     }
 }
 
+/// Copies `n` words of the cell `src.0` from byte `src.1` on to the cell `dst.0` from byte `dst.1`
+/// on, ascending. Each word is one Relaxed load and one Relaxed store (H11: every access of a heap
+/// slot is atomic), with no barrier. 4 words per step: the loads of a step come before its stores,
+/// so a copy down in one cell by less than a step reads no word that the step wrote. Not a GC
+/// point.
+///
+/// # Safety
+/// Both ranges are inside their live cells, and no word of them needs a barrier. In one cell,
+/// `dst.1` is at most `src.1`.
+#[inline(always)]
+unsafe fn copy_block(src: (CellPtr, usize), dst: (CellPtr, usize), n: usize) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    if n == 0 {
+        return;
+    }
+    // SAFETY: both offsets are inside the live cells (the contract, with `n` above 0).
+    let (src, dst) = unsafe {
+        (
+            src.0.field::<AtomicU64>(src.1),
+            dst.0.field::<AtomicU64>(dst.1),
+        )
+    };
+    // Each use below has `i` below `n`. A word is 8-byte aligned, and every access of it is a
+    // Relaxed atomic.
+    // SAFETY: the word `i` is inside a range of a live cell (the contract).
+    let get = |i: usize| unsafe { (*src.add(i)).load(Relaxed) };
+    // SAFETY: as above.
+    let set = |i: usize, w: u64| unsafe { (*dst.add(i)).store(w, Relaxed) };
+    let whole = n & !3;
+    let mut i = 0;
+    while i < whole {
+        let w = (get(i), get(i + 1), get(i + 2), get(i + 3));
+        set(i, w.0);
+        set(i + 1, w.1);
+        set(i + 2, w.2);
+        set(i + 3, w.3);
+        i += 4;
+    }
+    while i < n {
+        set(i, get(i));
+        i += 1;
+    }
+}
+
 /// Copies `n` words of the cell `c` from byte `from` to byte `to`, with the result of a copy
-/// through a buffer: ascending if `to` is below `from`, else descending. Each word is one
-/// Relaxed load and one Relaxed store (H11: every access of a heap slot is atomic), with no
-/// barrier. Not a GC point.
+/// through a buffer: ascending if `to` is below `from` ([`copy_block`]), else descending. Not a GC
+/// point.
 ///
 /// # Safety
 /// Both ranges are inside the live cell `c`, and no word of them needs a barrier.
@@ -746,42 +805,31 @@ unsafe fn move_block(c: CellPtr, from: usize, to: usize, n: usize) {
     if n == 0 {
         return;
     }
+    if to <= from {
+        // SAFETY: the contract, and `to` is at most `from`.
+        unsafe { copy_block((c, from), (c, to), n) };
+        return;
+    }
     // SAFETY: both offsets are inside the live cell (the contract, with `n` above 0).
     let (src, dst) = unsafe { (c.field::<AtomicU64>(from), c.field::<AtomicU64>(to)) };
-    // Each use below has `i` below `n`. A word is 8-byte aligned, and every access of it is a
-    // Relaxed atomic.
-    // SAFETY: the word `i` is inside a range of the live cell (the contract).
+    // SAFETY: each `i` below is below `n`, so the word is inside a range of the live cell (the
+    // contract). It is 8-byte aligned, and every access of it is a Relaxed atomic.
     let get = |i: usize| unsafe { (*src.add(i)).load(Relaxed) };
     // SAFETY: as above.
     let set = |i: usize, w: u64| unsafe { (*dst.add(i)).store(w, Relaxed) };
-    // 4 words per step: the loads of a step come before its stores, so an overlap by less than
-    // a step reads no word that the step wrote.
-    let step = |i: usize| {
+    let whole = n & !3;
+    for i in (whole..n).rev() {
+        set(i, get(i));
+    }
+    let mut i = whole;
+    while i > 0 {
+        i -= 4;
+        // As in `copy_block`: the loads of a step come first.
         let w = (get(i), get(i + 1), get(i + 2), get(i + 3));
         set(i, w.0);
         set(i + 1, w.1);
         set(i + 2, w.2);
         set(i + 3, w.3);
-    };
-    let whole = n & !3;
-    if to <= from {
-        let mut i = 0;
-        while i < whole {
-            step(i);
-            i += 4;
-        }
-        for i in whole..n {
-            set(i, get(i));
-        }
-    } else {
-        for i in (whole..n).rev() {
-            set(i, get(i));
-        }
-        let mut i = whole;
-        while i > 0 {
-            i -= 4;
-            step(i);
-        }
     }
 }
 
@@ -1315,16 +1363,15 @@ impl<'s> Cx<'s> {
         {
             return false;
         }
-        match props::own_get_with(rt, proto, constructor, Probe::Bits) {
-            Some((v, a)) if a & attr::ACCESSOR == 0 && v == ctor => {}
-            _ => return false,
+        let ready = ready::of(rt);
+        if ready.own(rt, At::ArrayConstructor, proto, constructor) != Some((ctor, false)) {
+            return false;
         }
         let key = symbol::well_known(rt, symbol::WellKnownSymbol::Species);
         matches!(
-            props::own_get_with(rt, ctor, key, Probe::Bits),
-            Some((pair, a)) if a & attr::ACCESSOR != 0
-                && ready::of(rt).builtin(rt, Builtin::ArraySpecies, species)
-                    == Some(accessor::getter(pair))
+            ready.own(rt, At::ArraySpecies, ctor, key),
+            Some((pair, true))
+                if ready.builtin(rt, Builtin::ArraySpecies, species) == Some(accessor::getter(pair))
         )
     }
 }
@@ -1478,6 +1525,46 @@ impl<'s> Cx<'s> {
     }
 }
 
+impl<'s> Cx<'s> {
+    /// Set(`o`, 𝔽(j), `value`(j), true) for each j below `count`, in order (sort step 8,
+    /// §23.1.3.30), when each of these indices holds an element of `o`: the guards of the table
+    /// above, and a budget with one interrupt unit for each index. False if one fails: nothing
+    /// changed, and the builtin runs the spec steps. Runs no JS. GC point (a kind change).
+    pub fn dense_put_all(
+        &mut self,
+        o: impl Into<Local<'s, JsObject>>,
+        count: usize,
+        value: impl Fn(usize) -> Local<'s>,
+    ) -> bool {
+        let (rt, a) = (self.rt(), o.into().bits());
+        let Some(store) = shift_store(rt, a) else {
+            return false;
+        };
+        if count as u64 > self.free_units().min(u64::from(store.end)) {
+            return false;
+        }
+        let n = count as u32;
+        if store.full(0, n) < n {
+            return false;
+        }
+        let have = elements::kind_of(a);
+        let need = (0..count).fold(have, |k, j| {
+            elements::join(k, elements::value_kind(value(j).bits()))
+        });
+        self.cx.budget -= i64::from(n);
+        call::fast_hit!(10);
+        if need != have {
+            // GC point: `a` lives in a Rust local, the values in the caller's frame (CSS).
+            elements::transition(rt, a, need);
+        }
+        let store = Store::of(a).expect("a dense Array");
+        for j in 0..n {
+            store.put(rt, j, value(j as usize).bits());
+        }
+        true
+    }
+}
+
 /// The plan of [`Cx::dense_replace`]: what the guards read.
 struct Replace {
     len: u32,
@@ -1598,6 +1685,7 @@ impl Replace {
         Store {
             cell: c,
             doubles,
+            packed: false,
             end: cap,
         }
     }
@@ -1634,9 +1722,10 @@ pub(crate) fn first_room(rt: &Runtime, a: u64, v: u64, room: u32) {
 }
 
 /// A new Array of the current realm with the `n` elements `words` (fewer leave holes at the
-/// end: a caller's bug), of the packed kind `ek`, which each of them fits and whose store holds
-/// Values. The Array is the one that `n` stores into an empty Array make. GC point: what `words`
-/// reads lives in the caller's frame (CSS); it is read at once, with no GC point in between.
+/// end: a caller's bug), of the elements kind `ek`, which each of them fits (a hole: a holey
+/// kind) and whose store holds Values. The Array is the one that `n` stores into an empty Array
+/// make. GC point: what `words` reads lives in the caller's frame (CSS); it is read at once, with
+/// no GC point in between.
 #[inline(always)]
 pub(crate) fn new_array_of(rt: &Runtime, ek: u8, n: u32, words: impl Iterator<Item = u64>) -> u64 {
     debug_assert!(elements::storage(ek) == Some(elements::Storage::Values));
@@ -1651,7 +1740,11 @@ pub(crate) fn new_array_of(rt: &Runtime, ek: u8, n: u32, words: impl Iterator<It
         put.init(c, elems::CAPACITY, int32_bits(n as i32));
         let mut i = 0;
         for v in words.take(n as usize) {
-            debug_assert!(elements::join(ek, elements::value_kind(v)) == ek);
+            debug_assert!(if v == HOLE {
+                elements::holey(ek) == ek
+            } else {
+                elements::join(ek, elements::value_kind(v)) == ek
+            });
             put.init(c, at(i), v);
             i += 1;
         }
@@ -1702,6 +1795,7 @@ pub(crate) fn push_in_place(rt: &Runtime, a: u64, v: u64) -> Option<u32> {
     let store = Store {
         cell,
         doubles,
+        packed: false,
         end: len,
     };
     store.put(rt, len, v);

@@ -716,6 +716,16 @@ pub(crate) fn details_at(shape: u64, i: usize) -> Details {
     d_details(cell(rd(s, shf::DESCRIPTORS)), i)
 }
 
+/// [`key_at`] and [`details_at`] of property `i` of `shape` with one read of the descriptors: for
+/// a loop over the properties.
+#[inline(always)]
+pub(crate) fn entry_at(shape: u64, i: usize) -> (u64, Details) {
+    let s = cell(shape);
+    assert!(i < count_of(s), "descriptor {i} past the shape's count");
+    let d = cell(rd(s, shf::DESCRIPTORS));
+    (d_key(d, i), d_details(d, i))
+}
+
 /// The live transitions out of `shape` (children that the last GC kept or that are new).
 pub(crate) fn transition_count(shape: u64) -> usize {
     let s = cell(shape);

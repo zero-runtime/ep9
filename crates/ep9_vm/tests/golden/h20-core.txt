@@ -1199,3 +1199,18 @@ path: ep9_vm::JsonValues = abi::JsonValues
 path: ep9_vm::abi::JsonNode
 path: ep9_vm::abi::JsonObjects
 path: ep9_vm::abi::JsonValues
+abi: #[derive(Debug)] pub struct LateArray<'s> { .. }
+abi: impl<'s> Cx<'s> :: pub fn close_join(&mut self)
+abi: impl<'s> Cx<'s> :: pub fn dense_concat(&mut self, impl Into<Local<'s, JsObject>>, Args<'s>, BuiltinId) -> JsResult<Option<Local<'s, JsArray>>>
+abi: impl<'s> Cx<'s> :: pub fn dense_put_all(&mut self, impl Into<Local<'s, JsObject>>, usize, impl Fn(usize) -> Local<'s>) -> bool
+abi: impl<'s> Cx<'s> :: pub fn dense_slice(&mut self, impl Into<Local<'s, JsObject>>, u64, u64, BuiltinId) -> JsResult<Option<Local<'s, JsArray>>>
+abi: impl<'s> Cx<'s> :: pub fn end_late_array(&mut self, LateArray<'s>, u64) -> Local<'s, JsArray>
+abi: impl<'s> Cx<'s> :: pub fn late_array(&self, u64) -> LateArray<'s>
+abi: impl<'s> Cx<'s> :: pub fn open_join(&mut self, impl Into<Local<'s, JsObject>>) -> bool
+abi: impl<'s> Cx<'s> :: pub fn put_late(&mut self, &mut LateArray<'s>, u64, Local<'s>) -> JsResult<()>
+abi: impl<'s> Cx<'s> :: pub fn string_order(&self, impl Into<Local<'s, JsString>>, impl Into<Local<'s, JsString>>) -> core::cmp::Ordering
+abi: pub const COLLECTION_IDS: WalkIds = { const BLOCK: u8 = 13; WalkIds { set_values: BuiltinId::new(BLOCK, 30), set_next: BuiltinId::new(BLOCK, 31), map_entries: BuiltinId::new(BLOCK, 8), map_next: BuiltinId::new(BLOCK, 13) } }
+path: ep9_vm::COLLECTION_IDS = abi::COLLECTION_IDS
+path: ep9_vm::LateArray = abi::LateArray
+path: ep9_vm::abi::COLLECTION_IDS
+path: ep9_vm::abi::LateArray

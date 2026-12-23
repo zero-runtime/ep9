@@ -1845,17 +1845,19 @@ mod json;
 // ARRAY-DENSE-FAST (H20 part 2): the dense-Array fast paths of `shift`, `indexOf`,
 // `lastIndexOf` and `includes`.
 pub(crate) mod dense;
-pub use self::dense::{DenseFind, DenseShift};
+pub use self::dense::{DenseFind, DenseShift, LateArray};
 // CALLBACK-READY, WALK and READY (H20 part 2): the calls, the iteration and the ready-made shapes
 // of the builtins on arrays, maps, sets, bound functions and descriptors.
 mod callback;
 pub use self::callback::Callback;
+pub(crate) use self::callback::call_with_args;
 mod own;
 pub use self::own::OwnKind;
 pub(crate) mod ready;
 mod walk;
-pub(crate) use self::dense::{copy_elements, room_for};
-pub use self::walk::{Walk, WalkIds};
+pub(crate) use self::dense::{copy_elements, copy_plain, room_for};
+pub(crate) use self::walk::collection_to_array;
+pub use self::walk::{COLLECTION_IDS, Walk, WalkIds};
 // JSON-PARSE-FAST (H20 part 2): the JSON.parse text, keys and strings on the string payload,
 // and the member add through the shape tree.
 mod json_parse;

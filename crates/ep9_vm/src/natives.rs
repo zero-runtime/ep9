@@ -50,12 +50,12 @@ use crate::builtins::{
 };
 use crate::conv::{self, num};
 use crate::error;
-use crate::frame::{FALSE, NULL, TRUE, UNDEFINED};
+use crate::frame::{FALSE, NULL, TRUE, UNDEFINED, int32_of};
 use crate::interp::Cx;
 use crate::kinds::{self, is_callable, is_string};
 use crate::object::{self, attr, is_array, is_object, own_define};
 use crate::property;
-use crate::runtime::{ErrorKind, Root, Runtime};
+use crate::runtime::{ErrorKind, Root, Runtime, val};
 use crate::string::{self, MAX_STRING_LENGTH};
 use crate::{generator, symbol, wrapper};
 
@@ -1195,9 +1195,21 @@ pub(crate) fn iterator_next<'s>(
     if target == UNDEFINED {
         return Ok(local(iter_result(rt, UNDEFINED, true)));
     }
+    let kind = object::iterator_kind(it);
+    // The common step: an element of an Array, which is an own data property. It runs no JS, so
+    // nobody can see the iterator as executing: only its index changes. (A hole reads the
+    // prototypes: below.)
+    if kind == object::iter_kind::VALUES
+        && is_array(target)
+        && crate::call::human_fast_paths(rt)
+        && let Some(value) = object::array_get(target, i)
+    {
+        object::set_iterator_next(rt, it, i + 1);
+        // GC point: `value` lives in a Rust local.
+        return Ok(local(iter_result(rt, value, false)));
+    }
     // GeneratorResume step 7: executing until the step ends. GC points below: `target` is
     // only in a Rust local meanwhile.
-    let kind = object::iterator_kind(it);
     object::set_iterator_state(rt, it, NULL, i);
     match array_iterator_step(cx, target, i, kind) {
         Ok(Some(value)) => {
@@ -1256,11 +1268,21 @@ fn array_iterator_step(cx: &mut Cx, o: u64, i: u32, kind: i32) -> JsResult<Optio
     // iv.3. Else, kind is key+value: let result be CreateArrayFromList(« indexNumber,
     //       elementValue »). GC point: `element` lives in a Rust local.
     debug_assert_eq!(kind, object::iter_kind::ENTRIES);
-    let rt = cx.rt();
+    Ok(Some(pair(cx.rt(), index, element)))
+}
+
+/// CreateArrayFromList(« `a`, `b` ») (§7.3.17). GC point: both live in Rust locals.
+#[inline(always)]
+fn pair(rt: &Runtime, a: u64, b: u64) -> u64 {
+    use crate::elements;
+    let kind = elements::join(elements::value_kind(a), elements::value_kind(b));
+    if elements::storage(kind) == Some(elements::Storage::Values) {
+        return crate::abi::dense::new_array_of(rt, kind, 2, [a, b].into_iter());
+    }
     let pair = object::new_array(rt, 2);
-    object::array_set(rt, pair, 0, index);
-    object::array_set(rt, pair, 1, element);
-    Ok(Some(pair))
+    object::array_set(rt, pair, 0, a);
+    object::array_set(rt, pair, 1, b);
+    pair
 }
 
 /// ToLength (§7.1.20) as an f64 in [0, 2^53 - 1].
@@ -1560,23 +1582,55 @@ pub(crate) fn array_join<'s>(
 }
 
 /// Array.prototype.join steps 2-8 on the object `o` (step 1 made it).
+///
+/// The implementations agree on a rule that the spec does not have: a `join` or `toLocaleString`
+/// of an object that one further out on the stack runs on already gives the empty string. So
+/// `a = [1]; a.push(a, 3); a.join()` is "1,,3" and ends.
 fn join(cx: &mut Cx, o: u64, sep: u64) -> JsResult<u64> {
     debug_assert!(is_object(o));
     let rt = cx.rt();
-    let len = property::get(cx, o, rt.atom(Atom::Length))?;
-    let len = conv::to_number(cx, len)?;
-    let len = if len.is_nan() || len <= 0.0 {
-        0u32
+    let len = if is_array(o) {
+        object::array_len(o)
     } else {
-        len.min(f64::from(u32::MAX)) as u32
+        let len = property::get(cx, o, rt.atom(Atom::Length))?;
+        let len = conv::to_number(cx, len)?;
+        if len.is_nan() || len <= 0.0 {
+            0u32
+        } else {
+            len.min(f64::from(u32::MAX)) as u32
+        }
     };
     let sep = if sep == UNDEFINED {
         rt.atom(Atom::Comma)
     } else {
         conv::to_string(cx, sep)?
     };
-    let mut acc = rt.atom(Atom::Empty);
-    for i in 0..len {
+    let ready = crate::abi::ready::of(rt);
+    if len == 0 || ready.join_is_open(rt, o) {
+        return Ok(rt.atom(Atom::Empty));
+    }
+    // GC point: `o` and `sep` live in this frame.
+    let (done, text) = join_texts(rt, o, sep, len).unwrap_or((0, rt.atom(Atom::Empty)));
+    if done == len {
+        return Ok(text);
+    }
+    // GC points and JS below: `o` lives in this frame up to the end.
+    ready.open_join(rt, o);
+    let text = join_steps(cx, o, sep, done..len, text);
+    ready.close_join();
+    text
+}
+
+/// The loop of `join` (steps 6-7) over the indices `range` with the separator `sep`, a string;
+/// `acc` is the text of the elements before them.
+fn join_steps(
+    cx: &mut Cx,
+    o: u64,
+    sep: u64,
+    range: core::ops::Range<u32>,
+    mut acc: u64,
+) -> JsResult<u64> {
+    for i in range {
         if i > 0 {
             acc = concat_or_throw(cx, acc, sep)?;
         }
@@ -1587,6 +1641,103 @@ fn join(cx: &mut Cx, o: u64, sep: u64) -> JsResult<u64> {
         }
     }
     Ok(acc)
+}
+
+/// The most code units per element, on average, that [`join_texts`] writes out: a join of a few
+/// long texts stays a rope.
+const JOIN_PIECE: usize = 256;
+
+/// The loop of `join` over the first elements of an Array while they are short Latin-1 texts and
+/// int32 numbers (undefined and null give no text): the lengths first, then one new string with
+/// all of them. How many elements are in it (`len`, or up to the first other element, a hole too),
+/// and the string. No step runs JS or changes the Array, so the steps can go on from there. `None`
+/// (nothing done) for fewer than 2 such elements, texts that are long, and with the human fast
+/// paths off. GC point: `o` and `sep` live in the caller's frame.
+fn join_texts(rt: &Runtime, o: u64, sep: u64, len: u32) -> Option<(u32, u64)> {
+    if !is_array(o) || !crate::call::human_fast_paths(rt) || string::is_two_byte(sep) {
+        return None;
+    }
+    let gap = object::str_len(sep);
+    let most = (JOIN_PIECE * len as usize).min(MAX_STRING_LENGTH);
+    let mut units = gap * (len as usize - 1);
+    let mut done = 0;
+    while done < len {
+        let Some(v) = object::array_get(o, done) else {
+            break;
+        };
+        units += if is_string(v) {
+            if string::is_two_byte(v) {
+                break;
+            }
+            object::str_len(v)
+        } else if val(v).is_int32() {
+            decimal(int32_of(v), &mut [0; 11]).len()
+        } else if v == UNDEFINED || v == NULL {
+            0
+        } else {
+            break;
+        };
+        if units > most {
+            return None;
+        }
+        done += 1;
+    }
+    if done < len {
+        if done < 2 {
+            return None;
+        }
+        units -= gap * (len - done) as usize;
+    }
+    // GC point. The lengths still hold after it: no JS runs in it.
+    let text = string::new_latin1_with(rt, units, |text| {
+        let mut at = 0;
+        for i in 0..done {
+            if i > 0 && gap > 0 {
+                put_text(text, &mut at, sep);
+            }
+            let v = object::array_get(o, i).unwrap_or(UNDEFINED);
+            if is_string(v) {
+                put_text(text, &mut at, v);
+            } else if val(v).is_int32() {
+                put_bytes(text, &mut at, decimal(int32_of(v), &mut [0; 11]));
+            }
+        }
+    });
+    Some((done, text))
+}
+
+/// Copies the Latin-1 string `s` to `text` from `at` on, and moves `at` past it.
+#[inline(always)]
+fn put_text(text: &mut [u8], at: &mut usize, s: u64) {
+    string::with_text(s, |t| match t {
+        string::JsStr::Latin1(b) => put_bytes(text, at, b),
+        string::JsStr::Utf16(_) => unreachable!("a wide text"),
+    });
+}
+
+#[inline(always)]
+fn put_bytes(text: &mut [u8], at: &mut usize, b: &[u8]) {
+    let end = *at + b.len();
+    string::copy_bytes(&mut text[*at..end], b);
+    *at = end;
+}
+
+/// The decimal text of `n` (Number::toString of an int32), at the end of `out`.
+fn decimal(n: i32, out: &mut [u8; 11]) -> &[u8] {
+    let (mut left, mut at) = (n.unsigned_abs(), out.len());
+    loop {
+        at -= 1;
+        out[at] = b'0' + (left % 10) as u8;
+        left /= 10;
+        if left == 0 {
+            break;
+        }
+    }
+    if n < 0 {
+        at -= 1;
+        out[at] = b'-';
+    }
+    &out[at..]
 }
 
 fn concat_or_throw(cx: &mut Cx, a: u64, b: u64) -> JsResult<u64> {

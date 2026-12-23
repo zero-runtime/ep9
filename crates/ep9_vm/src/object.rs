@@ -874,12 +874,18 @@ pub(crate) fn flags_of(o: u64) -> i32 {
 /// a hint: at most [`arr::MAX_LENGTH`] is allocated. GC point.
 pub(crate) fn new_array(rt: &Runtime, capacity: usize) -> u64 {
     let capacity = capacity.min(arr::MAX_LENGTH as usize);
-    let a = new_js_object(rt, kind::ARRAY, rt.root(Root::ArrayPrototype), 0);
+    // GC points: the elements, the shape (when it is not kept), the Array. `e` and `s` live in
+    // Rust locals (CSS).
+    let e = if capacity > 0 {
+        new_elements(rt, capacity).to_value().to_bits()
+    } else {
+        UNDEFINED
+    };
+    let s = crate::abi::ready::of(rt).array_shape(rt, crate::elements::kind::PACKED_INT32);
+    let a = alloc_from_shape(rt, kind::ARRAY, s);
+    // E2: `a` is the newest cell.
+    init(a, obj::ELEMENTS, e);
     init(a, arr::LENGTH, int32_bits(0));
-    if capacity > 0 {
-        let e = new_elements(rt, capacity);
-        wr(&rt.heap, a, obj::ELEMENTS, e.to_value().to_bits());
-    }
     a.to_value().to_bits()
 }
 
@@ -1542,6 +1548,12 @@ pub(crate) fn set_iterator_state(rt: &Runtime, it: u64, iterated: u64, next: u32
     let c = cell(it);
     wr(&rt.heap, c, iter::ITERATED, iterated);
     wr(&rt.heap, c, iter::NEXT, int32_bits(next as i32));
+}
+
+/// Updates the next index of an ITERATOR cell. Not a GC point.
+#[inline(always)]
+pub(crate) fn set_iterator_next(rt: &Runtime, it: u64, next: u32) {
+    wr(&rt.heap, cell(it), iter::NEXT, int32_bits(next as i32));
 }
 
 // ---- generators (GENERATOR cells, [`genf`]) ---------------------------------------------------

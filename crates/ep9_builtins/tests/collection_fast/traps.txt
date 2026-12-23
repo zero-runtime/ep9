@@ -1,0 +1,31 @@
+1 3 true true a+b 1 true true true true true undefined true {"a":1,"b":3} 3 a+b
+get(3 h t a,o) set(4 h t b,3,o) getOwnPropertyDescriptor(2 h t b) defineProperty(3 h t b,o) has(2 h t a) deleteProperty(2 h t zz) ownKeys(1 h t ) getOwnPropertyDescriptor(2 h t a) getOwnPropertyDescriptor(2 h t b) getOwnPropertyDescriptor(2 h t a) defineProperty(3 h t c,o) getPrototypeOf(1 h t ) setPrototypeOf(2 h t o) isExtensible(1 h t ) get(3 h t toString,o) get(3 h t Symbol(Symbol.iterator),o) deleteProperty(2 h t c) get(3 h t toJSON,o) ownKeys(1 h t ) getOwnPropertyDescriptor(2 h t a) getOwnPropertyDescriptor(2 h t b) get(3 h t a,o) get(3 h t b,o) ownKeys(1 h t ) getOwnPropertyDescriptor(2 h t a) get(3 h t a,o) getOwnPropertyDescriptor(2 h t b) get(3 h t b,o) ownKeys(1 h t ) getPrototypeOf(1 h t ) getOwnPropertyDescriptor(2 h t a) getOwnPropertyDescriptor(2 h t b)
+1 3 true true a+b 1 true true true true true undefined true {"a":1,"b":3} 3 a+b
+get(3 h t a,o) set(4 h t b,3,o) getOwnPropertyDescriptor(2 h t b) defineProperty(3 h t b,o) has(2 h t a) deleteProperty(2 h t zz) ownKeys(1 h t ) getOwnPropertyDescriptor(2 h t a) getOwnPropertyDescriptor(2 h t b) getOwnPropertyDescriptor(2 h t a) defineProperty(3 h t c,o) getPrototypeOf(1 h t ) setPrototypeOf(2 h t o) isExtensible(1 h t ) get(3 h t toString,o) get(3 h t Symbol(Symbol.iterator),o) deleteProperty(2 h t c) get(3 h t toJSON,o) ownKeys(1 h t ) getOwnPropertyDescriptor(2 h t a) getOwnPropertyDescriptor(2 h t b) get(3 h t a,o) get(3 h t b,o) ownKeys(1 h t ) getOwnPropertyDescriptor(2 h t a) get(3 h t a,o) getOwnPropertyDescriptor(2 h t b) get(3 h t b,o) ownKeys(1 h t ) getPrototypeOf(1 h t ) getOwnPropertyDescriptor(2 h t a) getOwnPropertyDescriptor(2 h t b)
+1 3 true true a+b 1 true true true true true undefined true {"a":1,"b":3} 3 a+b
+get(3 h t a,o) set(4 h t b,3,o) getOwnPropertyDescriptor(2 h t b) defineProperty(3 h t b,o) has(2 h t a) deleteProperty(2 h t zz) ownKeys(1 h t ) getOwnPropertyDescriptor(2 h t a) getOwnPropertyDescriptor(2 h t b) getOwnPropertyDescriptor(2 h t a) defineProperty(3 h t c,o) getPrototypeOf(1 h t ) setPrototypeOf(2 h t o) isExtensible(1 h t ) get(3 h t toString,o) get(3 h t Symbol(Symbol.iterator),o) deleteProperty(2 h t c) get(3 h t toJSON,o) ownKeys(1 h t ) getOwnPropertyDescriptor(2 h t a) getOwnPropertyDescriptor(2 h t b) get(3 h t a,o) get(3 h t b,o) ownKeys(1 h t ) getOwnPropertyDescriptor(2 h t a) get(3 h t a,o) getOwnPropertyDescriptor(2 h t b) get(3 h t b,o) ownKeys(1 h t ) getPrototypeOf(1 h t ) getOwnPropertyDescriptor(2 h t a) getOwnPropertyDescriptor(2 h t b)
+arrow [object String]arrow x
+sloppy [object String]objectx3
+strict [object String]true,true,3
+bound [object String]bound/first/x
+class TypeError
+method [object String]static
+host [object String]own
+foreign [object String]false,x,1
+generator [object Generator]
+async [object Promise]
+proxy [object String]inner x
+rest [object Number]3
+defaults [object String]z
+thrower Error: get
+deep [object String]deep
+number TypeError
+object TypeError
+nothing [object String]own
+nil [object String]own
+TypeError 1 TypeError TypeError TypeError
+first second 0
+last TypeError
+function,true,2,5 true 2 function,true,3,1|function,true,3,2 false
+RangeError ok
+true
