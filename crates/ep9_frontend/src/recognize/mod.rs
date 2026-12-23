@@ -10,7 +10,7 @@
 //!              skeleton::build: the text with spaces for the skipped bodies (same length)
 //!                          |
 //!                          v
-//!              oxc, oxc_semantic, scope pass (+ the facts, scope/collect.rs inject_facts),
+//!              oxc_parser, scope pass (+ the facts, scope/collect.rs inject_facts),
 //!              lazy unit: function 0 and stubs of the functions outside the skipped bodies
 //! ```
 //!

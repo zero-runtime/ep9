@@ -31,7 +31,6 @@
 //! | class constructor, its range is the class | `(` c `)`; the class can have no constructor |
 //! | arrow function | `(` a `)`, and around it a function, a method or a derived constructor, as in the unit |
 
-use std::cell::Cell;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -47,6 +46,7 @@ use oxc_ast::ast::{
 };
 use oxc_span::SourceType;
 
+use crate::buffers;
 use crate::bytecodegen::lazy_unit::{NOTE_NAMED, NOTE_NOT_ALONE, OneJob, generate_one, read_notes};
 use crate::bytecodegen::regopt::Scratch;
 use crate::bytecodegen::{Job, Parsed};
@@ -59,20 +59,6 @@ use crate::{SourceOpts, Strictness};
 
 /// The most scopes and slots around the function: each compile copies them.
 const MAX_AROUND: usize = 1 << 16;
-
-thread_local! {
-    /// The arena of the last compile on this thread, empty: the next one needs no new memory.
-    static ARENA: Cell<Option<Allocator>> = const { Cell::new(None) };
-}
-/// The largest arena that a thread keeps.
-const ARENA_KEPT: usize = 1 << 20;
-
-thread_local! {
-    /// The buffers of the scope pass, of the last compile on this thread.
-    static ANALYSIS: Cell<Option<scope::ScopeAnalysis>> = const { Cell::new(None) };
-}
-/// The most scopes, bindings and references of an analysis whose buffers a thread keeps.
-const ANALYSIS_KEPT: usize = 1 << 12;
 
 /// Why there is no answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -484,16 +470,14 @@ type Made = Option<(ep9_bytecode::VerifiedUnit, Box<Scratch>)>;
 impl Work {
     /// With a stack limit ([`LimitScope::small`]).
     fn run(self) -> Result<Made, Refused> {
-        let mut arena = ARENA.take().unwrap_or_default();
-        let unit = self.run_in(&arena);
-        if arena.capacity() <= ARENA_KEPT {
-            arena.reset();
-            ARENA.set(Some(arena));
-        }
-        unit
+        buffers::with(self.blank.len(), |arena, kept| self.run_in(arena, kept))
     }
 
-    fn run_in(self, allocator: &Allocator) -> Result<Made, Refused> {
+    fn run_in(
+        self,
+        allocator: &Allocator,
+        kept: &mut scope::ScopeAnalysis,
+    ) -> Result<Made, Refused> {
         let blank = self.blank.as_str();
         let facts = &self.found.facts.inside;
         // The recognizer bounds the height of the AST (R6), far below the caps of the full path.
@@ -521,7 +505,7 @@ impl Work {
         let ids = built.as_ref().map(|b| b.scoping());
         #[cfg(not(any(test, debug_assertions)))]
         let ids = None;
-        let buffers = ANALYSIS.take().unwrap_or_default();
+        let buffers = std::mem::take(kept);
         let analysis = analyze_one(ids, &outer, one, &skipped, buffers).ok_or(Refused::Scopes)?;
         if !skipped.all_taken() {
             return Err(Refused::Scopes);
@@ -548,10 +532,7 @@ impl Work {
             program,
         };
         let made = generate_one(parsed, &analysis, job).map_err(|_| Refused::Code);
-        let size = analysis.scopes().len() + analysis.bindings().len();
-        if size + analysis.references().len() <= ANALYSIS_KEPT {
-            ANALYSIS.set(Some(analysis.cleared()));
-        }
+        *kept = analysis;
         made
     }
 }

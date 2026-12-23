@@ -35,6 +35,11 @@ workspace = true
 name = "exit_after_compile"
 harness = false
 
+# Deep eval texts on the main thread and on small stacks.
+[[test]]
+name = "small_stack"
+harness = false
+
 # H37 A1h items 4 and 5: the HINT-SET join gate and the SP-HintPrecision tables
 # (examples/hint_set.rs; scripts/hint-set-run.sh runs it). An example, not a new workspace
 # member, so Cargo.lock does not change (DL A1H-D6-TOOL-HOME, option (b)). `test = true`:

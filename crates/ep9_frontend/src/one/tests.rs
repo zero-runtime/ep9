@@ -29,6 +29,7 @@ use oxc_ast::ast::{Expression, Program, Statement};
 use oxc_span::SourceType;
 
 use super::{MAX_AROUND, Place, Refused, Used, Work, compile_one, compile_one_or_why};
+use crate::buffers;
 use crate::bytecodegen::lazy_unit::fragment_matches;
 use crate::{CompileOptions, LazyMode, compile_eval, compile_eval_lazy, lazy_unit_matches};
 
@@ -281,6 +282,36 @@ fn small_jobs_on_the_thread_of_the_caller() {
         assert!(compile("function f() { return 1; }").is_some_and(|(_, one)| one.is_ok()));
     };
     here.spawn(run).expect("a thread").join().expect("no panic");
+}
+
+/// A first call leaves its buffers to the next job of its thread.
+#[test]
+fn a_first_call_gives_its_buffers_back() {
+    let job = || {
+        let bounds = ep9_platform::current_thread_stack_bounds().expect("bounds");
+        crate::run_small_jobs_here(bounds.low);
+        let context = EvalContext::default();
+        let options = CompileOptions::default();
+        let text = "function f(a) { return a + b; }";
+        let lazy = compile_eval_lazy(text, &context, options, LazyMode::Force).expect("a unit");
+        let stop = || buffers::with(0, |_, _| std::panic::resume_unwind(Box::new("a test")));
+        assert!(std::panic::catch_unwind(stop).is_err());
+        assert_eq!(buffers::kept_bytes(), None);
+        let request = FunctionRequest {
+            unit: &lazy.unit,
+            function: FunctionId(1),
+            context: &context,
+        };
+        assert!(compile_one(&request).is_some());
+        let (arena, analysis) = buffers::kept_bytes().expect("buffers");
+        assert!(arena > 0 && analysis > 0, "{arena} {analysis}");
+    };
+    let thread = std::thread::Builder::new().stack_size(64 << 20);
+    thread
+        .spawn(job)
+        .expect("a thread")
+        .join()
+        .expect("no panic");
 }
 
 #[test]

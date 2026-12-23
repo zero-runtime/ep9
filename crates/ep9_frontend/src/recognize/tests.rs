@@ -177,6 +177,7 @@ const GOOD: &[&str] = &[
     "(class extends null { constructor() { () => super() } m() { return () => super.m } })",
     "({ m() { return super.m() } , get a() { return super[b] } })",
     "'use strict'; function f() { 'use strict'; }",
+    "'a' + function (b, c) { return b }; 'd'",
     "function f() {} function* g() {} function f() {}",
     "{ let a; { let a } } { const a = 1 }",
     "/* a */ b // c",
@@ -341,6 +342,7 @@ const REFUSED: &[(&str, Reason)] = &[
     ("-a ** 2", Reason::UnaryPower),
     ("typeof a ** 2", Reason::UnaryPower),
     ("function f(a, a) { 'use strict' }", Reason::Parameters),
+    ("'use strict'; 'a' + function (b, b) {}", Reason::Parameters),
     ("function f(a = 1) { 'use strict' }", Reason::Parameters),
     ("function f(a, [a]) {}", Reason::Parameters),
     ("function f(a, a = 1) {}", Reason::Parameters),
@@ -507,6 +509,34 @@ fn the_top_level_has_its_own_rules() {
     refuses("'use strict'; function f(a, a) {}", Reason::Parameters);
     refuses("function f(a, a) { 'use strict' }", Reason::Parameters);
     refuses("(a = 1) => { 'use strict' }", Reason::Parameters);
+}
+
+/// The statement after a `"use strict"` is strict too when it starts with a string: no directive,
+/// but read by the loop that reads the directives.
+#[test]
+fn a_directive_holds_for_a_statement_that_starts_with_a_string() {
+    let repeats = [
+        "'a' + function (b, b) {}",
+        "'a', function (b, b) {}",
+        "'a'.c(function (b, b) {})",
+        "'a' in { m: function (b, b) {} }",
+        "'a' ? () => { function f(b, b) {} } : 1",
+        "'c'; 'a' + function (b, b) {}",
+    ];
+    let block = "'a' + function () { { function f() {} } }";
+    for around in ["#", "function f() { # }", "() => { # }", "({ m() { # } })"] {
+        let body = |text: &str| around.replace('#', text);
+        let strict = |text: &str| body(&format!("'use strict'; {text}"));
+        for text in repeats {
+            refuses(&strict(text), Reason::Parameters);
+            accepts(&body(text));
+        }
+        accepts(&strict(block));
+        refuses(&body(block), Reason::SloppyBlockFunction);
+    }
+    // The code after such a body is sloppy again.
+    accepts("function f() { 'use strict'; 'a' + 1 } function g(b, b) {}");
+    accepts("(() => { 'use strict'; 'a' + 1 }); (function (b, b) {})");
 }
 
 /// The switch of the hosts. (A test that needs it off sets `OFF_HERE`: other tests run beside.)

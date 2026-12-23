@@ -233,6 +233,7 @@ fn early_errors_are_the_same_in_both_entries() {
     let mut bad: Vec<String> = [
         "let a; let a;",
         "'use strict'; with (a) {}",
+        "'use strict'; 's' + function (a, a) {}",
         "/(?<a>)(?<a>)/",
         "a?.b = 1;",
         "break;",

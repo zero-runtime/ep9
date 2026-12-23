@@ -75,15 +75,15 @@ struct Directives {
 impl Parser<'_> {
     pub(super) fn program(&mut self) -> Gram {
         self.lx.next();
-        if self.directives()?.use_strict {
-            self.cx.strict = true;
-        }
+        self.directives()?;
         self.statements(T::End, Place::Top)?;
         let closed = self.names.close_program();
         self.named(closed)
     }
 
-    /// The string statements at the start of a program or a body.
+    /// The string statements at the start of a program or a body. A `"use strict"` makes the code
+    /// strict from the next statement on: that one can start with a string too and hold functions,
+    /// as in `'use strict'; 'a' + function (b, b) {}`.
     fn directives(&mut self) -> Gram<Directives> {
         let mut out = Directives {
             use_strict: false,
@@ -103,6 +103,7 @@ impl Parser<'_> {
                 break;
             }
             out.use_strict |= use_strict;
+            self.cx.strict |= use_strict;
             out.end = self.lx.prev_end;
         }
         Ok(out)
@@ -688,11 +689,8 @@ impl Parser<'_> {
     /// directive: the end of the directives.
     pub(super) fn function_statements(&mut self, simple: bool, repeats: bool) -> Gram<Option<u32>> {
         let directives = self.directives()?;
-        if directives.use_strict {
-            if !simple || repeats {
-                return self.fail(Reason::Parameters);
-            }
-            self.cx.strict = true;
+        if directives.use_strict && (!simple || repeats) {
+            return self.fail(Reason::Parameters);
         }
         self.statements(T::RBrace, Place::Top)?;
         Ok(directives.use_strict.then_some(directives.end))
