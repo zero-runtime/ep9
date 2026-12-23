@@ -1484,23 +1484,23 @@ impl R {
     }
 
     /// [`R::of_operand`] for an output register (`kind::RegOut`: `Star`, the `Mov` target,
-    /// `PushContext`, `ToObject`). aarch64 (M7-P5 Q6 DISPATCH): a branch on the sign
-    /// (`R::from_operand_branch`): `tbnz`, and `sub` on the negative arm only. A local costs 1
-    /// instruction before the store, not 2; a parameter or the receiver costs 2, as before (LLVM
-    /// copies the rest of the handler into the negative arm). `Star`: 6 instructions on the
-    /// local path, not 7. Other targets: [`R::of_operand`].
+    /// `PushContext`, `ToObject`): a branch on the sign (`R::from_operand_branch`). aarch64
+    /// (M7-P5 Q6 DISPATCH): `tbnz`, and `sub` on the negative arm only: 1 instruction before the
+    /// store of a local, not 2. x86-64 (2026-12-23): `test`, `js`, not `lea`, `test`, `cmov`, and
+    /// the store address waits for no select. Other targets: [`R::of_operand`].
     ///
     /// Only the outputs take the branch: a handler writes a parameter rarely, so the branch is
     /// well predicted. Inputs read parameters and the receiver often (`Ldar a0`, a load from
-    /// `this`), and the branch of every register kind made a64 richards about 7% slower in wall
-    /// time (2026-11-10, mac M5 Max, a report) although it ran 1.7% fewer instructions.
+    /// `this`): the branch of every register kind made richards 7% slower in wall time on a64
+    /// (2026-11-10, mac M5 Max, a report) with 1.7% fewer instructions, and 2% to 14% on x86-64
+    /// (2026-12-23, 3 AMD and 3 Intel models).
     #[inline(always)]
     pub fn of_out_operand(v: i32) -> R {
-        #[cfg(target_arch = "aarch64")]
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
         {
             R::from_operand_branch(v)
         }
-        #[cfg(not(target_arch = "aarch64"))]
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
         {
             R::of_operand(v)
         }
@@ -1529,11 +1529,11 @@ impl R {
         R(o - (neg * HEADER) as isize)
     }
 
-    /// The aarch64 form of [`R::of_out_operand`]: `v - HEADER` for a negative `v`, else `v`,
-    /// with the subtraction on its own (cold) arm. It builds on every target for the test; only
-    /// aarch64 has the `asm!` block, which keeps the arm a branch (LLVM does not speculate an
-    /// `asm!` block into a select).
-    #[cfg(any(target_arch = "aarch64", test))]
+    /// The aarch64 and x86-64 form of [`R::of_out_operand`]: `v - HEADER` for a negative `v`,
+    /// else `v`, with the subtraction on its own (cold) arm. It builds on every target for the
+    /// test; only these two have the `asm!` block, which keeps the arm a branch (LLVM does not
+    /// speculate an `asm!` block into a select).
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64", test))]
     #[inline(always)]
     fn from_operand_branch(v: i32) -> R {
         let o = v as isize;
@@ -1541,7 +1541,7 @@ impl R {
             core::hint::cold_path();
             #[allow(unused_mut)]
             let mut n = o;
-            #[cfg(target_arch = "aarch64")]
+            #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
             // SAFETY: an empty block (a comment): no instruction, no memory access, no flag
             // change. `n` comes back as it went in.
             unsafe {
@@ -2462,7 +2462,7 @@ pub(crate) const fn looks_ahead(op: ep9_bytecode::Opcode) -> bool {
 }
 
 /// The dispatch of the threaded handler `$name` looks at the branch after its test
-/// ([`branch_ahead`]) if [`looks_ahead`] holds for it; else nothing.
+/// ([`branch_ahead`]) if [`looks_ahead`] holds for it; else at the `Star` ([`star_ahead_of`]).
 macro_rules! branch_ahead_of {
     (@ahead $name:ident, $tail:tt, $($a:ident),*) => {{
         const _: () = assert!($crate::interp::dsl::looks_ahead(ep9_bytecode::Opcode::$name));
@@ -2504,7 +2504,9 @@ macro_rules! branch_ahead_of {
     ($tail:tt, ToBooleanLogicalNot, $($a:ident),*) => {
         $crate::interp::dsl::branch_ahead_of!(@ahead ToBooleanLogicalNot, $tail, $($a),*)
     };
-    ($tail:tt, $other:ident, $($a:ident),*) => {};
+    ($tail:tt, $other:ident, $($a:ident),*) => {
+        $crate::interp::dsl::star_ahead_of!($tail, $other, $($a),*)
+    };
 }
 pub(crate) use branch_ahead_of;
 
@@ -2600,6 +2602,19 @@ pub(crate) mod ahead {
         pc.wrapping_add(off as usize)
     }
 
+    /// The register of the one-byte `Star` at `pc` (as its own handler decodes it), and the
+    /// instruction after it.
+    ///
+    /// # Safety
+    /// `pc` is a one-byte `Star` of verified code.
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    pub(crate) unsafe fn star(pc: *const u8) -> (super::R, *const u8) {
+        // SAFETY: caller contract: the operand byte follows the opcode.
+        let (len, (dst,)) = unsafe { super::decode!(super::S1, pc; dst: RegOut) };
+        (dst, pc.wrapping_add(len))
+    }
+
     /// `pc`, through an empty `asm!` block, so the arm stays a branch: LLVM makes no select of
     /// an arm with an `asm!` block and does not merge two of them.
     #[inline(always)]
@@ -2622,5 +2637,98 @@ pub(crate) mod ahead {
         {
             pc
         }
+    }
+}
+
+// ---- the `Star` after a value (x86-64) --------------------------------------------------------
+//
+// BytecodeGen puts a `Star` after most of the opcodes that `star_ahead_of` names. Their threaded
+// handlers on x86-64 have the next opcode in a register for the dispatch, so they run such a
+// `Star` themselves:
+//
+// ```text
+// before   Add ──dispatch──> Star ──dispatch──> next
+// now      Add (stores the accumulator too) ──dispatch──> next
+// ```
+//
+// Only x86-64: there a dispatch jump costs more than the compare and the store. On aarch64 the
+// compare is one more instruction in each run with no `Star` after it.
+//
+// The `Star` cannot throw, polls nothing and records nothing, so the state after it is the one
+// that its own handler gives. A break byte in its place is another opcode: its handler runs.
+
+/// The dispatch of the threaded handler `$name` runs the `Star` after it ([`star_ahead`]) if
+/// `$name` is one of these; else nothing. Each of them goes on at the next instruction from its
+/// fast body. A handler that always ends in its cold block gains nothing here.
+///
+/// `GetKeyedProperty` is not in the list (2026-12-23): the geomean of 10 JetStream programs is
+/// the same without it, and it cost a loop where an `Add` follows the load (`s = s + D[i & 1023]`
+/// over doubles) on Zen 3: 0.76 to 0.78 of the old speed with it, 1.07 to 1.09 without it.
+macro_rules! star_ahead_of {
+    ($tail:tt, LdaCurrentContext, $($a:ident),*) => {
+        $crate::interp::dsl::star_ahead!($tail, $($a),*)
+    };
+    ($tail:tt, Add, $($a:ident),*) => {
+        $crate::interp::dsl::star_ahead!($tail, $($a),*)
+    };
+    ($tail:tt, Sub, $($a:ident),*) => {
+        $crate::interp::dsl::star_ahead!($tail, $($a),*)
+    };
+    ($tail:tt, Mul, $($a:ident),*) => {
+        $crate::interp::dsl::star_ahead!($tail, $($a),*)
+    };
+    ($tail:tt, Inc, $($a:ident),*) => {
+        $crate::interp::dsl::star_ahead!($tail, $($a),*)
+    };
+    ($tail:tt, Dec, $($a:ident),*) => {
+        $crate::interp::dsl::star_ahead!($tail, $($a),*)
+    };
+    ($tail:tt, ToNumeric, $($a:ident),*) => {
+        $crate::interp::dsl::star_ahead!($tail, $($a),*)
+    };
+    ($tail:tt, $other:ident, $($a:ident),*) => {};
+}
+pub(crate) use star_ahead_of;
+
+/// x86-64: the whole dispatch of `$next`. If it is a one-byte `Star`, stores the accumulator to
+/// its register and dispatches the instruction after it. A `Star` behind a prefix runs in its own
+/// handler. Other targets: nothing (the caller dispatches `$next`). LLVM lets both arms end in
+/// one dispatch jump; a copy with a jump for each arm was not faster.
+macro_rules! star_ahead {
+    ($tail:tt, $cx:ident, $next:ident, $fp:ident, $acc:ident) => {{
+        #[cfg(target_arch = "x86_64")]
+        {
+            let to = $crate::interp::dsl::dispatch_pc($next);
+            // SAFETY: `to` is an instruction start of verified code or a VM stub.
+            let op = unsafe { *to };
+            if op != ep9_bytecode::Opcode::Star as u8 {
+                let h = $cx.table[op as usize];
+                // SAFETY: the table holds handlers of this expansion; the state is valid.
+                unsafe { $tail h($cx, to, $fp, $acc) }
+            }
+            $crate::interp::dsl::count_t0($cx);
+            #[cfg(test)]
+            $crate::interp::dsl::star_count::STAR_AHEAD.with(|n| n.set(n.get() + 1));
+            // SAFETY: a verified one-byte `Star` at `to`.
+            let (dst, after) = unsafe { $crate::interp::dsl::ahead::star(to) };
+            // SAFETY: `dst` is a register of the frame `$fp`, `after` an instruction start.
+            let mut st = unsafe { St::new($cx, to, $fp, $acc, after) };
+            st.set_reg(dst, $acc);
+            let St { cx, fp, acc, next, .. } = st;
+            let to = $crate::interp::dsl::ahead::apart(next);
+            // SAFETY: as above.
+            let h = cx.table[unsafe { *to } as usize];
+            // SAFETY: as above.
+            unsafe { $tail h(cx, to, fp, acc) }
+        }
+    }};
+}
+pub(crate) use star_ahead;
+
+/// Test builds only: the `Star`s that the dispatch before them ran on this thread.
+#[cfg(test)]
+pub(crate) mod star_count {
+    thread_local! {
+        pub(crate) static STAR_AHEAD: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
     }
 }
