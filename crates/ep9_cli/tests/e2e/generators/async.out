@@ -1,0 +1,46 @@
+f 1 0
+sent b
+f 1 1
+q 0 {"value":0,"done":false}
+f 1 2
+q 1 {"value":1,"done":false}
+g fin
+v 0
+sent undefined
+w {"value":0,"done":false}
+sent 1
+c no
+["t","bang"]
+g end
+fin
+q 2 {"value":"c","done":true}
+q 3 {"done":true}
+q 4 x e
+then
+q 5 {"value":"f","done":true}
+v 1
+sent undefined
+g fin
+w {"value":1,"done":false}
+sent 2
+g fin
+T
+g end
+g end
+done [1,{"b":2},3]
+r g
+r g
+v 8
+w {"value":8,"done":false}
+v 9
+w {"value":9,"done":false}
+w {"done":false}
+TypeError
+{"value":0,"done":false}
+{"done":true}
+g fin
+g end
+{"value":"x","done":true}
+{"done":true}
+deep 101
+sum 71994000

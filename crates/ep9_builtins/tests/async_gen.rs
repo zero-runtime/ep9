@@ -597,3 +597,49 @@ try { AGF('yield', ''); } catch (e) { print('param yield', e.constructor === Syn
         ])
     );
 }
+
+/// A sync generator of another realm (here: this file has the host `createRealm`): `next` and
+/// `throw` of its realm and of this one run the body in the realm of its function, which makes
+/// each result object and each error of the body. A resume from another realm takes the checked
+/// way (`generator::run_direct` runs a body of the current realm only). Expected lines: node
+/// v24.22.1 with `createRealm` = `vm.createContext`.
+#[test]
+fn a_sync_generator_of_another_realm_runs_in_its_realm() {
+    assert_eq!(
+        run_hooked_every(
+            r#"
+var other = createRealm();
+var make = other.Function('return function* (a) { const x = yield { a, G: globalThis }; const y = yield* [x]; try { yield Object; } catch (e) { return [e, typeof y]; } };')();
+var own = function* () {}.prototype.__proto__;
+function run(next, thrower) {
+  var it = make(1), r = next.call(it);
+  print(r.value.a, r.value.G === other, r.constructor === other.Object, r.done);
+  r = next.call(it, 'x'); print(r.value, r.done);
+  r = next.call(it); print(r.value === other.Object, r.value === Object, r.done);
+  r = thrower.call(it, 'E'); print(r.value.join(), r.value.constructor === other.Array, r.done);
+  r = next.call(it); print(r.value, r.done);
+}
+run(make(0).next, make(0).throw);
+run(own.next, own.throw);
+var busy = other.Function('it', 'return function* () { yield 1; it().next(); }')(() => me);
+var me = busy(); own.next.call(me);
+try { me.next(); } catch (e) { print(e.constructor === other.TypeError, e.message); }
+var sum = 0; for (var v of other.Function('return (function* () { for (let i = 0; i < 40; i++) yield i; })()')()) sum += v; print(sum);
+"#
+        ),
+        lines(&[
+            "1 true true false",
+            "x false",
+            "true false false",
+            "E,undefined true true",
+            "undefined true",
+            "1 true true false",
+            "x false",
+            "true false false",
+            "E,undefined true true",
+            "undefined true",
+            "true Generator is already running",
+            "780",
+        ])
+    );
+}
