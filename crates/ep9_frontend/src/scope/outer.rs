@@ -150,6 +150,10 @@ pub(crate) fn analyze_one<'a>(
     if builder.too_deep.is_some() {
         return None;
     }
+    debug_assert!(
+        builder.redeclared("").is_ok(),
+        "the recognizer took a redeclaration"
+    );
     builder.resolve(Some(EvalKind::Indirect));
     builder.allocate();
     let mut analysis = builder.finish();

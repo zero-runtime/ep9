@@ -360,6 +360,12 @@ impl<'a> ObjectNames<'a> {
 struct NamesIn<'a, 'n>(&'n mut HashSet<&'a str, HashKeys>);
 
 impl<'a> Visit<'a> for NamesIn<'a, '_> {
+    /// As in [`ObjectNames`]: a nested function cannot write a register local of this one. A
+    /// skeleton has blanks in its place, and gives the same unit only if no scan looks there.
+    fn visit_function(&mut self, _it: &Function<'a>, _flags: ScopeFlags) {}
+
+    fn visit_arrow_function_expression(&mut self, _it: &ArrowFunctionExpression<'a>) {}
+
     fn visit_binding_identifier(&mut self, it: &oxc_ast::ast::BindingIdentifier<'a>) {
         self.0.insert(it.name.as_str());
     }

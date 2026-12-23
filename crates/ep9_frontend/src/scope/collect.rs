@@ -24,6 +24,7 @@ use oxc_semantic::{ReferenceId, ScopeFlags, Scoping};
 use oxc_span::{GetSpan, Span};
 
 use super::outer::{One, Outer};
+use super::redeclare::Conflicts;
 use super::{
     Binding, BindingId, BindingKind, BindingList, BindingLocation, ClassInfo, ContextReason,
     FunctionId, FunctionInfo, FunctionKind, ImplicitRef, NONE, NameId, Names, Param, PerIteration,
@@ -112,7 +113,7 @@ type OxcScope = Cell<Option<oxc_semantic::ScopeId>>;
 
 pub(super) struct Builder<'a> {
     /// As in [`Builder::new`].
-    ids: Option<&'a Scoping>,
+    pub(super) ids: Option<&'a Scoping>,
     module: bool,
     pub(super) names: Names,
     /// Never iterated (H2). The keys are texts of the source, so the hash is keyed.
@@ -165,7 +166,7 @@ pub(super) struct Builder<'a> {
     cur_scope: ScopeId,
     cur_fn: FunctionId,
     var_scope: ScopeId,
-    strict: bool,
+    pub(super) strict: bool,
     exporting: bool,
     pattern_expressions: bool,
     /// The facts of the blank function bodies of a skeleton text ([`Builder::skipped_body`]).
@@ -178,6 +179,8 @@ pub(super) struct Builder<'a> {
     cap: u32,
     /// Where the walk stopped, and why: true = the layer-1 backstop (StackLimit), false = the cap.
     pub(super) too_deep: Option<(u32, bool)>,
+    /// The declarations of one name that may not stand together (`redeclare.rs`).
+    pub(super) conflicts: Conflicts,
 }
 
 impl<'a> Builder<'a> {
@@ -249,6 +252,7 @@ impl<'a> Builder<'a> {
             depth: 0,
             cap,
             too_deep: None,
+            conflicts: Conflicts::default(),
         };
         // Fixed names first, so their ids do not depend on the source.
         builder.n_this = builder.name("this");
@@ -263,6 +267,7 @@ impl<'a> Builder<'a> {
 
     pub(super) fn collect(&mut self, program: &Program<'a>) {
         self.visit_program(program);
+        self.end_nested_vars();
     }
 
     /// The scopes around one function, all of them of function 0 (`scope/outer.rs`). The walk
@@ -332,6 +337,7 @@ impl<'a> Builder<'a> {
                 self.synthetic(kind, self.cur_scope, class.body.span, false);
             }
         }
+        self.end_nested_vars();
     }
 
     pub(super) fn finish(mut self) -> ScopeAnalysis {
@@ -355,6 +361,19 @@ impl<'a> Builder<'a> {
             synthetic_blocks: self.synthetic_blocks,
             ..ScopeAnalysis::default()
         }
+    }
+
+    /// The id of a name that the walk has met.
+    pub(super) fn name_id(&self, text: &str) -> Option<NameId> {
+        self.name_ids.get(text).copied()
+    }
+
+    /// The names that the text declares, each one with its place.
+    pub(super) fn declared_names(&self) -> impl Iterator<Item = (NameId, u32)> + use<'_, 'a> {
+        let name = |b: BindingId| self.bindings[b.index()].name;
+        self.declared_at
+            .iter()
+            .map(move |&(start, b)| (name(b), start))
     }
 
     pub(super) fn name(&mut self, text: &'a str) -> NameId {
@@ -622,9 +641,11 @@ impl<'a> Builder<'a> {
                         is_static,
                     })
                 }
-                // Other redeclarations are early errors; oxc reports them before this pass.
+                // The other ones are early errors (`redeclare.rs`).
                 _ => None,
             };
+            let place = span.map(ByteSpan::of);
+            self.declared_again(existing, kind, place, merged.is_some());
             if let Some(merged) = merged {
                 self.bindings[existing.index()].kind = merged;
                 self.decls[existing.index()] += 1;
@@ -729,6 +750,9 @@ impl<'a> Builder<'a> {
         match decl {
             Decl::Var { assign } => {
                 let scope = self.var_scope;
+                if self.cur_scope != scope {
+                    self.nested_var(self.cur_scope, name, ByteSpan::of(id.span));
+                }
                 let b = self.declare(scope, name, BindingKind::Var, Some(id.span));
                 self.mark_exported(b, scope);
                 if assign {
@@ -824,6 +848,7 @@ impl<'a> Builder<'a> {
     fn params(&mut self, params: &FormalParameters<'a>, body_span: Span) {
         let f = self.cur_fn;
         let outer_flag = std::mem::replace(&mut self.pattern_expressions, false);
+        let repeats = self.conflicts.parameters.len();
         let mut simple = params.rest.is_none();
         let mut list = Vec::with_capacity(params.items.len() + 1);
         for item in &params.items {
@@ -874,6 +899,9 @@ impl<'a> Builder<'a> {
         // for a long one: `new Function` can get thousands of parameters, and a walk of all later
         // parameters for each one is N * N / 2 steps.
         unbind_repeats(&mut list);
+        let sloppy_function =
+            !self.strict && self.functions[f.index()].kind == FunctionKind::Normal;
+        self.end_parameters(repeats, !simple || !sloppy_function);
         let has_expressions = std::mem::replace(&mut self.pattern_expressions, outer_flag);
         let info = &mut self.functions[f.index()];
         info.params = list;
@@ -911,15 +939,17 @@ impl<'a> Builder<'a> {
             };
             let b = self.declare(scope, name, kind, it.id.as_ref().map(|id| id.span));
             self.mark_exported(b, scope);
-            self.scopes[scope.index()].hoisted_functions.push((b, fid));
-            if kind == BindingKind::BlockFunction
-                && !self.strict
-                && !it.r#async
-                && !it.generator
-                && self.decls[b.index()] == 1
-            {
-                self.fn_extra[self.cur_fn.index()].block_functions.push(b);
+            if kind == BindingKind::BlockFunction {
+                let plain = !it.r#async && !it.generator;
+                if self.decls[b.index()] == 1 {
+                    if plain && !self.strict {
+                        self.fn_extra[self.cur_fn.index()].block_functions.push(b);
+                    }
+                } else if let Some(id) = &it.id {
+                    self.block_function_again(b, ByteSpan::of(id.span), plain);
+                }
             }
+            self.scopes[scope.index()].hoisted_functions.push((b, fid));
         }
         let strict = self.strict
             || it
@@ -1455,7 +1485,9 @@ impl<'a> Visit<'a> for Builder<'a> {
                 }
             }
         }
+        let block = ScopeId::of(self.scopes.len());
         self.visit_block_statement(&it.body);
+        self.end_catch(scope, block);
         self.cur_scope = outer;
     }
 

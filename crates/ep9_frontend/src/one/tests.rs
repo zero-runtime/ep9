@@ -212,8 +212,12 @@ fn too_many_scopes_around_a_function() {
         for (id, meta) in [(0, entry), (1, f)] {
             let mut code = FunctionBuilder::new(meta);
             code.lda_undefined();
-            code.throw();
-            unit.set_function(FunctionId(id), code.finish().expect("a stub"));
+            // Function 0 makes the closure, so it is no stub.
+            match id {
+                0 => code.return_(),
+                _ => code.throw(),
+            };
+            unit.set_function(FunctionId(id), code.finish().expect("code"));
         }
         let unit = unit.finish().expect("a unit");
         let request = FunctionRequest {
@@ -680,6 +684,41 @@ fn every_semantic_error_is_an_error_of_the_eval() {
         }
     }
     assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// Four texts of a random test that stopped a debug check, each one with another cause.
+#[test]
+fn texts_that_stopped_a_debug_check() {
+    // The scan for names that hold an object (`key_once.rs`) looked into the body of a function in
+    // a target. The skeleton has blanks there.
+    all_alone(
+        "'use strict'\nfunction t(){}for(;b=NaN;)for(function(){class NaN{r(){}}}.x of t)var NaN",
+    );
+    // `eval` before the `)` of the wrapper is no direct eval.
+    all_alone("function _(){function _(){}}b?N=>(b)%eval:c");
+    all_alone("function _(){function _(){}}b?N=>eval:c");
+    // The scan for arrow functions guesses that a `/` after `of` starts a regex. It began at the
+    // `(` of the wrapper, so it met the `/`; in the text it begins after it.
+    all_alone("for(;;)try{class a{c(){class b extends(of/=()=>(_)){b(){}}}a(){}}}catch(a){}");
+    // A request for a stub that no closure has: its parent is a stub too.
+    let text = "function _(){function _(){a}}const a=a;function t(){}()=>{return function a(){a}}";
+    all_alone(text);
+    let context = EvalContext::default();
+    let options = CompileOptions::default();
+    let lazy = compile_eval_lazy(text, &context, options, LazyMode::Force).expect(text);
+    let answers = (1..lazy.unit.functions.len()).map(|i| {
+        let request = FunctionRequest {
+            unit: &lazy.unit,
+            function: FunctionId(i as u32),
+            context: &context,
+        };
+        compile_one_or_why(&request).map(drop)
+    });
+    let refused = Err(Refused::Unit);
+    assert_eq!(
+        answers.collect::<Vec<_>>(),
+        [Ok(()), Ok(()), Ok(()), refused]
+    );
 }
 
 /// N1: the facts are of one source object, and each request must name one of its functions.

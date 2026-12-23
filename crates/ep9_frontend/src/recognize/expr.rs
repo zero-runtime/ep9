@@ -29,6 +29,8 @@ const MUST_BE_PATTERN: Ex = 1 << 4;
 const UNARY: Ex = 1 << 5;
 /// Any name, also `eval` and `arguments`: strict code must not `delete` it.
 const REFERENCE: Ex = 1 << 6;
+/// The name `eval`, also in parentheses: a call of it is a direct eval.
+const EVAL_NAME: Ex = 1 << 7;
 
 /// A plain target.
 const TARGET: Ex = NAME | MEMBER;
@@ -357,14 +359,17 @@ impl Parser<'_> {
     }
 
     /// A reference to `eval` or `arguments`: no target, and `eval` is not called. `(eval)(x)` is
-    /// a direct eval too, so no `)` may follow.
+    /// a direct eval too ([`Parser::parentheses`]); `(0, eval)(x)` and `f(eval)` are none.
     #[cold]
     fn eval_or_arguments(&mut self, id: NameId, start: u32) -> Gram<Ex> {
         self.names.found_at(id, start);
-        if id == EVAL && matches!(self.lx.kind, T::LParen | T::RParen) {
+        if id != EVAL {
+            return Ok(REFERENCE);
+        }
+        if self.lx.kind == T::LParen {
             return self.fail(Reason::DirectEval);
         }
-        Ok(REFERENCE)
+        Ok(REFERENCE | EVAL_NAME)
     }
 
     fn primary(&mut self) -> Gram<Ex> {
@@ -397,7 +402,10 @@ impl Parser<'_> {
             e = 0;
         }
         self.expect(T::RParen)?;
-        Ok(e & (TARGET | REFERENCE))
+        if e & EVAL_NAME != 0 && self.lx.kind == T::LParen {
+            return self.fail(Reason::DirectEval);
+        }
+        Ok(e & (TARGET | REFERENCE | EVAL_NAME))
     }
 
     /// The parts of a template literal, holes and all.

@@ -63,7 +63,9 @@ const MAX_AROUND: usize = 1 << 16;
 /// Why there is no answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum Refused {
-    /// The unit is of direct eval code or no eval code, has no source, or the function is no stub.
+    /// The unit is of direct eval code or no eval code, has no source, or the function is no stub
+    /// that a closure can have: the function around it is a stub too, so nothing makes one, and
+    /// the stub has no name and no notes (`bytecodegen/lazy_unit.rs`, L3).
     Unit,
     /// The stub says so ([`NOTE_NOT_ALONE`]).
     NotAlone,
@@ -271,6 +273,10 @@ impl<'r> Place<'r> {
             || request.context.direct
             || unit.header.code_kind != CodeKind::Eval
         {
+            return Err(Refused::Unit);
+        }
+        let parent = f.parent.and_then(|p| unit.functions.get(p.index()));
+        if parent.is_none_or(is_stub) {
             return Err(Refused::Unit);
         }
         let source = unit.source.as_ref().ok_or(Refused::Unit)?;
@@ -500,7 +506,7 @@ impl Work {
             .outer(self.strict, self.declared)
             .ok_or(Refused::Unit)?;
         #[cfg(any(test, debug_assertions))]
-        let built = self.semantic.then(|| semantic(program));
+        let built = self.semantic.then(|| semantic(blank, program));
         #[cfg(any(test, debug_assertions))]
         let ids = built.as_ref().map(|b| b.scoping());
         #[cfg(not(any(test, debug_assertions)))]
@@ -539,11 +545,8 @@ impl Work {
 
 /// F6: no error, and its ids on the nodes.
 #[cfg(any(test, debug_assertions))]
-fn semantic<'a>(program: &'a Program<'a>) -> oxc_semantic::Semantic<'a> {
-    let built = oxc_semantic::SemanticBuilder::new_compiler().build(program);
-    let errors = &built.diagnostics;
-    assert!(!errors.has_errors(), "the recognizer took {errors:?}");
-    built.semantic
+fn semantic<'a>(source: &str, program: &'a Program<'a>) -> oxc_semantic::Semantic<'a> {
+    crate::semantic(source, program).unwrap_or_else(|e| panic!("the recognizer took {e}: {source}"))
 }
 
 /// The function around the stub that an arrow function has its `this` from, and the context for

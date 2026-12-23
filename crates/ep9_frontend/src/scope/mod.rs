@@ -3,7 +3,8 @@
 //! ```text
 //! oxc AST + oxc_semantic (reference ids, scope ids)
 //!   |  collect.rs: one recursive walk (layer-3 depth check at every cycle point)
-//!   v     scopes (preorder), bindings, references, direct-eval sites, function ids (preorder)
+//!   |     scopes (preorder), bindings, references, direct-eval sites, function ids (preorder)
+//!   v     redeclare.rs: two declarations of one name that may not stand together --> Err(Syntax)
 //!   |  resolve.rs: no recursion
 //!   |     1. direct eval: mark scopes, make `this`/`arguments`/... visible to the eval code
 //!   |     2. resolve every reference: Binding (static) | Dynamic (with, sloppy eval) | Global
@@ -50,6 +51,7 @@ use crate::{ByteSpan, CompileError, DepthLayer, FrontEnd, RangeError, recognize:
 
 mod collect;
 pub(crate) mod outer;
+pub(crate) mod redeclare;
 mod resolve;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -992,8 +994,9 @@ pub(crate) enum EvalKind {
 ///
 /// # Errors
 ///
-/// A layer-3 [`RangeError`] if the walk finds nesting above [`crate::AST_CAP`]. Layer 2 has
-/// already checked the same tree, so this is a second guard, not an expected path.
+/// Two declarations of one name that may not stand together (`redeclare.rs`). Or a layer-3
+/// [`RangeError`] if the walk finds nesting above [`crate::AST_CAP`]: layer 2 has already checked
+/// the same tree, so this is a second guard, not an expected path.
 pub(crate) fn analyze(fe: &FrontEnd<'_>) -> Result<ScopeAnalysis, CompileError> {
     analyze_with_cap(fe, crate::AST_CAP)
 }
@@ -1046,6 +1049,38 @@ pub(crate) fn analyze_skeleton<'a>(
     analyze_with(builder, program, source, Some(EvalKind::Indirect))
 }
 
+/// The early errors that only the scope pass finds: two declarations of one name
+/// (`redeclare.rs`). For a caller that needs no analysis.
+///
+/// # Errors
+///
+/// The errors, or as [`analyze`].
+pub(crate) fn check(fe: &FrontEnd<'_>) -> Result<(), CompileError> {
+    let module = fe.opts.goal() == crate::Goal::Module;
+    let ids = Some(fe.semantic.scoping());
+    let buffers = ScopeAnalysis::default();
+    let mut builder = collect::Builder::new(ids, module, crate::AST_CAP, None, buffers);
+    builder.collect(fe.program);
+    builder.stopped(fe.source)?;
+    builder.redeclared(fe.source)
+}
+
+impl collect::Builder<'_> {
+    /// The error of a walk that stopped before the end.
+    fn stopped(&self, source: &str) -> Result<(), RangeError> {
+        let Some((at, stack_limit)) = self.too_deep else {
+            return Ok(());
+        };
+        // Review R2 F1: a stop of the layer-1 backstop is StackLimit, as in layer 2 and
+        // BytecodeGen; a stop at the cap stays the layer-3 RangeError.
+        Err(if stack_limit {
+            RangeError::stack_limit(source, Some(at))
+        } else {
+            RangeError::too_deep(DepthLayer::Pass, source, Some(at))
+        })
+    }
+}
+
 fn analyze_with<'a>(
     mut builder: collect::Builder<'a>,
     program: &Program<'a>,
@@ -1053,16 +1088,8 @@ fn analyze_with<'a>(
     eval: Option<EvalKind>,
 ) -> Result<ScopeAnalysis, CompileError> {
     builder.collect(program);
-    if let Some((at, stack_limit)) = builder.too_deep {
-        // Review R2 F1: a stop of the layer-1 backstop is StackLimit, as in layer 2 and
-        // BytecodeGen; a stop at the cap stays the layer-3 RangeError.
-        let error = if stack_limit {
-            RangeError::stack_limit(source, Some(at))
-        } else {
-            RangeError::too_deep(DepthLayer::Pass, source, Some(at))
-        };
-        return Err(error.into());
-    }
+    builder.stopped(source)?;
+    builder.redeclared(source)?;
     if eval.is_some() {
         // The walk made a Script root (collect.rs `visit_program`); its function 0 keeps
         // FunctionKind::Script.
