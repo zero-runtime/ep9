@@ -295,8 +295,10 @@ fn random_functions() {
     let found = [14_252];
     let mut ends: BTreeMap<String, u32> = BTreeMap::new();
     let (mut bytes, mut insns, mut guards, mut slowest) = (0u64, 0u64, 0u64, 0);
+    let (mut calls, mut taken) = (0, 0);
     for seed in (first..first + count).chain(found) {
         let made = code::function(seed);
+        let inlinees = made.inlinees();
         let f = &made.unit.unit().functions[1];
         let mut rng = Rng(mix(seed ^ 0x5EED));
         let force = !rng.chance(10);
@@ -323,6 +325,7 @@ fn random_functions() {
                 tests,
                 exited: &made.exited,
                 live: live.then_some(&made.live),
+                inlinees: &inlinees,
                 ..request(1, f, &made.facts)
             };
             let end = checked(&req, &|| format!("seed {seed}"));
@@ -331,6 +334,8 @@ fn random_functions() {
                     bytes += u64::from(p.stats.text);
                     insns += ep9_bytecode::Instructions::new(&f.bytecode).count() as u64;
                     guards += u64::from(p.exits);
+                    taken += p.stats.asked.calls;
+                    calls += p.stats.calls;
                     let t = p.stats.times;
                     slowest = slowest.max(t.build + t.pass + t.regalloc + t.lower);
                     "code".to_string()
@@ -357,6 +362,8 @@ fn random_functions() {
         bytes / insns.max(1),
         slowest / 1000,
     );
+    eprintln!("{taken} calls are in the graphs, {calls} are left");
+    assert!(taken > 0);
     // Most functions have code, or the test says nothing.
     let targets = if feed { 4 } else { 1 };
     assert!(u64::from(code) * 10 >= count * targets * if feed { 7 } else { 1 });

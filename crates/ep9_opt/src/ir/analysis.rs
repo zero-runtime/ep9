@@ -265,6 +265,12 @@ impl Analysis {
         self.idom[b.index()].is_some()
     }
 
+    /// The next block above `b` that is on every path to it.
+    pub fn idom(&self, b: BlockId) -> Option<BlockId> {
+        let up = self.idom[b.index()]?;
+        (up != b.index()).then(|| BlockId::at(up))
+    }
+
     /// The loops around `b`: 0 for none.
     pub fn depth(&self, b: BlockId) -> u32 {
         self.loop_of[b.index()].map_or(0, |l| self.loops[l].depth)

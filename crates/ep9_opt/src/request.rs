@@ -155,13 +155,118 @@ impl TestControls {
 /// | I4 | A cell does not move while the code has its address |
 /// | I5 | The rows are what the IC has now. Later changes need no new code: a shape never changes the place, the attributes or the prototype that the row counts on, a field only takes more values than before, and a change on the prototype chain ends the validity cell |
 /// | I6 | A row that does not agree with the case of the fact makes its site generic |
+/// | I7 | The code knows a callee, and the pair of an accessor, by the address of its cell. So the cell is one of `holders`, and rule I2 keeps it alive: no other function can get its address |
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LiveIds {
     /// One row for each live shape of an IC entry, sorted by slot. Two rows can name one case of the
     /// fact: two shapes with equal descriptions.
     pub cases: Vec<LiveCase>,
-    /// The cells that the rows name by index: prototype holders and validity cells.
+    /// The cells that the rows name by index: prototype holders, validity cells, functions and pairs of
+    /// accessors.
     pub holders: Vec<LiveHolder>,
+    /// One row for each call site whose one callee the graph can have in it, sorted by slot.
+    pub calls: Vec<LiveCall>,
+}
+
+/// The one callee of a call site.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LiveCall {
+    /// The feedback slot.
+    pub slot: u32,
+    /// The function: an index of [`LiveIds::holders`].
+    pub callee: u32,
+    /// What it is.
+    pub is: Callee,
+}
+
+/// What a callee is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Callee {
+    /// A function of `Math`. The caller has this from the `BuiltinId` of the function.
+    Math(MathFn),
+    /// A JS function: an index of [`CompileRequest::inlinees`].
+    Body(u32),
+}
+
+/// The functions of `Math` that the graph has nodes for: the closed list of H36.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MathFn {
+    /// `Math.abs`.
+    Abs,
+    /// `Math.ceil`.
+    Ceil,
+    /// `Math.clz32`.
+    Clz32,
+    /// `Math.floor`.
+    Floor,
+    /// `Math.fround`.
+    Fround,
+    /// `Math.imul`.
+    Imul,
+    /// `Math.max`.
+    Max,
+    /// `Math.min`.
+    Min,
+    /// `Math.round`.
+    Round,
+    /// `Math.sign`.
+    Sign,
+    /// `Math.sqrt`.
+    Sqrt,
+    /// `Math.trunc`.
+    Trunc,
+}
+
+impl MathFn {
+    /// Every function, with its name in JS.
+    pub const ALL: [(&'static str, MathFn); 12] = [
+        ("abs", MathFn::Abs),
+        ("ceil", MathFn::Ceil),
+        ("clz32", MathFn::Clz32),
+        ("floor", MathFn::Floor),
+        ("fround", MathFn::Fround),
+        ("imul", MathFn::Imul),
+        ("max", MathFn::Max),
+        ("min", MathFn::Min),
+        ("round", MathFn::Round),
+        ("sign", MathFn::Sign),
+        ("sqrt", MathFn::Sqrt),
+        ("trunc", MathFn::Trunc),
+    ];
+}
+
+/// A JS function whose body can go into the graph in place of its call (`build/leaf.rs` says when).
+///
+/// | Rule | Text |
+/// |---|---|
+/// | L1 | Plain values, as those of the request. They are read during the compile only: the code has no address of the callee's bytecode, constants or feedback. So the caller keeps them alive until the compile ends: the function cell holds its FunctionInfo, which holds the bytecode and the constants, and a compile in another thread has the pin of the function (M-R7) |
+/// | L2 | The cell indices of `live` are those of [`LiveIds::holders`] of the **request**: there is one table for one code. Its own list is not read |
+/// | L3 | The function is of the realm of the request: a global in the body is a global of that realm. The caller gives no other function |
+/// | L4 | `exited` are the slots of the callee's own exits. An exit in the body counts at the call site, never at a slot of the callee |
+#[derive(Clone, Copy, Debug)]
+pub struct Inlinee<'a> {
+    /// The stable function id in its unit: the key of `facts`.
+    pub function: u32,
+    /// The verified bytecode.
+    pub bytecode: &'a [u8],
+    /// The handler table. A function with one is not taken in.
+    pub handlers: &'a [Handler],
+    /// The constant pool.
+    pub constants: &'a [Constant],
+    /// The kind of each feedback slot.
+    pub slot_kinds: &'a [FeedbackSlotKind],
+    /// The local registers.
+    pub register_count: u32,
+    /// The formal parameters, with no receiver.
+    pub parameter_count: u32,
+    /// The `FunctionInfo` flag bits.
+    pub flags: u32,
+    /// The records of its unit.
+    pub facts: &'a FactSnapshot,
+    /// Its feedback slots with a speculation exit, sorted.
+    pub exited: &'a [u32],
+    /// Its rows (rule L2).
+    pub live: &'a LiveIds,
 }
 
 /// One live shape of an IC entry.
@@ -209,6 +314,17 @@ pub enum LiveAccess {
         /// The validity cell.
         valid: Option<u32>,
     },
+    /// A getter or a setter: the field has the pair of the accessor, and the handler of the row is the one of
+    /// a load of that field, also for a store. `chain` is the holder and the validity cell; `None` for a
+    /// property of the receiver itself.
+    Accessor {
+        /// The object on the prototype chain that has the property, and the validity cell.
+        chain: Option<(u32, u32)>,
+        /// The pair.
+        pair: u32,
+        /// The function that the access runs: an index of [`CompileRequest::inlinees`].
+        body: u32,
+    },
     /// The `length` of a string.
     StringLength,
     /// A binding of the global lexical record; `shape_id` is the shape of the record.
@@ -237,6 +353,12 @@ impl LiveIds {
         let from = self.cases.partition_point(|c| c.slot < slot);
         let to = self.cases.partition_point(|c| c.slot <= slot);
         self.cases.get(from..to).unwrap_or(&[])
+    }
+
+    /// The one callee of the call site at `slot`.
+    pub fn call(&self, slot: u32) -> Option<&LiveCall> {
+        let i = self.calls.binary_search_by_key(&slot, |c| c.slot).ok()?;
+        self.calls.get(i)
     }
 }
 
@@ -272,6 +394,8 @@ pub struct CompileRequest<'a> {
     /// The run-local ids; none for unit text. Without them a named load is typed by its IC cell, and
     /// a named store and a global are generic.
     pub live: Option<&'a LiveIds>,
+    /// The functions that the rows of `live` name as callees, getters and setters.
+    pub inlinees: &'a [Inlinee<'a>],
     /// The CPU.
     pub arch: Arch,
     /// The control form.
@@ -481,6 +605,8 @@ facts! {
         flag_async: u32 = "fi_flags::ASYNC",
         /// The flag bit of an async generator.
         flag_async_generator: u32 = "fi_flags::ASYNC_GENERATOR",
+        /// The flag bit of a class constructor: a call of it throws.
+        flag_class_constructor: u32 = "fi_flags::CLASS_CONSTRUCTOR",
     }
 }
 

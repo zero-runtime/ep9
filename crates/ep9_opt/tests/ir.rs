@@ -4,7 +4,9 @@
 mod common;
 
 use common::*;
-use ep9_facts::{ElementsKind, ElementsKindSet, FactSource, ObjectKind, ShapeDesc, ShapeFlags};
+use ep9_facts::{
+    ElementsKind, ElementsKindSet, FactSource, FunctionRef, ObjectKind, ShapeDesc, ShapeFlags,
+};
 use ep9_opt::ir::analysis::{Analysis, Liveness};
 use ep9_opt::ir::verify::{Rule, verify, verify_all};
 use ep9_opt::ir::*;
@@ -68,6 +70,7 @@ fn the_table_of_the_ops() {
     ];
     ops.extend(Int32Op::ALL.map(Op::Int32));
     ops.extend(FloatOp::ALL.map(Op::Float64));
+    ops.extend(FloatFn::ALL.map(Op::Float64Fn));
     ops.extend([Op::Float64Neg, Op::Int32ToFloat64]);
     ops.extend(Cond::ALL.map(Op::CompareInt32));
     ops.extend(Cond::ALL.map(Op::CompareFloat64));
@@ -76,6 +79,9 @@ fn the_table_of_the_ops() {
         Op::IsFalse,
         Op::IsNullish,
         Op::RefEqual,
+        Op::Clz32,
+        Op::Float64ToInt32,
+        Op::CheckIs(3),
         Op::BoolNot,
         Op::Float64ToBool,
         Op::BoxInt32,
@@ -87,9 +93,15 @@ fn the_table_of_the_ops() {
         Op::DoubleElements,
         Op::LoadElement {
             stores: Stores::Both,
+            inside: false,
+        },
+        Op::LoadElement {
+            stores: Stores::Values,
+            inside: true,
         },
         Op::StoreElement {
             stores: Stores::Doubles,
+            inside: false,
         },
         Op::LoadContextSlot { depth: 1, index: 2 },
         Op::Realm(RealmCell::Global),
@@ -215,8 +227,12 @@ fn the_int32_ops_are_those_of_js() {
                 Int32Op::Shl => f64::from(x << (y & 31)),
                 Int32Op::Sar => f64::from(x >> (y & 31)),
                 Int32Op::Shr => f64::from((x as u32) >> (y & 31)),
+                Int32Op::Min => f64::from(x.min(y)),
+                Int32Op::Max => f64::from(x.max(y)),
+                Int32Op::Imul => f64::from(x.wrapping_mul(y)),
+                op => panic!("{op:?} is not a checked form"),
             };
-            for op in Int32Op::ALL {
+            for op in Int32Op::ALL.into_iter().filter(|o| *o == o.checked()) {
                 let value = V.number(want(op));
                 let want = V.is_int32(value).then_some(value as u32 as i32);
                 assert_eq!(op.eval(x, y), want, "{x} {} {y}", op.name());
@@ -274,6 +290,7 @@ fn v3_no_guard_after_the_effect_of_its_instruction() {
         m.guard(
             Op::StoreElement {
                 stores: Stores::Values,
+                inside: false,
             },
             &[arr, i, i],
             f,
@@ -874,6 +891,54 @@ fn v9_a_field_needs_the_check_of_its_object() {
     assert_eq!(rules(&m.g), [Rule::Known]);
 }
 
+/// Each set of ShapeIds is in the graph once, also after a part of the graph went away.
+#[test]
+fn a_set_of_ids_is_there_once() {
+    let mut m = Make::new(0, 0);
+    let g = &mut m.g;
+    let (one, nine) = (g.add_ids(&[1]), g.add_ids(&[9]));
+    let mark = g.mark(BlockId(0));
+    let five = g.add_ids(&[5]);
+    g.undo(&mark);
+    assert_eq!(g.add_ids(&[0]), five, "the place is free again");
+    for (set, ids) in [(one, 1), (nine, 9), (five, 0)] {
+        assert_eq!(g.add_ids(&[ids]), set);
+        assert_eq!(g.ids_of(set), [ids]);
+    }
+    let (some, same) = (g.add_ids(&[3, 1, 3]), g.add_ids(&[1, 3]));
+    assert_eq!((some, g.ids_of(some)), (same, &[1, 3][..]));
+}
+
+/// A body has no step, no check of the IC cell and no word of the frame. Its guards are those of the call.
+#[test]
+fn v10_the_nodes_of_a_body() {
+    let make = |body: bool, op: Op| {
+        let (mut m, [p, q], f) = two_objects();
+        let ids = m.g.add_ids(&[0x80]);
+        let c = m.guard(Op::CheckShapes(ids), &[p], f);
+        m.at(4);
+        let f = m.state(None, &[(a(0), c), (a(1), q)]);
+        let v = if op.safepoint() == Safepoint::None {
+            m.op(op, &[])
+        } else {
+            m.safe(op, &[], f)
+        };
+        m.at(8).op(Op::Return, &[v]);
+        if body {
+            m.g.bodies.push((4, FunctionRef::Builtin(0)));
+        }
+        m.g
+    };
+    for op in [
+        Op::CallAny,
+        Op::FrameWord(FrameWord::NewTarget),
+        Op::UnitConst(0),
+    ] {
+        good(&make(false, op));
+        assert_eq!(rules(&make(true, op)), [Rule::Body], "{op:?}");
+    }
+}
+
 /// An added field needs the exact shape, changes it, and its shape is one that an object can lose.
 #[test]
 fn v9_an_added_field() {
@@ -1019,7 +1084,14 @@ fn what_each_write_keeps() {
         ),
         (Op::AddField { from, to, at, next }, q, "yn y y yyn nnn"),
         // An array can be a prototype, and it can get another shape.
-        (Op::StoreElement { stores }, q, "yy y n yyy nnn"),
+        (
+            Op::StoreElement {
+                stores,
+                inside: false,
+            },
+            q,
+            "yy y n yyy nnn",
+        ),
         (Op::Step { entry, writes }, q, "nn n n nnn nnn"),
         (Op::CallAny, q, "nn n n nnn nnn"),
     ];

@@ -7,10 +7,11 @@
 //!  checks      CheckInt32 CheckNumber CheckBool CheckNotHole                guard   -
 //!              TruncateInt32 TruncateFloat64                                guard   -
 //!              CheckShape CheckArray CheckShapes CheckValid                 guard   reads
-//!              CheckString CheckTag                                         guard   -
-//!  int32       Int32(And Or Xor Shl Sar)                                    -       -
+//!              CheckString CheckTag CheckIs Float64ToInt32                  guard   -
+//!  int32       Int32(And Or Xor Shl Sar Min Max Imul) Clz32                 -       -
 //!              Int32(Add Sub Mul Div Mod Shr)                               guard   -
-//!  double      Float64(Add Sub Mul Div) Float64Neg Int32ToFloat64           -       -
+//!  double      Float64(Add Sub Mul Div Min Max) Float64Neg Int32ToFloat64   -       -
+//!              Float64Fn(Sqrt Abs Floor Ceil Trunc Round Fround Sign)       -       -
 //!  compare     CompareInt32 CompareFloat64 IsTrue IsFalse IsNullish         -       -
 //!              RefEqual BoolNot Float64ToBool
 //!  box         BoxInt32 BoxFloat64 BoxBool                                  -       -
@@ -66,11 +67,31 @@ pub enum Int32Op {
     Mod,
     /// `>>>` by the low 5 bits. Leaves when the result is no int32.
     Shr,
+    /// `Math.min`.
+    Min,
+    /// `Math.max`.
+    Max,
+    /// `Math.imul`: the low 32 bits of the product.
+    Imul,
+    /// [`Int32Op::Add`] whose inputs can not give another result than an int32 (rule V12 of `verify`).
+    AddIn,
+    /// [`Int32Op::Sub`] of that kind.
+    SubIn,
+    /// [`Int32Op::Mul`] of that kind: it does not leave. A -0 is 0: there is none, or no use can tell.
+    MulIn,
+    /// A product that is an int32 and leaves for -0.
+    MulZero,
+    /// A product that leaves for a result that is no int32. A -0 is 0, and no use can tell.
+    MulWide,
+    /// [`Int32Op::Mod`] of a value that is not negative by one that is not 0.
+    ModIn,
+    /// [`Int32Op::Shr`] whose result has no sign bit.
+    ShrIn,
 }
 
 impl Int32Op {
     /// Every operation.
-    pub const ALL: [Int32Op; 11] = [
+    pub const ALL: [Int32Op; 21] = [
         Int32Op::And,
         Int32Op::Or,
         Int32Op::Xor,
@@ -82,20 +103,73 @@ impl Int32Op {
         Int32Op::Div,
         Int32Op::Mod,
         Int32Op::Shr,
+        Int32Op::Min,
+        Int32Op::Max,
+        Int32Op::Imul,
+        Int32Op::AddIn,
+        Int32Op::SubIn,
+        Int32Op::MulIn,
+        Int32Op::MulZero,
+        Int32Op::MulWide,
+        Int32Op::ModIn,
+        Int32Op::ShrIn,
     ];
 
-    /// True if the result is an int32 for any inputs: the op needs no guard.
+    /// The operation with every check: another name for one of the last seven.
+    pub const fn checked(self) -> Int32Op {
+        match self {
+            Int32Op::AddIn => Int32Op::Add,
+            Int32Op::SubIn => Int32Op::Sub,
+            Int32Op::MulIn | Int32Op::MulZero | Int32Op::MulWide => Int32Op::Mul,
+            Int32Op::ModIn => Int32Op::Mod,
+            Int32Op::ShrIn => Int32Op::Shr,
+            op => op,
+        }
+    }
+
+    /// The operation with no check, if it has such a form.
+    pub const fn free(self) -> Int32Op {
+        match self.checked() {
+            Int32Op::Add => Int32Op::AddIn,
+            Int32Op::Sub => Int32Op::SubIn,
+            Int32Op::Mul => Int32Op::MulIn,
+            Int32Op::Mod => Int32Op::ModIn,
+            Int32Op::Shr => Int32Op::ShrIn,
+            op => op,
+        }
+    }
+
+    /// True if the op needs no guard: the result is an int32 for any inputs, or for those that it has.
     pub const fn proven(self) -> bool {
         matches!(
             self,
-            Int32Op::And | Int32Op::Or | Int32Op::Xor | Int32Op::Shl | Int32Op::Sar
+            Int32Op::And
+                | Int32Op::Or
+                | Int32Op::Xor
+                | Int32Op::Shl
+                | Int32Op::Sar
+                | Int32Op::Min
+                | Int32Op::Max
+                | Int32Op::Imul
+                | Int32Op::AddIn
+                | Int32Op::SubIn
+                | Int32Op::MulIn
+                | Int32Op::ModIn
+                | Int32Op::ShrIn
         )
     }
 
     /// The result; `None` when the op leaves. This is the meaning of the op: the machine code and
-    /// the evaluator follow it.
+    /// the evaluator follow it. `None` for a [`Int32Op::proven`] op, or for a [`Int32Op::MulZero`] with a
+    /// product that is no int32: the graph is wrong, and the code gives a wrong number.
     pub const fn eval(self, a: i32, b: i32) -> Option<i32> {
         match self {
+            Int32Op::MulIn | Int32Op::MulWide => a.checked_mul(b),
+            Int32Op::AddIn
+            | Int32Op::SubIn
+            | Int32Op::MulZero
+            | Int32Op::ModIn
+            | Int32Op::ShrIn => self.checked().eval(a, b),
             Int32Op::And => Some(a & b),
             Int32Op::Or => Some(a | b),
             Int32Op::Xor => Some(a ^ b),
@@ -124,6 +198,9 @@ impl Int32Op {
                     Some(r as i32)
                 }
             }
+            Int32Op::Min => Some(if a < b { a } else { b }),
+            Int32Op::Max => Some(if a > b { a } else { b }),
+            Int32Op::Imul => Some(a.wrapping_mul(b)),
         }
     }
 
@@ -141,6 +218,16 @@ impl Int32Op {
             Int32Op::Div => "Div",
             Int32Op::Mod => "Mod",
             Int32Op::Shr => "Shr",
+            Int32Op::Min => "Min",
+            Int32Op::Max => "Max",
+            Int32Op::Imul => "Imul",
+            Int32Op::AddIn => "AddIn",
+            Int32Op::SubIn => "SubIn",
+            Int32Op::MulIn => "MulIn",
+            Int32Op::MulZero => "MulZero",
+            Int32Op::MulWide => "MulWide",
+            Int32Op::ModIn => "ModIn",
+            Int32Op::ShrIn => "ShrIn",
         }
     }
 }
@@ -157,11 +244,22 @@ pub enum FloatOp {
     Mul,
     /// `/`.
     Div,
+    /// `Math.min`: a NaN if one of the two is a NaN; -0 is below 0.
+    Min,
+    /// `Math.max`: a NaN if one of the two is a NaN; 0 is above -0.
+    Max,
 }
 
 impl FloatOp {
     /// Every operation.
-    pub const ALL: [FloatOp; 4] = [FloatOp::Add, FloatOp::Sub, FloatOp::Mul, FloatOp::Div];
+    pub const ALL: [FloatOp; 6] = [
+        FloatOp::Add,
+        FloatOp::Sub,
+        FloatOp::Mul,
+        FloatOp::Div,
+        FloatOp::Min,
+        FloatOp::Max,
+    ];
 
     /// The result.
     pub fn eval(self, a: f64, b: f64) -> f64 {
@@ -170,6 +268,24 @@ impl FloatOp {
             FloatOp::Sub => a - b,
             FloatOp::Mul => a * b,
             FloatOp::Div => a / b,
+            // `a + b` is a NaN if one is. Two equal numbers differ only as 0 and -0.
+            FloatOp::Min | FloatOp::Max if a.is_nan() || b.is_nan() => a + b,
+            FloatOp::Min if a == b => f64::from_bits(a.to_bits() | b.to_bits()),
+            FloatOp::Max if a == b => f64::from_bits(a.to_bits() & b.to_bits()),
+            FloatOp::Min => {
+                if a < b {
+                    a
+                } else {
+                    b
+                }
+            }
+            FloatOp::Max => {
+                if a > b {
+                    a
+                } else {
+                    b
+                }
+            }
         }
     }
 
@@ -180,6 +296,78 @@ impl FloatOp {
             FloatOp::Sub => "Sub",
             FloatOp::Mul => "Mul",
             FloatOp::Div => "Div",
+            FloatOp::Min => "Min",
+            FloatOp::Max => "Max",
+        }
+    }
+}
+
+/// A function of one double: the functions of `Math` that need no call (H36). The result has the bits of
+/// the function that T0 calls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FloatFn {
+    /// `Math.sqrt`.
+    Sqrt,
+    /// `Math.abs`.
+    Abs,
+    /// `Math.floor`: -0 stays.
+    Floor,
+    /// `Math.ceil`: -0 for a number between -1 and 0.
+    Ceil,
+    /// `Math.trunc`: -0 for a number between -1 and 0.
+    Trunc,
+    /// `Math.round`: a half goes up; -0 for -0.5 to -0.
+    Round,
+    /// `Math.fround`.
+    Fround,
+    /// `Math.sign`: 0, -0 and a NaN stay.
+    Sign,
+}
+
+impl FloatFn {
+    /// Every function.
+    pub const ALL: [FloatFn; 8] = [
+        FloatFn::Sqrt,
+        FloatFn::Abs,
+        FloatFn::Floor,
+        FloatFn::Ceil,
+        FloatFn::Trunc,
+        FloatFn::Round,
+        FloatFn::Fround,
+        FloatFn::Sign,
+    ];
+
+    /// The result.
+    pub fn eval(self, a: f64) -> f64 {
+        match self {
+            FloatFn::Sqrt => a.sqrt(),
+            FloatFn::Abs => a.abs(),
+            FloatFn::Floor => a.floor(),
+            FloatFn::Ceil => a.ceil(),
+            FloatFn::Trunc => a.trunc(),
+            // The integer above, or the one below it if that is nearer. `up - 0.5` is exact, or it is
+            // rounded to a number that is not above `a`: from 2^52 on `up` is `a`.
+            FloatFn::Round => {
+                let up = a.ceil();
+                if up - 0.5 > a { up - 1.0 } else { up }
+            }
+            FloatFn::Fround => f64::from(a as f32),
+            FloatFn::Sign if a == 0.0 || a.is_nan() => a,
+            FloatFn::Sign => 1f64.copysign(a),
+        }
+    }
+
+    /// The name in a printed graph.
+    pub const fn name(self) -> &'static str {
+        match self {
+            FloatFn::Sqrt => "Sqrt",
+            FloatFn::Abs => "Abs",
+            FloatFn::Floor => "Floor",
+            FloatFn::Ceil => "Ceil",
+            FloatFn::Trunc => "Trunc",
+            FloatFn::Round => "Round",
+            FloatFn::Fround => "Fround",
+            FloatFn::Sign => "Sign",
         }
     }
 }
@@ -389,7 +577,7 @@ pub enum RealmCell {
 }
 
 /// The place of a field, as a byte offset.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum FieldAt {
     /// In the object.
     Inside(u32),
@@ -539,10 +727,18 @@ pub enum Op {
     CheckString,
     /// The Value is a number (`true`), or is no number (`false`). It stays a Value.
     CheckTag(bool),
+    /// The Value is the live cell of this index of [`LiveIds::holders`](crate::request::LiveIds::holders):
+    /// a function, or the pair of an accessor.
+    CheckIs(u32),
+    /// The int32 that is this double. Leaves on a fraction, on -0, on a NaN and on a number that is no
+    /// int32.
+    Float64ToInt32,
 
     // ---- int32 ----
     /// An int32 operation.
     Int32(Int32Op),
+    /// `Math.clz32`: the zeros above the highest bit that is set; 32 for 0.
+    Clz32,
 
     // ---- double ----
     /// A double operation.
@@ -551,6 +747,8 @@ pub enum Op {
     Float64Neg,
     /// The double of an int32.
     Int32ToFloat64,
+    /// A function of a double.
+    Float64Fn(FloatFn),
 
     // ---- compare ----
     /// Two int32 values.
@@ -601,6 +799,8 @@ pub enum Op {
     LoadElement {
         /// The forms of the elements cell.
         stores: Stores,
+        /// The index is below `length` and not negative, so there is no test of it (rule V13 of `verify`).
+        inside: bool,
     },
     /// `array[index] = value`, inputs `array, index, value` and a [`Op::DoubleElements`] or not. It
     /// leaves as [`Op::LoadElement`] does: only an element that is there takes the store. A value
@@ -609,6 +809,8 @@ pub enum Op {
     StoreElement {
         /// The forms of the elements cell.
         stores: Stores,
+        /// The index is below `length` and not negative, so there is no test of it (rule V13 of `verify`).
+        inside: bool,
     },
     /// Slot `index` of the context `depth` steps out from the input. Leaves when a cell on the way
     /// is no context or has no such slot. The slot may hold the hole.
@@ -729,8 +931,12 @@ impl Op {
             | Op::CheckShapes(_)
             | Op::CheckString
             | Op::CheckTag(_)
+            | Op::CheckIs(_)
+            | Op::Float64ToInt32
+            | Op::Clz32
             | Op::Float64Neg
             | Op::Int32ToFloat64
+            | Op::Float64Fn(_)
             | Op::IsTrue
             | Op::IsFalse
             | Op::IsNullish
@@ -767,12 +973,14 @@ impl Op {
         match self {
             Op::Phi => Takes::Same,
             Op::TruncateFloat64
+            | Op::Float64ToInt32
             | Op::Float64(_)
             | Op::Float64Neg
+            | Op::Float64Fn(_)
             | Op::CompareFloat64(_)
             | Op::Float64ToBool
             | Op::BoxFloat64 => Takes::Is(Repr::Float64),
-            Op::Int32(_) | Op::Int32ToFloat64 | Op::CompareInt32(_) | Op::BoxInt32 => {
+            Op::Int32(_) | Op::Clz32 | Op::Int32ToFloat64 | Op::CompareInt32(_) | Op::BoxInt32 => {
                 Takes::Is(Repr::Int32)
             }
             Op::BoolNot | Op::BoxBool | Op::Branch => Takes::Is(Repr::Bool),
@@ -812,6 +1020,7 @@ impl Op {
             | Op::CheckValid { .. }
             | Op::CheckString
             | Op::CheckTag(_)
+            | Op::CheckIs(_)
             | Op::LoadCases(_)
             | Op::BoxInt32
             | Op::BoxFloat64
@@ -827,13 +1036,16 @@ impl Op {
             | Op::CheckInt32
             | Op::TruncateInt32
             | Op::TruncateFloat64
+            | Op::Float64ToInt32
             | Op::Int32(_)
+            | Op::Clz32
             | Op::ArrayLength
             | Op::StringLength => Repr::Int32,
             Op::ConstFloat64(_)
             | Op::CheckNumber
             | Op::Float64(_)
             | Op::Float64Neg
+            | Op::Float64Fn(_)
             | Op::Int32ToFloat64 => Repr::Float64,
             Op::CheckBool
             | Op::CompareInt32(_)
@@ -880,7 +1092,9 @@ impl Op {
             | Op::CheckInt32
             | Op::TruncateInt32
             | Op::TruncateFloat64
+            | Op::Float64ToInt32
             | Op::Int32(_)
+            | Op::Clz32
             | Op::BoxInt32
             | Op::ArrayLength
             | Op::StringLength => Ty::INT32,
@@ -888,6 +1102,7 @@ impl Op {
             | Op::CheckNumber
             | Op::Float64(_)
             | Op::Float64Neg
+            | Op::Float64Fn(_)
             | Op::Int32ToFloat64
             | Op::BoxFloat64 => Ty::NUMBER,
             Op::CheckBool
@@ -912,9 +1127,10 @@ impl Op {
             Op::CheckString => first.intersect(Ty::STRING),
             Op::CheckTag(true) => first.intersect(Ty::NUMBER),
             Op::CheckTag(false) => first.without(Ty::NUMBER),
+            Op::CheckIs(_) => first.intersect(Ty::CELL),
             Op::CheckArray { .. } => first.intersect(Ty::ARRAY),
             Op::DoubleElements => Ty::OTHER,
-            Op::LoadElement { stores } => {
+            Op::LoadElement { stores, .. } => {
                 if repr as u8 == Repr::Float64 as u8 || *stores == Stores::Doubles {
                     Ty::NUMBER
                 } else {
@@ -947,8 +1163,10 @@ impl Op {
             | Op::StringLength
             | Op::TruncateInt32
             | Op::TruncateFloat64
+            | Op::Clz32
             | Op::Float64(_)
             | Op::Float64Neg
+            | Op::Float64Fn(_)
             | Op::Int32ToFloat64
             | Op::CompareInt32(_)
             | Op::CompareFloat64(_)
@@ -979,6 +1197,8 @@ impl Op {
             | Op::CheckValid { .. }
             | Op::CheckString
             | Op::CheckTag(_)
+            | Op::CheckIs(_)
+            | Op::Float64ToInt32
             | Op::LoadElement { .. }
             | Op::StoreElement { .. }
             | Op::LoadContextSlot { .. }
@@ -1093,6 +1313,8 @@ impl Op {
                 | Op::CheckShapes(_)
                 | Op::CheckString
                 | Op::CheckTag(_)
+                | Op::CheckIs(_)
+                | Op::Float64ToInt32
                 | Op::Int32ToFloat64
                 | Op::BoxInt32
                 | Op::BoxFloat64
@@ -1125,8 +1347,12 @@ impl Op {
             Op::CheckString => "CheckString",
             Op::CheckTag(true) => "CheckIsNumber",
             Op::CheckTag(false) => "CheckNoNumber",
+            Op::CheckIs(_) => "CheckIs",
+            Op::Float64ToInt32 => "Float64ToInt32",
             Op::Int32(_) => "Int32",
+            Op::Clz32 => "Clz32",
             Op::Float64(_) => "Float64",
+            Op::Float64Fn(_) => "Float64",
             Op::Float64Neg => "Float64Neg",
             Op::Int32ToFloat64 => "Int32ToFloat64",
             Op::CompareInt32(_) => "CompareInt32",
@@ -1216,12 +1442,15 @@ impl fmt::Display for OpText {
             }
             Op::Int32(o) => write!(f, "{name}{}", o.name()),
             Op::Float64(o) => write!(f, "{name}{}", o.name()),
+            Op::Float64Fn(o) => write!(f, "{name}{}", o.name()),
+            Op::CheckIs(i) => write!(f, "{name}(h{i})"),
             Op::CompareInt32(c) | Op::CompareFloat64(c) => write!(f, "{name}{}", c.name()),
             Op::LoadField { offset } | Op::LoadSlotsField { offset } => {
                 write!(f, "{name}(+{offset})")
             }
-            Op::LoadElement { stores } | Op::StoreElement { stores } => {
-                write!(f, "{name}({})", stores.name())
+            Op::LoadElement { stores, inside } | Op::StoreElement { stores, inside } => {
+                let inside = if inside { ", inside" } else { "" };
+                write!(f, "{name}({}{inside})", stores.name())
             }
             Op::LoadContextSlot { depth, index } => write!(f, "{name}(^{depth}, {index})"),
             Op::Step { entry, writes } => {

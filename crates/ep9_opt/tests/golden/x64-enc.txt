@@ -64,3 +64,14 @@ f7 d8
 44 3a 58 04
 45 3a 3c 24
 3a 84 cd 80 00 00 00
+f2 0f 51 c1
+f2 44 0f 51 c3
+66 41 0f 54 d7
+66 45 0f 56 fe
+f2 44 0f 5d f8
+f2 41 0f 5f c9
+f2 4d 0f 2a fb
+f2 44 0f 5a fa
+f3 41 0f 5a d7
+4d 0f bd db
+48 0f bd c1

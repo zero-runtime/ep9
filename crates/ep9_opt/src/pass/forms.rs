@@ -2,11 +2,14 @@
 //! form or goes away.
 //!
 //! ```text
+//!  insert_blocks       the blocks of a body go to the place of its call
 //!  drop_empty_blocks   the blocks that no edge reached
 //!  drop_phis           p = Phi(v, p) ───────────────> v
 //!  fold                CheckInt32 (BoxInt32 x) ─────> x        a check that cannot fail
 //!                      CheckNumber (i : int32) ─────> Int32ToFloat64 i
 //!                      TruncateInt32 (d : float64) ─> TruncateFloat64 d
+//!                      CheckInt32 (d : float64) ────> Float64ToInt32 d
+//!                      Floor (Int32ToFloat64 i) ────> Int32ToFloat64 i
 //!                      Branch (BoolNot c) ──────────> Branch c, with the edges changed over
 //!  convert             an input of another form than the op takes ─> a box or an Int32ToFloat64 above
 //!                      the use ; for a phi at the end of the predecessor
@@ -19,11 +22,10 @@
 //! | F3 | A change of form is made once in a block and used again below |
 //! | F4 | `Branch c` for `Branch (BoolNot c)`, and `c` for `BoolNot (BoolNot c)`, read `c` further down than before. It has no home at a JS call (rule V5), so this needs a place with no call between ([`no_call_since`]) |
 
-use std::collections::HashMap;
-use std::collections::hash_map::DefaultHasher;
-use std::hash::BuildHasherDefault;
+use core::ops::Range;
 
-use crate::ir::{BlockId, Graph, Ins, JsValue, NodeId, Op, Repr, Rule, Takes, Ty};
+use crate::ir::hash::Table;
+use crate::ir::{Block, BlockId, FloatFn, Graph, Ins, JsValue, NodeId, Op, Repr, Rule, Takes, Ty};
 use crate::request::Refusal;
 
 use super::repr;
@@ -99,6 +101,51 @@ pub fn drop_empty_blocks(g: &mut Graph) {
         count += usize::from(!b.nodes.is_empty());
     }
     g.blocks.retain(|b| !b.nodes.is_empty());
+    for (i, block) in g.blocks.iter_mut().enumerate() {
+        for e in block.preds.iter_mut().chain(&mut block.succs) {
+            *e = new[e.index()];
+        }
+        for &n in &block.nodes {
+            g.nodes[n.index()].block = BlockId::at(i);
+        }
+    }
+}
+
+/// Gives new blocks their place: those of each range come right after the block with it. A block has at most
+/// one range, and a range comes after a block that was there before it.
+pub fn insert_blocks(g: &mut Graph, after: &[(BlockId, Range<u32>)]) {
+    let Some(first) = after.first().map(|a| a.1.start) else {
+        return;
+    };
+    let mut ranges: Vec<Option<Range<u32>>> = vec![None; g.blocks.len()];
+    for (b, range) in after {
+        ranges[b.index()] = Some(range.clone());
+    }
+    let mut order: Vec<u32> = Vec::with_capacity(g.blocks.len());
+    let mut open: Vec<Range<u32>> = vec![Range {
+        start: 0,
+        end: first,
+    }];
+    while let Some(range) = open.last_mut() {
+        let Some(b) = range.next() else {
+            open.pop();
+            continue;
+        };
+        order.push(b);
+        open.extend(ranges[b as usize].take());
+    }
+    let mut new = vec![BlockId(0); g.blocks.len()];
+    for (i, &b) in order.iter().enumerate() {
+        new[b as usize] = BlockId::at(i);
+    }
+    let mut old: Vec<Option<Block>> = core::mem::take(&mut g.blocks)
+        .into_iter()
+        .map(Some)
+        .collect();
+    g.blocks = order
+        .iter()
+        .filter_map(|&b| old[b as usize].take())
+        .collect();
     for (i, block) in g.blocks.iter_mut().enumerate() {
         for e in block.preds.iter_mut().chain(&mut block.succs) {
             *e = new[e.index()];
@@ -271,7 +318,11 @@ fn simpler(g: &Graph, n: NodeId, near: &dyn Fn(&Graph, NodeId, NodeId) -> bool) 
     let is = Some(Fold::Is(x));
     let op = |op: Op, ins: &[NodeId]| Some(Fold::Op(op, ins.to_vec()));
     match node.op {
-        Op::CheckInt32 | Op::TruncateInt32 | Op::TruncateFloat64 | Op::CheckNumber
+        Op::CheckInt32
+        | Op::TruncateInt32
+        | Op::TruncateFloat64
+        | Op::Float64ToInt32
+        | Op::CheckNumber
             if matches!(
                 from.op,
                 Op::Const(_) | Op::ConstInt32(_) | Op::ConstFloat64(_)
@@ -283,12 +334,26 @@ fn simpler(g: &Graph, n: NodeId, near: &dyn Fn(&Graph, NodeId, NodeId) -> bool) 
                 _ => op(Op::ConstInt32(int()? as u32 as i32), &[]),
             }
         }
-        Op::CheckInt32 | Op::TruncateInt32 | Op::TruncateFloat64 => match from.repr {
-            Repr::Int32 => is,
-            Repr::Float64 if from.op == Op::Int32ToFloat64 => Some(Fold::Is(*from.ins.first()?)),
-            Repr::Float64 if node.op == Op::TruncateInt32 => op(Op::TruncateFloat64, &[x]),
-            _ => None,
-        },
+        Op::CheckInt32 | Op::TruncateInt32 | Op::TruncateFloat64 | Op::Float64ToInt32 => {
+            match (from.repr, node.op) {
+                (Repr::Int32, _) => is,
+                (Repr::Float64, _) if from.op == Op::Int32ToFloat64 => {
+                    Some(Fold::Is(*from.ins.first()?))
+                }
+                (Repr::Float64, Op::TruncateInt32) => op(Op::TruncateFloat64, &[x]),
+                (Repr::Float64, Op::CheckInt32) => op(Op::Float64ToInt32, &[x]),
+                _ => None,
+            }
+        }
+        // An int32 is its own integer.
+        Op::Float64Fn(FloatFn::Floor | FloatFn::Ceil | FloatFn::Trunc | FloatFn::Round)
+            if from.op == Op::Int32ToFloat64 =>
+        {
+            is
+        }
+        Op::Float64Fn(f) if g.const_value(x).is_some() => {
+            op(Op::ConstFloat64(f.eval(number()?).to_bits()), &[])
+        }
         Op::CheckNumber => match from.repr {
             Repr::Float64 => is,
             Repr::Int32 => op(Op::Int32ToFloat64, &[x]),
@@ -317,7 +382,7 @@ fn simpler(g: &Graph, n: NodeId, near: &dyn Fn(&Graph, NodeId, NodeId) -> bool) 
 }
 
 /// The changes of form that are made, by value and form.
-type Made = HashMap<(NodeId, Repr), NodeId, BuildHasherDefault<DefaultHasher>>;
+type Made = Table<(NodeId, Repr), NodeId>;
 
 /// Gives each input the form that its op takes (rules F2 and F3). It needs the types of the booleans.
 pub fn convert(g: &mut Graph) -> Result<(), Refusal> {

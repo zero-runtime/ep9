@@ -25,7 +25,7 @@ pub mod x64;
 
 use ep9_masm::{Arch, Assembler, CodeDesc, EmitError, Label};
 
-use crate::ir::{Cond, FloatOp, Int32Op, Op, Repr};
+use crate::ir::{Cond, FloatFn, FloatOp, Int32Op, Op, Repr};
 use crate::product::UnwindRow;
 
 /// A general register, by its number in the instruction set. The number is also its word in the dump
@@ -239,8 +239,8 @@ fn bool_base(v: &ValueBits) -> MachResult<u32> {
 /// | stream | `new` `asm` `finish` `offset` `new_label` `bind` `jmp` `brk` |
 /// | moves | `mov` `fmov` `swap` `fswap` `imm64` `imm32` `fimm` `bits_to_f64` `f64_to_bits` |
 /// | memory | `load64` `store64` `load32` `load8` `fload` `fstore` `store_imm` `store32_imm` `copy` `load_ic` `untag_native` `load_data` `heap_const` |
-/// | int32 | `int32` |
-/// | double | `float64` `fneg` `int32_to_f64` `truncate_f64` |
+/// | int32 | `int32` `clz32` |
+/// | double | `float64` `fneg` `float_fn` `int32_to_f64` `truncate_f64` `f64_to_int32` |
 /// | checks | `check_int32` `check_number` `check_bool` `check_cell` `truncate_number` |
 /// | compare | `br_int32` `set_int32` `br_f64` `br_nan` `set_f64` `br_eq64` `set_eq64` `br_bool` `not_bool` `set_truthy_f64` `br_is_int32` `br_index` `br_byte` `br_byte_above` `br_not_in_mask` `br_none32` `br_number` |
 /// | box | `box_int32` `box_f64` `box_bool` `store_boxed` `load_unboxed` |
@@ -331,18 +331,24 @@ pub trait Mach {
     /// `dst = a op b` with the meaning of [`Int32Op::eval`]: to `leave` where that gives `None`.
     /// `leave` is `None` if and only if the op is proven. x86-64: the registers of [`Needs`].
     fn int32(&mut self, op: Int32Op, dst: Gp, a: Gp, b: Src, leave: Option<Label>) -> MachResult;
+    /// `dst` = the zeros above the highest bit of the int32 `a` that is set; 32 for 0.
+    fn clz32(&mut self, dst: Gp, a: Gp) -> MachResult;
 
     // ---- double ----
 
-    /// `dst = a op b`: one IEEE operation, never a fused one.
+    /// `dst = a op b` with the meaning of [`FloatOp::eval`]: one IEEE operation, never a fused one.
     fn float64(&mut self, op: FloatOp, dst: Fp, a: Fp, b: Fp) -> MachResult;
     /// `dst` = `a` with the other sign, also for 0 and NaN.
     fn fneg(&mut self, dst: Fp, a: Fp) -> MachResult;
+    /// `dst` = the function `f` of `a`, with the meaning of [`FloatFn::eval`]. No call (H36).
+    fn float_fn(&mut self, f: FloatFn, dst: Fp, a: Fp) -> MachResult;
     /// `dst` = the double of the int32 `src`.
     fn int32_to_f64(&mut self, dst: Fp, src: Gp) -> MachResult;
     /// `dst` = ToInt32 of `src`. To `leave` for a NaN, an infinity, and an integer part that is not
     /// above -2^63 and below 2^63.
     fn truncate_f64(&mut self, dst: Gp, src: Fp, leave: Label) -> MachResult;
+    /// `dst` = the int32 that is `src`. To `leave` for a fraction, for -0, for a NaN and out of the range.
+    fn f64_to_int32(&mut self, dst: Gp, src: Fp, leave: Label) -> MachResult;
 
     // ---- checks ----
 

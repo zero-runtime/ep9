@@ -17,6 +17,7 @@
 //! | E3 | A store tests the element first: only an element that is there takes a store (it is no hole). Every test comes before the write |
 //! | E4 | A cell of Values may belong to an array of an int32 kind. A value that is no int32 then goes through `step1`, which changes the kind. So the code reads the kind of the array, not only the cell |
 //! | E5 | A cell of Values that takes a cell needs the barrier. A number, a boolean and `undefined` need none |
+//! | E7 | An op that is `inside` has no test by the length. The full test still compares with the capacity: that the capacity is not below the length is known only below a [`DoubleElements`](crate::ir::Op::DoubleElements) that gave a cell |
 //! | E6 | A cell of doubles gets one NaN only, so no store makes a hole by chance |
 
 use ep9_facts::{ElementsKind, ElementsKindSet};
@@ -150,16 +151,27 @@ impl<M: Mach> Lower<'_, M> {
 
     // ---- elements ----
 
-    /// `cell` = the elements cell of the array `a`, with `i` in its bounds. It changes `t`.
-    fn bounds(&mut self, a: Gp, i: Gp, cell: Gp, t: Gp, exit: Label) -> Result<(), Refusal> {
+    /// `cell` = the elements cell of the array of the op `n`, with the index in its bounds. It changes `t`.
+    fn bounds(&mut self, n: NodeId, cell: Gp, t: Gp) -> Result<(), Refusal> {
+        let (a, i, exit) = (self.gp(n, 0)?, self.gp(n, 1)?, self.exit(n)?);
         let e = self.l.array;
-        self.m.load32(t, near(a, e.length)?)?;
-        self.m.br_index(i, t, exit)?;
+        if !self.is_inside(n) {
+            self.m.load32(t, near(a, e.length)?)?;
+            self.m.br_index(i, t, exit)?;
+        }
         self.m.load64(cell, near(a, e.elements)?)?;
         let undefined = Src64::Imm(self.l.values.undefined);
         self.m.br_eq64(cell, undefined, true, exit)?;
         self.m.load32(t, near(cell, e.capacity)?)?;
         Ok(self.m.br_index(i, t, exit)?)
+    }
+
+    /// The index of the element op `n` needs no test by the length (rule E7).
+    fn is_inside(&self, n: NodeId) -> bool {
+        matches!(
+            self.g.node(n).op,
+            Op::LoadElement { inside: true, .. } | Op::StoreElement { inside: true, .. }
+        )
     }
 
     /// The element `i` of the cell `cell`.
@@ -179,8 +191,10 @@ impl<M: Mach> Lower<'_, M> {
         let (exit, (t, _)) = (self.exit(n)?, self.temps(n)?);
         let full = self.arm(Arm::Full { n, back });
         self.m.br_eq64(cell, Src64::Imm(0), true, full)?;
-        self.m.load32(t, near(a, self.l.array.length)?)?;
-        self.m.br_index(index, t, exit)?;
+        if !self.is_inside(n) {
+            self.m.load32(t, near(a, self.l.array.length)?)?;
+            self.m.br_index(index, t, exit)?;
+        }
         self.item(cell, index)
     }
 
@@ -196,13 +210,13 @@ impl<M: Mach> Lower<'_, M> {
     }
 
     fn load_full(&mut self, n: NodeId) -> Result<(), Refusal> {
-        let Op::LoadElement { stores } = self.g.node(n).op else {
+        let Op::LoadElement { stores, .. } = self.g.node(n).op else {
             return Err(Refusal::Emit);
         };
-        let (a, i, exit) = (self.gp(n, 0)?, self.gp(n, 1)?, self.exit(n)?);
+        let (i, exit) = (self.gp(n, 1)?, self.exit(n)?);
         let (cell, t) = self.temps(n)?;
         let e = self.l.array;
-        self.bounds(a, i, cell, t, exit)?;
+        self.bounds(n, cell, t)?;
         let kind = near(cell, self.l.object.kind)?;
         let from = self.item(cell, i)?;
         match stores {
@@ -281,13 +295,13 @@ impl<M: Mach> Lower<'_, M> {
 
     /// The full test of the store `n` and its write; `done` is the way back of the slow arm.
     fn store_full(&mut self, n: NodeId, done: Label) -> Result<(), Refusal> {
-        let Op::StoreElement { stores } = self.g.node(n).op else {
+        let Op::StoreElement { stores, .. } = self.g.node(n).op else {
             return Err(Refusal::Emit);
         };
-        let (a, i, exit) = (self.gp(n, 0)?, self.gp(n, 1)?, self.exit(n)?);
+        let (i, exit) = (self.gp(n, 1)?, self.exit(n)?);
         let (cell, t) = self.temps(n)?;
         let e = self.l.array;
-        self.bounds(a, i, cell, t, exit)?;
+        self.bounds(n, cell, t)?;
         let kind = near(cell, self.l.object.kind)?;
         let to = self.item(cell, i)?;
         match stores {

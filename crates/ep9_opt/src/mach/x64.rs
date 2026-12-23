@@ -31,7 +31,7 @@ use super::{
     Bits, Fp, Gp, Mach, MachError, MachResult, Machine, Needs, Out, Place, RtArg, Src, Src64,
     ValueBits, bool_base,
 };
-use crate::ir::{Cond, FloatOp, Int32Op, Op, Repr};
+use crate::ir::{Cond, FloatFn, FloatOp, Int32Op, Op, Repr};
 use crate::product::{UnwindReg, UnwindRow};
 
 /// `rax`.
@@ -80,7 +80,7 @@ pub static MACHINE: Machine = Machine {
 /// A shift by a register takes its count in `cl`; a division takes `eax` and `edx`.
 fn needs(op: &Op) -> Needs {
     match op {
-        Op::Int32(Int32Op::Shl | Int32Op::Sar | Int32Op::Shr) => Needs {
+        Op::Int32(Int32Op::Shl | Int32Op::Sar | Int32Op::Shr | Int32Op::ShrIn) => Needs {
             fixed: Some((1, RCX)),
             ..Needs::NONE
         },
@@ -90,7 +90,7 @@ fn needs(op: &Op) -> Needs {
             out: Out::Fixed(RAX),
             ..Needs::NONE
         },
-        Op::Int32(Int32Op::Mod) => Needs {
+        Op::Int32(Int32Op::Mod | Int32Op::ModIn) => Needs {
             fixed: Some((0, RAX)),
             clobbers: &[RAX, RDX],
             out: Out::Fixed(RDX),
@@ -106,7 +106,7 @@ fn needs(op: &Op) -> Needs {
             gp_temps: 2,
             ..Needs::NONE
         },
-        Op::CheckValid { .. } | Op::LoadCases(_) => Needs {
+        Op::CheckValid { .. } | Op::CheckIs(_) | Op::LoadCases(_) => Needs {
             gp_temps: 1,
             ..Needs::NONE
         },
@@ -365,6 +365,71 @@ impl X64 {
         self.bind(done)
     }
 
+    /// xmm15 = the integer below, above or at the side of 0 of `a`, for any double, with the sign of `a`:
+    /// `roundsd` is SSE4.1, which is not in the baseline of this CPU, and a call of `floor` is no
+    /// instruction (H36). It changes xmm14 and r11.
+    ///
+    /// The conversion to 64 bits and back is exact: an integer part has at most 53 bits. A number of 2^63
+    /// or more is an integer, and so is what an infinity and a NaN give: themselves.
+    fn integral(&mut self, f: FloatFn, a: Fp) -> MachResult {
+        let (near, done) = (self.new_label(), self.new_label());
+        self.fcopy(X15, a)?;
+        self.op(n::cvttsd2si_r64(G11, a))?;
+        // -2^63 is the answer for a NaN and out of the range; no other number has the O flag here.
+        self.put(e::cmp_ri(R11, 1));
+        self.j(Flag::O, done)?;
+        self.op(n::xorpd(X15, X15))?;
+        self.op(n::cvtsi2sd_r64(X15, G11))?;
+        match f {
+            FloatFn::Floor => {
+                self.ucomisd(a, X15)?;
+                self.j(Flag::Ae, near)?;
+                self.fimm(X14, (-1f64).to_bits())?;
+                self.put(e::addsd(d(X15)?, d(X14)?));
+            }
+            FloatFn::Ceil => {
+                self.ucomisd(X15, a)?;
+                self.j(Flag::Ae, near)?;
+                self.fimm(X14, 1f64.to_bits())?;
+                self.put(e::addsd(d(X15)?, d(X14)?));
+            }
+            _ => {}
+        }
+        self.bind(near)?;
+        // A 0 has the sign of `a`; any other result has it already.
+        self.put(e::movq_rx(R11, d(a)?));
+        self.put_r(e::shr_ri(R11, 63))?;
+        self.put_r(e::shl_ri(R11, 63))?;
+        self.put(e::movq_xr(d(X14)?, R11));
+        self.op(n::orpd(X15, X14))?;
+        self.bind(done)
+    }
+
+    /// `dst` = the larger or the smaller one of two doubles, as `Math.max` and `Math.min`: `maxsd` and
+    /// `minsd` give the second input for two zeros and for a NaN.
+    fn extreme(&mut self, max: bool, dst: Fp, a: Fp, b: Fp) -> MachResult {
+        let (pick, nan, done) = (self.new_label(), self.new_label(), self.new_label());
+        self.fcopy(X15, a)?;
+        self.ucomisd(X15, b)?;
+        self.j(Flag::Ne, pick)?;
+        self.j(Flag::P, nan)?;
+        // Two equal numbers: they differ only as 0 and -0.
+        let zeros = if max { n::andpd } else { n::orpd };
+        self.op(zeros(X15, b))?;
+        self.jmp(done)?;
+        self.bind(nan)?;
+        self.put(e::addsd(d(X15)?, d(b)?));
+        self.jmp(done)?;
+        self.bind(pick)?;
+        self.op(if max {
+            n::maxsd(X15, b)
+        } else {
+            n::minsd(X15, b)
+        })?;
+        self.bind(done)?;
+        self.fcopy(dst, X15)
+    }
+
     /// `dst` = one of the two inputs of an operation that commutes; it gives the other one.
     fn commute(&mut self, dst: Gp, a: Gp, b: Gp) -> MachResult<Gp> {
         if dst == b {
@@ -374,7 +439,13 @@ impl X64 {
         Ok(b)
     }
 
-    fn mul(&mut self, dst: Gp, a: Gp, b: Src, leave: Label) -> MachResult {
+    /// A product with the checks that `op` has.
+    fn mul(&mut self, op: Int32Op, dst: Gp, a: Gp, b: Src, leave: Label) -> MachResult {
+        let zero = op != Int32Op::MulWide;
+        if op != Int32Op::MulZero && (!zero || matches!(b, Src::Imm(1..))) {
+            self.int32(Int32Op::Imul, dst, a, b, None)?;
+            return self.j(Flag::O, leave);
+        }
         match b {
             Src::Reg(b) => {
                 let ok = self.new_label();
@@ -383,7 +454,9 @@ impl X64 {
                 self.op(n::or_r32(G11, b))?;
                 let by = self.commute(dst, a, b)?;
                 self.put(e::imul_r32(x(dst)?, x(by)?));
-                self.j(Flag::O, leave)?;
+                if op == Int32Op::Mul {
+                    self.j(Flag::O, leave)?;
+                }
                 self.put(e::test_r32(x(dst)?, x(dst)?));
                 self.j(Flag::Ne, ok)?;
                 self.put(e::test_r32(R11, R11));
@@ -397,7 +470,9 @@ impl X64 {
             }
             Src::Imm(i) => {
                 self.op(n::imul_r32_ri(dst, a, i))?;
-                self.j(Flag::O, leave)?;
+                if op == Int32Op::Mul {
+                    self.j(Flag::O, leave)?;
+                }
                 if i < 0 {
                     self.put(e::test_r32(x(dst)?, x(dst)?));
                     self.j(Flag::E, leave)?;
@@ -857,17 +932,91 @@ impl Mach for X64 {
                 }
                 self.j(Flag::O, leave?)
             }
-            (Int32Op::Mul, _) => self.mul(dst, a, b, leave?),
+            (Int32Op::Min | Int32Op::Max, _) => {
+                let by = match b {
+                    Src::Reg(b) => self.commute(dst, a, b)?,
+                    Src::Imm(i) => {
+                        self.mov32(dst, a)?;
+                        self.imm32(G11, i)?;
+                        G11
+                    }
+                };
+                self.cmp32(dst, Src::Reg(by))?;
+                let other = if op == Int32Op::Min { Flag::G } else { Flag::L };
+                self.op(n::cmovcc(other, dst, by))
+            }
+            (Int32Op::Imul, Src::Reg(b)) => {
+                let by = self.commute(dst, a, b)?;
+                self.put(e::imul_r32(x(dst)?, x(by)?));
+                Ok(())
+            }
+            (Int32Op::Imul, Src::Imm(i)) => self.op(n::imul_r32_ri(dst, a, i)),
+            (Int32Op::Mul | Int32Op::MulWide | Int32Op::MulZero, _) => {
+                self.mul(op, dst, a, b, leave?)
+            }
+            (Int32Op::MulIn, _) => self.int32(Int32Op::Imul, dst, a, b, None),
+            (Int32Op::AddIn, Src::Reg(b)) => {
+                let by = self.commute(dst, a, b)?;
+                self.put(e::add_r32(x(dst)?, x(by)?));
+                Ok(())
+            }
+            (Int32Op::AddIn, Src::Imm(i)) => {
+                self.mov32(dst, a)?;
+                self.put(e::add_r32_ri(x(dst)?, i));
+                Ok(())
+            }
+            (Int32Op::SubIn, Src::Reg(b)) if dst == b && dst != a => {
+                self.put(e::mov_r32(R11, x(a)?));
+                self.put(e::sub_r32(R11, x(b)?));
+                self.put(e::mov_r32(x(dst)?, R11));
+                Ok(())
+            }
+            (Int32Op::SubIn, _) => {
+                self.mov32(dst, a)?;
+                match b {
+                    Src::Reg(b) => self.put(e::sub_r32(x(dst)?, x(b)?)),
+                    Src::Imm(i) => self.op(n::sub_r32_ri(dst, i))?,
+                }
+                Ok(())
+            }
+            (Int32Op::ShrIn, _) => self.shift(dst, a, b, n::shr_cl, e::shr_r32_ri),
+            // Of a value that is not negative.
+            (Int32Op::ModIn, Src::Imm(i)) if (i as u32).is_power_of_two() && i > 1 => {
+                self.int32(Int32Op::And, dst, a, Src::Imm(i - 1), None)
+            }
+            (Int32Op::ModIn, _) if dst == RDX && a == RAX => {
+                let by = match b {
+                    Src::Reg(b) => b,
+                    Src::Imm(i) => {
+                        self.put(e::mov_r32_imm(R11, i as u32));
+                        G11
+                    }
+                };
+                self.op(Ok(n::cdq()))?;
+                self.op(n::idiv_r32(by))
+            }
             (Int32Op::Div, _) if dst == RAX && a == RAX => self.div(b, leave?),
             (Int32Op::Mod, _) if dst == RDX && a == RAX => self.rem(b, leave?),
-            (Int32Op::Div | Int32Op::Mod, _) => Err(MachError::Range),
+            (Int32Op::Div | Int32Op::Mod | Int32Op::ModIn, _) => Err(MachError::Range),
         }
+    }
+
+    fn clz32(&mut self, dst: Gp, a: Gp) -> MachResult {
+        // The highest bit of 2a + 1 has the number 32 - clz(a), also for 0.
+        self.put(e::mov_r32(R11, x(a)?));
+        self.put(e::add(R11, R11));
+        self.put(e::or_ri(R11, 1));
+        self.op(n::bsr_r64(G11, G11))?;
+        self.imm32(dst, 32)?;
+        self.put(e::sub_r32(x(dst)?, R11));
+        Ok(())
     }
 
     // ---- double ----
 
     fn float64(&mut self, op: FloatOp, dst: Fp, a: Fp, b: Fp) -> MachResult {
         let form = match op {
+            FloatOp::Min | FloatOp::Max => return self.extreme(op == FloatOp::Max, dst, a, b),
             FloatOp::Add => e::addsd,
             FloatOp::Sub => e::subsd,
             FloatOp::Mul => e::mulsd,
@@ -893,6 +1042,45 @@ impl Mach for X64 {
         self.op(n::xorpd(dst, X15))
     }
 
+    fn float_fn(&mut self, f: FloatFn, dst: Fp, a: Fp) -> MachResult {
+        let done = self.new_label();
+        match f {
+            FloatFn::Sqrt => return self.op(n::sqrtsd(dst, a)),
+            FloatFn::Abs => {
+                self.fimm(X15, !(1 << 63))?;
+                self.fcopy(dst, a)?;
+                return self.op(n::andpd(dst, X15));
+            }
+            FloatFn::Fround => {
+                self.op(n::cvtsd2ss(X15, a))?;
+                return self.op(n::cvtss2sd(dst, X15));
+            }
+            FloatFn::Floor | FloatFn::Ceil | FloatFn::Trunc => self.integral(f, a)?,
+            FloatFn::Round => {
+                self.integral(FloatFn::Ceil, a)?;
+                self.fimm(X14, (-0.5f64).to_bits())?;
+                self.put(e::addsd(d(X14)?, d(X15)?));
+                self.ucomisd(X14, a)?;
+                // Not above `a`, or a NaN.
+                self.j(Flag::Be, done)?;
+                self.fimm(X14, (-1f64).to_bits())?;
+                self.put(e::addsd(d(X15)?, d(X14)?));
+            }
+            FloatFn::Sign => {
+                self.fcopy(X15, a)?;
+                self.fimm(X14, 0)?;
+                self.ucomisd(a, X14)?;
+                // 0 and a NaN are their own sign. The constants keep the flags.
+                self.j(Flag::E, done)?;
+                self.fimm(X15, 1f64.to_bits())?;
+                self.j(Flag::A, done)?;
+                self.fimm(X15, (-1f64).to_bits())?;
+            }
+        }
+        self.bind(done)?;
+        self.fcopy(dst, X15)
+    }
+
     fn int32_to_f64(&mut self, dst: Fp, src: Gp) -> MachResult {
         self.convert_int32(dst, src)
     }
@@ -904,6 +1092,23 @@ impl Mach for X64 {
         self.j(Flag::O, leave)?;
         self.put(e::mov_r32(x(dst)?, R11));
         Ok(())
+    }
+
+    fn f64_to_int32(&mut self, dst: Gp, src: Fp, leave: Label) -> MachResult {
+        let ok = self.new_label();
+        self.put(e::cvttsd2si(R11, d(src)?));
+        self.convert_int32(X15, G11)?;
+        self.ucomisd(src, X15)?;
+        self.j(Flag::P, leave)?;
+        self.j(Flag::Ne, leave)?;
+        self.put(e::test_r32(R11, R11));
+        self.j(Flag::Ne, ok)?;
+        // -0 is no int32.
+        self.put(e::movq_rx(R11, d(src)?));
+        self.put(e::test(R11, R11));
+        self.j(Flag::Ne, leave)?;
+        self.bind(ok)?;
+        self.mov32(dst, G11)
     }
 
     // ---- checks ----

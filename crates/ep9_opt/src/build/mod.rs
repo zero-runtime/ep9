@@ -20,7 +20,7 @@
 //! | `prop.rs` | the named loads, `SetNamedProperty`, `DefineNamedOwnProperty` | with live ids: at most 4 shapes; a field, a prototype field, a missing property, an added field, the `length` of a string |
 //! | `global.rs` | `LdaGlobal`, its form for `typeof`, `StaGlobal` | with live ids: 1 binding |
 //! | `ctx.rs` | the context slot loads, `ThrowReferenceErrorIfHole` | depth at most 2 |
-//! | `call.rs` | the calls of `call_any`, the leaves | - |
+//! | `call.rs` | the calls of `call_any`, the leaves | with live ids: 1 callee, a function of `Math` or a small one |
 //! | `step.rs` | all others, and every instruction with no typed form | - |
 //!
 //! | File | Holds |
@@ -29,6 +29,7 @@
 //! | `memo.rs` | the nodes that can be used again |
 //! | `flow.rs` | blocks, edges, merges, loops |
 //! | `learn.rs` | the forms of the loop phis, for a second round |
+//! | `leaf.rs` | the body of a small function in place of its call |
 //!
 //! | Rule | Text |
 //! |---|---|
@@ -49,6 +50,7 @@ pub mod env;
 pub mod field;
 pub mod flow;
 pub mod global;
+pub mod leaf;
 pub mod learn;
 pub mod memo;
 pub mod num;
@@ -95,6 +97,12 @@ pub struct Builder<'a> {
     flow: Flow,
     /// What round 1 said about the loop phis.
     hints: &'a [Hint],
+    /// The call that the builder builds a body for; `None` for the function of the request.
+    body: Option<leaf::Body>,
+    /// The blocks of the bodies (rule W6 of `flow.rs`).
+    after: Vec<leaf::After>,
+    /// The bodies so far (rule T10 of `leaf.rs`).
+    work: leaf::Work,
 }
 
 /// What a family file did with an instruction.
@@ -223,12 +231,16 @@ pub const fn family(op: Opcode) -> Family {
 impl<'a> Builder<'a> {
     /// The instruction with its operands.
     pub fn insn(&self) -> Result<Instruction<'a>, Refusal> {
-        crate::cfg::decode(self.req, self.bc())
+        crate::cfg::decode(self.req, self.cfg.insns[self.at].offset)
     }
 
-    /// The offset of the instruction.
+    /// The offset of the instruction that the nodes are for: in a body it is that of the call (rule T2 of
+    /// `leaf.rs`).
     pub fn bc(&self) -> u32 {
-        self.cfg.insns[self.at].offset
+        match &self.body {
+            Some(body) => body.bc,
+            None => self.cfg.insns[self.at].offset,
+        }
     }
 
     /// The fact of the feedback slot `slot`, with the guard that a check on it has (rule B3).
@@ -249,12 +261,15 @@ impl<'a> Builder<'a> {
             return None;
         }
         let fact = facts.get(self.req.function, slot)?;
+        // Rule T9 of `leaf.rs`.
+        let slot = self.body.as_ref().map_or(slot, |b| b.slot);
         Some((fact, Guard::deopt(source, Some(slot))))
     }
 
     /// The guard of a check that no feedback is behind; `None` when the policy is not to leave.
     pub fn no_fact(&self) -> Option<Guard> {
-        (self.req.guards.runtime == Policy::Deopt).then(|| Guard::deopt(FactSource::Runtime, None))
+        let slot = self.body.as_ref().map(|b| b.slot);
+        (self.req.guards.runtime == Policy::Deopt).then(|| Guard::deopt(FactSource::Runtime, slot))
     }
 
     /// The state before the instruction: made once (rule B1).
@@ -399,6 +414,9 @@ impl<'a> Builder<'a> {
         if let Some(i) = self.known_int32(v) {
             return Ok(i);
         }
+        if self.g.node(v).repr == Repr::Float64 {
+            return self.check(Op::Float64ToInt32, &[v], guard);
+        }
         let v = self.tagged(v);
         self.check(Op::CheckInt32, &[v], guard)
     }
@@ -513,6 +531,7 @@ impl Builder<'_> {
         }
         match x.fallback {
             Fallback::Call | Fallback::Leave => call::build(self),
+            _ if self.body.is_some() => Err(Refusal::Bytecode(self.bc())),
             _ => step::build(self),
         }
         .map(|_| ())
@@ -586,10 +605,18 @@ impl Builder<'_> {
             }
             _ => {
                 let v = self.acc()?;
+                self.ended = true;
+                if let Some(body) = &mut self.body {
+                    body.ends.push(leaf::End {
+                        block: self.block,
+                        value: v,
+                        memo: self.memo.clone(),
+                    });
+                    return Ok(Done::Typed);
+                }
                 let v = self.tagged(v);
                 let bc = self.bc();
                 self.g.push(self.block, bc, Op::Return, &[v]);
-                self.ended = true;
             }
         }
         Ok(Done::Typed)

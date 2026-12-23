@@ -26,10 +26,30 @@ Int32Mul | int32 | true | None | false | false | false
 Int32Div | int32 | true | None | false | false | false
 Int32Mod | int32 | true | None | false | false | false
 Int32Shr | int32 | true | None | false | false | false
+Int32Min | int32 | false | None | false | true | true
+Int32Max | int32 | false | None | false | true | true
+Int32Imul | int32 | false | None | false | true | true
+Int32AddIn | int32 | false | None | false | true | true
+Int32SubIn | int32 | false | None | false | true | true
+Int32MulIn | int32 | false | None | false | true | true
+Int32MulZero | int32 | true | None | false | false | false
+Int32MulWide | int32 | true | None | false | false | false
+Int32ModIn | int32 | false | None | false | true | true
+Int32ShrIn | int32 | false | None | false | true | true
 Float64Add | float64 | false | None | false | true | true
 Float64Sub | float64 | false | None | false | true | true
 Float64Mul | float64 | false | None | false | true | true
 Float64Div | float64 | false | None | false | true | true
+Float64Min | float64 | false | None | false | true | true
+Float64Max | float64 | false | None | false | true | true
+Float64Sqrt | float64 | false | None | false | true | true
+Float64Abs | float64 | false | None | false | true | true
+Float64Floor | float64 | false | None | false | true | true
+Float64Ceil | float64 | false | None | false | true | true
+Float64Trunc | float64 | false | None | false | true | true
+Float64Round | float64 | false | None | false | true | true
+Float64Fround | float64 | false | None | false | true | true
+Float64Sign | float64 | false | None | false | true | true
 Float64Neg | float64 | false | None | false | true | true
 Int32ToFloat64 | float64 | false | None | false | true | true
 CompareInt32Lt | bool | false | None | false | true | true
@@ -48,6 +68,9 @@ IsTrue | bool | false | None | false | true | true
 IsFalse | bool | false | None | false | true | true
 IsNullish | bool | false | None | false | true | true
 RefEqual | bool | false | None | false | true | true
+Clz32 | int32 | false | None | false | true | true
+Float64ToInt32 | int32 | true | None | false | false | false
+CheckIs(h3) | tagged | true | None | false | false | false
 BoolNot | bool | false | None | false | true | true
 Float64ToBool | bool | false | None | false | true | true
 BoxInt32 | tagged | false | None | false | false | true
@@ -58,6 +81,7 @@ LoadSlotsField(+8) | tagged | false | None | false | false | true
 ArrayLength | int32 | false | None | false | false | true
 DoubleElements | tagged | false | None | false | false | true
 LoadElement(both) | tagged | true | None | false | false | false
+LoadElement(values, inside) | tagged | true | None | false | false | false
 StoreElement(doubles) | none | true | Cold | true | false | false
 LoadContextSlot(^1, 2) | tagged | true | None | false | false | false
 Realm(Global) | tagged | false | None | false | true | true

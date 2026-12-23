@@ -65,3 +65,14 @@ mov qword ptr [rsp + 8*r11 + 384], 65536
 cmp r11b, byte ptr [rax + 4]
 cmp r15b, byte ptr [r12]
 cmp al, byte ptr [rbp + 8*rcx + 128]
+sqrtsd xmm0, xmm1
+sqrtsd xmm8, xmm3
+andpd xmm2, xmm15
+orpd xmm15, xmm14
+minsd xmm15, xmm0
+maxsd xmm1, xmm9
+cvtsi2sd xmm15, r11
+cvtsd2ss xmm15, xmm2
+cvtss2sd xmm2, xmm15
+bsr r11, r11
+bsr rax, rcx

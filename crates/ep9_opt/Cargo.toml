@@ -16,11 +16,12 @@ ep9_bytecode = { path = "../ep9_bytecode" }
 ep9_facts = { path = "../ep9_facts" }
 ep9_masm = { path = "../ep9_masm", default-features = false }
 
-# The tests: JS functions to compile, the finalizers for the text checks of the back half, and code
-# memory (H27), so that a test can run the code.
+# The tests: JS functions to compile, the `Math` functions that T0 calls, the finalizers for the text
+# checks of the back half, and code memory (H27), so that a test can run the code.
 [dev-dependencies]
 ep9_frontend = { path = "../ep9_frontend" }
 ep9_masm = { path = "../ep9_masm", default-features = false, features = ["aot", "jit"] }
+ep9_math = { path = "../ep9_math" }
 ep9_platform = { path = "../ep9_platform", features = ["jit"] }
 
 [lints]

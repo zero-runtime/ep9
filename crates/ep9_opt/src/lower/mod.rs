@@ -622,6 +622,11 @@ impl<'a, M: Mach> Lower<'a, M> {
             Op::CheckShapes(ids) => self.check_shapes(n, ids)?,
             Op::CheckValid { cell, holder } => self.check_valid(n, cell, holder)?,
             Op::CheckString => self.check_string(n)?,
+            Op::CheckIs(cell) => self.check_is(n, cell)?,
+            Op::Float64ToInt32 => {
+                let (dst, a, exit) = (self.out(n)?, self.fp(n, 0)?, self.exit(n)?);
+                self.m.f64_to_int32(dst, a, exit)?;
+            }
             Op::CheckTag(number) => {
                 let (dst, a, exit) = (self.out(n)?, self.gp(n, 0)?, self.exit(n)?);
                 self.m.br_number(a, !number, exit)?;
@@ -636,6 +641,14 @@ impl<'a, M: Mach> Lower<'a, M> {
                 };
                 let (dst, a, b) = (self.out(n)?, self.gp(n, 0)?, self.src(n, 1)?);
                 self.m.int32(o, dst, a, b, exit)?;
+            }
+            Op::Clz32 => {
+                let (dst, a) = (self.out(n)?, self.gp(n, 0)?);
+                self.m.clz32(dst, a)?;
+            }
+            Op::Float64Fn(f) => {
+                let (dst, a) = (self.fout(n)?, self.fp(n, 0)?);
+                self.m.float_fn(f, dst, a)?;
             }
             Op::Float64(o) => {
                 let (dst, a, b) = (self.fout(n)?, self.fp(n, 0)?, self.fp(n, 1)?);

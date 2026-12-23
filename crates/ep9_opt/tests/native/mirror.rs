@@ -150,7 +150,7 @@ impl<'a> Mirror<'a> {
             Hold::Object(v) => m.out(arena, v),
             Hold::Valid(k) => arena.base() + (VALID + 16 * k) as u64,
         };
-        t.facts().2.iter().map(place).collect()
+        t.facts().holds.iter().map(place).collect()
     }
 
     /// The place for `count` words of cell `i`: the one that is there, if it fits.
@@ -193,7 +193,7 @@ impl<'a> Mirror<'a> {
                 Cell::Object(_) => (o.fields as usize + 8 * usize::from(CAPACITY), 20),
                 Cell::Context { slots, .. } => (c.slots as usize + 8 * slots.len(), c.kind),
                 Cell::Text(_) => (16, 2),
-                Cell::Native(_) => (16, 13),
+                Cell::Native(_) | Cell::Function(_) | Cell::Pair(_) => (16, 13),
             };
             let state = match self.t.heap[i] {
                 Cell::Object(_) => state(i / 2),
@@ -280,7 +280,7 @@ impl<'a> Mirror<'a> {
                     let length = s.encode_utf16().count() as u32;
                     arena.set_half(at + o.string_length as usize, length);
                 }
-                Cell::Native(_) => {}
+                Cell::Native(_) | Cell::Function(_) | Cell::Pair(_) => {}
             }
         }
         // The IC entries: 1 shape, or the mark of a site with none or with more.

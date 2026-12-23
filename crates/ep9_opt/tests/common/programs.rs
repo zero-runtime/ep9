@@ -54,6 +54,30 @@ pub fn objects(seed: u64) -> String {
     )
 }
 
+/// The program of `seed` that also calls `Math` and small functions, with a getter `v`, a getter `r` and a
+/// setter `v` on the first prototype. Its arguments are those of a program with objects.
+pub fn leaves(seed: u64) -> String {
+    let mut random = Random::new(seed ^ 0x1EAF);
+    (random.objects, random.leaves) = (true, true);
+    let depth = 1 + random.below(3);
+    let body = random.body(depth, 0);
+    let mut text = format!(
+        "function g() {{ var c = 1; let d = 2; function f(a, b, p, q, o, h, u) {{ var x = 0, y = 1, s = false, t = true, i = 0, j = 0, k = 0; {body}return x + y * 3 + o.x - b + (s ? 1 : 0) + (t ? 2 : 0) + h0(o, a, b) + o.v; }} return f; }}"
+    );
+    for (name, params) in [
+        ("h0", "p, q, r"),
+        ("h1", "p, q, r"),
+        ("h2", "p, q"),
+        ("get_v", ""),
+        ("set_v", "q"),
+        ("get_r", ""),
+    ] {
+        let body = random.small(name);
+        text += &format!(" function {name}({params}) {{ {body}}}");
+    }
+    text
+}
+
 /// The program of `seed`. `c` and `d` are in the contexts of the small T0.
 pub fn source(seed: u64) -> String {
     let mut random = Random::new(seed);
@@ -69,6 +93,8 @@ struct Random {
     state: u64,
     /// Objects with prototypes, and globals. Without them a seed gives the programs that it gave before.
     objects: bool,
+    /// Calls of `Math` and of the functions of the script.
+    leaves: bool,
 }
 
 impl Random {
@@ -76,6 +102,7 @@ impl Random {
         let mut random = Random {
             state: seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1,
             objects: false,
+            leaves: false,
         };
         random.below(1);
         random
@@ -167,6 +194,9 @@ impl Random {
             return self.leaf();
         }
         let (l, r) = (self.value(depth - 1), self.value(depth - 1));
+        if self.leaves && self.below(3) == 0 {
+            return self.call(&l, &r);
+        }
         match self.below(24) {
             0..=12 => {
                 let op = self.pick(&[
@@ -184,6 +214,78 @@ impl Random {
             21 => format!("(x = {l})"),
             22 => format!("(+{l})"),
             _ => format!("({l} | 0)"),
+        }
+    }
+
+    /// A call of `Math`, of a function of the script, or a getter.
+    fn call(&mut self, l: &str, r: &str) -> String {
+        const ONE: [&str; 9] = [
+            "abs", "ceil", "clz32", "floor", "fround", "round", "sign", "sqrt", "trunc",
+        ];
+        let o = self.pick(&["o", "o", "u", "o", "p"]);
+        match self.below(16) {
+            0..=4 => format!("Math.{}({l})", self.pick(&ONE)),
+            5..=7 => format!("Math.{}({l}, {r})", self.pick(&["min", "max", "imul"])),
+            8..=10 => format!("h0({o}, {l}, {r})"),
+            11 => format!("h1({o}, {l})"),
+            12 => format!("h2({o}, {l}, {r})"),
+            13 | 14 => format!("{o}.v"),
+            _ => format!("({l} + {o}.r)"),
+        }
+    }
+
+    /// The body of the function `name`. Most of them can be in the place of their call.
+    fn small(&mut self, name: &str) -> String {
+        let object = if name.contains("et_") { "this" } else { "p" };
+        let mut out = String::new();
+        for _ in 0..self.below(3) {
+            let (l, r) = (self.part(object, 1), self.part(object, 1));
+            out += &match self.below(20) {
+                0..=5 => format!("if ({l} < {r}) return {}; ", self.part(object, 1)),
+                6..=8 => format!("var t{0} = {l}; {object}.x = t{0}; ", self.below(2)),
+                9..=12 => format!("{object}.{} = {l}; ", self.pick(&["x", "y"])),
+                13 => format!("if ({l}) {{ {object}.y = {r}; }} else {{ {object}.x = 1; }} "),
+                14 => format!("{object}.w = {l}; "),
+                15 => format!("id({l}); "),
+                16 => format!("if ({l} > 1e9) throw {r}; "),
+                17 => format!("for (var i = 0; i < 2; i++) {object}.x = {l}; "),
+                // Only functions that come later, so that there is no end without a return.
+                18 if name == "h0" => format!("{object}.x = h1({object}, {l}, {r}); "),
+                18 if name == "h1" => format!("{object}.x = h2({object}, {l}); "),
+                _ => "if (arguments.length > 3) return 1; ".to_string(),
+            };
+        }
+        if name != "set_v" || self.below(4) == 0 {
+            out += &format!("return {}; ", self.part(object, 2));
+        }
+        out
+    }
+
+    /// A value in a function with the parameters `q` and `r`, which may be missing.
+    fn part(&mut self, object: &str, depth: u32) -> String {
+        if depth == 0 || self.below(4) == 0 {
+            let text = self.pick(&[
+                "#.x", "#.y", "q", "q", "r", "1", "0.5", "3", "gx", "#.k", "-1",
+            ]);
+            // A getter has no parameter, and a setter has one.
+            let text = match (object, text) {
+                ("this", "r") => "arguments[0]",
+                ("this", "q") => "#.z",
+                (_, text) => text,
+            };
+            return text.replace('#', object);
+        }
+        let (l, r) = (self.part(object, depth - 1), self.part(object, depth - 1));
+        match self.below(12) {
+            0..=5 => format!("({l} {} {r})", self.pick(&["+", "-", "*", "/", "|", "&"])),
+            6 | 7 => format!(
+                "Math.{}({l})",
+                self.pick(&["floor", "sqrt", "abs", "round"])
+            ),
+            8 => format!("Math.{}({l}, {r})", self.pick(&["min", "max"])),
+            9 => format!("({l} < {r} ? {l} : {r})"),
+            10 => format!("({l} | 0)"),
+            _ => l,
         }
     }
 
@@ -256,6 +358,27 @@ impl Random {
                 let i = ["i", "j", "k"][loops as usize];
                 let label = if loops == 0 { "l: " } else { "" };
                 let body = self.body(depth - 1, loops + 1);
+                if self.leaves && self.below(3) == 0 {
+                    // An index that is inside the array, as long as the body does not change it. The other
+                    // limit ends the loop when the body adds elements.
+                    let p = self.pick(&["p", "q", "h"]);
+                    let v = self.value(1);
+                    let first = self.pick(&["0", "0", "0", "x & 3", "x", "-1"]);
+                    let use_it = match self.below(4) {
+                        0 => format!("{p}[{i}] = {v}; "),
+                        1 => format!("x = {v} + {p}[{i}]; "),
+                        2 => format!("x += {p}[{i}] * {i}; "),
+                        _ => format!("{p}[{i}] = {p}[{i}] + {v}; "),
+                    };
+                    let (before, after) = if self.below(4) == 0 {
+                        (&body, &use_it)
+                    } else {
+                        (&use_it, &body)
+                    };
+                    return format!(
+                        "{label}for (var {i} = {first}; {i} < {p}.length && {i} < 9; {i}++) {{ {before}{after}}} "
+                    );
+                }
                 match self.below(6) {
                     0 => format!("{label}for (var {i} = 4; {i}--;) {{ {body}}} "),
                     1 => format!(
@@ -298,6 +421,16 @@ impl Random {
     /// A store, a new object, or a call that changes one.
     fn field_statement(&mut self) -> String {
         let o = self.pick(&["o", "u"]);
+        if self.leaves && self.below(4) == 0 {
+            let v = self.value(1);
+            return match self.below(10) {
+                0..=3 => format!("{o}.v = {v}; "),
+                4..=6 => format!("h0({o}, {v}, y); "),
+                7 => format!("if ({}) redefine(); ", self.test(1)),
+                8 => format!("if ({}) retune(); ", self.test(1)),
+                _ => format!("if ({}) h0 = h1; ", self.test(1)),
+            };
+        }
         match self.below(24) {
             0..=7 => {
                 let name = self.pick(&["x", "y", "z", "x"]);

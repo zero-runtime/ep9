@@ -14,11 +14,11 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use ep9_bytecode::{FeedbackSlotKind, UnitString};
+use ep9_bytecode::{FeedbackSlotKind, Function, UnitString};
 use ep9_facts::*;
-use ep9_opt::request::{LiveAccess, LiveCase, LiveHolder, LiveIds};
+use ep9_opt::request::{Callee, LiveAccess, LiveCall, LiveCase, LiveHolder, LiveIds};
 
-use super::t0::{CAPACITY, Cell, T0};
+use super::t0::{CAPACITY, Cell, Native, T0};
 use super::{LAYOUT, V};
 
 /// The id of shape 0; the shape of the random graphs comes before it.
@@ -29,7 +29,8 @@ const SHAPES: u32 = 0x3_0000;
 pub enum How {
     Data,
     ReadOnly,
-    /// A getter that gives 77 and a setter; both write to the log.
+    /// An accessor. The value is the pair of its functions; with no pair the getter gives 77, and both write
+    /// to the log.
     Accessor,
 }
 
@@ -148,6 +149,16 @@ pub enum Site {
     ArrayLength,
     StringLength,
     Generic,
+    /// An accessor whose getter ran, or whose setter (`set`).
+    Accessor {
+        holder: u64,
+        field: usize,
+        depth: u8,
+        /// For one of a prototype.
+        valid: Option<usize>,
+        pair: u64,
+        set: bool,
+    },
     Lexical(usize),
     Global {
         field: usize,
@@ -180,13 +191,49 @@ pub struct Tables {
     pub rows: BTreeMap<u32, Vec<(u32, Site)>>,
     /// The cells of the live ids.
     pub holds: Vec<Hold>,
+    /// By slot: the callees.
+    pub calls: BTreeMap<u32, Vec<u64>>,
 }
 
-/// The facts of the property sites and of the globals, with the ids.
+/// The rows of one request: those of one function, and the lists that all its functions have in common.
+#[derive(Default)]
 pub struct Live {
-    pub facts: Vec<(u32, SlotFacts)>,
     pub ids: LiveIds,
+    pub holders: Vec<LiveHolder>,
     pub holds: Vec<Hold>,
+    /// The functions that a row names.
+    pub bodies: Vec<u32>,
+}
+
+impl Live {
+    /// The index of a cell.
+    fn hold(&mut self, slot: u32, h: Hold) -> u32 {
+        let i = self.holds.iter().position(|x| *x == h);
+        let i = i.unwrap_or_else(|| {
+            let cell = match h {
+                Hold::Object(v) => v,
+                Hold::Valid(k) => 0x8000_0000 + 16 * k as u64,
+            };
+            self.holders.push(LiveHolder {
+                slot,
+                case: 0,
+                cell,
+            });
+            self.holds.push(h);
+            self.holds.len() - 1
+        });
+        i as u32
+    }
+
+    /// The index of a function.
+    fn body(&mut self, function: u32) -> u32 {
+        let i = self.bodies.iter().position(|f| *f == function);
+        let i = i.unwrap_or_else(|| {
+            self.bodies.push(function);
+            self.bodies.len() - 1
+        });
+        i as u32
+    }
 }
 
 impl T0<'_> {
@@ -294,8 +341,12 @@ impl T0<'_> {
 
     /// A new field.
     pub fn append(&mut self, object: u64, name: &str, v: u64) {
+        let how = match self.cell(v) {
+            Some(Cell::Pair(_)) => How::Accessor,
+            _ => How::Data,
+        };
         let o = self.object_mut(object).expect("an object");
-        o.push(name, How::Data, v);
+        o.push(name, how, v);
         let i = o.keys.len() - 1;
         self.widen(object, i, v);
         self.settle();
@@ -349,7 +400,31 @@ impl T0<'_> {
         found.next()
     }
 
-    /// The value of `object.name` and how the site found it.
+    /// The site of an accessor that `lookup` found.
+    fn accessor(
+        &mut self,
+        object: u64,
+        (holder, depth, field): (u64, usize, usize),
+        set: bool,
+    ) -> Site {
+        let slow = |t: &Self, v: u64| t.object_at(v).is_none_or(|o| o.dictionary);
+        let walked = self.chain(object)[..depth].to_vec();
+        let pair = self.object_at(holder).expect("the holder").values[field];
+        if slow(self, object) || walked.iter().any(|&v| slow(self, v)) || pair == V.undefined {
+            return Site::Generic;
+        }
+        Site::Accessor {
+            holder,
+            field,
+            depth: depth as u8,
+            valid: (depth > 0).then(|| self.valid(&walked)),
+            pair,
+            set,
+        }
+    }
+
+    /// The value of `object.name` and how the site found it. For an accessor it is the pair, and the caller
+    /// runs the getter.
     pub fn get(&mut self, object: u64, name: &str) -> (u64, Site) {
         let chain = self.chain(object);
         let slow = |t: &Self, v: u64| t.object_at(v).is_none_or(|o| o.dictionary);
@@ -357,6 +432,9 @@ impl T0<'_> {
             Some((at, depth, i)) => {
                 let o = self.object_at(at).expect("the holder");
                 let value = o.values[i];
+                if o.keys[i].how == How::Accessor && value != V.undefined {
+                    return (value, self.accessor(object, (at, depth, i), false));
+                }
                 if o.keys[i].how == How::Accessor {
                     self.log.push(format!("get {name}"));
                     return (V.int32(77), Site::Generic);
@@ -389,8 +467,31 @@ impl T0<'_> {
         }
     }
 
-    /// `object.name = value`; `define`: with no look at the prototypes.
-    pub fn set(&mut self, object: u64, name: &str, value: u64, define: bool) -> Site {
+    /// `object.name = value`; `define`: with no look at the prototypes. With the pair of a setter, which the
+    /// caller runs.
+    pub fn set(
+        &mut self,
+        object: u64,
+        name: &str,
+        value: u64,
+        define: bool,
+    ) -> (Site, Option<u64>) {
+        let found = self
+            .lookup(object, name)
+            .filter(|&(_, depth, _)| depth == 0 || !define);
+        if let Some((at, _, i)) = found
+            && let o = self.object_at(at).expect("the holder")
+            && (o.keys[i].how, define) == (How::Accessor, false)
+            && o.values[i] != V.undefined
+        {
+            let pair = o.values[i];
+            let site = self.accessor(object, found.expect("the place"), true);
+            return (site, Some(pair));
+        }
+        (self.set_data(object, name, value, define), None)
+    }
+
+    fn set_data(&mut self, object: u64, name: &str, value: u64, define: bool) -> Site {
         let o = self.object_at(object).expect("an object");
         let (slow, own, closed) = (o.dictionary, o.own, o.closed);
         let chain = self.chain(object);
@@ -501,25 +602,22 @@ impl T0<'_> {
         })
     }
 
-    /// The facts of the property sites as the exporter of the VM makes them, and the ids of the same
-    /// rows as the tier makes them.
-    pub fn live(&self) -> Live {
-        let mut out = Live {
-            facts: Vec::new(),
-            ids: LiveIds::default(),
-            holds: Vec::new(),
-        };
-        for (slot, kind) in self.f.feedback_slots.iter().enumerate() {
+    /// The facts of the property sites and of the calls of `f` as the exporter of the VM makes them, and the
+    /// ids of the same rows as the tier makes them. `base`: the place of its feedback in the tables.
+    pub fn live(&self, f: &Function, base: u32, out: &mut Live) -> Vec<(u32, SlotFacts)> {
+        let mut facts = Vec::new();
+        for (slot, kind) in f.feedback_slots.iter().enumerate() {
             use FeedbackSlotKind as K;
-            let rows = self.tables.rows.get(&(slot as u32));
+            let rows = self.tables.rows.get(&(base + slot as u32));
             let rows = rows.map_or(&[][..], |r| &r[..]);
             let slot = slot as u32;
             let global = || GlobalFacts::default();
             let fact = match kind {
-                K::LoadNamed => SlotFacts::LoadNamed(self.property(slot, rows, false, &mut out)),
-                K::StoreNamed => SlotFacts::StoreNamed(self.property(slot, rows, true, &mut out)),
+                K::Call => SlotFacts::Call(self.callees(slot, base, out)),
+                K::LoadNamed => SlotFacts::LoadNamed(self.property(slot, rows, false, out)),
+                K::StoreNamed => SlotFacts::StoreNamed(self.property(slot, rows, true, out)),
                 K::DefineNamedOwn => {
-                    SlotFacts::DefineNamedOwn(self.property(slot, rows, true, &mut out))
+                    SlotFacts::DefineNamedOwn(self.property(slot, rows, true, out))
                 }
                 K::LoadGlobal => SlotFacts::LoadGlobal(global()),
                 K::LoadGlobalInsideTypeof => SlotFacts::LoadGlobalInsideTypeof(global()),
@@ -542,9 +640,45 @@ impl T0<'_> {
                     access,
                 });
             }
-            out.facts.push((slot, fact));
+            facts.push((slot, fact));
         }
-        out
+        facts
+    }
+
+    /// The callees of a site. It has a row if there is one, and if the graph can have it in it.
+    fn callees(&self, slot: u32, base: u32, out: &mut Live) -> CallFacts {
+        let seen = self.tables.calls.get(&(base + slot));
+        let seen = seen.map_or(&[][..], |s| &s[..]);
+        let mut targets: Vec<FunctionRef> = seen.iter().filter_map(|&v| self.target(v)).collect();
+        targets.sort();
+        targets.dedup();
+        let state = match targets.len() {
+            0 => IcState::Uninitialized,
+            1 => IcState::Monomorphic,
+            2..=4 => IcState::Polymorphic,
+            _ => {
+                targets.clear();
+                IcState::Megamorphic
+            }
+        };
+        if let &[callee] = seen
+            && callee < self.known
+        {
+            let is = match self.cell(callee) {
+                Some(&Cell::Native(Native::Math(f))) => Some(Callee::Math(f)),
+                Some(&Cell::Function(f)) => Some(Callee::Body(out.body(f))),
+                _ => None,
+            };
+            if let Some(is) = is {
+                let callee = out.hold(slot, Hold::Object(callee));
+                out.ids.calls.push(LiveCall { slot, callee, is });
+            }
+        }
+        CallFacts {
+            count: 1,
+            callees: TargetFacts { state, targets },
+            result: TypeSet::EMPTY,
+        }
     }
 
     fn property(
@@ -586,22 +720,7 @@ impl T0<'_> {
                 continue;
             }
             let shape = self.shape_at(id);
-            let mut hold = |h: Hold| {
-                let i = out.holds.iter().position(|x| *x == h);
-                i.unwrap_or_else(|| {
-                    let cell = match h {
-                        Hold::Object(v) => v,
-                        Hold::Valid(k) => 0x8000_0000 + 16 * k as u64,
-                    };
-                    out.ids.holders.push(LiveHolder {
-                        slot,
-                        case: 0,
-                        cell,
-                    });
-                    out.holds.push(h);
-                    out.holds.len() - 1
-                }) as u32
-            };
+            let mut hold = |h: Hold| out.hold(slot, h);
             let takes = |shape: &Shape, i: usize| store.then(|| self.rep(shape, i));
             let field = |i: usize| i as u16;
             let (access, row) = match site {
@@ -645,6 +764,42 @@ impl T0<'_> {
                     };
                     let row = LiveAccess::Add { to, valid };
                     (access, case(handler(i, takes(to_shape, i)), row))
+                }
+                Site::Accessor {
+                    holder,
+                    field: i,
+                    depth,
+                    valid,
+                    pair,
+                    set,
+                } if valid.is_none_or(ok) => {
+                    let Some(&Cell::Pair(functions)) = self.cell(pair) else {
+                        unreachable!()
+                    };
+                    let function = functions[usize::from(set)];
+                    let Some(target) = self.target(function) else {
+                        // No setter.
+                        continue;
+                    };
+                    let access = if set {
+                        let setter = target;
+                        Access::Setter { depth, setter }
+                    } else {
+                        let getter = target;
+                        Access::Getter { depth, getter }
+                    };
+                    let row = match target {
+                        FunctionRef::Js { function, .. } if pair < self.known => {
+                            let chain =
+                                valid.map(|v| (hold(Hold::Object(holder)), hold(Hold::Valid(v))));
+                            let pair = hold(Hold::Object(pair));
+                            let body = out.body(function);
+                            LiveAccess::Accessor { chain, pair, body }
+                        }
+                        // A row that says nothing: the site is generic.
+                        _ => LiveAccess::Own,
+                    };
+                    (access, case(handler(i, None), row))
                 }
                 Site::ArrayLength => (Access::ArrayLength, case(0, LiveAccess::Own)),
                 Site::Generic => (Access::Generic, case(0, LiveAccess::Own)),

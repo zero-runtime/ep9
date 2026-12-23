@@ -273,3 +273,48 @@ pub fn imul_r32_ri(dst: Gp, src: Gp, imm: i32) -> Insn {
     }
     Ok(reg_form(None, false, &[0x69], dst.0, src.0, false)?.put(&imm.to_le_bytes()))
 }
+
+/// `sqrtsd dst, src`.
+pub fn sqrtsd(dst: Fp, src: Fp) -> Insn {
+    reg_form(Some(0xf2), false, &[0x0f, 0x51], dst.0, src.0, false)
+}
+
+/// `andpd dst, src`: the bits.
+pub fn andpd(dst: Fp, src: Fp) -> Insn {
+    reg_form(Some(0x66), false, &[0x0f, 0x54], dst.0, src.0, false)
+}
+
+/// `orpd dst, src`: the bits.
+pub fn orpd(dst: Fp, src: Fp) -> Insn {
+    reg_form(Some(0x66), false, &[0x0f, 0x56], dst.0, src.0, false)
+}
+
+/// `minsd dst, src`: `src` for two zeros and for a NaN.
+pub fn minsd(dst: Fp, src: Fp) -> Insn {
+    reg_form(Some(0xf2), false, &[0x0f, 0x5d], dst.0, src.0, false)
+}
+
+/// `maxsd dst, src`: `src` for two zeros and for a NaN.
+pub fn maxsd(dst: Fp, src: Fp) -> Insn {
+    reg_form(Some(0xf2), false, &[0x0f, 0x5f], dst.0, src.0, false)
+}
+
+/// `cvtsi2sd dst, src64`. The high half of `dst` stays.
+pub fn cvtsi2sd_r64(dst: Fp, src: Gp) -> Insn {
+    reg_form(Some(0xf2), true, &[0x0f, 0x2a], dst.0, src.0, false)
+}
+
+/// `cvtsd2ss dst, src`: the nearest float.
+pub fn cvtsd2ss(dst: Fp, src: Fp) -> Insn {
+    reg_form(Some(0xf2), false, &[0x0f, 0x5a], dst.0, src.0, false)
+}
+
+/// `cvtss2sd dst, src`.
+pub fn cvtss2sd(dst: Fp, src: Fp) -> Insn {
+    reg_form(Some(0xf3), false, &[0x0f, 0x5a], dst.0, src.0, false)
+}
+
+/// `bsr dst, src`: the number of the highest bit that is set. `dst` has no meaning for 0.
+pub fn bsr_r64(dst: Gp, src: Gp) -> Insn {
+    reg_form(None, true, &[0x0f, 0xbd], dst.0, src.0, false)
+}

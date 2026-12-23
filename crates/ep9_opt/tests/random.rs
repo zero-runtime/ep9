@@ -14,7 +14,9 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::check::{Trained, trained, trained_live};
-use common::programs::{FUNCTION, MORE, MORE_OBJECTS, TRAIN, objects, source, train_objects};
+use common::programs::{
+    FUNCTION, MORE, MORE_OBJECTS, TRAIN, leaves, objects, source, train_objects,
+};
 use ep9_opt::ir::Op;
 
 /// A number of the environment.
@@ -72,6 +74,25 @@ fn random_programs() {
             nodes(t)
         })
     });
+}
+
+/// Programs that call `Math`, small functions, getters and setters.
+#[test]
+fn random_leaves() {
+    let (mut calls, mut taken) = (0, 0);
+    all("programs with calls", |seed| {
+        let train = train_objects(seed);
+        trained_live(&leaves(seed), FUNCTION, train, |t| {
+            t.sample(train, 11);
+            t.sample(MORE_OBJECTS, 13);
+            let (g, _) = t.graph();
+            taken += g.asked.calls;
+            calls += g.order().filter(|&n| g.node(n).op == Op::CallAny).count();
+            nodes(t)
+        })
+    });
+    eprintln!("{taken} calls are in the graph, {calls} are left");
+    assert!(taken as usize > calls / 4);
 }
 
 /// Programs with named properties and globals, by the live ids.

@@ -6,11 +6,13 @@
 pub mod check;
 pub mod code;
 pub mod functions;
+pub mod leaves;
 pub mod naive;
 pub mod object;
 pub mod programs;
 pub mod props;
 pub mod random;
+pub mod ranges;
 pub mod reader;
 pub mod t0;
 
@@ -53,6 +55,7 @@ pub const LAYOUT: OptLayout = OptLayout {
         flag_generator: 256,
         flag_async: 512,
         flag_async_generator: 1024,
+        flag_class_constructor: 64,
     },
     rt: RtFacts {
         call_any: 1,
@@ -167,6 +170,7 @@ pub fn request<'a>(function: u32, f: &'a Function, facts: &'a FactSnapshot) -> C
         facts,
         exited: &[],
         live: None,
+        inlinees: &[],
         arch: Arch::A64,
         control: Control::Threaded,
         target: Target::Jit,
@@ -216,6 +220,7 @@ pub fn by_hand<'a>(
         facts,
         exited: &[],
         live: None,
+        inlinees: &[],
         arch: Arch::A64,
         control: Control::Nested,
         target: Target::Jit,

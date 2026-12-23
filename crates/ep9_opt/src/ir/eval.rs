@@ -23,7 +23,9 @@
 use ep9_bytecode::Register;
 use ep9_facts::{ElementsKind, ElementsKindSet};
 
-use super::{BlockId, FieldAt, FrameWord, Get, Graph, IdSet, NodeId, Op, RealmCell, Repr, Stores};
+use super::{
+    BlockId, FieldAt, FrameWord, Get, Graph, IdSet, Int32Op, NodeId, Op, RealmCell, Repr, Stores,
+};
 use crate::pass::sync::SyncPlan;
 use crate::request::ValueBits;
 
@@ -338,6 +340,8 @@ pub enum Error {
     Slot(NodeId, Register),
     /// The arguments or a block do not fit the graph.
     Graph(BlockId),
+    /// A value that the ranges say this node can not have.
+    Range(NodeId),
     /// More nodes than [`Options::limit`].
     Limit,
 }
@@ -432,10 +436,28 @@ impl Machine<'_, '_> {
                 break;
             }
             let v = edge.and_then(|e| node.ins.get(e)).ok_or(Error::Graph(b))?;
-            new.push((n, self.word(n, *v)?));
+            let w = self.word(n, *v)?;
+            let claim = self.g.claims.iter().find(|c| c.0 == n);
+            if let (Some((_, r)), Word::Int32(i)) = (claim, w)
+                && !r.has(i)
+            {
+                return Err(Error::Range(n));
+            }
+            new.push((n, w));
         }
         for (n, w) in new {
             self.words[n.index()] = Some(w);
+        }
+        Ok(())
+    }
+
+    /// An error if the graph says that `i` is inside the array `a`, and it is not.
+    fn is_inside(&mut self, n: NodeId, inside: bool, a: u64, i: i32) -> Result<(), Error> {
+        if inside {
+            let length = self.host.length(a).ok_or(Error::Host(n))?;
+            if !(0..length).contains(&i) {
+                return Err(Error::Range(n));
+            }
         }
         Ok(())
     }
@@ -672,12 +694,36 @@ impl Machine<'_, '_> {
                 }
                 Word::Tagged(v)
             }
-            Op::Int32(op) => match op.eval(self.int32(n, 0)?, self.int32(n, 1)?) {
-                Some(i) => Word::Int32(i),
-                None => return self.leave(n),
-            },
+            Op::Int32(op) => {
+                let (a, b) = (self.int32(n, 0)?, self.int32(n, 1)?);
+                match op.eval(a, b) {
+                    Some(i) => Word::Int32(i),
+                    // The check that is gone would fail.
+                    None if op.proven() => return Err(Error::Range(n)),
+                    None if op == Int32Op::MulZero && a.checked_mul(b).is_none() => {
+                        return Err(Error::Range(n));
+                    }
+                    None => return self.leave(n),
+                }
+            }
             Op::Float64(op) => Word::Float64(op.eval(self.float64(n, 0)?, self.float64(n, 1)?)),
             Op::Float64Neg => Word::Float64(-self.float64(n, 0)?),
+            Op::Float64Fn(f) => Word::Float64(f.eval(self.float64(n, 0)?)),
+            Op::Clz32 => Word::Int32(self.int32(n, 0)?.leading_zeros() as i32),
+            Op::Float64ToInt32 => {
+                let v = values.number(self.float64(n, 0)?);
+                if !values.is_int32(v) {
+                    return self.leave(n);
+                }
+                Word::Int32(v as u32 as i32)
+            }
+            Op::CheckIs(cell) => {
+                let v = self.tagged(n, 0)?;
+                if v != self.host.holder(cell).ok_or(Error::Host(n))? {
+                    return self.leave(n);
+                }
+                Word::Tagged(v)
+            }
             Op::Int32ToFloat64 => Word::Float64(f64::from(self.int32(n, 0)?)),
             Op::CompareInt32(c) => Word::Bool(c.int32(self.int32(n, 0)?, self.int32(n, 1)?)),
             Op::CompareFloat64(c) => {
@@ -708,8 +754,9 @@ impl Machine<'_, '_> {
             }
             // 0 is always a right answer: the element ops do the full test.
             Op::DoubleElements => Word::Tagged(0),
-            Op::LoadElement { stores } => {
+            Op::LoadElement { stores, inside } => {
                 let (a, i) = (self.tagged(n, 0)?, self.int32(n, 1)?);
+                self.is_inside(n, inside, a, i)?;
                 let info = self.host.array(a).ok_or(Error::Host(n))?;
                 if !info.is_some_and(|x| takes(stores, x.kind)) {
                     return self.leave(n);
@@ -724,8 +771,9 @@ impl Machine<'_, '_> {
                     (Some(v), _) => Word::Tagged(v),
                 }
             }
-            Op::StoreElement { stores } => {
+            Op::StoreElement { stores, inside } => {
                 let (a, i) = (self.tagged(n, 0)?, self.int32(n, 1)?);
+                self.is_inside(n, inside, a, i)?;
                 let v = self.input(n, 2)?.1.boxed(&values);
                 let info = self.host.array(a).ok_or(Error::Host(n))?;
                 if !info.is_some_and(|x| takes(stores, x.kind)) {

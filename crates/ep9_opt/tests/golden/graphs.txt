@@ -215,14 +215,14 @@ b0 @0 -> b1
   v8 = CheckInt32 v1 : int32 int32 runtime ; f5 slot 0
   Jump
 b1 @6 loop 1 <- b0 b2 -> b2 b3 ; entry f0
-  v5 = Phi v22 v12 : int32 int32 runtime
-  v6 = Phi v22 v14 : int32 int32 runtime
+  v5 = Phi v22 v12 : int32 int32 runtime in 0..=2147483647
+  v6 = Phi v22 v14 : int32 int32 runtime in 0..=2147483647
   v9 = CompareInt32Lt v6 v8 : bool bool proven
   Branch v9
 b2 @13 <- b1 -> b1
   v12 = Int32Add v5 v6 : int32 int32 runtime ; f2 slot 1
   v13 = ConstInt32(1) : int32 int32 proven
-  v14 = Int32Add v6 v13 : int32 int32 runtime ; f3 slot 2
+  v14 = Int32AddIn v6 v13 : int32 int32 runtime
   Poll(slot 3) ; f4 @26
   Jump
 b3 @30 <- b1
@@ -247,14 +247,14 @@ b0 @0 -> b1
   Jump
 b1 @3 loop 1 <- b0 b2 -> b2 b3 ; entry f1
   v7 = Phi v6 v13 : float64 number runtime
-  v8 = Phi v4 v15 : int32 int32 runtime
+  v8 = Phi v4 v15 : int32 int32 runtime in 0..=2147483647
   v10 = CompareInt32Lt v8 v9 : bool bool proven
   Branch v10
 b2 @10 <- b1 -> b1
   v12 = ConstFloat64(0.5) : float64 number proven
   v13 = Float64Mul v7 v12 : float64 number proven
   v14 = ConstInt32(1) : int32 int32 proven
-  v15 = Int32Add v8 v14 : int32 int32 runtime ; f3 slot 2
+  v15 = Int32AddIn v8 v14 : int32 int32 runtime
   Poll(slot 3) ; f4 @23
   Jump
 b3 @27 <- b1
@@ -303,26 +303,26 @@ b0 @0 -> b1
   v7 = CheckInt32 v1 : int32 int32 runtime ; f7 slot 0
   Jump
 b1 @6 loop 1 <- b0 b5 -> b2 b6 ; entry f0
-  v5 = Phi v3 v11 : int32 int32 proven
-  v6 = Phi v3 v21 : int32 int32 runtime
+  v5 = Phi v3 v11 : int32 int32 proven in 0..=2147483647
+  v6 = Phi v3 v21 : int32 int32 runtime in 0..=2147483647
   v8 = CompareInt32Lt v6 v7 : bool bool proven
   Branch v8
 b2 @13 <- b1 -> b3
   Jump
 b3 @16 loop 2 <- b2 b4 -> b4 b5 ; entry f2
-  v11 = Phi v5 v15 : int32 int32 proven
-  v12 = Phi v3 v17 : int32 int32 runtime
+  v11 = Phi v5 v15 : int32 int32 proven in 0..=2147483647
+  v12 = Phi v3 v17 : int32 int32 runtime in 0..=2147483647
   v13 = CompareInt32Lt v12 v6 : bool bool proven
   Branch v13
 b4 @23 <- b3 -> b3
   v15 = Int32Xor v11 v12 : int32 int32 proven
   v16 = ConstInt32(1) : int32 int32 proven
-  v17 = Int32Add v12 v16 : int32 int32 runtime ; f3 slot 3
+  v17 = Int32AddIn v12 v16 : int32 int32 runtime
   Poll(slot 4) ; f4 @36
   Jump
 b5 @40 <- b3 -> b1
   v20 = ConstInt32(1) : int32 int32 proven
-  v21 = Int32Add v6 v20 : int32 int32 runtime ; f5 slot 5
+  v21 = Int32AddIn v6 v20 : int32 int32 runtime
   Poll(slot 6) ; f6 @46
   Jump
 b6 @50 <- b1
@@ -362,14 +362,14 @@ b0 @0 -> b1
   Jump
 b1 @6 loop 1 <- b0 b2 -> b2 b3 ; entry f0
   v5 = Phi v24 v14 : float64 number proven
-  v6 = Phi v25 v16 : int32 int32 runtime
+  v6 = Phi v25 v16 : int32 int32 runtime in 0..=2147483647
   v10 = CompareInt32Lt v6 v8 : bool bool proven
   Branch v10
 b2 @15 <- b1 -> b1
-  v12 = LoadElement(doubles) v7 v6 v26 : float64 number runtime ; f2 slot 2
+  v12 = LoadElement(doubles, inside) v7 v6 v26 : float64 number runtime ; f2 slot 2
   v14 = Float64Add v5 v12 : float64 number proven
   v15 = ConstInt32(1) : int32 int32 proven
-  v16 = Int32Add v6 v15 : int32 int32 runtime ; f4 slot 4
+  v16 = Int32AddIn v6 v15 : int32 int32 runtime
   Poll(slot 5) ; f5 @31
   Jump
 b3 @35 <- b1
@@ -397,15 +397,15 @@ b0 @0 -> b1
   v25 = DoubleElements v7 : tagged other unknown
   Jump
 b1 @3 loop 1 <- b0 b2 -> b2 b3 ; entry f0
-  v6 = Phi v24 v18 : int32 int32 runtime
+  v6 = Phi v24 v18 : int32 int32 runtime in 0..=2147483647
   v10 = CompareInt32Lt v6 v8 : bool bool proven
   Branch v10
 b2 @12 <- b1 -> b1
-  v12 = LoadElement(doubles) v7 v6 v25 : float64 number runtime ; f2 slot 2
+  v12 = LoadElement(doubles, inside) v7 v6 v25 : float64 number runtime ; f2 slot 2
   v14 = Float64Mul v12 v13 : float64 number proven
-  StoreElement(doubles) v7 v6 v14 v25 ; f4 slot 4 @24
+  StoreElement(doubles, inside) v7 v6 v14 v25 ; f4 slot 4 @24
   v17 = ConstInt32(1) : int32 int32 proven
-  v18 = Int32Add v6 v17 : int32 int32 runtime ; f5 slot 5
+  v18 = Int32AddIn v6 v17 : int32 int32 runtime
   Poll(slot 6) ; f6 @34
   Jump
 b3 @38 <- b1
@@ -480,13 +480,13 @@ b0 @0 -> b1
   Jump
 b1 @6 loop 1 <- b0 b2 -> b2 b3 ; entry f0
   v6 = Phi v26 v16 : int32 int32 runtime
-  v7 = Phi v26 v18 : int32 int32 runtime
+  v7 = Phi v26 v18 : int32 int32 runtime in 0..=2147483647
   v10 = CompareInt32Lt v7 v9 : bool bool proven
   Branch v10
 b2 @13 <- b1 -> b1
   v16 = Int32Add v6 v15 : int32 int32 runtime ; f3 slot 2
   v17 = ConstInt32(1) : int32 int32 proven
-  v18 = Int32Add v7 v17 : int32 int32 runtime ; f4 slot 3
+  v18 = Int32AddIn v7 v17 : int32 int32 runtime
   Poll(slot 4) ; f5 @28
   Jump
 b3 @32 <- b1

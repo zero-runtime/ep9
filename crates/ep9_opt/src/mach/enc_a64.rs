@@ -215,3 +215,57 @@ pub fn fcvtzs_x(rd: Gp, fnn: Fp) -> Word {
 pub fn sxtw(rd: Gp, rn: Gp) -> Word {
     Ok(0x9340_7c00 | g(rn)? << 5 | g(rd)?)
 }
+
+fn dd(op: u32, fd: Fp, fnn: Fp) -> Word {
+    Ok(op | f(fnn)? << 5 | f(fd)?)
+}
+
+/// `fsqrt dd, dn`.
+pub fn fsqrt(fd: Fp, fnn: Fp) -> Word {
+    dd(0x1e61_c000, fd, fnn)
+}
+
+/// `fabs dd, dn`.
+pub fn fabs(fd: Fp, fnn: Fp) -> Word {
+    dd(0x1e60_c000, fd, fnn)
+}
+
+/// `frintm dd, dn`: the integer below; -0 stays.
+pub fn frintm(fd: Fp, fnn: Fp) -> Word {
+    dd(0x1e65_4000, fd, fnn)
+}
+
+/// `frintp dd, dn`: the integer above; -0 for a number between -1 and 0.
+pub fn frintp(fd: Fp, fnn: Fp) -> Word {
+    dd(0x1e64_c000, fd, fnn)
+}
+
+/// `frintz dd, dn`: the integer part; -0 for a number between -1 and 0.
+pub fn frintz(fd: Fp, fnn: Fp) -> Word {
+    dd(0x1e65_c000, fd, fnn)
+}
+
+/// `fcvt sd, dn`: the nearest float.
+pub fn fcvt_sd(fd: Fp, fnn: Fp) -> Word {
+    dd(0x1e62_4000, fd, fnn)
+}
+
+/// `fcvt dd, sn`.
+pub fn fcvt_ds(fd: Fp, fnn: Fp) -> Word {
+    dd(0x1e22_c000, fd, fnn)
+}
+
+/// `fmin dd, dn, dm`: a NaN if one is a NaN; -0 is below 0.
+pub fn fmin(fd: Fp, fnn: Fp, fm: Fp) -> Word {
+    Ok(dd(0x1e60_5800, fd, fnn)? | f(fm)? << 16)
+}
+
+/// `fmax dd, dn, dm`: a NaN if one is a NaN; 0 is above -0.
+pub fn fmax(fd: Fp, fnn: Fp, fm: Fp) -> Word {
+    Ok(dd(0x1e60_4800, fd, fnn)? | f(fm)? << 16)
+}
+
+/// `clz wd, wn`: 32 for 0.
+pub fn clz_w(rd: Gp, rn: Gp) -> Word {
+    Ok(0x5ac0_1000 | g(rn)? << 5 | g(rd)?)
+}

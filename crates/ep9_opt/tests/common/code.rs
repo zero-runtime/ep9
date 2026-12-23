@@ -14,7 +14,9 @@ use std::sync::Arc;
 
 use ep9_bytecode::*;
 use ep9_facts::*;
-use ep9_opt::request::{LiveAccess, LiveCase, LiveHolder, LiveIds};
+use ep9_opt::request::{
+    Callee, Inlinee, LiveAccess, LiveCall, LiveCase, LiveHolder, LiveIds, MathFn,
+};
 
 use super::no_facts;
 use super::random::Rng;
@@ -106,6 +108,34 @@ const JUMPS: [Opcode; 11] = {
     ]
 };
 
+/// The opcodes that come more often in a function whose calls can go into the graph.
+const CALLS: [Opcode; 10] = {
+    use Opcode as O;
+    [
+        O::CallUndefinedReceiver0,
+        O::CallUndefinedReceiver1,
+        O::CallUndefinedReceiver1,
+        O::CallUndefinedReceiver2,
+        O::CallUndefinedReceiver2,
+        O::CallUndefinedReceiver,
+        O::CallProperty1,
+        O::CallProperty2,
+        O::GetNamedProperty,
+        O::SetNamedProperty,
+    ]
+};
+
+/// The functions that a call, a getter and a setter can name.
+pub const BODIES: [u32; 3] = [3, 4, 5];
+
+/// A small function, with what a request has of it.
+pub struct Body {
+    pub function: u32,
+    pub live: LiveIds,
+    pub exited: Vec<u32>,
+    pub flags: u32,
+}
+
 /// A function (number 1 of the unit) with its facts.
 pub struct Made {
     pub unit: VerifiedUnit,
@@ -116,6 +146,37 @@ pub struct Made {
     pub exited: Vec<u32>,
     /// The accumulator has a value at each read.
     pub sane: bool,
+    /// The functions of `live` by their index; none in 2 of 3 seeds.
+    pub bodies: Vec<Body>,
+}
+
+impl Made {
+    /// The bodies as a request has them.
+    pub fn inlinees(&self) -> Vec<Inlinee<'_>> {
+        let one = |b: &'_ Body| {
+            let f = &self.unit.unit().functions[b.function as usize];
+            (f, b.function, b.flags)
+        };
+        self.bodies
+            .iter()
+            .map(|b| {
+                let (f, function, flags) = one(b);
+                Inlinee {
+                    function,
+                    bytecode: &f.bytecode,
+                    handlers: &f.handlers,
+                    constants: &f.constants,
+                    slot_kinds: &f.feedback_slots,
+                    register_count: f.register_count,
+                    parameter_count: f.parameter_count,
+                    flags,
+                    facts: &self.facts,
+                    exited: &b.exited,
+                    live: &b.live,
+                }
+            })
+            .collect()
+    }
 }
 
 /// The function of `seed`.
@@ -147,6 +208,39 @@ pub fn function(seed: u64) -> Made {
     meta.parent = Some(FunctionId(1));
     unit.set_function(FunctionId(2), leaf(meta.clone()));
     meta.parent = Some(FunctionId(0));
+    // The bodies have random numbers of their own, so a seed keeps its function 1.
+    let mut more = Rng(super::random::mix(seed ^ 0xB0D1));
+    let calls = seed % 3 == 1;
+    let mut slots_of = Vec::new();
+    for function in BODIES {
+        meta.parameter_count = more.below(3) as u32;
+        let mut g = Gen {
+            room: [2, 4, 8, 16][more.below(4)],
+            params: meta.parameter_count,
+            width: [1, 3, 8][more.below(3)],
+            depth: more.below(3) as u32,
+            loops: Vec::new(),
+            slots: Vec::new(),
+            scope: scope.expect("a scope"),
+            acc: true,
+            sane: true,
+            wild: 3,
+            calls: false,
+            b: FunctionBuilder::new(meta.clone()),
+            rng: more,
+        };
+        g.b.set_statement_position(0);
+        g.b.new_register_list(g.width);
+        g.b.lda_smi(3);
+        while g.room > 0 {
+            g.statement();
+        }
+        g.need_acc();
+        g.b.return_();
+        unit.set_function(FunctionId(function), g.b.finish().expect("a body"));
+        slots_of.push(g.slots);
+        more = g.rng;
+    }
     meta.parameter_count = rng.below(5) as u32;
 
     let sane = !rng.chance(2);
@@ -168,6 +262,8 @@ pub fn function(seed: u64) -> Made {
         scope: scope.expect("a scope"),
         acc: true,
         sane,
+        wild: 25,
+        calls,
     };
     g.b.lda_smi(3);
     while g.room > 0 {
@@ -203,12 +299,151 @@ pub fn function(seed: u64) -> Made {
         rows(&mut rng, slot, &fact, &mut live);
         facts.insert_with(1, slot, fact, meta).expect("a good fact");
     }
+    let mut bodies = Vec::new();
+    if calls {
+        let kinds = &unit.unit().functions[1].feedback_slots;
+        let old = std::mem::replace(&mut facts, no_facts());
+        let mut kept: Vec<(u32, SlotFacts)> = Vec::new();
+        for slot in 0..kinds.len() as u32 {
+            if let Some(f) = old.get(1, slot) {
+                kept.push((slot, f.clone()));
+            }
+        }
+        calls_of(&mut more, kinds, &mut kept, &mut live);
+        for (slot, f) in kept {
+            let meta = old.meta(1, slot).unwrap_or(RecordMeta {
+                flags: RecordFlags::EMPTY,
+                confidence: 0,
+            });
+            facts.insert_with(1, slot, f, meta).expect("a good fact");
+        }
+        for (function, kinds) in BODIES.into_iter().zip(slots_of) {
+            let mut own = LiveIds {
+                holders: std::mem::take(&mut live.holders),
+                ..LiveIds::default()
+            };
+            let mut exited = Vec::new();
+            for (slot, kind) in kinds.into_iter().enumerate() {
+                let slot = slot as u32;
+                if more.chance(3) {
+                    exited.push(slot);
+                }
+                if let Some(fact) = fact(&mut more, kind) {
+                    rows(&mut more, slot, &fact, &mut own);
+                    facts.insert(function, slot, fact).expect("a good fact");
+                }
+            }
+            live.holders = std::mem::take(&mut own.holders);
+            bodies.push(Body {
+                function,
+                live: own,
+                exited,
+                flags: if more.chance(3) {
+                    64 << more.below(5)
+                } else {
+                    0
+                },
+            });
+        }
+    }
     Made {
+        bodies,
         unit,
         facts,
         live,
         exited,
         sane,
+    }
+}
+
+/// Facts and rows of the call sites, and getters and setters in place of some fields.
+fn calls_of(
+    rng: &mut Rng,
+    kinds: &[FeedbackSlotKind],
+    facts: &mut Vec<(u32, SlotFacts)>,
+    live: &mut LiveIds,
+) {
+    let js = |i: u32| FunctionRef::Js {
+        unit: [0; 32],
+        function: BODIES[i as usize],
+    };
+    let cell = |rng: &mut Rng, live: &mut LiveIds, slot| {
+        if live.holders.len() > 3 && rng.chance(50) {
+            return rng.below(live.holders.len()) as u32;
+        }
+        let cell = 0x5000 + 16 * live.holders.len() as u64;
+        live.holders.push(LiveHolder {
+            slot,
+            case: 0,
+            cell,
+        });
+        live.holders.len() as u32 - 1
+    };
+    for (slot, kind) in kinds.iter().enumerate() {
+        let slot = slot as u32;
+        let i = rng.below(BODIES.len()) as u32;
+        if *kind == FeedbackSlotKind::Call {
+            let math = rng.chance(40);
+            let targets = match rng.below(20) {
+                0 => Vec::new(),
+                1 => vec![js(0), js(1)],
+                _ if math => vec![FunctionRef::Builtin(0x800)],
+                _ => vec![js(i)],
+            };
+            let state = match targets.len() {
+                0 => IcState::Megamorphic,
+                1 => IcState::Monomorphic,
+                _ => IcState::Polymorphic,
+            };
+            let fact = SlotFacts::Call(CallFacts {
+                count: 1,
+                callees: TargetFacts { state, targets },
+                result: TypeSet::EMPTY,
+            });
+            facts.push((slot, fact));
+            if rng.chance(90) {
+                let is = if math != rng.chance(3) {
+                    Callee::Math(rng.pick(&MathFn::ALL).1)
+                } else {
+                    Callee::Body(if rng.chance(3) { 7 } else { i })
+                };
+                let callee = cell(rng, live, slot);
+                live.calls.push(LiveCall { slot, callee, is });
+            }
+            continue;
+        }
+        let set = *kind == FeedbackSlotKind::StoreNamed;
+        let place = facts.iter_mut().find(|f| f.0 == slot);
+        let Some((_, SlotFacts::LoadNamed(p) | SlotFacts::StoreNamed(p))) = place else {
+            continue;
+        };
+        let rows: Vec<usize> = (0..live.cases.len())
+            .filter(|&k| live.cases[k].slot == slot)
+            .collect();
+        let ([case], &[row], true) = (&mut p.cases[..], &rows[..], rng.chance(50)) else {
+            continue;
+        };
+        let depth = rng.below(2) as u8;
+        case.access = match set {
+            true => Access::Setter {
+                depth,
+                setter: js(i),
+            },
+            false => Access::Getter {
+                depth,
+                getter: js(i),
+            },
+        };
+        let deep = (depth == 1) != rng.chance(3);
+        let chain = deep.then(|| (cell(rng, live, slot), cell(rng, live, slot)));
+        let pair = cell(rng, live, slot);
+        let kind = if rng.chance(97) { 1 } else { 9 };
+        live.cases[row].handler = super::V.int32(kind | (24 + 8 * rng.below(4) as i32) << 4);
+        live.cases[row].access = LiveAccess::Accessor {
+            chain,
+            pair,
+            body: i,
+        };
     }
 }
 
@@ -317,6 +552,10 @@ struct Gen {
     /// The accumulator has a value.
     acc: bool,
     sane: bool,
+    /// How many of 100 instructions have any opcode.
+    wild: u64,
+    /// Calls come more often.
+    calls: bool,
 }
 
 impl Gen {
@@ -466,7 +705,9 @@ impl Gen {
 
     fn instruction(&mut self) {
         self.room = self.room.saturating_sub(1);
-        let op = if self.rng.chance(75) {
+        let op = if self.calls && self.rng.chance(25) {
+            self.rng.pick(&CALLS)
+        } else if self.rng.chance(100 - self.wild) {
             self.rng.pick(&COMMON)
         } else {
             self.any_opcode()
@@ -564,7 +805,13 @@ impl Gen {
             // VM verifier needs no list of the parameters.
             let mapped = info.opcode == Opcode::CreateMappedArguments
                 && (self.params > 0 || !self.rng.chance(5));
-            if info.flags.0 & special.0 == 0 && fits && !mapped {
+            // Only function 1 has a function in it.
+            let closure = self.wild < 25
+                && info
+                    .operands
+                    .iter()
+                    .any(|o| o.param == OperandParam::Const(ConstOperand::Function));
+            if info.flags.0 & special.0 == 0 && fits && !mapped && !closure {
                 return info.opcode;
             }
         }
