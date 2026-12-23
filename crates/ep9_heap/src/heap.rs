@@ -324,10 +324,52 @@ const _: () = {
 /// survival again after at most 4 major GCs. (est. 3: measured on splay, which skips 1.)
 const MAX_PROBE_SKIPS: u32 = 3;
 
-/// The main TLAB fills its hole with `undefined` in steps of this many bytes ahead of the
-/// cursor (`Inner::fill_tlab`, GCPAR3): 16 lines, so a step serves about 100 cells of 40 B
-/// and the slow path runs once per step. (est.: measured on splay.)
+/// The main TLAB fills its hole with `undefined` in steps ahead of the cursor
+/// (`Inner::fill_tlab`, GCPAR3). The first step in a hole has this many bytes: 16 lines, about
+/// 100 cells of 40 B. Each step is twice as long as the one before it, up to [`TLAB_FILL_MAX`].
 pub(crate) const TLAB_FILL_STEP: usize = 4096;
+
+/// The longest step (LONG-FILL). A hole of a page that no cell uses is 256 KiB, and a program with
+/// a few 10 MB of cells fills lines that left the caches long ago: one long run of stores writes
+/// them faster than 16 short ones, and the slow path runs less often. (est.: a round of
+/// doxbee-promise takes 2% to 6% less time with it on AMD Zen 4 and Zen 5, 0% to 3% less on Zen 3
+/// and arm64 servers, and the same time on Intel.) The short first steps are for GC-stress, which
+/// takes a new hole for each cell, and for a small heap, which touches no page long before its
+/// need.
+pub(crate) const TLAB_FILL_MAX: usize = 64 << 10;
+
+/// From this many words on, x86-64 fills with `rep stosq` ([`fill_undefined`]). (est.: its start
+/// costs some 10 cycles. With a loop of stores the long steps cost a round of doxbee 1% to 4% on
+/// Intel; with this under 1%, and AMD keeps the whole gain.)
+#[cfg(all(target_arch = "x86_64", not(miri)))]
+const REP_STOS_WORDS: usize = 128;
+
+/// Writes `undefined` to the `words` words at `p`.
+///
+/// # Safety
+///
+/// `p` is aligned to 8 and valid for writes of `words` words, and nothing else reads or writes
+/// them during the call.
+#[inline]
+pub(crate) unsafe fn fill_undefined(p: *mut u64, words: usize) {
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    if words >= REP_STOS_WORDS {
+        // SAFETY: it writes rcx words at rdi, which the caller vouches for, and changes no other
+        // register, no flag and no stack. The direction flag is clear at each `asm!` block.
+        unsafe {
+            core::arch::asm!(
+                "rep stosq",
+                inout("rcx") words => _,
+                inout("rdi") p => _,
+                in("rax") VALUE_UNDEFINED,
+                options(nostack, preserves_flags),
+            );
+        }
+        return;
+    }
+    // SAFETY: the caller vouches for the words; a u64 has no invalid bits.
+    unsafe { core::slice::from_raw_parts_mut(p, words) }.fill(VALUE_UNDEFINED);
+}
 
 /// Where [`Inner::alloc_in`] placed a cell.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -501,6 +543,8 @@ pub(crate) struct Inner {
     /// End of the part of the main TLAB's hole that holds `undefined` (GCPAR3; at most
     /// `tlab_end`). `Hot::limit` mirrors it unless GC-stress is on.
     pub(crate) tlab_filled: usize,
+    /// The length of the next fill step in this hole ([`TLAB_FILL_STEP`] to [`TLAB_FILL_MAX`]).
+    tlab_step: usize,
     cur_page: Option<usize>,
     cur_line: usize,
     recyclable: Vec<usize>,
@@ -623,6 +667,7 @@ impl Heap {
                 stack,
                 tlab_end: 0,
                 tlab_filled: 0,
+                tlab_step: TLAB_FILL_STEP,
                 cur_page: None,
                 cur_line: FIRST_LINE,
                 recyclable: Vec::new(),
@@ -1683,21 +1728,21 @@ impl Inner {
     }
 
     /// Fills the main TLAB's hole with `undefined` from `tlab_filled` to at least `need`: one
-    /// step of [`TLAB_FILL_STEP`] bytes, or more if `need` asks, and at most to `tlab_end`.
+    /// step of `tlab_step` bytes, or more if `need` asks, and at most to `tlab_end`.
     fn fill_tlab(&mut self, need: usize) {
         debug_assert!(self.tlab_filled < need && need <= self.tlab_end);
         let to = need
-            .max(self.tlab_filled + TLAB_FILL_STEP)
+            .max(self.tlab_filled + self.tlab_step)
             .min(self.tlab_end);
+        self.tlab_step = (self.tlab_step * 2).min(TLAB_FILL_MAX);
         // SAFETY: [tlab_filled, to) lies in the main TLAB's hole, a free-line run of a
         // committed small page of this heap (`next_free_run`), past the cursor: it holds no
         // cell, and nothing reads it until a cell is placed there.
         unsafe {
-            core::slice::from_raw_parts_mut(
+            fill_undefined(
                 self.mem.ptr(self.tlab_filled).cast::<u64>().as_ptr(),
                 (to - self.tlab_filled) / 8,
-            )
-            .fill(VALUE_UNDEFINED);
+            );
         }
         self.tlab_filled = to;
     }
@@ -1770,6 +1815,7 @@ impl Inner {
         // not the whole hole: a GC-stress allocation takes a new hole each time.)
         self.tlab_end = end;
         self.tlab_filled = start;
+        self.tlab_step = TLAB_FILL_STEP;
         self.fill_tlab(start + size);
         hot.cursor.set(start + size);
         self.sync_limit(hot);

@@ -10,6 +10,8 @@
 //! | `ephemerons_*`, `the_random_mutator_*` | the ephemeron model fixpoint and the random mutators of stress.rs, every drain in parallel |
 //! | `a_panic_*` | a trace function panics on some marker: the panic reaches `collect`, the marks are reset, the next GC keeps every live cell, the pool still works |
 //! | `two_heaps_*` | two heaps on two threads mark at once: one holds the pool, the other marks alone; both keep the right cells |
+//! | `a_sleeping_marker_*` | a marker that found no work and sleeps: a segment that stays queued, the end of the mark and a stop wake it, no time limit does |
+//! | `a_list_*` | a list whose nodes hold one more cell: the other marker is not woken for each node |
 //! | `the_helpers_really_mark` | some helper traces cells (a mark repeated until one does) |
 //! | `no_helper_*` | 0 helpers, or a mark below the start threshold: no parallel drain |
 
@@ -21,7 +23,7 @@ use std::collections::BTreeSet;
 use ep9_value::Value;
 
 use super::*;
-use crate::parallel::{MAX_EXPLICIT_HELPERS, helpers_from, test_controls};
+use crate::parallel::{MAX_EXPLICIT_HELPERS, Marker, Work, helpers_from, run, test_controls};
 use crate::{GlobalHandle, Space, set_shape};
 
 /// Parallel drains run on this thread so far.
@@ -544,4 +546,125 @@ fn no_helper_or_a_small_mark_means_no_parallel_drain() {
     assert_eq!(drains(), before);
     g.check(&heap, &live, "sequential");
     g.drop_roots(&heap);
+}
+
+/// A marker of numbers for the sleep tests. A 1 waits until the other marker sleeps and pushes 10,
+/// 11 and 12, so the look after it shares the 10 and the look after the 12 wakes the other marker;
+/// the 11 waits until the 10 was traced. A 2 waits until the other marker sleeps, and the mark
+/// ends; a 3 waits and stops the mark. The even numbers from [`LIST`] on are the nodes of a list:
+/// each waits until the other marker sleeps and pushes the next node, then its own cell (odd).
+struct Waiter<'w> {
+    work: &'w Work<u32>,
+    /// The 10 was traced.
+    ten: &'w AtomicBool,
+    stack: Vec<u32>,
+    traced: Vec<u32>,
+}
+
+/// The first node of the list of [`Waiter`], and the number after its last cell.
+const LIST: u32 = 100;
+const LIST_END: u32 = LIST + 2 * 40;
+
+impl Marker for Waiter<'_> {
+    type Item = u32;
+
+    fn pop(&mut self) -> Option<u32> {
+        self.stack.pop()
+    }
+
+    fn trace(&mut self, n: u32) {
+        self.traced.push(n);
+        let node = n >= LIST && n.is_multiple_of(2);
+        if (1..=3).contains(&n) || node {
+            while self.work.asleep() == 0 {
+                std::thread::yield_now();
+            }
+        }
+        match n {
+            1 => self.stack.extend([10, 11, 12]),
+            3 => self.work.stop(),
+            10 => self.ten.store(true, Relaxed),
+            11 => {
+                let start = std::time::Instant::now();
+                while !self.ten.load(Relaxed) && start.elapsed().as_secs() < 12 {
+                    std::thread::yield_now();
+                }
+            }
+            _ if node && n + 2 < LIST_END => self.stack.extend([n + 2, n + 1]),
+            _ if node => self.stack.push(n + 1),
+            _ => {}
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.stack.len()
+    }
+
+    fn take_oldest(&mut self, n: usize) -> Vec<u32> {
+        self.stack.drain(..n).collect()
+    }
+
+    fn refill(&mut self, seg: Vec<u32>) {
+        self.stack.extend(seg);
+    }
+}
+
+/// Two markers that look each `share_every` cells, the first with `items`: what each traced, and
+/// the wakes. The time shows that a wake ended each sleep: without one a marker sleeps 20 s in this
+/// build.
+fn two_waiters(share_every: u32, items: &[u32]) -> ([Vec<u32>; 2], usize) {
+    let (work, ten) = (Work::new(2, share_every), AtomicBool::new(false));
+    let start = std::time::Instant::now();
+    let traced = std::thread::scope(|s| {
+        let marker = |me: usize, stack: Vec<u32>| {
+            let (work, ten) = (&work, &ten);
+            move || {
+                let has_work = !stack.is_empty();
+                let mut m = Waiter {
+                    work,
+                    ten,
+                    stack,
+                    traced: Vec::new(),
+                };
+                run(work, me, &mut m, has_work);
+                m.traced
+            }
+        };
+        let helper = s.spawn(marker(1, Vec::new()));
+        let first = marker(0, items.to_vec())();
+        [first, helper.join().unwrap()]
+    });
+    assert_eq!(work.asleep(), 0);
+    let time = start.elapsed();
+    assert!(time < std::time::Duration::from_secs(10), "{time:?}");
+    (traced, work.wakes())
+}
+
+#[test]
+fn a_sleeping_marker_wakes_for_a_segment() {
+    assert_eq!(two_waiters(1, &[1]).0, [vec![1, 12, 11], vec![10]]);
+}
+
+#[test]
+fn a_sleeping_marker_wakes_at_the_end_of_the_mark() {
+    assert_eq!(two_waiters(1, &[2]).0, [vec![2], vec![]]);
+}
+
+#[test]
+fn a_sleeping_marker_wakes_at_a_stop() {
+    assert_eq!(two_waiters(1, &[3]).0, [vec![3], vec![]]);
+}
+
+/// The first look after each node shares the next node, because the marker holds that and the cell
+/// of this node. It traces the cell and takes the next node back, so a wake would find an empty
+/// queue. (With a wake for each shared segment a GC of a list of 3 million `{ prev, state: { i } }`
+/// took 4 times as long.) The other marker counts as asleep a moment before it waits, so it can
+/// still take a node by itself: the test does not say who traced what.
+#[test]
+fn a_list_wakes_the_other_marker_only_at_its_end() {
+    let (traced, wakes) = two_waiters(crate::parallel::SHARE_EVERY, &[LIST]);
+    let mut all = traced.concat();
+    all.sort_unstable();
+    assert_eq!(all, (LIST..LIST_END).collect::<Vec<_>>());
+    assert!(wakes <= 1, "{wakes} wakes for 40 nodes");
 }
