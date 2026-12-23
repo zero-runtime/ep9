@@ -19,6 +19,7 @@
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::sync::OnceLock;
 
+use crate::latin1::Latin1;
 use crate::string::UnitString;
 
 /// The keys of the hash: random, one pair per process.
@@ -166,6 +167,10 @@ impl StringPool {
         self.list.len()
     }
 
+    pub(crate) fn capacity(&self) -> usize {
+        self.list.capacity()
+    }
+
     pub(crate) fn get(&self, id: u32) -> &UnitString {
         &self.list[id as usize]
     }
@@ -179,7 +184,7 @@ impl StringPool {
 
     /// Moves the string `id` out: only [`StringPool::clear`] may follow for its id.
     pub(crate) fn take(&mut self, id: u32) -> UnitString {
-        let empty = UnitString::Latin1(Box::default());
+        let empty = UnitString::Latin1(Latin1::default());
         std::mem::replace(&mut self.list[id as usize], empty)
     }
 

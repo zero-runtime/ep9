@@ -443,7 +443,8 @@ pub(crate) fn generate_unit(
     let mut cx = cx;
     cx.needs_entry_ctx = entry_contexts(sa, &cx.depth);
     let strict = sa.functions()[0].strict;
-    let mut unit = UnitBuilder::new(
+    let mut scratch = regopt::Scratch::kept();
+    let mut unit = UnitBuilder::with_scratch(
         parsed.source,
         UnitOptions {
             code_kind: code,
@@ -452,9 +453,10 @@ pub(crate) fn generate_unit(
             engine_build_id: options.engine_build_id,
             embed_source: options.embed_source,
         },
+        scratch.take_builder(),
     );
     cx.script_ctx_scope = add_scopes(&mut unit, sa, code, 0);
-    cx.scratch.set(Some(regopt::Scratch::of_unit(&mut unit)));
+    cx.scratch.set(Some(scratch.for_unit(&mut unit)));
 
     let mut done = vec![false; sa.functions().len()];
     let mut queue: VecDeque<Job<'_>> = VecDeque::new();
@@ -481,16 +483,18 @@ pub(crate) fn generate_unit(
             f.kind, f.span.start
         )));
     }
-    if let Some(mut scratch) = cx.scratch.take() {
-        scratch.give_back(&mut unit);
-    }
+    let mut scratch = cx.scratch.take().unwrap_or_default();
+    scratch.give_back(&mut unit);
     // ABI 5 section 5 (module.rs).
     if module {
         unit.set_module_records(
             module::module_records(parsed.program, sa, &cx.cells).map_err(|e| *e)?,
         );
     }
-    unit.finish().map_err(build_error).map(|unit| (unit, stubs))
+    let (unit, builder) = unit.finish_scratch();
+    scratch.keep_builder(builder);
+    scratch.keep();
+    unit.map_err(build_error).map(|unit| (unit, stubs))
 }
 
 fn gen_job<'a>(cx: &UnitCtx<'_>, parsed: Parsed<'a>, job: Job<'a>) -> func::Gen<Generated<'a>> {
@@ -962,7 +966,7 @@ fn add_scopes(
     // per analysis function (`set_function` fills them). Here, not at `UnitBuilder::new`
     // above, so the ADR cites of the lines above keep their line numbers.
     unit.reserve(
-        sa.scopes().len() + usize::from(shifted),
+        sa.scopes().len() - from + usize::from(shifted),
         sa.functions().len(),
     );
     for s in &sa.scopes()[from..] {

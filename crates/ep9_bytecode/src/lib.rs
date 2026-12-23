@@ -27,11 +27,13 @@ mod eval_context;
 mod feedback;
 mod function_request;
 pub mod intern;
+mod latin1;
 mod opcodes;
 mod operand;
 mod positions;
 mod serialize;
 pub mod sha256;
+mod source_hash;
 mod string;
 mod unit;
 mod verify;
@@ -47,6 +49,7 @@ pub use feedback::{
     FeedbackSlotKind, RUNTIME_FUNCTIONS, RuntimeId, RuntimeInfo, TypeOfLiteral, runtime_table_text,
 };
 pub use function_request::{FragmentUnit, FunctionRequest, is_stub};
+pub use latin1::Latin1;
 pub use opcodes::{
     AccUse, MAX_INSTRUCTION_SIZE, MAX_OPERANDS, OPCODE_COUNT, OPCODES, Opcode, OpcodeFlags,
     OpcodeInfo, opcode_table_text,
@@ -64,6 +67,7 @@ pub use serialize::{
     SECTION_COUNT, Section, compute_content_hash, decode_unit, flags as unit_flags,
     offsets as header_offsets, peek_header,
 };
+pub use source_hash::{SourceHash, SourceId};
 pub use string::UnitString;
 pub use unit::{
     ABI_VERSION, BigIntConst, CodeKind, CompiledUnit, Constant, ExportImportName, Function,

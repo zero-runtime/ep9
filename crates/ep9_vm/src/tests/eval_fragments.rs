@@ -16,6 +16,8 @@
 //!                      #  the block of function 0 has 100 more slots
 //!                      &  the same, with names of 1000 bytes
 //!                      @  the block of function 0 stands in 100 blocks with no slots
+//!                      ~  each fragment has its own copy of the text
+//!                      ^  each fragment has a text with a space in place of this mark
 //! ```
 //!
 //! U has function 0 and stubs of the functions at the top level (a skeleton), or with `+` at the
@@ -25,6 +27,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ep9_bytecode::{
@@ -37,7 +40,7 @@ use super::eval_lazy::{objects_only_rust_memory_holds, shown};
 use super::{Asm, config, isolate, meta, on_big_stack, opts, unit};
 use crate::abi::{JsFunction, Local};
 use crate::frame::UNDEFINED;
-use crate::lazy_eval::{MAX_FUNCTIONS, SCOPES_COMPARED};
+use crate::lazy_eval::{MAX_FUNCTIONS, SCOPES_COMPARED, answers};
 use crate::unit::{FunctionInfo, LoadedUnit};
 use crate::{
     CompileFailure, CompileResult, CompilerHooks, Cx, Dispatch, DispatchKind, Isolate,
@@ -321,8 +324,15 @@ fn answer(r: &FunctionRequest<'_>) -> Option<FragmentUnit> {
     context.private_names.push(funs[f].name.clone());
     context.in_function = true;
     let other = mark(text, &funs, f, '?').map(|_| f + 1);
+    // The fragment has the text object of the unit that it is made from.
+    let from = match text {
+        t if t.contains('~') => Some(whole(t, true)),
+        t if t.contains('^') => Some(whole(&t.replace('^', " "), true)),
+        _ => None,
+    };
+    let from = from.as_deref().unwrap_or(r.unit);
     Some(FragmentUnit {
-        unit: fragment(r.unit, text, &funs, other.unwrap_or(f)),
+        unit: fragment(from, text, &funs, other.unwrap_or(f)),
         context,
     })
 }
@@ -849,21 +859,66 @@ fn a_failing_whole_text_throws_at_each_call_of_a_stub() {
     assert_eq!(out.eager, 1);
 }
 
-/// A fragment of another function is not run: the function comes from E. (A debug build stops
-/// there: the front end has a bug.)
+/// A fragment of another function or of another text is not run: the function comes from E. (A
+/// debug build stops there: the front end has a bug.)
 #[test]
 fn a_wrong_fragment_takes_the_whole_text() {
     if cfg!(debug_assertions) {
         return;
     }
     let out = run(|cx| {
-        let top = eval(cx, "a{?}b{}");
+        let first = |text| {
+            let top = eval(cx, text);
+            let a = fun(cx, top, "a");
+            let r = call(cx, a, 1);
+            cx.display(r)
+        };
+        ["a{?}b{}", "a{}b{}^"].map(first).to_vec()
+    });
+    assert_eq!(out.lines, ["4001", "4001"]);
+    assert_eq!((out.one.len(), out.eager), (2, 2));
+}
+
+/// A fragment whose text is an equal copy runs.
+#[test]
+fn a_fragment_with_a_copy_of_the_text_runs() {
+    let out = run(|cx| {
+        let top = eval(cx, "a{}b{}~");
         let a = fun(cx, top, "a");
         let r = call(cx, a, 1);
-        vec![cx.display(r)]
+        let fragment = info(a).loaded_unit().unwrap().is_fragment();
+        vec![format!("{} {fragment}", cx.display(r))]
     });
-    assert_eq!(out.lines, ["4001"]);
-    assert_eq!((out.one.len(), out.eager), (1, 1));
+    assert_eq!(out.lines, ["4001 true"]);
+    assert_eq!((out.one.len(), out.eager), (1, 0));
+}
+
+/// The self-check of a fragment, in all builds: it takes the text object of U and an equal copy,
+/// and refuses another text with the same ranges and names, and a unit with no text.
+#[test]
+fn a_fragment_needs_the_text_of_its_unit() {
+    let (text, other) = ("a{}b{} ", "a{}b{};");
+    let u = whole(text, true);
+    let of = |from: &CompiledUnit| fragment(from, text, &parse(text), 1).into_inner();
+    let shared = of(&u);
+    let (a, b) = (u.source.as_ref().unwrap(), shared.source.as_ref().unwrap());
+    assert!(Arc::ptr_eq(a, b));
+    assert!(answers(&u, 1, &shared));
+    let copy = of(&whole(text, true));
+    assert!(!Arc::ptr_eq(a, copy.source.as_ref().unwrap()));
+    assert!(answers(&u, 1, &copy));
+    assert!(!answers(&u, 1, &of(&whole(other, true))));
+    // The checks after the text are the same for all of them: with no text on both sides, or
+    // with the text of U, the other one is taken.
+    let mut one = of(&whole(other, true));
+    one.source.clone_from(&u.source);
+    assert!(answers(&u, 1, &one));
+    one.source = None;
+    assert!(!answers(&u, 1, &one));
+    let mut u = u.into_inner();
+    u.source = None;
+    assert!(answers(&u, 1, &one));
+    assert!(!answers(&u, 1, &shared));
 }
 
 /// A throw in a fragment has the file, the line and the column of the eval text, and one line

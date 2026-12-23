@@ -42,7 +42,7 @@
 //! reference of T1. `Mode::Arm1` owes only an `Ldar` that takes a pending statement position.
 //! `Mode::Mutant` breaks one rule on purpose.
 
-use std::collections::BTreeMap;
+use std::cell::Cell;
 
 use ep9_bytecode::{
     BigIntConst, BuilderScratch, ConstIndex, FeedbackSlot, FeedbackSlotKind, FunctionBuilder,
@@ -357,13 +357,30 @@ pub(crate) struct Scratch {
     work: Work,
 }
 
+thread_local! {
+    /// The buffers of the last unit on this thread.
+    static KEPT: Cell<Option<Box<Scratch>>> = const { Cell::new(None) };
+}
+/// A thread keeps buffers with room for at most this many events of 32 bytes: the others are
+/// smaller. A function of several 10 KB has that many, or one of 6 KB that is full of `try` and
+/// `for-of`.
+const EVENTS_KEPT: usize = 1 << 14;
+
 impl Scratch {
-    /// The buffers for the functions of `unit`: they share its strings.
-    pub(crate) fn of_unit(unit: &mut UnitBuilder) -> Box<Self> {
-        Box::<Self>::default().for_unit(unit)
+    /// The buffers that [`Scratch::keep`] left on this thread, or new ones.
+    pub(crate) fn kept() -> Box<Self> {
+        KEPT.take().unwrap_or_default()
     }
 
-    /// [`Scratch::of_unit`] in the buffers of another unit.
+    /// Keeps the buffers for the next unit on this thread, if they are not large: here those of
+    /// the builder, which the unit needed to its end ([`Scratch::give_back`] has the others).
+    pub(crate) fn keep(self: Box<Self>) {
+        if self.builder.as_ref().map_or(0, |b| b.capacity()) <= EVENTS_KEPT {
+            KEPT.set(Some(self));
+        }
+    }
+
+    /// The buffers for the functions of `unit`: they share its strings.
     pub(crate) fn for_unit(mut self: Box<Self>, unit: &mut UnitBuilder) -> Box<Self> {
         self.builder = Some(unit.take_scratch());
         self
@@ -379,9 +396,13 @@ impl Scratch {
         self.builder = builder;
     }
 
-    /// After the last function: the unit gets its strings.
+    /// After the last function: the unit gets its strings. Large buffers are freed now and not in
+    /// [`Scratch::keep`], so the end of the unit works in their memory and not in new pages.
     pub(crate) fn give_back(&mut self, unit: &mut UnitBuilder) {
         unit.give_scratch(self.take_builder());
+        if self.rec.events.capacity() > EVENTS_KEPT {
+            *self = Self::default();
+        }
     }
 
     /// The string `id` of the unit.
@@ -1068,6 +1089,8 @@ struct Work {
     /// Per event: the local count at the start of the innermost handler range around it
     /// (O7), or `u32::MAX`; empty when the function has no handler.
     handler_top: Vec<u32>,
+    /// For `handler_tops`.
+    ranges: Ranges,
     /// For `save_where`.
     todo: Vec<u32>,
 }
@@ -1122,7 +1145,7 @@ impl<'b> Replay<'b> {
         let params = b.meta().parameter_count.max(rec.params) as usize;
         let locals = b.register_count().max(named).max(rec.locals) as usize;
         let base = 2 + params;
-        handler_tops(&rec.events, &rec.handlers, &mut w.handler_top);
+        handler_tops(rec, &mut w.ranges, &mut w.handler_top);
         let key = |live| Key {
             set: NONE,
             mat: true,
@@ -1999,62 +2022,237 @@ impl Replay<'_> {
     }
 }
 
+/// The buffers of [`handler_tops`].
+#[derive(Debug, Default)]
+struct Ranges {
+    /// Per label of a handler range: the event of its last `Bind` and the local count there.
+    binds: Vec<Option<(u32, u32)>>,
+    /// The start (`false`) and the end (`true`) of each range: its event, and the local count at
+    /// the start.
+    edges: Vec<(u32, bool, u32)>,
+    /// The local counts of the ranges around an event.
+    open: Vec<u32>,
+}
+
 /// O7: per event, the local count at the start of the innermost (largest) handler range
 /// around it, or `u32::MAX`. Empty when the function has no handler.
-fn handler_tops(events: &[Event], handlers: &[Handler], out: &mut Vec<u32>) {
+fn handler_tops(rec: &Record, r: &mut Ranges, out: &mut Vec<u32>) {
     out.clear();
-    if handlers.is_empty() {
+    if rec.handlers.is_empty() {
         return;
     }
-    // Per label: the event of its last `Bind`.
-    let mut bind_at: Vec<Option<usize>> = Vec::new();
-    let mut top_at: Vec<u32> = Vec::with_capacity(events.len());
+    r.binds.clear();
+    r.binds.resize(rec.labels.len(), None);
     let mut top = 0;
-    for (i, e) in events.iter().enumerate() {
+    for (i, e) in rec.events.iter().enumerate() {
         match e.ev {
+            // `add_handler` marked the labels of the ranges, so each has its place.
             Ev::Bind(l) => {
-                if l.index() >= bind_at.len() {
-                    bind_at.resize(l.index() + 1, None);
+                if let Some(at) = r.binds.get_mut(l.index()) {
+                    *at = Some((i as u32, top));
                 }
-                bind_at[l.index()] = Some(i);
             }
             Ev::Alloc { first, count } => top = first + count,
             Ev::Release(t) => top = t,
             _ => {}
         }
-        top_at.push(top);
     }
-    let bound = |l: Label| bind_at.get(l.index()).copied().flatten();
-    // (event index, top) of each range start and end, sorted by index.
-    let mut starts: Vec<(usize, u32)> = Vec::new();
-    let mut ends: Vec<(usize, u32)> = Vec::new();
-    for h in handlers {
-        if let (Some(s), Some(e)) = (bound(h.start), bound(h.end)) {
-            starts.push((s, top_at[s]));
-            ends.push((e, top_at[s]));
+    r.edges.clear();
+    for h in &rec.handlers {
+        if let (Some((start, top)), Some((end, _))) =
+            (r.binds[h.start.index()], r.binds[h.end.index()])
+        {
+            r.edges.push((start, false, top));
+            r.edges.push((end, true, top));
         }
     }
-    starts.sort_unstable();
-    ends.sort_unstable();
-    let mut open: BTreeMap<u32, usize> = BTreeMap::new();
-    let (mut si, mut ei) = (0, 0);
-    out.resize(events.len(), u32::MAX);
-    for (i, slot) in out.iter_mut().enumerate() {
-        while si < starts.len() && starts[si].0 <= i {
-            *open.entry(starts[si].1).or_insert(0) += 1;
-            si += 1;
+    // The starts before the ends of the same event: an empty range covers nothing.
+    r.edges.sort_unstable();
+    r.open.clear();
+    for &(at, end, top) in &r.edges {
+        out.resize(
+            at as usize,
+            r.open.iter().copied().max().unwrap_or(u32::MAX),
+        );
+        if !end {
+            r.open.push(top);
+        } else if let Some(k) = r.open.iter().rposition(|&t| t == top) {
+            r.open.swap_remove(k);
         }
-        while ei < ends.len() && ends[ei].0 <= i {
-            if let Some(c) = open.get_mut(&ends[ei].1) {
-                *c -= 1;
-                if *c == 0 {
-                    open.remove(&ends[ei].1);
+    }
+    out.resize(
+        rec.events.len(),
+        r.open.iter().copied().max().unwrap_or(u32::MAX),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+
+    /// `handler_tops` as it was: every event looks at the ranges around it.
+    fn plain_tops(events: &[Event], handlers: &[Handler], out: &mut Vec<u32>) {
+        out.clear();
+        if handlers.is_empty() {
+            return;
+        }
+        // Per label: the event of its last `Bind`.
+        let mut bind_at: Vec<Option<usize>> = Vec::new();
+        let mut top_at: Vec<u32> = Vec::with_capacity(events.len());
+        let mut top = 0;
+        for (i, e) in events.iter().enumerate() {
+            match e.ev {
+                Ev::Bind(l) => {
+                    if l.index() >= bind_at.len() {
+                        bind_at.resize(l.index() + 1, None);
+                    }
+                    bind_at[l.index()] = Some(i);
+                }
+                Ev::Alloc { first, count } => top = first + count,
+                Ev::Release(t) => top = t,
+                _ => {}
+            }
+            top_at.push(top);
+        }
+        let bound = |l: Label| bind_at.get(l.index()).copied().flatten();
+        // (event index, top) of each range start and end, sorted by index.
+        let mut starts: Vec<(usize, u32)> = Vec::new();
+        let mut ends: Vec<(usize, u32)> = Vec::new();
+        for h in handlers {
+            if let (Some(s), Some(e)) = (bound(h.start), bound(h.end)) {
+                starts.push((s, top_at[s]));
+                ends.push((e, top_at[s]));
+            }
+        }
+        starts.sort_unstable();
+        ends.sort_unstable();
+        let mut open: BTreeMap<u32, usize> = BTreeMap::new();
+        let (mut si, mut ei) = (0, 0);
+        out.resize(events.len(), u32::MAX);
+        for (i, slot) in out.iter_mut().enumerate() {
+            while si < starts.len() && starts[si].0 <= i {
+                *open.entry(starts[si].1).or_insert(0) += 1;
+                si += 1;
+            }
+            while ei < ends.len() && ends[ei].0 <= i {
+                if let Some(c) = open.get_mut(&ends[ei].1) {
+                    *c -= 1;
+                    if *c == 0 {
+                        open.remove(&ends[ei].1);
+                    }
+                }
+                ei += 1;
+            }
+            if let Some((&t, _)) = open.last_key_value() {
+                *slot = t;
+            }
+        }
+    }
+
+    /// Random ranges, nested, side by side and empty, in functions with random allocations; the
+    /// buffers go from one function to the next.
+    #[test]
+    fn handler_tops_are_those_of_the_ranges() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut random = move |n: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % u64::from(n)) as u32
+        };
+        let meta = FunctionMeta::entry(ep9_bytecode::CodeKind::Script, false, 0);
+        let (mut r, mut tops, mut old) = (Ranges::default(), Vec::new(), Vec::new());
+        let mut covered = 0;
+        for _ in 0..2_000 {
+            let mut e = Emitter::new(meta.clone(), random(3), Mode::Plain);
+            let mut open: Vec<(Label, Mark)> = Vec::new();
+            for _ in 0..random(60) {
+                match random(8) {
+                    0 | 1 => {
+                        let start = e.new_label();
+                        let mark = e.register_mark();
+                        e.bind(start);
+                        open.push((start, mark));
+                    }
+                    2 | 3 => {
+                        if let Some((start, mark)) = open.pop() {
+                            let (end, target) = (e.new_label(), e.new_label());
+                            e.bind(end);
+                            e.release_registers(mark);
+                            let context = Register::from_operand(0);
+                            e.add_handler(start, end, target, context, HandlerKind::Caught);
+                            e.bind(target);
+                        }
+                    }
+                    4 | 5 => {
+                        e.new_register_list(random(4));
+                    }
+                    6 => {
+                        e.bound_label();
+                    }
+                    _ => e.set_statement_position(0),
                 }
             }
-            ei += 1;
+            let rec = &e.s.rec;
+            handler_tops(rec, &mut r, &mut tops);
+            plain_tops(&rec.events, &rec.handlers, &mut old);
+            assert_eq!(tops, old, "{rec:?}");
+            covered += tops.iter().filter(|&&t| t != u32::MAX).count();
         }
-        if let Some((&t, _)) = open.last_key_value() {
-            *slot = t;
+        assert!(covered > 1_000, "{covered}");
+    }
+
+    /// The room for events and for the builder that a thread keeps after a unit of `text`.
+    fn room_after(text: String) -> (usize, usize) {
+        // The compile runs inline in this job, so its buffers are those of the worker.
+        let job = move || {
+            crate::compile_script(&text, crate::Strictness::Sloppy).unwrap();
+            let kept = Scratch::kept();
+            let builder = kept.builder.as_ref().map_or(0, |b| b.capacity());
+            let room = (kept.rec.events.capacity(), builder);
+            kept.keep();
+            room
+        };
+        crate::worker::run(crate::stack::WORKER_STACK_BYTES, job).unwrap()
+    }
+
+    /// A thread keeps the buffers of a small unit, and no large ones.
+    #[test]
+    fn a_thread_keeps_no_large_buffers() {
+        let (events, builder) = room_after("f(1, 'a');".to_owned());
+        assert!(events > 0 && builder > 0, "{events} {builder}");
+        // Many events; and many strings with few events.
+        let calls = format!("function f(a) {{ {} }}", "a.b(1);".repeat(8_000));
+        let names: Vec<String> = (0..20_000).map(|i| format!("a{i}")).collect();
+        for text in [calls, format!("var {};", names.join(","))] {
+            let (events, builder) = room_after(text);
+            assert!(
+                events <= EVENTS_KEPT && builder <= EVENTS_KEPT,
+                "{events} {builder}"
+            );
+        }
+    }
+
+    /// Large buffers are gone before the unit is finished; the others stay.
+    #[test]
+    fn large_buffers_are_freed_before_the_unit_is_finished() {
+        let opts = ep9_bytecode::UnitOptions {
+            code_kind: ep9_bytecode::CodeKind::Script,
+            strict: false,
+            typescript: None,
+            engine_build_id: [0; 16],
+            embed_source: true,
+        };
+        for (room, stays) in [(EVENTS_KEPT, true), (EVENTS_KEPT + 1, false)] {
+            let mut unit = UnitBuilder::new("", opts);
+            let mut scratch = Box::<Scratch>::default().for_unit(&mut unit);
+            scratch.rec.events.reserve_exact(room);
+            scratch.work.handler_top.reserve_exact(room);
+            scratch.give_back(&mut unit);
+            assert_eq!(scratch.rec.events.capacity() >= room, stays, "{room}");
+            assert_eq!(scratch.work.handler_top.capacity() >= room, stays, "{room}");
         }
     }
 }

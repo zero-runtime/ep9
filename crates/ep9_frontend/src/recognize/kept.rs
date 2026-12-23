@@ -10,14 +10,14 @@
 //!
 //! | # | Rule | Why |
 //! |---|---|---|
-//! | N1 | The key is the source object and the range of the function. The source object: its address, its length and its SHA-256, which each unit has in its header (H02 F12). The range: both ends must be those of a function that the recognizer saw | The unit of the eval, its fragments and its copies in the eval cache share one source. The facts do not keep it alive, so another text can get its address later: that one has another hash |
+//! | N1 | The key is the source object and the range of the function. The source object: [`SourceId`], which each unit has in its header. The range: both ends must be those of a function that the recognizer saw | The unit of the eval, its fragments and its copies in the eval cache share one source object. The facts do not keep it alive, and no later object has its id |
 //! | N2 | At most [`TEXTS`] texts of a thread, the newest ones, with at most [`BYTES`] in all. Facts with a function that has no list of names are not kept ([`Facts::whole`]): the text has deep functions with many names | The bound of the memory. The facts have offsets only: no text, no unit and no JS value stays alive for them |
 //! | N3 | A function has the same unit with the facts and without them | Without them, `one.rs` runs the same pass on the text of the function, for the names that this compile needs, and the same walk over its notes. Debug builds compare the two |
 
 use std::cell::RefCell;
 use std::sync::Arc;
 
-use ep9_bytecode::CompiledUnit;
+use ep9_bytecode::{CompiledUnit, SourceId};
 
 use super::Facts;
 
@@ -28,28 +28,9 @@ const TEXTS: usize = 4;
 pub(super) const BYTES: usize = 2 << 20;
 
 struct Kept {
-    text: Key,
+    /// N1.
+    text: SourceId,
     facts: Arc<Facts>,
-}
-
-/// N1: the source object of a unit.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Key {
-    at: usize,
-    len: usize,
-    hash: [u8; 32],
-}
-
-impl Key {
-    /// `None`: a unit with no source.
-    fn of(unit: &CompiledUnit) -> Option<Self> {
-        let source = unit.source.as_ref()?;
-        Some(Self {
-            at: source.as_ptr().addr(),
-            len: source.len(),
-            hash: unit.header.source_hash,
-        })
-    }
 }
 
 thread_local! {
@@ -57,9 +38,14 @@ thread_local! {
     static KEPT: RefCell<Vec<Kept>> = const { RefCell::new(Vec::new()) };
 }
 
+/// N1. `None`: a unit with no source, or with another one than the front end gave it.
+fn id_of(unit: &CompiledUnit) -> Option<SourceId> {
+    unit.header.source_hash.id(unit.source.as_ref()?)
+}
+
 /// Keeps the facts of the source of `unit`.
 pub(crate) fn keep(unit: &CompiledUnit, facts: Arc<Facts>) {
-    if let Some(text) = Key::of(unit) {
+    if let Some(text) = id_of(unit) {
         KEPT.with_borrow_mut(|kept| insert(kept, Kept { text, facts }));
     }
 }
@@ -85,11 +71,11 @@ fn insert(kept: &mut Vec<Kept>, new: Kept) {
 
 /// The facts of the source of `unit`, if this thread has them.
 pub(crate) fn find(unit: &CompiledUnit) -> Option<Arc<Facts>> {
-    let text = Key::of(unit)?;
+    let text = id_of(unit)?;
     KEPT.with_borrow_mut(|kept| look_up(kept, &text))
 }
 
-fn look_up(kept: &mut [Kept], text: &Key) -> Option<Arc<Facts>> {
+fn look_up(kept: &mut [Kept], text: &SourceId) -> Option<Arc<Facts>> {
     let i = kept.iter().position(|k| k.text == *text)?;
     // The text that is in use is the newest one.
     kept[..=i].rotate_right(1);
@@ -110,42 +96,59 @@ pub(crate) fn forget() {
 
 #[cfg(test)]
 mod tests {
+    use ep9_bytecode::SourceHash;
+
     use super::*;
     use crate::regex_check::Literals;
 
-    fn text(n: u8) -> Key {
-        Key {
-            at: 64,
-            len: 1,
-            hash: [n; 32],
-        }
-    }
+    /// 11 source objects.
+    struct Texts(Vec<(Arc<str>, SourceHash)>);
 
-    /// Facts of `bytes` bytes or a little more.
-    fn new(n: u8, bytes: usize) -> Kept {
-        let mut facts =
-            super::super::scan("function f() {}", Literals::Unknown, 0, false).expect("valid");
-        facts.free.reserve_exact(bytes / 4);
-        Kept {
-            text: text(n),
-            facts: Arc::new(facts),
+    impl Texts {
+        fn new() -> Self {
+            let new = |_| {
+                let text = "x".into();
+                let hash = SourceHash::of(&text);
+                (text, hash)
+            };
+            Self((0..11).map(new).collect())
         }
-    }
 
-    fn order(kept: &[Kept]) -> Vec<u8> {
-        kept.iter().map(|k| k.text.hash[0]).collect()
+        fn id(&self, n: usize) -> SourceId {
+            let (text, hash) = &self.0[n];
+            hash.id(text).expect("of this text")
+        }
+
+        /// Facts of `bytes` bytes or a little more, of text `n`.
+        fn kept(&self, n: usize, bytes: usize) -> Kept {
+            let mut facts =
+                super::super::scan("function f() {}", Literals::Unknown, 0, false).expect("valid");
+            facts.free.reserve_exact(bytes / 4);
+            Kept {
+                text: self.id(n),
+                facts: Arc::new(facts),
+            }
+        }
+
+        fn order(&self, kept: &[Kept]) -> Vec<usize> {
+            let of = |k: &Kept| (0..self.0.len()).find(|&n| self.id(n) == k.text);
+            kept.iter().map(|k| of(k).expect("a text")).collect()
+        }
     }
 
     /// N2: the number of texts, the bytes in all, and a text that is too large alone.
     #[test]
     fn a_thread_keeps_the_newest_texts_within_the_bound() {
         let kept = &mut Vec::new();
+        let texts = Texts::new();
+        let new = |n, bytes| texts.kept(n, bytes);
+        let order = |kept: &[Kept]| texts.order(kept);
         for n in 1..=6 {
             insert(kept, new(n, 0));
         }
         assert_eq!(order(kept), [6, 5, 4, 3]);
-        assert!(look_up(kept, &text(1)).is_none());
-        assert!(look_up(kept, &text(4)).is_some());
+        assert!(look_up(kept, &texts.id(1)).is_none());
+        assert!(look_up(kept, &texts.id(4)).is_some());
         assert_eq!(order(kept), [4, 6, 5, 3]);
         // The same text again: one entry.
         insert(kept, new(6, 0));
@@ -163,14 +166,14 @@ mod tests {
         assert_eq!(order(kept), [8]);
     }
 
-    /// N1: each part of the key counts.
+    /// N1: an equal text in another object has no facts, and no object gets those of an earlier one.
     #[test]
     fn another_source_object_has_no_facts() {
-        let kept = &mut [new(1, 0)];
-        let own = text(1);
-        assert!(look_up(kept, &own).is_some());
-        assert!(look_up(kept, &Key { at: 128, ..own }).is_none());
-        assert!(look_up(kept, &Key { len: 2, ..own }).is_none());
-        assert!(look_up(kept, &text(2)).is_none());
+        let texts = Texts::new();
+        let kept = &mut [texts.kept(1, 0)];
+        assert!(look_up(kept, &texts.id(1)).is_some());
+        assert!(look_up(kept, &texts.id(2)).is_none());
+        drop(texts);
+        assert!(look_up(kept, &Texts::new().id(1)).is_none());
     }
 }

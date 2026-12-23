@@ -55,6 +55,7 @@
 
 use core::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use ep9_bytecode::{
     CompiledUnit, EvalContext, FragmentUnit, Function, FunctionCtorKind, FunctionId, FunctionKind,
@@ -548,10 +549,12 @@ fn same_name(u: &CompiledUnit, a: StringId, e: &CompiledUnit, b: StringId) -> bo
 /// The names of 2 slots are equal, or one of them is blank: a fragment has no names for the slots
 /// around it that its function cannot use (`ep9_bytecode::function_request` Q6).
 fn same_slot_name(u: &CompiledUnit, a: StringId, e: &CompiledUnit, b: StringId) -> bool {
-    let blank =
-        |s: Option<&UnitString>| s.is_some_and(|s| *s == UnitString::Latin1(Box::default()));
     let (a, b) = (u.strings.get(a.index()), e.strings.get(b.index()));
-    (a.is_some() && a == b) || blank(a) || blank(b)
+    (a.is_some() && a == b) || is_blank(a) || is_blank(b)
+}
+
+fn is_blank(s: Option<&UnitString>) -> bool {
+    matches!(s, Some(UnitString::Latin1(name)) if name.is_empty())
 }
 
 /// The pairs of `u`, U or a fragment, and E (Z7); `None`: the same ids. A fragment needs the id of
@@ -719,6 +722,8 @@ fn same_chain(
     mut es: Option<ScopeId>,
     seen: impl Fn(ScopeId, ScopeId) -> bool,
 ) -> bool {
+    // The last blank name of `e`. A fragment has one, and it names most slots around it.
+    let mut blank = None;
     while let (Some(x), Some(y)) = (us, es) {
         let (Some(a), Some(b)) = (u.scopes.get(x.index()), e.scopes.get(y.index())) else {
             return false;
@@ -731,10 +736,12 @@ fn same_chain(
         let same = a.kind == b.kind
             && a.flags == b.flags
             && a.slots.len() == b.slots.len()
-            && a.slots
-                .iter()
-                .zip(&b.slots)
-                .all(|(x, y)| x.mode == y.mode && same_slot_name(u, x.name, e, y.name));
+            && a.slots.iter().zip(&b.slots).all(|(x, y)| {
+                if blank != Some(y.name) && is_blank(e.strings.get(y.name.index())) {
+                    blank = Some(y.name);
+                }
+                x.mode == y.mode && (blank == Some(y.name) || same_slot_name(u, x.name, e, y.name))
+            });
         if !same {
             return false;
         }
@@ -759,14 +766,23 @@ fn same_function(u: &CompiledUnit, a: &Function, e: &CompiledUnit, b: &Function)
         && a.length == b.length
 }
 
+/// `a` and `b` have the same source text. A fragment shares the text of the unit that it is made
+/// from, so this seldom reads it: a compare of the bytes at each first call costs the text again.
+fn same_source(a: &CompiledUnit, b: &CompiledUnit) -> bool {
+    match (&a.source, &b.source) {
+        (Some(x), Some(y)) => Arc::ptr_eq(x, y) || x == y,
+        (x, y) => x.is_none() && y.is_none(),
+    }
+}
+
 /// `one` answers the request for function `id` of `u` (Q1): its function 1 is that function,
 /// over the same outer scopes.
-fn answers(u: &CompiledUnit, id: u32, one: &CompiledUnit) -> bool {
+pub(crate) fn answers(u: &CompiledUnit, id: u32, one: &CompiledUnit) -> bool {
     let (Some(a), Some(b)) = (u.functions.get(id as usize), one.functions.get(1)) else {
         return false;
     };
     one.header.code_kind == u.header.code_kind
-        && one.source == u.source
+        && same_source(u, one)
         && same_function(u, a, one, b)
         && same_chain(u, a.outer_scope, one, b.outer_scope, |_, _| false)
 }

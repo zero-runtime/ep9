@@ -701,6 +701,50 @@ fn render(name: &str, mode: Mode, src: &str) -> String {
     out
 }
 
+/// The buffers go from one unit to the next one on a thread ([`super::regopt::Scratch::keep`]): no
+/// unit shows what came before it. Among them: texts with an error, and one whose buffers are too
+/// large to be kept.
+#[test]
+fn a_unit_does_not_depend_on_the_one_before() {
+    let large = format!(
+        "function f(a) {{ {} }}",
+        "a.b = a.c(1, 'd') + 2n;".repeat(4_000)
+    );
+    let more = [
+        "var let = 1; (",
+        "with (a) { b }",
+        large.as_str(),
+        "1n; 2n; 'd'; a.b",
+    ];
+    let texts: Vec<(SourceOpts, &str)> = CASES
+        .iter()
+        .map(|&(_, mode, text)| (mode.opts(), text))
+        .chain(more.map(|text| (Sloppy.opts(), text)))
+        .collect();
+    let unit = |&(opts, text): &(SourceOpts, &str)| {
+        let unit = compile(text, opts, super::CompileOptions::default());
+        unit.map(|unit| unit.to_bytes()).map_err(|e| e.to_string())
+    };
+    // The worker of a new thread has no buffers.
+    let alone: Vec<_> = std::thread::scope(|s| {
+        let threads = texts.iter().map(|t| s.spawn(move || unit(t)).join());
+        threads.collect::<Result<_, _>>().expect("no panic")
+    });
+    for round in 0..2 {
+        for (i, text) in texts.iter().enumerate() {
+            assert_eq!(
+                unit(text),
+                alone[i],
+                "round {round}: {}",
+                &text.1[..text.1.len().min(80)]
+            );
+        }
+    }
+    for (i, text) in texts.iter().enumerate().rev() {
+        assert_eq!(unit(text), alone[i], "{}", &text.1[..text.1.len().min(80)]);
+    }
+}
+
 /// Every case matches its golden file (or writes it with `EP9_BLESS=1`).
 #[test]
 fn golden_disassembly() {

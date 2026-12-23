@@ -48,13 +48,14 @@ use crate::operand::{
     ScopeId, StringId,
 };
 use crate::sha256::sha256;
+use crate::source_hash::SourceHash;
 use crate::string::UnitString;
 use crate::unit::{
     BigIntConst, CodeKind, CompiledUnit, Constant, Function, FunctionFlags, FunctionKind, Handler,
     HandlerKind, MappedParameters, ModuleRecords, NumberBits, Oddball, PositionEntry, Scope,
     ScopeFlags, ScopeKind, ScopeSlot, TsFlags, UnitHeader, VariableMode, VerifiedUnit,
 };
-use crate::verify::{MAX_REGISTERS, VerifyError, verify_built};
+use crate::verify::{MAX_REGISTERS, VerifyError, verify};
 
 /// A jump target inside one [`FunctionBuilder`]. Bind it with [`FunctionBuilder::bind`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -359,9 +360,19 @@ pub struct BuilderScratch {
     /// all of them).
     relaxed: Vec<u8>,
     growth: Vec<u64>,
+    /// For [`UnitStrings`].
+    placed: Vec<u32>,
+    order: Vec<u32>,
 }
 
 impl BuilderScratch {
+    /// The most instructions or strings that the buffers have room for: for a caller that keeps
+    /// them.
+    pub fn capacity(&self) -> usize {
+        let strings = self.pool.capacity().max(self.bigints.capacity());
+        strings.max(self.code.capacity() / 4)
+    }
+
     fn clear(&mut self) {
         self.code.clear();
         self.labels.clear();
@@ -431,7 +442,7 @@ pub struct FunctionBuilder {
     throw_position: Option<u32>,
     next_register: u32,
     max_registers: u32,
-    mapped_parameters: Option<MappedParameters>,
+    mapped_parameters: Option<Box<MappedParameters>>,
     name: Option<TextId>,
     error: Option<BuildError>,
 }
@@ -468,7 +479,8 @@ impl FunctionBuilder {
     /// `i`, the context slot of `scope` that holds it, or `None` when a later duplicate name
     /// shadows it. An empty `slots` clears the list. The verifier checks it against `scope`.
     pub fn set_mapped_parameters(&mut self, scope: ScopeId, slots: Vec<Option<u32>>) {
-        self.mapped_parameters = (!slots.is_empty()).then_some(MappedParameters { scope, slots });
+        let some = !slots.is_empty();
+        self.mapped_parameters = some.then(|| Box::new(MappedParameters { scope, slots }));
     }
 
     /// The metadata.
@@ -1295,11 +1307,11 @@ pub struct FunctionCode {
     bytecode: Vec<u8>,
     /// The strings are ids of `strings`, or of the pool that `finish_scratch` gave back.
     constants: Vec<Constant>,
-    strings: Option<StringPool>,
+    strings: Option<Box<StringPool>>,
     feedback_slots: Vec<FeedbackSlotKind>,
     handlers: Vec<Handler>,
     positions: Vec<PositionEntry>,
-    mapped_parameters: Option<MappedParameters>,
+    mapped_parameters: Option<Box<MappedParameters>>,
 }
 
 impl FunctionCode {
@@ -1326,7 +1338,7 @@ impl FunctionCode {
     /// that does not get the buffers.
     pub fn with_strings(self, scratch: Box<BuilderScratch>) -> Self {
         Self {
-            strings: Some(scratch.pool),
+            strings: Some(Box::new(scratch.pool)),
             ..self
         }
     }
@@ -1370,7 +1382,7 @@ pub const BLANK_NAME: &str = "";
 #[derive(Clone, Debug)]
 pub struct UnitBuilder {
     opts: UnitOptions,
-    source_hash: [u8; 32],
+    source_hash: SourceHash,
     source_len: u32,
     source: Option<Arc<str>>,
     /// The slot names are ids of the pool in `scratch`.
@@ -1388,14 +1400,23 @@ pub struct UnitBuilder {
 impl UnitBuilder {
     /// A builder for the unit compiled from the decoded `source`.
     pub fn new(source: &str, opts: UnitOptions) -> Self {
+        Self::with_scratch(source, opts, Box::default())
+    }
+
+    /// [`UnitBuilder::new`] with the buffers of an earlier unit ([`UnitBuilder::finish_scratch`]):
+    /// the unit does not depend on them.
+    pub fn with_scratch(source: &str, opts: UnitOptions, scratch: Box<BuilderScratch>) -> Self {
         let source_len = u32::try_from(source.len());
+        let text: Option<Arc<str>> = opts.embed_source.then(|| source.into());
+        // Without its text the unit cannot take the hash later.
+        let hash = || sha256(source.as_bytes()).into();
         let mut b = Self {
             opts,
-            source_hash: sha256(source.as_bytes()),
+            source_hash: text.as_ref().map_or_else(hash, SourceHash::of),
             source_len: source_len.unwrap_or(0),
-            source: opts.embed_source.then(|| source.into()),
+            source: text,
             scopes: Vec::new(),
-            scratch: Some(Box::default()),
+            scratch: Some(scratch),
             functions: Vec::new(),
             hints: None,
             module_records: None,
@@ -1424,7 +1445,7 @@ impl UnitBuilder {
         };
         Self {
             opts,
-            source_hash: h.source_hash,
+            source_hash: h.source_hash.clone(),
             source_len: h.source_len,
             source: unit.source.clone(),
             scopes: Vec::new(),
@@ -1445,7 +1466,7 @@ impl UnitBuilder {
     /// Reserves room for `scopes` more scope descriptors and `functions` more functions
     /// (a capacity hint: the unit does not change).
     pub fn reserve(&mut self, scopes: usize, functions: usize) {
-        self.scopes.reserve(scopes);
+        self.scopes.reserve_exact(scopes);
         self.functions.reserve(functions);
     }
 
@@ -1595,21 +1616,21 @@ impl UnitBuilder {
         Option<Box<BuilderScratch>>,
     ) {
         let mut scratch = self.scratch.take();
-        let unit = self.finish_in(scratch.as_mut().map(|s| &mut s.pool));
+        let unit = self.finish_in(scratch.as_deref_mut());
         if let Some(scratch) = &mut scratch {
             scratch.pool.clear();
         }
         (unit, scratch)
     }
 
-    fn finish_in(self, pool: Option<&mut StringPool>) -> Result<VerifiedUnit, BuildError> {
+    fn finish_in(self, scratch: Option<&mut BuilderScratch>) -> Result<VerifiedUnit, BuildError> {
         if let Some(e) = self.error {
             return Err(e);
         }
-        let Some(pool) = pool else {
+        let Some(scratch) = scratch else {
             return Err(BuildError::Limit("the buffers of the unit are not back"));
         };
-        let mut strings = UnitStrings::new(pool);
+        let mut strings = UnitStrings::new(scratch);
         let mut scopes = self.scopes;
         if !self.fragment {
             for slot in scopes.iter_mut().flat_map(|s| &mut s.slots) {
@@ -1678,8 +1699,17 @@ impl UnitBuilder {
             });
         }
         if self.fragment {
+            // Most of the slots around the function have the blank name, one after the other.
+            let mut last = None;
             for slot in scopes.iter_mut().rev().flat_map(|s| &mut s.slots) {
-                slot.name = strings.place(slot.name.0);
+                slot.name = match last {
+                    Some((name, id)) if name == slot.name => id,
+                    _ => {
+                        let id = strings.place(slot.name.0);
+                        last = Some((slot.name, id));
+                        id
+                    }
+                };
             }
         }
         let module_records = match (self.module_records, self.opts.code_kind) {
@@ -1703,7 +1733,7 @@ impl UnitBuilder {
             hints: self.hints,
             module_records,
         };
-        verify_built(unit, &self.source_hash).map_err(BuildError::Verify)
+        verify(unit).map_err(BuildError::Verify)
     }
 }
 
@@ -1712,19 +1742,23 @@ impl UnitBuilder {
 struct UnitStrings<'p> {
     pool: &'p mut StringPool,
     /// Per pool id: the id in the unit, or [`UNPLACED`].
-    placed: Vec<u32>,
+    placed: &'p mut Vec<u32>,
     /// The pool ids in unit order.
-    order: Vec<u32>,
+    order: &'p mut Vec<u32>,
 }
 
 const UNPLACED: u32 = u32::MAX;
 
 impl<'p> UnitStrings<'p> {
-    fn new(pool: &'p mut StringPool) -> Self {
+    fn new(scratch: &'p mut BuilderScratch) -> Self {
+        let (pool, placed, order) = (&mut scratch.pool, &mut scratch.placed, &mut scratch.order);
+        placed.clear();
+        placed.resize(pool.len(), UNPLACED);
+        order.clear();
         Self {
-            placed: vec![UNPLACED; pool.len()],
-            order: Vec::with_capacity(pool.len()),
             pool,
+            placed,
+            order,
         }
     }
 

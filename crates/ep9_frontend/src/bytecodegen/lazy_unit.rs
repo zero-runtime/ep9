@@ -936,7 +936,7 @@ pub(super) mod tests {
         ] {
             let mut u = unit(&bad).into_inner();
             u.source.clone_from(&e.source);
-            u.header = e.header;
+            u.header = e.header.clone();
             let found = lazy_unit_matches(&u, &e).expect_err(&bad);
             assert!(found.starts_with(difference), "{found}: {bad}");
         }
