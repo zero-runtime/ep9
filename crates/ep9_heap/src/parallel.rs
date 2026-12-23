@@ -10,7 +10,8 @@
 //!       Job { Work, mem, kinds } on the heap's thread's stack -> the pool wakes the helpers
 //!       marker 0 (heap's thread) + markers 1..=n (helpers), each its own Tracer (Shared mode):
 //!         pop a cell -> trace it -> every share_every cells: some marker idle and no segment
-//!         queued -> publish the oldest half of the local stack to the own queue
+//!         queued -> publish the oldest half of the local stack to the own queue (a stack of
+//!         less than SHARE_FROM cells: more seldom, if that left the marker without work)
 //!         local stack empty -> find(): own queue, then steal from the other queues
 //!       termination: `active` counts the markers that hold or may take work; a marker with
 //!         an empty stack and nothing to steal leaves it, and one that sees a queued segment
@@ -111,6 +112,27 @@ pub(crate) const START_AFTER: usize = 64 * 1024;
 /// Cells a marker traces between two looks at the shared counters.
 pub(crate) const SHARE_EVERY: u32 = 64;
 
+/// A stack of so many cells is shared at each look (est.). A shorter one is most often the front of a
+/// list, a node and its value, and half of it is the rest of the list. What that is worth depends on
+/// the value ([`Few`]):
+///
+/// | The value | What the gift does |
+/// |---|---|
+/// | a cell or a few | nothing: the marker has no work left and takes the next node from the other one. The list moves at almost every node, and each move costs some cache misses on both threads: the mark took 2 to 4 times as long as with no helper |
+/// | a chain, a rope, a tree | two markers work: the mark takes half as long |
+pub(crate) const SHARE_FROM: usize = 4;
+
+/// The gift of a short stack was worth it if the value has so many cells. (Measured on 4 systems with
+/// lists of chains. 40 cells per chain: a mark that shares at each look takes 1.2 to 1.7 times as long
+/// as one that shares at one look in 8. 100 cells: that one takes 1.1 to 1.4 times as long.)
+pub(crate) const SHARE_WORTH: u32 = 48;
+
+/// After some gifts that were not worth it, a short stack is shared at one look in so many: two long
+/// lists still go to two markers, and one list moves once per 512 cells or so. (Measured on 4 systems:
+/// with 16 and 64 the lists are no faster, and the mark of a deep binary tree, whose stack is short
+/// too, takes up to 1.4 times as long.)
+pub(crate) const SHARE_FEW_EVERY: u32 = 8;
+
 /// The helper count of this process: `EP9_GC_HELPERS`, read once (module doc).
 pub(crate) fn helpers() -> usize {
     #[cfg(test)]
@@ -160,6 +182,8 @@ pub(crate) mod test_controls {
         /// Parallel drains run on this thread so far, and the cells their helpers traced.
         pub(crate) static PARALLEL_DRAINS: Cell<u64> = const { Cell::new(0) };
         pub(crate) static HELPER_CELLS: Cell<usize> = const { Cell::new(0) };
+        /// The segments that the markers of these drains gave away.
+        pub(crate) static SHARES: Cell<usize> = const { Cell::new(0) };
         /// The GCs of this thread's heaps sweep concurrently from this many queued pages
         /// ([`with_sweeper`]); `None`: the lazy sweep (the default of the unit tests, which
         /// read its queues).
@@ -291,7 +315,13 @@ pub(crate) struct Work<T> {
     /// The wakes so far. (Not a loom atomic: it only counts.)
     #[cfg(test)]
     wakes: core::sync::atomic::AtomicUsize,
+    /// The segments that a marker gave away so far.
+    #[cfg(test)]
+    shares: core::sync::atomic::AtomicUsize,
     share_every: u32,
+    /// The most that [`Few::every`] can be: [`SHARE_FEW_EVERY`], or 1 (a short stack is as good as a
+    /// long one).
+    few_every: u32,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuardOf<'_, T> {
@@ -317,12 +347,21 @@ impl<T: Send> Work<T> {
             asleep: AtomicUsize::new(0),
             #[cfg(test)]
             wakes: core::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            shares: core::sync::atomic::AtomicUsize::new(0),
             share_every: share_every.max(1),
+            few_every: 1,
         }
     }
 
+    /// A stack below [`SHARE_FROM`] items is shared at one look in 1 to `few_every` ([`Few`]).
+    pub(crate) fn few_every(mut self, few_every: u32) -> Work<T> {
+        self.few_every = few_every.max(1);
+        self
+    }
+
     /// Some marker waits and no segment is queued for it.
-    fn hungry(&self) -> bool {
+    pub(crate) fn hungry(&self) -> bool {
         self.idle.load(Relaxed) > self.queued.load(Relaxed)
     }
 
@@ -330,6 +369,8 @@ impl<T: Send> Work<T> {
         let mut q = lock(&self.queues[me]);
         q.push(seg);
         self.queued.fetch_add(1, SeqCst);
+        #[cfg(test)]
+        self.shares.fetch_add(1, Relaxed);
     }
 
     /// Takes marker `me` off `active`. The last one ends the mark: it wakes every sleeper.
@@ -467,6 +508,12 @@ impl<T: Send> Work<T> {
     pub(crate) fn wakes(&self) -> usize {
         self.wakes.load(Relaxed)
     }
+
+    /// The segments that a marker gave away so far.
+    #[cfg(test)]
+    pub(crate) fn shares(&self) -> usize {
+        self.shares.load(Relaxed)
+    }
 }
 
 /// The longest sleep of a marker that no wake ends ([`Work::sleep`]). In the unit tests so long
@@ -499,19 +546,83 @@ fn pause(spins: &mut u32) -> bool {
     }
 }
 
+/// When a marker shares a stack of less than [`SHARE_FROM`] cells. It learns from its gifts: each one
+/// that was not worth it ([`SHARE_WORTH`]) doubles `every`, up to [`Work::few_every`], and one that was
+/// sets it back to 1. A new segment changes nothing: a list that moves takes no fresh start with it.
+///
+/// ```text
+///   stack [rest of the list, value]    a look: the rest goes to the marker that waits
+///   the cells of the value = those before the look (since the marker took the node, the last cell of
+///   its stack) + those after it (until the stack is empty again)
+/// ```
+pub(crate) struct Few {
+    /// The looks that found a waiting marker and a short stack, since the last gift.
+    looks: u32,
+    /// A short stack is shared at one such look in so many: 1 to `most`.
+    pub(crate) every: u32,
+    most: u32,
+    /// The last look gave a part of a short stack away: the cells of the value before it.
+    gave: Option<u32>,
+}
+
+impl Few {
+    pub(crate) fn new(most: u32) -> Few {
+        Few {
+            looks: 0,
+            every: 1,
+            most,
+            gave: None,
+        }
+    }
+
+    /// The marker traced `cells` cells since the last look. It comes to the next look, or it has no
+    /// work left.
+    pub(crate) fn learn(&mut self, cells: u32) {
+        if let Some(before) = self.gave.take() {
+            let worth = before + cells >= SHARE_WORTH;
+            self.every = if worth {
+                1
+            } else {
+                (self.every * 2).min(self.most)
+            };
+        }
+    }
+
+    /// A marker waits, and the stack has `n >= 2` cells: true to share it. `before`: the cells since
+    /// the stack was empty.
+    pub(crate) fn share(&mut self, n: usize, before: u32) -> bool {
+        self.looks += 1;
+        let short = n < SHARE_FROM;
+        if short && self.looks < self.every {
+            return false;
+        }
+        self.looks = 0;
+        self.gave = short.then_some(before);
+        true
+    }
+}
+
 /// Marker `me`'s loop: trace, share when another marker waits, steal when empty, until the
 /// mark is done (module doc). `has_work`: the marker starts with work and counts as active
 /// (marker 0); else it starts idle.
 pub(crate) fn run<M: Marker>(work: &Work<M::Item>, me: usize, m: &mut M, mut has_work: bool) {
+    let mut few = Few::new(work.few_every);
     loop {
         if has_work {
             // The first look comes after the first cell: idle markers get work at once.
             let mut since = work.share_every - 1;
+            // `since` when the marker last took the last cell of its stack.
+            let mut empty = since;
             while let Some(item) = m.pop() {
+                if m.len() == 0 {
+                    empty = since;
+                }
                 m.trace(item);
                 since += 1;
                 if since >= work.share_every {
-                    since = 0;
+                    few.learn(since);
+                    let before = since - empty;
+                    (since, empty) = (0, 0);
                     if work.stopped() {
                         return;
                     }
@@ -523,11 +634,12 @@ pub(crate) fn run<M: Marker>(work: &Work<M::Item>, me: usize, m: &mut M, mut has
                         work.wake(1);
                     }
                     let n = m.len();
-                    if n >= 2 && work.hungry() {
+                    if n >= 2 && work.hungry() && few.share(n, before) {
                         work.publish(me, m.take_oldest(n / 2));
                     }
                 }
             }
+            few.learn(since);
         }
         match work.find(me, has_work) {
             Some(seg) => {
@@ -562,7 +674,7 @@ mod pool {
     use std::sync::{Mutex, MutexGuard};
     use std::thread::Thread;
 
-    use super::{Grey, SHARE_EVERY, Work, run};
+    use super::{Grey, SHARE_EVERY, SHARE_FEW_EVERY, Work, run};
     use crate::cell::KindTable;
     use crate::memory::Memory;
     use crate::trace::{Harvest, Tracer};
@@ -754,7 +866,7 @@ mod pool {
     /// The parallel drain of `t` with the claimed pool (module doc).
     pub(super) fn run_job(t: &mut Tracer<'_>, claim: &Claim) {
         let job = Job {
-            work: Work::new(claim.helpers + 1, SHARE_EVERY),
+            work: Work::new(claim.helpers + 1, SHARE_EVERY).few_every(SHARE_FEW_EVERY),
             mem: t.mem(),
             kinds: t.kinds(),
             check: t.checking(),
@@ -781,6 +893,8 @@ mod pool {
             run(&job.work, 0, t, true);
             t.set_shared(false);
         }
+        #[cfg(test)]
+        super::test_controls::SHARES.set(super::test_controls::SHARES.get() + job.work.shares());
         let Job {
             harvests, panic, ..
         } = job;

@@ -253,19 +253,13 @@ impl<'h> Tracer<'h> {
         }
     }
 
-    /// The slots of a fixed root range that a minor GC skips. With the checks on, each cell must
-    /// be old (its mark bit was set before this GC); a young one means that the owner stored into
-    /// the range after [`crate::Heap::fix_root_range`], and it is visited all the same.
-    #[inline]
-    pub(crate) fn check_fixed(&mut self, slots: &[Slot]) {
-        if self.check {
-            self.check_fixed_slots(slots);
-        }
-    }
-
+    /// The slots of a fixed root range, in a minor GC that checks (a plain one skips them). Each cell
+    /// must be old, or one of the young ones that this GC has just marked. Another one means that the
+    /// owner stored into the range after [`crate::Heap::fix_root_range`], and it is visited all the
+    /// same.
     #[cold]
     #[inline(never)]
-    fn check_fixed_slots(&mut self, slots: &[Slot]) {
+    pub(crate) fn check_fixed(&mut self, slots: &[Slot]) {
         for s in slots {
             let bits = s.bits();
             if bits != 0 && is_cell_bits(bits) && !is_marked(self.mem, bits as usize) {
@@ -276,6 +270,11 @@ impl<'h> Tracer<'h> {
             }
             self.visit(s);
         }
+    }
+
+    /// Whether this tracer checks what it visits ([`Tracer::new_checked`]).
+    pub(crate) fn checks(&self) -> bool {
+        self.check
     }
 
     /// A mark-mode tracer that also checks each edge, weak slot and word0 shape (errors in
