@@ -617,6 +617,17 @@ fn write_flat<T: FlatUnit>(b: u64, dst: &mut [T]) {
     }
 }
 
+/// Writes the text of the Latin-1 string `b` (any kind) to `dst` (`dst.len() == str_len(b)`): a rope
+/// goes there from its leaves, with no copy between. Not a GC point.
+#[inline(always)]
+pub(crate) fn write_latin1(b: u64, dst: &mut [u8]) {
+    debug_assert!(!is_two_byte(b));
+    match flat_units(b) {
+        Some(JsStr::Latin1(x)) => copy_bytes(dst, x),
+        _ => write_flat(b, dst),
+    }
+}
+
 /// The two parts of `b` if it is a rope (a CONS that is not flattened).
 #[inline(always)]
 fn rope_parts(b: u64) -> Option<(u64, u64)> {

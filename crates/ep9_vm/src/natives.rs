@@ -1609,8 +1609,13 @@ fn join(cx: &mut Cx, o: u64, sep: u64) -> JsResult<u64> {
     if len == 0 || ready.join_is_open(rt, o) {
         return Ok(rt.atom(Atom::Empty));
     }
-    // GC point: `o` and `sep` live in this frame.
-    let (done, text) = join_texts(rt, o, sep, len).unwrap_or((0, rt.atom(Atom::Empty)));
+    // GC points: `o` and `sep` live in this frame.
+    let head = if len == 1 {
+        join_one(rt, o)
+    } else {
+        join_texts(rt, o, sep, len)
+    };
+    let (done, text) = head.unwrap_or((0, rt.atom(Atom::Empty)));
     if done == len {
         return Ok(text);
     }
@@ -1643,9 +1648,43 @@ fn join_steps(
     Ok(acc)
 }
 
-/// The most code units per element, on average, that [`join_texts`] writes out: a join of a few
-/// long texts stays a rope.
-const JOIN_PIECE: usize = 256;
+/// The most code units per element, on average, that [`join_texts`] writes out. The steps make a
+/// rope of 32 bytes per element, or two with a separator. Up to this length the one flat text costs
+/// less than the ropes in nearly each use of it: read, joined again or kept for later. A join of
+/// longer texts stays a rope: a program that keeps the result and never reads it, as a log does,
+/// would hold several times the bytes.
+pub(crate) const JOIN_PIECE: usize = 64;
+
+/// The loop of `join` over an Array with one element, a string, an int32 number, undefined or null:
+/// 1 and the text. It is the string of the element itself, as in the steps, and no copy: a program
+/// that keeps the results, such as the lines of a log, would keep a copy of each text. A number
+/// gives the kept string of ToString, or a new one that is kept then. `None` (nothing done) for any
+/// other element and with the human fast paths off. No step runs JS. GC point: `o` lives in the
+/// caller's frame.
+#[inline(always)]
+pub(crate) fn join_one(rt: &Runtime, o: u64) -> Option<(u32, u64)> {
+    if !is_array(o) || !crate::call::human_fast_paths(rt) {
+        return None;
+    }
+    let v = object::array_get(o, 0)?;
+    let text = if is_string(v) {
+        v
+    } else if val(v).is_int32() {
+        let n = int32_of(v);
+        crate::atoms::cached_number_string(rt, f64::from(n)).unwrap_or_else(|| {
+            let mut digits = [0; 11];
+            let digits = decimal(n, &mut digits);
+            let s = string::new_latin1_with(rt, digits.len(), |to| put_bytes(to, &mut 0, digits));
+            crate::atoms::cache_number_string(rt, f64::from(n), s);
+            s
+        })
+    } else if v == UNDEFINED || v == NULL {
+        rt.atom(Atom::Empty)
+    } else {
+        return None;
+    };
+    Some((1, text))
+}
 
 /// The loop of `join` over the first elements of an Array while they are short Latin-1 texts and
 /// int32 numbers (undefined and null give no text): the lengths first, then one new string with
@@ -1653,7 +1692,7 @@ const JOIN_PIECE: usize = 256;
 /// and the string. No step runs JS or changes the Array, so the steps can go on from there. `None`
 /// (nothing done) for fewer than 2 such elements, texts that are long, and with the human fast
 /// paths off. GC point: `o` and `sep` live in the caller's frame.
-fn join_texts(rt: &Runtime, o: u64, sep: u64, len: u32) -> Option<(u32, u64)> {
+pub(crate) fn join_texts(rt: &Runtime, o: u64, sep: u64, len: u32) -> Option<(u32, u64)> {
     if !is_array(o) || !crate::call::human_fast_paths(rt) || string::is_two_byte(sep) {
         return None;
     }
@@ -1709,10 +1748,9 @@ fn join_texts(rt: &Runtime, o: u64, sep: u64, len: u32) -> Option<(u32, u64)> {
 /// Copies the Latin-1 string `s` to `text` from `at` on, and moves `at` past it.
 #[inline(always)]
 fn put_text(text: &mut [u8], at: &mut usize, s: u64) {
-    string::with_text(s, |t| match t {
-        string::JsStr::Latin1(b) => put_bytes(text, at, b),
-        string::JsStr::Utf16(_) => unreachable!("a wide text"),
-    });
+    let end = *at + object::str_len(s);
+    string::write_latin1(s, &mut text[*at..end]);
+    *at = end;
 }
 
 #[inline(always)]
