@@ -9,7 +9,7 @@
 //! ```
 //!
 //! ```text
-//!  random_programs, random_objects    200 seeds, 20 in debug, and at most 30 seconds
+//!  the random programs                200 seeds, 20 in debug, and at most 30 seconds
 //!  EP9_OPT_SEEDS=<n>                  that many
 //!  EP9_OPT_SEED=<n>                   the first seed (1)
 //!  EP9_OPT_TIME=<s>                   at most so many seconds
@@ -24,9 +24,13 @@ use std::time::{Duration, Instant};
 
 use common::check::{A, A::*, Right, Trained, trained, trained_live};
 use common::functions::{GOLDEN, KERNELS};
-use common::programs::{FUNCTION, MORE, MORE_OBJECTS, TRAIN, objects, source, train_objects};
+use common::leaves::{ACCESSORS, LEAVES, LOOPS, MATH};
+use common::programs::{
+    FUNCTION, MORE, MORE_OBJECTS, TRAIN, leaves, objects, source, train_objects,
+};
 use common::props::{PROP_KERNELS, PROPS};
 use common::random::Plan;
+use common::ranges::RANGES;
 use common::*;
 use ep9_opt::ir::Graph;
 use ep9_opt::request::*;
@@ -180,7 +184,7 @@ fn enough(seen: &Seen, codes: u32) {
     eprintln!("{seen:?}");
     let codes = if native_feed() { codes } else { codes / 20 };
     assert!(seen.codes >= codes && seen.returns > codes / 4, "{seen:?}");
-    assert!(seen.exits > codes / 4 && seen.asked > 0, "{seen:?}");
+    assert!(seen.exits > codes / 5 && seen.asked > 0, "{seen:?}");
     assert_eq!(seen.no_feed == 0, native_feed());
     // A leave needs the native word too. Without it only a step that throws to a handler goes on in T0.
     assert!(seen.leaves > 0 || !native_feed(), "{seen:?}");
@@ -239,6 +243,38 @@ fn the_property_functions() {
     enough(&seen, 1000);
 }
 
+/// The functions that call `Math`, small functions, getters and setters.
+#[test]
+fn the_functions_with_calls() {
+    let mut seen = Seen::default();
+    for rows in [MATH, LEAVES, ACCESSORS] {
+        for (src, train, more, _) in rows {
+            trained_live(src, 1, train, |t| {
+                every_way(t, train, 1, &mut seen);
+                every_way(t, more, 5, &mut seen);
+                every_way(&t.exited_inside(), more, 50, &mut seen);
+            });
+        }
+    }
+    for (_, src, train) in LOOPS {
+        trained_live(src, 1, train, |t| every_way(t, train, 3, &mut seen));
+    }
+    enough(&seen, 1500);
+}
+
+/// The functions with int32 operations and indexes that need no check.
+#[test]
+fn the_functions_with_ranges() {
+    let mut seen = Seen::default();
+    for (src, train, more, _) in RANGES {
+        trained_live(src, 1, train, |t| {
+            every_way(t, train, 1, &mut seen);
+            every_way(t, more, 5, &mut seen);
+        });
+    }
+    enough(&seen, 1500);
+}
+
 #[test]
 fn the_property_kernels() {
     let mut seen = Seen::default();
@@ -291,6 +327,18 @@ fn random_programs() {
         trained(&source(seed), FUNCTION, TRAIN, |t| {
             every_way(t, TRAIN, 11, seen);
             every_way(t, MORE, 13, seen);
+        });
+    });
+}
+
+/// Programs that call `Math`, small functions, getters and setters.
+#[test]
+fn random_leaves() {
+    all(|seed, seen| {
+        let train = train_objects(seed);
+        trained_live(&leaves(seed), FUNCTION, train, |t| {
+            every_way(t, train, 11, seen);
+            every_way(t, MORE_OBJECTS, 13, seen);
         });
     });
 }

@@ -115,7 +115,7 @@ pub const INT32S: [i32; 16] = [
     i32::MAX,
     i32::MIN,
 ];
-pub const DOUBLES: [f64; 18] = [
+pub const DOUBLES: [f64; 28] = [
     0.0,
     -0.0,
     1.0,
@@ -127,6 +127,17 @@ pub const DOUBLES: [f64; 18] = [
     f64::NAN,
     f64::INFINITY,
     f64::NEG_INFINITY,
+    // What `floor`, `round` and the others have to look at.
+    2.5,
+    -2.5,
+    -0.5,
+    -0.3,
+    0.499_999_999_999_999_94,
+    -0.499_999_999_999_999_94,
+    4_503_599_627_370_495.5,
+    -4_503_599_627_370_497.0,
+    9_007_199_254_740_991.0,
+    16_777_217.0,
     2147483647.0,
     2147483648.0,
     -2147483649.0,
@@ -188,6 +199,7 @@ pub fn graph(seed: u64, features: Features) -> Plan {
         env: [None; LOCALS as usize],
         open: Vec::new(),
         cells: Vec::new(),
+        index: None,
         shape: None,
         frozen: [false; LOCALS as usize],
         depth: 0,
@@ -207,6 +219,10 @@ pub fn graph(seed: u64, features: Features) -> Plan {
     let mut g = make.m.g;
     g.settle();
     no_barriers(&mut g, &mut make.rng);
+    if make.rng.chance(70) {
+        // The ops with no check, each with a good reason.
+        ep9_opt::pass::range::run(&mut g);
+    }
     Plan {
         g,
         stores: make.stores,
@@ -247,6 +263,8 @@ struct Gen {
     env: Env,
     /// The values that a node here may read, next to those of `env` and the parameters.
     open: Vec<NodeId>,
+    /// The counter of a loop that ends at the length of the array.
+    index: Option<NodeId>,
     /// An array with its `DoubleElements`, while no node could change the array, and if it may be
     /// written.
     cells: Vec<(NodeId, NodeId, bool)>,
@@ -366,8 +384,11 @@ impl Gen {
         let v = match self.rng.below(100) {
             0..=23 => {
                 let (x, y) = (self.value(Repr::Int32), self.value(Repr::Int32));
-                let op = self.rng.pick(&Int32Op::ALL);
-                if op.proven() {
+                // Those with no check come from the pass.
+                let op = self.rng.pick(&Int32Op::ALL).checked();
+                if self.rng.chance(5) {
+                    self.op(Op::Clz32, &[x])
+                } else if op.proven() {
                     self.op(Op::Int32(op), &[x, y])
                 } else {
                     self.guard(Op::Int32(op), &[x, y])
@@ -375,15 +396,18 @@ impl Gen {
             }
             24..=37 => {
                 let (x, y) = (self.value(Repr::Float64), self.value(Repr::Float64));
-                let ops = [FloatOp::Add, FloatOp::Sub, FloatOp::Mul, FloatOp::Div];
-                match self.rng.below(6) {
+                match self.rng.below(8) {
                     0 => self.op(Op::Float64Neg, &[x]),
                     1 => {
                         let i = self.value(Repr::Int32);
                         self.op(Op::Int32ToFloat64, &[i])
                     }
+                    2 | 3 => {
+                        let f = self.rng.pick(&FloatFn::ALL);
+                        self.op(Op::Float64Fn(f), &[x])
+                    }
                     _ => {
-                        let op = self.rng.pick(&ops);
+                        let op = self.rng.pick(&FloatOp::ALL);
                         self.op(Op::Float64(op), &[x, y])
                     }
                 }
@@ -454,6 +478,17 @@ impl Gen {
             let x = self.value(Repr::Float64);
             return self.guard(Op::TruncateFloat64, &[x]);
         }
+        if self.rng.chance(15) {
+            // Most doubles are no int32: a floor of one is one more often.
+            let mut x = self.value(Repr::Float64);
+            if self.rng.chance(70) {
+                let i = self.value(Repr::Int32);
+                x = self.op(Op::Int32ToFloat64, &[i]);
+            } else if self.rng.chance(70) {
+                x = self.op(Op::Float64Fn(FloatFn::Floor), &[x]);
+            }
+            return self.guard(Op::Float64ToInt32, &[x]);
+        }
         let x = self.value(Repr::Tagged);
         // Most checks pass: a run that ends at once tests little.
         let ty = self.m.g.node(x).ty;
@@ -510,16 +545,21 @@ impl Gen {
             return Some(self.op(Op::ArrayLength, &[array]));
         }
         let mut index = self.value(Repr::Int32);
-        if self.rng.chance(70) {
-            let i = self.rng.below(5) as i32;
-            index = self.op(Op::ConstInt32(i), &[]);
+        match self.index.filter(|_| self.rng.chance(60)) {
+            Some(i) => index = i,
+            None if self.rng.chance(70) => {
+                let i = self.rng.below(5) as i32;
+                index = self.op(Op::ConstInt32(i), &[]);
+            }
+            None => {}
         }
         if self.effects && writable && self.rng.chance(70) {
             return self.store(array, index, cell, stores);
         }
         let mut ins = vec![array, index];
         ins.extend(cell);
-        let n = self.guard(Op::LoadElement { stores }, &ins);
+        let inside = false;
+        let n = self.guard(Op::LoadElement { stores, inside }, &ins);
         if self.rng.chance(50) {
             self.m.g.node_mut(n).repr = Repr::Float64;
         }
@@ -544,7 +584,8 @@ impl Gen {
         let (value, from) = self.stored()?;
         let mut ins = vec![array, index, value];
         ins.extend(cell);
-        self.guard(Op::StoreElement { stores }, &ins);
+        let inside = false;
+        self.guard(Op::StoreElement { stores, inside }, &ins);
         let bc = self.m.bc;
         self.stores.insert(bc, [Operand::Slot(a(2)), i, from]);
         // The slow arm can give the array another cell.
@@ -635,6 +676,15 @@ impl Gen {
                 let cell = self.rng.pick(&VALID);
                 let holder = HOLDER;
                 let o = self.guard(Op::CheckValid { cell, holder }, &[]);
+                // It is the cell, and the object `a3` is not.
+                let other = match self.rng.below(20) {
+                    0..=9 => Some(o),
+                    10 => Some(self.params[3]),
+                    _ => None,
+                };
+                if let Some(x) = other {
+                    self.guard(Op::CheckIs(holder), &[x]);
+                }
                 Some(self.op(at.load(), &[o]))
             }
             3 => {
@@ -1019,9 +1069,16 @@ impl Gen {
         }
         let entry = self.state(None);
         self.m.g.blocks[h.index()].entry = Some(entry);
-        let rounds = self.rng.pick(&[0, 1, 2, 3, 5, 9]);
-        let limit = self.op(Op::ConstInt32(rounds), &[]);
+        let old_index = self.index;
         let count = self.env[counter].expect("the counter");
+        let limit = if self.rng.chance(30) {
+            let (array, ..) = self.array();
+            self.index = Some(count);
+            self.op(Op::ArrayLength, &[array])
+        } else {
+            let rounds = self.rng.pick(&[0, 1, 2, 3, 5, 9]);
+            self.op(Op::ConstInt32(rounds), &[])
+        };
         let c = self.op(Op::CompareInt32(Cond::Lt), &[count, limit]);
         let (body, exit) = (self.m.g.add_block(0), self.m.g.add_block(0));
         self.m.branch(c, body, exit);
@@ -1044,7 +1101,7 @@ impl Gen {
         }
         self.m.bc += 4;
         (self.env, self.open, self.cells) = (env, open, cells);
-        self.shape = shape;
+        (self.shape, self.index) = (shape, old_index);
         self.enter(exit);
         self.env[counter] = None;
         self.depth -= 1;

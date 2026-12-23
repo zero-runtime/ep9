@@ -1,11 +1,11 @@
 //! The passes between `build` and `regalloc`, in one fixed order.
 //!
 //! ```text
-//!  Graph ──> repr ──> hoist ──> gvn ──> dce ──> worth ──> verify ──> sync ──> Passed
-//!            forms    checks    the     unused  is it     the rules  what each safepoint writes
-//!            of phis  of loops  same    nodes   worth it             and what each exit lists
-//!                               again
-//!            └──────────── front half ────────────────┘   └──────── prepare() ────────┘
+//!  Graph ──> repr ──> hoist ──> gvn ──> range ──> dce ──> worth ──> verify ──> sync ──> Passed
+//!            forms    checks    the     checks    unused  is it     the rules  what each safepoint
+//!            of phis  of loops  same    that can  nodes   worth it             writes and what each
+//!                               again   not fail                               exit lists
+//!            └───────────────── front half ─────────────────────┘   └────── prepare() ──────┘
 //! ```
 //!
 //! | Rule | Text |
@@ -19,6 +19,7 @@ pub mod dce;
 pub mod forms;
 pub mod gvn;
 pub mod hoist;
+pub mod range;
 pub mod repr;
 pub mod sync;
 pub mod worth;
@@ -48,6 +49,8 @@ pub fn run(g: &mut Graph, req: &CompileRequest<'_>) -> Result<Passed, Refusal> {
     hoist::run(g)?;
     check(g)?;
     gvn::run(g);
+    check(g)?;
+    range::run(g);
     check(g)?;
     dce::run(g);
     if !req.force && !worth::worth(g, &Analysis::new(g)) {

@@ -2,6 +2,7 @@
 //!
 //! ```text
 //!  CheckShapes o      o is a cell ; the 32 bits at +shape_id are one of the ids
+//!  CheckIs o          t = cell (HeapConst) ; o is t
 //!  CheckValid         t = cell (HeapConst) ; its state word says valid ; out = holder (HeapConst)
 //!  LoadCases o        for each case: its ids, else the next case ; [its cell is valid] ; the load
 //!  StoreField o, v    [v is a cell: does the store need the barrier? then the slow arm] ; the store
@@ -20,7 +21,7 @@
 use ep9_masm::Label;
 
 use crate::ir::{CaseList, Cond, FieldAt, Get, IdSet, NodeId, RealmCell, Repr, Ty};
-use crate::mach::{Gp, Mach, Place, Src};
+use crate::mach::{Gp, Mach, Place, Src, Src64};
 use crate::regalloc::Loc;
 use crate::request::Refusal;
 
@@ -84,6 +85,15 @@ impl<M: Mach> Lower<'_, M> {
             self.m.heap_const(dst, holder)?;
         }
         Ok(())
+    }
+
+    /// The Value is the live cell `cell`: one compare with its address.
+    pub(super) fn check_is(&mut self, n: NodeId, cell: u32) -> Result<(), Refusal> {
+        let (dst, a, exit) = (self.out(n)?, self.gp(n, 0)?, self.exit(n)?);
+        let t = self.temp(n)?;
+        self.m.heap_const(t, cell)?;
+        self.m.br_eq64(a, Src64::Reg(t), false, exit)?;
+        Ok(self.m.mov(dst, a)?)
     }
 
     pub(super) fn check_string(&mut self, n: NodeId) -> Result<(), Refusal> {

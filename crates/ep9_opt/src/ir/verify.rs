@@ -12,6 +12,10 @@
 //! | V7 | A type is narrow only for a reason: `ty` holds each type that the op and its inputs give, `trust` is not stronger, and each guard has the policy `Deopt` |
 //! | V8 | A guard at the end of a pre-header with the state of the loop header has the values of the loop entry ([`Graph::entry_from`]): for each register, the input that the phi of the header takes from the pre-header |
 //! | V9 | A field is read or written only below a check that its object has it, with no node between that ends the check ([`Graph::keeps`]): [`Op::CheckShape`], [`Op::CheckShapes`], [`Op::CheckValid`] for a holder, or the [`Op::AddField`] that gave the object its shape. The object of the op is the node of that check. An [`Op::AddField`] needs the check of exactly its shape, and that shape is in [`Graph::loose`] |
+//! | V10 | A node of a body ([`Graph::bodies`]) is no safepoint and reads no word of the frame, of the FunctionInfo or of the feedback: an exit is the only way out of it, and the frame there is that of the caller before the call |
+//! | V11 | The claim of a loop phi ([`Graph::claims`]) holds: each input is inside it, with all claims taken as true (rule R2 of `ir/range.rs`) |
+//! | V12 | An int32 operation without a check ([`super::Int32Op::AddIn`] and the others) can not fail that check, by the ranges of its inputs. A product with no test for -0 can not be -0, or no use of it can tell -0 from 0 ([`super::range::sees_zero`]) |
+//! | V13 | An element op that is `inside` has an index that is not negative and that a compare above it puts below the length of the same array. No node on a way between that length and the op can change the length of an array |
 //! | shape | Rules G2 to G5 of the graph, edges that agree at both ends, one terminator at the end |
 //! | form | The number and the forms of the inputs, and the form of the result, are those of the op |
 //! | state | A guard and a safepoint have a state; no other node has. A loop header may have one too ([`super::Block::entry`]): its values are the phis of the header, or are made above it. The state follows rules F1 to F3. The accumulator that a safepoint takes is the one of its state |
@@ -22,8 +26,9 @@ use core::fmt;
 
 use super::analysis::{Analysis, Liveness};
 use super::frame::frame_order;
+use super::range::{Ranges, sees_zero};
 use super::ty::Ty;
-use super::{BlockId, Graph, IdSet, JsValue, NodeId, Op, Repr, Safepoint, Takes};
+use super::{BlockId, Graph, IdSet, Int32Op, JsValue, NodeId, Op, Repr, Safepoint, Takes};
 use crate::request::Policy;
 
 /// A rule of the graph or of the allocation.
@@ -47,6 +52,14 @@ pub enum Rule {
     Hoist,
     /// V9.
     Known,
+    /// V10.
+    Body,
+    /// V11.
+    Claim,
+    /// V12.
+    Inside,
+    /// V13.
+    Bounds,
     /// The control flow.
     Shape,
     /// The inputs and the result of an op.
@@ -120,6 +133,7 @@ pub fn verify_all(g: &Graph) -> Vec<Broken> {
         v.effects(&a);
         v.hoisted(&a);
         v.known(&a);
+        v.ranges(&a);
     }
     let l = Liveness::new(g);
     v.liveness(&l);
@@ -326,6 +340,11 @@ impl Verifier<'_> {
                     if (g.node(v).op == Op::DoubleElements) != elements {
                         self.bad(Rule::Form, b, Some(n), format!("input {i} ({v})"));
                     }
+                }
+                if g.bodies.iter().any(|b| b.0 == node.bc)
+                    && !crate::build::leaf::may_be_in_body(node.op, false)
+                {
+                    self.bad(Rule::Body, b, Some(n), "not in a body");
                 }
                 match node.op {
                     Op::Const(v) if g.values.is_cell(v) => {
@@ -643,6 +662,63 @@ impl Verifier<'_> {
                 }
             }
             out[b.index()] = held;
+        }
+    }
+
+    /// V11 to V13.
+    fn ranges(&mut self, a: &Analysis) {
+        let g = self.g;
+        let asks = |op: Op| match op {
+            Op::Int32(op) => op != op.checked(),
+            Op::LoadElement { inside, .. } | Op::StoreElement { inside, .. } => inside,
+            _ => false,
+        };
+        let work: Vec<NodeId> = g.order().filter(|&n| asks(g.node(n).op)).collect();
+        if work.is_empty() && g.claims.is_empty() {
+            return;
+        }
+        let mut claims = vec![None; g.nodes.len()];
+        for &(n, r) in &g.claims {
+            match claims.get_mut(n.index()) {
+                Some(c) => *c = Some(r),
+                None => self.bad(Rule::Claim, BlockId(0), Some(n), "not in the arena"),
+            }
+        }
+        let mut ranges = Ranges::new(g, a).with_all_walks();
+        ranges.walk(g, |n| claims[n.index()]);
+        for n in ranges.headers(g) {
+            let (have, all) = (claims[n.index()], ranges.inputs(g, n, |_| true));
+            if let Some(have) = have
+                && !all.is_some_and(|all| all.is(have))
+            {
+                self.bad(Rule::Claim, g.node(n).block, Some(n), "not in every round");
+            }
+        }
+        let mut sees = None;
+        for n in work {
+            let node = g.node(n);
+            let Op::Int32(op) = node.op else {
+                if !ranges.is_inside(g, n) {
+                    let text = "nothing says that the index is inside";
+                    self.bad(Rule::Bounds, node.block, Some(n), text);
+                }
+                continue;
+            };
+            let Some(l) = ranges.leaves(g, n) else {
+                continue;
+            };
+            let blind =
+                |sees: &mut Option<Vec<bool>>| !sees.get_or_insert_with(|| sees_zero(g))[n.index()];
+            let good = match op {
+                Int32Op::MulZero => !l.outside,
+                Int32Op::MulWide => !l.zero || blind(&mut sees),
+                Int32Op::MulIn => !l.outside && (!l.zero || blind(&mut sees)),
+                _ => !l.outside && !l.zero,
+            };
+            if !good {
+                let text = "a value of the inputs needs the check that is gone";
+                self.bad(Rule::Inside, node.block, Some(n), text);
+            }
         }
     }
 

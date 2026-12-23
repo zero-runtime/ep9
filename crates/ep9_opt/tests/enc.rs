@@ -74,6 +74,17 @@ fn a64() -> Vec<(&'static str, Vec<u8>)> {
         ("sxtw x0, w1", sxtw(g(0), g(1))),
         ("ldr x0, #0", ldr_literal(g(0))),
         ("ldr x17, #0", ldr_literal(g(17))),
+        ("fsqrt d0, d1", fsqrt(d(0), d(1))),
+        ("fabs d31, d2", fabs(d(31), d(2))),
+        ("frintm d0, d17", frintm(d(0), d(17))),
+        ("frintp d30, d3", frintp(d(30), d(3))),
+        ("frintz d4, d5", frintz(d(4), d(5))),
+        ("fcvt s31, d1", fcvt_sd(d(31), d(1))),
+        ("fcvt d1, s31", fcvt_ds(d(1), d(31))),
+        ("fmin d0, d1, d2", fmin(d(0), d(1), d(2))),
+        ("fmax d16, d23, d7", fmax(d(16), d(23), d(7))),
+        ("clz w0, w1", clz_w(g(0), g(1))),
+        ("clz w15, w16", clz_w(g(15), g(16))),
     ];
     cases
         .into_iter()
@@ -241,6 +252,17 @@ fn x64() -> Vec<(&'static str, Vec<u8>)> {
             "cmp al, byte ptr [rbp + 8*rcx + 128]",
             cmp_r8_m(g(0), Index(g(5), g(1), 128)),
         ),
+        ("sqrtsd xmm0, xmm1", sqrtsd(d(0), d(1))),
+        ("sqrtsd xmm8, xmm3", sqrtsd(d(8), d(3))),
+        ("andpd xmm2, xmm15", andpd(d(2), d(15))),
+        ("orpd xmm15, xmm14", orpd(d(15), d(14))),
+        ("minsd xmm15, xmm0", minsd(d(15), d(0))),
+        ("maxsd xmm1, xmm9", maxsd(d(1), d(9))),
+        ("cvtsi2sd xmm15, r11", cvtsi2sd_r64(d(15), g(11))),
+        ("cvtsd2ss xmm15, xmm2", cvtsd2ss(d(15), d(2))),
+        ("cvtss2sd xmm2, xmm15", cvtss2sd(d(2), d(15))),
+        ("bsr r11, r11", bsr_r64(g(11), g(11))),
+        ("bsr rax, rcx", bsr_r64(g(0), g(1))),
     ];
     cases
         .into_iter()
@@ -433,6 +455,7 @@ fn every_operand_a64() {
         put(format!("negs w{a}, w{b}"), negs_w(ga, gb));
         put(format!("mov w{a}, w{b}"), mov_w(ga, gb));
         put(format!("sxtw x{a}, w{b}"), sxtw(ga, gb));
+        put(format!("clz w{a}, w{b}"), clz_w(ga, gb));
         put(format!("ldr x{a}, #0"), ldr_literal(ga));
         put(format!("fcvtzs x{a}, d{b}"), fcvtzs_x(ga, d(b)));
         // The base: x0 to x30, and sp in the place of x18.
@@ -479,6 +502,15 @@ fn every_operand_a64() {
                 );
             }
             put(format!("fneg d{k}, d{b}"), fneg(v, d(b)));
+            put(format!("fsqrt d{k}, d{b}"), fsqrt(v, d(b)));
+            put(format!("fabs d{k}, d{b}"), fabs(v, d(b)));
+            put(format!("frintm d{k}, d{b}"), frintm(v, d(b)));
+            put(format!("frintp d{k}, d{b}"), frintp(v, d(b)));
+            put(format!("frintz d{k}, d{b}"), frintz(v, d(b)));
+            put(format!("fcvt s{k}, d{b}"), fcvt_sd(v, d(b)));
+            put(format!("fcvt d{k}, s{b}"), fcvt_ds(v, d(b)));
+            put(format!("fmin d{k}, d{b}, d{c}"), fmin(v, d(b), d(c)));
+            put(format!("fmax d{k}, d{b}, d{c}"), fmax(v, d(b), d(c)));
             put(format!("fmov d{k}, d{b}"), fmov(v, d(b)));
             put(format!("fcmp d{k}, #0.0"), fcmp_zero(v));
         }
@@ -598,6 +630,16 @@ fn every_operand_x64() {
                 cvttsd2si_r64(ra, d(b as u8)),
             );
             put(format!("movzx {wa}, {bb}"), movzx_r8(ra, rb));
+            let (xa, xb) = (d(a as u8), d(b as u8));
+            put(format!("sqrtsd xmm{a}, xmm{b}"), sqrtsd(xa, xb));
+            put(format!("andpd xmm{a}, xmm{b}"), andpd(xa, xb));
+            put(format!("orpd xmm{a}, xmm{b}"), orpd(xa, xb));
+            put(format!("minsd xmm{a}, xmm{b}"), minsd(xa, xb));
+            put(format!("maxsd xmm{a}, xmm{b}"), maxsd(xa, xb));
+            put(format!("cvtsi2sd xmm{a}, {qb}"), cvtsi2sd_r64(xa, rb));
+            put(format!("cvtsd2ss xmm{a}, xmm{b}"), cvtsd2ss(xa, xb));
+            put(format!("cvtss2sd xmm{a}, xmm{b}"), cvtss2sd(xa, xb));
+            put(format!("bsr {qa}, {qb}"), bsr_r64(ra, rb));
             put(format!("cmov{name} {qa}, {qb}"), cmovcc(cond, ra, rb));
             put(format!("movsxd {qa}, {wb}"), movsxd(ra, rb));
             put(format!("and {wa}, {wb}"), and_r32(ra, rb));

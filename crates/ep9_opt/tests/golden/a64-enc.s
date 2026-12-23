@@ -41,3 +41,14 @@ fcvtzs x16, d31
 sxtw x0, w1
 ldr x0, #0
 ldr x17, #0
+fsqrt d0, d1
+fabs d31, d2
+frintm d0, d17
+frintp d30, d3
+frintz d4, d5
+fcvt s31, d1
+fcvt d1, s31
+fmin d0, d1, d2
+fmax d16, d23, d7
+clz w0, w1
+clz w15, w16

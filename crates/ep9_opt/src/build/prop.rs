@@ -8,6 +8,7 @@
 //!  o.x, 2 to 4 shapes  CheckShapes o {S, T} ; LoadField                   one place for all of them
 //!                      LoadCases o                                        different places
 //!
+//!  o.g, a getter       CheckShapes o {S} ; [h = CheckValid] ; LoadField ; CheckIs the pair ; its body
 //!  o.x = v             CheckShapes o {S} ; the value fits ; StoreField
 //!                      CheckShapes o {S} ; the value fits ; StoreCases    different places
 //!  o.new = v           CheckShapes o {S} ; CheckValid ; the value fits ; AddField S -> T
@@ -21,12 +22,13 @@
 //! | L4 | A site that adds a field is typed for 1 shape of an object that is no array (rule K2 of `ir/keep.rs`). A site that adds at one shape and stores at another one is generic |
 //! | L5 | A check that leaves for certain is not made (rule B8): the site is generic |
 //! | L6 | A value is `undefined` or the hole of a field that is not filled: the type of a load is `TOP` |
+//! | L8 | A getter or a setter is typed for 1 shape, if its function is a leaf. The pair of the accessor is a cell that never changes; a new definition of the property puts another pair into the field. So the code loads the field and compares it with the pair: it does not count on the validity cell for that |
 //! | L7 | The kind in the handler of an added field may take no more than the fact says of that field (`FieldHint::rep` of the shape `to`). The ADD handler of the VM has a plain place, and T0 asks the shape at each hit: a row with that handler as it is would store any value into a field of int32 values. Such a site is generic, and so is one with no representation in the fact |
 
 use ep9_bytecode::Opcode;
 use ep9_facts::{Access, FieldRep, ObjectKind, PropertyFacts, SlotFacts};
 
-use super::{Builder, Done, field};
+use super::{Builder, Done, field, leaf};
 use crate::ir::{Case, FieldAt, Get, Guard, IdSet, NodeId, Op, Repr, Ty};
 use crate::request::{LiveAccess, LiveCase, OptLayout, Refusal};
 
@@ -133,6 +135,9 @@ pub(super) fn load(
     object: NodeId,
     guard: Guard,
 ) -> Result<Option<NodeId>, Refusal> {
+    if let Some(v) = accessor(b, slot, facts, object, None, guard)? {
+        return Ok(Some(v));
+    }
     // The fact has no case for a string.
     let string = |c: &LiveCase| c.access == LiveAccess::StringLength;
     if let Some([row]) = b.req.live.map(|l| l.of(slot))
@@ -194,6 +199,51 @@ pub(super) fn load(
     Ok(Some(b.check(Op::LoadCases(list), &[object], guard)?))
 }
 
+/// The value of a getter, or of the setter that gets `value`, whose body goes into the graph (rule L8).
+/// `None`: the site has no accessor, or its function is no leaf.
+fn accessor(
+    b: &mut Builder<'_>,
+    slot: u32,
+    facts: &PropertyFacts,
+    object: NodeId,
+    value: Option<NodeId>,
+    guard: Guard,
+) -> Result<Option<NodeId>, Refusal> {
+    let (Some([row]), [case]) = (b.req.live.map(|l| l.of(slot)), &facts.cases[..]) else {
+        return Ok(None);
+    };
+    let LiveAccess::Accessor { chain, pair, body } = row.access else {
+        return Ok(None);
+    };
+    let (depth, function) = match (&case.access, value) {
+        (Access::Getter { depth, getter }, None) => (*depth, *getter),
+        (Access::Setter { depth, setter }, Some(_)) => (*depth, *setter),
+        _ => return Ok(None),
+    };
+    let at = field_of(b.req.layout, row.handler);
+    let Some((at, Fits::Any)) = at.filter(|_| (depth == 0) == chain.is_none()) else {
+        return Ok(None);
+    };
+    if !leaf::is(b, body, function) || b.ty(object).disjoint(Ty::RECEIVER) {
+        return Ok(None);
+    }
+    let Some(plan) = leaf::plan(b, body, true) else {
+        return Ok(None);
+    };
+    b.attempt(|b| {
+        let ids = b.g.add_ids(&[row.shape_id]);
+        let object = b.shapes(object, ids, guard)?;
+        let host = match chain {
+            Some((holder, cell)) => b.valid(cell, holder, guard)?,
+            None => object,
+        };
+        let have = b.field(host, at);
+        let have = b.tagged(have);
+        b.check(Op::CheckIs(pair), &[have], guard)?;
+        leaf::build(b, &plan, Some(object), value.as_slice(), slot)
+    })
+}
+
 /// The shapes of arrays are loose (rule K6 of `ir/keep.rs`).
 fn arrays(b: &mut Builder<'_>, rows: &[LiveCase], facts: &PropertyFacts) {
     for row in rows {
@@ -223,11 +273,15 @@ pub(super) fn store(b: &mut Builder<'_>) -> Result<Done, Refusal> {
         Some((SlotFacts::DefineNamedOwn(f), guard)) if !set => (f, guard),
         _ => return Ok(Done::Generic),
     };
+    let object = b.reg(insn.register(0))?;
+    let value = b.acc()?;
+    if set && accessor(b, slot, facts, object, Some(value), guard)?.is_some() {
+        b.env.acc = None;
+        return Ok(Done::Typed);
+    }
     let Some(rows) = rows(b, slot, facts) else {
         return Ok(Done::Generic);
     };
-    let object = b.reg(insn.register(0))?;
-    let value = b.acc()?;
     if b.ty(object).disjoint(Ty::RECEIVER) {
         return Ok(Done::Generic);
     }

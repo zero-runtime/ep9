@@ -164,6 +164,9 @@ impl<'a> Hoist<'a> {
             | Op::Int32(_)
             | Op::Float64(_)
             | Op::Float64Neg
+            | Op::Float64Fn(_)
+            | Op::Float64ToInt32
+            | Op::Clz32
             | Op::Int32ToFloat64
             | Op::BoxInt32
             | Op::BoxFloat64
@@ -173,6 +176,7 @@ impl<'a> Hoist<'a> {
             | Op::Realm(_)
             | Op::CheckString
             | Op::CheckTag(_)
+            | Op::CheckIs(_)
             | Op::StringLength
             | Op::CheckShapes(_)
             | Op::CheckValid { .. }
@@ -243,8 +247,8 @@ impl<'a> Hoist<'a> {
         for &n in nodes {
             let node = self.g.node(n);
             let (stores, cell_at) = match node.op {
-                Op::LoadElement { stores } => (stores, 2),
-                Op::StoreElement { stores } => (stores, 3),
+                Op::LoadElement { stores, .. } => (stores, 2),
+                Op::StoreElement { stores, .. } => (stores, 3),
                 _ => continue,
             };
             let array = self.subst.get(node.ins[0]);

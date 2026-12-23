@@ -16,6 +16,7 @@
 //! | W2 | The order of the edges into a block is the order of the phi inputs. The pre-header is the first predecessor of a loop header |
 //! | W3 | A merge makes a phi only where two edges have different JS values. A loop header gets a phi for each live register that an instruction between the header and its last back edge writes |
 //! | W4 | A phi takes the narrowest form of the value that the edge knows. The phi of a merge gets the form that holds all of them ([`repr::join`]) |
+//! | W6 | The blocks of a body (`leaf.rs`) are made in the middle of the work, so they come after all others. At the end each of them gets its place right after the block of its call: every edge but a back edge goes to a later block again |
 //! | W5 | The form and the type of a loop phi are not known before the body is built: it is `Tagged`, and until [`Graph::settle`] its type is `TOP`. `learn.rs` can give it a form for a second round, with a check of its first value above the loop |
 
 use crate::cfg::Cfg;
@@ -62,6 +63,14 @@ struct Place {
     last: usize,
 }
 
+/// What a register holds below a merge.
+pub(super) enum Merged {
+    /// This node, which may be a new phi.
+    Value(NodeId),
+    /// This constant: a node of it comes below the phis of the block.
+    Const(u64),
+}
+
 /// The state of the control flow.
 #[derive(Debug, Default)]
 pub struct Flow {
@@ -88,19 +97,15 @@ pub fn form(g: &Graph, memo: &Memo, v: NodeId) -> NodeId {
         .unwrap_or(v)
 }
 
-impl<'a> Builder<'a> {
-    /// The builder with every block and no node.
-    pub(super) fn start(
-        req: &'a CompileRequest<'a>,
-        cfg: &'a Cfg,
-        hints: &'a [Hint],
-    ) -> Result<Self, Refusal> {
-        let mut g = Graph::new(
-            req.function,
-            req.parameter_count,
-            req.register_count,
-            req.layout.values,
-        );
+impl Flow {
+    /// The blocks of `cfg` in `g`. `inside`: they are the blocks of a body; its first block is this one,
+    /// which is there, and the others have this offset.
+    pub(super) fn new(
+        req: &CompileRequest<'_>,
+        cfg: &Cfg,
+        g: &mut Graph,
+        inside: Option<(BlockId, u32)>,
+    ) -> Result<Flow, Refusal> {
         let mut flow = Flow {
             places: Vec::with_capacity(cfg.blocks.len()),
             at: 0,
@@ -112,6 +117,7 @@ impl<'a> Builder<'a> {
         }
         for (t, block) in cfg.blocks.iter().enumerate() {
             let mut place = Place::default();
+            let bc = inside.map_or(block.start, |i| i.1);
             if !block.compiled {
                 flow.places.push(place);
                 continue;
@@ -132,18 +138,39 @@ impl<'a> Builder<'a> {
             if above.len() > 1 {
                 for &(p, k, two) in &above {
                     if two {
-                        place.splits.push((p, k, g.add_block(block.start)));
+                        place.splits.push((p, k, g.add_block(bc)));
                     }
                 }
             }
             if block.loop_header && !matches!(above[..], [(_, _, false)]) {
-                place.door = Some(g.add_block(block.start));
+                place.door = Some(g.add_block(bc));
             }
-            place.block = Some(g.add_block(block.start));
+            place.block = Some(match inside {
+                Some((first, _)) if t == 0 => first,
+                _ => g.add_block(bc),
+            });
             let back = block.preds.iter().filter(|&&p| p >= t);
             place.last = back.map(|&p| cfg.blocks[p].insns.end).max().unwrap_or(0);
             flow.places.push(place);
         }
+        Ok(flow)
+    }
+}
+
+impl<'a> Builder<'a> {
+    /// The builder with every block and no node.
+    pub(super) fn start(
+        req: &'a CompileRequest<'a>,
+        cfg: &'a Cfg,
+        hints: &'a [Hint],
+    ) -> Result<Self, Refusal> {
+        let mut g = Graph::new(
+            req.function,
+            req.parameter_count,
+            req.register_count,
+            req.layout.values,
+        );
+        let flow = Flow::new(req, cfg, &mut g, None)?;
         Ok(Builder {
             req,
             cfg,
@@ -157,6 +184,9 @@ impl<'a> Builder<'a> {
             hints,
             g,
             flow,
+            body: None,
+            after: Vec::new(),
+            work: Default::default(),
         })
     }
 
@@ -193,9 +223,27 @@ impl<'a> Builder<'a> {
         Ok(true)
     }
 
-    /// The frame that the VM made: the arguments, and `undefined` in each local.
+    /// The frame that the VM made: the arguments, and `undefined` in each local. For a body the arguments
+    /// are values of the caller (rules T5 and T6 of `leaf.rs`).
     fn enter_function(&mut self) {
         let undefined = self.g.values.undefined;
+        if let Some(body) = &self.body {
+            let (this, args) = (body.this, body.args.clone());
+            let none = self.constant(undefined);
+            for x in 0..self.cfg.acc() {
+                let v = match self.cfg.register(x) {
+                    Some(r) if r.is_receiver() => this,
+                    Some(r) => {
+                        let k = r.parameter_index();
+                        let given = k.and_then(|k| args.get(k as usize).copied());
+                        Some(given.unwrap_or(none))
+                    }
+                    None => None,
+                };
+                self.env.put(x, v);
+            }
+            return;
+        }
         for x in 0..self.cfg.acc() {
             let Some(r) = self.cfg.register(x) else {
                 continue;
@@ -225,30 +273,12 @@ impl<'a> Builder<'a> {
             for e in &edges {
                 ins.push(e.env.at(x).ok_or(bad)?);
             }
-            let first = ins[0];
-            if ins.iter().all(|&v| v == first) {
-                env.put(x, Some(first));
-                continue;
+            let memos: Vec<&Memo> = edges.iter().map(|e| &e.memo).collect();
+            match self.merge_value(ins, &memos) {
+                Merged::Value(v) => env.put(x, Some(v)),
+                // Phis are the first nodes of the block, so a constant comes after them.
+                Merged::Const(bits) => later.push((x, bits)),
             }
-            let js = self.g.js(first);
-            if ins.iter().all(|&v| self.g.js(v) == js) {
-                match js {
-                    JsValue::Node(n) => env.put(x, Some(n)),
-                    // Phis are the first nodes of the block, so a constant comes after them.
-                    JsValue::Const(bits) => later.push((x, bits)),
-                }
-                continue;
-            }
-            for (v, e) in ins.iter_mut().zip(&edges) {
-                *v = form(&self.g, &e.memo, *v);
-            }
-            let form = ins
-                .iter()
-                .fold(None, |f, &v| repr::join(f, repr::form_of(&self.g, &[], v)));
-            let bc = self.bc();
-            let phi = self.g.push(self.block, bc, Op::Phi, &ins);
-            self.g.node_mut(phi).repr = form.unwrap_or(Repr::Tagged);
-            env.put(x, Some(phi));
         }
         let mut edges = edges.into_iter();
         let mut memo = edges.next().map(|e| e.memo).unwrap_or_default();
@@ -259,6 +289,32 @@ impl<'a> Builder<'a> {
             self.env.put(x, Some(v));
         }
         Ok(())
+    }
+
+    /// The value below a merge that is `ins` on its edges, and `memos` what each edge knows (rules W3 and
+    /// W4).
+    pub(super) fn merge_value(&mut self, mut ins: Vec<NodeId>, memos: &[&Memo]) -> Merged {
+        let first = ins[0];
+        if ins.iter().all(|&v| v == first) {
+            return Merged::Value(first);
+        }
+        let js = self.g.js(first);
+        if ins.iter().all(|&v| self.g.js(v) == js) {
+            return match js {
+                JsValue::Node(n) => Merged::Value(n),
+                JsValue::Const(bits) => Merged::Const(bits),
+            };
+        }
+        for (v, memo) in ins.iter_mut().zip(memos) {
+            *v = form(&self.g, memo, *v);
+        }
+        let form = ins
+            .iter()
+            .fold(None, |f, &v| repr::join(f, repr::form_of(&self.g, &[], v)));
+        let bc = self.bc();
+        let phi = self.g.push(self.block, bc, Op::Phi, &ins);
+        self.g.node_mut(phi).repr = form.unwrap_or(Repr::Tagged);
+        Merged::Value(phi)
     }
 
     /// The dense indexes that are live before the instruction.
@@ -413,6 +469,8 @@ impl<'a> Builder<'a> {
             }
         }
         let mut g = self.g;
+        // Rule W6.
+        forms::insert_blocks(&mut g, &self.after);
         forms::drop_empty_blocks(&mut g);
         forms::drop_phis(&mut g);
         forms::fold(&mut g);

@@ -113,7 +113,14 @@ pub fn build(b: &mut Builder<'_>) -> Result<Done, Refusal> {
     let array = b.array(object, stores, store, guard)?;
     let index = b.int32(key, guard)?;
     if !store {
-        let v = b.check(Op::LoadElement { stores }, &[array, index], guard)?;
+        let v = b.check(
+            Op::LoadElement {
+                stores,
+                inside: false,
+            },
+            &[array, index],
+            guard,
+        )?;
         if stores == Stores::Doubles && b.g.node(v).repr != Repr::Float64 {
             b.g.node_mut(v).repr = Repr::Float64;
             let ty = b.g.ty_of(v);
@@ -135,7 +142,10 @@ pub fn build(b: &mut Builder<'_>) -> Result<Done, Refusal> {
     };
     let state = b.state()?;
     let (block, bc) = (b.block, b.bc());
-    let op = Op::StoreElement { stores };
+    let op = Op::StoreElement {
+        stores,
+        inside: false,
+    };
     let ins = [array, index, value];
     let n = b.g.push_guard(block, bc, op, &ins, state, guard);
     b.memo.store(&b.g, n);

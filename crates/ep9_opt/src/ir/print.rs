@@ -14,6 +14,8 @@
 
 use core::fmt;
 
+use ep9_facts::FunctionRef;
+
 use super::analysis::Analysis;
 use super::{Get, Graph, NodeId, Op, Repr};
 
@@ -59,6 +61,12 @@ impl fmt::Display for Graph {
                 sep = ", ";
             }
             writeln!(f)?;
+        }
+        for (bc, body) in &self.bodies {
+            match body {
+                FunctionRef::Js { function, .. } => writeln!(f, "@{bc} is function {function}")?,
+                FunctionRef::Builtin(id) => writeln!(f, "@{bc} is builtin {id:#x}")?,
+            }
         }
         for (i, w) in self.cells.iter().enumerate() {
             writeln!(f, "c{i} word {w}")?;
@@ -113,6 +121,9 @@ impl Graph {
                 node.ty,
                 node.trust.name()
             )?;
+        }
+        if let Some((_, r)) = self.claims.iter().find(|c| c.0 == n) {
+            write!(f, " in {}..={}", r.lo, r.hi)?;
         }
         if let Some(s) = node.frame {
             write!(f, " ; {s}")?;

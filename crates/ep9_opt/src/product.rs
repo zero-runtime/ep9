@@ -59,6 +59,10 @@ pub struct Stats {
     pub asked: Asked,
     /// What of it is in the code.
     pub left: Asked,
+    /// Int32 operations with fewer checks, by the ranges of their inputs.
+    pub free: u32,
+    /// Element ops with no test by the length.
+    pub inside: u32,
     /// Loops.
     pub loops: u32,
     /// Bytes of text.
@@ -105,6 +109,10 @@ impl Stats {
                 Op::LoadCases(_) => {
                     s.left.shapes += 1;
                     s.left.loads += 1;
+                }
+                Op::Int32(op) => s.free += u32::from(op != op.checked()),
+                Op::LoadElement { inside, .. } | Op::StoreElement { inside, .. } => {
+                    s.inside += u32::from(inside);
                 }
                 Op::CheckValid { .. } => s.left.chains += 1,
                 Op::LoadField { .. } | Op::LoadSlotsField { .. } => s.left.loads += 1,

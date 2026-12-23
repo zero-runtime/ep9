@@ -38,12 +38,26 @@ fn mixed() -> Graph {
     let regs = [(a(0), p), (r(0), i), (r(1), x)];
     let f = m.state(None, &regs);
     let stores = Stores::Doubles;
-    let e = m.guard(Op::LoadElement { stores }, &[arr, i], f);
+    let e = m.guard(
+        Op::LoadElement {
+            stores,
+            inside: false,
+        },
+        &[arr, i],
+        f,
+    );
     m.g.node_mut(e).repr = Repr::Float64;
     let x2 = m.op(Op::Float64(FloatOp::Mul), &[x, e]);
     m.at(12);
     let f = m.state(None, &[(a(0), p), (r(0), i), (r(1), x2)]);
-    m.guard(Op::StoreElement { stores }, &[arr, i, x2], f);
+    m.guard(
+        Op::StoreElement {
+            stores,
+            inside: false,
+        },
+        &[arr, i, x2],
+        f,
+    );
     m.at(16);
     let f = m.state(None, &[(a(0), p), (r(0), i), (r(1), x2)]);
     let h = m.guard(Op::Int32(Int32Op::Div), &[i, i], f);

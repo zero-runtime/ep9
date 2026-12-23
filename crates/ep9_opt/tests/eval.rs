@@ -10,6 +10,7 @@ use ep9_opt::ir::eval::{ArrayInfo, Error, Host, NoHost, POISON, Slots, Stored, T
 use ep9_opt::ir::verify::verify;
 use ep9_opt::ir::*;
 use ep9_opt::pass::sync::SyncPlan;
+use ep9_opt::request::MathFn;
 
 fn args(params: &[u64]) -> Args {
     Args {
@@ -144,6 +145,8 @@ fn double_operations_and_their_boxes() {
                     FloatOp::Sub => x - y,
                     FloatOp::Mul => x * y,
                     FloatOp::Div => x / y,
+                    FloatOp::Min => common::t0::math(MathFn::Min, &[x, y]),
+                    FloatOp::Max => common::t0::math(MathFn::Max, &[x, y]),
                 };
                 let end = js(&g, &[V.number(x), V.number(y)], &mut NoHost);
                 assert_eq!(end, End::Return(V.number(want)), "{x} {op:?} {y}");
@@ -405,11 +408,25 @@ fn element_graph(repr: Repr, stores: Stores, kinds: ElementsKindSet) -> Graph {
     let arr = m.guard(Op::CheckArray { kinds, writable }, &[p[0]], f);
     let i = m.guard(Op::CheckInt32, &[p[1]], f);
     let cell = m.op(Op::DoubleElements, &[arr]);
-    let old = m.guard(Op::LoadElement { stores }, &[arr, i, cell], f);
+    let old = m.guard(
+        Op::LoadElement {
+            stores,
+            inside: false,
+        },
+        &[arr, i, cell],
+        f,
+    );
     m.g.node_mut(old).repr = repr;
     m.at(4);
     let f = m.state(Some(p[2]), &regs[..2]);
-    m.guard(Op::StoreElement { stores }, &[arr, i, p[2], cell], f);
+    m.guard(
+        Op::StoreElement {
+            stores,
+            inside: false,
+        },
+        &[arr, i, p[2], cell],
+        f,
+    );
     let old = if repr == Repr::Float64 {
         m.op(Op::BoxFloat64, &[old])
     } else {

@@ -29,7 +29,7 @@ use super::{
     Bits, Fp, Gp, Mach, MachError, MachResult, Machine, Needs, Out, Place, RtArg, Src, Src64,
     ValueBits, bool_base, halves,
 };
-use crate::ir::{Cond, FloatOp, Int32Op, Op, Repr};
+use crate::ir::{Cond, FloatFn, FloatOp, Int32Op, Op, Repr};
 use crate::product::{UnwindReg, UnwindRow};
 
 /// The scratch registers of one operation.
@@ -101,7 +101,7 @@ fn needs(op: &Op) -> Needs {
             gp_temps: 2,
             ..Needs::NONE
         },
-        Op::CheckValid { .. } | Op::LoadCases(_) => Needs {
+        Op::CheckValid { .. } | Op::CheckIs(_) | Op::LoadCases(_) => Needs {
             gp_temps: 1,
             ..Needs::NONE
         },
@@ -139,6 +139,7 @@ const RECORD: i64 = 48;
 const DUMPS: u32 = 128 + 256;
 /// The double scratch register of a compare.
 const F31: Fp = FSCRATCH[1];
+const F30: Fp = FSCRATCH[0];
 /// [`X16`] and [`X17`] for the encoders of this crate.
 const G16: Gp = SCRATCH[0];
 const G17: Gp = SCRATCH[1];
@@ -406,22 +407,34 @@ impl A64 {
         }
     }
 
-    fn mul(&mut self, dst: Gp, a: Gp, b: Src, leave: Label) -> MachResult {
-        let (rd, ra) = (x(dst)?, x(a)?);
-        let rb = match b {
-            Src::Reg(b) => x(b)?,
+    /// The register with `b`: a constant goes to x17.
+    fn other(&mut self, b: Src) -> Result<Gp, MachError> {
+        Ok(match b {
+            Src::Reg(b) => b,
             Src::Imm(i) => {
                 self.imm(X17, u64::from(i as u32))?;
-                X17
+                G17
             }
-        };
-        // The product fits if it is its own low half with the sign.
-        self.put(e::smull(X16, ra, rb))?;
-        self.put(n::sxtw(G17, G16))?;
-        self.put(e::cmp(X16, X17, Shift::NONE))?;
-        self.b(Flag::Ne, leave)?;
+        })
+    }
+
+    /// A product with the checks that `op` has.
+    fn mul(&mut self, op: Int32Op, dst: Gp, a: Gp, b: Src, leave: Label) -> MachResult {
+        let (rd, ra) = (x(dst)?, x(a)?);
+        let other = self.other(b)?;
+        let rb = x(other)?;
+        if op == Int32Op::MulZero {
+            self.put(n::mul_w(G16, a, other))?;
+        } else {
+            // The product fits if it is its own low half with the sign.
+            self.put(e::smull(X16, ra, rb))?;
+            self.put(n::sxtw(G17, G16))?;
+            self.put(e::cmp(X16, X17, Shift::NONE))?;
+            self.b(Flag::Ne, leave)?;
+        }
         // A product 0 with a negative factor is -0.
         match b {
+            _ if op == Int32Op::MulWide => {}
             Src::Reg(_) => {
                 let ok = self.new_label();
                 self.bz(e::cbnz_w(X16, 0), ok)?;
@@ -883,7 +896,56 @@ impl Mach for A64 {
                 }?;
                 self.b(Flag::Vs, leave?)
             }
-            (Int32Op::Mul, _) => self.mul(dst, a, b, leave?),
+            (Int32Op::Min | Int32Op::Max | Int32Op::Imul, _) => {
+                let b = match b {
+                    Src::Reg(b) => b,
+                    Src::Imm(i) => {
+                        self.imm(X17, u64::from(i as u32))?;
+                        G17
+                    }
+                };
+                if op == Int32Op::Imul {
+                    return self.put(n::mul_w(dst, a, b));
+                }
+                self.put(e::cmp_w(ra, x(b)?))?;
+                let first = if op == Int32Op::Min {
+                    Flag::Lt
+                } else {
+                    Flag::Gt
+                };
+                self.put(n::csel(dst, a, b, first))
+            }
+            (Int32Op::Mul | Int32Op::MulWide | Int32Op::MulZero, _) => {
+                self.mul(op, dst, a, b, leave?)
+            }
+            (Int32Op::MulIn, _) => {
+                let b = self.other(b)?;
+                self.put(n::mul_w(dst, a, b))
+            }
+            (Int32Op::AddIn | Int32Op::SubIn, Src::Imm(i @ -0xfff..=0xfff)) => {
+                let add = (op == Int32Op::AddIn) == (i >= 0);
+                let form = if add { e::add_w_imm } else { e::sub_w_imm };
+                self.put(form(rd, ra, i.unsigned_abs(), false))
+            }
+            (Int32Op::AddIn, _) => {
+                let b = self.other(b)?;
+                self.put(e::add_w(rd, ra, x(b)?))
+            }
+            (Int32Op::SubIn, _) => {
+                let b = self.other(b)?;
+                self.put(e::sub_w(rd, ra, x(b)?))
+            }
+            (Int32Op::ShrIn, Src::Reg(b)) => self.put(e::lsrv_w(rd, ra, x(b)?)),
+            (Int32Op::ShrIn, Src::Imm(i)) => self.put(e::lsr_w_imm(rd, ra, i as u32 & 31)),
+            // Of a value that is not negative.
+            (Int32Op::ModIn, Src::Imm(i)) if (i as u32).is_power_of_two() && i > 1 => {
+                self.bits(Int32Op::And, dst, a, Src::Imm(i - 1))
+            }
+            (Int32Op::ModIn, _) => {
+                let b = self.other(b)?;
+                self.put(n::sdiv_w(G16, a, b))?;
+                self.put(n::msub_w(dst, G16, b, a))
+            }
             (Int32Op::Div, _) => self.div(dst, a, b, leave?),
             (Int32Op::Mod, _) => {
                 let (ok, leave) = (self.new_label(), leave?);
@@ -898,10 +960,16 @@ impl Mach for A64 {
         }
     }
 
+    fn clz32(&mut self, dst: Gp, a: Gp) -> MachResult {
+        self.put(n::clz_w(dst, a))
+    }
+
     // ---- double ----
 
     fn float64(&mut self, op: FloatOp, dst: Fp, a: Fp, b: Fp) -> MachResult {
         let w = match op {
+            FloatOp::Min => return self.put(n::fmin(dst, a, b)),
+            FloatOp::Max => return self.put(n::fmax(dst, a, b)),
             FloatOp::Add => e::fadd,
             FloatOp::Sub => e::fsub,
             FloatOp::Mul => e::fmul,
@@ -916,6 +984,44 @@ impl Mach for A64 {
         self.put(n::fneg(dst, a))
     }
 
+    fn float_fn(&mut self, f: FloatFn, dst: Fp, a: Fp) -> MachResult {
+        let skip = self.new_label();
+        match f {
+            FloatFn::Sqrt => self.put(n::fsqrt(dst, a)),
+            FloatFn::Abs => self.put(n::fabs(dst, a)),
+            FloatFn::Floor => self.put(n::frintm(dst, a)),
+            FloatFn::Ceil => self.put(n::frintp(dst, a)),
+            FloatFn::Trunc => self.put(n::frintz(dst, a)),
+            FloatFn::Fround => {
+                self.put(n::fcvt_sd(F31, a))?;
+                self.put(n::fcvt_ds(dst, F31))
+            }
+            FloatFn::Round => {
+                self.put(n::frintp(F31, a))?;
+                self.fimm(F30, 0.5f64.to_bits())?;
+                self.float64(FloatOp::Sub, F30, F31, F30)?;
+                // Not above `a`, or a NaN.
+                self.br_f64(Cond::Gt, F30, a, false, skip)?;
+                self.fimm(F30, 1f64.to_bits())?;
+                self.float64(FloatOp::Sub, F31, F31, F30)?;
+                self.bind(skip)?;
+                self.put(n::fmov(dst, F31))
+            }
+            FloatFn::Sign => {
+                self.put(n::fmov(F31, a))?;
+                // 0 and a NaN are their own sign. The constants keep the flags.
+                self.put(n::fcmp_zero(a))?;
+                self.b(Flag::Eq, skip)?;
+                self.b(Flag::Vs, skip)?;
+                self.fimm(F31, 1f64.to_bits())?;
+                self.b(Flag::Gt, skip)?;
+                self.fimm(F31, (-1f64).to_bits())?;
+                self.bind(skip)?;
+                self.put(n::fmov(dst, F31))
+            }
+        }
+    }
+
     fn int32_to_f64(&mut self, dst: Fp, src: Gp) -> MachResult {
         self.put(e::scvtf_dw(d(dst)?, x(src)?))
     }
@@ -928,6 +1034,20 @@ impl Mach for A64 {
         self.put(e::eor(X17, X16, X16, Shift::Asr(63)))?;
         self.put(e::adds_imm(XZR, X17, 1, false))?;
         self.b(Flag::Vs, leave)?;
+        self.copy_reg(x(dst)?, X16)
+    }
+
+    fn f64_to_int32(&mut self, dst: Gp, src: Fp, leave: Label) -> MachResult {
+        let ok = self.new_label();
+        self.put(e::fcvtzs_wd(X16, d(src)?))?;
+        self.put(e::scvtf_dw(d(F31)?, X16))?;
+        self.fcmp(F31, src)?;
+        self.b(Flag::Ne, leave)?;
+        self.bz(e::cbnz_w(X16, 0), ok)?;
+        // -0 is no int32.
+        self.put(e::fmov_xd(X17, d(src)?))?;
+        self.bz(e::cbnz(X17, 0), leave)?;
+        self.bind(ok)?;
         self.copy_reg(x(dst)?, X16)
     }
 

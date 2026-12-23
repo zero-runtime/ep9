@@ -20,11 +20,8 @@
 //! | K5 | `hoist` asks the same question the other way round: may `what` move above `by`? So a load of the place that a store writes is never kept, but for rule K6 |
 //! | K6 | Two objects that have, at one time, shapes from two sets with nothing in common are two objects. The set of an object is that of the check that it went through ([`Graph::shapes_of`]). Between two steps an object keeps its shape, but for an added field and for an array: the ids of both are in [`Graph::loose`], and a set with one of them says nothing. At a step nothing holds anyway |
 
-use std::collections::HashSet;
-use std::collections::hash_map::DefaultHasher;
-use std::hash::BuildHasherDefault;
-
 use super::analysis::Analysis;
+use super::hash::Set;
 use super::{BlockId, FieldAt, Get, Graph, IdSet, Ins, JsValue, NodeId, Op};
 
 /// The most checks of a [`Known`]: a longer list starts again.
@@ -168,8 +165,7 @@ impl Graph {
     /// The nodes of `list` that write memory, one for each kind, in the order of `list`: the same op on
     /// an object with the same set of shapes ([`Graph::keeps`] reads nothing else of a node).
     pub fn writers(&self, list: impl Iterator<Item = NodeId>) -> Vec<NodeId> {
-        // A hash with no random seed, and nothing reads its order (rule L3 of the crate).
-        let mut seen: HashSet<_, BuildHasherDefault<DefaultHasher>> = HashSet::default();
+        let mut seen = Set::default();
         let mut is_new = |n: NodeId| {
             let node = self.node(n);
             node.op.is_effect()

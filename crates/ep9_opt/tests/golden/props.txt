@@ -235,11 +235,11 @@ shapes 2 -> 2, chains 0 -> 0, loads 1 -> 1
 
 // function f(v) { if (v > 3) later = v; made = v; return made; }
 // after [[N(1.0)]]
-Step(step1) ; Step(step1) ; Realm(Lexical) ; CheckShapes(i0) ; Realm(Global) ; CheckShapes(i1) ; LoadSlotsField(+144) ; CheckNotHole
+Step(step1) ; Step(step1) ; Realm(Lexical) ; CheckShapes(i0) ; Realm(Global) ; CheckShapes(i1) ; LoadSlotsField(+176) ; CheckNotHole
 shapes 2 -> 2, chains 0 -> 0, loads 1 -> 1
 
 // function f(a, v) { var s = 0; for (var i = 0; i < a.length; i++) { var o = a[i]; o.x = o.x + 1; s = s + o.x * o.y; a[i] = o; s = s + o.y; } return s; }
 // after [[K(PackedElements, [P([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))]), P([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))]), P([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))])]), N(1.0)]]
-CheckArray(packed-int32|holey-int32|packed-double|holey-double|packed-elements|holey-elements, store) ; ArrayLength ; CheckShapes(i0) ; LoadField(+24) ; StoreField(+24) ; LoadField(+32) ; StoreElement(values)
+CheckArray(packed-int32|holey-int32|packed-double|holey-double|packed-elements|holey-elements, store) ; ArrayLength ; CheckShapes(i0) ; LoadField(+24) ; StoreField(+24) ; LoadField(+32) ; StoreElement(values, inside)
 shapes 5 -> 1, chains 0 -> 0, loads 4 -> 2
 

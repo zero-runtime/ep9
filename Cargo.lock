@@ -294,6 +294,7 @@ dependencies = [
  "ep9_facts",
  "ep9_frontend",
  "ep9_masm",
+ "ep9_math",
  "ep9_platform",
 ]
 

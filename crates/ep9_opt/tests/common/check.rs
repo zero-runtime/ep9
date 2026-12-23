@@ -14,18 +14,18 @@
 //! not in the state of a safepoint. The two do not go together: the plan counts on a slot that keeps a
 //! constant while its register is dead (rule S3 of `pass::sync`).
 
-use ep9_bytecode::VerifiedUnit;
+use ep9_bytecode::{Function, FunctionFlags, FunctionKind, VerifiedUnit};
 use ep9_facts::ElementsKind;
 use ep9_opt::ir::Graph;
 use ep9_opt::ir::eval::Options;
 use ep9_opt::ir::verify::verify_all;
 use ep9_opt::pass::sync::SyncPlan;
 use ep9_opt::pass::{self, Passed};
-use ep9_opt::request::TestControls;
+use ep9_opt::request::{Inlinee, TestControls};
 use ep9_opt::{CompileRequest, Refusal, build, cfg};
 
 use super::t0::{Cell, Out, T0};
-use super::{V, request};
+use super::{LAYOUT, V, request};
 
 /// An argument.
 #[derive(Clone, Copy, Debug)]
@@ -52,8 +52,10 @@ pub enum A {
     P(&'static [(&'static str, A)]),
     /// A hole of an array.
     Hole,
-    /// A native function, by its name.
+    /// A function of the world, by its name: a global, or one of `Math`.
     F(&'static str),
+    /// The pair of the accessor with this name: as a field it is the accessor. 9 if the script has none.
+    Acc(&'static str),
     /// The first prototype of the world.
     Proto,
     /// The same Value as this argument, which comes before it.
@@ -83,7 +85,8 @@ impl A {
             A::Null => V.null,
             A::B(b) => V.boolean(b),
             A::Hole => V.hole,
-            A::F(name) => T0::native(name).expect("a native function"),
+            A::F(name) => t.function(name).expect("a function"),
+            A::Acc(name) => t.pairs.get(name).copied().unwrap_or(V.int32(9)),
             A::Proto => t.protos[0],
             A::Same(_) => panic!("only a whole argument is the same as another one"),
             A::L(items) => t.numbers(items),
@@ -120,6 +123,8 @@ pub struct Trained<'a> {
     pub t0: T0<'a>,
     /// The request has the live ids.
     pub live: bool,
+    /// The exited slots of each function that the graph takes in.
+    pub inside: Vec<u32>,
     unit: &'a VerifiedUnit,
     function: u32,
 }
@@ -163,6 +168,7 @@ pub fn trained_unit<R>(
         src,
         t0,
         live: false,
+        inside: Vec::new(),
         unit,
         function,
     })
@@ -179,6 +185,7 @@ pub fn trained_live<R>(
         f(&Trained {
             t0: t.t0.clone(),
             live: true,
+            inside: Vec::new(),
             ..*t
         })
     })
@@ -191,11 +198,33 @@ impl<'a> Trained<'a> {
         change: impl FnOnce(&mut CompileRequest<'_>),
         f: impl FnOnce(&CompileRequest<'_>) -> R,
     ) -> R {
-        let (facts, ids, _) = self.t0.facts();
-        let function = &self.unit.unit().functions[self.function as usize];
-        let mut req = request(self.function, function, &facts);
+        let facts = self.t0.facts();
+        let functions = &self.unit.unit().functions;
+        let inlinees: Vec<Inlinee<'_>> = facts
+            .bodies
+            .iter()
+            .map(|(i, live)| {
+                let f = &functions[*i as usize];
+                Inlinee {
+                    function: *i,
+                    bytecode: &f.bytecode,
+                    handlers: &f.handlers,
+                    constants: &f.constants,
+                    slot_kinds: &f.feedback_slots,
+                    register_count: f.register_count,
+                    parameter_count: f.parameter_count,
+                    flags: flags(f),
+                    facts: &facts.facts,
+                    exited: &self.inside,
+                    live,
+                }
+            })
+            .collect();
+        let function = &functions[self.function as usize];
+        let mut req = request(self.function, function, &facts.facts);
         req.force = true;
-        req.live = self.live.then_some(&ids);
+        req.live = self.live.then_some(&facts.ids);
+        req.inlinees = &inlinees;
         change(&mut req);
         f(&req)
     }
@@ -228,6 +257,8 @@ impl<'a> Trained<'a> {
             good(&g, "after hoist");
             pass::gvn::run(&mut g);
             good(&g, "after gvn");
+            pass::range::run(&mut g);
+            good(&g, "after range");
             pass::dce::run(&mut g);
             good(&g, "after dce");
             let passed = pass::prepare(&g)?;
@@ -239,7 +270,7 @@ impl<'a> Trained<'a> {
     /// The end of `run` on `args`, in a new world.
     pub fn end(&self, args: &[A], run: impl FnOnce(&mut T0<'a>, &[u64]) -> Out) -> End {
         let mut t = self.t0.fresh();
-        t.tables.holds = self.t0.facts().2;
+        t.tables.holds = self.t0.facts().holds;
         let args = values(args, &mut t);
         let out = run(&mut t, &args);
         let mut cells = t.world();
@@ -335,7 +366,40 @@ impl<'a> Trained<'a> {
                 });
             }
         }
+        if self.live && !self.t0.facts().bodies.is_empty() {
+            let t = self.exited_inside();
+            let (g, passed) = t.graph();
+            for right in &rights {
+                t.same(&g, &passed.sync, right, None, &|| "exited inside".into());
+            }
+        }
     }
+
+    /// The same with an exit at each slot of each function that the graph takes in.
+    pub fn exited_inside(&self) -> Trained<'a> {
+        Trained {
+            t0: self.t0.clone(),
+            inside: (0..64).collect(),
+            ..*self
+        }
+    }
+}
+
+/// The `FunctionInfo` flags of `f`.
+fn flags(f: &Function) -> u32 {
+    let bits = &LAYOUT.function;
+    let list = [
+        (FunctionFlags::GENERATOR, bits.flag_generator),
+        (FunctionFlags::ASYNC, bits.flag_async),
+    ];
+    let mut flags = 0;
+    for (flag, bit) in list {
+        flags |= if f.flags.contains(flag) { bit } else { 0 };
+    }
+    if f.kind == FunctionKind::ClassConstructor {
+        flags |= bits.flag_class_constructor;
+    }
+    flags
 }
 
 /// Trains `src` on `train` and checks it on `train` and on `more`.

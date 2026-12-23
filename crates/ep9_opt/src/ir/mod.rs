@@ -38,9 +38,11 @@
 pub mod analysis;
 pub mod eval;
 mod frame;
+pub mod hash;
 mod keep;
 mod op;
 mod print;
+pub mod range;
 mod ty;
 pub mod verify;
 
@@ -51,11 +53,13 @@ use std::sync::Arc;
 
 use ep9_facts::{FactSource, FunctionRef, ShapeDesc};
 
+use range::Range;
+
 pub use frame::{FrameState, JsValue};
 pub use keep::{Checked, Known};
 pub use op::{
-    Cond, FieldAt, FloatOp, FrameWord, Int32Op, Mem, Op, OpText, RealmCell, RegRange, Safepoint,
-    StepEntry, Stores, Takes,
+    Cond, FieldAt, FloatFn, FloatOp, FrameWord, Int32Op, Mem, Op, OpText, RealmCell, RegRange,
+    Safepoint, StepEntry, Stores, Takes,
 };
 pub use ty::{Repr, Trust, Ty};
 pub use verify::Rule;
@@ -145,6 +149,8 @@ pub struct Asked {
     pub chains: u32,
     /// Loads of a field.
     pub loads: u32,
+    /// Calls and accessors that became nodes.
+    pub calls: u32,
 }
 
 /// A run of [`Graph::shapes`]: the shapes that one check takes.
@@ -310,18 +316,70 @@ pub struct Graph {
     pub cells: Vec<u32>,
     /// The sets of ShapeIds, each sorted.
     pub ids: Vec<Vec<u32>>,
+    /// The places of the sets in [`Graph::ids`], in the order of the sets.
+    ids_in_order: Vec<u32>,
     /// The case lists.
     pub cases: Vec<Vec<Case>>,
     /// The ShapeIds of arrays, and those that an added field takes away: an object with one of them can
     /// get another shape between two steps (rule K6 of `keep.rs`).
     pub loose: BTreeSet<u32>,
-    /// The call targets (S3, S4).
-    pub funcs: Vec<FunctionRef>,
+    /// The bodies that are in the graph: the instruction of the call or of the access, and the function.
+    /// Every node of a body has the offset of that instruction and the state before it (rule V10).
+    pub bodies: Vec<(u32, FunctionRef)>,
+    /// The int32 phis of loop headers with a range that holds in every round ([`range`]).
+    pub claims: Vec<(NodeId, Range)>,
     /// What `build` counted.
     pub asked: Asked,
 }
 
+/// The lengths of the tables of a graph ([`Graph::mark`]).
+#[derive(Clone, Debug)]
+pub struct Mark {
+    block: BlockId,
+    in_block: usize,
+    sizes: [usize; 8],
+    asked: Asked,
+}
+
 impl Graph {
+    /// What the graph has now, with `block` as the last block that has nodes and no terminator.
+    pub fn mark(&self, block: BlockId) -> Mark {
+        Mark {
+            block,
+            in_block: self.block(block).nodes.len(),
+            sizes: [
+                self.blocks.len(),
+                self.nodes.len(),
+                self.frames.len(),
+                self.shapes.len(),
+                self.cells.len(),
+                self.ids.len(),
+                self.cases.len(),
+                self.bodies.len(),
+            ],
+            asked: self.asked,
+        }
+    }
+
+    /// Takes everything out that came after `mark`. A shape that became loose stays loose: that takes a
+    /// fact away and gives none.
+    pub fn undo(&mut self, mark: &Mark) {
+        let [blocks, nodes, frames, shapes, cells, ids, cases, bodies] = mark.sizes;
+        self.blocks.truncate(blocks);
+        self.nodes.truncate(nodes);
+        self.frames.truncate(frames);
+        self.shapes.truncate(shapes);
+        self.cells.truncate(cells);
+        self.ids.truncate(ids);
+        self.ids_in_order.retain(|&i| (i as usize) < ids);
+        self.cases.truncate(cases);
+        self.bodies.truncate(bodies);
+        self.asked = mark.asked;
+        let block = &mut self.blocks[mark.block.index()];
+        block.nodes.truncate(mark.in_block);
+        block.succs.clear();
+    }
+
     /// An empty graph.
     pub fn new(
         function: u32,
@@ -340,9 +398,11 @@ impl Graph {
             shapes: Vec::new(),
             cells: Vec::new(),
             ids: Vec::new(),
+            ids_in_order: Vec::new(),
             cases: Vec::new(),
             loose: BTreeSet::new(),
-            funcs: Vec::new(),
+            bodies: Vec::new(),
+            claims: Vec::new(),
             asked: Asked::default(),
         }
     }
@@ -404,11 +464,15 @@ impl Graph {
         let mut ids = ids.to_vec();
         ids.sort_unstable();
         ids.dedup();
-        let i = self.ids.iter().position(|s| *s == ids);
-        IdSet::at(i.unwrap_or_else(|| {
-            self.ids.push(ids);
-            self.ids.len() - 1
-        }))
+        let order = &self.ids_in_order;
+        let k = match order.binary_search_by(|&i| self.ids_of(IdSet(i)).cmp(&ids)) {
+            Ok(k) => return IdSet(order[k]),
+            Err(k) => k,
+        };
+        let set = IdSet::at(self.ids.len());
+        self.ids_in_order.insert(k, set.0);
+        self.ids.push(ids);
+        set
     }
 
     /// The case list; each list is stored once.
