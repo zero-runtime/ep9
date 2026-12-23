@@ -949,7 +949,7 @@ fn split_by_search<'s>(
     let flags = cx.new_string_utf16(&flags)?;
     let proto = cx.intrinsic(IntrinsicId::RegExpPrototype);
     let searcher = cx.regexp_create(proto, source, flags)?;
-    split_search_loop(cx, searcher, s, unicode_matching, lim)
+    Ok(split_search_loop(cx, searcher, s, unicode_matching, lim)?.0)
 }
 
 /// RX-SPLIT-DIRECT: steps 8-22 of `RegExp.prototype[@@split]` directly on `rx` with zero
@@ -1030,20 +1030,26 @@ pub(super) fn split_with<'s>(
         append(cx, a, &mut length_a, s, lim)?;
         return Ok(Some(a.value()));
     }
-    Ok(Some(split_search_loop(cx, rx, s, unicode_matching, lim)?))
+    let (a, noted) = split_search_loop(cx, rx, s, unicode_matching, lim)?;
+    if limit.is_undefined() {
+        // (no user code ran since the last match: `fast::split` asks for it next time)
+        cx.regexp_split_keep(rx, s, a, noted);
+    }
+    Ok(Some(a))
 }
 
 /// Steps 16-22 of `@@split` using one non-sticky search per piece on `matcher` (`rx` on the
-/// direct path, or `searcher` on the `split_by_search` fallback).
+/// direct path, or `searcher` on the `split_by_search` fallback). The answer also says whether a
+/// match went to the Annex B static values.
 fn split_search_loop<'s>(
     cx: &mut Cx<'s>,
     matcher: Local<'s, JsObject>,
     s: Local<'s, JsString>,
     unicode_matching: bool,
     lim: u64,
-) -> JsResult<Local<'s>> {
+) -> JsResult<(Local<'s>, bool)> {
     let size = cx.string_len(s);
-    let mut pieces = Pieces::new(cx, s, u32::try_from(lim).unwrap_or(u32::MAX));
+    let mut pieces = Pieces::new(s, u32::try_from(lim).unwrap_or(u32::MAX));
     let (mut p, mut q) = (0usize, 0usize);
     // Where the search for the last match of the spec loop began.
     let mut noted = None;
@@ -1087,19 +1093,19 @@ fn split_search_loop<'s>(
             continue;
         }
         if pieces.push(cx, Some((p, q)))? {
-            return pieces.finish(cx);
+            return Ok((pieces.finish(cx)?, true));
         }
         p = e;
         for i in 1..=m.groups() {
             let span = m.span(cx, i);
             if pieces.push(cx, span)? {
-                return pieces.finish(cx);
+                return Ok((pieces.finish(cx)?, true));
             }
         }
         q = p;
     }
     pieces.push(cx, Some((p, size)))?;
-    pieces.finish(cx)
+    Ok((pieces.finish(cx)?, noted.is_some()))
 }
 
 /// A match of [`split_search_loop`].

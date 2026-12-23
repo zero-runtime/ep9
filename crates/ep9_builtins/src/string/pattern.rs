@@ -479,6 +479,12 @@ pub(super) fn split<'s>(
     _new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let (separator, limit) = (args.get(0), args.get(1));
+    // (two constant strings that were split before: no step can run JS)
+    if limit.is_undefined()
+        && let Some(a) = cx.split_kept(this, separator)
+    {
+        return Ok(a.value());
+    }
     // (@@split of an unmodified RegExp with no property step: `regexp::fast`)
     if let Some((rx, s, f)) = fast::ask_for_string(cx, this, separator, RegExpUse::Split)
         && let Some(r) = fast::split(cx, rx, s, limit, f)?
@@ -511,7 +517,26 @@ pub(super) fn split<'s>(
     if lim == 0 {
         return Ok(cx.new_array().value());
     }
-    let mut substrings = Pieces::new(cx, s, lim);
+    let a = split_string(cx, s, separator, r, lim)?;
+    if limit.is_undefined() && !separator.is_undefined() {
+        cx.split_keep(s, r, a);
+    }
+    Ok(a)
+}
+
+/// The most pieces that `s.split("")` makes in one step: 512 KiB of words. A longer text takes the
+/// chunks of [`Pieces`], with a poll in between.
+const MAX_SINGLE_UNITS: usize = 1 << 16;
+
+/// Steps 7-17 of split for the string `s`, the string `r` of the separator, and `lim` > 0.
+fn split_string<'s>(
+    cx: &mut Cx<'s>,
+    s: Local<'s, JsString>,
+    separator: Local<'s>,
+    r: Local<'s, JsString>,
+    lim: u32,
+) -> JsResult<Local<'s>> {
+    let mut substrings = Pieces::new(s, lim);
     let size = cx.string_len(s);
     // 7. If separator is undefined, then
     //    a. Return CreateArrayFromList(« S »).
@@ -527,6 +552,16 @@ pub(super) fn split<'s>(
         //    b. Let codeUnits be a List consisting of the sequence of code units that are the
         //       elements of head.
         //    c. Return CreateArrayFromList(codeUnits).
+        let n = size.min(lim as usize);
+        // (Latin-1: no string is made; one budget unit per 64 code units)
+        if n <= MAX_SINGLE_UNITS
+            && let Some(a) = cx.single_units(s, n)
+        {
+            for _ in 0..n >> 6 {
+                cx.poll_interrupt()?;
+            }
+            return Ok(a.value());
+        }
         for i in 0..size {
             if substrings.push(cx, Some((i, i + 1)))? {
                 break;

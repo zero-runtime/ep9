@@ -10,17 +10,18 @@
 //!     │ gives the builtin value and runs no JS
 //!     ├─ one match     Cx::regexp_exec_last: the spans stay in the VM
 //!     ├─ /g            Cx::regexp_exec_batch: up to 64 matches in one call
-//!     └─ the results   Cx::regexp_last_array, Cx::push_substrings, Cx::string_splice
+//!     ├─ the results   Cx::regexp_last_array, Cx::push_substrings, Cx::string_splice
+//!     └─ kept results  Cx::regexp_kept_matches, Cx::regexp_split_kept: a constant text again
 //! ```
 //!
 //! User code can run at one place inside these operations: the replace function of @@replace,
 //! which the spec calls after the last match was found (§22.2.6.11 step 15). ToString of an
 //! argument runs before: the callers ask [`ask`] again after it.
 //!
-//! An operation that finds out late that it does not fit (a pattern with names, more than 64
-//! matches for a replace function, a result near the length limit) returns `None` before any
-//! user code ran, and the caller runs the spec steps from the start: they set `lastIndex` and
-//! the Annex B static values again, so the first try cannot be seen.
+//! An operation that finds out late that it does not fit (a pattern with names, more than
+//! [`MAX_SPAN_BYTES`] of matches for a replace function, a result near the length limit) returns
+//! `None` before any user code ran, and the caller runs the spec steps from the start: they set
+//! `lastIndex` and the Annex B static values again, so the first try cannot be seen.
 
 use core::cell::Cell;
 
@@ -49,6 +50,10 @@ static IDS: RegExpIds = RegExpIds {
 
 /// The most matches of one batch (`Cx::regexp_exec_batch`), and of one call that makes pieces.
 const CHUNK: usize = 64;
+
+/// The most memory for the spans of all matches of a replace with a function: 8 M matches with no
+/// group. More of them take the spec steps, which hold a string and a record per match.
+const MAX_SPAN_BYTES: usize = 64 << 20;
 
 /// The longest string (code units): `crate::string`'s `MAX_LENGTH` (2^29 - 24).
 const MAX_STRING_UNITS: usize = (1 << 29) - 24;
@@ -201,9 +206,9 @@ thread_local! {
     static BUFFER: Cell<MatchBatch> = const { Cell::new(MatchBatch::new()) };
 }
 
-/// Gives the buffer back, unless many groups made it large.
+/// Gives the buffer back, unless many groups or a kept result ([`replace_calls`]) made it large.
 fn give_back(b: MatchBatch) {
-    if b.group_count() <= 16 {
+    if b.bytes() <= CHUNK * 17 * size_of::<(i32, i32)>() {
         BUFFER.set(b);
     }
 }
@@ -428,7 +433,12 @@ fn replace_first<'s>(
             return Ok(Some(cx.json_text_finish(out)?.value()));
         }
         (Some(t), None) => t,
-        (None, None) => call(cx, with, s, &m)?,
+        (None, None) => call(cx, with, s, m.groups(), m.start as usize, |cx, i| {
+            Ok(match m.span(cx, i) {
+                Some((from, to)) => substring(cx, s, from, to)?.value(),
+                None => Local::undefined(),
+            })
+        })?,
     };
     Ok(Some(
         cx.string_splice(s, &[(m.start, m.end)], &[with])?.value(),
@@ -488,9 +498,9 @@ fn replace_template<'s>(
     Ok(Some(cx.json_text_finish(out)?.value()))
 }
 
-/// Global @@replace with a function `with`, for at most [`CHUNK`] matches: step 15 calls it
-/// after the last match was found. The calls can change `rx` and the static values, but not
-/// `s` and not the spans in `b`.
+/// Global @@replace with a function `with`. Step 12 finds all matches first (their spans are in
+/// Rust memory), then step 15 calls the function for each. So the calls can change `rx`, its
+/// prototype and the static values, but not `s` and not the spans.
 fn replace_calls<'s>(
     cx: &mut Cx<'s>,
     rx: Local<'s, JsObject>,
@@ -499,62 +509,196 @@ fn replace_calls<'s>(
     f: RegExpFast,
     b: &mut MatchBatch,
 ) -> JsResult<Option<Local<'s>>> {
+    if let Some(texts) = cx.regexp_kept_matches(rx, s, b) {
+        count_regexp_hit(true);
+        return replace_kept(cx, s, with, b, texts).map(Some);
+    }
     let end = batch(cx, rx, s, f, 0, b)?;
     if b.is_empty() {
         return Ok(Some(s.value()));
     }
     let mut whole = [(0, 0); CHUNK];
-    if end != BatchEnd::Done || b.named() || spans(b, 0, &mut whole).is_none() {
+    let last = spans(b, 0, &mut whole);
+    let (Some(last), false) = (last, b.named()) else {
         return Ok(None);
+    };
+    if let BatchEnd::More(at) = end {
+        return replace_many_calls(cx, rx, s, with, f, b, (at, last));
+    }
+    if let Some(texts) = cx.regexp_keep_matches(rx, s, b) {
+        return replace_kept(cx, s, with, b, texts).map(Some);
     }
     // The replacement strings: Locals on the native stack, which the collector scans.
     let mut texts = [s; CHUNK];
-    for (i, text) in texts[..b.len()].iter_mut().enumerate() {
-        *text = call(cx, with, s, &OfBatch(b, i))?;
+    let n = b.len();
+    for (i, text) in texts[..n].iter_mut().enumerate() {
+        *text = call_match(cx, with, s, b, i)?;
     }
-    let r = cx.string_splice(s, &whole[..b.len()], &texts[..b.len()])?;
+    let r = cx.string_splice(s, &whole[..n], &texts[..n])?;
     Ok(Some(r.value()))
 }
 
-/// Step 15.k of @@replace for a pattern with no names: ? ToString(? Call(f, undefined,
-/// « matched, captures..., position, S »)).
+/// [`replace_calls`] for more than [`CHUNK`] matches: `b` has the first ones, the next search is at
+/// `at`, and `last` is the end of the last match of `b`.
+#[inline(never)]
+fn replace_many_calls<'s>(
+    cx: &mut Cx<'s>,
+    rx: Local<'s, JsObject>,
+    s: Local<'s, JsString>,
+    with: Local<'s>,
+    f: RegExpFast,
+    b: &mut MatchBatch,
+    (at, last): (usize, usize),
+) -> JsResult<Option<Local<'s>>> {
+    let mut all = MatchBatch::new();
+    all.append(b);
+    let (mut end, mut last) = (BatchEnd::More(at), last);
+    while let BatchEnd::More(at) = end {
+        end = batch(cx, rx, s, f, at, b)?;
+        let Some(next) = in_order(b, last) else {
+            return Ok(None);
+        };
+        last = next;
+        all.append(b);
+        if all.bytes() > MAX_SPAN_BYTES {
+            return Ok(None);
+        }
+    }
+    if let Some(texts) = cx.regexp_keep_matches(rx, s, &all) {
+        return replace_kept(cx, s, with, &all, texts).map(Some);
+    }
+    let r = replace_each(cx, s, &all, |cx, m| call_match(cx, with, s, &all, m))?;
+    Ok(Some(r))
+}
+
+/// [`call`] for match `m` of `all`, with new strings.
+#[inline(always)]
+fn call_match<'s>(
+    cx: &mut Cx<'s>,
+    with: Local<'s>,
+    s: Local<'s, JsString>,
+    all: &MatchBatch,
+    m: usize,
+) -> JsResult<Local<'s, JsString>> {
+    let whole = all.whole(m);
+    call(cx, with, s, all.group_count(), whole.0, |cx, g| {
+        let span = if g == 0 { Some(whole) } else { all.get(m, g) };
+        Ok(match span {
+            Some((from, to)) => substring(cx, s, from, to)?.value(),
+            None => Local::undefined(),
+        })
+    })
+}
+
+/// The end of the last match of `b`, if no match starts before the end of the one before it
+/// (`last` for the first one).
+fn in_order(b: &MatchBatch, mut last: usize) -> Option<usize> {
+    for i in 0..b.len() {
+        let (from, to) = b.whole(i);
+        if from < last {
+            return None;
+        }
+        last = to;
+    }
+    Some(last)
+}
+
+/// [`replace_each`] with the strings of the matches from `texts` (`Cx::regexp_kept_text`).
+fn replace_kept<'s>(
+    cx: &mut Cx<'s>,
+    s: Local<'s, JsString>,
+    with: Local<'s>,
+    all: &MatchBatch,
+    texts: Local<'s, ep9_vm::JsArray>,
+) -> JsResult<Local<'s>> {
+    let groups = all.group_count();
+    replace_each(cx, s, all, |cx, m| {
+        call(cx, with, s, groups, all.whole(m).0, |cx, g| {
+            Ok(cx.regexp_kept_text(texts, groups, m, g))
+        })
+    })
+}
+
+/// Steps 13-17 of @@replace for the matches `all` (one or more, in order) of `s`, where
+/// `replacement(m)` is the string for match `m` (steps 15.a-k; it runs user code).
+fn replace_each<'s>(
+    cx: &mut Cx<'s>,
+    s: Local<'s, JsString>,
+    all: &MatchBatch,
+    mut replacement: impl FnMut(&mut Cx<'s>, usize) -> JsResult<Local<'s, JsString>>,
+) -> JsResult<Local<'s>> {
+    let mut whole = [(0, 0); CHUNK];
+    // The replacement strings: Locals on the native stack, which the collector scans.
+    let mut texts = [s; CHUNK];
+    let n = all.len();
+    let mut out = JsonText::new();
+    // The length of the result so far, and the place in `s` after the last match in it.
+    let (mut length, mut next) = (0, 0);
+    for first in (0..n).step_by(CHUNK) {
+        // One budget unit per chunk: a function that is a builtin polls nowhere else.
+        cx.poll_interrupt()?;
+        let k = CHUNK.min(n - first);
+        let from = next;
+        for i in 0..k {
+            let (start, end) = all.whole(first + i);
+            texts[i] = replacement(cx, first + i)?;
+            whole[i] = (start as u32, end as u32);
+            // Step 15.p at this match: a result that is too long ends here, before the next
+            // call, and the texts of a chunk are never longer together than one string. (One
+            // chunk: `string_splice` says it after the last call.)
+            length += start - next + cx.string_len(texts[i]);
+            if length > MAX_STRING_UNITS && n > CHUNK {
+                return Err(cx.throw_range_error("Invalid string length"));
+            }
+            next = end;
+        }
+        if n <= CHUNK {
+            return Ok(cx.string_splice(s, &whole[..k], &texts[..k])?.value());
+        }
+        cx.regexp_push_spliced(&mut out, s, from, &whole[..k], &texts[..k])?;
+    }
+    let flat = cx.flatten(s)?;
+    symbols::push_flat_slice(cx, &mut out, flat, next, cx.string_len(s))?;
+    Ok(cx.json_text_finish(out)?.value())
+}
+
+/// Step 15.k of @@replace for a match at `position` of a pattern with no names: ? ToString(?
+/// Call(f, undefined, « matched, captures..., position, S »)), where `text(g)` is the string of
+/// group `g` (0 = matched), or undefined.
+#[inline(always)]
 fn call<'s>(
     cx: &mut Cx<'s>,
     f: Local<'s>,
     s: Local<'s, JsString>,
-    m: &impl Captures,
+    groups: usize,
+    position: usize,
+    text: impl Fn(&mut Cx<'s>, usize) -> JsResult<Local<'s>>,
 ) -> JsResult<Local<'s, JsString>> {
     const FIXED: usize = 12;
-    let n = m.groups() + 3;
-    let (from, to) = m.span(cx, 0).expect("the span of the whole match");
-    let position = number(from as u64);
-    let matched = substring(cx, s, from, to)?.value();
+    let n = groups + 3;
+    let position = number(position as u64);
     let r = if n <= FIXED {
         let mut args = [Local::undefined(); FIXED];
-        args[0] = matched;
-        for (i, arg) in args[1..n - 2].iter_mut().enumerate() {
-            if let Some((from, to)) = m.span(cx, i + 1) {
-                *arg = substring(cx, s, from, to)?.value();
-            }
+        for (i, arg) in args[..=groups].iter_mut().enumerate() {
+            *arg = text(cx, i)?;
         }
         args[n - 2] = position;
         args[n - 1] = s.value();
         cx.call(f, Local::undefined(), &args[..n])?
     } else {
         let mut args = cx.args_builder();
-        args.push(cx, matched)?;
-        for i in 1..=m.groups() {
-            let v = match m.span(cx, i) {
-                Some((from, to)) => substring(cx, s, from, to)?.value(),
-                None => Local::undefined(),
-            };
+        for i in 0..=groups {
+            let v = text(cx, i)?;
             args.push(cx, v)?;
         }
         args.push(cx, position)?;
         args.push(cx, s)?;
         cx.call_built(f, Local::undefined(), args)?
     };
-    cx.to_string(r)
+    match r.as_string() {
+        Some(r) => Ok(r),
+        None => cx.to_string(r),
+    }
 }
 
 // ---- @@split and @@matchAll -----------------------------------------------------------------
@@ -571,6 +715,12 @@ pub(crate) fn split<'s>(
 ) -> JsResult<Option<Local<'s>>> {
     if f.flags() & flag::STICKY != 0 || !copies(cx, rx) {
         return Ok(None);
+    }
+    if limit.is_undefined()
+        && let Some(a) = cx.regexp_split_kept(rx, s)
+    {
+        count_regexp_hit(false);
+        return Ok(Some(a.value()));
     }
     let r = symbols::split_with(cx, rx, s, unicode(f), limit)?;
     if r.is_some() {
@@ -612,10 +762,12 @@ pub(super) fn matcher<'s>(
     Ok(Some(m))
 }
 
-/// The pieces of a split, in chunks: `Cx::push_substrings` per [`CHUNK`] pieces.
+/// The pieces of a split, in chunks: `Cx::new_substrings` for the first [`CHUNK`] pieces,
+/// `Cx::push_substrings` for each chunk after it.
 pub(crate) struct Pieces<'s> {
     s: Local<'s, JsString>,
-    array: Local<'s, ep9_vm::JsArray>,
+    /// None until the first chunk is full or [`Pieces::finish`].
+    array: Option<Local<'s, ep9_vm::JsArray>>,
     spans: [(u32, u32); CHUNK],
     n: usize,
     /// The pieces that the array can still take (the limit).
@@ -624,10 +776,10 @@ pub(crate) struct Pieces<'s> {
 
 impl<'s> Pieces<'s> {
     /// No pieces of `s` yet, and at most `limit` of them (more than 0).
-    pub(crate) fn new(cx: &mut Cx<'s>, s: Local<'s, JsString>, limit: u32) -> Pieces<'s> {
+    pub(crate) fn new(s: Local<'s, JsString>, limit: u32) -> Pieces<'s> {
         Pieces {
             s,
-            array: cx.new_array(),
+            array: None,
             spans: [(0, 0); CHUNK],
             n: 0,
             left: limit as usize,
@@ -648,18 +800,25 @@ impl<'s> Pieces<'s> {
 
     /// The pieces of the buffer to the array, after one interrupt budget unit per piece (a loop
     /// over the pieces makes one string per pass and has no back edge).
-    fn flush(&mut self, cx: &mut Cx<'s>) -> JsResult<()> {
+    fn flush(&mut self, cx: &mut Cx<'s>) -> JsResult<Local<'s, ep9_vm::JsArray>> {
         for _ in 0..self.n {
             cx.poll_interrupt()?;
         }
-        cx.push_substrings(self.array, self.s, &self.spans[..self.n])?;
+        let spans = &self.spans[..self.n];
+        let array = match self.array {
+            None => cx.new_substrings(self.s, spans)?,
+            Some(a) => {
+                cx.push_substrings(a, self.s, spans)?;
+                a
+            }
+        };
+        self.array = Some(array);
         self.n = 0;
-        Ok(())
+        Ok(array)
     }
 
     /// The array of all pieces.
     pub(crate) fn finish(mut self, cx: &mut Cx<'s>) -> JsResult<Local<'s>> {
-        self.flush(cx)?;
-        Ok(self.array.value())
+        Ok(self.flush(cx)?.value())
     }
 }
