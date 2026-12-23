@@ -10,15 +10,16 @@
 //!                                                         then compare the units between them
 //! ```
 //!
-//! The rules of an exec stay: one poll at the entry, one per [`SCAN_POLL_UNITS`] units read (the
-//! units of a failed compare count, so a subject of near misses polls too). A text with a unit
-//! above U+00FF has no Latin-1 match. In Unicode mode a text with a surrogate is not taken: a
+//! The rules of an exec stay: the caller polls at the entry, and here is one poll per
+//! [`SCAN_POLL_UNITS`] units read (the units of a failed compare count, so a subject of near
+//! misses polls too). A text with a unit above U+00FF has no Latin-1 match. In Unicode mode a text with a surrogate is not taken: a
 //! lone one must not match half of a pair.
 
 use crate::ast::Tree;
 use crate::flags::Flags;
 use crate::interpreter::{Char, Outcome, SCAN_POLL_UNITS};
 use crate::parser::Pattern;
+use crate::regex::Subject;
 
 /// A text of this many units fits in the bytecode of a form (offsets below 32,768), so an exec
 /// with code and a text search give the same result. A longer one gives `TooLarge` with code.
@@ -71,32 +72,20 @@ impl Atom {
         })
     }
 
-    /// The first match in Latin-1 units ([`search`]).
-    #[inline]
-    pub(crate) fn exec_u8(
+    /// The first match ([`search`]).
+    #[inline(always)]
+    pub(crate) fn exec(
         &self,
-        subject: &[u8],
+        subject: Subject<'_>,
         start: usize,
         registers: &mut Vec<i32>,
         poll: &mut dyn FnMut() -> bool,
     ) -> Outcome {
-        match &self.one {
-            Some(text) => search(text, subject, start, registers, poll),
-            None if poll() => Outcome::Interrupted,
-            None => Outcome::NoMatch,
+        match (subject, &self.one) {
+            (Subject::Latin1(units), Some(text)) => search(text, units, start, registers, poll),
+            (Subject::Latin1(_), None) => Outcome::NoMatch,
+            (Subject::Utf16(units), _) => search(&self.two, units, start, registers, poll),
         }
-    }
-
-    /// The first match in UTF-16 units ([`search`]).
-    #[inline]
-    pub(crate) fn exec_u16(
-        &self,
-        subject: &[u16],
-        start: usize,
-        registers: &mut Vec<i32>,
-        poll: &mut dyn FnMut() -> bool,
-    ) -> Outcome {
-        search(&self.two, subject, start, registers, poll)
     }
 }
 
@@ -109,9 +98,6 @@ fn search<C: Char>(
     registers: &mut Vec<i32>,
     poll: &mut dyn FnMut() -> bool,
 ) -> Outcome {
-    if poll() {
-        return Outcome::Interrupted;
-    }
     let (first, last, gap) = (text[0], text[text.len() - 1], text.len() - 1);
     // Each turn searches for a candidate in the starts [at, to): at most one poll of units.
     let Some(ends) = subject.len().checked_sub(gap) else {

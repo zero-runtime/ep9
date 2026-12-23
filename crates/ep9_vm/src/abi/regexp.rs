@@ -18,7 +18,7 @@
 //! | `is_builtin(f, id)` (M4-P3 REGEXP1) | whether `f` is the current realm's function object of builtin `id`: the "still the intrinsic?" test of a fast path (the RegExp builtins take theirs only while `%RegExp.prototype%.exec` is the builtin `exec`, the exec fuse of H31) | none (no allocation, no JS) |
 //! | `regexp_has_initial_flags(rx, getters)` (M5-P3 RX0b) | whether `? ToString(? Get(rx, "flags"))` (§22.2.6.4) is the text of `rx`'s flags with nothing observable: `rx` has the initial RegExp shape and the current realm's `%RegExp.prototype%`, whose 9 flag accessors are the builtins `getters` (checked once, then kept by a kind-1 fuse of H31) | none (false when it does not hold; no JS) |
 //! | `regexp_push_units(s, from, to, out)` (M5-P3 RX0b) | the code units `from..to` of `s` (a substring of S) appended to a Rust buffer, read in place: @@replace keeps no copy of S | none (no JS; a panic for a range past the end) |
-//! | `regexp_test_direct`, `regexp_exec_direct` | `test`, `exec` and `match` of an untouched RegExp in one call (the end of the file) | `None`: nothing done |
+//! | `regexp_test_direct`, `regexp_exec_direct`, `regexp_replace_direct` | `test`, `exec`, `match`, `search`, `split` and `replace` of an untouched RegExp in one call (the end of the file) | `None`: nothing done |
 //! | `regexp_fast`, `regexp_exec_last`, `regexp_last_span`, `regexp_last_array`, `regexp_exec_batch` | the matcher with one receiver check and one span buffer (the section at the end of the file) | as `regexp_exec` |
 //! | `regexp_kept_matches`, `regexp_keep_matches`, `regexp_kept_text`, `split_kept`, `split_keep`, `regexp_split_kept`, `regexp_split_keep`, `regexp_made_before`, `regexp_note_made` | the results that the VM keeps for the next time (the end of the file) | `None`: nothing done |
 //! | `regexp_push_spliced`, `new_substrings`, `single_units` | the string of a long replace, the Array of a split (the end of the file) | RangeError for a string over the length limit |
@@ -586,8 +586,8 @@ impl<'s> Cx<'s> {
     /// RegExp.prototype.test ( S ) (§22.2.6.16) with the this value `rx` and the argument `s` in one
     /// step: the receiver check of [`Cx::regexp_fast`], the matcher, `lastIndex` and the legacy
     /// step. `None`, with nothing done, if `rx` is no RegExp object that `regexp_fast` takes, `s`
-    /// is no String, or the matcher did not end: the caller runs the steps. `ids` is a static list,
-    /// so its answers are kept by its address. A GC point; no JS.
+    /// is an Object, a Symbol or a BigInt, or the matcher did not end: the caller runs the steps.
+    /// `ids` is the one list of the builtin table: its answers are kept. A GC point; no JS.
     #[inline]
     pub fn regexp_test_direct(
         &mut self,
@@ -596,16 +596,13 @@ impl<'s> Cx<'s> {
         ids: &'static RegExpIds,
     ) -> Option<bool> {
         let (rx, s) = (rx.into().bits(), s.into().bits());
-        if !kinds::is_string(s) {
-            return None;
-        }
         regexp::test_direct(self.inner(), rx, s, ids)
     }
 
-    /// `exec` ([`RegExpUse::Exec`]) or `match` ([`RegExpUse::Match`], for a RegExp with no g flag)
-    /// of `rx` on `s` in one step, as [`Cx::regexp_test_direct`]: the result array or null. `None`,
-    /// with nothing done, also for a pattern with named groups or with the `d` flag, and for another
-    /// use. A GC point; no JS.
+    /// `exec`, `match`, `search`, or `split` with no limit (`u`) of `rx` on `s` in one step, as
+    /// [`Cx::regexp_test_direct`]: the result of the method. `None`, with nothing done, also for the
+    /// array of one match of a pattern with the `d` flag or with one name for two groups, for an array
+    /// from a text of a million units, and for another use. A GC point; no JS.
     #[inline]
     pub fn regexp_exec_direct(
         &mut self,
@@ -615,10 +612,22 @@ impl<'s> Cx<'s> {
         u: RegExpUse,
     ) -> Option<Local<'s>> {
         let (rx, s) = (rx.into().bits(), s.into().bits());
-        if !kinds::is_string(s) || !matches!(u, RegExpUse::Exec | RegExpUse::Match) {
-            return None;
-        }
         regexp::exec_direct(self.inner(), rx, s, ids, u).map(Self::local)
+    }
+
+    /// `s.replace(rx, with)` in one step, as [`Cx::regexp_test_direct`], for a `with` that
+    /// is no Object, Symbol or BigInt. `None`, with nothing done, also for a long `with` that has a
+    /// `$`, or one that is not Latin-1. A GC point; no JS.
+    #[inline]
+    pub fn regexp_replace_direct(
+        &mut self,
+        rx: impl Into<Local<'s>>,
+        s: impl Into<Local<'s>>,
+        with: impl Into<Local<'s>>,
+        ids: &'static RegExpIds,
+    ) -> Option<Local<'s>> {
+        let (rx, s, with) = (rx.into().bits(), s.into().bits(), with.into().bits());
+        regexp::replace_direct(self.inner(), rx, s, with, ids).map(Self::local)
     }
 }
 

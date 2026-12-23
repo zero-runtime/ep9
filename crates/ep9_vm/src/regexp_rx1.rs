@@ -44,8 +44,11 @@
 use core::mem::{align_of, size_of};
 
 use ep9_regexp::{Backend, ExecResult, Flags, Input, Rx0Scratch, Span, SyntaxErr};
-use ep9_rx1::{Outcome, Regex, Subject};
+use ep9_rx1::interpreter::native::{NoSeat, Seat};
+use ep9_rx1::{Made, Outcome, Regex, Subject};
 
+use crate::regexp::Poll;
+use crate::regexp::ready::Ended;
 use crate::runtime::Runtime;
 
 /// The RX1 backend: the irregexp port (`ep9_rx1`), parsed and node-compiled at
@@ -276,15 +279,137 @@ fn exec_native(
     let isolate = scratch.native.as_deref().expect("RX2 is on");
     let native = &program.native;
     let seat = ep9_rx2::Exec { isolate, native };
-    result_of(program.exec_registers_with(subject, start, regs, memory, &seat, poll))
+    result_of(program.exec_registers_with(subject, start, regs, memory, Some(&seat), poll))
+}
+
+/// What an exec of made code runs on.
+pub(crate) struct Ready<'a> {
+    made: Made<'a>,
+    program: &'a Rx1Program,
+    subject: Subject<'a>,
+    memory: &'a mut ep9_rx1::Scratch,
+    #[cfg(feature = "rx2")]
+    native: Option<&'a ep9_rx2::Isolate>,
+}
+
+impl<'a> Ready<'a> {
+    /// `None` if code must be made first (that recurses, so it needs the test of the native stack),
+    /// or if this is the first exec of the isolate.
+    #[inline(always)]
+    pub(crate) fn new(
+        program: &'a Rx1Program,
+        input: Input<'a>,
+        scratch: &'a mut Rx1Scratch,
+    ) -> Option<Ready<'a>> {
+        let subject = match input {
+            Input::Latin1(units) => Subject::Latin1(units),
+            Input::Utf16(units) => Subject::Utf16(units),
+        };
+        Some(Ready {
+            made: program.made(subject)?,
+            program,
+            subject,
+            memory: scratch.memory.as_deref_mut()?,
+            #[cfg(feature = "rx2")]
+            native: scratch.native.as_deref(),
+        })
+    }
+
+    /// [`Backend::exec_regs`] from a `start` in the subject.
+    #[inline(always)]
+    pub(crate) fn exec(self, start: usize, regs: &mut Vec<i32>, poll: Poll<'_>) -> Ended {
+        // Many execs end here (a tokenizer tries each of its patterns at each place).
+        if self.made.rejects(self.subject, start) {
+            return Ended::NoMatch;
+        }
+        #[cfg(feature = "rx2")]
+        if self.native.is_some() {
+            return self.exec_native(start, regs, poll);
+        }
+        self.run(start, regs, None::<&NoSeat>, poll)
+    }
+
+    #[cfg(feature = "rx2")]
+    #[inline(never)]
+    fn exec_native(self, start: usize, regs: &mut Vec<i32>, poll: Poll<'_>) -> Ended {
+        let Some(isolate) = self.native else {
+            return Ended::Other;
+        };
+        let native = &self.program.native;
+        let seat = ep9_rx2::Exec { isolate, native };
+        self.run(start, regs, Some(&seat), poll)
+    }
+
+    #[inline(always)]
+    fn run<S: Seat>(
+        self,
+        start: usize,
+        regs: &mut Vec<i32>,
+        seat: Option<&S>,
+        poll: Poll<'_>,
+    ) -> Ended {
+        let start = start_of(self.program, self.subject, start);
+        let poll = &mut || poll.now();
+        Ended::of(
+            self.made
+                .exec(self.subject, start, regs, self.memory, seat, poll),
+        )
+    }
+
+    /// The matches from `start` on, one after the other (`ep9_rx1::Made::exec_each`).
+    #[inline(always)]
+    pub(crate) fn exec_each(
+        self,
+        start: usize,
+        regs: &mut Vec<i32>,
+        poll: Poll<'_>,
+        mut each: impl FnMut(&mut Vec<i32>) -> Option<usize>,
+    ) -> Ended {
+        let (made, program, subject) = (self.made, self.program, self.subject);
+        if made.rejects(subject, start) {
+            return Ended::NoMatch;
+        }
+        #[cfg(feature = "rx2")]
+        let seat = self.native.map(|isolate| ep9_rx2::Exec {
+            isolate,
+            native: &program.native,
+        });
+        #[cfg(not(feature = "rx2"))]
+        let seat = None::<NoSeat>;
+        let (start, seat) = (start_of(program, subject, start), seat.as_ref());
+        let poll = &mut || poll.now();
+        let each = |regs: &mut Vec<i32>| Some(start_of(program, subject, each(regs)?));
+        Ended::of(made.exec_each(subject, start, regs, self.memory, seat, poll, each))
+    }
+}
+
+impl Ended {
+    #[inline(always)]
+    fn of(outcome: Outcome) -> Ended {
+        match outcome {
+            Outcome::Match => Ended::Match,
+            Outcome::NoMatch => Ended::NoMatch,
+            _ => Ended::Other,
+        }
+    }
 }
 
 /// The subject of an exec and the unit it starts at (the start rule of the module doc).
 #[inline]
 fn subject_of<'a>(program: &Regex, input: Input<'a>, start: usize) -> (Subject<'a>, usize) {
-    match input {
-        Input::Latin1(units) => (Subject::Latin1(units), start),
-        Input::Utf16(units) => {
+    let subject = match input {
+        Input::Latin1(units) => Subject::Latin1(units),
+        Input::Utf16(units) => Subject::Utf16(units),
+    };
+    (subject, start_of(program, subject, start))
+}
+
+/// The unit where an exec from `start` starts (the start rule of the module doc).
+#[inline(always)]
+fn start_of(program: &Regex, subject: Subject<'_>, start: usize) -> usize {
+    match subject {
+        Subject::Latin1(_) => start,
+        Subject::Utf16(units) => {
             // Unicode mode: a start inside a surrogate pair starts at the pair (V8;
             // RegExpBuiltinExec reads "the character obtained from element lastIndex",
             // ECMA-262 22.2.7.2 step 13). RX0 has the same rule.
@@ -293,7 +418,7 @@ fn subject_of<'a>(program: &Regex, input: Input<'a>, start: usize) -> (Subject<'
                 && start < units.len()
                 && is_trail(units[start])
                 && is_lead(units[start - 1]);
-            (Subject::Utf16(units), start - usize::from(inside_pair))
+            start - usize::from(inside_pair)
         }
     }
 }

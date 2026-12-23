@@ -882,6 +882,12 @@ pub mod forms {
     pub const PROMISE_RESOLVE: Leaf = Leaf::gc(1, super::promise_resolve);
     pub const PROMISE_THEN: Leaf = Leaf::gc(1, super::promise_then1);
     pub const PROMISE_CATCH: Leaf = Leaf::gc(1, super::promise_catch);
+    pub const REGEXP_TEST: Leaf = Leaf::gc(1, crate::regexp::ready::test);
+    pub const REGEXP_EXEC: Leaf = Leaf::gc(1, crate::regexp::ready::exec);
+    pub const STRING_MATCH: Leaf = Leaf::gc(1, crate::regexp::ready::match_);
+    pub const STRING_SEARCH: Leaf = Leaf::gc(1, crate::regexp::ready::search);
+    pub const STRING_SPLIT: Leaf = Leaf::gc(1, crate::regexp::ready::split);
+    pub const STRING_REPLACE: Leaf = Leaf::gc(2, crate::regexp::ready::replace);
     /// The mark of `Function.prototype.apply` and `call`.
     pub const FUNCTION_FORWARD: Leaf = Leaf {
         f: None,
