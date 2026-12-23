@@ -11,8 +11,17 @@
 //!
 //! - NaN-boxed values need no untagging: a cell `Value` is the raw address, and encoded
 //!   doubles start at 2^49, above the cage (probe S6).
-//! - Stale words in dead frames can keep a dead cell for one more cycle. That is the price of
-//!   conservative roots; the stress test counts such cells as "conservatively retained".
+//! - A stale word can keep a dead cell. That is the price of conservative roots; the stress test
+//!   counts such cells as "conservatively retained". `[sp, stack high)` holds no dead frame, but a
+//!   live frame has holes (padding, unused spill slots, Win64 home space) that keep what an earlier
+//!   frame left there, or a part of it: one byte written over an old pointer names the cell before.
+//! - Often that lasts one cycle. But when a program goes through the same frames in each round,
+//!   each GC can find the word again. If its cell is a node of a linked structure, each node that
+//!   is linked later stays alive too, and the heap grows without a bound (splay on Win64).
+//! - So a budget GC does not run inside such frames: it waits for a poll of the owner of the stack,
+//!   who clears the dead stack first ([`Heap::gc_asked`](crate::Heap::gc_asked),
+//!   `ep9_platform::stack_clear`; `sanitizeStackForVM` is the same idea in JSC). Not cleared: a
+//!   hole of a frame that is live at the poll, and a callee-saved register that nobody writes.
 //! - Not built under Miri: Miri cannot run the spill trampoline or read raw stack words.
 
 use crate::cell::CellPtr;

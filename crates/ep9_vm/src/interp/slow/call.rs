@@ -1967,9 +1967,10 @@ fn list_fit_arm(cx: &mut Cx, fp: *mut u64, fi: &FunctionInfo, callee: u64) -> Op
 
 /// The samples of the budget poll at the call `pc` of the frame `fp`: the caller, then the callee.
 /// A leaf function has no poll of its own, so without the second one a hot leaf gets no T1 code.
-/// With no tier table nothing is decoded. No GC point (`tier::sample`).
+/// With no tier table nothing is decoded. While a GC waits for a loop poll, the polls come after each
+/// unit (`Heap::poll_units`) and say nothing about the work: no sample. No GC point (`tier::sample`).
 fn sample_call_poll(cx: &Cx, fp: *mut u64, pc: *const u8) {
-    if cx.rt().exec.get().tier_table().is_none() {
+    if cx.rt().exec.get().tier_table().is_none() || cx.rt().heap.gc_asked() {
         return;
     }
     crate::tier::sample(cx.rt(), super::info(fp), crate::tier::caller_reason(fp));

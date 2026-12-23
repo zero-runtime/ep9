@@ -46,6 +46,8 @@ mod far_keys;
 mod function;
 #[path = "function_to_string.rs"]
 mod function_to_string;
+#[path = "gc_at_poll.rs"]
+mod gc_at_poll;
 #[path = "generator.rs"]
 mod generator;
 #[path = "getter_direct.rs"]
