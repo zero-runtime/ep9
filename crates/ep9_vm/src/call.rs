@@ -470,7 +470,9 @@ fn call_bytecode(
         // recursion through Rust (a getter that reads itself).
         return call_native_from_rust(cx, f, this, argc, arg, new_target); // MC-w30-2
     }
-    poll(cx, caller)?;
+    if cx.budget <= 1 {
+        last_units(cx, caller, fi)?;
+    }
     let bound_this = try_bind_this(fi, this, rt.global());
     let saved = rt.stack().scratch_top();
     let base = top_of(cx, caller);
@@ -728,6 +730,16 @@ fn poll(cx: &mut Cx, fp: *mut u64) -> Res<()> {
     if cx.budget <= 0 && interp::slow::interrupt(cx, fp) == 0 {
         return Err(Throw);
     }
+    Ok(())
+}
+
+/// A call of `fi` from Rust that polls (a budget of 0 or less) or takes the last budget unit: the
+/// poll, then the T1 sample of the callee, whose frame is not pushed yet. No GC point.
+#[cold]
+#[inline(never)]
+fn last_units(cx: &mut Cx, caller: *mut u64, fi: &FunctionInfo) -> Res<()> {
+    poll(cx, caller)?;
+    crate::tier::sample_with_vector(cx.rt(), fi, crate::tier::HotReason::DispatchCall);
     Ok(())
 }
 
@@ -1794,9 +1806,9 @@ pub(crate) fn forward_list(cx: &Cx, list: u64) -> Option<ForwardList> {
 /// where no GC root scan and no reader looks): the cold path decides. That is every call that
 /// is not a forward ([`forward_target`], `try_bind_this`, the list), an `apply` list that is
 /// an arguments object with a mapped index or an Array that is not packed ([`forward_list`]
-/// there), a budget at 0 or below (the cold path polls first), the call that makes the
-/// callee's vector (a GC point), a frame that does not fit (the cold path throws the
-/// RangeError), and every call while some isolate has its human fast paths off.
+/// there), a budget of 1 or less (the cold path polls first, or samples `func` for T1), the call
+/// that makes the callee's vector (a GC point), a frame that does not fit (the cold path throws
+/// the RangeError), and every call while some isolate has its human fast paths off.
 /// Not a GC point.
 ///
 /// # Safety
@@ -1848,7 +1860,7 @@ unsafe fn forward_frame_in(
     arg: impl Fn(*mut u64, u32) -> u64 + Copy,
 ) -> Option<(*mut u64, *const u8)> {
     use crate::builtins::IntrinsicId;
-    if cx.budget <= 0 || ANY_OFF.load(std::sync::atomic::Ordering::Relaxed) {
+    if cx.budget <= 1 || ANY_OFF.load(std::sync::atomic::Ordering::Relaxed) {
         return None;
     }
     let apply = callee == realm_intrinsic(cx, IntrinsicId::FunctionPrototypeApply)?;
@@ -2644,15 +2656,15 @@ pub(crate) fn call_frame_fp_at(
 /// realm that runs in T0, has its vector and gets an object as `this`: no class-constructor
 /// TypeError, no realm switch, no native code, no call to count, no receiver to wrap. Everything
 /// else goes to [`call_function`] with nothing changed: a bound function, a proxy, a host function,
-/// a class constructor, a primitive receiver, a function that is not warm, a due interrupt poll, a
-/// full native stack. The frame, its budget unit, the RangeError of a full VM stack and the scratch
-/// area are those of [`call_bytecode`]. The result, or 0 if an exception is pending (the form of
-/// the cold blocks, `interp::slow`). GC point (JS runs): `f`, `this` and `arg` go into the callee
-/// frame.
+/// a class constructor, a primitive receiver, a function that is not warm, a due interrupt poll,
+/// the last budget unit (its call samples `f` for T1, [`last_units`]), a full native stack. The
+/// frame, its budget unit, the RangeError of a full VM stack and the scratch area are those of
+/// [`call_bytecode`]. The result, or 0 if an exception is pending (the form of the cold blocks,
+/// `interp::slow`). GC point (JS runs): `f`, `this` and `arg` go into the callee frame.
 #[inline(never)]
 pub(crate) fn call_accessor(cx: &mut Cx, f: u64, this: u64, arg: Option<u64>) -> u64 {
     let rt = cx.rt();
-    if is_function(f) && is_object(this) && rt.native_stack_ok() && cx.budget > 0 {
+    if is_function(f) && is_object(this) && rt.native_stack_ok() && cx.budget > 1 {
         let fi = function_info(f);
         // A function with a vector has bytecode and is compiled (`feedback::count_call`).
         if fi.vector.get() != UNDEFINED

@@ -3,7 +3,8 @@
 //! `crate::exec_options` installs one of the 4 tables: sampled or forced, for form N or form T.
 //!
 //! ```text
-//! on_hot (SAMPLED: LoopPoll and CallPoll only, H38 D8; FORCED: every offer)
+//! on_hot (SAMPLED: LoopPoll, CallPoll and DispatchCall only, H38 D8, and only a function that
+//!         `crate::choose` picks; FORCED: every offer)
 //!   offer: skip a function that is not Idle (installed or refused) or has no vector (R10)
 //!   compile:
 //!     the process permit has no T1 (crate::permit)                                   13 PERMIT
@@ -50,6 +51,7 @@ use ep9_vm::layout;
 use ep9_vm::tier::{CodeForm, FunctionRef, HotReason, TierCx, TierHooks, TierState};
 use ep9_vm::{Dispatch, Value};
 
+use crate::choose::pays;
 use crate::exec::{CAUSES, COMPILED, LARGEST_TEXT, REFUSED, REFUSED_TEXT, TEXT, TEXT_BY_CLASS};
 use crate::space::{Closed, UnwindSpec};
 use crate::vm::{Held, publish_form};
@@ -135,9 +137,14 @@ pub(crate) fn hooks(force: bool, control: Control) -> &'static TierHooks {
     }
 }
 
-/// H38 D8: a function with a vector that runs at a budget poll is hot.
+/// H38 D8: a function with a vector that runs at a budget poll is hot. It gets T1 code if
+/// `crate::choose` finds that the code pays; if not, it stays Idle for the later samples.
 fn on_hot_sampled(cx: &mut TierCx<'_>, f: FunctionRef<'_>, reason: HotReason, control: Control) {
-    if matches!(reason, HotReason::LoopPoll | HotReason::CallPoll) {
+    let hot = matches!(
+        reason,
+        HotReason::LoopPoll | HotReason::CallPoll | HotReason::DispatchCall
+    );
+    if hot && f.tier().state() == TierState::Idle && f.has_vector() && pays(f, reason, control) {
         offer(cx, f, control);
     }
 }

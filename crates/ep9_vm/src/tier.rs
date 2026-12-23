@@ -10,7 +10,10 @@
 //!                                                                   (0 with TierStart::FirstEntry)
 //! cold sample points (no `ep9h__` handler symbol):
 //!   slow::interrupt_at   after feedback::ensure     HotReason::LoopPoll
-//!   slow::call           the call poll, after ensure HotReason::CallPoll
+//!   slow::call           the call poll, after ensure HotReason::CallPoll or DispatchCall
+//!   slow::call           the last budget unit        the same, for the callee (sample_callee)
+//!   slow::call forward   the last budget unit        DispatchCall: the target of f.call, f.apply
+//!   call::call_bytecode  the poll or the last unit   HotReason::DispatchCall
 //!   feedback::make       the vector is linked        HotReason::VectorMade
 //!   slow::count_entry    TierStart::FirstEntry only  HotReason::Forced
 //!        │ no table: 1 null test, nothing else
@@ -75,11 +78,19 @@ pub enum HotReason {
     /// its vector.
     LoopPoll,
     /// The budget poll at a call (`slow::call`): the caller, with its vector, then the callee.
+    /// Also the callee of the call that takes the last budget unit. The function is called from
+    /// form T code, which calls form T code directly (not at a construct, a spread call, `f.call`
+    /// or `f.apply`); else the reason is `DispatchCall`.
     CallPoll,
     /// The function just got its feedback vector (`feedback::make`).
     VectorMade,
     /// An entry from Rust of a function under [`TierStart::FirstEntry`] (`slow::count_entry`).
     Forced,
+    /// As [`HotReason::CallPoll`], for each other call: the caller is a T0 function or Rust (an
+    /// accessor, a callback of a builtin; `call::call_bytecode`), or form T code that has no direct
+    /// call for it. Such a call enters T1 code through the dispatch and its ENTER stub, so a small
+    /// function gains nothing from T1 code.
+    DispatchCall,
 }
 
 /// When the tier manager starts to compile (S4 design §10).
@@ -538,7 +549,10 @@ fn sample_slow(rt: &Runtime, table: &'static TierHooks, fi: &FunctionInfo, reaso
         return;
     }
     let mut word = TierWord(fi.tier.get());
-    if matches!(reason, HotReason::LoopPoll | HotReason::CallPoll) {
+    if matches!(
+        reason,
+        HotReason::LoopPoll | HotReason::CallPoll | HotReason::DispatchCall
+    ) {
         word = TierWord((word.0 & !HOTNESS_MAX) | (word.hotness() + 1).min(HOTNESS_MAX));
         fi.tier.set(word.0);
     }
@@ -848,4 +862,252 @@ impl<'t> FunctionRef<'t> {
                 .map_or(&[], |f| &f.constants[..])
         })
     }
+}
+
+// ---- the samples of the last budget unit (T1, H38 D8) -----------------------------------------
+//
+// ```text
+// units of a loop with 1 call:  .. call  loop  call  loop  [reset] ..
+//   the call takes the last unit      -> the poll comes at the loop: it samples the loop function
+//   the loop takes the last unit      -> the same
+//   so a call poll never comes, and the callee, which has no poll of its own, stays in T0
+// ```
+//
+// So the call that takes the last unit is a sample of its callee too. Each unit of a function
+// entry then gives a sample with the same chance, wherever the poll after it lands. The direct
+// frames of `slow::construct`, `slow::call_spread` and `call::forward_frame` leave the last unit to
+// `slow::call`.
+//
+// A callee with no vector gets no sample: nothing can be decided, and the first sample that the
+// tier manager sees with a vector must not count as the second one.
+
+/// The sample of the callee of the call or construct at `pc` of the frame `fp`: the call polls, or
+/// it takes the last budget unit. A host callee takes no unit: `sample` skips it. With no tier table
+/// nothing is decoded. No GC point, and nothing else changes.
+#[cold]
+#[inline(never)]
+pub(crate) fn sample_callee(rt: &Runtime, fp: *mut u64, pc: *const u8) {
+    if rt.exec.get().tier_table().is_none() {
+        return;
+    }
+    let site = crate::call::decode_call(fp, pc);
+    if crate::object::is_function(site.callee) {
+        let callee = crate::object::function_info(site.callee);
+        // T1 text has a direct call for the plain call opcodes only.
+        let reason = if site.construct || site.spread {
+            HotReason::DispatchCall
+        } else {
+            callee_reason(fp, callee)
+        };
+        sample_with_vector(rt, callee, reason);
+    }
+}
+
+/// [`sample`] of a function that has a vector; no sample of another one.
+pub(crate) fn sample_with_vector(rt: &Runtime, fi: &FunctionInfo, reason: HotReason) {
+    if !fi.feedback.get().is_null() {
+        sample(rt, fi, reason);
+    }
+}
+
+/// The reason of a sample of `callee`, which the live frame `fp` calls with a plain call: with form
+/// T code of the caller the call is direct, and a call of the function itself is direct once it has
+/// code.
+pub(crate) fn callee_reason(fp: *mut u64, callee: &FunctionInfo) -> HotReason {
+    let caller = crate::error::FrameRef(fp).info();
+    if crate::native::is_threaded(caller) || core::ptr::eq(caller, callee) {
+        HotReason::CallPoll
+    } else {
+        HotReason::DispatchCall
+    }
+}
+
+/// The same for the function of the live frame `fp`, which polls at a call of its own: its return
+/// pc names its caller. (The marker of form T code is also the return pc of a frame that a spread
+/// call or a forwarded call of that code pushed: such a function counts as called directly.)
+pub(crate) fn caller_reason(fp: *mut u64) -> HotReason {
+    let f = crate::error::FrameRef(fp);
+    // SAFETY: the return pc of a frame that runs points to an instruction of its caller, to a
+    // resume marker or to a stub byte.
+    match unsafe { *f.return_pc() } {
+        crate::interp::OP_RESUME_NATIVE => HotReason::CallPoll,
+        // Rust, or a construct.
+        crate::interp::OP_EXIT | crate::interp::OP_CONSTRUCT_RETURN => HotReason::DispatchCall,
+        _ => callee_reason(f.caller().0, f.info()),
+    }
+}
+
+// ---- the feedback of a site, for the choice of the sampled tier (T1, H38 D8) ------------------
+
+impl<'t> FunctionRef<'t> {
+    /// Its instructions in order.
+    pub fn instructions(self) -> impl Iterator<Item = ep9_bytecode::Instruction<'t>> {
+        // Verified bytecode decodes; a sampled function is verified.
+        ep9_bytecode::Instructions::new(self.bytecode()).map_while(Result::ok)
+    }
+
+    /// What the feedback of the instruction `insn` of this function says about its T1 text. It is a
+    /// prediction for the choice of functions, not a fact for code.
+    ///
+    /// | Slot | [`SiteUse::Step`] |
+    /// |---|---|
+    /// | LoadKeyed, StoreKeyed | a key that is no index (a private name is a symbol); a receiver that is no Array |
+    /// | BinaryOp | an operand that is no number; a double at an operator that is inline for int32 only (`is_int32_only`) |
+    /// | CompareOp | equality: BigInts; another compare: operands that are no numbers |
+    /// | LoadNamed, StoreNamed, DefineNamedOwn | a case with an accessor, a dictionary or another slow handler |
+    /// | LoadGlobal, LoadGlobalInsideTypeof | the same, and a site with 2 cases |
+    /// | Call | a host function |
+    ///
+    /// Only the named and the global sites give [`SiteUse::Megamorphic`] and [`SiteUse::Unused`]: they
+    /// record each run whose case an IC can keep.
+    pub fn site_use(self, insn: &ep9_bytecode::Instruction<'_>) -> SiteUse {
+        use crate::profile::keyed;
+        use ep9_bytecode::{FeedbackSlotKind as K, Opcode as O, OperandParam};
+        use ep9_facts::{BinaryHint, CompareHint};
+
+        const KEYED: u32 = keyed::NAME
+            | keyed::SYMBOL
+            | keyed::OTHER_KEY
+            | keyed::OBJECT
+            | keyed::STRING
+            | keyed::PRIMITIVE;
+        const BINARY: u32 = (BinaryHint::ODDBALL.bits()
+            | BinaryHint::STRING.bits()
+            | BinaryHint::BIGINT.bits()
+            | BinaryHint::OTHER.bits()) as u32;
+        const NUMBERS: u32 = (CompareHint::INT32.bits() | CompareHint::NUMBER.bits()) as u32;
+
+        let Some(v) = crate::feedback::vector(self.fi) else {
+            return SiteUse::Plain;
+        };
+        let operands = insn.opcode.info().operands.iter().enumerate();
+        let site = operands.rev().find_map(|(i, o)| match o.param {
+            OperandParam::Slot(kind) => Some((insn.operand(i) as u32, kind)),
+            _ => None,
+        });
+        let Some((slot, kind)) = site.filter(|s| s.0 < crate::feedback::slot_count(v)) else {
+            return SiteUse::Plain;
+        };
+        let (key, value) = (
+            crate::feedback::key(v, slot),
+            crate::feedback::value(v, slot),
+        );
+        // The value half of the first 3 kinds is an int32 of bits, or undefined.
+        let bits = if value >= crate::frame::int32_bits(0) {
+            int32_of(value) as u32
+        } else {
+            0
+        };
+        // The record, and whether it names a step.
+        let (ran, steps) = match kind {
+            K::LoadKeyed | K::StoreKeyed => (bits != 0, bits & KEYED != 0),
+            K::BinaryOp if is_int32_only(insn.opcode) => (
+                bits != 0,
+                bits & (BINARY | BinaryHint::NUMBER.bits() as u32) != 0,
+            ),
+            K::BinaryOp => (bits != 0, bits & BINARY != 0),
+            K::CompareOp if matches!(insn.opcode, O::TestEqual | O::TestEqualStrict) => {
+                (bits != 0, bits & CompareHint::BIGINT.bits() as u32 != 0)
+            }
+            K::CompareOp => (bits != 0, bits & !NUMBERS != 0),
+            K::LoadNamed
+            | K::StoreNamed
+            | K::DefineNamedOwn
+            | K::LoadGlobal
+            | K::LoadGlobalInsideTypeof => {
+                // The state of a new slot (`feedback::make`). A key that died in a GC leaves the
+                // handler, so its site ran.
+                if key == UNDEFINED && value == crate::frame::int32_bits(0) {
+                    return SiteUse::Unused;
+                }
+                if value == crate::ic::MEGA {
+                    return SiteUse::Megamorphic;
+                }
+                let global = matches!(kind, K::LoadGlobal | K::LoadGlobalInsideTypeof);
+                (true, global && is_poly(value) || named_steps(value))
+            }
+            K::Call => {
+                let target = crate::external_ref::ExternalRef::<FunctionInfo>::from_word(key);
+                // No native word: undefined, the hole, or the target of a construct, which keeps a
+                // cell in the same kind of slot.
+                let ran = target.addr().is_some();
+                // SAFETY: a native word there names a FunctionInfo (`profile::record_call`), which
+                // lives as long as the runtime.
+                let host = ran && unsafe { &*target.get() }.host.is_some();
+                (ran, host)
+            }
+            _ => (false, false),
+        };
+        match (steps, ran) {
+            (true, _) => SiteUse::Step,
+            (false, true) => SiteUse::Inline,
+            (false, false) => SiteUse::Plain,
+        }
+    }
+}
+
+/// What the feedback of an instruction says about its T1 text ([`FunctionRef::site_use`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SiteUse {
+    /// No record: an instruction with no site, or a site that keeps none of the cases that it saw (an
+    /// int32 pair, an int32 index of an Array).
+    Plain,
+    /// An inline path takes each case of the record.
+    Inline,
+    /// The text calls a table entry each time: the site has a case with no inline path.
+    Step,
+    /// A named or global site with more shapes than an IC keeps: a table entry, which finds the
+    /// case in the stub cache as T0 does.
+    Megamorphic,
+    /// A named or global site with no record: it never ran, or never with a case that an IC keeps (a
+    /// number as the receiver).
+    Unused,
+}
+
+/// The BinaryOp sites that T1 text runs inline for int32 operands only. The others have a path for
+/// doubles: the arithmetic of 2 registers, `MulSmi` and `Negate`, and each bit operator and shift
+/// whose result is an int32 for every operand (not `>>>`).
+fn is_int32_only(op: ep9_bytecode::Opcode) -> bool {
+    use ep9_bytecode::Opcode as O;
+    matches!(
+        op,
+        O::AddSmi
+            | O::SubSmi
+            | O::Inc
+            | O::Dec
+            | O::ToNumeric
+            | O::ToNumber
+            | O::ShiftRightLogical
+            | O::ShiftRightLogicalSmi
+    )
+}
+
+/// The LoadNamed, StoreNamed and DefineNamedOwn row of [`FunctionRef::site_use`] for the value
+/// half `h` of the site: the handler of its one case, or its POLY_IC cell with 2 to 4 cases.
+fn named_steps(h: u64) -> bool {
+    use crate::ic::{POLY_CASES, pc};
+    if !is_poly(h) {
+        return handler_steps(h);
+    }
+    let handler = |i: usize| pc::CASES + i * pc::CASE + pc::HANDLER;
+    (0..POLY_CASES).any(|i| handler_steps(crate::object::rd(crate::object::cell(h), handler(i))))
+}
+
+/// True for the value half of a site with 2 to 4 cases.
+fn is_poly(h: u64) -> bool {
+    crate::kinds::is_cell_bits(h) && crate::kinds::cell_kind(h) == crate::kinds::POLY_IC.get()
+}
+
+/// True for a handler (`ic.rs`) that no inline path of T1 text takes; false for no handler.
+fn handler_steps(h: u64) -> bool {
+    use crate::ic::{hc, hk, smi};
+    if h >= crate::frame::int32_bits(0) {
+        return int32_of(h) & smi::KIND_MASK == smi::SLOW;
+    }
+    crate::kinds::is_cell_bits(h)
+        && crate::kinds::cell_kind(h) == crate::kinds::IC_HANDLER.get()
+        && !matches!(
+            crate::object::rd_i32(crate::object::cell(h), hc::KIND),
+            hk::PROTO_LOAD | hk::MISSING | hk::ADD | hk::GLOBAL
+        )
 }

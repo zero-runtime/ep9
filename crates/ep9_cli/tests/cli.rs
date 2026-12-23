@@ -726,6 +726,8 @@ fn tier_plain_runs_t1_and_reports() {
 /// Functions of an eval text that compile at their first call (`--lazy-eval force`) run in T1
 /// code: calls from T1 code to a function that is compiled then, to one that is compiled already,
 /// and from it to a function inside it. The output is that of the eager run.
+/// The sampled tier leaves a function of calls in T0 in form N (`ep9_tier/src/choose.rs`), so `mix`,
+/// which makes no call, gets its code there.
 #[cfg(all(
     feature = "jit",
     any(
@@ -740,9 +742,11 @@ fn tier_runs_functions_of_a_lazy_eval_text() {
                  function Point(x) { this.x = x }
                  Point.prototype.sum = function (o) { return this.x + o.x };
                  function hot(n) { let s = 0; for (let i = 0; i < n; i++) s = (s + make(i)(i)) | 0; return s }
+                 function mix(n) { let s = 0; for (let i = 0; i < n; i++) s = (s ^ i) & 1023; return s }
                `);
                let r = 0;
                for (let i = 0; i < 300; i++) r = (r + hot(20) + new Point(i).sum(new Point(1))) | 0;
+               for (let i = 0; i < 20; i++) mix(5000);
                print(r, make(1)(2))";
     let eager = ep9_guarded(&["--lazy-eval", "off", "-e", src]);
     assert_eq!(eager.code, Some(0), "{}", eager.stderr);
@@ -753,6 +757,42 @@ fn tier_runs_functions_of_a_lazy_eval_text() {
         assert_eq!(o.stdout, eager.stdout, "{flag}");
         let n = t1_compiled(&o.stderr);
         assert!(n.is_some_and(|n| n >= 1), "{flag}: {n:?}: {}", o.stderr);
+    }
+}
+
+/// A hot function gets T1 code whatever form its calls have, also with a caller that polls at its
+/// loop only: the call that takes the last budget unit is a sample of the function. (The entry code
+/// of a script gets no code, so the one compiled function is `F`.)
+#[cfg(all(
+    feature = "jit",
+    any(
+        all(unix, any(target_arch = "aarch64", target_arch = "x86_64")),
+        all(windows, target_arch = "x86_64")
+    )
+))]
+#[test]
+fn tier_samples_the_callee_of_each_call_form() {
+    let rounds = "x = (x ^ (x >> 3) ^ (x << 2)) & 65535; ".repeat(20);
+    for call in [
+        "F(i, 1)",
+        "F.call(null, i)",
+        "F.apply(null, A)",
+        "F(...A)",
+        "new F(i, 1).v",
+        "new F(...A).v",
+    ] {
+        let src = format!(
+            "function F(x) {{ {rounds} if (new.target) this.v = x; return x; }}
+             const A = [3, 4]; let r = 0;
+             for (let i = 0; i < 60000; i++) r = (r + {call}) | 0;
+             print(r)"
+        );
+        let plain = ep9_guarded(&["-e", &src]);
+        assert_eq!(plain.code, Some(0), "{call}: {}", plain.stderr);
+        let o = ep9_guarded(&["--tier=baseline", "--tier-report", "-e", &src]);
+        assert_eq!(o.code, Some(0), "{call}: {}", o.stderr);
+        assert_eq!(o.stdout, plain.stdout, "{call}");
+        assert_eq!(t1_compiled(&o.stderr), Some(1), "{call}: {}", o.stderr);
     }
 }
 

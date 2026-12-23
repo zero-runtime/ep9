@@ -361,7 +361,8 @@ fn sampled_tier_warms_up_and_resumes_async_in_t1() {
     // Warm up inside an async function loop so T1 compiles on LoopPoll while running in T0,
     // then suspends at `await` and resumes into T1 via `call::run_resumed`.
     // Keep the inner loop small (30) so each single T0 resume stays well within the debug
-    // `Dispatch::Sibling` stack bound while `outer = 400` crosses the 10_000 budget poll.
+    // `Dispatch::Sibling` stack bound while `outer = 1000` crosses the 10_000 budget poll 3 times:
+    // the first sample of a function decides nothing (`ep9_tier/src/choose.rs`).
     let src = "
         async function warmAsync(outer, inner) {
             let total = 0;
@@ -375,7 +376,7 @@ fn sampled_tier_warms_up_and_resumes_async_in_t1() {
             }
             return total;
         }
-        warmAsync(400, 30).then((r) => print(r));
+        warmAsync(1000, 30).then((r) => print(r));
     ";
     let t0 = run_script(Dispatch::Match, None, false, src);
     assert!(t0.is_ok(), "T0: {t0:?}");

@@ -66,6 +66,10 @@ pub(crate) fn call(cx: &mut Cx, fp: *mut u64, pc: *const u8, acc: u64) -> u64 {
         feedback::ensure(cx.rt(), cx.feedback_threshold, super::info(fp));
         sample_call_poll(cx, fp, pc);
     }
+    // T1: the call that takes the last unit samples its callee; no poll of its own comes.
+    if cx.budget == 1 {
+        crate::tier::sample_callee(cx.rt(), fp, pc);
+    }
     #[cfg(feature = "spike-native")]
     // SAFETY: `pc` is a call (or its prefix) of verified code in the live top frame `fp` (call.rs).
     if let Some(r) = unsafe { native_entry(cx, fp, pc) } {
@@ -1005,6 +1009,10 @@ fn forward(
     let fi = call::forward_target(cx, func)?;
     let this_arg = if argc > 0 { arg(0) } else { UNDEFINED };
     let this_arg = call::try_bind_this(fi, this_arg, rt.global())?;
+    // T1: the last unit samples `func` (`slow::call` sampled `apply` or `call`, a host function).
+    if cx.budget == 1 {
+        crate::tier::sample_with_vector(rt, fi, crate::tier::HotReason::DispatchCall);
+    }
     let r = if apply {
         let list = if argc > 1 { arg(1) } else { UNDEFINED };
         match call::forward_list(cx, list)? {
@@ -1795,12 +1803,8 @@ fn sample_call_poll(cx: &Cx, fp: *mut u64, pc: *const u8) {
     if cx.rt().exec.get().tier_table().is_none() {
         return;
     }
-    let reason = crate::tier::HotReason::CallPoll;
-    crate::tier::sample(cx.rt(), super::info(fp), reason);
-    let callee = call::decode_call(fp, pc).callee;
-    if object::is_function(callee) {
-        crate::tier::sample(cx.rt(), object::function_info(callee), reason);
-    }
+    crate::tier::sample(cx.rt(), super::info(fp), crate::tier::caller_reason(fp));
+    crate::tier::sample_callee(cx.rt(), fp, pc);
 }
 
 // ---- the direct frames of a spread call and of a construct (CALL-SPREAD 2, CONSTRUCT-DIRECT) ---
@@ -1954,7 +1958,8 @@ unsafe fn push_spread<S: crate::interp::dsl::Scale>(
     let Some(fixed) = count.checked_sub(2) else {
         return false;
     };
-    if cx.budget <= 0 || !call::human_fast_paths(cx.rt()) {
+    // The last unit: `call` samples the callee for T1.
+    if cx.budget <= 1 || !call::human_fast_paths(cx.rt()) {
         return false;
     }
     let Some(fi) = call::forward_target(cx, callee) else {
@@ -2033,8 +2038,9 @@ pub(crate) unsafe fn construct<const SPREAD: bool>(
     } else {
         CONSTRUCT
     };
+    // The last unit: `call` samples the constructor for T1.
     // SAFETY: caller contract: `pc` is a byte of verified code.
-    if unsafe { *pc } == op && cx.budget > 0 && call::human_fast_paths(cx.rt()) {
+    if unsafe { *pc } == op && cx.budget > 1 && call::human_fast_paths(cx.rt()) {
         // SAFETY: caller contract, and the test above.
         let r = unsafe { construct_direct::<SPREAD>(cx, fp, pc, acc) };
         if let Some(r) = r {
