@@ -10,6 +10,7 @@
 //!
 //! | File | Entries |
 //! |---|---|
+//! | `access.rs` | the frame of a getter, a setter or a field initializer (ACCESS-FRAME) |
 //! | `mod.rs` | shared helpers, unwind, interrupts, throws, bad opcode or context |
 //! | `ops_misc.rs` | operators, conversions, typeof, compare, switch |
 //! | `property.rs` | globals and property access |
@@ -39,10 +40,12 @@ use crate::object;
 use crate::runtime::{ErrorKind, Site};
 use crate::unit::FunctionInfo;
 
+pub(crate) mod access;
 pub(crate) mod async_fn;
 pub(crate) mod async_gen;
 mod call;
 pub(crate) mod class_fields;
+pub(crate) mod clone;
 mod eval;
 mod generator;
 mod iter;

@@ -219,6 +219,9 @@ impl LoadedUnit {
                         Oddball::False => FALSE,
                         Oddball::Hole => HOLE,
                     },
+                    // CLOSURE-SITE: the fast bodies of `closure_site.rs` read the id here.
+                    Constant::Function(id) => int32_bits(id.index() as i32),
+                    Constant::Scope(id) => int32_bits(id.index() as i32),
                     _ => int32_bits(k as i32),
                 };
                 lu.slots[pool + k].init(val(b));

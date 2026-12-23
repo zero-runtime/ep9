@@ -1587,6 +1587,13 @@ pub(crate) fn function_shape(rt: &Runtime) -> u64 {
     cached_function_shape(rt, rt.root(Root::FunctionPrototype), root::FUNCTION_SHAPE)
 }
 
+/// [`function_shape`] if it is made already (CLOSURE-SITE). Not a GC point.
+#[inline(always)]
+pub(crate) fn made_function_shape(rt: &Runtime) -> Option<u64> {
+    let s = rt.shapes.roots[root::FUNCTION_SHAPE].bits();
+    (s != UNDEFINED && proto(s) == rt.root(Root::FunctionPrototype)).then_some(s)
+}
+
 /// The shape of a new generator function (§15.5.3, §15.5.4: OrdinaryFunctionCreate with
 /// %GeneratorFunction.prototype%): [`function_shape`] with that prototype. Cached in the
 /// ShapeState roots. Before the intrinsic is installed it is the [`function_shape`]. GC

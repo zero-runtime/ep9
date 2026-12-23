@@ -1,0 +1,101 @@
+size 0 | - | -
+       | - | -
+size 1 | k0=0wec | k0=0wec
+       | k0=0wec | k0=0wec
+size 2 | k0=0wec k1=1wec | k0=0wec k1=1wec
+       | k0=0wec k1=1wec | k0=0wec k1=1wec
+size 3 | k0=0wec k1=1wec k2=2wec | k0=0wec k1=1wec k2=2wec
+       | k0=0wec k1=1wec k2=2wec | k0=0wec k1=1wec k2=2wec
+size 4 | k0=0wec k1=1wec k2=2wec k3=3wec | k0=0wec k1=1wec k2=2wec k3=3wec
+       | k0=0wec k1=1wec k2=2wec k3=3wec | k0=0wec k1=1wec k2=2wec k3=3wec
+size 5 | k0=0wec k1=1wec k2=2wec k3=3wec k4=4wec | k0=0wec k1=1wec k2=2wec k3=3wec k4=4wec
+       | k0=0wec k1=1wec k2=2wec k3=3wec k4=4wec | k0=0wec k1=1wec k2=2wec k3=3wec k4=4wec
+size 6 | k0=0wec k1=1wec k2=2wec k3=3wec k4=4wec k5=5wec | k0=0wec k1=1wec k2=2wec k3=3wec k4=4wec k5=5wec
+       | k0=0wec k1=1wec k2=2wec k3=3wec k4=4wec k5=5wec | k0=0wec k1=1wec k2=2wec k3=3wec k4=4wec k5=5wec
+size 7 | k0=0wec k1=1wec k2=2wec k3=3wec k4=4wec k5=5wec k6=6wec | k0=0wec k1=1wec k2=2wec k3=3wec k4=4wec k5=5wec k6=6wec
+       | k0=0wec k1=1wec k2=2wec k3=3wec k4=4wec k5=5wec k6=6wec | k0=0wec k1=1wec k2=2wec k3=3wec k4=4wec k5=5wec k6=6wec
+size 8 | k0=0wec k1=1wec k2=2wec k3=3wec k4=4wec k5=5wec k6=6wec k7=7wec | k0=0wec k1=1wec k2=2wec k3=3wec k4=4wec k5=5wec k6=6wec k7=7wec
+       | k0=0wec k1=1wec k2=2wec k3=3wec k4=4wec k5=5wec k6=6wec k7=7wec | k0=0wec k1=1wec k2=2wec k3=3wec k4=4wec k5=5wec k6=6wec k7=7wec
+size 13 | k0=0wec k1=1wec k2=2wec k3=3wec k4=4wec k5=5wec k6=6wec k7=7wec k8=8wec k9=9wec k10=10wec k11=11wec k12=12wec | k0=0wec k1=1wec k2=2wec k3=3wec k4=4wec k5=5wec k6=6wec k7=7wec k8=8wec k9=9wec k10=10wec k11=11wec k12=12wec
+        | k0=0wec k1=1wec k2=2wec k3=3wec k4=4wec k5=5wec k6=6wec k7=7wec k8=8wec k9=9wec k10=10wec k11=11wec k12=12wec | k0=0wec k1=1wec k2=2wec k3=3wec k4=4wec k5=5wec k6=6wec k7=7wec k8=8wec k9=9wec k10=10wec k11=11wec k12=12wec
+30 31 29 changed 1 30 2 1 false
+130 131 129 changed 1 130 2 1 false
+251 252 250 changed 1 251 2 1 false
+252 253 251 changed 1 252 2 1 false
+253 254 252 changed 1 253 2 1 false
+254 255 253 changed 1 254 2 1 false
+255 256 254 changed 1 255 2 1 false
+256 257 255 changed 1 256 2 1 false
+300 301 299 changed 1 300 2 1 false
+1030 1031 1029 changed 1 1030 2 1 false
+literal | a=1wec b=twowec c=nullwec d=undefinedwec e=1.5wec f={}wec g=g() {}wec h=0wec | b=twowec c=nullwec d=undefinedwec e=1.5wec f={}wec g=g() {}wec h=0wec
+        | a=1wec b=twowec c=nullwec d=undefinedwec e=1.5wec f={}wec g=g() {}wec h=0wec | b=twowec c=nullwec d=undefinedwec e=1.5wec f={}wec g=g() {}wec h=0wec
+reversed | c=3wec b=2wec a=1wec | c=3wec b=2wec
+         | c=3wec b=2wec a=1wec | c=3wec b=2wec
+symbols | a=2wec b=4wec Symbol(s1)=1wec Symbol(s2)=3wec | b=4wec Symbol(s1)=1wec Symbol(s2)=3wec
+        | a=2wec b=4wec Symbol(s1)=1wec Symbol(s2)=3wec | b=4wec Symbol(s1)=1wec Symbol(s2)=3wec
+index | 1=onewec 2=twowec b=1wec a=2wec | 2=twowec b=1wec
+      | 1=onewec 2=twowec b=1wec a=2wec | 2=twowec b=1wec
+getter | z=1wec a=5wec y=1wec | z=1wec y=1wec
+       | z=1wec a=5wec y=1wec | z=1wec y=1wec
+getter 100 a,y,a,y,a,y,a,y,a,y,a,y
+setter | z=1wec y=undefinedwec | z=1wec y=undefinedwec
+       | z=1wec y=undefinedwec | z=1wec y=undefinedwec
+hidden | a=1wec c=3wec | c=3wec
+       | a=1wec c=3wec | c=3wec
+readonly | a=1wec b=2wec | b=2wec
+         | a=1wec b=2wec | b=2wec
+frozen | a=1wec b=2wec c=3wec | b=2wec c=3wec
+       | a=1wec b=2wec c=3wec | b=2wec c=3wec
+sealed | a=1wec b=2wec | b=2wec
+       | a=1wec b=2wec | b=2wec
+noproto | a=1wec b=2wec | b=2wec
+        | a=1wec b=2wec | b=2wec
+inherits | a=1wec b=2wec | b=2wec
+         | a=1wec b=2wec | b=2wec
+proto | __proto__={}wec a=1wec | __proto__={}wec
+      | __proto__={}wec a=1wec | __proto__={}wec
+deleted | a=1wec c=3wec | c=3wec
+        | a=1wec c=3wec | c=3wec
+dictionary | k37=37wec k38=38wec k39=39wec a=1wec | k37=37wec k38=38wec k39=39wec
+           | k37=37wec k38=38wec k39=39wec a=1wec | k37=37wec k38=38wec k39=39wec
+instance | a=1wec b=2wec | b=2wec
+         | a=1wec b=2wec | b=2wec
+prototype | a=1wec b=2wec | b=2wec
+          | a=1wec b=2wec | b=2wec
+array | 0=5wec 2=7wec | 0=5wec 2=7wec
+      | 0=5wec 2=7wec | 0=5wec 2=7wec
+text | 0=twec 1=ewec 2=xwec 3=twec | 0=twec 2=xwec 3=twec
+     | 0=twec 1=ewec 2=xwec 3=twec | 0=twec 2=xwec 3=twec
+wrapped | 0=awec 1=bwec | 0=awec
+        | 0=awec 1=bwec | 0=awec
+number | - | -
+       | - | -
+yes | - | -
+    | - | -
+func | a=1wec b=2wec | b=2wec
+     | a=1wec b=2wec | b=2wec
+error | a=1wec b=2wec | b=2wec
+      | a=1wec b=2wec | b=2wec
+map | b=2wec | b=2wec
+    | b=2wec | b=2wec
+date | b=1wec | b=1wec
+     | b=1wec | b=1wec
+args | 0=1wec 1=2wec 2=3wec | 0=1wec 2=3wec
+     | 0=1wec 1=2wec 2=3wec | 0=1wec 2=3wec
+nothing | - | TypeError
+        | - | TypeError
+missing | - | TypeError
+        | - | TypeError
+proxy | a=1wec b=2wec c=3wec | b=2wec c=3wec
+      | a=1wec b=2wec c=3wec | b=2wec c=3wec
+proxy 350 keys,da,ga,db,gb,dc,gc,ga,g1,keys,db,gb
+a=1wec c=9wec
+a=1wec | - | -
+trap=11wec a=1wec trap=1wec
+numbertruexyzwuextramoretrue;numbertruexyzwuextramoretrue;numbertruexyzwuextramoretrue;stringtruexyzwuextramoretrue;objecttruexyzwuextramoretrue;objecttruexyzwuextramoretrue;numbertruexyzwuextramoretrue;numbertruexyzwuextramoretrue;numbertruexyzwuextramoretrue;numbertruexyzwuextramoretrue;biginttruexyzwuextramoretrue;booleantruexyzwuextramoretrue;
+{"a":40,"b":{"c":39,"n0":39,"n1":37,"n2":38},"p0":35,"p1":36,"p2":37,"p3":38,"p4":39}
+{"first":"x","a":"last","b":3,"middle":"y","q":1} {"0":"a","1":"b","first":1,"middle":2,"a":"last"} a 1
+44
+trueab,falseab,falseb,falsezab
+abSymbol(s)11,zabSymbol(s)11,bSymbol(s)11

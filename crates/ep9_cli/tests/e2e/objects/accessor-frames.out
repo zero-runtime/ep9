@@ -1,0 +1,45 @@
+[29,29,87,29,"29"]
+29
+29
+[30,"v29",31,3]
+89
+[7,8]
+[29,32,36,39,4,8,4]
+b
+[29,"x29"]
+k11{"o":[0]}
+["get 29","set 29",29]
+0c0112c2
+get 2941
+RangeError: get 29
+TypeError: set 29
+Error: w |     at get where (accessor-frames.js:46 |     at at (accessor-frames.js:49 |     at (accessor-frames.js:54
+Error: z |     at set where (accessor-frames.js:46 |     at at (accessor-frames.js:50 |     at (accessor-frames.js:54
+Error: w |     at get where (accessor-frames.js:46 |     at get next (accessor-frames.js:46 |     at at (accessor-frames.js:52
+50
+true
+true
+true
+true
+20
+sloppy string 29 string object29 29 0
+none undefined 29 undefined undefined 3 0
+bound string 29 string B 3 60
+proxy string 29 string P29 29 60
+arrow string 29 string arrow 3 120
+klass TypeError: Class constructor Kg cannot be invoked without 'new' TypeError: Class constructor Ks cannot be invoked without 'new' TypeError: Class constructor Ks cannot be invoked without 'new' TypeError: Class constructor Kg cannot be invoked without 'new' 3 120
+generator object 29 object {} 3 120
+async object 29 object {} 29 120
+built TypeError: Class constructor Bg cannot be invoked without 'new' TypeError: Class constructor Bs cannot be invoked without 'new' TypeError: Class constructor Bs cannot be invoked without 'new' TypeError: Class constructor Bg cannot be invoked without 'new' 3 120
+host object 29 object {} 3 120
+["string","object","object"]
+top1,30,t,mid2,60,m,top3,90,t,4,TypeError: Cannot set property p of #<Object> which has only a getter,90,t,new5,120,t,new5,120,6
+["made","kept"]
+[0,2]
+[4,6,9]
+[1,2,2,3,true,3,true,true,2,"x,y,c1,z,w,n,same"]
+field 1
+{"self":{"self":{"self":{"self":null}}}}
+1
+10
+async 57 59

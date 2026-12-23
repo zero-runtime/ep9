@@ -123,9 +123,30 @@ pub(crate) fn call_runtime(
             copy_data_properties(cx, a(0), a(1), UNDEFINED).map(|_| a(0))
         }
         Some(Id::CopyDataPropertiesExcluding) => (|| -> Res<u64> {
+            let left_out = 1..argc;
+            // A key that is an atom or a symbol already compares by its bits with a key of a shape.
+            let is_key =
+                |k: u64| crate::kinds::is_symbol(k) || is_string(k) && crate::string::is_atom(k);
+            let keys = left_out.clone().all(|i| is_key(a(i)));
+            let shape = if keys {
+                super::clone::plain(a(0))
+            } else {
+                None
+            };
+            if let Some(s) = shape
+                && let Some(o) =
+                    super::clone::fields(cx.rt(), a(0), s, |k| left_out.clone().any(|i| a(i) == k))
+            {
+                return Ok(o);
+            }
             let ex = key_array(cx, fp, first + 1, argc.saturating_sub(1))?;
             let o = object::new_plain_object(cx.rt());
-            copy_data_properties(cx, o, a(0), ex)?;
+            // With no key to convert, no JS ran since `plain`: a source that it refused is the same.
+            if keys && shape.is_none() {
+                copy_by_key(cx, o, a(0), ex)?;
+            } else {
+                copy_data_properties(cx, o, a(0), ex)?;
+            }
             Ok(o)
         })(),
         // §13.2.5.5 PropertyDefinitionEvaluation of `__proto__: v`: if `v` is an object or
@@ -651,15 +672,20 @@ pub(super) fn copy_data_properties(
     source: u64,
     excluded: u64,
 ) -> Res<()> {
+    let skip = |k: u64| is_array(excluded) && is_excluded(excluded, k);
+    if is_object(target) && super::clone::into(cx, target, source, skip)? {
+        return Ok(());
+    }
+    copy_by_key(cx, target, source, excluded)
+}
+
+/// [`copy_data_properties`] key by key: for a source that `clone::plain` refuses.
+pub(super) fn copy_by_key(cx: &mut Cx, target: u64, source: u64, excluded: u64) -> Res<()> {
     let rt = cx.rt();
     if source == UNDEFINED || source == NULL || !is_object(target) {
         return Ok(());
     }
-    let skip = |k: u64| {
-        is_array(excluded)
-            && (0..object::array_len(excluded))
-                .any(|j| object::array_get(excluded, j).is_some_and(|e| object::key_eq(e, k)))
-    };
+    let skip = |k: u64| is_array(excluded) && is_excluded(excluded, k);
     if is_string(source) {
         // GC point for a rope; then each unit is an O(1) read of the flat form.
         let source = crate::string::flatten(cx, source);
@@ -694,6 +720,12 @@ pub(super) fn copy_data_properties(
         }
     }
     Ok(())
+}
+
+/// True if the array `excluded` of property keys has `k`. Not a GC point.
+fn is_excluded(excluded: u64, k: u64) -> bool {
+    (0..object::array_len(excluded))
+        .any(|j| object::array_get(excluded, j).is_some_and(|e| object::key_eq(e, k)))
 }
 
 /// The property keys of `count` registers from slot `first` of `fp`, as a new array.

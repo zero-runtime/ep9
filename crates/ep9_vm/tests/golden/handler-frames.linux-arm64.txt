@@ -13,7 +13,10 @@ ics CallProperty2 1
 ics CloneObject 12
 ics Construct 12
 ics CreateArrayLiteral 12
+ics CreateBlockContext 8
+ics CreateClosure 11
 ics CreateEmptyArrayLiteral 10
+ics CreateFunctionContext 8
 ics CreateObjectLiteral 11
 ics TestInstanceOf 2
 sib BadOpcode 2
@@ -23,6 +26,9 @@ sib CallProperty2 1
 sib CloneObject 12
 sib Construct 12
 sib CreateArrayLiteral 12
+sib CreateBlockContext 8
+sib CreateClosure 11
 sib CreateEmptyArrayLiteral 10
+sib CreateFunctionContext 8
 sib CreateObjectLiteral 11
 sib TestInstanceOf 2

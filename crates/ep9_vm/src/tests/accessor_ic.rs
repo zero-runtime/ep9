@@ -291,7 +291,7 @@ fn a_setter_case_with_no_setter_takes_the_generic_store() {
 // ---- MC-w24-8: a store to an accessor calls the setter every time ------------------------------
 
 /// The function `f<i>` of [`preset_program`]: `return a.x` (`store` false) or `a.x = b`
-/// (sloppy).
+/// (sloppy). `f2` returns undefined after it, so no code reads the value of its store.
 fn site_function(i: usize, store: bool) -> FunctionCode {
     let mut m = meta(&format!("f{i}"), 2, 0, 0, 0);
     m.flags = FunctionFlags::SIMPLE_PARAMETERS;
@@ -309,6 +309,9 @@ fn site_function(i: usize, store: bool) -> FunctionCode {
         b.ldar(x).set_named_property(a, k, s);
     } else {
         b.get_named_property(a, k, s);
+    }
+    if i == 2 {
+        b.lda_undefined();
     }
     b.return_();
     b.finish().unwrap()
@@ -947,28 +950,36 @@ fn body(name: &str) -> FunctionCode {
     b.finish().unwrap()
 }
 
-/// `f0`: `return a.x`, `f1`: `a.x = b`, and [`BODIES`]. All closures are made in one block context,
+/// The sites of [`getters_t`].
+const SITES: [&str; 3] = ["f0", "f1", "f2"];
+
+/// `f0`: `return a.x`, `f1`: `return a.x = b`, `f2`: `a.x = b`, and [`BODIES`]. All closures are made in one block context,
 /// whose slot 0 is the private name of `keyed` ([`private_name`] puts it there).
 fn getters_t(c: IsolateConfig, exec: ExecOptions) -> T {
+    let mut iso = Isolate::new_with(c, exec).unwrap();
+    iso.with_cx_checkpoint(|cx| cx.run_script(getters_unit(), "getters.js").map(|_| ()))
+        .unwrap();
+    T { iso }
+}
+
+/// The script of [`getters_t`].
+fn getters_unit() -> ep9_bytecode::VerifiedUnit {
     let mut s = Asm::script(0);
     let ctx = s.b.new_register();
     let scope = s.b.scope_constant(ScopeId(0));
     s.b.create_block_context(scope).push_context(ctx);
-    let names = ["f0", "f1"].iter().chain(&BODIES);
+    let names = SITES.iter().chain(&BODIES);
     for (i, name) in names.enumerate() {
         let k = s.b.function_constant(FunctionId(i as u32 + 1));
         s.b.create_closure(k, s.closure, 0);
         s.sta_global(name);
     }
     s.b.pop_context(ctx).lda_undefined().return_();
-    let mut fns = vec![s.finish(), site_function(0, false), site_function(1, true)];
+    let mut fns = vec![s.finish()];
+    fns.extend((0..SITES.len()).map(|i| site_function(i, i > 0)));
     fns.extend(BODIES.iter().map(|name| body(name)));
     let scopes = vec![(ScopeKind::Block, None, vec![("#p", VariableMode::Const)])];
-    let program = unit_with_scopes("", scopes, fns);
-    let mut iso = Isolate::new_with(c, exec).unwrap();
-    iso.with_cx_checkpoint(|cx| cx.run_script(program, "getters.js").map(|_| ()))
-        .unwrap();
-    T { iso }
+    unit_with_scopes("", scopes, fns)
 }
 
 /// A new private name in slot 0 of the context of the function `keyed`. GC point.
@@ -979,13 +990,19 @@ fn private_name(t: &T, keyed: u64) -> u64 {
     p
 }
 
-/// The getters that `accessor::direct_read` answered, and the accessors that ran through
-/// `call::call_accessor`'s own frame, since the last call.
+/// The getters that `accessor::direct_read` answered, and the accessors with a frame that needs no
+/// general call, since the last call: one in the loop of the site (`slow::access`), or one of
+/// `call::call_accessor` (a call from Rust).
 fn direct_and_short() -> (u32, u32) {
     (
         accessor::DIRECT_READS.with(|c| c.replace(0)),
-        call::SHORT_CALLS.with(|c| c.replace(0)),
+        call::SHORT_CALLS.with(|c| c.replace(0)) + pushed(),
     )
+}
+
+/// The accessor frames that a site pushed in its own loop (`slow::access`) since the last call.
+fn pushed() -> u32 {
+    crate::interp::slow::access::PUSHED.with(|c| c.replace(0))
 }
 
 /// Runs `test` with and without type feedback, under every dispatch expansion, with and without GC
@@ -1146,5 +1163,160 @@ fn the_front_of_a_named_load_reads_the_case() {
         assert_eq!(ask(&t, below), "miss");
         assert_eq!(t.ok(0, below, UNDEFINED), UNDEFINED);
         black_box([own_getter, dictionary, below, wrapper, data, text]);
+    });
+}
+
+// ---- the frame of an accessor in the loop of its site (`interp/slow/access.rs`) -----------------
+
+/// Which accessors get a frame of the loop of their site, and that every other way gives the same
+/// result: the first calls of a function (up to the one that makes its vector), the last budget unit, a
+/// full VM stack, a function of another realm.
+#[test]
+fn an_accessor_runs_in_a_frame_of_the_loop_of_its_site() {
+    each_mode(|mut t, stress| {
+        if stress {
+            // Each collection empties the stub cache; `accessor-frames.js` of ep9_cli has GC stress.
+            return;
+        }
+        let [plain, setter] =
+            [BODIES[2], BODIES[3]].map(|n| t.iso.global_raw(n).unwrap().to_bits());
+        let op = object_prototype(t.rt());
+        let make = |t: &T, get: u64| {
+            let o = object_with(t.rt(), op, &[]);
+            define_accessor(t.rt(), o, "x", get, setter);
+            o
+        };
+        // One shape, so one case of a site serves both.
+        let (first, o) = (make(&t, setter), make(&t, plain));
+        let kept = t.keep_all(&[first, o]);
+        for _ in 0..2 {
+            assert_eq!(t.ok(0, first, UNDEFINED), UNDEFINED);
+            assert_eq!(
+                t.ok(1, first, int(1)),
+                int(1),
+                "the value of a store is the stored one"
+            );
+            assert_eq!(t.ok(2, first, int(1)), UNDEFINED);
+        }
+        direct_and_short();
+        // The function of the getter has no vector: call 5 makes it.
+        t.iso.cx.feedback_threshold = 5;
+        let pushes = (0..7).map(|_| {
+            assert_eq!(t.ok(0, o, UNDEFINED), o);
+            pushed()
+        });
+        assert_eq!(pushes.collect::<Vec<_>>(), [1, 1, 1, 1, 0, 1, 1]);
+        assert!(feedback::vector(object::function_info(plain)).is_some());
+        // The call of the site takes 1 unit. The last unit goes to the call from Rust.
+        for (budget, want) in [(1, 0), (2, 0), (3, 1), (10, 1)] {
+            t.iso.cx.budget = budget;
+            assert_eq!(t.ok(0, o, UNDEFINED), o);
+            assert_eq!(pushed(), want, "a load with {budget} units");
+            t.iso.cx.budget = budget;
+            assert_eq!(t.ok(2, o, int(9)), UNDEFINED);
+            assert_eq!(pushed(), want, "a store with {budget} units");
+            // The next instruction reads the value of the store: the call from Rust.
+            t.iso.cx.budget = budget;
+            assert_eq!(t.ok(1, o, int(9)), int(9));
+            assert_eq!(pushed(), 0, "the value of a store with {budget} units");
+        }
+        // Every size of the stack: the frame fits, or the RangeError comes.
+        let (limit, base) = (t.iso.cx.stack_limit, t.iso.rt.stack().base());
+        for (site, value) in [(0, o), (2, UNDEFINED)] {
+            let mut fits = 0;
+            for room in 0..64 {
+                t.iso.cx.stack_limit = base.wrapping_add(room);
+                t.iso.cx.budget = 100;
+                match t.call(site, o, int(3)) {
+                    Ok(v) => {
+                        assert_eq!((v, pushed()), (value, 1));
+                        fits += 1;
+                    }
+                    Err(e) => {
+                        assert_eq!(e.constructor.as_deref(), Some("RangeError"));
+                        assert_eq!((pushed(), fits), (0, 0), "room {room}");
+                    }
+                }
+            }
+            assert!(0 < fits && fits < 64, "both ways ran: {fits}");
+        }
+        t.iso.cx.stack_limit = limit;
+        // A function of another realm.
+        let other = t.iso.with_cx_checkpoint(|cx| {
+            let g = cx.create_realm()?;
+            let f = cx.with_realm(g, |cx| {
+                Ok(cx.new_builtin_closure(get_two, "f", 0, Local::undefined()))
+            })?;
+            Ok(object::function_realm(f.bits()))
+        });
+        let (own, other) = (object::function_realm(plain), other.unwrap());
+        assert_ne!(own, other);
+        for (realm, want) in [(other, 0), (own, 1)] {
+            object::wr(&t.rt().heap, object::cell(plain), object::fun::REALM, realm);
+            pushed();
+            assert_eq!(t.ok(0, o, UNDEFINED), o);
+            assert_eq!(pushed(), want);
+        }
+        t.release_all(kept);
+    });
+}
+
+/// The closures and the context of a script that runs once are made in the handlers
+/// (`closure_site.rs`), with no feedback vector.
+#[test]
+fn closures_and_contexts_are_made_in_the_handler() {
+    each(|mut c| {
+        c.feedback_threshold = 100;
+        crate::interp::slow::CLOSURES_DIRECT.with(|n| n.set(0));
+        crate::closure_site::CONTEXTS.with(|n| n.set(0));
+        let t = getters_t(c, ExecOptions::jitless());
+        let made = (
+            crate::interp::slow::CLOSURES_DIRECT.with(Cell::get),
+            crate::closure_site::CONTEXTS.with(Cell::get),
+        );
+        assert_eq!(made, ((SITES.len() + BODIES.len()) as u32, 1));
+        let f = |n: &str| t.iso.global_raw(n).unwrap().to_bits();
+        let scope = object::function_context(f("f0"));
+        for (i, name) in SITES.iter().chain(&BODIES).enumerate() {
+            let f = f(name);
+            assert_eq!(object::function_context(f), scope, "one block context");
+            assert_eq!(object::function_info(f).function_id, i as u32 + 1);
+            assert_eq!(object::function_realm(f), t.iso.cx.realm);
+            let own = |key: &str| own(t.rt(), f, key);
+            assert_eq!(own("name"), Some(key(t.rt(), name)));
+            let length = object::function_info(f).length;
+            assert_eq!(own("length"), Some(int(length as i32)));
+        }
+    });
+}
+
+/// The kept shape of a function belongs to one realm: the closures of each realm have the prototype of
+/// their own realm, when two realms run the same code in turn.
+#[test]
+fn a_closure_has_the_function_prototype_of_its_realm() {
+    each(|c| {
+        let mut t = getters_t(c, ExecOptions::jitless());
+        let made = t.iso.with_cx_checkpoint(|cx| {
+            let g2 = cx.create_realm()?;
+            let mut protos = Vec::new();
+            for turn in 0..4 {
+                let g = if turn % 2 == 0 { g2 } else { cx.global() };
+                let (f, want) = cx.with_realm(g, |cx| {
+                    cx.run_script(getters_unit(), "again.js")?;
+                    let f = cx.get(g, "f0")?;
+                    let want = cx
+                        .inner()
+                        .rt()
+                        .root(crate::runtime::Root::FunctionPrototype);
+                    Ok((object::proto_of(f.bits()), want))
+                })?;
+                assert_eq!(f, want, "turn {turn}");
+                protos.push(f);
+            }
+            Ok(protos)
+        });
+        let made = made.unwrap();
+        assert_eq!((made[0], made[1]), (made[2], made[3]));
+        assert_ne!(made[0], made[1]);
     });
 }

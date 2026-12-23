@@ -841,7 +841,7 @@ macro_rules! cold_handler {
                 };
                 // SAFETY: as in the fast handler.
                 let mut st = unsafe { St::new(cx, pc, fp, acc, pc.add(len)) };
-                let next = match $crate::interp::ops::$name::cold(&mut st, $($oname),*) {
+                let next = match $crate::interp::ops::cold_of_t0!($name, st; $($oname),*) {
                     Done::Next => st.next,
                     Done::Jump(t) => t,
                 };
@@ -1174,7 +1174,10 @@ macro_rules! expand_match {
                                 Flow::Cold => {
                                     let (f, a) = (st.fp, st.acc);
                                     // SAFETY: the cold function takes the same state as this arm.
-                                    acc = unsafe { cold::$name(&mut *cx, pc, f, a) };
+                                    acc = unsafe {
+                                        $crate::interp::ops::if_access!($name { cold_t0::$name } else { cold::$name })
+                                            (&mut *cx, pc, f, a)
+                                    };
                                     fp = cx.out_fp;
                                     pc = cx.out_pc;
                                 }
@@ -1231,6 +1234,38 @@ macro_rules! expand_match {
                         // SAFETY: as in the arm.
                         let mut st = unsafe { St::new(&mut *cx, pc, fp, acc, pc.add(len)) };
                         let next = match $crate::interp::ops::$name::cold(&mut st, $($oname),*) {
+                            Done::Next => st.next,
+                            Done::Jump(t) => t,
+                        };
+                        let (f, a) = (st.fp, st.acc);
+                        cx.out_fp = f;
+                        cx.out_pc = next;
+                        a
+                    }
+                } else {});
+            )*
+        }
+
+        /// The cold functions of the loop itself where they are not those of a step
+        /// (`ops::cold_of_t0`): they may leave the frame of an accessor.
+        pub(crate) mod cold_t0 {
+            #[allow(unused_imports)]
+            use super::*;
+            $(
+                $crate::interp::ops::if_access!($name {
+                    /// # Safety
+                    /// As for the arm of `run` with the same opcode.
+                    #[cold]
+                    #[inline(never)]
+                    #[allow(non_snake_case)]
+                    pub(crate) unsafe fn $name(cx: &mut Cx, pc: *const u8, fp: *mut u64, acc: u64) -> u64 {
+                        // SAFETY: as in the arm.
+                        let (len, ($($oname,)*)) = unsafe {
+                            $crate::interp::dsl::decode!($crate::interp::dsl::S1, pc; $($oname: $okind),*)
+                        };
+                        // SAFETY: as in the arm.
+                        let mut st = unsafe { St::new(&mut *cx, pc, fp, acc, pc.add(len)) };
+                        let next = match $crate::interp::ops::cold_of_t0!($name, st; $($oname),*) {
                             Done::Next => st.next,
                             Done::Jump(t) => t,
                         };

@@ -1,6 +1,6 @@
-//! The front of a named store that its fast body leaves to the runtime (`slow::set_named_miss`), as
-//! [`super::front`] is for a named load: what the case of the slot says, read before anything is
-//! saved.
+//! The front of a named store that its fast body leaves to the runtime (the cold body of the handler,
+//! `ops::access_store`, and `slow::set_named_miss`), as [`super::front`] is for a named load: what the
+//! case of the slot says, read before anything is saved.
 //!
 //! ```text
 //!  slot of `o.name = v` ─► case of the shape of `o`
