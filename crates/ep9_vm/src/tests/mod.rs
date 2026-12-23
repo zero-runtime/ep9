@@ -442,3 +442,5 @@ mod lookup_cache;
 mod regexp_rx2;
 // The budget GC at an interrupt poll (`interp/stack_clear.rs`). At the file end.
 mod gc_at_poll;
+// The `Star` that the dispatch before it runs on x86-64 (star_ahead.rs). At the file end.
+mod star_ahead;
