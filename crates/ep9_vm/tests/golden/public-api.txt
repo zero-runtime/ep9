@@ -520,6 +520,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_note_made(&mut self, impl core::conve
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_note_match(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s, JsString>>, &MatchRecord)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_push_spliced(&mut self, &mut JsonText, impl core::convert::Into<Local<'s, JsString>>, usize, &[(u32, u32)], &[Local<'s, JsString>]) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_push_units(&mut self, impl core::convert::Into<Local<'s, JsString>>, usize, usize, &mut alloc::vec::Vec<u16>)
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_replace_direct(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, &'static RegExpIds) -> core::option::Option<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_set_last_index(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_set_legacy_input(&mut self, impl core::convert::Into<Local<'s, JsString>>)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_split_keep(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s, JsString>>, impl core::convert::Into<Local<'s>>, bool)
@@ -1733,6 +1734,8 @@ ep9_vm::internals::leaf::OBJECT_HAS_OWN_PROPERTY :: const OBJECT_HAS_OWN_PROPERT
 ep9_vm::internals::leaf::PROMISE_CATCH :: const PROMISE_CATCH: Leaf
 ep9_vm::internals::leaf::PROMISE_RESOLVE :: const PROMISE_RESOLVE: Leaf
 ep9_vm::internals::leaf::PROMISE_THEN :: const PROMISE_THEN: Leaf
+ep9_vm::internals::leaf::REGEXP_EXEC :: const REGEXP_EXEC: Leaf
+ep9_vm::internals::leaf::REGEXP_TEST :: const REGEXP_TEST: Leaf
 ep9_vm::internals::leaf::SET_ADD :: const SET_ADD: Leaf
 ep9_vm::internals::leaf::SET_CLEAR :: const SET_CLEAR: Leaf
 ep9_vm::internals::leaf::SET_DELETE :: const SET_DELETE: Leaf
@@ -1744,6 +1747,10 @@ ep9_vm::internals::leaf::STRING :: const STRING: Leaf
 ep9_vm::internals::leaf::STRING_CHAR_AT :: const STRING_CHAR_AT: Leaf
 ep9_vm::internals::leaf::STRING_CODE_POINT_AT :: const STRING_CODE_POINT_AT: Leaf
 ep9_vm::internals::leaf::STRING_FROM_CHAR_CODE :: const STRING_FROM_CHAR_CODE: Leaf
+ep9_vm::internals::leaf::STRING_MATCH :: const STRING_MATCH: Leaf
+ep9_vm::internals::leaf::STRING_REPLACE :: const STRING_REPLACE: Leaf
+ep9_vm::internals::leaf::STRING_SEARCH :: const STRING_SEARCH: Leaf
+ep9_vm::internals::leaf::STRING_SPLIT :: const STRING_SPLIT: Leaf
 ep9_vm::internals::leaf::STRING_TO_LOWER_CASE :: const STRING_TO_LOWER_CASE: Leaf
 ep9_vm::internals::leaf::STRING_TO_UPPER_CASE :: const STRING_TO_UPPER_CASE: Leaf
 ep9_vm::internals::leaf::WEAK_MAP_DELETE :: const WEAK_MAP_DELETE: Leaf

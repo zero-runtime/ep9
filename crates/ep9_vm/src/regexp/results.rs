@@ -274,7 +274,7 @@ fn register(rt: &Runtime) {
 
 /// The shape of a new Array with string elements in the current realm. `None` if it is no fast
 /// shape. GC point.
-fn array_shape(rt: &Runtime) -> Option<u64> {
+pub(super) fn array_shape(rt: &Runtime) -> Option<u64> {
     let proto = rt.root(crate::runtime::Root::ArrayPrototype);
     let (p, s) = rt.regexp_programs.inner.borrow().results.array;
     if s != 0 && p == proto {
@@ -306,7 +306,7 @@ fn new_elements(rt: &Runtime, n: usize, value: impl Fn(usize) -> u64) -> u64 {
 /// A new Array with the ELEMENTS cell `e` of `n` strings and the shape `s` ([`array_shape`]). GC
 /// point: `e` and `s` live in this frame.
 #[inline]
-fn new_array(rt: &Runtime, s: u64, e: u64, n: usize) -> u64 {
+pub(super) fn new_array(rt: &Runtime, s: u64, e: u64, n: usize) -> u64 {
     let a = object::alloc_from_shape(rt, kinds::ARRAY, s);
     let put = InitStores::new();
     put.init(a, object::arr::LENGTH, int32_bits(n as i32));
@@ -395,7 +395,13 @@ fn make_atoms(rt: &Runtime, list: u64, n: usize) {
 /// that a look costs. Not a GC point.
 #[inline]
 fn may_have(rt: &Runtime, s: u64) -> bool {
-    rt.regexp_programs.inner.borrow().results.subjects & subject_bit(s) != 0
+    may_have_in(&rt.regexp_programs.inner.borrow().results, s)
+}
+
+/// [`may_have`] of a table that the caller borrowed.
+#[inline(always)]
+pub(super) fn may_have_in(r: &Results, s: u64) -> bool {
+    r.subjects & subject_bit(s) != 0
 }
 
 // ---- replace --------------------------------------------------------------------------------------

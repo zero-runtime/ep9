@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! Text --finalize--> bytes --Arena::install--> address --register unwind data--> Code
-//! Code::run:  registers = -1, one poll, the record -> the code -> an Outcome, or None (RETRY)
+//! Code::run:  registers = -1, the record -> the code -> an Outcome, or None (RETRY)
 //! host:       what the code asks for while it runs (a poll, more stack, a vector scan, ..)
 //! drop:       the unwind data goes first, then the block is free
 //! ```
@@ -149,8 +149,9 @@ impl Code {
         Ok((code, checks))
     }
 
-    /// Runs the code on `subject` from `start`. `None`: the interpreter must run this exec. `ops`
-    /// is the program that the code was made of.
+    /// Runs the code on `subject` from `start`, and after a match from where `each` says
+    /// ([`native::Seat::exec`]). `None`: the interpreter must run the last exec. `ops` is the program
+    /// that the code was made of.
     #[allow(clippy::too_many_arguments)]
     #[inline(always)]
     pub(crate) fn run(
@@ -162,36 +163,15 @@ impl Code {
         stack: &mut Vec<i32>,
         limits: Limits,
         poll: &mut dyn FnMut() -> bool,
+        each: &mut impl FnMut(&mut Vec<i32>) -> Option<usize>,
     ) -> Option<Outcome> {
         let length = subject.len();
-        assert!(
-            start <= length && length < i32::MAX as usize,
-            "a start in the subject"
-        );
-        // The unit before the start, '\n' at 0 (as the interpreter).
-        let (units, unit, one_byte) = match subject {
-            Subject::Latin1(s) => {
-                let unit = start.checked_sub(1).map_or(b'\n', |i| s[i]);
-                (s.as_ptr(), u32::from(unit), true)
-            }
-            Subject::Utf16(s) => {
-                let unit = start.checked_sub(1).map_or(u16::from(b'\n'), |i| s[i]);
-                (s.as_ptr().cast::<u8>(), u32::from(unit), false)
-            }
+        assert!(length < i32::MAX as usize, "a short subject");
+        let (units, one_byte) = match subject {
+            Subject::Latin1(s) => (s.as_ptr(), true),
+            Subject::Utf16(s) => (s.as_ptr().cast::<u8>(), false),
         };
         assert_eq!(one_byte, self.one_byte, "the code is for this unit type");
-        // Most patterns have few registers: a store of a fixed size, with no call.
-        const FEW: usize = 16;
-        registers.clear();
-        if self.registers <= FEW {
-            registers.extend_from_slice(&[-1; FEW]);
-            registers.truncate(self.registers);
-        } else {
-            unset_many(registers, self.registers);
-        }
-        if poll() {
-            return Some(Outcome::Interrupted);
-        }
         if stack.is_empty() {
             first_stack(stack);
         }
@@ -210,16 +190,16 @@ impl Code {
         let base = state.stack.as_mut_ptr();
         let mut call = Call {
             subject: units,
-            registers: registers.as_mut_ptr(),
+            registers: core::ptr::null_mut(),
             stack: base,
             room: base.wrapping_add(room),
             stack_base: base,
             words: WORDS.as_ptr(),
             high: (self.entry & HIGH) as u64,
             resume: 0,
-            position: start as u32,
+            position: 0,
             length: length as u32,
-            unit,
+            unit: 0,
             ticks: TICKS,
             host,
             state: (&raw mut state).cast(),
@@ -229,13 +209,37 @@ impl Code {
         // the registers that the C ABI asks for (the prologue and the epilogue of the backend).
         let code: unsafe extern "C" fn(*mut Call) -> u32 =
             unsafe { core::mem::transmute(self.entry as *const ()) };
-        // SAFETY: what the code reads and writes is alive and long enough until it returns:
-        // `length` units of `subject`, `self.registers` registers, the stack up to `entries` (it
-        // asks `host` for more), the record. Each read of the subject is proven or checked, and
-        // each register number is below the count (`crate::lower`). `ops` is the program of the
-        // code, so an index that it gives to `host` is one of `ops`; a wrong one would panic there.
-        let end = unsafe { code(&raw mut call) };
-        debug_assert_ne!(end, FALSE_FACT, "a fact about the position does not hold");
+        let mut start = start;
+        let end = loop {
+            assert!(start <= length, "a start in the subject");
+            // The unit before the start, '\n' at 0 (as the interpreter).
+            call.unit = match subject {
+                Subject::Latin1(s) => u32::from(start.checked_sub(1).map_or(b'\n', |i| s[i])),
+                Subject::Utf16(s) => {
+                    u32::from(start.checked_sub(1).map_or(u16::from(b'\n'), |i| s[i]))
+                }
+            };
+            call.position = start as u32;
+            unset(registers, self.registers);
+            call.registers = registers.as_mut_ptr();
+            // SAFETY: what the code reads and writes is alive and long enough until it returns:
+            // `length` units of `subject`, `self.registers` registers, the stack up to `entries` (it
+            // asks `host` for more), the record. Each read of the subject is proven or checked, and
+            // each register number is below the count (`crate::lower`). `ops` is the program of the
+            // code, so an index that it gives to `host` is one of `ops`; a wrong one would panic
+            // there.
+            let end = unsafe { code(&raw mut call) };
+            debug_assert_ne!(end, FALSE_FACT, "a fact about the position does not hold");
+            if end != MATCH {
+                break end;
+            }
+            let Some(next) = each(registers) else {
+                break end;
+            };
+            start = next;
+            call.stack = call.stack_base;
+            call.ticks = TICKS;
+        };
         if state.stack.capacity() * size_of::<i32>() > KEEP_BYTES {
             drop_stack(state.stack);
         }
@@ -245,6 +249,20 @@ impl Code {
             INTERRUPTED => Some(Outcome::Interrupted),
             _ => None,
         }
+    }
+}
+
+/// The registers of a new exec: `count` words with no value.
+#[inline(always)]
+fn unset(registers: &mut Vec<i32>, count: usize) {
+    // Most patterns have few registers: a store of a fixed size, with no call.
+    const FEW: usize = 16;
+    registers.clear();
+    if count <= FEW {
+        registers.extend_from_slice(&[-1; FEW]);
+        registers.truncate(count);
+    } else {
+        unset_many(registers, count);
     }
 }
 

@@ -126,7 +126,7 @@ pub use error::{Error, ParseError};
 pub use flags::Flags;
 pub use interpreter::{Limits, Outcome};
 pub use parser::{MAX_CAPTURES, MAX_NESTING, Pattern, Unit};
-pub use regex::{Regex, Scratch, Subject};
+pub use regex::{Made, Regex, Scratch, Subject};
 pub use sets::{ClassSet, StringSet, class_ranges, class_set, property_members};
 pub use simd::simd_report;
 pub use special_case::{

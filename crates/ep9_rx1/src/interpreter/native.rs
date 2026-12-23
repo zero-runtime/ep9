@@ -3,7 +3,7 @@
 //! fused loops, the same stack entries, the same registers.
 //!
 //! ```text
-//! Regex::exec_registers_with(seat)                       (exec_registers has no seat: T0)
+//! Regex::exec_registers_with(seat), Made::exec_each(seat)   (T0 has no seat)
 //!   text search | build of the form | quick check          as with no seat
 //!   seat.exec(steps, subject, start, ..) -> Some(outcome)   the machine code ran
 //!                                        -> None            the interpreter runs this exec
@@ -26,9 +26,15 @@ pub use super::decode::{Case, Masked, Masked3, Op, Ops, Scan, Step, To, Until};
 /// Another way to run the steps of a program: `None` when the interpreter must run this exec
 /// from the start.
 pub trait Seat {
-    /// Runs `ops` on `subject` from `start`, which is in the subject. As the interpreter: `poll`
-    /// is called at least once, and on a match `registers` holds the capture registers first.
+    /// Runs `ops` on `subject` from `start`, which is in the subject. As the interpreter: the caller
+    /// polled just now, `poll` is for the loops, and on a match `registers` holds the capture registers first.
     /// `stack` is memory that the seat may use, kept from one exec to the next.
+    ///
+    /// After a match `each` gets `registers`, and says where the next exec of the same subject
+    /// starts, or `None` to stop with the match (`Made::exec_each`). It can put another buffer in
+    /// `registers`. So a `None` of this function is about the last exec only: the one at the start,
+    /// or the one that `each` asked for last.
+    #[allow(clippy::too_many_arguments)]
     fn exec(
         &self,
         ops: &Ops,
@@ -37,7 +43,28 @@ pub trait Seat {
         registers: &mut Vec<i32>,
         stack: &mut Vec<i32>,
         poll: &mut dyn FnMut() -> bool,
+        each: &mut impl FnMut(&mut Vec<i32>) -> Option<usize>,
     ) -> Option<Outcome>;
+}
+
+/// No seat: the interpreter runs each exec.
+#[derive(Clone, Copy, Debug)]
+pub enum NoSeat {}
+
+impl Seat for NoSeat {
+    #[inline(always)]
+    fn exec(
+        &self,
+        _: &Ops,
+        _: Subject<'_>,
+        _: usize,
+        _: &mut Vec<i32>,
+        _: &mut Vec<i32>,
+        _: &mut dyn FnMut() -> bool,
+        _: &mut impl FnMut(&mut Vec<i32>) -> Option<usize>,
+    ) -> Option<Outcome> {
+        match *self {}
+    }
 }
 
 impl Ops {
@@ -76,7 +103,7 @@ macro_rules! on_units {
     };
 }
 
-/// The interpreter on these steps, for a test that compares: `registers` has all registers of the
+/// The interpreter on these steps, for a test that compares (no poll at the entry): `registers` has all registers of the
 /// program after a match, not only those of the captures.
 ///
 /// # Panics

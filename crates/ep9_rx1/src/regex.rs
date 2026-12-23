@@ -38,7 +38,7 @@ use crate::compiler::{
 use crate::error::Error;
 use crate::flags::Flags;
 use crate::interpreter::decode::{Ops, decode};
-use crate::interpreter::native::Seat;
+use crate::interpreter::native::{NoSeat, Seat};
 use crate::interpreter::{self, BacktrackStack, Limits, Outcome};
 use crate::parser::Pattern;
 
@@ -220,6 +220,9 @@ impl Regex {
         shortcuts: bool,
     ) -> Outcome {
         out.clear();
+        if poll() {
+            return Outcome::Interrupted;
+        }
         let mut registers = std::mem::take(&mut scratch.registers);
         let outcome = self.run(subject, start, &mut registers, scratch, poll, shortcuts);
         if outcome == Outcome::Match {
@@ -238,7 +241,7 @@ impl Regex {
     /// [`Regex::exec`] with the spans left in the registers of the interpreter: on
     /// [`Outcome::Match`], `registers` holds 2 words per group, the start and the end (a
     /// negative word: the group took no part), and nothing after them. On any other outcome
-    /// `registers` is unspecified.
+    /// `registers` is unspecified. `poll` is not called at the entry: the caller polled.
     ///
     /// # Panics
     ///
@@ -252,19 +255,11 @@ impl Regex {
         scratch: &mut Scratch,
         poll: &mut dyn FnMut() -> bool,
     ) -> Outcome {
-        // Most execs find their code made, and many of them end at the quick check.
-        if self.atom.is_none()
-            && start <= subject.len()
-            && subject.len() < i32::MAX as usize
-            && let Some(Ok(built)) = self.code[subject.form()].get()
-        {
-            return self.run_built(built, subject, start, registers, scratch, poll, true);
-        }
-        self.run(subject, start, registers, scratch, poll, true)
+        self.exec_registers_with(subject, start, registers, scratch, None::<&NoSeat>, poll)
     }
 
-    /// [`Regex::exec_registers`], with `seat` asked first: it runs the exec or not. (Not asked for a
-    /// text search, and not when the quick check ends the exec.)
+    /// [`Regex::exec_registers`], with `seat` asked first, if there is one: it runs the exec or not.
+    /// (Not asked for a text search, and not when the quick check ends the exec.)
     ///
     /// # Panics
     ///
@@ -276,50 +271,45 @@ impl Regex {
         start: usize,
         registers: &mut Vec<i32>,
         scratch: &mut Scratch,
-        seat: &S,
+        seat: Option<&S>,
         poll: &mut dyn FnMut() -> bool,
     ) -> Outcome {
-        if self.atom.is_none()
-            && start <= subject.len()
+        // Most execs find their code made, and many of them end at the quick check.
+        if start <= subject.len()
             && subject.len() < i32::MAX as usize
-            && let Some(built) = self.built(subject)
+            && let Some(made) = self.made(subject).or_else(|| self.make(subject))
         {
-            if let Subject::Latin1(units) = subject
-                && rejects(&built.filters, units, start)
-            {
-                return if poll() {
-                    Outcome::Interrupted
-                } else {
-                    Outcome::NoMatch
-                };
+            if made.rejects(subject, start) {
+                return Outcome::NoMatch;
             }
-            let stack = &mut scratch.native;
-            let done = seat.exec(&built.ops, subject, start, registers, stack, poll);
-            if let Some(outcome) = done {
-                registers.truncate(2 * (self.capture_count() + 1));
-                return outcome;
-            }
+            return made.exec(subject, start, registers, scratch, seat, poll);
         }
-        // Not `exec_registers`: it is inline in the one caller that has no seat, and stays so.
         self.run(subject, start, registers, scratch, poll, true)
     }
 
-    /// The code for the form of `subject`, made now if need be; `None` if it is too large.
+    /// [`Regex::made`] after the code is made; `None` if it is too large.
+    #[cold]
+    #[inline(never)]
+    fn make(&self, subject: Subject<'_>) -> Option<Made<'_>> {
+        let code = &self.code[subject.form()];
+        let _ = code.get_or_init(|| self.build(subject));
+        self.made(subject)
+    }
+
+    /// What runs on a subject of this form with nothing to make first: so it does not recurse. `None`:
+    /// the first exec of the form must make the code ([`Regex::exec_registers`]).
     #[inline(always)]
-    fn built(&self, subject: Subject<'_>) -> Option<&Built> {
-        #[cold]
-        #[inline(never)]
-        fn make<'a>(regex: &'a Regex, subject: Subject<'_>) -> Option<&'a Built> {
-            let code = &regex.code[subject.form()];
-            code.get_or_init(|| regex.build(subject)).as_ref().ok()
-        }
-        match self.code[subject.form()].get() {
-            Some(Ok(built)) => Some(built),
-            _ => make(self, subject),
+    #[must_use]
+    pub fn made(&self, subject: Subject<'_>) -> Option<Made<'_>> {
+        match (self.code[subject.form()].get(), &self.atom) {
+            (_, Some(atom)) => Some(Made(Kind::Text(atom))),
+            (Some(Ok(built)), None) => Some(Made(Kind::Code(self, built))),
+            _ => None,
         }
     }
 
-    /// [`Regex::exec`] in general: plain text, an exec that makes the code, a start past the end.
+    /// The exec in general, with no poll at the entry: a start past the end, code that is too large,
+    /// and the tests' exec with no shortcuts.
     #[inline(never)]
     fn run(
         &self,
@@ -334,81 +324,23 @@ impl Regex {
             subject.len() < i32::MAX as usize,
             "a subject shorter than i32::MAX units"
         );
-        if let Some(atom) = &self.atom
-            && shortcuts
-            && start <= subject.len()
-        {
-            return match subject {
-                Subject::Latin1(units) => atom.exec_u8(units, start, registers, poll),
-                Subject::Utf16(units) => atom.exec_u16(units, start, registers, poll),
-            };
+        if start > subject.len() {
+            return Outcome::NoMatch;
         }
-        // An exec that ends before the interpreter still polls once (the Backend contract).
-        let mut early = |outcome| {
-            if poll() {
-                Outcome::Interrupted
-            } else {
-                outcome
+        let made = if let Some(atom) = &self.atom
+            && shortcuts
+        {
+            Made(Kind::Text(atom))
+        } else {
+            match self.code[subject.form()].get_or_init(|| self.build(subject)) {
+                Ok(built) => Made(Kind::Code(self, built)),
+                Err(_) => return Outcome::TooLarge,
             }
         };
-        if start > subject.len() {
-            return early(Outcome::NoMatch);
+        if shortcuts && made.rejects(subject, start) {
+            return Outcome::NoMatch;
         }
-        match self.code[subject.form()].get_or_init(|| self.build(subject)) {
-            Ok(built) => self.run_built(built, subject, start, registers, scratch, poll, shortcuts),
-            Err(_) => early(Outcome::TooLarge),
-        }
-    }
-
-    /// An exec of made code, from a `start` that is in the subject.
-    #[allow(clippy::too_many_arguments)]
-    #[inline]
-    fn run_built(
-        &self,
-        built: &Built,
-        subject: Subject<'_>,
-        start: usize,
-        registers: &mut Vec<i32>,
-        scratch: &mut Scratch,
-        poll: &mut dyn FnMut() -> bool,
-        shortcuts: bool,
-    ) -> Outcome {
-        if let Subject::Latin1(units) = subject
-            && shortcuts
-            && quick_check_rejects(&built.filters, units, start)
-        {
-            // An exec that ends before the interpreter still polls once (the Backend contract).
-            return if poll() {
-                Outcome::Interrupted
-            } else {
-                Outcome::NoMatch
-            };
-        }
-        let stack = &mut scratch.stack;
-        let outcome = match subject {
-            Subject::Latin1(units) => interpreter::run_ops(
-                &built.ops,
-                units,
-                start,
-                registers,
-                stack,
-                Limits::default(),
-                poll,
-            ),
-            Subject::Utf16(units) => interpreter::run_ops(
-                &built.ops,
-                units,
-                start,
-                registers,
-                stack,
-                Limits::default(),
-                poll,
-            ),
-        };
-        stack.trim();
-        // V8 CopyToOutputRegisters: the first 2 * (captures + 1) registers.
-        registers.truncate(2 * (self.capture_count() + 1));
-        outcome
+        made.exec(subject, start, registers, scratch, None::<&NoSeat>, poll)
     }
 
     /// The code of `subject`'s form (V8 `RegExpImpl::Compile` with the subject as the
@@ -446,20 +378,128 @@ impl Regex {
     }
 }
 
+/// A pattern that is ready for subjects of one form ([`Regex::made`]). Each `start` is in the
+/// subject, and the subject has the form that the caller asked for.
+#[derive(Clone, Copy, Debug)]
+pub struct Made<'a>(Kind<'a>);
+
+#[derive(Clone, Copy, Debug)]
+enum Kind<'a> {
+    /// Made code.
+    Code(&'a Regex, &'a Built),
+    /// Plain text: a text search.
+    Text(&'a Atom),
+}
+
+impl Made<'_> {
+    /// Whether no match can start at `start` for a pattern that matches there or nowhere: a look at
+    /// the first units. False says nothing.
+    #[inline(always)]
+    #[must_use]
+    pub fn rejects(self, subject: Subject<'_>, start: usize) -> bool {
+        match (self.0, subject) {
+            (Kind::Code(_, built), Subject::Latin1(units)) => {
+                quick_check_rejects(&built.filters, units, start)
+            }
+            _ => false,
+        }
+    }
+
+    /// The matches from `start` on, one after the other: `each` gets the registers of a match, as
+    /// [`Regex::exec_registers`] leaves them, and says where the next exec starts, in the subject, or
+    /// `None` to stop. The answer is how the last exec ended: a match only if `each` stopped. `each`
+    /// can put another buffer in `registers`. `seat` is asked first, if there is one. As with
+    /// [`Regex::exec_registers`], the caller polled.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one exec, its buffers and its two callbacks: a struct would be made for each call"
+    )]
+    #[inline(always)]
+    pub fn exec_each<S: Seat>(
+        self,
+        subject: Subject<'_>,
+        start: usize,
+        registers: &mut Vec<i32>,
+        scratch: &mut Scratch,
+        seat: Option<&S>,
+        poll: &mut dyn FnMut() -> bool,
+        mut each: impl FnMut(&mut Vec<i32>) -> Option<usize>,
+    ) -> Outcome {
+        let mut start = start;
+        let (words, built) = match self.0 {
+            // V8 CopyToOutputRegisters: the first 2 * (captures + 1) registers.
+            Kind::Code(regex, built) => (2 * (regex.capture_count() + 1), built),
+            Kind::Text(atom) => loop {
+                let end = atom.exec(subject, start, registers, poll);
+                if end != Outcome::Match {
+                    return end;
+                }
+                match each(registers) {
+                    Some(next) => start = next,
+                    None => return end,
+                }
+            },
+        };
+        if let Some(seat) = seat {
+            let stack = &mut scratch.native;
+            let mut next = start;
+            let mut each = |registers: &mut Vec<i32>| {
+                registers.truncate(words);
+                let to = each(registers);
+                next = to.unwrap_or(next);
+                to
+            };
+            let ops = &built.ops;
+            if let Some(end) = seat.exec(ops, subject, start, registers, stack, poll, &mut each) {
+                return end;
+            }
+            // The interpreter runs the exec that the seat gave back.
+            start = next;
+        }
+        let (ops, limits, stack) = (&built.ops, Limits::default(), &mut scratch.stack);
+        loop {
+            let end = match subject {
+                Subject::Latin1(units) => {
+                    interpreter::run_ops(ops, units, start, registers, stack, limits, poll)
+                }
+                Subject::Utf16(units) => {
+                    interpreter::run_ops(ops, units, start, registers, stack, limits, poll)
+                }
+            };
+            stack.trim();
+            if end != Outcome::Match {
+                return end;
+            }
+            registers.truncate(words);
+            match each(registers) {
+                Some(next) => start = next,
+                None => return end,
+            }
+        }
+    }
+
+    /// One exec ([`Regex::exec_registers`], or with a `seat` [`Regex::exec_registers_with`]).
+    #[inline(always)]
+    pub fn exec<S: Seat>(
+        self,
+        subject: Subject<'_>,
+        start: usize,
+        registers: &mut Vec<i32>,
+        scratch: &mut Scratch,
+        seat: Option<&S>,
+        poll: &mut dyn FnMut() -> bool,
+    ) -> Outcome {
+        self.exec_each(subject, start, registers, scratch, seat, poll, |_| None)
+    }
+}
+
 /// V8 `RegExpData::QuickCheckRejects`: true when no match can start at `index`.
-#[inline]
+#[inline(always)]
 pub(crate) fn quick_check_rejects(
     filters: &QuickCheckFilters,
     subject: &[u8],
     index: usize,
 ) -> bool {
-    rejects(filters, subject, index)
-}
-
-/// [`quick_check_rejects`] for the exec with a seat: a second caller of that one would change how it
-/// is compiled into the exec with no seat.
-#[inline(always)]
-fn rejects(filters: &QuickCheckFilters, subject: &[u8], index: usize) -> bool {
     debug_assert!(index <= subject.len());
     let remaining = subject.len() - index;
     // The mask compares four characters at once: it needs four left.

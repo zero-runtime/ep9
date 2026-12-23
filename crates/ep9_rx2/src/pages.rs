@@ -525,6 +525,7 @@ impl Bench {
                 &mut registers,
                 &mut stack,
                 &mut poll,
+                &mut |_: &mut Vec<i32>| None,
             )
         } else {
             let text = self
@@ -537,6 +538,7 @@ impl Bench {
                 &mut registers,
                 &mut stack,
                 &mut poll,
+                &mut |_: &mut Vec<i32>| None,
             )
         };
         if small && stack.len() >= self.cap + 64 {

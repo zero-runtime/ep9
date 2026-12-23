@@ -12,7 +12,7 @@
 use ep9_vm::internals::{Leaf, leaf};
 use ep9_vm::{BuiltinId, BuiltinModule, IntrinsicId, IntrinsicValue, PropKey, PropValue};
 
-use crate::{array, collections, function, math, object, promise, string};
+use crate::{array, collections, function, math, object, promise, regexp, string};
 
 /// The id of the method `name` that `module` installs on `target`. A name that is not there does
 /// not compile.
@@ -132,6 +132,8 @@ pub(crate) const LEAVES: &[(BuiltinId, Leaf)] = leaves! {
     string::MODULE, StringPrototype: {
         "charAt" => STRING_CHAR_AT,
         "codePointAt" => STRING_CODE_POINT_AT,
+        "replace" => STRING_REPLACE,
+        "split" => STRING_SPLIT,
         "toLowerCase" => STRING_TO_LOWER_CASE,
         "toUpperCase" => STRING_TO_UPPER_CASE,
     }
@@ -139,6 +141,8 @@ pub(crate) const LEAVES: &[(BuiltinId, Leaf)] = leaves! {
     array::MODULE, Array: { "isArray" => ARRAY_IS_ARRAY }
     array::MODULE, ArrayPrototype: { "pop" => ARRAY_POP }
     object::MODULE, ObjectPrototype: { "hasOwnProperty" => OBJECT_HAS_OWN_PROPERTY }
+    regexp::MODULE, RegExpPrototype: { "exec" => REGEXP_EXEC, "test" => REGEXP_TEST }
+    regexp::MODULE, StringPrototype: { "match" => STRING_MATCH, "search" => STRING_SEARCH }
     promise::MODULE, Promise: { "resolve" => PROMISE_RESOLVE }
     promise::MODULE, PromisePrototype: { "catch" => PROMISE_CATCH, "then" => PROMISE_THEN }
 };

@@ -745,11 +745,14 @@ pub fn run<C: Char>(
     limits: Limits,
     poll: &mut dyn FnMut() -> bool,
 ) -> Outcome {
+    if poll() {
+        return Outcome::Interrupted;
+    }
     let ops = decode::decode(code);
     run_ops(&ops, subject, start, registers, stack, limits, poll)
 }
 
-/// [`run`] on the decoded form. (Not inline: an exec that the quick check ends must not pay for
+/// [`run`] on the decoded form, with no poll at the entry: the caller polled. (Not inline: an exec that the quick check ends must not pay for
 /// the frame of the loop.)
 #[inline(never)]
 pub(crate) fn run_ops<C: Char>(
@@ -778,9 +781,6 @@ pub(crate) fn run_ops<C: Char>(
     }
     let registers = &mut registers[..];
     stack.clear();
-    if poll() {
-        return Outcome::Interrupted;
-    }
     let steps = &code.steps[..];
     let limit = limits.stack_entries;
     // The start fits: it is at most the length.

@@ -28,8 +28,12 @@ pub(super) fn exec<'s>(
     if let Some(r) = fast::exec_direct(cx, this, args.get(0), RegExpUse::Exec) {
         return Ok(r);
     }
-    // (ToString of a String runs no JS, and the receiver check is part of `fast::ask`)
-    if let Some((r, s, f)) = fast::ask_for_string(cx, args.get(0), this, RegExpUse::Exec) {
+    // (ToString of a primitive runs no JS, and the receiver check is part of `fast::ask`)
+    let text = match args.get(0) {
+        v if v.is_undefined_or_null() => cx.to_string(v)?.value(),
+        v => v,
+    };
+    if let Some((r, s, f)) = fast::ask_for_string(cx, text, this, RegExpUse::Exec) {
         return fast::exec(cx, r, s, f);
     }
     // 1. Let R be the this value.

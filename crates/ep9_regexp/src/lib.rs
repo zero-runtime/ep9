@@ -205,7 +205,8 @@ pub trait Backend {
     /// [`Backend::exec`] with the spans as plain words, so the VM can keep the buffer that the
     /// engine wrote (no copy): on [`ExecResult::Match`], `regs` holds 2 words per group, the
     /// start and the end in code units ([`span_at`] reads them). On another result `regs` is
-    /// unspecified. A backend with registers of this form overrides it.
+    /// unspecified. The caller polled just now: the backend need not call `poll` before the search.
+    /// A backend with registers of this form overrides it.
     fn exec_regs(
         program: &Self::Program,
         input: Input<'_>,

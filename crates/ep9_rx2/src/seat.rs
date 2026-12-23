@@ -236,6 +236,7 @@ impl Seat for Exec<'_> {
         registers: &mut Vec<i32>,
         stack: &mut Vec<i32>,
         poll: &mut dyn FnMut() -> bool,
+        each: &mut impl FnMut(&mut Vec<i32>) -> Option<usize>,
     ) -> Option<Outcome> {
         let form = &self.native.forms[usize::from(matches!(subject, Subject::Latin1(_)))];
         let code = match form.code.get() {
@@ -246,7 +247,7 @@ impl Seat for Exec<'_> {
             },
         };
         let limits = self.isolate.limits;
-        let outcome = code.run(ops, subject, start, registers, stack, limits, poll);
+        let outcome = code.run(ops, subject, start, registers, stack, limits, poll, each);
         if outcome.is_none() {
             let retries = &self.isolate.retries;
             retries.set(retries.get() + 1);

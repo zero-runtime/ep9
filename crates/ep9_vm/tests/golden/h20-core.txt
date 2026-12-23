@@ -1075,6 +1075,7 @@ abi: impl<'s> Cx<'s> :: pub fn regexp_fast(&mut self, impl Into<Local<'s>>, &Reg
 abi: impl<'s> Cx<'s> :: pub fn regexp_last_array(&mut self, impl Into<Local<'s, JsString>>) -> JsResult<Option<Local<'s, JsArray>>>
 abi: impl<'s> Cx<'s> :: pub fn regexp_last_span(&self, usize) -> Option<(usize, usize)>
 abi: impl<'s> Cx<'s> :: pub fn regexp_exec_direct(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>, &'static RegExpIds, RegExpUse) -> Option<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub fn regexp_replace_direct(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>, impl Into<Local<'s>>, &'static RegExpIds) -> Option<Local<'s>>
 abi: impl<'s> Cx<'s> :: pub fn regexp_test_direct(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>, &'static RegExpIds) -> Option<bool>
 path: ep9_vm::BatchEnd = abi::BatchEnd
 path: ep9_vm::LastMatch = abi::LastMatch

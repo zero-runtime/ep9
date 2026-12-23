@@ -231,6 +231,7 @@ enum Replacer<'s> {
 
 impl<'s> Replacer<'s> {
     /// The replacement for the match of `search` at `position` in `string`.
+    #[inline(always)]
     fn text(
         &self,
         cx: &mut Cx<'s>,
@@ -246,7 +247,10 @@ impl<'s> Replacer<'s> {
                     string.value(),
                 ];
                 let r = cx.call(*f, Local::undefined(), &args)?;
-                cx.to_string(r)
+                match r.as_string() {
+                    Some(r) => Ok(r),
+                    None => cx.to_string(r),
+                }
             }
             Replacer::Text(t) => Ok(*t),
             Replacer::Template(template, all) => {
@@ -301,6 +305,37 @@ pub(super) fn replace<'s>(
     _new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let (search_value, replace_value) = (args.get(0), args.get(1));
+    // (two Strings: no method to look up, and with a function nothing to convert)
+    match (this.as_string(), search_value.as_string()) {
+        (Some(string), Some(search)) if cx.is_callable(replace_value) => {
+            replace_call(cx, string, search, replace_value)
+        }
+        _ => replace_steps(cx, this, search_value, replace_value),
+    }
+}
+
+/// [`replace`] of the String `search` with the results of the function `f`.
+#[inline(never)]
+fn replace_call<'s>(
+    cx: &mut Cx<'s>,
+    string: Local<'s, JsString>,
+    search: Local<'s, JsString>,
+    f: Local<'s>,
+) -> JsResult<Local<'s>> {
+    replace_first(cx, string, search, &Replacer::Function(f))
+}
+
+/// [`replace`] of any Values.
+#[inline(never)]
+fn replace_steps<'s>(
+    cx: &mut Cx<'s>,
+    this: Local<'s>,
+    search_value: Local<'s>,
+    replace_value: Local<'s>,
+) -> JsResult<Local<'s>> {
+    if let Some(r) = fast::replace_direct(cx, search_value, this, replace_value) {
+        return Ok(r);
+    }
     // (@@replace of an unmodified RegExp with no property step: `regexp::fast`)
     let direct = fast::ask_for_string(cx, this, search_value, RegExpUse::Replace);
     if let Some((rx, s, f)) = direct {
@@ -319,6 +354,17 @@ pub(super) fn replace<'s>(
     }
     // 3-6. (prepare)
     let (string, search, replacer) = prepare(cx, this, search_value, replace_value, "replace")?;
+    replace_first(cx, string, search, &replacer)
+}
+
+/// Steps 7-14 of replace.
+#[inline(always)]
+fn replace_first<'s>(
+    cx: &mut Cx<'s>,
+    string: Local<'s, JsString>,
+    search: Local<'s, JsString>,
+    replacer: &Replacer<'s>,
+) -> JsResult<Local<'s>> {
     // 7. Let searchLength be the length of searchString.
     let search_length = cx.string_len(search);
     // 8. Let position be StringIndexOf(string, searchString, 0).
@@ -485,6 +531,11 @@ pub(super) fn split<'s>(
     {
         return Ok(a.value());
     }
+    if limit.is_undefined()
+        && let Some(r) = fast::exec_direct(cx, separator, this, RegExpUse::Split)
+    {
+        return Ok(r);
+    }
     // (@@split of an unmodified RegExp with no property step: `regexp::fast`)
     if let Some((rx, s, f)) = fast::ask_for_string(cx, this, separator, RegExpUse::Split)
         && let Some(r) = fast::split(cx, rx, s, limit, f)?
@@ -609,7 +660,8 @@ pub(crate) fn match_<'s>(
     if let Some((rx, s, f)) = fast::ask_for_string(cx, this, args.get(0), RegExpUse::Match) {
         return fast::match_(cx, rx, s, f);
     }
-    matcher_call(cx, this, args.get(0), WellKnownSymbol::MATCH, "match")
+    let w = WellKnownSymbol::MATCH;
+    matcher_call(cx, this, args.get(0), w, RegExpUse::Match, "match")
 }
 
 /// String.prototype.search ( regexp ) (§22.1.3.22).
@@ -619,11 +671,15 @@ pub(crate) fn search<'s>(
     args: Args<'s>,
     _new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
+    if let Some(r) = fast::exec_direct(cx, args.get(0), this, RegExpUse::Search) {
+        return Ok(r);
+    }
     // (@@search of an unmodified RegExp with no property step: `regexp::fast`)
     if let Some((rx, s, _)) = fast::ask_for_string(cx, this, args.get(0), RegExpUse::Search) {
         return fast::search(cx, rx, s);
     }
-    matcher_call(cx, this, args.get(0), WellKnownSymbol::SEARCH, "search")
+    let w = WellKnownSymbol::SEARCH;
+    matcher_call(cx, this, args.get(0), w, RegExpUse::Search, "search")
 }
 
 /// String.prototype.matchAll ( regexp ) (§22.1.3.14; M5-P2 REGEXP2).
@@ -686,12 +742,13 @@ const MATCH_ALL_NOT_GLOBAL: &str =
     "String.prototype.matchAll called with a non-global RegExp argument";
 
 /// The steps of String.prototype.match and search (§22.1.3.13, §22.1.3.22; they differ only
-/// in the symbol `w`, `Symbol.<name>`).
+/// in the symbol `w`, `Symbol.<name>`, whose builtin method has the use `u`).
 fn matcher_call<'s>(
     cx: &mut Cx<'s>,
     this: Local<'s>,
     regexp: Local<'s>,
     w: WellKnownSymbol,
+    u: RegExpUse,
     name: &str,
 ) -> JsResult<Local<'s>> {
     // 1. Let O be ? RequireObjectCoercible(this value).
@@ -710,6 +767,10 @@ fn matcher_call<'s>(
     // 4. Let rx be ? RegExpCreate(regexp, undefined).
     let rx = crate::regexp::regexp_create(cx, regexp, "")?;
     // 5. Return ? Invoke(rx, @@match (@@search), « S »).
+    // (The new RegExp is an untouched one: in one step, while the method is the builtin.)
+    if let Some(r) = fast::exec_direct(cx, rx.value(), s.value(), u) {
+        return Ok(r);
+    }
     let key = cx.well_known_symbol(w);
     let f = cx.get(rx, key)?;
     cx.call(f, rx, &[s.value()])

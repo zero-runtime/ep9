@@ -119,14 +119,23 @@ impl Both {
         };
         let mut registers = Vec::new();
         let (regex, scratch) = (&self.regex, &mut self.scratch);
+        // The poll at the entry is the caller's.
         let outcome = match isolate {
+            _ if poll() => Outcome::Interrupted,
             None => regex.exec_registers(subject, start, &mut registers, scratch, &mut poll),
             Some(isolate) => {
                 let seat = Exec {
                     isolate,
                     native: &self.native,
                 };
-                regex.exec_registers_with(subject, start, &mut registers, scratch, &seat, &mut poll)
+                regex.exec_registers_with(
+                    subject,
+                    start,
+                    &mut registers,
+                    scratch,
+                    Some(&seat),
+                    &mut poll,
+                )
             }
         };
         if outcome != Outcome::Match {
@@ -152,6 +161,45 @@ impl Both {
         a.0
     }
 
+    /// All matches from the start of `subject` (at most 20), in one run of [`ep9_rx1::Made::exec_each`]
+    /// on each engine and with one exec for each match: the same registers. The run gets another
+    /// buffer after each match.
+    fn check_all(&mut self, isolate: &Isolate, subject: Subject<'_>) {
+        let next = |m: &[i32]| {
+            let to = m[1] as usize + usize::from(m[0] == m[1]);
+            (to <= subject.len()).then_some(to)
+        };
+        let mut one = Vec::new();
+        let mut at = Some(0);
+        while let Some(start) = at.filter(|_| one.len() < 20) {
+            let (end, registers, _) = self.exec(None, subject, start, POLLS);
+            if end == Outcome::Interrupted {
+                return;
+            }
+            at = (end == Outcome::Match).then(|| next(&registers)).flatten();
+            if end == Outcome::Match {
+                one.push(registers);
+            }
+        }
+        let native = &self.native;
+        for seat in [None, Some(&Exec { isolate, native })] {
+            let mut each = Vec::new();
+            let mut registers = Vec::new();
+            let made = self.regex.made(subject).expect("the code is made");
+            // (The quick check is the caller's.)
+            if !made.rejects(subject, 0) {
+                let (memory, poll) = (&mut self.scratch, &mut || false);
+                made.exec_each(subject, 0, &mut registers, memory, seat, poll, |r| {
+                    each.push(std::mem::take(r));
+                    let m = each.last().expect("a match");
+                    next(m).filter(|_| each.len() < 20)
+                });
+            }
+            let seat = seat.is_some();
+            assert_eq!(each, one, "{} on {}: {seat}", self.name, short(subject));
+        }
+    }
+
     /// [`Both::check`] in each form that the subject has, from each start in `starts`.
     fn check_forms(
         &mut self,
@@ -164,6 +212,12 @@ impl Both {
             self.check(isolate, Subject::Utf16(subject), start);
             if let Some(bytes) = &bytes {
                 self.check(isolate, Subject::Latin1(bytes), start);
+            }
+            if start == 0 {
+                self.check_all(isolate, Subject::Utf16(subject));
+                if let Some(bytes) = &bytes {
+                    self.check_all(isolate, Subject::Latin1(bytes));
+                }
             }
         }
     }
@@ -242,7 +296,9 @@ fn two_units_are_no_index_of_the_word_class() {
         };
         let subject = Subject::Latin1(b"ab");
         let (mut registers, mut stack) = (Vec::new(), Vec::new());
-        let outcome = seat.exec(&ops, subject, 0, &mut registers, &mut stack, &mut || false);
+        let mut stop = |_: &mut Vec<i32>| None;
+        let (poll, stack) = (&mut || false, &mut stack);
+        let outcome = seat.exec(&ops, subject, 0, &mut registers, stack, poll, &mut stop);
         let one = [Outcome::Match, Outcome::NoMatch][usize::from(units) - 1];
         assert_eq!(outcome, Some(one), "{units} units");
     }
@@ -578,6 +634,7 @@ pub(crate) fn with_ops(regex: &Regex, one_byte: bool, f: &mut dyn FnMut(&Ops)) {
             _: &mut Vec<i32>,
             _: &mut Vec<i32>,
             _: &mut dyn FnMut() -> bool,
+            _: &mut impl FnMut(&mut Vec<i32>) -> Option<usize>,
         ) -> Option<Outcome> {
             (self.0.borrow_mut())(ops);
             Some(Outcome::NoMatch)
@@ -594,7 +651,7 @@ pub(crate) fn with_ops(regex: &Regex, one_byte: bool, f: &mut dyn FnMut(&Ops)) {
         0,
         &mut Vec::new(),
         &mut Scratch::default(),
-        &look,
+        Some(&look),
         &mut || false,
     );
 }
@@ -664,7 +721,7 @@ fn the_unwinder_walks_through_the_code() {
             0,
             &mut Vec::new(),
             &mut both.scratch,
-            &seat,
+            Some(&seat),
             &mut || {
                 traces.push(std::backtrace::Backtrace::force_capture().to_string());
                 traces.len() == 3
