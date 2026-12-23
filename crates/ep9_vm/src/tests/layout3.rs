@@ -638,8 +638,12 @@ fn an_ordered_table_keeps_its_weak_flag_and_size() {
                 int32_bits(ordered_table::FLAG_WEAK_KEYS)
             );
             assert_eq!(
+                object::rd(cell(strong), otf::FLAGS),
+                int32_bits(ordered_table::FLAG_VALUES)
+            );
+            assert_eq!(
                 object::rd(cell(strong), otf::DATA),
-                int32_bits(-1),
+                ordered_table::link::NONE,
                 "empty bucket"
             );
             iso.verify_heap().unwrap();

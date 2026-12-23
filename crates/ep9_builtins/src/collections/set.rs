@@ -234,6 +234,9 @@ fn new_set<'s>(cx: &mut Cx<'s>) -> Local<'s, JsObject> {
 /// A new Set with `%Set.prototype%` and a copy of the elements of the Set `o`, in order.
 fn copy_set<'s>(cx: &mut Cx<'s>, o: Local<'s>) -> JsResult<Local<'s, JsObject>> {
     let result = new_set(cx);
+    if cx.collection_copy(result, o, SET)? {
+        return Ok(result);
+    }
     let mut cursor = cx.collection_cursor(o, SET)?;
     while let Some((e, _)) = cx.collection_next(&mut cursor) {
         cx.collection_set(result, SET, e, Local::undefined())?;
