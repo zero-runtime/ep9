@@ -106,6 +106,12 @@ struct Mode {
 
 /// Runs the script on a fresh isolate: its lines, or its uncaught exception.
 fn run_here(src: &str, mode: Mode) -> Result<Vec<String>, String> {
+    run_counted(src, mode).0
+}
+
+/// [`run_here`], and the cells that the isolate freed up to the collection after the script, with
+/// their bytes.
+fn run_counted(src: &str, mode: Mode) -> (Result<Vec<String>, String>, [u64; 2]) {
     let unit = ep9_frontend::compile(
         src,
         SourceOpts::script(Strictness::Sloppy),
@@ -116,6 +122,8 @@ fn run_here(src: &str, mode: Mode) -> Result<Vec<String>, String> {
         heap: HeapConfig {
             gc_stress: mode.stress,
             verify_after_gc: mode.stress > 0,
+            // (`GcStats::freed_bytes` counts each cell only with it)
+            zap: true,
             ..HeapConfig::default()
         },
         builtins: Some(&ep9_builtins::TABLE),
@@ -133,23 +141,30 @@ fn run_here(src: &str, mode: Mode) -> Result<Vec<String>, String> {
     let out = OUT.with(|o| core::mem::take(&mut *o.borrow_mut()));
     iso.collect_garbage();
     iso.verify_heap().expect("a valid heap");
+    let freed = iso.gc_stats();
     // The switch is process-wide, keyed by the isolate id: on again before the drop.
     iso.with_cx(|cx| {
         cx.set_human_fast_paths(true);
         Ok(())
     })
     .expect("no throw");
-    r.map(|()| out).map_err(|e| e.message)
+    let r = r.map(|()| out).map_err(|e| e.message);
+    (r, [freed.freed_cells, freed.freed_bytes])
 }
 
 /// [`run_here`] on its own thread with a big stack (debug builds have no tail calls) and a time
 /// guard.
 fn run(what: &str, src: String, mode: Mode) -> Result<Vec<String>, String> {
+    guarded(what, move || run_here(&src, mode))
+}
+
+/// `f` on its own thread, as [`run`].
+fn guarded<T: Send + 'static>(what: &str, f: impl FnOnce() -> T + Send + 'static) -> T {
     let (tx, rx) = channel();
     let t = std::thread::Builder::new()
         .stack_size(256 << 20)
         .spawn(move || {
-            let _ = tx.send(run_here(&src, mode));
+            let _ = tx.send(f());
         })
         .expect("a thread");
     match rx.recv_timeout(Duration::from_secs(300)) {
@@ -390,5 +405,106 @@ fn a_random_walk_gives_the_log_of_node() {
         let text = format!("var SEED = {seed}, STEPS = {steps};\n{src}");
         let got = run(&what, text, mode);
         assert_eq!(got, Ok(vec![String::from(want)]), "{what}");
+    }
+}
+
+/// The cells that one turn of `body` makes and their bytes (dead at the end: each turn drops its
+/// result), after `setup`: the difference of two lengths of the loop, so what the rest of the
+/// script makes does not count.
+fn garbage(setup: &str, body: &str, fast: bool) -> [f64; 2] {
+    let freed = |turns: u32| {
+        let src = format!("{setup}\nfor (var i = 0, r; i < {turns}; i++) {{ {body} }}\nr = 0;");
+        let mode = Mode { fast, stress: 0 };
+        let (r, freed) = guarded(body, move || run_counted(&src, mode));
+        assert_eq!(r, Ok(vec![]), "{body}");
+        freed
+    };
+    let (few, many) = (freed(500), freed(1500));
+    [0, 1].map(|i| (many[i] as f64 - few[i] as f64) / 1000.0)
+}
+
+/// A short path makes no cells and no bytes that the steps of the spec do not make: a program that
+/// keeps the results would hold them. (A `join` that copied the text of a lone element made the
+/// peak memory of a program that keeps the lines of its log a quarter larger.) One case is not in
+/// the list: a `join` with no separator and 33 to 64 units per element makes one flat text where the
+/// steps make a rope of 32 bytes per element.
+#[test]
+fn a_short_path_makes_no_more_than_the_steps() {
+    // The text of a lone element is the result: no new cell for a rope, a flat string or a number.
+    const ROPE: &str = "var t = 'the first part and ' + String(Math), a = [t];";
+    for (setup, body) in [
+        (ROPE, "r = a.join(' ');"),
+        (ROPE, "r = a.join('');"),
+        (ROPE, "r = String(a);"),
+        ("var a = ['abc'];", "r = a.join();"),
+        ("var a = [7];", "r = a.join();"),
+        ("var a = [undefined];", "r = a.join();"),
+        ("var a = [null];", "r = a.join();"),
+        (
+            "var a = ['some text', true];",
+            "a.length = 1; r = a.join();",
+        ),
+    ] {
+        let [cells, bytes] = garbage(setup, body, true);
+        assert!(
+            cells < 0.5 && bytes < 8.0,
+            "{setup} {body}: {cells} cells, {bytes} bytes"
+        );
+    }
+    let ints = "var a = [1, 2, 3, 4, 5, 6, 7, 8, 9], f = function (x) { return x; };";
+    let texts = "var a = ['s0', 's1', 's2', 's3', 's4'], f = function (x) { return x !== 's1'; };";
+    let long = "var a = new Array(100).fill('x'.repeat(100));";
+    let lines =
+        "var a = new Array(1000).fill('x'.repeat(12)), b = new Array(1000).fill('y'.repeat(40));";
+    let sets = "var s = new Set([1, 2, 3]), m = new Map([[1, 'a'], [2, 'b']]);";
+    for (setup, body) in [
+        (texts, "r = a.join('');"),
+        (texts, "r = a.join(', ');"),
+        (ints, "r = a.join();"),
+        (long, "r = a.join('');"),
+        (long, "r = ['<', a.join(''), '>'].join('');"),
+        (lines, "r = a.join('');"),
+        (lines, "r = b.join('\\n');"),
+        (ints, "r = a.concat();"),
+        (ints, "r = a.concat(a, 'x', [1.5]);"),
+        (ints, "r = a.slice(2);"),
+        (ints, "r = a.splice(2, 3); a.push(1, 2, 3);"),
+        (ints, "r = [...a];"),
+        (ints, "r = [0, ...a];"),
+        (sets, "r = [...s];"),
+        (sets, "r = [...m];"),
+        (sets, "r = [...m.values()];"),
+        (ints, "r = a.map(f);"),
+        (ints, "r = a.map(function (x) { return x / 4; });"),
+        (
+            ints,
+            "r = a.map(function (x) { return x > 4 ? 's' : x / 2; });",
+        ),
+        (ints, "r = a.map(f); r.push(1);"),
+        (texts, "r = a.filter(f);"),
+        (texts, "r = a.filter(f); r.push('t');"),
+        (texts, "r = a.filter(function () { return false; });"),
+        (texts, "r = a.toSorted();"),
+        (texts, "r = ['b', 'c', 'a'].sort();"),
+        ("", "r = [[1, 2], ['a'], [1.5], []];"),
+        ("", "r = { a: { b: i, c: [i] }, d: {}, e: [[]] };"),
+        (
+            "",
+            "r = { a: {}, b: [] }; r.a.x = 1; r.a.y = 2; r.b.push(i);",
+        ),
+        ("var o = { a: 1, b: 's', c: 2 };", "r = Object.keys(o);"),
+        ("var o = { a: 1, b: 's', c: 2 };", "r = Object.entries(o);"),
+        (ints, "for (var x of a) r = x;"),
+        (ints, "for (var x of a.entries()) r = x;"),
+        (
+            "var p = new Proxy({ a: 1 }, { get: function (t, k) { return t[k]; } });",
+            "r = p.a;",
+        ),
+    ] {
+        let (short, steps) = (garbage(setup, body, true), garbage(setup, body, false));
+        assert!(
+            short[0] < steps[0] + 0.1 && short[1] < steps[1] + 4.0,
+            "{setup} {body}: {short:?} cells and bytes, the steps make {steps:?}"
+        );
     }
 }

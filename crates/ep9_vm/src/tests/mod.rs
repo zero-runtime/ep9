@@ -54,6 +54,7 @@ mod interp;
 mod isolate_api;
 mod iter;
 mod jobs;
+mod joins;
 mod keyed;
 mod layout3;
 mod layout4;
