@@ -21,7 +21,7 @@
 
 use super::{Cx, FlatStr, JsKey, JsObject, JsString, Local, json_object};
 use crate::object::attr;
-use crate::string::{self, JsStr};
+use crate::string::{self, JsStr, json_scan};
 use crate::{atoms, call, key, kinds, props, shape};
 
 impl<'s> Cx<'s> {
@@ -127,18 +127,25 @@ impl<'s> Cx<'s> {
                 let u = &u[from..to];
                 // A short one-byte string in a two-byte text: its bytes on the stack.
                 let mut b = [0u8; 64];
-                match b.get_mut(..u.len()) {
-                    Some(b) if u.iter().all(|&c| c <= 0xFF) => {
-                        for (d, &c) in b.iter_mut().zip(u) {
-                            *d = c as u8;
-                        }
-                        json_object::string_of(rt, b)
-                    }
-                    _ => string::new_string_utf16(rt, u),
+                let short = u.len() <= b.len();
+                if short && json_scan::narrow(u, &mut b) {
+                    json_object::string_of(rt, &b[..u.len()])
+                } else if !short && json_scan::is_narrow(u) {
+                    string::new_latin1_from_units(rt, u)
+                } else {
+                    string::new_seq_utf16(rt, u)
                 }
             }
         };
         Self::local(c)
+    }
+
+    /// The string of the units `text`, as [`Cx::json_string`] makes it. GC point.
+    pub fn json_string_of(&mut self, text: JsStr<'_>) -> Local<'s, JsString> {
+        Self::local(match text {
+            JsStr::Latin1(b) => json_object::string_of(self.rt(), b),
+            JsStr::Utf16(u) => string::new_string_utf16(self.rt(), u),
+        })
     }
 
     /// CreateDataProperty(`o`, `key`, `v`) (§7.3.5) when `o` is a plain object (kind OBJECT)

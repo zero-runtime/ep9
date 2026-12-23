@@ -184,6 +184,8 @@ pub use native::{
 // JSON-OBJECT-BUILD (`abi/json_object.rs`): the key tree and the values of a JSON.parse. Here, so no
 // cited line above moves.
 pub use abi::{JsonNode, JsonObjects, JsonValues};
+// JSON-SIMD-READ (`string/json_scan.rs`): how a JSON.parse reads its text.
+pub use string::json_scan::{JsonScalar, JsonScan, JsonUnit, JsonVector, json_vector};
 
 /// Facts for tests and tools (not a stable API).
 #[doc(hidden)]

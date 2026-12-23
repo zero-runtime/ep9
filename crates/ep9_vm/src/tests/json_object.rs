@@ -4,7 +4,7 @@
 //! stress (a collection before every allocation, then the heap verifier) unless it says else.
 
 use super::{config, isolate};
-use crate::abi::json_object::{MAX_ROOM, MAX_TAKEN, PROBES, first_place};
+use crate::abi::json_object::{MAX_BUFFER, MAX_ROOM, MAX_TAKEN, PROBES, first_place};
 use crate::object::attr;
 use crate::runtime::{Atom, Root, Runtime};
 use crate::string::JsStr;
@@ -561,6 +561,33 @@ fn the_tree_lives_until_the_next_collection() {
         cx.json_objects_keep(t);
     }
     iso.verify_heap().unwrap();
+}
+
+/// The buffers of a parse stay with its tree, but none that a long string made larger than
+/// [`MAX_BUFFER`].
+#[test]
+fn a_large_buffer_does_not_stay_with_the_tree() {
+    with_cx(false, |cx, _| {
+        for (n, stays) in [(16, true), (MAX_BUFFER, true), (MAX_BUFFER + 1, false)] {
+            for wide in [false, true] {
+                let mut t = cx.json_objects();
+                let (bytes, units) = t.buffers();
+                (*bytes, *units) = (Vec::new(), Vec::new());
+                if wide {
+                    units.reserve_exact(n);
+                } else {
+                    bytes.reserve_exact(n);
+                }
+                cx.json_objects_keep(t);
+                let mut t = cx.json_objects();
+                let (bytes, units) = t.buffers();
+                let room = bytes.capacity().max(units.capacity());
+                assert_eq!(room >= n, stays, "{n} units, two-byte {wide}: room {room}");
+                assert!(stays || room == 0);
+                cx.json_objects_keep(t);
+            }
+        }
+    });
 }
 
 /// `json_known_string` gives only strings with the asked text, each from `json_string`; after a

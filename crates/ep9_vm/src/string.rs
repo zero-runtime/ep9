@@ -883,7 +883,7 @@ pub(crate) fn new_string_utf16(rt: &Runtime, units: &[u16]) -> u64 {
 
 /// A SEQ_UTF16 string of `units` (the caller checked that one unit is above 0xFF, or a
 /// test wants the cross-encoding case).
-fn new_seq_utf16(rt: &Runtime, units: &[u16]) -> u64 {
+pub(crate) fn new_seq_utf16(rt: &Runtime, units: &[u16]) -> u64 {
     let c = alloc_string(rt, units.len(), true);
     // SAFETY: the new cell has room for `len` u16 at +16 (8-aligned).
     unsafe {
@@ -1492,6 +1492,8 @@ pub(crate) fn push_units(s: u64, from: usize, to: usize, out: &mut Vec<u16>) {
 
 pub(crate) mod json_quote;
 pub use json_quote::JsonText;
+// JSON-SIMD-READ: the text of JSON.parse, 16 units per step.
+pub(crate) mod json_scan;
 
 /// Appends QuoteJSONString of the flat string `s` to `out` by the body of `k`. Not a GC point:
 /// it takes the view itself, and the view ends when it returns.
@@ -1530,7 +1532,7 @@ pub(crate) fn json_text_string(rt: &Runtime, text: JsonText) -> u64 {
 /// into it, with no temporary copy (PREALLOC K11). GC point; `units` may be a view of a live
 /// heap string, as for [`new_seq_utf16`] (cells never move, and the conservative scan finds
 /// a cell from an interior pointer).
-fn new_latin1_from_units(rt: &Runtime, units: &[u16]) -> u64 {
+pub(crate) fn new_latin1_from_units(rt: &Runtime, units: &[u16]) -> u64 {
     debug_assert!(units.iter().all(|&u| u <= 0xFF), "a unit above 0xFF");
     let c = alloc_string(rt, units.len(), false);
     // SAFETY: the new cell has room for `len` bytes at +16 (alloc_string), and it is not

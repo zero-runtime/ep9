@@ -41,6 +41,7 @@ use crate::array::{index_key, length_of_array_like};
 use super::{MAX_DEPTH, enumerable_own_keys, too_deep};
 
 mod fast;
+mod number;
 
 /// JSON.parse ( text [ , reviver ] ) (§25.5.1).
 pub(super) fn parse<'s>(

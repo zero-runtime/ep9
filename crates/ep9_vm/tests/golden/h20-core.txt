@@ -1238,3 +1238,17 @@ abi: impl<'s> Cx<'s> :: pub fn private_get(&self, impl Into<Local<'s>>, Local<'s
 abi: impl<'s> Cx<'s> :: pub fn private_name(&self, impl Into<Local<'s, JsObject>>) -> Option<Local<'s, JsKey>>
 abi: impl<'s> Cx<'s> :: pub fn reads_undefined(&self, impl Into<Local<'s, JsObject>>, Local<'s, JsKey>) -> bool
 abi: impl<'s> Cx<'s> :: pub fn set_dense_item(&mut self, impl Into<Local<'s>>, u64, impl Into<Local<'s>>) -> bool
+abi: impl JsonObjects<'_> :: pub fn buffers(&mut self) -> (&mut Vec<u8>, &mut Vec<u16>)
+abi: impl<'s> Cx<'s> :: pub fn json_string_of(&mut self, JsStr<'_>) -> Local<'s, JsString>
+embed (not core): #[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", target_feature = "neon", target_endian = "little"), all(target_arch = "wasm32", target_feature = "simd128")))] #[derive(Clone, Copy, Debug)] pub struct JsonVector
+embed (not core): #[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", target_feature = "neon", target_endian = "little"), all(target_arch = "wasm32", target_feature = "simd128")))] impl JsonScan for JsonVector { fn plain_end<U: JsonUnit>(&[U], usize) -> usize; fn word8<U: JsonUnit>(&[U; 8]) -> u64; fn stop16<U: JsonUnit>(&[U; 16]) -> Option<usize>; fn copy16<U: JsonUnit>(&[U; 16], &mut [u8; 16]) -> Option<usize> }
+embed (not core): #[derive(Clone, Copy, Debug)] pub struct JsonScalar
+embed (not core): impl JsonScan for JsonScalar { fn plain_end<U: JsonUnit>(&[U], usize) -> usize; fn word8<U: JsonUnit>(&[U; 8]) -> u64; fn stop16<U: JsonUnit>(&[U; 16]) -> Option<usize>; fn copy16<U: JsonUnit>(&[U; 16], &mut [u8; 16]) -> Option<usize> }
+embed (not core): pub fn json_vector() -> bool
+embed (not core): pub trait JsonScan: Copy + 'static { fn plain_end<U: JsonUnit>(&[U], usize) -> usize; fn word8<U: JsonUnit>(&[U; 8]) -> u64; fn stop16<U: JsonUnit>(&[U; 16]) -> Option<usize>; fn copy8<U: JsonUnit>(&[U; 8], &mut [u8; 8]) -> Option<usize>; fn copy16<U: JsonUnit>(&[U; 16], &mut [u8; 16]) -> Option<usize> }
+embed (not core): pub trait JsonUnit: Copy + Eq + Into<u16> + 'static { const WIDE: bool; fn low(self) -> u8 }
+path: ep9_vm::JsonScalar = string::json_scan::JsonScalar
+path: ep9_vm::JsonScan = string::json_scan::JsonScan
+path: ep9_vm::JsonUnit = string::json_scan::JsonUnit
+path: ep9_vm::JsonVector = string::json_scan::JsonVector
+path: ep9_vm::json_vector = string::json_scan::json_vector

@@ -432,6 +432,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_quote_into(&self, Local<'s, FlatStr>, &
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_shape_members(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl core::ops::function::FnMut(&mut Self, Local<'s, JsKey>, core::option::Option<&[u8]>, Local<'s>) -> ep9_value::JsResult<()>) -> ep9_value::JsResult<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_spill(&mut self, &mut JsonValues<'s>)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_string(&mut self, Local<'s, FlatStr>, usize, usize) -> Local<'s, JsString>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_string_of(&mut self, JsStr<'_>) -> Local<'s, JsString>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_text_begin(&self) -> JsonText
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_text_end(&mut self, JsonText) -> ep9_value::JsResult<Local<'s, JsString>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_text_finish(&mut self, JsonText) -> ep9_value::JsResult<Local<'s, JsString>>
@@ -1110,6 +1111,7 @@ ep9_vm::JsonNode :: impl core::marker::StructuralPartialEq for JsonNode
 ep9_vm::JsonNode :: impl core::marker::Sync for JsonNode (auto)
 ep9_vm::JsonNode :: struct JsonNode(_)
 ep9_vm::JsonObjects :: impl JsonObjects<'_>
+ep9_vm::JsonObjects :: impl JsonObjects<'_> :: fn buffers(&mut self) -> (&mut alloc::vec::Vec<u8>, &mut alloc::vec::Vec<u16>)
 ep9_vm::JsonObjects :: impl JsonObjects<'_> :: fn find_key(&mut self, JsonNode, JsonNode, JsStr<'_>) -> core::option::Option<JsonNode>
 ep9_vm::JsonObjects :: impl JsonObjects<'_> :: fn first_key(&self, JsonNode, JsStr<'_>, usize) -> core::option::Option<(JsonNode, usize)>
 ep9_vm::JsonObjects :: impl JsonObjects<'_> :: fn key_count(&self, JsonNode) -> usize
@@ -1117,6 +1119,20 @@ ep9_vm::JsonObjects :: impl JsonObjects<'_> :: fn next_key(&self, JsonNode, JsSt
 ep9_vm::JsonObjects :: impl<'s> !core::marker::Send for JsonObjects<'s> (auto)
 ep9_vm::JsonObjects :: impl<'s> !core::marker::Sync for JsonObjects<'s> (auto)
 ep9_vm::JsonObjects :: struct JsonObjects<'s> { .. }
+ep9_vm::JsonScalar :: impl JsonScan for JsonScalar
+ep9_vm::JsonScalar :: impl core::clone::Clone for JsonScalar
+ep9_vm::JsonScalar :: impl core::clone::TrivialClone for JsonScalar
+ep9_vm::JsonScalar :: impl core::fmt::Debug for JsonScalar
+ep9_vm::JsonScalar :: impl core::marker::Copy for JsonScalar
+ep9_vm::JsonScalar :: impl core::marker::Send for JsonScalar (auto)
+ep9_vm::JsonScalar :: impl core::marker::Sync for JsonScalar (auto)
+ep9_vm::JsonScalar :: struct JsonScalar;
+ep9_vm::JsonScan :: fn copy16<U: JsonUnit>(&[U; 16], &mut [u8; 16]) -> core::option::Option<usize>
+ep9_vm::JsonScan :: fn copy8<U: JsonUnit>(&[U; 8], &mut [u8; 8]) -> core::option::Option<usize>
+ep9_vm::JsonScan :: fn plain_end<U: JsonUnit>(&[U], usize) -> usize
+ep9_vm::JsonScan :: fn stop16<U: JsonUnit>(&[U; 16]) -> core::option::Option<usize>
+ep9_vm::JsonScan :: fn word8<U: JsonUnit>(&[U; 8]) -> u64
+ep9_vm::JsonScan :: trait JsonScan: core::marker::Copy + 'static
 ep9_vm::JsonText :: impl JsonText
 ep9_vm::JsonText :: impl JsonText :: const fn new() -> JsonText
 ep9_vm::JsonText :: impl JsonText :: fn is_empty(&self) -> bool
@@ -1128,6 +1144,13 @@ ep9_vm::JsonText :: impl core::fmt::Debug for JsonText
 ep9_vm::JsonText :: impl core::marker::Send for JsonText (auto)
 ep9_vm::JsonText :: impl core::marker::Sync for JsonText (auto)
 ep9_vm::JsonText :: struct JsonText { .. }
+ep9_vm::JsonUnit :: const WIDE: bool
+ep9_vm::JsonUnit :: fn low(self) -> u8
+ep9_vm::JsonUnit :: impl JsonUnit for u16
+ep9_vm::JsonUnit :: impl JsonUnit for u16 :: const WIDE: bool
+ep9_vm::JsonUnit :: impl JsonUnit for u8
+ep9_vm::JsonUnit :: impl JsonUnit for u8 :: const WIDE: bool
+ep9_vm::JsonUnit :: trait JsonUnit: core::marker::Copy + core::cmp::Eq + core::convert::Into<u16> + 'static
 ep9_vm::JsonValues :: impl core::default::Default for JsonValues<'_>
 ep9_vm::JsonValues :: impl<'s> !core::marker::Send for JsonValues<'s> (auto)
 ep9_vm::JsonValues :: impl<'s> !core::marker::Sync for JsonValues<'s> (auto)
@@ -1140,6 +1163,14 @@ ep9_vm::JsonValues :: impl<'s> JsonValues<'s> :: fn pop(&mut self) -> Local<'s>
 ep9_vm::JsonValues :: impl<'s> JsonValues<'s> :: fn push(&mut self, impl core::convert::Into<Local<'s>>)
 ep9_vm::JsonValues :: impl<'s> JsonValues<'s> :: fn set_last(&mut self, impl core::convert::Into<Local<'s>>)
 ep9_vm::JsonValues :: struct JsonValues<'s> { .. }
+ep9_vm::JsonVector :: impl JsonScan for JsonVector
+ep9_vm::JsonVector :: impl core::clone::Clone for JsonVector
+ep9_vm::JsonVector :: impl core::clone::TrivialClone for JsonVector
+ep9_vm::JsonVector :: impl core::fmt::Debug for JsonVector
+ep9_vm::JsonVector :: impl core::marker::Copy for JsonVector
+ep9_vm::JsonVector :: impl core::marker::Send for JsonVector (auto)
+ep9_vm::JsonVector :: impl core::marker::Sync for JsonVector (auto)
+ep9_vm::JsonVector :: struct JsonVector;
 ep9_vm::LastMatch :: field end: u32
 ep9_vm::LastMatch :: field groups: u32
 ep9_vm::LastMatch :: field named: bool
@@ -1776,6 +1807,7 @@ ep9_vm::internals::leaf::WEAK_MAP_SET :: const WEAK_MAP_SET: Leaf
 ep9_vm::internals::leaf::WEAK_SET_ADD :: const WEAK_SET_ADD: Leaf
 ep9_vm::internals::leaf::WEAK_SET_DELETE :: const WEAK_SET_DELETE: Leaf
 ep9_vm::internals::leaf::WEAK_SET_HAS :: const WEAK_SET_HAS: Leaf
+ep9_vm::json_vector :: fn json_vector() -> bool
 ep9_vm::layout :: #[doc(hidden)] mod layout
 ep9_vm::layout::ACCESS_PUSHED :: const ACCESS_PUSHED: u64
 ep9_vm::layout::ACCESS_SLOTS :: const ACCESS_SLOTS: usize

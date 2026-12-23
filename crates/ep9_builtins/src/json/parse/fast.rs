@@ -19,8 +19,10 @@
 //! objects  at `}`: Cx::json_object, one allocation with the last values
 //! arrays   at `]`: Cx::json_array, one elements cell of the final size and kind
 //! strings  Cx::json_known_string, else Cx::json_string: the units of the text range; with an
-//!          escape, the decoded units
-//! numbers  a short integer in one pass; a decimal with its digits in one pass, then as parse.rs
+//!          escape, the units that [`decode`] writes: Cx::json_string_of
+//! numbers  number.rs: an integer digit by digit, any other one 8 digits per step
+//! steps    ep9_vm JsonScan: a string end and 8 digits by the vectors of the target, or without
+//!          them (`EP9_SIMD=json-parse=<body>`); one pick per call
 //! alone    a text with no container (`17`, `"a"`, `true`): [`lone_value`], with no tree and no stack
 //! errors   the checks of parse.rs in the same order at the same positions, with its texts
 //!          (parse.rs `unexpected`, `unterminated`, `bad_control`, `bad_escape`)
@@ -44,39 +46,49 @@
 //! (no Rust recursion), as in parse.rs.
 
 use ep9_vm::{
-    Cx, FlatStr, JsKey, JsResult, JsStr, JsString, JsonNode, JsonObjects, JsonText, JsonValues,
-    Local, Throw,
+    Cx, FlatStr, JsKey, JsResult, JsStr, JsString, JsonNode, JsonObjects, JsonScalar, JsonScan,
+    JsonUnit, JsonValues, JsonVector, Local, Throw, json_vector,
 };
 
-use super::{bad_control, bad_escape, is_ws, unexpected, unterminated};
+use super::{bad_control, bad_escape, is_ws, number, unexpected, unterminated};
 
 /// JSON.parse ( text ) steps 2-4 and 6 with no callable reviver, on `text` (from
 /// `Cx::json_parse_text`).
+#[inline(always)]
 pub(super) fn parse<'s>(cx: &mut Cx<'s>, text: Local<'s, FlatStr>) -> JsResult<Local<'s>> {
     let two_byte = matches!(cx.json_units(text), JsStr::Utf16(_));
-    if two_byte {
-        parse_units::<u16>(cx, text)
-    } else {
-        parse_units::<u8>(cx, text)
+    match (json_vector(), two_byte) {
+        (true, false) => parse_units::<u8, JsonVector>(cx, text),
+        (true, true) => parse_units::<u16, JsonVector>(cx, text),
+        (false, false) => parse_units::<u8, JsonScalar>(cx, text),
+        (false, true) => parse_units::<u16, JsonScalar>(cx, text),
     }
 }
 
-fn parse_units<'s, U: Unit>(cx: &mut Cx<'s>, text: Local<'s, FlatStr>) -> JsResult<Local<'s>> {
-    if let Some(v) = lone_value::<U>(cx, text) {
+fn parse_units<'s, U: Unit, S: JsonScan>(
+    cx: &mut Cx<'s>,
+    text: Local<'s, FlatStr>,
+) -> JsResult<Local<'s>> {
+    if let Some(v) = lone_value::<U, S>(cx, text) {
         cx.poll_interrupt()?;
         return Ok(v);
     }
-    let mut parse = Fast::<U> {
+    let top = Frame {
+        kind: Kind::Text,
+        start: 0,
+        node: JsonNode::ROOT,
+        place: JsonNode::ROOT,
+    };
+    let mut parse = Fast::<U, S> {
         text,
         at: 0,
         polls: 0,
-        top: Frame {
-            kind: Kind::Text,
-            start: 0,
-            node: JsonNode::ROOT,
-            place: JsonNode::ROOT,
+        top,
+        frames: Frames {
+            len: 0,
+            near: [top; Frames::NEAR],
+            far: Vec::new(),
         },
-        frames: Vec::new(),
         values: JsonValues::default(),
         objects: cx.json_objects(),
         units: core::marker::PhantomData,
@@ -90,22 +102,25 @@ fn parse_units<'s, U: Unit>(cx: &mut Cx<'s>, text: Local<'s, FlatStr>) -> JsResu
 /// any other text, and for a string with an escape or an error: the loop reads those. GC point (a
 /// string).
 #[inline]
-fn lone_value<'s, U: Unit>(cx: &mut Cx<'s>, text: Local<'s, FlatStr>) -> Option<Local<'s>> {
+fn lone_value<'s, U: Unit, S: JsonScan>(
+    cx: &mut Cx<'s>,
+    text: Local<'s, FlatStr>,
+) -> Option<Local<'s>> {
     let t = view::<U>(cx, text);
     let at = skip_ws(t, 0);
     let (v, end) = match unit(t, at)? {
         0x5B | 0x7B => return None,
         0x22 => {
-            let (start, end) = (at + 1, U::plain_end(t, at + 1));
+            let (start, end) = (at + 1, S::plain_end(t, at + 1));
             if unit(t, end) != Some(0x22) || skip_ws(t, end + 1) != t.len() {
                 return None;
             }
             return Some(cx.json_string(text, start, end).value());
         }
-        0x2D | 0x30..=0x39 => match short_integer(t, at) {
+        0x2D | 0x30..=0x39 => match number::short_integer(t, at) {
             Some((n, end)) => (Local::int32(n), end),
             None => {
-                let (n, end) = number(t, at).ok()?;
+                let (n, end) = number::number::<U, S>(t, at).ok()?;
                 (Local::number(n), end)
             }
         },
@@ -133,86 +148,22 @@ fn literal<'s>(u: u16) -> Option<(&'static [u8], Local<'s>)> {
 }
 
 /// A code unit of the text: a Latin-1 byte or a UTF-16 code unit.
-trait Unit: Copy + Eq + Into<u16> + 'static {
+pub(super) trait Unit: JsonUnit {
     /// The units of a view of the text. The text is a SEQ string, which keeps its encoding,
     /// so the view always has the form `parse` picked.
     fn of(v: JsStr<'_>) -> &[Self];
 
-    /// Ends the plain run of a string: `"`, `\`, or a unit below U+0020.
-    fn stops(self) -> bool;
-
-    /// The first index at or after `at` whose unit ends a plain string run, or the end.
-    #[inline(always)]
-    fn plain_end(t: &[Self], at: usize) -> usize {
-        t[at..]
-            .iter()
-            .position(|&u| u.stops())
-            .map_or(t.len(), |i| at + i)
-    }
-
     /// The units as a string view.
     fn str(t: &[Self]) -> JsStr<'_>;
-
-    /// Appends the units to `out`.
-    fn push(out: &mut JsonText, t: &[Self]);
 
     /// `f` of the units as Rust text (the units are ASCII digits, `.`, `e`, `E`, `+`, `-`).
     fn number_text<R>(units: &[Self], f: impl FnOnce(&str) -> R) -> R;
 }
 
-/// The units that end the plain run of a string (`Unit::stops`) by Latin-1 byte.
-static STOPS: [bool; 256] = {
-    let mut t = [false; 256];
-    let mut b = 0;
-    while b < 256 {
-        t[b] = b < 0x20 || b == 0x22 || b == 0x5C;
-        b += 1;
-    }
-    t
-};
-
-/// The 8 bytes at `i` (little-endian: the byte at `i` is the low byte).
-#[inline(always)]
-fn word(t: &[u8], i: usize) -> u64 {
-    u64::from_le_bytes(t[i..i + 8].try_into().expect("8 bytes"))
-}
-
 impl Unit for u8 {
-    /// 8 bytes per step (SWAR: plain u64 arithmetic). The high bit of byte k of `m` is set
-    /// for byte k = `"`, = `\` or < 0x20; a false one sits only above a true one (a borrow
-    /// runs up from a true one), so the lowest set bit is the first stop. Then 1 byte per
-    /// step for the tail.
-    #[inline(always)]
-    fn plain_end(t: &[u8], mut at: usize) -> usize {
-        const ONES: u64 = 0x0101_0101_0101_0101;
-        const HIGH: u64 = 0x8080_8080_8080_8080;
-        while at + 8 <= t.len() {
-            let x = word(t, at);
-            let q = x ^ (ONES * 0x22);
-            let b = x ^ (ONES * 0x5C);
-            let m = ((q.wrapping_sub(ONES) & !q)
-                | (b.wrapping_sub(ONES) & !b)
-                | (x.wrapping_sub(ONES * 0x20) & !x))
-                & HIGH;
-            if m != 0 {
-                return at + (m.trailing_zeros() / 8) as usize;
-            }
-            at += 8;
-        }
-        while at < t.len() && !t[at].stops() {
-            at += 1;
-        }
-        at
-    }
-
     #[inline(always)]
     fn str(t: &[u8]) -> JsStr<'_> {
         JsStr::Latin1(t)
-    }
-
-    #[inline(always)]
-    fn push(out: &mut JsonText, t: &[u8]) {
-        out.push_ascii(t);
     }
 
     fn of(v: JsStr<'_>) -> &[u8] {
@@ -220,11 +171,6 @@ impl Unit for u8 {
             JsStr::Latin1(b) => b,
             JsStr::Utf16(_) => unreachable!("a SEQ string keeps its encoding"),
         }
-    }
-
-    #[inline(always)]
-    fn stops(self) -> bool {
-        STOPS[usize::from(self)]
     }
 
     fn number_text<R>(units: &[u8], f: impl FnOnce(&str) -> R) -> R {
@@ -238,20 +184,11 @@ impl Unit for u16 {
         JsStr::Utf16(t)
     }
 
-    fn push(out: &mut JsonText, t: &[u16]) {
-        out.push_units(t);
-    }
-
     fn of(v: JsStr<'_>) -> &[u16] {
         match v {
             JsStr::Utf16(u) => u,
             JsStr::Latin1(_) => unreachable!("a SEQ string keeps its encoding"),
         }
-    }
-
-    #[inline(always)]
-    fn stops(self) -> bool {
-        self < 0x100 && STOPS[usize::from(self)]
     }
 
     fn number_text<R>(units: &[u16], f: impl FnOnce(&str) -> R) -> R {
@@ -268,7 +205,7 @@ fn view<'c, 's, U: Unit>(cx: &'c Cx<'s>, text: Local<'s, FlatStr>) -> &'c [U] {
 
 /// The unit at `i` as a u16, or `None` past the end.
 #[inline(always)]
-fn unit<U: Unit>(t: &[U], i: usize) -> Option<u16> {
+pub(super) fn unit<U: Unit>(t: &[U], i: usize) -> Option<u16> {
     t.get(i).map(|&u| u.into())
 }
 
@@ -279,116 +216,6 @@ fn skip_ws<U: Unit>(t: &[U], mut at: usize) -> usize {
         at += 1;
     }
     at
-}
-
-/// The JSON number at `at` if it is an integer of at most 9 digits and not -0, and its end.
-#[inline(always)]
-fn short_integer<U: Unit>(t: &[U], at: usize) -> Option<(i32, usize)> {
-    let digit = |i: usize| unit(t, i).map(|u| u.wrapping_sub(0x30)).filter(|&d| d <= 9);
-    let negative = unit(t, at) == Some(0x2D);
-    let first = at + usize::from(negative);
-    let mut n = i32::from(digit(first)?);
-    let mut i = first + 1;
-    if n == 0 {
-        // A zero has no digit after it (`01` is an error), and -0 is no integer.
-        if negative || digit(i).is_some() {
-            return None;
-        }
-    } else {
-        while let Some(d) = digit(i) {
-            if i == first + 9 {
-                return None;
-            }
-            n = n * 10 + i32::from(d);
-            i += 1;
-        }
-    }
-    if matches!(unit(t, i), Some(0x2E | 0x65 | 0x45)) {
-        return None;
-    }
-    Some((if negative { -n } else { n }, i))
-}
-
-/// 10^0 ..= 10^22: each one is a double exactly (5^22 < 2^53).
-const POW10: [f64; 23] = [
-    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16,
-    1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
-];
-
-/// The JSON number at `at` and its end (parse.rs `Parser::number`), or the position of the unit that
-/// is an error.
-///
-/// Clinger's fast path: with all its digits as an integer m <= 2^53 and the value m x 10^e for
-/// |e| <= 22, both m and 10^|e| are doubles exactly, so one IEEE multiply or divide gives the
-/// correctly rounded value. Any other number (more than 19 digits, a larger m or |e|) is Rust's
-/// correctly rounded `f64` parse.
-#[inline(never)]
-fn number<U: Unit>(t: &[U], at: usize) -> Result<(f64, usize), usize> {
-    let digit = |i: usize| unit(t, i).map(|u| u.wrapping_sub(0x30)).filter(|&d| d <= 9);
-    let start = at;
-    let negative = unit(t, at) == Some(0x2D);
-    let mut at = at + usize::from(negative);
-    // The digits without the point: m wraps past 19 digits, and then nobody reads it.
-    let mut m = match digit(at) {
-        Some(d) => u64::from(d),
-        None => return Err(at),
-    };
-    let first = at;
-    at += 1;
-    if m != 0 {
-        while let Some(d) = digit(at) {
-            m = m.wrapping_mul(10).wrapping_add(d.into());
-            at += 1;
-        }
-    }
-    let mut digits = at - first;
-    let mut e = 0i64;
-    if unit(t, at) == Some(0x2E) {
-        at += 1;
-        let point = at;
-        while let Some(d) = digit(at) {
-            m = m.wrapping_mul(10).wrapping_add(d.into());
-            at += 1;
-        }
-        if at == point {
-            return Err(at);
-        }
-        digits += at - point;
-        e = -((at - point) as i64);
-    }
-    if matches!(unit(t, at), Some(0x65 | 0x45)) {
-        at += 1;
-        let minus = match unit(t, at) {
-            Some(0x2D) => true,
-            Some(0x2B) => false,
-            _ => {
-                at -= 1;
-                false
-            }
-        };
-        at += 1;
-        let from = at;
-        let mut x = 0i64;
-        while let Some(d) = digit(at) {
-            // Past any exponent of the fast path it stays there.
-            x = (x * 10 + i64::from(d)).min(1 << 40);
-            at += 1;
-        }
-        if at == from {
-            return Err(at);
-        }
-        e += if minus { -x } else { x };
-    }
-    if digits <= 19 && m <= 1 << 53 && (-22..=22).contains(&e) {
-        let p = POW10[e.unsigned_abs() as usize];
-        let v = if e >= 0 { m as f64 * p } else { m as f64 / p };
-        return Ok((if negative { -v } else { v }, at));
-    }
-    let v = U::number_text(&t[start..at], |t| {
-        t.parse::<f64>()
-            .expect("a JSON number is a Rust float literal")
-    });
-    Ok((v, at))
 }
 
 /// The most polls that wait for the end of a scan.
@@ -408,13 +235,44 @@ enum Kind {
 #[derive(Clone, Copy)]
 struct Frame {
     kind: Kind,
-    /// Its first entry in the values.
-    start: usize,
+    /// Its first entry in the values. (A text has fewer than 2^32 units.)
+    start: u32,
     /// [`Kind::Members`]: the last key read ([`JsonNode::ROOT`]: none yet).
     node: JsonNode,
     /// Where the tree keeps the expected first key: of this object ([`Kind::Members`]), or of the
     /// objects in this container (the others).
     place: JsonNode,
+}
+
+/// The containers around the innermost one, innermost last. The first ones are in place: a text of
+/// the usual depth needs no allocation for them.
+struct Frames {
+    len: usize,
+    near: [Frame; Frames::NEAR],
+    far: Vec<Frame>,
+}
+
+impl Frames {
+    const NEAR: usize = 4;
+
+    #[inline(always)]
+    fn push(&mut self, f: Frame) {
+        match self.near.get_mut(self.len) {
+            Some(place) => *place = f,
+            None => self.far.push(f),
+        }
+        self.len += 1;
+    }
+
+    /// Takes the last one; there is one.
+    #[inline(always)]
+    fn pop(&mut self) -> Frame {
+        self.len -= 1;
+        match self.near.get(self.len) {
+            Some(f) => *f,
+            None => self.far.pop().expect("a container in a container"),
+        }
+    }
 }
 
 /// Where a scan goes on.
@@ -454,21 +312,21 @@ enum Step {
 }
 
 /// The fast parse of one text.
-struct Fast<'s, U: Unit> {
+struct Fast<'s, U: Unit, S: JsonScan> {
     text: Local<'s, FlatStr>,
     at: usize,
     /// The polls of the values since the last one.
     polls: u32,
     /// The innermost open container.
     top: Frame,
-    /// The containers around it, innermost last.
-    frames: Vec<Frame>,
+    /// The containers around it.
+    frames: Frames,
     values: JsonValues<'s>,
     objects: JsonObjects<'s>,
-    units: core::marker::PhantomData<U>,
+    units: core::marker::PhantomData<(U, S)>,
 }
 
-impl<'s, U: Unit> Fast<'s, U> {
+impl<'s, U: Unit, S: JsonScan> Fast<'s, U, S> {
     /// Skips whitespace; the unit there.
     fn ws_peek(&mut self, cx: &Cx<'s>) -> Option<u16> {
         let t = view::<U>(cx, self.text);
@@ -494,7 +352,7 @@ impl<'s, U: Unit> Fast<'s, U> {
         self.frames.push(self.top);
         self.top = Frame {
             kind,
-            start: self.values.len(),
+            start: self.values.len() as u32,
             node: JsonNode::ROOT,
             place,
         };
@@ -503,7 +361,7 @@ impl<'s, U: Unit> Fast<'s, U> {
     /// The container closed.
     #[inline(always)]
     fn close(&mut self) {
-        self.top = self.frames.pop().expect("a container in a container");
+        self.top = self.frames.pop();
     }
 
     /// Parses the whole text: one JSON value with optional whitespace around it (parse.rs
@@ -528,7 +386,7 @@ impl<'s, U: Unit> Fast<'s, U> {
                     self.values.push(s);
                 }
                 Step::Elements => {
-                    let count = self.values.len() - self.top.start;
+                    let count = self.values.len() - self.top.start as usize;
                     let a = cx.json_array(&mut self.objects, &mut self.values, count)?;
                     self.values.push(a);
                     self.close();
@@ -606,7 +464,7 @@ impl<'s, U: Unit> Fast<'s, U> {
                 let value: Local<'s> = match unit(t, at) {
                     Some(0x22) => {
                         let start = at + 1;
-                        at = U::plain_end(t, start);
+                        at = S::plain_end(t, start);
                         if unit(t, at) != Some(0x22) {
                             stop!(Step::OtherString(start));
                         }
@@ -618,12 +476,12 @@ impl<'s, U: Unit> Fast<'s, U> {
                             None => stop!(Step::String(start, end)),
                         }
                     }
-                    Some(0x2D | 0x30..=0x39) => match short_integer(t, at) {
+                    Some(0x2D | 0x30..=0x39) => match number::short_integer(t, at) {
                         Some((n, end)) => {
                             at = end;
                             Local::int32(n)
                         }
-                        None => match number(t, at) {
+                        None => match number::number::<U, S>(t, at) {
                             Ok((n, end)) => {
                                 at = end;
                                 Local::number(n)
@@ -743,7 +601,7 @@ impl<'s, U: Unit> Fast<'s, U> {
             return Err(self.error(cx));
         }
         let (start, members) = (self.at + 1, self.top.kind == Kind::Members);
-        let end = U::plain_end(t, start);
+        let end = S::plain_end(t, start);
         let key: Local<'s, JsKey> = if unit(t, end) == Some(0x22) {
             self.at = skip_ws(t, end + 1);
             if unit(t, self.at) != Some(0x3A) {
@@ -790,61 +648,197 @@ impl<'s, U: Unit> Fast<'s, U> {
     }
 
     /// The rest of a JSON string (parse.rs `Parser::string`) that starts at `start`, from the read
-    /// position on: the first unit that is not plain.
+    /// position on: the first unit that is not plain. GC point.
     #[inline(never)]
     fn other_string(&mut self, cx: &mut Cx<'s>, start: usize) -> JsResult<Local<'s, JsString>> {
         let t = view::<U>(cx, self.text);
-        let mut out = JsonText::new();
-        U::push(&mut out, &t[start..self.at]);
-        loop {
-            match unit(t, self.at) {
-                None => return Err(unterminated(cx, self.at)),
-                Some(0x22) => {
-                    self.at += 1;
-                    return cx.json_text_finish(out);
-                }
-                Some(0x5C) => {
-                    self.at += 1;
-                    let u = match unit(t, self.at) {
-                        Some(0x22) => 0x22,
-                        Some(0x5C) => 0x5C,
-                        Some(0x2F) => 0x2F,
-                        Some(0x62) => 0x08,
-                        Some(0x66) => 0x0C,
-                        Some(0x6E) => 0x0A,
-                        Some(0x72) => 0x0D,
-                        Some(0x74) => 0x09,
-                        Some(0x75) => {
-                            let mut u = 0u16;
-                            for k in 1..=4 {
-                                let d = unit(t, self.at + k)
-                                    .and_then(|h| char::from_u32(u32::from(h)))
-                                    .and_then(|c| c.to_digit(16));
-                                let Some(d) = d else {
-                                    self.at += k;
-                                    return Err(bad_escape(cx, self.at));
-                                };
-                                u = u * 16 + d as u16;
-                            }
-                            self.at += 4;
-                            u
-                        }
-                        _ => return Err(bad_escape(cx, self.at)),
-                    };
-                    self.at += 1;
-                    match u8::try_from(u) {
-                        Ok(b) => out.push_ascii(&[b]),
-                        Err(_) => out.push_units(&[u]),
+        let (bytes, units) = self.objects.buffers();
+        match decode::<U, S>(t, start, bytes, units) {
+            Ok((s, end)) => {
+                self.at = end;
+                Ok(cx.json_string_of(s))
+            }
+            Err(at) => Err(self.string_error(cx, at)),
+        }
+    }
+
+    /// The error of a string whose plain runs and escapes are right up to `at`: the end of the text,
+    /// an escape or a control unit (parse.rs `Parser::string`).
+    #[cold]
+    #[inline(never)]
+    fn string_error(&self, cx: &mut Cx<'s>, at: usize) -> Throw {
+        let t = view::<U>(cx, self.text);
+        match unit(t, at) {
+            None => unterminated(cx, at),
+            Some(0x5C) => {
+                let mut at = at + 1;
+                if unit(t, at) == Some(0x75) {
+                    // The first unit that is no hex digit.
+                    at += 1;
+                    while unit(t, at).is_some_and(|u| hex(u) <= 0xF) {
+                        at += 1;
                     }
                 }
-                Some(u) if u < 0x20 => return Err(bad_control(cx, self.at)),
-                Some(_) => {
-                    // The plain run up to the next unit that is not.
-                    let end = U::plain_end(t, self.at);
-                    U::push(&mut out, &t[self.at..end]);
-                    self.at = end;
-                }
+                bad_escape(cx, at)
+            }
+            Some(_) => bad_control(cx, at),
+        }
+    }
+}
+
+/// The value of a hex digit, or a value above 0xF.
+#[inline(always)]
+fn hex(u: u16) -> u16 {
+    static HEX: [u8; 256] = {
+        let mut t = [0xFF; 256];
+        let mut i = 0;
+        while i < 16 {
+            t[b"0123456789abcdef"[i] as usize] = i as u8;
+            t[b"0123456789ABCDEF"[i] as usize] = i as u8;
+            i += 1;
+        }
+        t
+    };
+    u8::try_from(u).map_or(0xFF, |b| HEX[usize::from(b)].into())
+}
+
+/// The unit of the 4 hex digits at `at`, if they are that.
+#[inline(always)]
+fn hex4<U: Unit>(t: &[U], at: usize) -> Option<u16> {
+    let h = t.get(at..)?.first_chunk::<4>()?;
+    let [a, b, c, d] = h.map(|u| hex(u.into()));
+    (a | b | c | d <= 0xF).then_some(a << 12 | b << 8 | c << 4 | d)
+}
+
+/// The string with escapes that starts at `start`, and the place after its closing quote. `out` takes
+/// its units while they are bytes, else `wide` takes all. Each step reads 16 units, writes them and
+/// finds the first one that is not plain; the first step after an escape reads 8, because most runs
+/// end there and a word tells its end sooner than a vector. For an error its position
+/// ([`Fast::string_error`]).
+#[inline(never)]
+fn decode<'o, U: Unit, S: JsonScan>(
+    t: &[U],
+    start: usize,
+    out: &'o mut Vec<u8>,
+    wide: &'o mut Vec<u16>,
+) -> Result<(JsStr<'o>, usize), usize> {
+    /// One step of `N` units: whether the plain run goes on.
+    #[inline(always)]
+    fn step<U: Unit, const N: usize>(
+        t: &[U; N],
+        i: &mut usize,
+        out: &mut Vec<u8>,
+        copy: impl FnOnce(&[U; N], &mut [u8; N]) -> Option<usize>,
+    ) -> bool {
+        let mut bytes = [0; N];
+        let stop = copy(t, &mut bytes);
+        out.extend_from_slice(&bytes);
+        match stop {
+            Some(k) => {
+                out.truncate(out.len() - N + k);
+                *i += k;
+                false
+            }
+            // A constant behind a branch: the next load does not wait for this one.
+            None => {
+                *i += N;
+                true
             }
         }
     }
+    out.clear();
+    let mut i = start;
+    loop {
+        // The plain run.
+        let mut more = true;
+        if !U::WIDE
+            && let Some(b) = t.get(i..).and_then(|t| t.first_chunk::<8>())
+        {
+            more = step(b, &mut i, out, S::copy8);
+        }
+        while more && let Some(b) = t.get(i..).and_then(|t| t.first_chunk::<16>()) {
+            more = step(b, &mut i, out, S::copy16);
+        }
+        // The unit that ends it, and the escapes that come one after the other.
+        loop {
+            let mut u = unit(t, i).ok_or(i)?;
+            let mut next = i + 1;
+            match u {
+                0x22 => return Ok((JsStr::Latin1(out), next)),
+                0x5C => (u, next) = escape(t, next).ok_or(i)?,
+                0..0x20 => return Err(i),
+                _ => {}
+            }
+            let Ok(b) = u8::try_from(u) else {
+                // The first unit above 0xFF.
+                wide.clear();
+                wide.extend(out.iter().map(|&b| u16::from(b)));
+                let end = decode_wide::<U, S>(t, i, wide)?;
+                return Ok((JsStr::Utf16(wide), end));
+            };
+            out.push(b);
+            i = next;
+            if unit(t, i) != Some(0x5C) {
+                break;
+            }
+        }
+    }
+}
+
+/// The rest of [`decode`] from `i` on, with two-byte units.
+#[inline(never)]
+fn decode_wide<U: Unit, S: JsonScan>(
+    t: &[U],
+    mut i: usize,
+    out: &mut Vec<u16>,
+) -> Result<usize, usize> {
+    loop {
+        while let Some(b) = t.get(i..).and_then(|t| t.first_chunk::<16>()) {
+            let stop = S::stop16(b);
+            if stop == Some(0) {
+                break;
+            }
+            out.extend(b.map(Into::<u16>::into));
+            if let Some(k) = stop {
+                out.truncate(out.len() - 16 + k);
+                i += k;
+                break;
+            }
+            i += 16;
+        }
+        // The escapes that come one after the other, and the end of the text.
+        loop {
+            let u = unit(t, i).ok_or(i)?;
+            match u {
+                0x22 => return Ok(i + 1),
+                0x5C => {
+                    let (u, next) = escape(t, i + 1).ok_or(i)?;
+                    out.push(u);
+                    i = next;
+                }
+                0..0x20 => return Err(i),
+                _ if t.len() - i < 16 => {
+                    out.push(u);
+                    i += 1;
+                }
+                _ => break,
+            }
+        }
+    }
+}
+
+/// The unit of the escape whose `\` is before `at`, and the place after it.
+#[inline(always)]
+fn escape<U: Unit>(t: &[U], at: usize) -> Option<(u16, usize)> {
+    let u = match unit(t, at)? {
+        u @ (0x22 | 0x5C | 0x2F) => u,
+        0x6E => 0x0A,
+        0x74 => 0x09,
+        0x72 => 0x0D,
+        0x62 => 0x08,
+        0x66 => 0x0C,
+        0x75 => return Some((hex4(t, at + 1)?, at + 5)),
+        _ => return None,
+    };
+    Some((u, at + 1))
 }

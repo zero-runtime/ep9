@@ -541,6 +541,119 @@ for (var i = 0; i < out.length; i++) print(out[i]);
     assert!(hits > 2000 && none == 0, "hits {hits}, {none}");
 }
 
+/// Route JSON-SIMD-READ: texts whose white space, strings, escapes and numbers have every length
+/// around the steps of 8, 16 and 64 units, and the lines of one depth that are not the same (another
+/// length, another unit at any place, an error in them, the end of the text): the fast build and the
+/// spec loop give the same result or the same SyntaxError text for each one, as one-byte and as
+/// two-byte texts.
+#[test]
+fn fast_and_spec_paths_agree_on_every_length() {
+    const SRC: &str = r##"
+var n = 0, h = 0x811c9dc5, bad = 0, out = [];
+function one(s) {
+  var r, m = '';
+  try { r = show(JSON.parse(s)); } catch (e) { r = e.name; m = ': ' + e.message; bad++; }
+  for (var i = 0; i < r.length; i++) { h ^= r.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  out.push(r.slice(0, 90) + m); n++;
+}
+function run(s) { one(s); one('["\u4e2d",' + s + ' ]'); }
+var L = [0, 1, 2, 5, 7, 8, 9, 15, 16, 17, 23, 24, 25, 31, 32, 33, 40, 63, 64, 65, 80, 127, 128, 129, 130, 144, 192, 200, 260];
+// Strings: a run of n units, what ends it, and more after it.
+var ENDS = ['', '\\n', '\\"', '\\\\', '\\/', '\\u00e9', '\\u4e2d', '\\ud83d\\ude00', '\u00ff', '\u0100', '\u4e2d', '\\x', '\\u12', '\\u12g4', '\\', '\n', '\u0000', '\u001f', '"', '" "'];
+for (var a of L) for (var e of ENDS) {
+  var s = 'k'.repeat(a) + e;
+  run('"' + s + '"');
+  run('{"' + s + '":["' + s + 'tail' + e + 'x'.repeat(a % 19) + '"]}');
+  run('["' + s);
+}
+// Lines: 3 of one depth, one of them with a change at the place p.
+var WS = [' ', '\t', '\r', '\n', 'x', '\u0001', '\u00a0', '\u2028', ','];
+for (var a of [0, 1, 2, 4, 6, 7, 8, 9, 12, 16, 17, 24, 33, 70]) {
+  var ws = '\n' + ' '.repeat(a);
+  for (var p of [0, 1, 3, 7, 8, 9, 15, 16, a - 1, a]) if (p >= 0 && p <= a) for (var c of WS) {
+    var other = ws.slice(0, p) + c + ws.slice(p + 1);
+    run('[' + ws + '1,' + ws + '{"a":' + ws + '2,' + ws + '"b":  3' + ws + '},' + other + '4,' + ws + '5' + other + ']');
+  }
+  for (var b of [0, 1, a, a + 1, a + 8]) {
+    var more = '\n' + ' '.repeat(b);
+    run('{' + ws + '"a": [' + more + '1' + ws + '],' + ws + '"b" :' + more + '{' + more + '}' + ws + '}');
+    run('[' + ws + '1,' + ws + '2,' + more);
+  }
+}
+// Containers in containers, past the depths that have a line of their own.
+for (var w of [1, 2, 3, 4, 9]) {
+  var v = 1; for (var i = 0; i < 24; i++) v = i % 3 ? { k: v, l: [v === 1 ? 'x' : 1, 2] } : [v, 3];
+  var t = JSON.stringify(v, null, w);
+  run(t); run(JSON.stringify(v, null, '\t'.repeat(w)));
+  // Other line ends, empty lines, one space after each `,`, and lines that change their form.
+  for (var e of ['\r\n', '\r', '\n\n', '\n\t', ' ', '']) run(t.replace(/\n/g, e));
+  run(JSON.stringify(v).replace(/,/g, ', '));
+  run('[' + t + ',' + t.replace(/\n/g, '\r\n') + ',\n' + t + ',' + JSON.stringify(v, null, w + 1) + ']');
+}
+// Numbers of every count of digits before and after the point, at the end of a text and in it.
+var D = '1234567890987654321012345';
+for (var a = 0; a <= 21; a++) for (var b = 0; b <= 21; b++) for (var x of ['', 'e5', 'E-3', '.', 'e', '-', '\u0131']) {
+  var t = D.slice(0, a) + (b ? '.' + D.slice(3, 3 + b) : '') + x;
+  one(t); one('-' + t); one('[0.' + t.replace('.', '') + ',' + t + ']');
+}
+print(n, bad, h.toString(16));
+for (var i = 0; i < out.length; i++) print(out[i]);
+"##;
+    let (on, hits) = run(SRC, true, 0);
+    let (off, none) = run(SRC, false, 0);
+    let on = on.expect("runs");
+    let off = off.expect("runs");
+    for (i, (a, b)) in on.iter().zip(&off).enumerate().skip(1) {
+        assert_eq!(a, b, "text {i}");
+    }
+    assert_eq!(on, off);
+    // The texts, the errors, and a hash of the results with the names of the errors: as node v24.
+    assert_eq!(on[0], "15806 9340 7b678e74");
+    assert!(hits > 10_000 && none == 0, "hits {hits}, {none}");
+}
+
+/// Route JSON-SIMD-READ: lists of integers with one other value at places around the room of the stack
+/// of values and the polls of a scan: a number that goes another way, an error, the end of the text,
+/// and an object or a text where a list is not. The fast build and the spec loop give the same result
+/// or SyntaxError text.
+#[test]
+fn lists_of_integers_with_one_other_value() {
+    const SRC: &str = r##"
+var n = 0, h = 0x811c9dc5, bad = 0, out = [];
+function one(s) {
+  var r, m = '';
+  try { r = show(JSON.parse(s)); } catch (e) { r = e.name; m = ': ' + e.message; bad++; }
+  for (var i = 0; i < r.length; i++) { h ^= r.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  out.push(r.slice(-90) + m); n++;
+}
+function run(s) { one(s); one('["\u4e2d",' + s + ']'); }
+var OTHER = ['7', '-7', '0', '-0', '01', '-', '-a', '1.5', '-0.25', '1.', '1e3', '1E', '12345', '123456', '1234567',
+  '12345678', '123456789', '-123456789', '1234567890', '123456789.5', '12345678901234567890', ' 5', '5 ', '\n5',
+  '"s"', '[1,2]', '{"a":1,"b":2}', '{"a":1,2}', 'true', 'nul', '', ',', '}', ']', '1]', '\u0131', '1\u0131'];
+for (var a of [0, 1, 2, 30, 61, 62, 63, 64, 65, 66, 127, 128, 254, 255, 256, 257, 258, 700]) {
+  var list = []; for (var i = 0; i < a; i++) list.push(i * 37 % 1009 - 9);
+  for (var x of OTHER) {
+    var before = list.concat([x]).join(',');
+    run('[' + before + ']'); run('[' + before + ',1,2,3]'); run('[' + before);
+  }
+  run(list.join(',')); run('{"a":' + list.join(',') + '}'); run('{"a":[' + list + '],"b":[' + list + ']}');
+}
+print(n, bad, h.toString(16));
+for (var i = 0; i < out.length; i++) print(out[i]);
+"##;
+    let (on, hits) = run(SRC, true, 0);
+    let (off, none) = run(SRC, false, 0);
+    let on = on.expect("runs");
+    let off = off.expect("runs");
+    for (i, (a, b)) in on.iter().zip(&off).enumerate().skip(1) {
+        assert_eq!(a, b, "text {i}");
+    }
+    assert_eq!(on, off);
+    // As node v24.
+    assert_eq!(on[0], "4104 2352 b779091d");
+    assert!(hits > 1_000 && none == 0, "hits {hits}, {none}");
+}
+
 /// The fast build takes one interrupt budget unit per value, as the spec loop does (DL
 /// M2-P2-POLL): a termination requested after a setup script made a text of 50,001 values
 /// stops `JSON.parse` of it (the second script has no loop and no other call that polls), with
@@ -660,7 +773,8 @@ print(show(JSON.parse('{ "a" : 1 , "b" :2,"c": 3 ,"a"  :4}')), show(JSON.parse('
 
 /// Keys of 1 to 300 units in the key tree: for each length, keys that differ only in the first, a
 /// middle or the last unit, and the prefix and the extension by one unit; each is read as itself,
-/// also when another of them is the expected key. Keys of 256 units are in the tree, of 257 not.
+/// also when another of them is the expected key, in a one-byte text and in a two-byte one. Keys of
+/// 256 units are in the tree, of 257 not.
 #[test]
 fn keys_that_differ_in_one_unit() {
     check(
@@ -670,8 +784,8 @@ for (var li = 0; li < lens.length; li++) {
   var len = lens[li], keys = ['k'.repeat(len)];
   for (var at of [0, 1, 7, 8, len >> 1, len - 9, len - 8, len - 1]) if (at >= 0 && at < len) keys.push('k'.repeat(at) + 'X' + 'k'.repeat(len - at - 1));
   keys.push('k'.repeat(len - 1), 'k'.repeat(len + 1)); keys = Array.from(new Set(keys));
-  for (var i = 0; i < keys.length; i++) for (var j = 0; j < keys.length; j++) {
-    var o = JSON.parse('[{"' + keys[i] + '":1,"z":2},{"' + keys[j] + '":3,"z":4}]'); n++;
+  for (var end of ['', ',"\u4e2d"']) for (var i = 0; i < keys.length; i++) for (var j = 0; j < keys.length; j++) {
+    var o = JSON.parse('[{"' + keys[i] + '":1,"z":2},{"' + keys[j] + '":3,"z":4}' + end + ']'); n++;
     if (o[0][keys[i]] !== 1 || o[1][keys[j]] !== 3 || Object.keys(o[0]).join() !== keys[i] + ',z' || Object.keys(o[1]).join() !== keys[j] + ',z') bad++;
   }
 }
@@ -681,7 +795,7 @@ var b = JSON.parse('[{"\u00e9":1},{"\u4e2d":1},{"\u00e9\u4e2d":2},{"e":3},{"\u00
 var c = JSON.parse('[{"\u00e9":1},{"-":1},{"N":2},{"ab":3},{"a":4,"b":5}]'); print(show(c));
 "##,
         &[
-            "1917 0",
+            "3834 0",
             "[{\"\\e9;\":1},{\"\\e9;\\e9;\":1},{\"\\ff;\":2},{\"e\":3},{\"\\e9;\":4}]",
             "[{\"\\e9;\":1},{\"\\4e2d;\":1},{\"\\e9;\\4e2d;\":2},{\"e\":3},{\"\\e9;\":4},{\"\\4e2d;\":5},{\"ab\":6}]",
             "[{\"\\e9;\":1},{\"-\":1},{\"N\":2},{\"ab\":3},{\"a\":4,\"b\":5}]",

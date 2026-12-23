@@ -61,6 +61,7 @@ use crate::object::{self, arr, attr, delems, elems, init, obj};
 use crate::runtime::{Atom, Root, Runtime};
 use crate::shape::{self, Added};
 use crate::string::json_quote::units_of;
+use crate::string::json_scan::{JsonScan, JsonVector};
 use crate::string::{self, JsStr};
 use crate::{field_rep, kinds, property};
 
@@ -283,12 +284,46 @@ impl Node {
     }
 
     fn read_utf16(&self, t: &[u16], at: usize) -> Option<usize> {
+        if self.parts.len & WIDE == 0 {
+            let n = self.parts.len as usize;
+            let end = at + n;
+            if t.get(end) != Some(&u16::from(b'"')) {
+                return None;
+            }
+            let word = |i: usize| t.get(i..).and_then(|t| t.first_chunk::<8>());
+            if let Some(w) = word(at) {
+                // A unit above 0xFF is 0xFF there, as U+00FF is: a key with that one takes the long way.
+                let head = JsonVector::word8(w) & self.mask;
+                if head != self.parts.head {
+                    return None;
+                }
+                if n <= 8 {
+                    if !has_max(head) {
+                        return Some(end + 1);
+                    }
+                } else {
+                    let tail = JsonVector::word8(word(end - 8)?);
+                    if tail != self.parts.tail {
+                        return None;
+                    }
+                    if n <= 16 && !has_max(head) && !has_max(tail) {
+                        return Some(end + 1);
+                    }
+                }
+            }
+        }
         let end = at + (self.parts.len & !WIDE) as usize;
         if t.get(end) != Some(&u16::from(b'"')) {
             return None;
         }
         (units_of(self.atom) == JsStr::Utf16(&t[at..end])).then_some(end + 1)
     }
+}
+
+/// Whether a byte of `w` is 0xFF (true also for some other words).
+#[inline(always)]
+fn has_max(w: u64) -> bool {
+    w & !w.wrapping_add(0x0101_0101_0101_0101) & 0x8080_8080_8080_8080 != 0
 }
 
 /// The nodes of a tree and where to find them.
@@ -308,6 +343,9 @@ pub(crate) struct Tree {
     /// node ([`root_of`]); undefined before the first of them. A running parse has it in
     /// [`JsonObjects::roots`].
     roots: u64,
+    /// The units of a string with escapes ([`JsonObjects::buffers`]). They hold no cell.
+    bytes: Vec<u8>,
+    units: Vec<u16>,
 }
 
 /// The entry of the atom of node `n` in the list of the roots; the next one is its shape.
@@ -344,7 +382,15 @@ impl Tree {
             proto,
             arrays: [0; 3],
             roots: UNDEFINED,
+            bytes: Vec::new(),
+            units: Vec::new(),
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn drop_buffers(&mut self) {
+        (self.bytes, self.units) = (Vec::new(), Vec::new());
     }
 
     /// The node of the key `text` (its parts are `p`) after `from`.
@@ -385,6 +431,9 @@ impl Tree {
     }
 }
 
+/// The units of the largest buffer that stays with a tree ([`JsonObjects::buffers`]).
+pub(crate) const MAX_BUFFER: usize = 4096;
+
 /// The key tree of a running JSON.parse (module docs). It holds cells as a `Local` does: it stays
 /// on the native stack.
 pub struct JsonObjects<'s> {
@@ -397,6 +446,31 @@ pub struct JsonObjects<'s> {
 }
 
 impl JsonObjects<'_> {
+    /// Two buffers for the units of a string that the parser writes itself (one with escapes). They
+    /// stay with the key tree, so a small text with such a string needs no allocation of its own; one
+    /// that a long string made large does not ([`Cx::json_objects_keep`]).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ep9_vm::{Isolate, IsolateConfig};
+    ///
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// iso.with_cx(|cx| {
+    ///     let mut objects = cx.json_objects();
+    ///     let (bytes, _) = objects.buffers();
+    ///     bytes.clear();
+    ///     bytes.extend_from_slice(b"line\nline");
+    ///     cx.json_objects_keep(objects);
+    ///     Ok(())
+    /// })
+    /// .unwrap();
+    /// ```
+    pub fn buffers(&mut self) -> (&mut Vec<u8>, &mut Vec<u16>) {
+        let Tree { bytes, units, .. } = &mut *self.tree;
+        (bytes, units)
+    }
+
     #[inline(always)]
     fn node(&self, n: JsonNode) -> &Node {
         &self.tree.nodes[n.0 as usize]
@@ -845,9 +919,14 @@ impl<'s> Cx<'s> {
 
     /// Gives the key tree back to the isolate for the next JSON.parse, until the next collection.
     /// Not a GC point.
+    #[inline(always)]
     pub fn json_objects_keep(&mut self, objects: JsonObjects<'s>) {
         let mut tree = objects.tree;
         tree.roots = objects.roots;
+        // No memory of the size of a text stays after its parse.
+        if tree.bytes.capacity().max(tree.units.capacity()) > MAX_BUFFER {
+            tree.drop_buffers();
+        }
         parses(self.rt()).tree.set(Some(tree));
     }
 
@@ -1342,6 +1421,23 @@ impl Strings {
     }
 }
 
+/// A new string of `b`. The bytes of a short one go into the cell in place, with no call of a copy.
+#[inline(always)]
+fn new_string(rt: &Runtime, b: &[u8]) -> u64 {
+    use crate::string::{json_quote, strf};
+    if b.len() > json_quote::SMALL {
+        return string::new_string_latin1(rt, b);
+    }
+    let c = rt.alloc(kinds::SEQ_LATIN1, strf::DATA + b.len());
+    // SAFETY: the new cell has its length, its hash and room for the bytes; `b` is no part of it.
+    unsafe {
+        c.field::<u32>(strf::LENGTH).write(b.len() as u32);
+        c.field::<u32>(strf::HASH).write(0);
+        json_quote::copy_small(b.as_ptr(), c.field::<u8>(strf::DATA), b.len());
+    }
+    c.to_value().to_bits()
+}
+
 /// A string of the one-byte text `b`: a new one, or the cell of an equal one ([`Strings`], the
 /// empty string, the strings of one unit). GC point: `b` may be a view of a live string.
 #[inline]
@@ -1354,12 +1450,12 @@ pub(crate) fn string_of(rt: &Runtime, b: &[u8]) -> u64 {
     }
     let kept = &parses(rt).strings;
     if n > MAX_KEPT {
-        return string::new_string_latin1(rt, b);
+        return new_string(rt, b);
     }
     let rest = kept.rest.get();
     if rest != 0 {
         kept.rest.set(rest - 1);
-        return string::new_string_latin1(rt, b);
+        return new_string(rt, b);
     }
     let places = kept.places.get_or_init(new_places);
     let mut k = Kept::of(b);
@@ -1373,7 +1469,7 @@ pub(crate) fn string_of(rt: &Runtime, b: &[u8]) -> u64 {
         return old.cell;
     }
     // GC point (it empties the places).
-    k.cell = string::new_string_latin1(rt, b);
+    k.cell = new_string(rt, b);
     kept.used.set(true);
     place.set(k);
     k.cell
