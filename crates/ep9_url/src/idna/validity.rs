@@ -119,24 +119,34 @@ fn is_contextj_valid(label: &[u32]) -> bool {
     true
 }
 
+/// The first code point that can be a combining mark or NSM (step S6): below it no range is read.
+const FIRST_MARK: u32 = 0x300;
+
+/// Whether `code_point` is R, AL or AN (step S6): the class is read only in the 5 spans that hold
+/// all of them, so a label of any other script reads no range.
+fn is_rtl(code_point: u32) -> bool {
+    matches!(
+        code_point,
+        0x590..=0x8FF | 0x200F | 0xFB1D..=0xFEFC | 0x1_0800..=0x1_0FFF | 0x1_E800..=0x1_EFFF
+    ) && matches!(
+        find_direction(code_point),
+        Direction::R | Direction::Al | Direction::An
+    )
+}
+
 /// The index of the last code point of `label` whose Bidi_Class is not NSM, or None. ada
 /// `find_last_not_of_nsm` (`ada_idna.cpp:6152-6158`).
 fn find_last_not_of_nsm(label: &[u32]) -> Option<usize> {
     label
         .iter()
-        .rposition(|&c| find_direction(c) != Direction::Nsm)
+        .rposition(|&c| c < FIRST_MARK || find_direction(c) != Direction::Nsm)
 }
 
 /// Whether `label` is an RTL label: one with a character of Bidi_Class R, AL or AN (RFC 5893
 /// section 2). ada `is_rtl_label` (`ada_idna.cpp:6164-6173`; ada ORs a bit per class over the
 /// whole label, the result is the same).
 fn is_rtl_label(label: &[u32]) -> bool {
-    label.iter().any(|&c| {
-        matches!(
-            find_direction(c),
-            Direction::R | Direction::Al | Direction::An
-        )
-    })
+    label.iter().any(|&c| is_rtl(c))
 }
 
 /// [`is_rtl_label`], false for an empty label. ada `label_contains_rtl`
@@ -153,7 +163,7 @@ pub(crate) fn check_label(label: &[u32], bidi_domain: bool) -> bool {
         return true;
     };
     // The label must not begin with a combining mark.
-    if in_ranges(COMBINING_RANGES, first) {
+    if first >= FIRST_MARK && in_ranges(COMBINING_RANGES, first) {
         return false;
     }
     // CheckJoiners: the ContextJ rules of RFC 5892 appendix A.
@@ -268,6 +278,22 @@ mod tests {
 
     fn valid(s: &str, bidi_domain: bool) -> bool {
         check_label(&cps(s), bidi_domain)
+    }
+
+    /// Step S6: the tests that read no range give the answer of the ranges, for every code point.
+    #[test]
+    fn shortcuts_equal_the_ranges() {
+        for c in (0..0x11_0200u32).step_by(if cfg!(miri) { 251 } else { 1 }) {
+            let class = find_direction(c);
+            let rtl = matches!(class, Direction::R | Direction::Al | Direction::An);
+            assert_eq!(is_rtl(c), rtl, "{c:#x}");
+            if c < FIRST_MARK {
+                assert!(
+                    class != Direction::Nsm && !in_ranges(COMBINING_RANGES, c),
+                    "{c:#x}"
+                );
+            }
+        }
     }
 
     #[test]

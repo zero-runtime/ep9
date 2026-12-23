@@ -1,21 +1,18 @@
 // Ported for ep9 from ada-url src/parser.cpp at 75f282df6bdc87dcb8c1e0b25065915cbe1b4a28 (v4.1.1).
 // ada-url is MIT OR Apache-2.0; ep9 takes the MIT side: the text is in THIRD-PARTY-LICENSE (entry "ada-url (MIT)").
 
-//! Table url-scan (R38 section 5.2): the SIMD bodies of the 5 scanners of the fast paths,
+//! Table url-scan (R38 section 5.2): the SIMD bodies of the 4 scanners of the fast paths,
 //! `parser.cpp:144-975` (the scalar loops, the class tables and the fast paths are in
 //! `fast.rs`, phase U5a).
 //!
 //! ```text
 //!  scanner            ada                answer                         scalar twin (fast.rs)
 //!  scan_plain_host    :418-598           the first / ? # : (or the end), scan_plain_host_scalar
-//!                                        has_upper, has_x; None at a
-//!                                        forbidden byte
+//!                                        has_upper; None at a forbidden byte
 //!  scan_path_run      :656-825           the first path stop; a dot     scan_path_run_scalar
 //!                                        that may start a dot segment
 //!  scan_query_run     :827-970           the first query stop           scan_stop_run (K_QUERY)
 //!  scan_hash_run      :827-975           the first fragment stop        scan_stop_run (K_HASH)
-//!  authority_has_at   :353-402           an @ before the first / ? #    authority_has_at_scalar
-//!                                        in 16 bytes at most
 //!
 //!  body      a window's stop mask                                        steps
 //!  sse2      ada's compares (sse2_host_stop, sse2_path_stop, ...)        32, 16, then the loop
@@ -25,8 +22,8 @@
 //! ```
 //!
 //! **One loop per scanner.** ada writes the loop of each scanner once per body; here a plain
-//! `#[inline(always)]` driver per scanner (`drive_host`, `drive_path`, `drive_stop`,
-//! `drive_at`) holds it, and each body is a `#[target_feature]` function that gives the driver
+//! `#[inline(always)]` driver per scanner (`drive_host`, `drive_path`, `drive_stop`)
+//! holds it, and each body is a `#[target_feature]` function that gives the driver
 //! a closure for the masks of a 16-byte window (a closure inherits the features of its
 //! function). The driver: pairs of windows while 32 bytes are left, single windows while 16
 //! are left, then (all but SSE2) the last 16 bytes once more when a full step ran and bytes
@@ -36,10 +33,10 @@
 //! windows in the same order, so the same answer.
 //!
 //! **Under 16 bytes from the start** (lever UP-28, DL URL-SPEED-F). ada runs the byte loop. In
-//! `drive_host`, `drive_stop` and `drive_at` (all but SSE2), when the input has 16 bytes, the
+//! `drive_host` and `drive_stop` (all but SSE2), when the input has 16 bytes, the
 //! last 16 bytes are one window (W2) with the lanes of the bytes before the start cut, the cut
 //! of the tail window above: the first stop after the cut is the first stop from the start,
-//! and the host flags take the lanes from the start to the stop. `drive_path` keeps the loop:
+//! and the host flag takes the lanes from the start to the stop. `drive_path` keeps the loop:
 //! its dot test at the start of a run reads the byte before the run.
 //!
 //! **The cost of a window.** A driver takes its windows from
@@ -55,20 +52,15 @@
 //! tables at compile time, and a const assert holds that each set fits in 8 bits, so the
 //! scalar and the vector bodies cannot disagree.
 //!
-//! **`authority_has_at` reads one window, as ada (DL URL-SPEED-AT).** ada's SIMD bodies read
-//! one 16-byte window when 16 or more bytes are left and return false when it holds no `@`
-//! (`parser.cpp:354-356`: "One 16-byte window covers typical userinfo"), so an `@` past the
-//! window gives false where ada's scalar loop gives true (a gate only: false runs the fast
-//! path, which declines at the `@`, or at the `:` of a port that is not digits). The port's
-//! bodies do the same, and its scalar twin reads the same 16 bytes at most, so each body still
-//! equals its scalar twin (R38 D-10) and the gate of `fast_entry` does not depend on the body.
-//! (Before URL-SPEED-AT the bodies read on, window after window, to the answer of ada's scalar
-//! loop.)
+//! **No `authority_has_at`.** ada's gate of the simple absolute path (`parser.cpp:353-402`: an
+//! `@` in the first 16 bytes of the authority skips the path) is not here (step U1): the path
+//! declines at the `@` itself, or at the `:` of a port that is not digits. Every URL with no `@`
+//! (most of them) paid for the gate; a URL with credentials now pays for the miss instead, which
+//! costs more than the gate did (steps S4 and S8 made its general parse shorter by more).
 
 use super::{Body, Picked};
-use crate::error::ParseError;
 use crate::fast::{self, PlainHost};
-use crate::parser;
+use crate::parser::{self, Answer};
 use crate::tables;
 use crate::url::{Flow, Url};
 
@@ -202,27 +194,6 @@ pub(crate) fn scan_hash_run_with(p: Picked, b: &[u8], i: &mut usize) {
     scan_stop_run_with(p, HASH, b, i);
 }
 
-/// `authority_has_at` with body `p`.
-pub(crate) fn authority_has_at_with(p: Picked, b: &[u8], host_start: usize) -> bool {
-    match p.body() {
-        // SAFETY: a Picked of Sse2 exists only after is_x86_feature_detected!("sse2") gave
-        // true (Picked::new); the body has #[target_feature(enable = "sse2")].
-        #[cfg(target_arch = "x86_64")]
-        Body::Sse2 => unsafe { x86::authority_has_at_sse2(b, host_start) },
-        // SAFETY: a Picked of Ssse3 exists only after is_x86_feature_detected!("ssse3") gave
-        // true (Picked::new); the body has #[target_feature(enable = "ssse3")].
-        #[cfg(target_arch = "x86_64")]
-        Body::Ssse3 => unsafe { x86::authority_has_at_ssse3(b, host_start) },
-        // SAFETY: a Picked of Neon exists only after is_aarch64_feature_detected!("neon") gave
-        // true (Picked::new); the body has #[target_feature(enable = "neon")].
-        #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
-        Body::Neon => unsafe { neon::authority_has_at(b, host_start) },
-        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-        Body::Simd128 => wasm::authority_has_at(b, host_start),
-        _ => fast::authority_has_at_scalar(b, host_start),
-    }
-}
-
 /// `scan_plain_host` with body `p`.
 pub(crate) fn scan_plain_host_with(p: Picked, b: &[u8], start: usize) -> Option<PlainHost> {
     match p.body() {
@@ -291,27 +262,30 @@ fn scan_stop_run_with(p: Picked, s: Stop, b: &[u8], i: &mut usize) {
 /// The parse that stores values with the fast entries on (`parser::parse_fast_first`: the
 /// fast entry, then the general parser on a miss) with body `p`: one dispatch per parse (lever
 /// UP-7, DL URL-SPEED-SIMD). The result is written in the caller's place (lever UP-30, DL
-/// URL-SPEED-SLOT). On x86-64 the SSE2 and SSSE3 bodies each run the whole entry inside a
-/// function with their feature (`x86::parse_sse2`, `x86::parse_ssse3`): there the 5 scanners
-/// run the window closures of the body (`x86::Windows`) with no match and no thunk. In the
-/// SSSE3 entry (the x64 pick) all 5 closures inline (ada inlines its scanners too); in the SSE2
-/// entry LLVM keeps the path window as a call (6 sites). Each other body (NEON, simd128, the
-/// scalar twin) runs the entry with `p`: a match per scanner call, as before. The general
-/// parser is one call from each (out of line).
+/// URL-SPEED-SLOT). The SSE2, SSSE3 and NEON bodies each run the whole entry inside a function
+/// with their feature (`x86::parse_sse2`, `x86::parse_ssse3`, `neon::parse_neon`): there the 4
+/// scanners run the window closures of the body ([`Windows`]) with no match and no thunk. In the
+/// SSSE3 entry (the x64 pick) all 4 closures inline (ada inlines its scanners too); in the SSE2
+/// entry LLVM keeps the path window as a call (6 sites). Each other body (simd128, the scalar
+/// twin) runs the entry with `p`: a match per scanner call. The general parser is one call from
+/// each (out of line). `R` is the form of the result ([`parser::Answer`]).
 #[cfg_attr(
-    not(target_arch = "x86_64"),
+    not(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_endian = "little")
+    )),
     allow(
         clippy::match_single_binding,
-        reason = "the 2 arms of the match are x86-64 only"
+        reason = "a target with none of the 3 bodies"
     )
 )]
-pub(crate) fn parse_fast_first_with(
+pub(crate) fn parse_fast_first_with<R: Answer>(
     p: Picked,
     input: &[u8],
     base: Option<&Url>,
     max_len: u32,
     flow: Flow,
-) -> Result<Url, ParseError> {
+) -> R {
     match p.body() {
         // SAFETY: a Picked of Sse2 exists only after is_x86_feature_detected!("sse2") gave
         // true (Picked::new); the body has #[target_feature(enable = "sse2")].
@@ -321,33 +295,34 @@ pub(crate) fn parse_fast_first_with(
         // true (Picked::new); the body has #[target_feature(enable = "ssse3")].
         #[cfg(target_arch = "x86_64")]
         Body::Ssse3 => unsafe { x86::parse_ssse3(input, base, max_len, flow) },
+        // SAFETY: a Picked of Neon exists only after is_aarch64_feature_detected!("neon") gave
+        // true (Picked::new); the body has #[target_feature(enable = "neon")].
+        #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+        Body::Neon => unsafe { neon::parse_neon(input, base, max_len, flow) },
         _ => parse_picked(p, input, base, max_len, flow),
     }
 }
 
-/// The parse with `p` matched at each scanner call. On x86-64 that is the scalar twin only
-/// (every x86-64 CPU has SSE2), so it stays out of line there: the parser that calls
-/// [`parse_fast_first_with`] then holds the 3 calls and no copy of the fast paths.
-#[cfg_attr(target_arch = "x86_64", inline(never))]
-fn parse_picked(
+/// The parse with `p` matched at each scanner call. On x86-64 and aarch64 that is the scalar twin
+/// only (every x86-64 CPU has SSE2), so it stays out of line there: the parser that calls
+/// [`parse_fast_first_with`] then holds the calls and no copy of the fast paths.
+#[cfg_attr(any(target_arch = "x86_64", target_arch = "aarch64"), inline(never))]
+fn parse_picked<R: Answer>(
     p: Picked,
     input: &[u8],
     base: Option<&Url>,
     max_len: u32,
     flow: Flow,
-) -> Result<Url, ParseError> {
+) -> R {
     parser::parse_fast_first(p, input, base, max_len, flow)
 }
 
-/// The twin compare of body `p` on `input` from `start` (`simd::twin`): the 5 scanners,
+/// The twin compare of body `p` on `input` from `start` (`simd::twin`): the 4 scanners,
 /// `scan_path_run` with the dot flag false and true at the start.
 #[cfg(any(test, fuzzing))]
 pub(crate) fn twin(p: Picked, input: &[u8], start: usize) -> Result<(), &'static str> {
     if scan_plain_host_with(p, input, start) != fast::scan_plain_host_scalar(input, start) {
         return Err("scan_plain_host");
-    }
-    if authority_has_at_with(p, input, start) != fast::authority_has_at_scalar(input, start) {
-        return Err("authority_has_at");
     }
     for dot in [false, true] {
         let (mut i, mut d) = (start, dot);
@@ -376,12 +351,11 @@ pub(crate) fn twin(p: Picked, input: &[u8], start: usize) -> Result<(), &'static
 // `&[u8; 16]`, so a body loads it with no length test (module docs). The pairs of
 // windows come from `as_chunks::<2>()` of those, then at most one single window.
 
-/// The masks of one `scan_plain_host` window: the stops, the upper-case letters, the `x`.
+/// The masks of one `scan_plain_host` window: the stops, the upper-case letters.
 /// Lane `k` is bit `k` (SSE2, SSSE3, simd128) or bits `4k..4k+4` (NEON): `shift` is 0 or 2.
 struct HostMasks {
     stop: u64,
     up: u64,
-    xs: u64,
 }
 
 /// The lane of the first set bit of a mask with lanes of `1 << shift` bits.
@@ -419,20 +393,17 @@ fn late_window(b: &[u8], start: usize, shift: u32) -> Option<(&[u8; 16], usize, 
 }
 
 /// One window of `scan_plain_host` at `at`: ada's lambda `visit` (`parser.cpp:432-457`, the
-/// SSE2 and NEON forms too). The flags take the bytes before the first stop of the window (all
+/// SSE2 and NEON forms too). The flag takes the bytes before the first stop of the window (all
 /// 16 when there is none); the answer is the position of the stop.
 #[inline(always)]
-fn host_visit(m: &HostMasks, at: usize, shift: u32, flags: &mut (bool, bool)) -> Option<usize> {
+fn host_visit(m: &HostMasks, at: usize, shift: u32, has_upper: &mut bool) -> Option<usize> {
     let valid = if m.stop == 0 {
         u64::MAX
     } else {
         lanes_below(first_lane(m.stop, shift), shift)
     };
     if m.up & valid != 0 {
-        flags.0 = true;
-    }
-    if m.xs & valid != 0 {
-        flags.1 = true;
+        *has_upper = true;
     }
     (m.stop != 0).then(|| at + first_lane(m.stop, shift))
 }
@@ -440,12 +411,9 @@ fn host_visit(m: &HostMasks, at: usize, shift: u32, flags: &mut (bool, bool)) ->
 /// The end of `scan_plain_host` at a stop: a delimiter ends the host, any other stop is a
 /// forbidden byte (ada `return k_host_class[b[end]] == 1`).
 #[inline(always)]
-fn host_end(b: &[u8], end: usize, flags: (bool, bool)) -> Option<PlainHost> {
-    (b.get(end).map(|&c| tables::at(&fast::K_HOST_CLASS, c)) == Some(1)).then_some(PlainHost {
-        end,
-        has_upper: flags.0,
-        has_x: flags.1,
-    })
+fn host_end(b: &[u8], end: usize, has_upper: bool) -> Option<PlainHost> {
+    (b.get(end).map(|&c| tables::at(&fast::K_HOST_CLASS, c)) == Some(1))
+        .then_some(PlainHost { end, has_upper })
 }
 
 /// The loop of `scan_plain_host` (`parser.cpp:427-477`, `:478-530`, `:531-578`) over the windows of
@@ -460,42 +428,40 @@ fn drive_host(
 ) -> Option<PlainHost> {
     let windows = windows_from(b, start);
     if windows.is_empty() {
-        // W2 (lever UP-28): the stops and the flags of the lanes from `start` on; ada runs its
+        // W2 (lever UP-28): the stops and the flag of the lanes from `start` on; ada runs its
         // byte loop here.
         if tail && let Some((w, at, cut)) = late_window(b, start, shift) {
             let m = window(w);
             let m = HostMasks {
                 stop: m.stop & !cut,
                 up: m.up & !cut,
-                xs: m.xs & !cut,
             };
-            let mut flags = (false, false);
-            if let Some(end) = host_visit(&m, at, shift, &mut flags) {
-                return host_end(b, end, flags);
+            let mut has_upper = false;
+            if let Some(end) = host_visit(&m, at, shift, &mut has_upper) {
+                return host_end(b, end, has_upper);
             }
             return Some(PlainHost {
                 end: b.len(),
-                has_upper: flags.0,
-                has_x: flags.1,
+                has_upper,
             });
         }
-        return fast::scan_plain_host_from(b, start, false, false);
+        return fast::scan_plain_host_from(b, start, false);
     }
     let len = b.len();
-    let mut flags = (false, false);
+    let mut has_upper = false;
     let mut i = start;
     let (pairs, single) = windows.as_chunks::<2>();
     for [w0, w1] in pairs {
         for (at, w) in [(i, w0), (i + 16, w1)] {
-            if let Some(end) = host_visit(&window(w), at, shift, &mut flags) {
-                return host_end(b, end, flags);
+            if let Some(end) = host_visit(&window(w), at, shift, &mut has_upper) {
+                return host_end(b, end, has_upper);
             }
         }
         i += 32;
     }
     for w in single {
-        if let Some(end) = host_visit(&window(w), i, shift, &mut flags) {
-            return host_end(b, end, flags);
+        if let Some(end) = host_visit(&window(w), i, shift, &mut has_upper) {
+            return host_end(b, end, has_upper);
         }
         i += 16;
     }
@@ -504,18 +470,17 @@ fn drive_host(
         && let Some(w) = b.last_chunk::<16>()
     {
         let at = len - 16;
-        if let Some(end) = host_visit(&window(w), at, shift, &mut flags)
+        if let Some(end) = host_visit(&window(w), at, shift, &mut has_upper)
             && end >= i
         {
-            return host_end(b, end, flags);
+            return host_end(b, end, has_upper);
         }
         return Some(PlainHost {
             end: len,
-            has_upper: flags.0,
-            has_x: flags.1,
+            has_upper,
         });
     }
-    fast::scan_plain_host_from(b, i, flags.0, flags.1)
+    fast::scan_plain_host_from(b, i, has_upper)
 }
 
 /// The dots of one path window: ada `note_dots_in_window` (`parser.cpp:608-631`) and
@@ -724,30 +689,94 @@ fn drive_stop(
     fast::scan_stop_run(b, i, class);
 }
 
-/// `authority_has_at` (`parser.cpp:353-402`) with the window `window` (its `@` mask and its
-/// `/ ? #` mask): with 16 or more bytes left, the one window at `host_start` decides: an `@`
-/// before the first delimiter (or with none) gives true, else false (module docs). Under 16
-/// bytes left: the W2 window with the lanes before `host_start` cut when `tail` and the input
-/// has 16 bytes (lever UP-28; every byte left counts, as in the scalar loop), else the scalar
-/// loop. Lanes are `1 << shift` bits.
-#[inline(always)]
-fn drive_at(
-    p: &[u8],
-    host_start: usize,
+// ---- one body for the whole fast entry (lever UP-7, DL URL-SPEED-SIMD; NEON: step C2) --------
+
+/// The window functions of one body: closures made in a function with the feature of the body
+/// (`x86::sse2`, `x86::ssse3`, `neon::windows`), so each has that feature and calls the vector
+/// helpers with no `unsafe` (a closure takes the features of its function). The per-call bodies
+/// and the fast entry of each body run the same closures through the same drivers, so the twin
+/// tests of the per-call bodies hold the code of the fast entry too. `V` is the vector type.
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_endian = "little")
+))]
+#[derive(Clone, Copy)]
+struct Windows<V, H, P, E, S> {
+    /// Lane `k` of a mask is bit `k << shift` (and the bits up to the next lane).
     shift: u32,
+    /// The last 16 bytes once more after a full step (not SSE2: ada's bodies there have none).
     tail: bool,
-    mut window: impl FnMut(&[u8; 16]) -> (u64, u64),
-) -> bool {
-    let (w, cut) = match windows_from(p, host_start).first() {
-        Some(w) => (w, 0),
-        None => match late_window(p, host_start, shift).filter(|_| tail) {
-            Some((w, _, cut)) => (w, cut),
-            None => return fast::authority_has_at_scalar(p, host_start),
-        },
-    };
-    let (at, delim) = window(w);
-    let (at, delim) = (at & !cut, delim & !cut);
-    at != 0 && (delim == 0 || at.trailing_zeros() < delim.trailing_zeros())
+    /// `scan_plain_host`: the stops, the upper-case letters.
+    host: H,
+    /// `scan_path_run`: the stop mask and the window as a vector.
+    path: P,
+    /// The lanes of a path window equal to a byte (the dot and slash masks).
+    eq: E,
+    /// `scan_query_run` and `scan_hash_run`: the stop mask of a [`Stop`].
+    stop: S,
+    /// The vector of `path` and `eq`.
+    vector: core::marker::PhantomData<V>,
+}
+
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_endian = "little")
+))]
+impl<V: Copy, H, P, E, S> Windows<V, H, P, E, S>
+where
+    H: Fn(&[u8; 16]) -> HostMasks + Copy,
+    P: Fn(&[u8; 16]) -> (u64, V) + Copy,
+    E: Fn(V, u8) -> u64 + Copy,
+    S: Fn(Stop, &[u8; 16]) -> u64 + Copy,
+{
+    /// `scan_query_run` (`s` = [`QUERY`]) or `scan_hash_run` (`s` = [`HASH`]).
+    #[inline(always)]
+    fn stop_run(self, s: Stop, b: &[u8], i: &mut usize) {
+        drive_stop(b, i, s.class, self.shift, self.tail, |w| (self.stop)(s, w));
+    }
+}
+
+/// The 4 scanners, inline as the drivers are, so the fast entry of a body holds their loops;
+/// LLVM may still keep a window closure as a call (the SSE2 path window:
+/// `parse_fast_first_with`).
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_endian = "little")
+))]
+impl<V: Copy, H, P, E, S> fast::Scan for Windows<V, H, P, E, S>
+where
+    H: Fn(&[u8; 16]) -> HostMasks + Copy,
+    P: Fn(&[u8; 16]) -> (u64, V) + Copy,
+    E: Fn(V, u8) -> u64 + Copy,
+    S: Fn(Stop, &[u8; 16]) -> u64 + Copy,
+{
+    #[inline(always)]
+    fn scan_host(self, b: &[u8], start: usize) -> Option<PlainHost> {
+        drive_host(b, start, self.shift, self.tail, self.host)
+    }
+
+    #[inline(always)]
+    fn scan_path(self, b: &[u8], i: &mut usize, maybe_dot_segment: &mut bool) {
+        drive_path(
+            b,
+            i,
+            maybe_dot_segment,
+            self.shift,
+            self.tail,
+            self.path,
+            self.eq,
+        );
+    }
+
+    #[inline(always)]
+    fn scan_query(self, b: &[u8], i: &mut usize) {
+        self.stop_run(QUERY, b, i);
+    }
+
+    #[inline(always)]
+    fn scan_hash(self, b: &[u8], i: &mut usize) {
+        self.stop_run(HASH, b, i);
+    }
 }
 
 // ---- the bodies ----------------------------------------------------------------------------
@@ -761,15 +790,14 @@ mod x86 {
         _mm_min_epu8, _mm_movemask_epi8, _mm_or_si128, _mm_set1_epi8, _mm_setzero_si128,
         _mm_shuffle_epi8, _mm_srli_epi16, _mm_sub_epi8,
     };
+    use core::marker::PhantomData;
 
     use super::super::x86::{load_window, table};
     use super::{
-        HASH, HostMasks, K_HOST_NIBBLES, K_PATH_NIBBLES, NibbleTables, PATH_SSE2, QUERY, Stop,
-        drive_at, drive_host, drive_path, drive_stop,
+        HostMasks, K_HOST_NIBBLES, K_PATH_NIBBLES, NibbleTables, PATH_SSE2, Stop, Windows,
     };
-    use crate::error::ParseError;
     use crate::fast::{PlainHost, Scan};
-    use crate::parser;
+    use crate::parser::{self, Answer};
     use crate::url::{Flow, Url};
 
     /// The 16-bit lane mask of a compare result.
@@ -864,117 +892,34 @@ mod x86 {
         movemask(m)
     }
 
-    /// The `x` mask of a host window.
+    /// The masks of a host window.
     #[target_feature(enable = "sse2")]
     #[inline]
     fn host_masks(w: __m128i, stop: u64) -> HostMasks {
         HostMasks {
             stop,
             up: uppercase(w),
-            xs: movemask(eq(w, b'x')),
-        }
-    }
-
-    /// The `@` mask and the `/ ? #` mask of an `authority_has_at` window (`parser.cpp:375-389`;
-    /// one window: module docs).
-    #[target_feature(enable = "sse2")]
-    #[inline]
-    fn at_masks(w: __m128i) -> (u64, u64) {
-        let delim = movemask(eq(w, b'/')) | movemask(eq(w, b'?')) | movemask(eq(w, b'#'));
-        (movemask(eq(w, b'@')), delim)
-    }
-
-    /// The window functions of one x86-64 body (lever UP-7, DL URL-SPEED-SIMD): closures made
-    /// in [`sse2`] or [`ssse3`], so each has the feature of its body and calls the vector
-    /// helpers with no `unsafe` (a closure takes the features of its function). The per-call
-    /// bodies below and the fast entry of each body run the same closures through the same
-    /// drivers, so the twin tests of the per-call bodies hold the code of the fast entry too.
-    #[derive(Clone, Copy)]
-    pub(super) struct Windows<A, H, P, E, S> {
-        /// The last 16 bytes once more after a full step (SSSE3; ada's SSE2 bodies have none).
-        tail: bool,
-        /// `authority_has_at`: the `@` mask and the `/ ? #` mask.
-        at: A,
-        /// `scan_plain_host`: the stops, the upper-case letters, the `x`.
-        host: H,
-        /// `scan_path_run`: the stop mask and the window as a vector.
-        path: P,
-        /// The lanes of a path window equal to a byte (the dot and slash masks).
-        eq: E,
-        /// `scan_query_run` and `scan_hash_run`: the stop mask of a [`Stop`].
-        stop: S,
-    }
-
-    impl<A, H, P, E, S> Windows<A, H, P, E, S>
-    where
-        A: Fn(&[u8; 16]) -> (u64, u64) + Copy,
-        H: Fn(&[u8; 16]) -> HostMasks + Copy,
-        P: Fn(&[u8; 16]) -> (u64, __m128i) + Copy,
-        E: Fn(__m128i, u8) -> u64 + Copy,
-        S: Fn(Stop, &[u8; 16]) -> u64 + Copy,
-    {
-        /// `scan_query_run` (`s` = [`QUERY`]) or `scan_hash_run` (`s` = [`HASH`]).
-        #[inline(always)]
-        fn stop_run(self, s: Stop, b: &[u8], i: &mut usize) {
-            drive_stop(b, i, s.class, 0, self.tail, |w| (self.stop)(s, w));
-        }
-    }
-
-    /// The 5 scanners, inline as the drivers are, so the fast entry of a body holds their loops;
-    /// LLVM may still keep a window closure as a call (the SSE2 path window:
-    /// `parse_fast_first_with`).
-    impl<A, H, P, E, S> Scan for Windows<A, H, P, E, S>
-    where
-        A: Fn(&[u8; 16]) -> (u64, u64) + Copy,
-        H: Fn(&[u8; 16]) -> HostMasks + Copy,
-        P: Fn(&[u8; 16]) -> (u64, __m128i) + Copy,
-        E: Fn(__m128i, u8) -> u64 + Copy,
-        S: Fn(Stop, &[u8; 16]) -> u64 + Copy,
-    {
-        #[inline(always)]
-        fn scan_at(self, p: &[u8], host_start: usize) -> bool {
-            drive_at(p, host_start, 0, self.tail, self.at)
-        }
-
-        #[inline(always)]
-        fn scan_host(self, b: &[u8], start: usize) -> Option<PlainHost> {
-            drive_host(b, start, 0, self.tail, self.host)
-        }
-
-        #[inline(always)]
-        fn scan_path(self, b: &[u8], i: &mut usize, maybe_dot_segment: &mut bool) {
-            drive_path(b, i, maybe_dot_segment, 0, self.tail, self.path, self.eq);
-        }
-
-        #[inline(always)]
-        fn scan_query(self, b: &[u8], i: &mut usize) {
-            self.stop_run(QUERY, b, i);
-        }
-
-        #[inline(always)]
-        fn scan_hash(self, b: &[u8], i: &mut usize) {
-            self.stop_run(HASH, b, i);
         }
     }
 
     /// The windows of the SSE2 body: ada's compare forms (`parser.cpp:256-331`; the scanners at
-    /// `:375-389`, `:478-530`, `:728-740`, `:937-955`).
+    /// `:478-530`, `:728-740`, `:937-955`).
     #[target_feature(enable = "sse2")]
     #[inline]
     #[allow(
         clippy::type_complexity,
-        reason = "the 5 closure types of a body are opaque: a type alias cannot name them"
+        reason = "the 4 closure types of a body are opaque: a type alias cannot name them"
     )]
     fn sse2() -> Windows<
-        impl Fn(&[u8; 16]) -> (u64, u64) + Copy,
+        __m128i,
         impl Fn(&[u8; 16]) -> HostMasks + Copy,
         impl Fn(&[u8; 16]) -> (u64, __m128i) + Copy,
         impl Fn(__m128i, u8) -> u64 + Copy,
         impl Fn(Stop, &[u8; 16]) -> u64 + Copy,
     > {
         Windows {
+            shift: 0,
             tail: false,
-            at: |w: &[u8; 16]| at_masks(load_window(w)),
             host: |w: &[u8; 16]| {
                 let w = load_window(w);
                 host_masks(w, host_stop(w))
@@ -985,29 +930,28 @@ mod x86 {
             },
             eq: |w: __m128i, c: u8| movemask(eq(w, c)),
             stop: |s: Stop, w: &[u8; 16]| list_stop(load_window(w), s.sse2),
+            vector: PhantomData,
         }
     }
 
     /// The windows of the SSSE3 body: 2 `pshufb` nibble lookups ANDed (`parser.cpp:238-254`;
-    /// the scanners at `:427-477`, `:660-727`, `:829-886`). ada has no SSSE3 `authority_has_at`
-    /// (its SSSE3 build runs the SSE2 one), so the `@` window is the SSE2 one (SSSE3 holds
-    /// SSE2).
+    /// the scanners at `:427-477`, `:660-727`, `:829-886`).
     #[target_feature(enable = "ssse3")]
     #[inline]
     #[allow(
         clippy::type_complexity,
-        reason = "the 5 closure types of a body are opaque: a type alias cannot name them"
+        reason = "the 4 closure types of a body are opaque: a type alias cannot name them"
     )]
     fn ssse3() -> Windows<
-        impl Fn(&[u8; 16]) -> (u64, u64) + Copy,
+        __m128i,
         impl Fn(&[u8; 16]) -> HostMasks + Copy,
         impl Fn(&[u8; 16]) -> (u64, __m128i) + Copy,
         impl Fn(__m128i, u8) -> u64 + Copy,
         impl Fn(Stop, &[u8; 16]) -> u64 + Copy,
     > {
         Windows {
+            shift: 0,
             tail: true,
-            at: |w: &[u8; 16]| at_masks(load_window(w)),
             host: |w: &[u8; 16]| {
                 let (lo, hi) = nibbles(&K_HOST_NIBBLES);
                 let w = load_window(w);
@@ -1023,19 +967,8 @@ mod x86 {
                 let (lo, hi) = nibbles(s.nibbles);
                 nibble_mask(load_window(w), lo, hi)
             },
+            vector: PhantomData,
         }
-    }
-
-    /// SSE2 `authority_has_at`.
-    #[target_feature(enable = "sse2")]
-    pub(super) fn authority_has_at_sse2(p: &[u8], host_start: usize) -> bool {
-        sse2().scan_at(p, host_start)
-    }
-
-    /// SSSE3 `authority_has_at` (the SSE2 window).
-    #[target_feature(enable = "ssse3")]
-    pub(super) fn authority_has_at_ssse3(p: &[u8], host_start: usize) -> bool {
-        ssse3().scan_at(p, host_start)
     }
 
     /// SSE2 `scan_plain_host`.
@@ -1080,12 +1013,12 @@ mod x86 {
     /// take a copy of the fast paths.
     #[target_feature(enable = "sse2")]
     #[inline(never)]
-    pub(super) fn parse_sse2(
+    pub(super) fn parse_sse2<R: Answer>(
         input: &[u8],
         base: Option<&Url>,
         max_len: u32,
         flow: Flow,
-    ) -> Result<Url, ParseError> {
+    ) -> R {
         parser::parse_fast_first(sse2(), input, base, max_len, flow)
     }
 
@@ -1095,12 +1028,12 @@ mod x86 {
     /// take a copy of the fast paths.
     #[target_feature(enable = "ssse3")]
     #[inline(never)]
-    pub(super) fn parse_ssse3(
+    pub(super) fn parse_ssse3<R: Answer>(
         input: &[u8],
         base: Option<&Url>,
         max_len: u32,
         flow: Flow,
-    ) -> Result<Url, ParseError> {
+    ) -> R {
         parser::parse_fast_first(ssse3(), input, base, max_len, flow)
     }
 }
@@ -1113,13 +1046,13 @@ mod neon {
         uint8x16_t, vandq_u8, vceqq_u8, vcgeq_u8, vcleq_u8, vdupq_n_u8, vqtbl1q_u8, vshrq_n_u8,
         vtstq_u8,
     };
+    use core::marker::PhantomData;
 
     use super::super::neon::{load_window, nibble_bits, table};
-    use super::{
-        HostMasks, K_HOST_NIBBLES, K_PATH_NIBBLES, NibbleTables, Stop, drive_at, drive_host,
-        drive_path, drive_stop,
-    };
-    use crate::fast::PlainHost;
+    use super::{HostMasks, K_HOST_NIBBLES, K_PATH_NIBBLES, NibbleTables, Stop, Windows};
+    use crate::fast::{PlainHost, Scan};
+    use crate::parser::{self, Answer};
+    use crate::url::{Flow, Url};
 
     /// The 4-bit lane mask of the lanes equal to `c`.
     #[target_feature(enable = "neon")]
@@ -1156,55 +1089,75 @@ mod neon {
         ))
     }
 
-    /// NEON `authority_has_at` (`parser.cpp:363-374`; one window: module docs).
+    /// The windows of the NEON body (step C2): 2 `vqtbl1q_u8` lookups ANDed, 4 bits a lane (ada's
+    /// `ADA_NEON` blocks: `parser.cpp:531-578`, `:741-813`, `:887-936`).
     #[target_feature(enable = "neon")]
-    pub(super) fn authority_has_at(p: &[u8], host_start: usize) -> bool {
-        drive_at(p, host_start, 2, true, |w| {
-            let w = load_window(w);
-            (eq(w, b'@'), eq(w, b'/') | eq(w, b'?') | eq(w, b'#'))
-        })
-    }
-
-    /// NEON `scan_plain_host` (`parser.cpp:531-578`).
-    #[target_feature(enable = "neon")]
-    pub(super) fn scan_plain_host(b: &[u8], start: usize) -> Option<PlainHost> {
-        let (lo, hi) = nibbles(&K_HOST_NIBBLES);
-        drive_host(b, start, 2, true, |w| {
-            let w = load_window(w);
-            HostMasks {
-                stop: table_stop(w, lo, hi),
-                up: uppercase(w),
-                xs: eq(w, b'x'),
-            }
-        })
-    }
-
-    /// NEON `scan_path_run` (`parser.cpp:741-813`).
-    #[target_feature(enable = "neon")]
-    pub(super) fn scan_path_run(b: &[u8], i: &mut usize, maybe: &mut bool) {
-        let (lo, hi) = nibbles(&K_PATH_NIBBLES);
-        drive_path(
-            b,
-            i,
-            maybe,
-            2,
-            true,
-            |w| {
+    #[inline]
+    #[allow(
+        clippy::type_complexity,
+        reason = "the 4 closure types of a body are opaque: a type alias cannot name them"
+    )]
+    fn windows() -> Windows<
+        uint8x16_t,
+        impl Fn(&[u8; 16]) -> HostMasks + Copy,
+        impl Fn(&[u8; 16]) -> (u64, uint8x16_t) + Copy,
+        impl Fn(uint8x16_t, u8) -> u64 + Copy,
+        impl Fn(Stop, &[u8; 16]) -> u64 + Copy,
+    > {
+        Windows {
+            shift: 2,
+            tail: true,
+            host: |w: &[u8; 16]| {
+                let (lo, hi) = nibbles(&K_HOST_NIBBLES);
+                let w = load_window(w);
+                HostMasks {
+                    stop: table_stop(w, lo, hi),
+                    up: uppercase(w),
+                }
+            },
+            path: |w: &[u8; 16]| {
+                let (lo, hi) = nibbles(&K_PATH_NIBBLES);
                 let w = load_window(w);
                 (table_stop(w, lo, hi), w)
             },
-            |w, c| eq(w, c),
-        );
+            eq: |w: uint8x16_t, c: u8| eq(w, c),
+            stop: |s: Stop, w: &[u8; 16]| {
+                let (lo, hi) = nibbles(s.nibbles);
+                table_stop(load_window(w), lo, hi)
+            },
+            vector: PhantomData,
+        }
     }
 
-    /// NEON `scan_query_run` / `scan_hash_run` (the `ADA_NEON` form of the macro,
-    /// `parser.cpp:887-936`).
+    /// NEON `scan_plain_host`.
+    #[target_feature(enable = "neon")]
+    pub(super) fn scan_plain_host(b: &[u8], start: usize) -> Option<PlainHost> {
+        windows().scan_host(b, start)
+    }
+
+    /// NEON `scan_path_run`.
+    #[target_feature(enable = "neon")]
+    pub(super) fn scan_path_run(b: &[u8], i: &mut usize, maybe: &mut bool) {
+        windows().scan_path(b, i, maybe);
+    }
+
+    /// NEON `scan_query_run` / `scan_hash_run`.
     #[target_feature(enable = "neon")]
     pub(super) fn scan_stop_run(s: Stop, b: &[u8], i: &mut usize) {
-        let (lo, hi) = nibbles(s.nibbles);
-        drive_stop(b, i, s.class, 2, true, |w| {
-            table_stop(load_window(w), lo, hi)
-        });
+        windows().stop_run(s, b, i);
+    }
+
+    /// The parse with the NEON body (step C2; `parse_fast_first_with`), as `x86::parse_ssse3`:
+    /// the 4 scanners are inline in the fast entry, and the general parser is one call.
+    #[target_feature(enable = "neon")]
+    #[inline(never)]
+    pub(super) fn parse_neon<R: Answer>(
+        input: &[u8],
+        base: Option<&Url>,
+        max_len: u32,
+        flow: Flow,
+    ) -> R {
+        parser::parse_fast_first(windows(), input, base, max_len, flow)
     }
 }
 
@@ -1220,8 +1173,8 @@ mod wasm {
 
     use super::super::wasm::{load_window, table};
     use super::{
-        HostMasks, K_HOST_NIBBLES, K_PATH_NIBBLES, NibbleTables, Stop, drive_at, drive_host,
-        drive_path, drive_stop,
+        HostMasks, K_HOST_NIBBLES, K_PATH_NIBBLES, NibbleTables, Stop, drive_host, drive_path,
+        drive_stop,
     };
     use crate::fast::PlainHost;
 
@@ -1262,14 +1215,6 @@ mod wasm {
         ))
     }
 
-    /// simd128 `authority_has_at`.
-    pub(super) fn authority_has_at(p: &[u8], host_start: usize) -> bool {
-        drive_at(p, host_start, 0, true, |w| {
-            let w = load_window(w);
-            (eq(w, b'@'), eq(w, b'/') | eq(w, b'?') | eq(w, b'#'))
-        })
-    }
-
     /// simd128 `scan_plain_host`.
     pub(super) fn scan_plain_host(b: &[u8], start: usize) -> Option<PlainHost> {
         let (lo, hi) = nibbles(&K_HOST_NIBBLES);
@@ -1278,7 +1223,6 @@ mod wasm {
             HostMasks {
                 stop: nibble_mask(w, lo, hi),
                 up: uppercase(w),
-                xs: eq(w, b'x'),
             }
         })
     }
@@ -1385,7 +1329,7 @@ mod tests {
         ignore = "the parse runs the NEON url-pct body, which Miri cannot run"
     )]
     fn the_parse_of_each_body() {
-        let fixed: [&[u8]; 24] = [
+        let fixed: [&[u8]; 25] = [
             b"http://example.com/",
             b"https://www.Example.COM/a/b/c/d/e/f/g/h/i/j/k?query=1&x=2#frag",
             b"https://a.example.org:8443/path/that/is/longer/than/thirty-two/bytes",
@@ -1398,6 +1342,7 @@ mod tests {
             b"http://abcdefghijklmnopqrstu@h/",
             b"http://1.2.3.4/",
             b"http://[::1]/",
+            b"http://[2001:DB8:0::1.2.3.4]:81/p?q=1#f",
             b"http://xn--nxasmq6b.example/",
             b"http://example.com/\t/x",
             b"https://example.com/%2e/x?%zz#%",
@@ -1451,21 +1396,24 @@ mod tests {
                     let hit = entry.map(|h| h.into_url(input, max));
                     hits += usize::from(hit.is_some());
                     // The dispatch of the body takes the hit or the miss of its fast entry.
-                    let seen = parse_fast_first_with(p, input, b, max, broken());
+                    let seen: Result<Url, crate::ParseError> =
+                        parse_fast_first_with(p, input, b, max, broken());
                     assert!(
                         seen.ok() == hit,
                         "{} (the dispatch on a broken flow)",
                         case()
                     );
                     let Some(general) = &general else { continue };
-                    let got = parse_fast_first_with(p, input, b, max, Flow::new());
+                    let got: Result<Url, crate::ParseError> =
+                        parse_fast_first_with(p, input, b, max, Flow::new());
                     assert!(got == *general, "{}", case());
                     if hit.is_some() {
                         // A hit: the parse that matches on the body at each scanner call and
                         // that of the scalar twin give it too (on a miss each of them is the
                         // general parser again, on the same input).
-                        let by_call = parser::parse_fast_first(p, input, b, max, Flow::new());
-                        let scalar =
+                        let by_call: Result<Url, crate::ParseError> =
+                            parser::parse_fast_first(p, input, b, max, Flow::new());
+                        let scalar: Result<Url, crate::ParseError> =
                             parser::parse_fast_first(Picked::SCALAR, input, b, max, Flow::new());
                         assert!(got == by_call && got == scalar, "{}", case());
                     }
@@ -1606,33 +1554,5 @@ mod tests {
             }
         }
         assert!(case > 0);
-    }
-
-    /// The module docs (DL URL-SPEED-AT): an `@` past the first window gives false with every
-    /// body and the scalar twin, as ada's SIMD bodies; an `@` in it decides by the delimiters
-    /// before it; under 16 bytes left, every byte counts.
-    #[test]
-    fn an_at_past_the_first_window() {
-        let cases: [(&[u8], bool); 8] = [
-            (b"http://abcdefghijklmnopqrstuvwxyz@h/", false),
-            (b"http://abcdefghijklmnopqrstuvwxyz/@", false),
-            (b"http://abcdefghijklmno@h/", true),
-            (b"http://abcdefghijklmn/@h/xxxxxxxxx", false),
-            (b"http://abcdefghijklmnop@", false),
-            (b"http://abcdefghijklmno@", true),
-            (b"http://abcdefghijklmn@", true),
-            (b"http://abc?@", false),
-        ];
-        for (input, want) in cases {
-            assert_eq!(fast::authority_has_at_scalar(input, 7), want, "{input:?}");
-            for p in super::super::tests::bodies_under_test(Table::Scan) {
-                assert_eq!(
-                    authority_has_at_with(p, input, 7),
-                    want,
-                    "{input:?} {:?}",
-                    p.body()
-                );
-            }
-        }
     }
 }

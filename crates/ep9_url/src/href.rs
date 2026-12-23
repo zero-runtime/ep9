@@ -124,6 +124,42 @@ impl Href {
         Href::Heap(bytes.to_vec())
     }
 
+    /// An href holding `head`, a `/` when `slash`, then `tail`: inline when they fit, else one heap
+    /// block of their size. Out of line, and with no `Option` around the result, as
+    /// [`Href::from_slice`], so the bytes are written in the place of the caller's result. An href
+    /// that the target cannot hold (more than `isize::MAX` bytes: 2 GiB on wasm32) ends as in the
+    /// general parser, where the `Vec` cannot grow to it.
+    #[inline(never)]
+    pub(crate) fn from_parts(head: &[u8], slash: bool, tail: &[u8]) -> Href {
+        let mut href = Href::new();
+        let at = head.len() + usize::from(slash);
+        // No overflow: a slice has at most isize::MAX bytes.
+        let size = at + tail.len();
+        if let Href::Inline { len, bytes } = &mut href
+            && let Some(dst) = bytes.get_mut(..size)
+            && let Some((first, last)) = dst.split_at_mut_checked(at)
+        {
+            if slash && let Some(byte) = first.last_mut() {
+                *byte = b'/';
+            }
+            if let Some(dst) = first.get_mut(..head.len()) {
+                dst.copy_from_slice(head);
+            }
+            last.copy_from_slice(tail);
+            *len = size as u8;
+            return href;
+        }
+        let mut v = Vec::new();
+        // An error here is an error of the first append below.
+        let _ = v.try_reserve_exact(size);
+        v.extend_from_slice(head);
+        if slash {
+            v.push(b'/');
+        }
+        v.extend_from_slice(tail);
+        Href::Heap(v)
+    }
+
     /// An empty href with room for `size` bytes: inline up to [`INLINE`] bytes; else a heap
     /// block of exactly `size` (`Vec::with_capacity` up to [`WITH_CAPACITY_MAX`], else
     /// `try_reserve_exact`: `None` when the target cannot give it, as a `Vec` holds at most
@@ -471,6 +507,25 @@ mod tests {
                 let other = Href::Heap(model.clone());
                 assert!(href == other && other == href);
                 assert!(href.clone() == href);
+            }
+        }
+    }
+
+    /// [`Href::from_parts`] is the head, the `/` and the tail, inline up to 126 bytes, else one block
+    /// of their size: every split of 0-3 and 120-130 bytes.
+    #[test]
+    fn from_parts_equals_the_appends() {
+        for size in (0..4).chain(120..=130) {
+            let bytes: Vec<u8> = (0..size).collect();
+            for cut in 0..=bytes.len() {
+                for slash in [false, true] {
+                    let (head, tail) = bytes.split_at(cut);
+                    let href = Href::from_parts(head, slash, tail);
+                    let want = [head, if slash { b"/" } else { b"" }, tail].concat();
+                    assert_eq!(href.as_slice(), want, "{size} {cut} {slash}");
+                    assert_eq!(href.is_heap(), want.len() > INLINE, "{size} {cut} {slash}");
+                    assert_eq!(href.capacity(), want.len().max(INLINE));
+                }
             }
         }
     }

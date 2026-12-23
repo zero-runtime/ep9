@@ -30,12 +30,15 @@
 //!                               fail, or the href, the 8 offsets, the scheme type, the opaque
 //!                               path flag, the limit and the host type are equal, and the 2
 //!                               are equal as a whole Url (==);
-//!                               the fast path called alone, with no gate: a hit is valid and
-//!                               ASCII and equals the general result (or the general parse
-//!                               fails at the limit and the hit is over it); with no base, a
-//!                               hit the simple absolute path gives as an input hit (lever
-//!                               UP-31: the parse makes its Url from the input) has the input
-//!                               as the general href
+//!                               parse_or_same = the general parser too: Parsed::Same has the
+//!                               input as the general href, its 8 offsets and its scheme type
+//!                               (with and without a base); Parsed::Url is the general Url;
+//!                               the fast entry of the parse, and with a base the relative path
+//!                               alone too: a hit is valid and ASCII and equals the general
+//!                               result (or the general parse fails at the limit and the hit is
+//!                               over it); a hit that the simple absolute path gives as an input
+//!                               hit (lever UP-31: the parse makes its Url from the input) has
+//!                               the input as the general href
 //!  the compare of can_parse     can_parse_with = the general can_parse = the parses (the base
 //!                               first); each front that decides = the validation-only parse
 //!                               = parse (the default limit)
@@ -57,7 +60,7 @@ use super::json::{self, Json};
 use super::mutation::{Failure, Rng, mutate, run_checks};
 use super::{read_json, urltestdata_cases, utf8, wpt_dir};
 use crate::url::Flow;
-use crate::{Options, Url, can_parse_with, fast, parse, parse_with, parser};
+use crate::{Options, Parsed, Url, can_parse_with, fast, parse, parse_with, parser};
 
 /// The body of table url-scan for this process (the 2 fast paths take it).
 fn scan_body() -> crate::simd::Picked {
@@ -110,6 +113,10 @@ struct Counts {
     absolute_hits: usize,
     /// The absolute hits whose href is the input (`fast::Hit::Input`, lever UP-31).
     input_hits: usize,
+    /// The absolute hits of an input with a base (step C4).
+    absolute_with_base: usize,
+    /// The parses that gave `Parsed::Same` (step C1).
+    same: usize,
     relative_hits: usize,
     front_decided: usize,
 }
@@ -163,39 +170,100 @@ fn compare(input: &[u8], base: Option<&Url>, max: u32, counts: &mut Counts) -> R
             ));
         }
     }
+    compare_or_same(input, base, max, &general, counts)?;
     // The fast paths have no input length check of their own (the parse checks it first).
     if input.len() as u64 > u64::from(max) {
         return Ok(());
     }
-    let alone = match base {
-        None => fast::try_parse_simple_absolute(scan_body(), input, max, Flow::new()),
-        Some(base) => fast::try_parse_simple_relative(scan_body(), input, base, max, Flow::new()),
-    };
-    let Some(hit) = alone else {
-        return Ok(());
-    };
-    if base.is_some() {
+    if let Some(base) = base
+        && let Some(hit) = fast::try_parse_simple_relative(scan_body(), input, base, Flow::new())
+    {
         counts.relative_hits += 1;
-    } else {
+        compare_hit(&hit.url(base, input, max), max, &general)?;
+    }
+    // The form the parse takes (lever UP-31): an input hit makes its href from the input.
+    let absolute = fast::simple_absolute_hit(scan_body(), input, max, Flow::new());
+    let entry = parser::fast_entry(scan_body(), input, base, max, &Flow::new());
+    if absolute.is_some() {
         counts.absolute_hits += 1;
-        // The form the parse takes (lever UP-31): an input hit makes its href from the input.
-        if let Some(fast::Hit::Input { .. }) =
-            fast::simple_absolute_hit(scan_body(), input, max, Flow::new())
-        {
-            counts.input_hits += 1;
-            if !matches!(&general, Ok(g) if g.buffer.as_slice() == input) {
-                return Err(Failure::new(
-                    "an input hit: the general href is the input",
-                    hit.to_diagram(),
-                ));
-            }
+        counts.absolute_with_base += usize::from(base.is_some());
+        // The input decides, not the base: with one or without, the entry takes this path.
+        if entry != absolute {
+            return Err(Failure::new(
+                "the entry takes an absolute hit",
+                String::new(),
+            ));
         }
     }
+    let Some(entry) = entry else {
+        return Ok(());
+    };
+    let is_input = matches!(entry, fast::Hit::Input(_));
+    let hit = entry.into_url(input, max);
+    if is_input {
+        counts.input_hits += 1;
+        if !matches!(&general, Ok(g) if g.buffer.as_slice() == input) {
+            return Err(Failure::new(
+                "an input hit: the general href is the input",
+                hit.to_diagram(),
+            ));
+        }
+    }
+    compare_hit(&hit, max, &general)
+}
+
+/// [`parser::parse_or_same`] = the general parser (module docs).
+fn compare_or_same(
+    input: &[u8],
+    base: Option<&Url>,
+    max: u32,
+    general: &Result<Url, crate::ParseError>,
+    counts: &mut Counts,
+) -> Result<(), Failure> {
+    match (parser::parse_or_same(input, base, max), general) {
+        (Err(_), Err(_)) => Ok(()),
+        (Ok(Parsed::Url(url)), Ok(general)) => same_url(&url, general),
+        (
+            Ok(Parsed::Same {
+                components,
+                scheme_type,
+            }),
+            Ok(general),
+        ) => {
+            counts.same += 1;
+            if general.buffer.as_slice() == input
+                && components == general.components
+                && scheme_type == general.scheme_type
+            {
+                return Ok(());
+            }
+            Err(Failure::new(
+                "Parsed::Same = the general parser",
+                format!("{components:?} {scheme_type:?}\n{}", general.to_diagram()),
+            ))
+        }
+        (or_same, general) => Err(Failure::new(
+            "parse_or_same = the general parser (Ok or Err)",
+            format!(
+                "parse_or_same ok {}, general ok {}",
+                or_same.is_ok(),
+                general.is_ok()
+            ),
+        )),
+    }
+}
+
+/// A hit of a fast path = the general parser (module docs).
+fn compare_hit(
+    hit: &Url,
+    max: u32,
+    general: &Result<Url, crate::ParseError>,
+) -> Result<(), Failure> {
     if !hit.buffer.is_ascii() || !hit.validate() {
         return Err(Failure::new("a hit is ASCII and valid", hit.to_diagram()));
     }
-    match &general {
-        Ok(general) => same_url(&hit, general),
+    match general {
+        Ok(general) => same_url(hit, general),
         Err(_) if hit.buffer.len() as u64 > u64::from(max) => Ok(()),
         Err(_) => Err(Failure::new(
             "a hit where the general parser fails",
@@ -433,6 +501,8 @@ fn l1_data_through_both_paths() {
     // The data reach each path (about half of the counts at U5a).
     assert!(counts.absolute_hits > 1_500, "{counts:?}");
     assert!(counts.input_hits > 0, "{counts:?}");
+    assert!(counts.absolute_with_base > 0, "{counts:?}");
+    assert!(counts.same > 0, "{counts:?}");
     assert!(counts.relative_hits > 6_000, "{counts:?}");
     assert!(counts.front_decided > 20_000, "{counts:?}");
 }
@@ -482,6 +552,8 @@ fn seeded_fast_equals_general() {
     let counts = run.finish();
     assert!(counts.absolute_hits > 4_000, "{counts:?}");
     assert!(counts.input_hits > 0, "{counts:?}");
+    assert!(counts.absolute_with_base > 1_000, "{counts:?}");
+    assert!(counts.same > 1_000, "{counts:?}");
     assert!(counts.relative_hits > 2_000, "{counts:?}");
     assert!(counts.front_decided > 50_000, "{counts:?}");
 }

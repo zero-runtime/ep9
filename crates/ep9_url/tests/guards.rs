@@ -175,10 +175,14 @@ fn fast_offset_findings(name: &str, fast: &str) -> Vec<String> {
     for (n, line) in code_lines(fast) {
         let writes = (line.contains("components.") && line.contains(" = "))
             || line.contains("components = ");
-        if writes
-            && !line.contains(".components = hit_components(")
-            && !line.contains(".components.search_start = offset_of(")
-        {
+        let checked = [
+            ".components = hit_components(",
+            ".components.search_start = offset_of(",
+            ".components.search_start = OMITTED;",
+            ".components.hash_start = offset_of(",
+            ".components.hash_start = OMITTED;",
+        ];
+        if writes && !checked.iter().any(|form| line.contains(form)) {
             found.push(format!("{name}:{n}: {}", line.trim()));
         }
     }
@@ -211,7 +215,7 @@ fn fast_offset_findings(name: &str, fast: &str) -> Vec<String> {
 
 /// Rule P-3 in the fast paths: every offset of a hit comes from the one `offsets_of` check of
 /// `hit_components` (DL URL-SPEED-P3; before, one `offset_of` per offset), the relative path's
-/// query start from `offset_of`; no other line writes an offset.
+/// query start and fragment start from `offset_of` (or `OMITTED`); no other line writes an offset.
 #[test]
 fn fast_paths_write_offsets_through_offset_of() {
     let (name, fast) = FAST;
