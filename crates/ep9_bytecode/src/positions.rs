@@ -236,6 +236,18 @@ fn line_start_after(bytes: &[u8], i: usize) -> Option<usize> {
 /// The first place from `i` on with a byte that can begin a line terminator (LF, CR or E2), or
 /// the end.
 fn next_mark(bytes: &[u8], mut i: usize) -> usize {
+    // A minified text has few lines: blocks with no such byte first. A sum of bytes, not of
+    // `bool`s: only that becomes SIMD code.
+    while let Some(block) = bytes.get(i..).and_then(|b| b.first_chunk::<64>()) {
+        let mut hit = 0;
+        for &b in block {
+            hit |= u8::from(b == b'\n') | u8::from(b == b'\r') | u8::from(b == 0xE2);
+        }
+        if hit != 0 {
+            break;
+        }
+        i += 64;
+    }
     const ONES: u64 = u64::MAX / 0xFF;
     const HIGH: u64 = ONES << 7;
     // The high bit of each zero byte. Above the first zero byte it can also be set for a 1.
@@ -369,10 +381,11 @@ impl LineTable {
 /// The per-byte UTF-16 count of [`LineTable`]: 1 for each byte that is not a continuation
 /// byte, 1 more for each 4-byte lead.
 fn utf16_units(bytes: &[u8]) -> usize {
-    bytes
-        .iter()
-        .map(|&b| usize::from(b & 0xC0 != 0x80) + usize::from(b >= 0xF0))
-        .sum()
+    // At most 2 for a byte, so the sum of 64 of them fits a u8 (SIMD code with wide lanes).
+    let units = |&b: &u8| u8::from(b & 0xC0 != 0x80) + u8::from(b >= 0xF0);
+    let blocks = bytes.chunks(64);
+    let sums = blocks.map(|block| usize::from(block.iter().map(units).sum::<u8>()));
+    sums.sum()
 }
 
 #[cfg(test)]

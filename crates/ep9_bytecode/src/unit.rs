@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use crate::feedback::FeedbackSlotKind;
 use crate::operand::{ConstIndex, FunctionId, Register, ScopeId, StringId};
-use crate::sha256::Digest;
+use crate::source_hash::SourceHash;
 use crate::string::UnitString;
 
 /// Bytecode ABI version (H2). Any change to the opcode table, the operand encoding, the
@@ -112,7 +112,7 @@ impl Default for TsFlags {
 }
 
 /// Unit header fields that the serialized header carries (the content hash is computed).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct UnitHeader {
     /// Code kind of the entry function.
     pub code_kind: CodeKind,
@@ -123,7 +123,7 @@ pub struct UnitHeader {
     /// Engine build id. Opaque; not covered by the content hash.
     pub engine_build_id: [u8; 16],
     /// SHA-256 of the decoded source text (UTF-8 bytes).
-    pub source_hash: Digest,
+    pub source_hash: SourceHash,
     /// Length of the decoded source text in bytes.
     pub source_len: u32,
 }
@@ -883,7 +883,7 @@ pub struct Function {
     pub positions: Vec<PositionEntry>,
     /// (ABI 5.) The mapped-parameter list, for a function with formal parameters that makes a
     /// mapped arguments object; `None` otherwise.
-    pub mapped_parameters: Option<MappedParameters>,
+    pub mapped_parameters: Option<Box<MappedParameters>>,
 }
 
 /// A compiled unit. Fields are public so that tools and tests can build or change any unit;

@@ -62,7 +62,7 @@ pub fn disassemble(unit: &CompiledUnit) -> String {
             .as_ref()
             .map_or("none".to_string(), |b| format!("{} bytes", b.len())),
     );
-    let _ = writeln!(s, "source_hash={}", to_hex(&h.source_hash));
+    let _ = writeln!(s, "source_hash={}", to_hex(h.source_hash.get()));
     let _ = writeln!(s, "strings ({}):", unit.strings.len());
     for (i, st) in unit.strings.iter().enumerate() {
         let _ = writeln!(s, "  str{i} {}", st.quoted());

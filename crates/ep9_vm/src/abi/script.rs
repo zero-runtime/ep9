@@ -278,14 +278,17 @@ impl<'s> Cx<'s> {
         };
         let strings: (&[String], &str, bool) = (&[], text, site.is_some());
         let pieces = [Piece::Shim(text)];
+        // A text with no U+FDD0 has no lone surrogate.
+        let plain = !text.contains(SHIM_ESC);
+        let pieces: &[Piece<'_>] = if plain { &[] } else { &pieces };
         // A1 EVAL-LAZY: the lazy hook, if the isolate has one and the text has no U+FDD0.
         let lazy = crate::host::lazy_eval_hooks(self.rt())
-            .filter(|_| !text.contains(SHIM_ESC))
+            .filter(|_| plain)
             .map(|h| (h.compile_eval as usize, move || (h.compile_eval)(text, ctx)));
         let lazy = lazy
             .as_ref()
             .map(|(a, f)| (*a, f as &dyn Fn() -> LazyCompileResult));
-        self.compile_cached(strings, form, text, &pieces, lazy, |h| {
+        self.compile_cached(strings, form, text, pieces, lazy, |h| {
             (h.compile_eval)(text, ctx)
         })
     }
@@ -690,16 +693,26 @@ fn escaped_surrogate(s: &str) -> Option<u16> {
     (0xD800..=0xDFFF).contains(&u).then_some(u)
 }
 
-/// The text of a Latin-1 string (no shim: it has no lone surrogate and no U+FDD0). The UTF-8
-/// form of an ASCII text has the same bytes, so they are copied at once. Bytes above 0x7F are
-/// checked first: they can look like UTF-8 ("\u{C3}\u{A9}" is C3 A9, the UTF-8 form of U+E9).
+/// The text of a Latin-1 string (no shim: it has no lone surrogate and no U+FDD0). An ASCII text has
+/// the same bytes in UTF-8, so a block of only ASCII is copied at once, also in a text with other
+/// bytes: a library has one such char in a string or a comment. A byte above 0x7F is a char of its
+/// own: "\u{C3}\u{A9}" is C3 A9, which is no UTF-8 of U+E9 here.
 fn latin1_text(bytes: &[u8]) -> String {
-    if bytes.is_ascii()
-        && let Ok(text) = str::from_utf8(bytes)
-    {
-        return text.to_owned();
+    // A count of the bytes of a block fits a u8.
+    const BLOCK: usize = 128;
+    let blocks = || bytes.chunks(BLOCK);
+    let above = |block: &[u8]| usize::from(block.iter().map(|b| b >> 7).sum::<u8>());
+    let mut text = String::with_capacity(bytes.len() + blocks().map(above).sum::<usize>());
+    for block in blocks() {
+        if block.is_ascii()
+            && let Ok(ascii) = str::from_utf8(block)
+        {
+            text.push_str(ascii);
+        } else {
+            text.extend(block.iter().map(|&b| char::from(b)));
+        }
     }
-    bytes.iter().map(|&c| char::from(c)).collect()
+    text
 }
 
 #[cfg(test)]
@@ -862,6 +875,19 @@ mod tests {
             let want: String = bytes.iter().map(|&c| char::from(c)).collect();
             assert_eq!(latin1_text(bytes), want, "{bytes:?}");
             assert_eq!(latin1_text(bytes).chars().count(), bytes.len());
+        }
+        // One other byte at each place near the ends of the blocks, and blocks of only those.
+        for len in [127, 128, 129, 256, 300] {
+            for at in (0..len).filter(|at| at % 128 < 2 || at % 128 > 125) {
+                let mut bytes = long_ascii[..len].to_vec();
+                bytes[at] = 0xA0;
+                let want: String = bytes.iter().map(|&c| char::from(c)).collect();
+                let got = latin1_text(&bytes);
+                assert_eq!(got, want, "{len} {at}");
+                assert_eq!(got.len(), len + 1);
+            }
+            let bytes = vec![0xFF; len];
+            assert_eq!(latin1_text(&bytes), "\u{FF}".repeat(len));
         }
     }
 

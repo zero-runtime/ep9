@@ -27,11 +27,12 @@
 //! context chain (only a unit-wide bound is checked), module cell indices (only "not 0" is
 //! checked), register initialization.
 
+use std::cell::Cell;
+
 use crate::decode::{DecodeError, decode_at};
 use crate::feedback::{RuntimeId, TypeOfLiteral};
 use crate::opcodes::{MAX_OPERANDS, OPCODE_COUNT, OPCODES, Opcode, OpcodeFlags};
 use crate::operand::{ConstOperand, OperandKind, OperandParam, OperandScale, Register};
-use crate::sha256::sha256;
 use crate::unit::{
     CodeKind, CompiledUnit, Constant, ExportImportName, Function, FunctionFlags, FunctionKind,
     ImportName, ScopeFlags, ScopeKind, VariableMode, VerifiedUnit,
@@ -157,21 +158,20 @@ pub fn verify(unit: CompiledUnit) -> Result<VerifiedUnit, VerifyError> {
 
 /// Verifies `unit` in place.
 pub fn verify_ref(unit: &CompiledUnit) -> Result<(), VerifyError> {
-    verify_unit(unit, None)
+    let mut scan = SCAN.take();
+    let result = verify_unit(unit, &mut scan);
+    let used = [
+        scan.chain.capacity(),
+        scan.starts.bits.capacity(),
+        scan.targets.capacity(),
+    ];
+    if used.iter().all(|&n| n <= SCAN_KEPT) {
+        SCAN.set(scan);
+    }
+    result
 }
 
-/// [`verify`] for the unit builder: `source_hash` is the SHA-256 that the builder took of the
-/// text that it put into `unit`, so the text is not hashed again. Every check is the same.
-pub(crate) fn verify_built(
-    unit: CompiledUnit,
-    source_hash: &[u8; 32],
-) -> Result<VerifiedUnit, VerifyError> {
-    verify_unit(&unit, Some(source_hash))?;
-    Ok(VerifiedUnit(unit))
-}
-
-/// `source_hash`: the hash of `unit.source`, if the caller has it.
-fn verify_unit(unit: &CompiledUnit, source_hash: Option<&[u8; 32]>) -> Result<(), VerifyError> {
+fn verify_unit(unit: &CompiledUnit, scan: &mut Scan) -> Result<(), VerifyError> {
     let h = &unit.header;
     if unit.functions.is_empty() {
         return unit_err(VerifyErrorKind::NoFunctions);
@@ -181,7 +181,8 @@ fn verify_unit(unit: &CompiledUnit, source_hash: Option<&[u8; 32]>) -> Result<()
     }
     if let Some(src) = &unit.source
         && (src.len() != h.source_len as usize
-            || source_hash.map_or_else(|| sha256(src.as_bytes()), |known| *known) != h.source_hash)
+            // The hash that the unit builder made of this text object needs no second look.
+            || !h.source_hash.is_of(src))
     {
         return unit_err(VerifyErrorKind::Source);
     }
@@ -215,7 +216,8 @@ fn verify_unit(unit: &CompiledUnit, source_hash: Option<&[u8; 32]>) -> Result<()
     let max_ctx_slots = unit.scopes.iter().map(|s| s.slots.len()).max().unwrap_or(0) as u64;
     // Function tree: preorder of the parent links. `chain` is the ancestor chain of the
     // previous function, root first.
-    let mut chain: Vec<u32> = Vec::new();
+    let chain = &mut scan.chain;
+    chain.clear();
     for (i, f) in unit.functions.iter().enumerate() {
         let i = i as u32;
         let ferr = |kind| {
@@ -260,9 +262,8 @@ fn verify_unit(unit: &CompiledUnit, source_hash: Option<&[u8; 32]>) -> Result<()
         }
     }
     // Function bodies, after the whole tree is known to be valid.
-    let mut scan = Scan::default();
     for (i, f) in unit.functions.iter().enumerate() {
-        verify_function(unit, i as u32, f, max_ctx_slots, &mut scan)?;
+        verify_function(unit, i as u32, f, max_ctx_slots, scan)?;
     }
     verify_module_records(unit)
 }
@@ -572,9 +573,19 @@ impl<'a> Scanned<'a> {
     }
 }
 
-/// What the scan of a function collects. The functions of a unit use the same buffers.
+thread_local! {
+    /// The buffers of the last unit on this thread.
+    static SCAN: Cell<Scan> = Cell::default();
+}
+/// A thread keeps buffers with room for this many entries: the code of a function of 256 KB.
+const SCAN_KEPT: usize = 1 << 12;
+
+/// What the scan of a function collects. The functions of a unit use the same buffers, and so do
+/// the units of a thread.
 #[derive(Default)]
 struct Scan {
+    /// The functions around the last one, the outermost first (`verify_unit`).
+    chain: Vec<u32>,
     starts: Starts,
     /// The jump targets, in code order. Which offsets are instruction starts is known at the end
     /// of the scan.
@@ -694,9 +705,16 @@ fn verify_function(
         return cx.err(None, VerifyErrorKind::Limits);
     }
     verify_constants(&cx)?;
+    // The rest holds for the code of every stub: its 2 instructions have no operand, may be in
+    // each kind of function, and the last one is a terminator. A lazy unit is mostly stubs.
+    if crate::is_stub(f) && f.mapped_parameters.is_none() {
+        return Ok(());
+    }
 
     let len = f.bytecode.len();
-    let Scan { starts, targets } = scan;
+    let Scan {
+        starts, targets, ..
+    } = scan;
     starts.reset(len);
     targets.clear();
     let mut operands = Operands {
@@ -1178,5 +1196,68 @@ mod tests {
             }
         }
         assert!(good > 10_000 && bad > 10_000, "{good} {bad}");
+    }
+
+    /// The room of the 3 buffers that this thread keeps after a unit of `functions`: the chain,
+    /// the starts and the targets.
+    fn room_after(functions: Vec<crate::FunctionCode>) -> [usize; 3] {
+        let opts = crate::UnitOptions {
+            code_kind: CodeKind::Script,
+            strict: false,
+            typescript: None,
+            engine_build_id: [0; 16],
+            embed_source: true,
+        };
+        let mut unit = crate::UnitBuilder::new("", opts);
+        for (id, code) in functions.into_iter().enumerate() {
+            unit.set_function(crate::FunctionId(id as u32), code);
+        }
+        unit.finish().unwrap();
+        let scan = SCAN.take();
+        let room = [
+            scan.chain.capacity(),
+            scan.starts.bits.capacity(),
+            scan.targets.capacity(),
+        ];
+        SCAN.set(scan);
+        room
+    }
+
+    /// A thread keeps the buffers of a small unit, and none of a unit that made one of them large.
+    #[test]
+    fn a_thread_keeps_no_large_scan_buffers() {
+        let entry = || crate::FunctionMeta::entry(CodeKind::Script, false, 0);
+        // Function 0 with so many loads and jumps.
+        let code = |loads: usize, jumps: usize| {
+            let mut b = crate::FunctionBuilder::new(entry());
+            for _ in 0..loads {
+                b.lda_zero();
+            }
+            for _ in 0..jumps {
+                let next = b.new_label();
+                b.jump_if_true(next);
+                b.bind(next);
+            }
+            b.return_();
+            b.finish().unwrap()
+        };
+        let inner = |id: u32| {
+            let meta = crate::FunctionMeta {
+                kind: FunctionKind::Normal,
+                parent: Some(crate::FunctionId(id - 1)),
+                ..entry()
+            };
+            crate::FunctionCode::stub(meta, &[])
+        };
+        let small = |room: [usize; 3]| room.iter().all(|&n| (1..=SCAN_KEPT).contains(&n));
+        let few = || vec![code(1, 1), inner(1)];
+        let room = room_after(few());
+        assert!(small(room), "{room:?}");
+        let deep = [code(1, 1)].into_iter().chain((1..6_000).map(inner));
+        for large in [vec![code(300_000, 0)], vec![code(1, 6_000)], deep.collect()] {
+            assert_eq!(room_after(large), [0; 3]);
+            let room = room_after(few());
+            assert!(small(room), "{room:?}");
+        }
     }
 }

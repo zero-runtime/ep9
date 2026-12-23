@@ -74,13 +74,6 @@ thread_local! {
 /// The most scopes, bindings and references of an analysis whose buffers a thread keeps.
 const ANALYSIS_KEPT: usize = 1 << 12;
 
-thread_local! {
-    /// The buffers of the generator, of the last request from this thread.
-    static SCRATCH: Cell<Option<Box<Scratch>>> = const { Cell::new(None) };
-}
-/// The buffers are linear in the text: a thread keeps those of a text of this many bytes or less.
-const SCRATCH_KEPT: usize = 1 << 14;
-
 /// Why there is no answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum Refused {
@@ -211,22 +204,30 @@ impl<'t> Used<'t> {
         for name in &used.names {
             used.bits |= Self::bit(name);
         }
+        for name in Self::ALWAYS {
+            used.bits |= Self::bit(name);
+        }
         used
     }
 
+    /// The names of words that no source text spells for a binding.
+    const ALWAYS: [&'static [u8]; 2] = [b"this", b"new.target"];
+
     /// Of the length and the first byte.
+    #[inline(always)]
     fn bit(name: &[u8]) -> u128 {
         1 << ((name.len() ^ usize::from(name[0]) << 2) & 127)
     }
 
     /// Whether the code of the function can use a slot of this name: a name that it uses, or one
     /// that no source text spells (`this`, `.home_object`, `#x`).
+    #[inline(always)]
     fn has(&self, name: &[u8]) -> bool {
         match name {
             [] => false,
-            b"this" | b"new.target" => true,
             [b, ..] if !is_word_byte(*b) => b.is_ascii(),
-            _ => self.bits & Self::bit(name) != 0 && self.names.contains(name),
+            _ if self.bits & Self::bit(name) == 0 => false,
+            _ => Self::ALWAYS.contains(&name) || self.names.contains(name),
         }
     }
 }
@@ -378,11 +379,8 @@ impl<'r> Place<'r> {
 
     /// The fragment unit.
     fn compile(&self, work: Work) -> Result<FragmentUnit, Refused> {
-        let keep = work.blank.len() <= SCRATCH_KEPT;
         let (unit, scratch) = run(move || work.run())??.ok_or(Refused::Meta)?;
-        if keep {
-            SCRATCH.set(Some(scratch));
-        }
+        scratch.keep();
         Ok(FragmentUnit {
             unit,
             context: self.context.clone(),
@@ -396,7 +394,7 @@ impl<'r> Place<'r> {
             None => self.scan()?,
         };
         let (unit, f) = (request.unit, self.f);
-        let mut scratch = SCRATCH.take().unwrap_or_default();
+        let mut scratch = Scratch::kept();
         let mut builder = UnitBuilder::fragment_of(unit, scratch.take_builder());
         let mut chain = Chain::default();
         let used = Used::of(found.facts.free(found.text.as_str()));
@@ -621,6 +619,7 @@ impl Chain {
             // The verifier: a scope around another one has a smaller id.
             at = unit.scopes.get(s.index()).ok_or(Refused::Unit)?.outer;
         }
+        builder.reserve(ids.len(), 0);
         let mut all = 0;
         let mut outer = None;
         for s in ids.iter().rev() {

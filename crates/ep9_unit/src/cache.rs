@@ -635,7 +635,7 @@ pub fn stored_unit_bytes(unit: &CompiledUnit, build_id: &[u8; 16]) -> Vec<u8> {
     let inner = CompiledUnit {
         header: ep9_bytecode::UnitHeader {
             engine_build_id: *build_id,
-            ..unit.header
+            ..unit.header.clone()
         },
         strings: unit.strings.clone(),
         scopes: unit.scopes.clone(),

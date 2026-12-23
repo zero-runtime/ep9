@@ -498,7 +498,7 @@ impl CompiledUnit {
         out.push(HASH_SHA256);
         out.extend_from_slice(&[0; 7]);
         out.extend_from_slice(&[0; 32]); // content hash, filled below
-        out.extend_from_slice(&self.header.source_hash);
+        out.extend_from_slice(self.header.source_hash.get());
         out.extend_from_slice(&self.header.engine_build_id);
         put_u32(&mut out, self.header.source_len);
         put_u32(&mut out, 0);
@@ -852,7 +852,7 @@ fn read_function(r: &mut Reader<'_>) -> Result<Function, LoadError> {
             for _ in 0..n {
                 slots.push(r.opt()?);
             }
-            Some(MappedParameters { scope, slots })
+            Some(Box::new(MappedParameters { scope, slots }))
         }
     };
     Ok(Function {
@@ -1034,7 +1034,7 @@ pub fn decode_unit(bytes: &[u8]) -> Result<CompiledUnit, LoadError> {
         strict,
         typescript,
         engine_build_id: peek.engine_build_id,
-        source_hash: peek.source_hash,
+        source_hash: peek.source_hash.into(),
         source_len: le_u32(bytes, offsets::SOURCE_LEN),
     };
     let section = |i: usize, s: Section| Reader {
