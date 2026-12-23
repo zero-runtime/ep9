@@ -784,6 +784,14 @@ pub(super) struct ArrowScan {
 }
 
 impl ArrowScan {
+    /// No `(` before the offset `to` starts arrow parameters.
+    pub(super) fn after(to: u32) -> Self {
+        Self {
+            to: to as usize,
+            ..Self::default()
+        }
+    }
+
     /// The current token of `l`, a `(`, starts arrow parameters (a guess, see above).
     pub(super) fn is_head(&mut self, l: &Lexer<'_>) -> bool {
         let open = l.start as usize;

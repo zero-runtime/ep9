@@ -25,9 +25,6 @@ pub(super) const ARGUMENTS: NameId = 1;
 
 const NONE: u32 = u32::MAX;
 
-/// On an entry of [`Names::vars`]: the name is of a function declaration.
-const FUNCTION: u32 = 1 << 31;
-
 /// The most slots that a lookup reads. A program can make names of one hash: then the text takes
 /// the full path.
 const MAX_PROBE: usize = 64;
@@ -44,8 +41,6 @@ struct Record {
     last: u32,
     /// The last function whose free names hold it ([`Names::close_function`]).
     free_in: u32,
-    /// The serial of the last body with a function declaration of the name at its top.
-    function_in: u32,
 }
 
 /// An open scope, or what [`Names::open`] gives back to restore the scope around it.
@@ -86,9 +81,8 @@ pub(super) struct Names<'s> {
     records: Vec<Record>,
     refs: Vec<NameId>,
     undo: Vec<(NameId, u32)>,
-    /// The names of [`Names::declare_var`] and, with [`FUNCTION`], of
-    /// [`Names::declare_function`], in the order of the text.
-    vars: Vec<u32>,
+    /// The names of [`Names::declare_var`], in the order of the text.
+    vars: Vec<NameId>,
     scope: Scope,
     /// The next serial.
     next: u32,
@@ -138,7 +132,6 @@ impl<'s> Names<'s> {
             bind: 0,
             last: NONE,
             free_in: 0,
-            function_in: 0,
         });
         id
     }
@@ -291,7 +284,6 @@ impl<'s> Names<'s> {
         let vars = &self.vars[s.vars as usize..];
         self.visits += vars.len();
         for &v in vars {
-            debug_assert_eq!(v & FUNCTION, 0, "a function of a block is lexical");
             if self.records[v as usize].bind == s.serial {
                 return Err(Reason::Redeclare);
             }
@@ -357,16 +349,10 @@ impl<'s> Names<'s> {
         Ok(())
     }
 
-    /// `var`.
+    /// `var`, or a function declaration at the top of a function body or of the program.
     #[inline]
     pub(super) fn declare_var(&mut self, name: NameId) {
         self.vars.push(name);
-    }
-
-    /// A function declaration at the top of a function body or of the program.
-    #[inline]
-    pub(super) fn declare_function(&mut self, name: NameId) {
-        self.vars.push(name | FUNCTION);
     }
 
     /// Opens a function, at its parameters. `own` is the name of a function expression.
@@ -487,24 +473,14 @@ impl<'s> Names<'s> {
     }
 
     /// The `var` names of the body `s` are bound in all of it.
-    ///
-    /// A `var` after a function of its name is valid, but it is refused: when the `var` stands in
-    /// a block (`function i() {} for (var i;;) {}`), oxc 0.163.0 reports a redeclaration that is
-    /// none, so the full path would fail at the first call and not at the eval.
     fn declare_vars(&mut self, s: Scope) -> Result<(), Reason> {
         let from = s.vars as usize;
         self.count(self.vars.len() - from)?;
         for i in from..self.vars.len() {
-            let name = self.vars[i] & !FUNCTION;
-            let r = &mut self.records[name as usize];
-            let bind = r.bind;
+            let name = self.vars[i];
+            let bind = self.records[name as usize].bind;
             if bind == s.serial {
                 return Err(Reason::Redeclare);
-            }
-            if self.vars[i] != name {
-                r.function_in = s.serial;
-            } else if r.function_in == s.serial {
-                return Err(Reason::VarAfterFunction);
             }
             if bind != s.serial + 1 {
                 self.bind(name, s.serial + 1);

@@ -14,8 +14,10 @@
 //!   | layer 1: the run-time budget check (l1.rs) ------ no room? --------> Err(Range)
 //!   v
 //! oxc_semantic syntax checks ------------------------ errors? --> Err(Syntax)
+//!   |   (two declarations of one name: only if the rule of scope/redeclare.rs says so too)
 //!   v
 //! scope pass v0 (scope::analyze, layer 3 checks) --> ScopeAnalysis
+//!   |   two declarations of one name (scope/redeclare.rs) --> Err(Syntax)
 //!   v
 //! BytecodeGen v0 (bytecodegen::compile) ------------> VerifiedUnit (ep9_bytecode::ABI_VERSION)
 //! ```
@@ -185,6 +187,29 @@ impl EarlyErrors {
         self.errors.is_empty()
     }
 
+    /// Errors with these messages and places in `source`; at least one.
+    pub(crate) fn at(
+        source: &str,
+        errors: impl Iterator<Item = (String, Option<ByteSpan>)>,
+    ) -> Self {
+        let mut lines: Option<LineMap> = None;
+        let errors = errors.map(|(message, span)| {
+            let position = span.map(|span| {
+                lines
+                    .get_or_insert_with(|| LineMap::new(source.as_bytes()))
+                    .position(span.start)
+            });
+            SyntaxError {
+                message,
+                span,
+                position,
+            }
+        });
+        let errors: Vec<_> = errors.collect();
+        assert!(!errors.is_empty(), "an error with no message");
+        Self { errors }
+    }
+
     /// Take the errors.
     #[must_use]
     pub fn into_vec(self) -> Vec<SyntaxError> {
@@ -327,7 +352,8 @@ impl From<RangeError> for CompileError {
 ///
 /// It runs the depth guard (pre-scan, AST-depth pass) and, on the front-end worker,
 /// oxc_parser and the regex literal check (`regex_check`), then (only if neither found an error)
-/// oxc_semantic with syntax checks. Both oxc stages are needed: the parser alone misses about
+/// oxc_semantic with syntax checks, and the walk of the scope pass for the rule on two declarations
+/// of one name (`scope/redeclare.rs`). Both oxc stages are needed: the parser alone misses about
 /// 30% of the test262 parse-phase negatives, and without regex parsing about 8% \[R04\].
 ///
 /// # Errors
@@ -335,7 +361,7 @@ impl From<RangeError> for CompileError {
 /// [`CompileError::Syntax`] with every error of the first stage that found one, or
 /// [`CompileError::Range`] for nesting above the caps.
 pub fn check_early_errors(source: &str, opts: SourceOpts) -> Result<(), CompileError> {
-    with_front_end(source, opts, |_| Ok(()))
+    with_front_end(source, opts, scope::check)
 }
 
 /// Run the whole F1 pipeline and return the scope description of every function.
@@ -555,14 +581,16 @@ pub(crate) fn check_depth_of(program: &Program<'_>, source: &str) -> Result<u32,
 }
 
 /// oxc_semantic with syntax checks. Call only on a program that passed [`parse`] (layer 2), so
-/// the recursive visitors stay within the worker stack.
+/// the recursive visitors stay within the worker stack. A redeclaration that is none is dropped,
+/// and the scope pass finds those that oxc does not see (`scope/redeclare.rs`).
 pub(crate) fn semantic<'a>(
     source: &str,
     program: &'a Program<'a>,
 ) -> Result<Semantic<'a>, CompileError> {
     let built = SemanticBuilder::new_compiler().build(program);
     if built.diagnostics.has_errors() {
-        return Err(early_errors(source, built.diagnostics.errors()).into());
+        let (ids, errors) = (built.semantic.scoping(), built.diagnostics.errors());
+        scope::redeclare::declaration_errors(source, program, ids, errors)?;
     }
     Ok(built.semantic)
 }
@@ -593,36 +621,21 @@ fn early_errors<'d>(
     source: &str,
     diagnostics: impl Iterator<Item = &'d OxcDiagnostic>,
 ) -> EarlyErrors {
-    let mut lines: Option<LineMap> = None;
-    let errors = diagnostics
-        .map(|diagnostic| {
-            // Use the primary label if there is one, else the first label.
-            let label = diagnostic
-                .labels
-                .iter()
-                .find(|label| label.primary())
-                .or_else(|| diagnostic.labels.first());
-            let span = label.map(|label| ByteSpan {
-                start: label.offset(),
-                end: label.offset().saturating_add(label.len()),
-            });
-            let position = span.map(|span| {
-                lines
-                    .get_or_insert_with(|| LineMap::new(source.as_bytes()))
-                    .position(span.start)
-            });
-            SyntaxError {
-                message: diagnostic.message.to_string(),
-                span,
-                position,
-            }
-        })
-        .collect::<Vec<_>>();
-    assert!(
-        !errors.is_empty(),
-        "has_errors() was true, so errors() is not empty"
-    );
-    EarlyErrors { errors }
+    EarlyErrors::at(source, diagnostics.map(error_of))
+}
+
+/// The message and the place of `diagnostic`: its primary label if there is one, else the first.
+fn error_of(diagnostic: &OxcDiagnostic) -> (String, Option<ByteSpan>) {
+    let label = diagnostic
+        .labels
+        .iter()
+        .find(|label| label.primary())
+        .or_else(|| diagnostic.labels.first());
+    let span = label.map(|label| ByteSpan {
+        start: label.offset(),
+        end: label.offset().saturating_add(label.len()),
+    });
+    (diagnostic.message.to_string(), span)
 }
 
 #[cfg(test)]

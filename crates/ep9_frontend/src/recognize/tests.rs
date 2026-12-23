@@ -42,7 +42,8 @@ fn compare(text: &str) -> Verdict {
             Err(refused) => return Verdict::Refused(refused),
         };
         // The same with only the lists that the unit of the text needs.
-        let needed = scan_with(&text, Literals::Unknown, None, false, 0);
+        let arrows = ArrowScan::default();
+        let needed = scan_with(&text, Literals::Unknown, None, false, 0, arrows);
         let needed = needed.expect("as before").program();
         match crate::eval::analyzed(&text, |parsed, sa| {
             oracle::check(&text, &r, parsed.program, sa)?;
@@ -101,6 +102,7 @@ fn refuses(text: &str, why: Reason) {
 /// Statements that are valid in a function body, sloppy and strict.
 const GOOD: &[&str] = &[
     "function f() { for (var a = 1; a; ) {} function a() {} }",
+    "function f() { function a() {} for (var a = 1; a; ) {} { var a } var a }",
     "function f() { function a() { for (var a = 1; a; ) {} } } function g() { { var a } }",
     ";",
     "{}",
@@ -168,6 +170,7 @@ const GOOD: &[&str] = &[
     "(a = '(', b = `)${(x) => y}`, c = /[)]/) => d; ((a, b) => { (c) => d; (e); })",
     "x => { }\n(y)",
     "var f = function () { return arguments.length + this.a }; () => arguments; eval; typeof eval",
+    "(0, eval)('a'); a(eval); (a == eval); (eval).call(a); (eval.b)('c'); a ? (eval) : eval",
     "class A {} class B extends A { constructor() { super(); super.a; super.b() } }",
     "class A { a() {} static b() {} get c() {} set c(v) {} *d() {} static *e() {} [f]() {} ; }",
     "class A { static() {} get() {} set() {} async() {} static static() {} static get get() {} }",
@@ -270,6 +273,8 @@ const REFUSED: &[(&str, Reason)] = &[
     ("with (a) b", Reason::With),
     ("eval('a')", Reason::DirectEval),
     ("(eval)('a')", Reason::DirectEval),
+    ("((eval))\n('a')", Reason::DirectEval),
+    ("a = (eval)('a')", Reason::DirectEval),
     ("{ function f() {} }", Reason::SloppyBlockFunction),
     ("if (a) function f() {}", Reason::SloppyBlockFunction),
     (
@@ -370,15 +375,6 @@ const REFUSED: &[(&str, Reason)] = &[
         Reason::Redeclare,
     ),
     ("class A {} class A {}", Reason::Redeclare),
-    (
-        "function f() { function a() {} for (var a = 1; a; ) {} }",
-        Reason::VarAfterFunction,
-    ),
-    (
-        "'use strict'; function a() {} { var a }",
-        Reason::VarAfterFunction,
-    ),
-    ("function a() {} var a", Reason::VarAfterFunction),
     ("l: l: ;", Reason::Label),
     ("l: { l: ; }", Reason::Label),
     ("break", Reason::Jump),
@@ -692,7 +688,10 @@ fn the_names_that_one_compile_needs() {
 /// Compares the facts for each goal in `text`, if the recognizer takes it: the number of goals, and
 /// the names of the functions in one that its compile does not read.
 fn each_goal(text: &str) -> (usize, Vec<String>) {
-    let pass = |goal, room| scan_with(text, Literals::Unknown, goal, false, room);
+    let pass = |goal, room| {
+        let arrows = ArrowScan::default();
+        scan_with(text, Literals::Unknown, goal, false, room, arrows)
+    };
     let Ok(all) = pass(None, usize::MAX) else {
         return (0, Vec::new());
     };

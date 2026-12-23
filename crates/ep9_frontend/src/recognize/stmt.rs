@@ -19,9 +19,8 @@ enum Place {
 /// What a declared name is.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
+    /// `var`, and a function declaration at the top of a body.
     Var,
-    /// A function declaration at the top of a body.
-    Function,
     /// `let`, `const` and a catch parameter.
     Lexical,
     Parameter,
@@ -523,7 +522,6 @@ impl Parser<'_> {
         }
         match kind {
             Kind::Var => self.names.declare_var(id),
-            Kind::Function => self.names.declare_function(id),
             Kind::Lexical => {
                 let declared = self.names.declare(id);
                 self.named(declared)?;
@@ -579,7 +577,7 @@ impl Parser<'_> {
             return self.unexpected();
         }
         let kind = match place {
-            Place::Top => Kind::Function,
+            Place::Top => Kind::Var,
             Place::Block if self.cx.strict => Kind::Lexical,
             _ => return self.fail(Reason::SloppyBlockFunction),
         };

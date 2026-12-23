@@ -57,10 +57,17 @@ impl Builder<'_> {
         if body != scope {
             for i in 0..self.scopes[body.index()].bindings.len() {
                 let b = self.scopes[body.index()].bindings[i];
-                if self.bindings[b.index()].kind != BindingKind::Var {
-                    continue;
-                }
                 let name = self.bindings[b.index()].name;
+                match self.bindings[b.index()].kind {
+                    BindingKind::Var => {}
+                    BindingKind::Function => continue,
+                    _ => {
+                        if let Some(p) = self.own(scope, name) {
+                            self.conflict_of(p, b);
+                        }
+                        continue;
+                    }
+                }
                 if let Some(p) = self.own(scope, name) {
                     if self.bindings[p.index()].kind == BindingKind::Parameter {
                         self.bindings[b.index()].init_from = Some(p);
@@ -104,20 +111,8 @@ impl Builder<'_> {
             .parent
             .expect("a block has a parent");
         loop {
-            if let Some(other) = self.own(s, name) {
-                let conflict = match self.bindings[other.index()].kind {
-                    BindingKind::Let
-                    | BindingKind::Const
-                    | BindingKind::Using
-                    | BindingKind::Class
-                    | BindingKind::BlockFunction => true,
-                    // B.3.4: `var e` may redeclare a simple catch parameter.
-                    BindingKind::CatchParameter => self.scope_extra[s.index()].catch_pattern,
-                    _ => false,
-                };
-                if conflict {
-                    return;
-                }
+            if self.own(s, name).is_some_and(|b| self.stops_var(s, b)) {
+                return;
             }
             if s == var_scope {
                 break;

@@ -90,6 +90,8 @@ mod proxy;
 mod realm;
 #[path = "realm_r5.rs"]
 mod realm_r5;
+#[path = "redeclare.rs"]
+mod redeclare;
 #[path = "reference_order.rs"]
 mod reference_order;
 #[path = "reflect.rs"]

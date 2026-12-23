@@ -15,10 +15,12 @@
 //!   completion rewrite (V8 Rewriter model): `.result = <value>` stores, see below
 //!   caller strict: force_strict (a synthetic "use strict" directive)
 //!   oxc_semantic (new_compiler) ---------- an error not in the allowed set --------> Syntax
+//!     (two declarations of one name: only if the rule of scope/redeclare.rs says so too)
 //!   post-checks: `arguments` in a field initializer; every #x declared here or in
 //!     EvalContext::private_names ------------------------------------------------> Syntax
 //!   scope::analyze_eval (ScopeKind::Eval root; direct: free names Dynamic, indirect: Global)
 //!     + the kinds of the caller's private names (E9)
+//!     two declarations of one name (scope/redeclare.rs) ---------------------------> Syntax
 //!   bytecodegen::generate (CodeKind::Eval; gen_eval_program)  --> VerifiedUnit
 //! ```
 //!
@@ -519,8 +521,7 @@ fn on_skeleton<R>(
         }
         let program = &parsed.program;
         check_skip(|| {
-            let built = SemanticBuilder::new_compiler().build(program);
-            !built.diagnostics.has_errors()
+            crate::semantic(source, program).is_ok()
                 && !PrivateNode::any(program)
                 && crate::check_depth_of(program, source).is_ok_and(|d| d <= SKELETON_HEIGHT)
         });
@@ -629,15 +630,10 @@ fn on_worker<R>(
     } = parsed;
     let built = SemanticBuilder::new_compiler().build(&program);
     if built.diagnostics.has_errors() {
-        // The allowed set (E1-E3).
-        let kept: Vec<&OxcDiagnostic> = built
-            .diagnostics
-            .errors()
-            .filter(|d| !allowed.drops(d))
-            .collect();
-        if !kept.is_empty() {
-            return Err(syntax(source, kept.into_iter()));
-        }
+        // The allowed set (E1-E3), and the redeclarations that are none.
+        let kept = built.diagnostics.errors().filter(|d| !allowed.drops(d));
+        let ids = built.semantic.scoping();
+        scope::redeclare::declaration_errors(source, &program, ids, kept)?;
     }
     drop(allowed);
     // W3: the walk can only fail at `arguments` with that flag and at a private name.

@@ -444,8 +444,6 @@ pub(crate) enum Reason {
     CoverInit,
     Parameters,
     Redeclare,
-    /// Valid, but not for oxc in each case (`names.rs`, `declare_vars`).
-    VarAfterFunction,
     Label,
     Jump,
     Yield,
@@ -553,7 +551,8 @@ struct Parser<'s> {
 ///
 /// [`NotSure`]: the text has an error, or something that the recognizer does not know.
 pub(crate) fn recognize(text: &str) -> Result<Recognized, NotSure> {
-    scan_with(text, Literals::Unknown, None, false, room(text)).map(Facts::program)
+    let arrows = ArrowScan::default();
+    scan_with(text, Literals::Unknown, None, false, room(text), arrows).map(Facts::program)
 }
 
 /// The most names that the pass over an eval text writes for the first calls to come: as many
@@ -564,7 +563,8 @@ fn room(text: &str) -> usize {
 }
 
 /// The facts of `text` for the compile of one function of it alone, from [`Facts::one`]. `goal`:
-/// the start of that function, or of the class of that constructor. `declaration`: the function is
+/// the start of that function, or of the class of that constructor. Before it stands only the
+/// wrapper of `one.rs`, which has no arrow function. `declaration`: the function is
 /// an expression here and a declaration in another text, so its name is no name of its own.
 /// `literals`: what is known of the regex literals.
 ///
@@ -577,7 +577,10 @@ pub(crate) fn scan(
     goal: u32,
     declaration: bool,
 ) -> Result<Facts, NotSure> {
-    scan_with(text, literals, Some(goal), declaration, 0)
+    // With a scan from the `(` of the wrapper on, a guess in it could be another one than in the
+    // text that the function comes from.
+    let arrows = ArrowScan::after(goal);
+    scan_with(text, literals, Some(goal), declaration, 0, arrows)
 }
 
 /// [`scan`], or with no `goal` the pass for the unit of the whole text. `room`: the most names for
@@ -588,6 +591,7 @@ fn scan_with(
     goal: Option<u32>,
     declaration: bool,
     room: usize,
+    arrows: ArrowScan,
 ) -> Result<Facts, NotSure> {
     if text.len() > (u32::MAX / 4) as usize {
         return Err(NotSure {
@@ -600,7 +604,7 @@ fn scan_with(
     let mut p = Parser {
         lx: Lexer::new(text),
         names: Names::new(text),
-        arrows: ArrowScan::default(),
+        arrows,
         cx: Context {
             strict: false,
             generator: false,
