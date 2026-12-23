@@ -13,7 +13,7 @@
 //!      K.mods["ep9:encoding"] = { TextEncoder, TextDecoder, getEncodingFromLabel }
 //!    ─► globalThis.TextEncoder, .TextDecoder: data properties (writable, not enumerable,
 //!       configurable), as node's (owner call OC-W6: no lazy accessor)
-//!    ─► url::install: lib/url.js called with n (url.rs: parse, canParse, update,
+//!    ─► url::install: lib/url.js called with n (url.rs: parse, canParseMethod, update,
 //!       pathToFileURL, domainToASCII, domainToUnicode, getOrigin over ep9_url, and 3
 //!       builtins of node/) ─► K.mods["ep9:url"] = { URL, URLSearchParams, isURL,
 //!       isURLSearchParams, the 5 functions of node:url, getURLOrigin }
@@ -43,7 +43,8 @@
 //!  encoding.rs   the label table, the byte moves between JS buffers and the codecs
 //!  url.rs        the host functions of lib/url.js, its string boundary, the brand check of
 //!                the structuredClone refusal (is_uncloneable), the node:url object
-//!  url_params.rs  the parser of URLSearchParams and 2 string steps of lib/url.js
+//!  url_params.rs  the parser, the serializer, the record and sequence forms and the methods
+//!                (url_params/methods.rs) of URLSearchParams
 //!  url_pattern.rs  the host functions of lib/url_pattern.js, the regex provider over
 //!                Cx::regexp_create and Cx::regexp_exec, the slab of patterns
 //! ```

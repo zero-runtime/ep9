@@ -68,14 +68,17 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
 - A global from the bootstrap, as node's: a data property (writable, not enumerable,
   configurable; owner call OC-W6, no lazy accessor). `src/web/lib/url.js` is a port of the
   URLSearchParams part of node's `lib/internal/url.js` and of the querystring helpers it uses
-  (MIT: `THIRD-PARTY-LICENSE`): node's parser (the fast path with `decodeURIComponent`, and
-  node's byte path when that throws), node's serializer, the stable sort (insertion sort below
-  50 pairs, merge sort from 50), the iterator objects, node's error codes and texts.
+  (MIT: `THIRD-PARTY-LICENSE`): the iterator objects, node's error codes and texts, and node's
+  steps in JS as the way out of the host functions. The parser is that of the URL Standard
+  (`src/web/url_params.rs`; decisions-log row URL-JS, USP-DECODE-STD), the serializer runs over
+  `ep9_url::form_urlencode_append`, and 8 methods are host functions
+  (`src/web/url_params/methods.rs`).
   `src/web/url.rs` runs the file and keeps its record in `K.mods["ep9:url"]`.
 - The file reads the built-ins it calls when it runs (owner policy RT-PRIMORDIALS;
   `tests/e2e/web/usp_primordials.js`). Where node calls a method on its own values
   (`indexOf`, `slice`, `replaceAll`, `push`, `callback.call`), a patch of that method changes
-  node's results and not ep9's. The 5 tables of the file are made at their first use, so user
+  node's results and not ep9's. The 2 tables of the file serve only a list with a hole or a lone
+  surrogate; they are made at their first use, so user
   code may run before (node makes them when its files load). The steps that make them use no
   array iterator, no `Array[Symbol.species]` and no write that an index setter on a prototype
   can see (`tests/e2e/web/usp_primordials_tables.js`).
@@ -83,8 +86,7 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
   2**53-1 check, the index writes, then the length), so an index setter on `Array.prototype`
   sees the same writes as in node, and a copy's list from a user species constructor gets its
   length converted as in node. `getAll` pushes as node v24.22.1 does (node v26 writes by index
-  there; the e2e reference is v24.22.1). The UTF-8
-  step of the byte path (node: C++) uses an array with no prototype. The error builders pass
+  there; the e2e reference is v24.22.1). The error builders pass
   their arguments with no array iterator, as node's do (`tests/e2e/web/usp_late_patches.js`).
 - The hooks of node's static blocks (the list and the URL context of an instance) stay inside
   `lib/url.js`, not in the record: user code can reach `K` (debt KEEP-SYM;
@@ -95,20 +97,20 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
   `Array.prototype[Symbol.iterator]`, `forEach(1)` throws the patch's Error in node v24.22.1;
   ep9 keeps `ERR_INVALID_ARG_TYPE` (an index loop, no user code).
 - Startup (piece P4a): the bootstrap compiles the file (about 46 KB then): `ep9rt -e 0` 2.5 ms
-  -> 4.5 ms, the median of 300 runs (M, release, Mac). Its 5 tables and the error classes are
+  -> 4.5 ms, the median of 300 runs (M, release, Mac). Its 2 tables and the error classes are
   made at their first use.
 
 ## URL (research 38 phase U4)
 
 - A global from the bootstrap, a data property as node's (owner call OC-W6). `lib/url.js` adds
   the URL class of node v24.22.1's `lib/internal/url.js`: the state is in JS (the href and 9
-  numbers in a `URLContext`), the getters slice the href, and the constructor, `URL.parse`,
-  `URL.canParse` and the setters call 3 host functions of `src/web/url.rs` over `crates/ep9_url`
+  numbers in a `URLContext`), the getters slice the href, the constructor, `URL.parse`
+  and the setters call 2 host functions, and `URL.canParse` is one itself (`n.canParseMethod`), of `src/web/url.rs` over `crates/ep9_url`
   (the port of ada-url v4.1.1; node v24.22.1 has ada 4.0.0):
 
   ```text
   new URL(input, base) ─► n.parse(input, base, out) ─► href | undefined (lib/url.js throws)
-  URL.canParse(input, base) ─► n.canParse(input, base) ─► bool
+  URL.canParse(input, base): the host function itself ─► bool
   url.x = v ─► n.update(href, action, v, out) ─► href | false (the URL stays)
   out: the array of 9 numbers that lib/url.js keeps (node's urlComponents, a Uint32Array)
   ```
