@@ -154,6 +154,9 @@ pub struct HeapConfig {
     /// Miri, the 8 MiB stand-in reservation); outside Miri `cage.align` must be at least
     /// 4 GiB. [`HeapError::Config`] otherwise.
     pub shape_space_bytes: usize,
+    /// Commit small pages in groups of 2 MiB and ask the OS for huge pages (HUGE-GROUP,
+    /// memory/group.rs). The default is on for Linux, the one system where it helps.
+    pub huge_pages: bool,
 }
 
 impl Default for HeapConfig {
@@ -171,6 +174,7 @@ impl Default for HeapConfig {
             zap: cfg!(debug_assertions),
             record_conservative_roots: false,
             shape_space_bytes: 0,
+            huge_pages: cfg!(target_os = "linux"),
         }
     }
 }
@@ -399,6 +403,8 @@ pub(crate) struct Settings {
     /// S1: sticky marks, the barrier logs and minor GCs ([`HeapConfig::generational`]).
     pub(crate) generational: bool,
     pub(crate) stress_major_every: u32,
+    /// HUGE-GROUP ([`HeapConfig::huge_pages`]).
+    pub(crate) huge_pages: bool,
 }
 
 /// Which collection runs.
@@ -637,6 +643,7 @@ impl Heap {
             record_css: config.record_conservative_roots,
             near_limit: config.near_limit,
             generational: config.generational,
+            huge_pages: config.huge_pages,
             stress_major_every: config.stress_major_every,
         };
         let generational = config
@@ -1831,10 +1838,10 @@ impl Inner {
         let total = LARGE_CELL_OFFSET.checked_add(size)?;
         let chunks = total.div_ceil(PAGE_SIZE);
         let committed = total.next_multiple_of(self.mem.os_page());
-        // The range that the last GC freed, if it fits (LARGE-KEEP): its pages are there already.
-        let idx = match self.mem.take_kept_large(chunks, committed) {
-            Some(idx) => idx,
-            None => self.mem.alloc_large(chunks, committed)?,
+        // A range that a GC freed, if one fits (LARGE-KEEP): its pages are there already.
+        let (idx, committed) = match self.mem.take_kept_large(chunks, committed) {
+            Some(range) => range,
+            None => (self.mem.alloc_large(chunks, committed)?, committed),
         };
         let base = self.mem.chunk_base(idx);
         // SAFETY: the chunk run was just committed for this object and nothing else uses it.
@@ -1845,6 +1852,12 @@ impl Inner {
 
     /// A new small page from the chunk pool, with fresh metadata.
     fn fresh_page(&mut self) -> Option<usize> {
+        // While a sweep is open, the program may soon get its old pages back: then one page is enough.
+        let swept = self.sweep_queue.is_empty() && self.concurrent.0.is_none();
+        if self.s.huge_pages && swept && self.recyclable.is_empty() {
+            let room = self.budget.saturating_sub(self.allocated_since_gc);
+            self.mem.commit_group(room);
+        }
         let idx = self.mem.alloc_small_page()?;
         self.mem.page(idx).init(idx as u32);
         Some(idx)
@@ -2564,8 +2577,8 @@ impl Inner {
     /// keeps them). Returns the number of large objects kept.
     fn sweep_large(&mut self) -> usize {
         let heads: Vec<usize> = self.mem.large_heads().collect();
-        // LARGE-KEEP: a range that no allocation of this GC cycle took goes to the OS.
-        self.mem.release_kept_large();
+        // LARGE-KEEP: a range that no allocation took for some GC cycles goes to the OS.
+        self.mem.age_kept_large();
         let mut kept = 0;
         // Sticky marks: a kept large object stays marked (old).
         let keep = u8::from(self.s.generational);
@@ -3061,6 +3074,12 @@ impl Heap {
         self.inner.borrow().concurrent.0.is_some()
     }
 
+    /// The pages that the lazy sweep has queued, and the swept pages with free lines.
+    pub(crate) fn queued_and_recyclable(&self) -> (usize, usize) {
+        let inner = self.inner.borrow();
+        (inner.sweep_queue.len(), inner.recyclable.len())
+    }
+
     /// Waits (at most 10 s) until the sweeper thread has taken and swept every page of the
     /// concurrent sweep; false if none runs or the time ran out.
     pub(crate) fn wait_for_sweeper(&self) -> bool {
@@ -3296,7 +3315,7 @@ mod outside_bytes_tests {
 
     use super::*;
     use crate::layout::PAGE_SIZE;
-    use crate::tests::{LEAF, NODE, NODE_HEADER, test_heap};
+    use crate::tests::{LEAF, NODE, NODE_HEADER, clear_stack, test_heap};
 
     /// A dead large NODE of a bit less than `pages` pages.
     fn large(heap: &Heap, pages: usize) -> Result<(), AllocError> {
@@ -3336,6 +3355,7 @@ mod outside_bytes_tests {
         }
         assert!(heap.stats().committed_bytes > 8 * PAGE_SIZE);
         assert_eq!(heap.stats().collections, 0);
+        clear_stack();
         let n = 12 * PAGE_SIZE;
         assert_eq!(heap.commit_outside(n, n), n);
         assert_eq!(heap.stats().collections, 1);

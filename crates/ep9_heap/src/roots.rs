@@ -15,7 +15,8 @@ use core::ptr::NonNull;
 
 use ep9_value::Value;
 
-use crate::barrier::Slot;
+use crate::barrier::{Slot, gc_state};
+use crate::cell::CellPtr;
 use crate::trace::{Context, Tracer, WeakVisitor};
 
 /// A strong handle-table entry. Copy; release it with [`crate::Heap::drop_global`].
@@ -161,20 +162,46 @@ enum Entry {
         slots: NonNull<[Slot]>,
         strength: RootStrength,
     },
-    /// A strong range that its owner has filled ([`Roots::fix`]): no slot changes any more.
-    /// `old`: a GC visited it since then, so every cell in it was marked and is old (marks are
-    /// sticky; a cell never gets young again, also after a GC that a panic stopped, heap.rs
-    /// `UnmarkOnUnwind`). A minor GC then skips it.
-    Fixed {
-        slots: NonNull<[Slot]>,
-        old: bool,
-    },
 }
 
 #[derive(Default)]
 pub(crate) struct Roots {
     entries: Vec<(u32, Entry)>,
     next: u32,
+    /// The strong ranges that their owners have filled ([`Roots::fix`]): no slot changes any more. A
+    /// major GC visits them, a minor GC only [`Roots::fixed_young`]: every other cell in them is old,
+    /// and stays old (marks are sticky; a cell never gets young again, also after a GC that a panic
+    /// stopped, heap.rs `UnmarkOnUnwind`).
+    fixed: Vec<(u32, NonNull<[Slot]>)>,
+    /// The slots of the fixed ranges that hold a cell which no GC has marked yet. Empty after a GC.
+    /// [`Roots::fix`] looks for them, because the owner has just read or made these cells: at the GC
+    /// each one would be a cache miss, and most cells of a unit are names that other units have too.
+    fixed_young: Vec<NonNull<Slot>>,
+}
+
+/// The room of [`Roots::fixed_young`] that stays from GC to GC, in slots (est.).
+const FIXED_YOUNG_KEPT: usize = 8 << 10;
+
+/// The root ranges between a prefetch of one and its visit (est.). A program that loads many small
+/// units has one range of some words for each, all over the memory of the allocator.
+const RANGES_AHEAD: usize = 12;
+
+/// Asks for the cache line at `p`. Never faults.
+#[inline(always)]
+fn prefetch(p: *const Slot) {
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    // SAFETY: a prefetch reads nothing that the program can see, at any address.
+    unsafe {
+        use core::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
+        _mm_prefetch::<{ _MM_HINT_T0 }>(p.cast());
+    }
+    #[cfg(all(target_arch = "aarch64", not(miri)))]
+    // SAFETY: as above.
+    unsafe {
+        core::arch::asm!("prfm pldl1keep, [{p}]", p = in(reg) p, options(nostack, preserves_flags, readonly));
+    }
+    #[cfg(any(miri, not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
+    let _ = p;
 }
 
 impl Roots {
@@ -198,44 +225,64 @@ impl Roots {
     }
 
     pub(crate) fn remove(&mut self, id: RootId) -> bool {
-        match self.entries.iter().position(|(i, _)| *i == id.0) {
-            Some(p) => {
-                self.entries.remove(p);
-                true
-            }
-            None => false,
+        if let Some(p) = self.entries.iter().position(|(i, _)| *i == id.0) {
+            self.entries.remove(p);
+            return true;
         }
+        let Some(p) = self.fixed.iter().position(|(i, _)| *i == id.0) else {
+            return false;
+        };
+        let (_, slots) = self.fixed.remove(p);
+        let start = slots.cast::<Slot>().addr().get();
+        let range = start..start + slots.len() * size_of::<Slot>();
+        self.fixed_young
+            .retain(|s| !range.contains(&s.addr().get()));
+        true
     }
 
     /// The owner of the strong range `id` stores no more into it: from the next GC on, a minor GC
-    /// need not look at it ([`Entry::Fixed`]). False if `id` is no strong range.
+    /// need not look at it ([`Roots::fixed`]). False if `id` is no strong range.
     pub(crate) fn fix(&mut self, id: RootId) -> bool {
         // The newest entries are at the end, and a unit fixes its range right after its load.
-        let entry = self.entries.iter_mut().rev().find(|(i, _)| *i == id.0);
-        let Some((_, e)) = entry else {
+        let Some(p) = self.entries.iter().rposition(|(i, _)| *i == id.0) else {
             return false;
         };
         let Entry::Range {
             slots,
             strength: RootStrength::Strong,
-        } = *e
+        } = self.entries[p].1
         else {
             return false;
         };
-        *e = Entry::Fixed { slots, old: false };
+        self.entries.remove(p);
+        self.fixed.push((id.0, slots));
+        // SAFETY: `add_root_range`'s contract keeps the slots valid and initialized until the range is
+        // removed.
+        for s in unsafe { slots.as_ref() } {
+            let Some(c) = CellPtr::from_value(s.get()) else {
+                continue;
+            };
+            // SAFETY: a cell in a strong range is live, and the slot was initialized with it.
+            if unsafe { c.header() }.gc_state() == gc_state::WHITE {
+                self.fixed_young.push(NonNull::from(s));
+            }
+        }
         true
     }
 
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
-        self.entries.len()
+        self.entries.len() + self.fixed.len()
     }
 
     /// Strong ranges and strong sources. In verify mode, weak ranges too. A minor GC
-    /// ([`Tracer::minor_gc`]) skips the fixed ranges that hold old cells only.
+    /// ([`Tracer::minor_gc`]) visits only the young cells of the fixed ranges.
     pub(crate) fn visit_strong(&mut self, t: &mut Tracer<'_>, verify: bool) {
-        for (_, e) in &mut self.entries {
-            match e {
+        for i in 0..self.entries.len() {
+            if let Some((_, Entry::Range { slots, .. })) = self.entries.get(i + RANGES_AHEAD) {
+                prefetch(slots.as_ptr().cast());
+            }
+            match &mut self.entries[i].1 {
                 Entry::Source(f) => {
                     t.context = Context::Root("root source");
                     f(t);
@@ -249,20 +296,32 @@ impl Roots {
                         t.visit_slots(unsafe { slots.as_ref() });
                     }
                 }
-                Entry::Fixed { slots, old } => {
-                    t.context = Context::Root("fixed root range");
-                    // SAFETY: as for `Entry::Range`.
-                    let slots = unsafe { slots.as_ref() };
-                    if t.minor_gc && *old {
-                        t.check_fixed(slots);
-                    } else {
-                        t.visit_slots(slots);
-                        // Not in a verify, which marks nothing.
-                        *old |= !verify;
-                    }
-                }
                 Entry::WeakSource(_) => {}
             }
+        }
+        t.context = Context::Root("fixed root range");
+        let minor = t.minor_gc && !verify;
+        if minor {
+            for s in &self.fixed_young {
+                // SAFETY: as for `Entry::Range`: a removed range takes its slots off this list.
+                t.visit_slots(core::slice::from_ref(unsafe { s.as_ref() }));
+            }
+        }
+        for (_, slots) in &self.fixed {
+            // SAFETY: as for `Entry::Range`.
+            let slots = unsafe { slots.as_ref() };
+            if !minor {
+                t.visit_slots(slots);
+            } else if t.checks() {
+                t.check_fixed(slots);
+            } else {
+                break;
+            }
+        }
+        // A verify marks nothing, so what was young before it is young after it.
+        if !verify {
+            self.fixed_young.clear();
+            self.fixed_young.shrink_to(FIXED_YOUNG_KEPT);
         }
     }
 

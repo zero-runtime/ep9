@@ -3,7 +3,8 @@
 //! | Part | Rule |
 //! |---|---|
 //! | [`crate::Heap::fix_root_range`] | a minor GC skips a range that its owner has filled, once a GC visited it; every other GC visits it |
-//! | LARGE-KEEP (memory.rs) | the biggest large object that an automatic GC freed keeps its pages for the next large object, until the next GC or a trim |
+//! | LARGE-KEEP (memory/kept.rs) | the large objects that an automatic GC freed keep their pages for the next large objects, for some GCs or until a trim |
+//! | HUGE-GROUP (memory/group.rs) | small pages come 8 at a time, and the heap still commits no more than the program fills before the next GC |
 //! | STR-FILL ([`crate::Heap::set_raw_text`]) | the text of a new large cell of a raw text kind is not written; all other words hold `undefined` |
 
 use core::ptr::NonNull;
@@ -13,7 +14,7 @@ use ep9_value::Value;
 
 use super::*;
 use crate::layout::{MAX_SMALL_SIZE, PAGE_SIZE};
-use crate::memory::MAX_KEPT_LARGE;
+use crate::memory::{GROUPS_FROM, KEPT_CYCLES, MAX_KEPT_LARGE};
 use crate::{RootId, RootStrength};
 
 /// Raw text: word0, the byte count at +8, then bytes.
@@ -174,7 +175,194 @@ fn only_a_strong_range_can_be_fixed() {
     }
 }
 
-// ---- the kept large range -------------------------------------------------------------------
+/// The young cells of a fixed range are on a list for the next GC. They leave it with their range: the
+/// slots can be freed after that.
+#[test]
+fn a_removed_range_leaves_no_young_slot() {
+    for minor in [true, false] {
+        let heap = heap(true);
+        let old = slots(3);
+        let id = range(&heap, &old);
+        let cells = [(); 3].map(|()| node(&heap, 1));
+        for (s, c) in old.iter().zip(cells) {
+            s.init(c.to_value());
+        }
+        let other = slots(1);
+        let kept = node(&heap, 1);
+        other[0].init(kept.to_value());
+        let id2 = range(&heap, &other);
+        // SAFETY: no store into the slots comes after this, and the second range is removed before
+        // its slots go.
+        assert!(unsafe { heap.fix_root_range(id) && heap.fix_root_range(id2) });
+        assert!(heap.remove_root(id));
+        drop(old);
+        if minor {
+            heap.collect_minor_with_words(&[]);
+        } else {
+            heap.collect_with_words(&[]);
+        }
+        heap.finish_sweeping();
+        assert!(cells.iter().all(|c| !heap.is_cell(c.addr())), "{minor}");
+        assert!(heap.is_cell(kept.addr()), "{minor}");
+        assert!(heap.remove_root(id2) && !heap.remove_root(id2));
+    }
+}
+
+/// A fixed range with old and young cells: a minor GC keeps both kinds, and a verify between the fix
+/// and the GC changes nothing.
+#[test]
+fn a_fixed_range_of_old_and_young_cells() {
+    let slots = slots(40);
+    let heap = heap(false);
+    let id = range(&heap, &slots);
+    for s in slots.iter().step_by(2) {
+        s.init(node(&heap, 1).to_value());
+    }
+    heap.collect_minor_with_words(&[]);
+    for s in slots.iter().skip(1).step_by(4) {
+        s.init(node(&heap, 1).to_value());
+    }
+    // SAFETY: no store into the slots comes after this.
+    assert!(unsafe { heap.fix_root_range(id) });
+    heap.verify().expect("the heap is sound");
+    for _ in 0..3 {
+        heap.collect_minor_with_words(&[]);
+        heap.finish_sweeping();
+        let live = |s: &Slot| s.bits() == UNDEFINED || heap.is_cell(s.bits() as usize);
+        assert!(slots.iter().all(live));
+    }
+}
+
+// ---- the page groups ------------------------------------------------------------------------
+
+/// The groups that can still be one huge page.
+fn huge(heap: &Heap) -> usize {
+    heap.inner.borrow().mem.huge_groups()
+}
+
+fn used(heap: &Heap) -> usize {
+    heap.inner.borrow().mem.used_bytes()
+}
+
+/// Allocates medium cells, which stay alive, until the heap has taken a new page for them. They take no
+/// page of the lazy sweep.
+fn next_page(heap: &Heap) {
+    let before = used(heap);
+    while used(heap) == before {
+        heap.new_global(node(heap, 100).to_value());
+    }
+}
+
+/// A heap that takes groups, and has filled the pages that come alone with live cells.
+fn filled(budget: usize) -> Heap {
+    let heap = test_heap(|c| {
+        c.huge_pages = true;
+        c.initial_budget = budget;
+    });
+    while used(&heap) < GROUPS_FROM {
+        assert_eq!(huge(&heap), 0);
+        next_page(&heap);
+    }
+    heap
+}
+
+/// The program must fill a group before the next GC, so the GC budget needs room for all of it.
+#[test]
+#[cfg_attr(miri, ignore = "needs more than the stand-in reservation")]
+fn no_group_at_the_end_of_the_gc_budget() {
+    for (budget, groups) in [(9 << 20, 0), (11 << 20, 1), (13 << 20, 2)] {
+        let heap = filled(budget);
+        while heap.stats().collections == 0 {
+            next_page(&heap);
+            let most = used(&heap) + if groups == 0 { 0 } else { 2 << 20 };
+            assert!(committed(&heap) <= most, "a group that nobody fills");
+        }
+        assert_eq!(huge(&heap), groups, "budget {budget}");
+    }
+}
+
+/// While a sweep is open or its pages have room, the program may soon get old pages back.
+#[test]
+#[cfg_attr(miri, ignore = "needs more than the stand-in reservation")]
+fn no_group_before_the_pages_of_the_last_sweep_are_full() {
+    let test = |concurrent: bool| {
+        let heap = filled(256 << 20);
+        heap.collect_with_words(&[]);
+        let open = |heap: &Heap| {
+            let (queued, _) = heap.queued_and_recyclable();
+            (queued > 0, heap.sweeping_concurrently())
+        };
+        assert_eq!(open(&heap), (!concurrent, concurrent));
+        next_page(&heap);
+        assert_eq!(open(&heap), (!concurrent, concurrent), "still open");
+        assert_eq!((huge(&heap), committed(&heap)), (0, used(&heap)));
+        // The sweep is done, and the end of some page is free.
+        heap.finish_sweeping();
+        assert!(heap.queued_and_recyclable().1 > 0);
+        next_page(&heap);
+        assert_eq!((huge(&heap), committed(&heap)), (0, used(&heap)));
+        // Small cells fill the ends of the pages. Then the next page comes with a group.
+        while heap.queued_and_recyclable().1 > 0 {
+            heap.new_global(node(&heap, 1).to_value());
+        }
+        next_page(&heap);
+        assert_eq!(huge(&heap), 1);
+        assert_eq!(committed(&heap), used(&heap) + 7 * PAGE_SIZE);
+    };
+    test(false);
+    #[cfg(not(miri))]
+    crate::parallel::test_controls::with_helpers(1, || {
+        crate::parallel::test_controls::with_sweeper(1, false, || test(true));
+    });
+}
+
+/// The most committed bytes of a program that keeps every 5th node, over some GC cycles, with a
+/// verify after each GC. `groups`: HUGE-GROUP on.
+fn most_committed(groups: bool, limit: usize) -> usize {
+    let heap = test_heap(|c| {
+        c.generational = true;
+        c.verify_after_gc = true;
+        c.huge_pages = groups;
+        c.initial_budget = 6 << 20;
+        c.max_heap_bytes = limit;
+    });
+    let roots = heap.scratch_roots();
+    let (mut most, mut most_huge) = (0, 0);
+    let mut kept = Vec::new();
+    for i in 0..300_000 {
+        let c = node(&heap, 20);
+        if i % 5 == 0 {
+            roots.push(c.to_value());
+            kept.push(c.addr());
+        }
+        if i % 128 == 0 {
+            most = most.max(committed(&heap));
+            most_huge = most_huge.max(huge(&heap));
+        }
+    }
+    assert!(heap.stats().collections >= 3);
+    assert_eq!(most_huge > 0, groups);
+    assert!(kept.iter().all(|&a| heap.is_cell(a)));
+    heap.verify().expect("the heap is sound");
+    most
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "needs more than the stand-in reservation")]
+fn page_groups_do_not_raise_the_peak() {
+    let (single, groups) = (
+        most_committed(false, usize::MAX),
+        most_committed(true, usize::MAX),
+    );
+    // A group is full before the next GC, so the peak is the same but for the place of the cells.
+    let bound = single + (1 << 20);
+    assert!(groups <= bound, "{groups} with groups, {single} without");
+    // A limit of a little more than the program needs is enough with groups too.
+    let limit = single + single / 8;
+    assert!(most_committed(true, limit) <= limit);
+}
+
+// ---- the kept large ranges ------------------------------------------------------------------
 
 fn committed(heap: &Heap) -> usize {
     heap.stats().committed_bytes
@@ -208,14 +396,16 @@ fn the_next_large_object_takes_the_pages_of_the_last_one() {
 }
 
 #[test]
-fn the_kept_pages_go_at_the_next_gc_and_at_a_trim() {
+fn the_kept_pages_go_after_some_gcs_and_at_a_trim() {
     let heap = heap(true);
     let base = committed(&heap);
     node(&heap, PAGE_SIZE / 4);
     heap.collect_auto_with_words(false, &[]);
-    assert!(kept(&heap) > 0);
-    // Nobody took them in a whole GC cycle.
-    heap.collect_auto_with_words(false, &[]);
+    // Nobody takes them.
+    for _ in 0..KEPT_CYCLES {
+        assert!(kept(&heap) > 0);
+        heap.collect_auto_with_words(false, &[]);
+    }
     assert_eq!((kept(&heap), committed(&heap)), (0, base));
     // An explicit GC keeps nothing.
     node(&heap, PAGE_SIZE / 4);

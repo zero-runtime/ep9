@@ -117,6 +117,18 @@ pub(crate) unsafe fn commit(addr: usize, size: usize) -> io::Result<()> {
     }
 }
 
+/// Nothing: large pages of Windows need a privilege ([`crate::Reservation::advise_huge`]).
+///
+/// # Safety
+/// None. (The unix form has a contract.)
+pub(crate) unsafe fn advise_huge(_addr: usize, _size: usize) {}
+
+/// Nothing: there are no huge pages to split ([`crate::Reservation::split_huge`]).
+///
+/// # Safety
+/// None. (The unix form has a contract.)
+pub(crate) unsafe fn split_huge(_page: usize) {}
+
 /// Decommits the pages. The range stays reserved; a later commit gives zero-filled pages.
 ///
 /// # Safety

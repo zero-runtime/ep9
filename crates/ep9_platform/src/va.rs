@@ -191,6 +191,17 @@ impl Reservation {
         unsafe { sys::commit(addr, len) }
     }
 
+    /// Tells the OS that the range is worth huge pages: one fault and one TLB entry for 2 MiB instead
+    /// of 512 (Linux, `MADV_HUGEPAGE`; nothing on other systems, or if Linux has them turned off).
+    /// Advice only: contents and access stay, and an OS that refuses it is no error. A decommit of a
+    /// part ends it for that part, but see [`Reservation::split_huge`].
+    pub fn advise_huge(&self, offset: usize, len: usize) {
+        if let Ok(addr) = self.subrange(offset, len) {
+            // SAFETY: `subrange` checked that the range lies inside this reservation.
+            unsafe { sys::advise_huge(addr, len) };
+        }
+    }
+
     /// Drops the pages of `[base + offset, base + offset + len)` and makes them inaccessible.
     /// The range stays reserved. A later commit gives zero-filled pages.
     ///
@@ -202,6 +213,24 @@ impl Reservation {
         // SAFETY: the range is inside this reservation (`subrange`), and the caller guarantees
         // nothing still uses it.
         unsafe { sys::decommit(addr, len) }
+    }
+
+    /// Splits the huge page around the page at `offset`, if there is one ([`Reservation::advise_huge`]).
+    /// Call it before the first decommit of a part of a huge page.
+    ///
+    /// The decommit alone takes the part out of the page tables, but Linux keeps the huge page whole
+    /// until memory runs short, and the process (its cgroup) is charged for all of it. The resident set
+    /// does not show that. After the split (0.1 to 0.2 ms, once for all parts) each part that is
+    /// decommitted goes back at once.
+    ///
+    /// # Safety
+    /// Nothing reads the contents of the page at `offset` any more. All other pages keep theirs.
+    pub unsafe fn split_huge(&self, offset: usize) {
+        if let Ok(addr) = self.subrange(offset, page_size()) {
+            // SAFETY: `subrange` checked that the page lies inside this reservation, and the caller
+            // guarantees that nothing reads it.
+            unsafe { sys::split_huge(addr) };
+        }
     }
 
     /// `MAP_JIT` pages cannot change protection after they are RWX (EACCES), and a plain
