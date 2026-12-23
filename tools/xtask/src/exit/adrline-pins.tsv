@@ -672,7 +672,7 @@ pin	13-execution-modes.md	crates/ep9_vm/src/profile.rs:47-70	crates/ep9_vm/src/p
 pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/ops.rs:524	crates/ep9_vm/src/interp/ops.rs	^        uncount_call\(fi\);$	-3
 # CODE-LOAD stage 2: H03 names the ABI 4 row of `ABI_VERSION` by a line number that it had at 5d6faa3 too, for
 # another line.
-pin	H03-ts-runtime-semantics.md	crates/ep9_bytecode/src/unit.rs:38	crates/ep9_bytecode/src/unit.rs	^/// \| 4 \| Runtime ids 	0
+pin	H03-ts-runtime-semantics.md	crates/ep9_bytecode/src/unit.rs:40	crates/ep9_bytecode/src/unit.rs	^/// \| 4 \| Runtime ids 	0
 # Wave 1 (2026-12-22): H20 names `get_own_property` by a line number that it had at a3fb67e5c too, for `get_index`.
 pin	H20-builtin-abi.md	crates/ep9_vm/src/property.rs:1878	crates/ep9_vm/src/property.rs	^pub\(crate\) fn get_own_property\(	0
 # Wave 2 (2026-12-22): H09 names `Heap::collect_minor` by a line number that it had at fc368e1b4 too, for another line.
@@ -689,3 +689,7 @@ pin	H16-ics-and-feedback.md	crates/ep9_vm/src/ic.rs:1862	crates/ep9_vm/src/ic.rs
 pin	H16-ics-and-feedback.md	crates/ep9_heap/src/css.rs:14	crates/ep9_heap/src/css.rs	^//! \- A stale word can keep a dead cell\.	0
 # T1 text reads the stub cache itself since 2026-12-23: the dated row cites the old rule of the module docs.
 history	H16-ics-and-feedback.md	crates/ep9_vm/src/stub_cache.rs:51	| 1 Reviewer (M17-P2 amendment: the 2026-12-05 rewrite row, car 3 MEGA-LEAN	6b1376dc8	^//! \- The table is not part of any export
+# The checkpoint asks for pending cells in the other direction since 2026-12-24 (the promise jobs run in `run_jobs`): these dated rows quote the old line.
+history	H23-limits-and-failure-policy.md	crates/ep9_vm/src/abi/jobs.rs:232	`cargo xtask adr-lint --base m4-p5` at 7de9373: 2 FIX lines	05ed586a1	if rt\.kept_objects\.is_pending\(\) \{
+history	H23-limits-and-failure-policy.md	crates/ep9_vm/src/abi/jobs.rs:232	Checked at 8f82862. (1) 2 moves	05ed586a1	if rt\.kept_objects\.is_pending\(\) \{
+history	H23-limits-and-failure-policy.md	crates/ep9_vm/src/abi/jobs.rs:232	`cargo xtask adr-lint --base m4-p5` at f618a85: 2 FIX lines	05ed586a1	if rt\.kept_objects\.is_pending\(\) \{

@@ -1882,12 +1882,32 @@ pub(crate) fn new_slot_object_from<const N: usize>(
     class: u16,
     v: [u64; N],
 ) -> u64 {
+    slot_object_in_place(rt, s, class, v)
+}
+
+/// [`new_slot_object_from`] inside its caller: both cells with no call but the slow path of an
+/// allocation. For the makers of promises (`jobs.rs`). GC point, as there.
+#[inline(always)]
+pub(crate) fn slot_object_in_place<const N: usize>(
+    rt: &Runtime,
+    s: u64,
+    class: u16,
+    v: [u64; N],
+) -> u64 {
     const { assert!(0 < N && N <= slot_obj::MAX_SLOTS) }
     let slots = new_list_of(rt, v);
-    let o = alloc_with_shape(rt, kind::SLOT_OBJECT, s, 0);
-    init(o, slot_obj::CLASS, int32_bits(i32::from(class)));
-    init(o, slot_obj::SLOTS, slots);
-    o.to_value().to_bits()
+    // `alloc_with_shape` with no in-object slot: the flags of a new cell are 0 already.
+    let c = rt.alloc(kind::SLOT_OBJECT, obj::FIXED + 8 * slot_obj::FIXED);
+    let o = c.to_value().to_bits();
+    debug_assert!(shape::is_shape(s) && shape::object_kind(s) == kind::SLOT_OBJECT.get());
+    // `shape::install`, inside this function too.
+    let id = rt.heap.shape_id_of(cell(s));
+    // SAFETY: `c` is the new live cell.
+    ep9_heap::set_shape(unsafe { c.header() }, id, rt.heap.barrier());
+    let put = crate::arguments::InitStores::new();
+    put.init(c, slot_obj::CLASS, int32_bits(i32::from(class)));
+    put.init(c, slot_obj::SLOTS, slots);
+    o
 }
 
 /// The copies of a suspend and a resume (GENERATOR-OPS, R35 B8): one bounds check, then a plain

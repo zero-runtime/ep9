@@ -9,10 +9,11 @@ use super::jobs::{PROMISE_TABLE, below_a_pad, cell_alive, collect};
 use super::{config, isolate, on_big_stack, take_output};
 use crate::abi::PromiseState;
 use crate::frame::{UNDEFINED, int32_bits};
-use crate::jobs::{JobKind, promise, reaction};
+use crate::jobs::{JobKind, PromiseObject, promise, reaction};
 use crate::kinds::{self, cell_kind};
 use crate::{
-    Args, Cx, Dispatch, IntrinsicId, Isolate, IsolateConfig, JsObject, JsResult, Local, ObjectClass,
+    Args, Cx, Dispatch, IntrinsicId, Isolate, IsolateConfig, JsObject, JsResult, Local,
+    ObjectClass, PropertyDescriptor,
 };
 
 /// A fresh isolate with the Promise table, `print` and `give`.
@@ -554,4 +555,245 @@ fn old_derived_promises_hold_young_cells() {
         iso.collect_garbage();
         iso.verify_heap().unwrap();
     });
+}
+
+/// NO-THEN (`jobs::NoThen`): the second resolve with an object of one shape fills an entry, a new
+/// `then` on the prototype chain makes the answer false at once, and a GC empties the table (it is
+/// no root, so an entry may not outlive its shape).
+#[test]
+fn an_object_without_then_is_known_until_a_gc_or_a_change() {
+    on_big_stack(|| {
+        let mut iso = new_isolate(false, true);
+        iso.with_cx(|cx| {
+            let ctor = cx.intrinsic(IntrinsicId::Promise);
+            let o = cx.new_object();
+            cx.set(o, "x", Local::int32(1), true)?;
+            let known = |cx: &Cx<'_>| cx.has_no_then(o.bits());
+            for _ in 0..2 {
+                assert!(!known(cx), "a new or an empty table");
+                cx.promise_resolve(ctor, o)?;
+                assert!(!known(cx), "the first resolve fills nothing");
+                cx.promise_resolve(ctor, o)?;
+                assert!(known(cx), "the second one does");
+                cx.collect_garbage();
+            }
+            assert!(!known(cx), "a GC empties the table");
+            for _ in 0..2 {
+                cx.promise_resolve(ctor, o)?;
+            }
+            assert!(known(cx));
+            cx.set_human_fast_paths(false);
+            assert!(!known(cx), "the switch");
+            cx.set_human_fast_paths(true);
+            assert!(known(cx));
+            let proto = cx.intrinsic(IntrinsicId::ObjectPrototype);
+            cx.set(proto, "then", Local::int32(1), true)?;
+            assert!(!known(cx), "a new property on the chain");
+            Ok(())
+        })
+        .unwrap();
+    });
+}
+
+/// NO-THEN: an own `then` that is undefined and fixed says nothing for the next object of the shape,
+/// so the table refuses the shape. It walks once for a refused shape, and again after a GC.
+#[test]
+fn a_shape_with_a_then_of_its_own_is_refused_once() {
+    on_big_stack(|| {
+        let mut iso = new_isolate(false, true);
+        iso.with_cx(|cx| {
+            let ctor = cx.intrinsic(IntrinsicId::Promise);
+            // Fixed; and one that can change with no change of the shape.
+            for free in [false, true] {
+                let o = cx.new_object();
+                let then = PropertyDescriptor::data(Local::undefined(), free, free, free);
+                assert!(cx.define_own_property(o, "then", then)?);
+                let refused = |cx: &mut Cx<'_>| cx.inner().rt().jobs.refuses(o.bits());
+                for _ in 0..2 {
+                    cx.promise_resolve(ctor, o)?;
+                    assert!(!refused(cx), "{free}: the first resolve asks nothing");
+                    for _ in 0..3 {
+                        cx.promise_resolve(ctor, o)?;
+                        assert!(refused(cx) && !cx.has_no_then(o.bits()), "{free}");
+                    }
+                    cx.collect_garbage();
+                    assert!(!refused(cx), "{free}: a GC empties the table");
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    });
+}
+
+/// The thenable job in the job loop does what PerformPromiseThen does on the thenable: a fulfilled
+/// one and a pending one are handled then, and nothing else of them changes.
+#[test]
+fn a_thenable_job_marks_the_thenable_as_handled() {
+    each(|iso, label| {
+        iso.with_cx(|cx| {
+            let give = global(cx, "give")?;
+            let (p, a, b) = (pending(cx), pending(cx), pending(cx));
+            cx.fulfill_promise(p, Local::int32(1));
+            cx.fulfill_promise(a, Local::int32(2));
+            for gift in [a, b] {
+                // The first one fills the places of the guards, the second one takes the lane.
+                for _ in 0..2 {
+                    let gift = if cx.promise_state(gift)? == PromiseState::Pending {
+                        pending(cx)
+                    } else {
+                        let g = pending(cx);
+                        cx.fulfill_promise(g, Local::int32(2));
+                        g
+                    };
+                    set_global(cx, "gift", gift)?;
+                    assert!(!cx.promise_is_handled(gift)?, "{label}");
+                    let state = cx.promise_state(gift)?;
+                    let d = cx.perform_promise_then_derived(p, give, Local::undefined());
+                    cx.perform_microtask_checkpoint()?;
+                    assert!(cx.promise_is_handled(gift)?, "{label}: {state:?}");
+                    assert_eq!(cx.promise_state(gift)?, state, "{label}");
+                    assert_eq!(cx.promise_state(d)?, state, "{label}: it follows");
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    });
+}
+
+/// `Derived::fulfill` of `d` with 5, after a write of its flags.
+fn forced<'s>(cx: &mut Cx<'s>, d: Local<'s, JsObject>, flags: Local<'s>) -> Option<u64> {
+    cx.set_slot(d, ObjectClass::Promise, promise::FLAGS, flags)
+        .expect("a slot");
+    let derived = crate::jobs::Derived::of(d.bits()).expect("a derived promise");
+    derived.fulfill(cx.inner().rt(), int32_bits(5))
+}
+
+/// `Derived::fulfill` takes a pending promise in no list, handled or not, and touches no other one:
+/// not one that stands in a list, not a settled one, not one whose flags an embedder wrote.
+#[test]
+fn only_a_pending_promise_in_no_list_is_fulfilled_in_place() {
+    each(|iso, label| {
+        iso.with_cx(|cx| {
+            let p = pending(cx);
+            let d = cx.perform_promise_then_derived(p, Local::undefined(), Local::undefined());
+            let free = promise::PENDING | promise::NONE;
+            for flags in [
+                promise::PENDING | promise::WAIT,
+                promise::PENDING | promise::WAIT | promise::HANDLED,
+                promise::FULFILLED | promise::NONE,
+                promise::REJECTED | promise::NONE | promise::HANDLED,
+                free | (1 << 30),
+                -1,
+            ] {
+                assert_eq!(forced(cx, d, Local::int32(flags)), None, "{label}: {flags}");
+                assert_eq!(slot(cx, d, promise::RESULT), UNDEFINED, "{label}: {flags}");
+                assert_eq!(slot(cx, d, promise::FLAGS), int32_bits(flags), "{label}");
+            }
+            assert_eq!(forced(cx, d, Local::undefined()), None, "{label}: no int32");
+            for (flags, after) in [
+                (free, promise::FULFILLED),
+                (
+                    free | promise::HANDLED,
+                    promise::FULFILLED | promise::HANDLED,
+                ),
+            ] {
+                assert_eq!(
+                    forced(cx, d, Local::int32(flags)),
+                    Some(UNDEFINED),
+                    "{label}"
+                );
+                assert_eq!(slot(cx, d, promise::RESULT), int32_bits(5), "{label}");
+                assert_eq!(
+                    slot(cx, d, promise::FLAGS),
+                    int32_bits(after | promise::NONE)
+                );
+            }
+            // The list of `p` must not name a promise in no list.
+            cx.set_slot(
+                p,
+                ObjectClass::Promise,
+                promise::REACTIONS,
+                Local::undefined(),
+            )
+            .expect("a slot");
+            Ok(())
+        })
+        .unwrap();
+    });
+}
+
+/// A promise that a job fulfills in place keeps nothing of its list, with one entry or several.
+#[test]
+fn a_promise_fulfilled_in_place_lets_go_of_its_list() {
+    each(|iso, label| {
+        iso.with_cx(|cx| {
+            let print = global(cx, "print")?;
+            for count in [1, 3] {
+                let p = pending(cx);
+                let d = cx.perform_promise_then_derived(p, Local::undefined(), Local::undefined());
+                let mut last = d;
+                for _ in 0..count {
+                    last = cx.perform_promise_then_derived(d, print, Local::undefined());
+                }
+                assert_eq!(slot(cx, d, promise::REACTIONS), last.bits(), "{label}");
+                cx.fulfill_promise(p, Local::int32(count));
+                cx.perform_microtask_checkpoint()?;
+                assert_eq!(slot(cx, d, promise::REACTIONS), UNDEFINED, "{label}");
+                assert_eq!(cx.promise_result(d)?.as_int32(), Some(count), "{label}");
+                assert_free(cx, last, label);
+            }
+            assert_eq!(take_output(), ["1", "3", "3", "3"], "{label}");
+            Ok(())
+        })
+        .unwrap();
+    });
+}
+
+/// The kept strings of `Promise.allSettled` and the kept shape of the records are roots: nothing
+/// else holds them between two uses.
+#[test]
+fn the_kept_strings_and_shapes_of_the_promise_functions_are_roots() {
+    #[inline(never)]
+    fn kept(iso: &mut Isolate) -> Vec<ep9_heap::WeakHandle> {
+        below_a_pad(|| {
+            iso.with_cx(|cx| {
+                for on in [true, false] {
+                    cx.settled_result(on, Local::int32(1))?;
+                }
+                let ctor = cx.intrinsic(IntrinsicId::Promise);
+                cx.promise_with_resolvers(ctor)?;
+                Ok(())
+            })
+            .unwrap();
+            let rt = iso.cx.rt();
+            let mut all = vec![
+                rt.jobs.status(rt, true),
+                rt.jobs.status(rt, false),
+                crate::jobs::record_shape(rt),
+            ];
+            for o in [
+                PromiseObject::Resolvers,
+                PromiseObject::Fulfilled,
+                PromiseObject::Rejected,
+            ] {
+                all.push(crate::jobs::kept_shape(rt, o).expect("a shape"));
+            }
+            all.iter()
+                .map(|v| rt.heap.new_weak(crate::runtime::val(*v)))
+                .collect()
+        })
+    }
+    for generational in [false, true] {
+        on_big_stack(move || {
+            let mut iso = new_isolate(false, generational);
+            let all = kept(&mut iso);
+            collect(&iso);
+            for (i, h) in all.into_iter().enumerate() {
+                assert!(cell_alive(&iso, h), "{i}, generational={generational}");
+            }
+            iso.verify_heap().unwrap();
+        });
+    }
 }

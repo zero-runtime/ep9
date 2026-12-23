@@ -45,6 +45,7 @@ use core::cell::{Cell, RefCell, UnsafeCell};
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
+use ep9_bytecode::same_text;
 use ep9_heap::{CellPtr, Heap, RootPass, Tracer};
 
 use crate::abi::{HostFn, ObjectClass, PromiseRejectionTracker};
@@ -145,6 +146,30 @@ impl PromiseFields {
         PromiseFields { promise: p, slots }
     }
 
+    /// The fields of `p` if it has the cells of a promise. Any Value. Not a GC point.
+    #[inline(always)]
+    pub fn find(p: u64) -> Option<PromiseFields> {
+        let slots = promise_slots(p, promise::COUNT)?;
+        Some(PromiseFields {
+            promise: p,
+            slots: Some(slots),
+        })
+    }
+
+    /// `[[PromiseResult]]` of a fulfilled promise, whose `[[PromiseIsHandled]]` it makes true.
+    /// `None` for any other state, and nothing done.
+    #[inline(always)]
+    pub fn fulfilled_and_handled(self) -> Option<u64> {
+        let (c, f) = (self.slots?, self.get(promise::FLAGS));
+        if f & !flag_bits(promise::HANDLED | promise::ROLE_MASK) != int32_bits(promise::FULFILLED) {
+            return None;
+        }
+        if f & flag_bits(promise::HANDLED) == 0 {
+            put_plain(c, promise::FLAGS, f | flag_bits(promise::HANDLED));
+        }
+        Some(self.get(promise::RESULT))
+    }
+
     /// Field `i`, a constant of [`promise`] below [`promise::COUNT`].
     #[inline(always)]
     pub fn get(self, i: usize) -> u64 {
@@ -196,6 +221,13 @@ impl PromiseFields {
         s
     }
 
+    /// [`PromiseFields::state`] if the flags are an int32 with one of the 3 states.
+    #[inline(always)]
+    pub fn known_state(self) -> Option<i32> {
+        let s = crate::runtime::val(self.get(promise::FLAGS)).as_int32()? & promise::STATE_MASK;
+        (s != promise::STATE_MASK).then_some(s)
+    }
+
     /// Makes the state of a pending promise `state`; the other flags stay.
     #[inline]
     pub fn set_state(self, rt: &Runtime, state: i32) {
@@ -227,6 +259,21 @@ impl PromiseFields {
             self.set(rt, promise::FLAGS, int32_bits(f | promise::HANDLED));
         }
     }
+}
+
+/// The bits of [`promise::FLAGS`] in the int32 Value that holds them.
+#[inline(always)]
+const fn flag_bits(flags: i32) -> u64 {
+    flags as u32 as u64
+}
+
+/// Stores `v`, which is no cell, in slot `i` of the slots cell `c` (E1: no barrier).
+#[inline(always)]
+fn put_plain(c: CellPtr, i: usize, v: u64) {
+    debug_assert!(!kind::is_cell_bits(v));
+    // SAFETY: `c` is a live ELEMENTS cell (crate invariant) and `i` is below its length (the types
+    // of this file check it when they are made).
+    unsafe { c.slot(object::elems::DATA + 8 * i) }.init(crate::runtime::val(v));
 }
 
 #[cold]
@@ -287,8 +334,45 @@ impl Derived {
         Some(Derived { promise: v, slots })
     }
 
+    /// The derived promise of a job that is the only thing that will settle it ([`Job::own`]). Only
+    /// a derived promise gets such a job, and a cell never changes its kind, its class, its slots
+    /// cell or its length, so nothing is tested again.
+    #[inline(always)]
+    pub fn of_own_job(d: u64) -> Derived {
+        debug_assert!(Derived::of(d).is_some());
+        let slots = object::cell(object::rd(object::cell(d), object::slot_obj::SLOTS));
+        Derived { promise: d, slots }
+    }
+
+    /// Fulfills it with `v` and gives its reactions ([`promise::REACTIONS`]). `None`, and nothing
+    /// done, if its flags are not those of a pending promise in no list. Not a GC point.
+    #[inline(always)]
+    pub fn fulfill(self, rt: &Runtime, v: u64) -> Option<u64> {
+        let f = self.get(promise::FLAGS);
+        if f & !flag_bits(promise::HANDLED) != int32_bits(promise::PENDING | promise::NONE) {
+            return None;
+        }
+        let reactions = self.get(promise::REACTIONS);
+        let off = object::elems::DATA + 8 * promise::RESULT;
+        object::wr(&rt.heap, self.slots, off, v);
+        put_plain(self.slots, promise::REACTIONS, UNDEFINED);
+        put_plain(
+            self.slots,
+            promise::FLAGS,
+            f | flag_bits(promise::FULFILLED),
+        );
+        Some(reactions)
+    }
+
+    /// True if no entry of the list stands behind it.
+    #[inline(always)]
+    pub fn is_last(self) -> bool {
+        self.get(promise::NEXT) == UNDEFINED
+    }
+
     /// A new pending promise of the shape `s` (`PromiseCache::shape_for`) in the role `role`, with
     /// its NEXT, HANDLER and ARGUMENT: its bits. The caller links it. GC point.
+    #[inline(always)]
     pub fn alloc(rt: &Runtime, s: u64, role: i32, next: u64, handler: u64, argument: u64) -> u64 {
         // The order of the constants of `promise`.
         let fields: [u64; promise::DERIVED_COUNT] = [
@@ -299,7 +383,7 @@ impl Derived {
             handler,
             argument,
         ];
-        object::new_slot_object_from(rt, s, ObjectClass::Promise.id(), fields)
+        object::slot_object_in_place(rt, s, ObjectClass::Promise.id(), fields)
     }
 
     #[inline(always)]
@@ -312,7 +396,7 @@ impl Derived {
     #[inline(always)]
     fn set_plain(self, i: usize, v: u64) {
         debug_assert!(i < promise::DERIVED_COUNT);
-        object::init(self.slots, object::elems::DATA + 8 * i, v);
+        put_plain(self.slots, i, v);
     }
 
     /// The flags; 0 for a value that is no int32, which is no role.
@@ -533,7 +617,7 @@ impl Reaction {
     #[inline(always)]
     fn set_plain(self, i: usize, v: u64) {
         debug_assert!(i < reaction::COUNT);
-        object::init(object::cell(self.0), object::elems::DATA + 8 * i, v);
+        put_plain(object::cell(self.0), i, v);
     }
 }
 
@@ -1148,6 +1232,98 @@ impl PromiseCache {
     }
 }
 
+/// NO-THEN: shapes whose objects have no property `then`, own or inherited. A promise that is
+/// resolved with an object reads its `then` (§27.2.1.3.2 step 9): most objects have none, and the
+/// lookup walks the whole prototype chain to find that out.
+///
+/// ```text
+///   object o ──word0──> shape S == an entry's    its own keys have no `then`
+///                       CELL of the entry valid  no object on its prototype chain got a property
+///                                                since the walk that found none (validity.rs)
+/// ```
+///
+/// Both together say that Get(`o`, "then") gives undefined and runs no JS. The walk that fills an
+/// entry (`property::stored_get`) refuses an object that answers keys in its own way (a proxy, a
+/// view, a namespace) anywhere on the chain; the kind of an object is a part of its shape. An entry
+/// is of no realm.
+///
+/// The table is no root: each GC empties it ([`JobRoots::trace`]), so it keeps no
+/// object alive and never names a shape that died.
+struct NoThen([NoThenEntry; NO_THEN]);
+
+/// The number of entries (a power of 2). The id of the shape picks one.
+const NO_THEN: usize = 8;
+
+struct NoThenEntry {
+    /// The shape, or undefined.
+    shape: Cell<u64>,
+    /// The validity cell of the prototype of `shape`.
+    chain: Cell<u64>,
+    /// The id of the last shape that was looked up here with no hit. The second lookup of a shape
+    /// fills the entry, so shapes that take turns in one entry cost no walk each time.
+    seen: Cell<u32>,
+    /// The id of the last shape that the walk refused: no walk for it again before the next GC. Its
+    /// objects take the Get, which is right for every object.
+    refused: Cell<u32>,
+}
+
+impl NoThen {
+    const fn new() -> NoThen {
+        NoThen(
+            [const {
+                NoThenEntry {
+                    shape: Cell::new(UNDEFINED),
+                    chain: Cell::new(UNDEFINED),
+                    seen: Cell::new(0),
+                    refused: Cell::new(0),
+                }
+            }; NO_THEN],
+        )
+    }
+
+    fn clear(&self) {
+        for e in &self.0 {
+            e.shape.set(UNDEFINED);
+            e.chain.set(UNDEFINED);
+            e.seen.set(0);
+            e.refused.set(0);
+        }
+    }
+
+    /// The entry for the object `o`, and the id of its shape.
+    #[inline(always)]
+    fn entry(&self, o: u64) -> (&NoThenEntry, u32) {
+        // SAFETY: a cell value the VM holds is live (crate invariant, object.rs).
+        let id = unsafe { object::cell(o).header() }.shape_id().get();
+        (&self.0[(id >> 4) as usize % NO_THEN], id)
+    }
+}
+
+/// The plain objects that the promise functions give out: always the same keys in the same order,
+/// so each has one shape in a realm (KEPT-SHAPES, as `shape::iter_result_shape`).
+#[derive(Clone, Copy)]
+pub(crate) enum PromiseObject {
+    /// `{ promise, resolve, reject }` of `Promise.withResolvers` (§27.2.4.10).
+    Resolvers = 0,
+    /// `{ status, value }` of `Promise.allSettled` (§27.2.4.2.2).
+    Fulfilled = 1,
+    /// `{ status, reason }` of `Promise.allSettled` (§27.2.4.2.3).
+    Rejected = 2,
+}
+
+impl PromiseObject {
+    const COUNT: usize = 3;
+
+    /// The keys, in order.
+    pub fn keys(self) -> &'static [&'static str] {
+        match self {
+            PromiseObject::Resolvers => &["promise", "resolve", "reject"],
+            PromiseObject::Fulfilled => &["status", "value"],
+            PromiseObject::Rejected => &["status", "reason"],
+        }
+    }
+}
+
 /// The state that a pair of resolving functions shares (CreateResolvingFunctions,
 /// §27.2.1.3): the promise and `[[AlreadyResolved]]`.
 pub(crate) mod resolving {
@@ -1209,9 +1385,19 @@ struct JobRoots {
     /// [`JobState::home_realm`].
     home_realm: Cell<u64>,
     promise_cache: PromiseCache,
+    no_then: NoThen,
     /// The shape of a GENERATOR object with a null prototype ([`generator_shape`]), or undefined
     /// before its first use.
     generator_shape: Cell<u64>,
+    /// The shape of a record of the promise functions ([`record_shape`]), or undefined before its
+    /// first use.
+    record_shape: Cell<u64>,
+    /// The kept shapes of the current realm by [`PromiseObject`] ([`kept_shape`]): undefined, a
+    /// shape, or an int32 (the objects until the next try to make it).
+    kept_shapes: [Cell<u64>; PromiseObject::COUNT],
+    /// The strings `fulfilled` and `rejected` ([`JobState::status`]), or undefined before their
+    /// first use.
+    statuses: [Cell<u64>; 2],
     /// True while fast steps run in place of a host function that the spec steps call: in a
     /// job or not, each caller of `set_settling_derived` (`Cx::settle_derived` of
     /// PROMISE-SPECIES-FAST is one). It stands for that host frame, so [`js_on_stack`] is true
@@ -1257,6 +1443,7 @@ fn closure_slot_index(behaviour: usize, length: u32) -> usize {
 
 impl JobRoots {
     fn trace(&self, t: &mut Tracer<'_>) {
+        self.no_then.clear();
         t.visit_bits(self.async_modules.get());
         t.visit_bits(self.async_waiters.get());
         t.visit_bits(self.then_key.get());
@@ -1265,6 +1452,10 @@ impl JobRoots {
             t.visit_bits(c.get());
         }
         t.visit_bits(self.generator_shape.get());
+        t.visit_bits(self.record_shape.get());
+        for c in self.kept_shapes.iter().chain(&self.statuses) {
+            t.visit_bits(c.get());
+        }
         #[cfg(test)]
         if NEGATIVE_CONTROL_UNTRACED_QUEUE.with(Cell::get) {
             return;
@@ -1309,8 +1500,8 @@ thread_local! {
 }
 
 /// The key of a built-in closure's FunctionInfo: the behaviour's address, its `length` and
-/// its name.
-type ClosureKey = (usize, u32, String);
+/// its name (`None` for the empty one, so a lookup compares no empty text, `same_text`).
+type ClosureKey = (usize, u32, Option<String>);
 
 /// Per-isolate job and Promise state (`Runtime::jobs`).
 pub(crate) struct JobState {
@@ -1339,7 +1530,11 @@ impl JobState {
             then_key: Cell::new(UNDEFINED),
             home_realm: Cell::new(UNDEFINED),
             promise_cache: PromiseCache::new(),
+            no_then: NoThen::new(),
             generator_shape: Cell::new(UNDEFINED),
+            record_shape: Cell::new(UNDEFINED),
+            kept_shapes: [const { Cell::new(UNDEFINED) }; PromiseObject::COUNT],
+            statuses: [const { Cell::new(UNDEFINED) }; 2],
             settling_derived: Cell::new(false),
             resuming_await: Cell::new(false),
             closure_slots: [const { Cell::new(ClosureSlot::EMPTY) }; CLOSURE_SLOTS],
@@ -1366,6 +1561,58 @@ impl JobState {
     /// The atom `then` (a root), or undefined before `Cx::then_key` filled it.
     pub fn then_key(&self) -> u64 {
         self.roots.then_key.get()
+    }
+
+    /// True if Get(`o`, "then") of the object `o` gives undefined and runs no JS ([`NoThen`]).
+    /// False says nothing. Not a GC point.
+    #[inline(always)]
+    pub fn has_no_then(&self, o: u64) -> bool {
+        let (e, id) = self.roots.no_then.entry(o);
+        id == e.shape.get() as u32 && crate::validity::valid_cell(e.chain.get())
+    }
+
+    /// Notes that Get(`o`, "then") gave undefined. At the second note of one shape it walks the
+    /// chain and fills the entry, if the storage alone says that no object there has the key. GC
+    /// point: `o` lives in a Rust local (CSS).
+    #[cold]
+    #[inline(never)]
+    pub fn note_no_then(&self, rt: &Runtime, o: u64) {
+        let (e, id) = self.roots.no_then.entry(o);
+        if e.seen.replace(id) != id || e.refused.get() == id {
+            return;
+        }
+        let s = shape::shape_of(o);
+        if let Some(chain) = self.chain_with_no_then(rt, o, s) {
+            e.shape.set(s);
+            e.chain.set(chain);
+        } else {
+            e.refused.set(id);
+        }
+    }
+
+    /// The validity cell of the prototype of `o`, whose shape is `s`, if no object of the shape `s`
+    /// has a property `then`, own or inherited. GC point.
+    fn chain_with_no_then(&self, rt: &Runtime, o: u64, s: u64) -> Option<u64> {
+        use shape::flag::{DICTIONARY, UNIQUE};
+        if shape::flags(s) & (DICTIONARY | UNIQUE) != 0 {
+            return None;
+        }
+        // The cell first: from here on a change of the chain makes it invalid.
+        let chain = crate::validity::cell_for(rt, shape::proto(s))?;
+        let key = self.then_key();
+        // `(undefined, 0)` is no property at all, or one that is undefined and fixed (not writable,
+        // enumerable or configurable). A fixed one on the prototype stays undefined. A fixed one of
+        // `o` itself says nothing for the next object of this shape, whose `then` may be a function.
+        let none = crate::property::stored_get(rt, o, key) == Some((UNDEFINED, 0))
+            && crate::props::own_get_with(rt, o, key, crate::key::Probe::Bits).is_none();
+        none.then_some(chain)
+    }
+
+    /// True if the table refused the shape of `o` since the last GC.
+    #[cfg(test)]
+    pub fn refuses(&self, o: u64) -> bool {
+        let (e, id) = self.roots.no_then.entry(o);
+        e.refused.get() == id
     }
 
     /// Sets the atom `then`. The cache has no place for a key that was not there.
@@ -1442,14 +1689,19 @@ impl JobState {
     /// Appends a job to the queue. GC point, when a queue that grows finds the heap at its limit
     /// (or under GC-stress): the caller holds what it needs after it in Rust locals (CSS), and
     /// makes no store without a barrier into a cell that it made before.
-    #[inline]
+    #[inline(always)]
     pub fn push(&self, heap: &Heap, j: Job) {
         let q = &self.roots.queue;
         if q.jobs().len() == q.jobs().capacity() {
             // `j` is in registers or on the stack, so a GC keeps its cells.
             q.grow(heap);
         }
-        q.with(|q| q.push_back(j));
+        q.with(|q| {
+            // SAFETY: a full ring got a free place from `grow`, which ends the program if it
+            // cannot.
+            unsafe { core::hint::assert_unchecked(q.len() < q.capacity()) };
+            q.push_back(j);
+        });
     }
 
     /// Turns the last `n` jobs of the queue round. The next GC visits each of them (a GC in one of
@@ -1548,11 +1800,13 @@ impl JobState {
         let s = slot.get();
         if s.behaviour == behaviour as usize && s.length == length && !s.info.is_null() {
             // SAFETY: a slot's info is a box of `closures`, which lives as long as the isolate.
-            if unsafe { &*s.info }.name == name {
+            // The resolving functions of a promise have no name: `same_text`.
+            if same_text(unsafe { &*s.info }.name.as_str(), name) {
                 return s.info;
             }
         }
-        let key = (behaviour as usize, length, name.to_string());
+        let text = (!name.is_empty()).then(|| name.to_string());
+        let key = (behaviour as usize, length, text);
         let mut map = self.closures.borrow_mut();
         let info: *const FunctionInfo = &**map
             .entry(key)
@@ -1563,6 +1817,19 @@ impl JobState {
             info,
         });
         info
+    }
+
+    /// The string `fulfilled` or `rejected`. GC point at its first use.
+    pub fn status(&self, rt: &Runtime, fulfilled: bool) -> u64 {
+        let (s, text) = if fulfilled {
+            (&self.roots.statuses[0], "fulfilled")
+        } else {
+            (&self.roots.statuses[1], "rejected")
+        };
+        if s.get() == UNDEFINED {
+            s.set(crate::atoms::intern_str(rt, text));
+        }
+        s.get()
     }
 
     /// Sets the mark `resuming_await` (in the roots) to `on`; gives the value it had
@@ -1588,11 +1855,70 @@ pub(crate) fn generator_shape(rt: &Runtime, proto: u64) -> u64 {
     s
 }
 
-/// Empties the caches of the current realm: the promise cache ([`PromiseCache`]) and the
-/// shape caches (`shape::clear_realm_caches`, which has the reason). The 2 realm switches call
-/// it. Not a GC point.
+/// The shape of a record of the promise functions: a SLOT_OBJECT with a null prototype. It hangs
+/// where [`generator_shape`] does, so it is of no realm. GC point.
+#[inline]
+pub(crate) fn record_shape(rt: &Runtime) -> u64 {
+    let cached = &rt.jobs.roots.record_shape;
+    if cached.get() == UNDEFINED {
+        cached.set(shape::initial_shape(rt, NULL, kind::SLOT_OBJECT, 0));
+    }
+    cached.get()
+}
+
+/// The shape of the objects `o` of the current realm: OBJECT, %Object.prototype%, one in-object
+/// slot for each key, in order, each a data property {w, e, c} that takes any Value. `None` if the
+/// shape tree has no free place; then the next [`shape::ITER_RESULT_RETRY`] objects do not try
+/// again. GC point.
+#[inline]
+pub(crate) fn kept_shape(rt: &Runtime, o: PromiseObject) -> Option<u64> {
+    let s = rt.jobs.roots.kept_shapes[o as usize].get();
+    if kind::is_cell_bits(s) {
+        return Some(s);
+    }
+    make_kept_shape(rt, o)
+}
+
+#[cold]
+#[inline(never)]
+fn make_kept_shape(rt: &Runtime, o: PromiseObject) -> Option<u64> {
+    let slot = &rt.jobs.roots.kept_shapes[o as usize];
+    if let Some(left) = crate::runtime::val(slot.get()).as_int32()
+        && left > 0
+    {
+        slot.set(int32_bits(left - 1));
+        return None;
+    }
+    let proto = rt.root(crate::runtime::Root::ObjectPrototype);
+    // GC points: `s` lives in a Rust local (CSS).
+    let mut s = shape::initial_shape(rt, proto, kind::OBJECT, o.keys().len() as u8);
+    for k in o.keys() {
+        match shape::add(
+            rt,
+            s,
+            crate::atoms::intern_str(rt, k),
+            object::attr::DEFAULT,
+        ) {
+            shape::Added::Shape(c) => s = c,
+            shape::Added::Dictionary => {
+                slot.set(int32_bits(shape::ITER_RESULT_RETRY));
+                return None;
+            }
+        }
+    }
+    crate::field_rep::widen_all(rt, s);
+    slot.set(s);
+    Some(s)
+}
+
+/// Empties the caches of the current realm: the promise cache ([`PromiseCache`]), the kept shapes
+/// ([`kept_shape`]) and the shape caches (`shape::clear_realm_caches`, which has the reason). The 2
+/// realm switches call it. Not a GC point.
 pub(crate) fn clear_realm_caches(rt: &Runtime) {
     rt.jobs.roots.promise_cache.clear();
+    for s in &rt.jobs.roots.kept_shapes {
+        s.set(UNDEFINED);
+    }
     shape::clear_realm_caches(rt);
 }
 

@@ -32,6 +32,7 @@ mod latin1;
 mod opcodes;
 mod operand;
 mod positions;
+mod same;
 mod serialize;
 pub mod sha256;
 mod source_hash;
@@ -64,6 +65,7 @@ pub use positions::{
     LineColumn, LineTable, PositionTableError, Positions, SourceLines, decode_positions,
     encode_positions, position_at,
 };
+pub use same::{same_slice, same_text};
 pub use serialize::{
     FROZEN_PREFIX_SIZE, HASH_SHA256, HEADER_SIZE, HeaderPeek, LoadError, LoadOutcome, MAGIC,
     SECTION_COUNT, Section, compute_content_hash, decode_unit, flags as unit_flags,
