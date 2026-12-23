@@ -7,7 +7,7 @@
 //! | the aarch64 entry is `bti c` (checked by hand: the S4b text runs with no `has_pads`, route UNIT-PADS-WIRING, O-11) | MC-w23-15 |
 //! | `finalize_jit` at 2 addresses gives the same text, and it is the unit text | R3, R17 (one body for JIT and unit text) |
 //! | each relocation is a Local label, a Runtime entry or an IC word of the data register | R3 (no absolute address) |
-//! | the site table parses, its pcs are inside the code, each instruction start has its pc, and each table call maps to the bytecode offset it passes (a call of the shared tail to 0; each jump to the tail to the offset that it sets) | R9 |
+//! | the site table parses, its pcs are inside the code, each instruction start has its pc (in order, but for a jump that its compare took out of the body), and each table call maps to the bytecode offset it passes (a call of the shared tail to 0; each jump to the tail to the offset that it sets) | R9 |
 //! | the unwind rows are in text order and inside the text | the record of the enter and return seams |
 //! | the static share of the corpus (printed with `--nocapture`): each instruction has 1 class | the share report (section 10, static form) |
 //! | form T (the CALL car): the same round trip; the entry is `bti jc`; the call sequence (`adr`, marker R, pad P) passes `check_text`, and `check_pads` for its piece; text leaves by jumps only (`ret` ends a shared routine and nothing else) | the S4 design :164, :166 |
@@ -17,6 +17,7 @@ mod common;
 use common::{CORPUS, Jit, Unit, request, unit};
 use ep9_baseline::ops::UnwindRow;
 use ep9_baseline::{Arch, CallSite, Control, DataReg, OFF_IN_REGISTER, translate};
+use ep9_bytecode::{Instruction, Instructions, Opcode};
 use ep9_masm::{A64_BTI_C, RelocKind, finalize_jit, finalize_unit, zero_text_relocations};
 use ep9_unit::sites::SiteTable;
 
@@ -29,6 +30,35 @@ fn row_at(r: &UnwindRow) -> u32 {
         | UnwindRow::RestoreState { at }
         | UnwindRow::Push { at, .. }
         | UnwindRow::Alloc { at, .. } => at,
+    }
+}
+
+/// Each instruction of `bytecode` has its pc in `table`, and the pcs rise; but the jump after a
+/// compare can be in a cold block, after the whole body.
+fn pcs_rise(bytecode: &[u8], table: &SiteTable, what: &str) {
+    let insns = Instructions::new(bytecode).map(|i| i.expect("verified code decodes"));
+    let all: Vec<_> = insns
+        .map(|i| {
+            let pc = table.pc_of(i.offset);
+            let pc = pc.unwrap_or_else(|| panic!("{what}: no site at offset {}", i.offset));
+            (i, pc)
+        })
+        .collect();
+    let jump = |op| matches!(op, Opcode::JumpIfTrue | Opcode::JumpIfFalse);
+    // The last instruction is never such a jump.
+    let end = all.last().map_or(0, |&(_, pc)| pc);
+    type Pcs<'a> = Vec<(Instruction<'a>, u32)>;
+    let (cold, body): (Pcs<'_>, Pcs<'_>) = all
+        .into_iter()
+        .partition(|(i, pc)| jump(i.opcode) && *pc > end);
+    for part in [cold, body] {
+        for w in part.windows(2) {
+            assert!(
+                w[0].1 < w[1].1,
+                "{what}: the pcs rise at offset {}",
+                w[1].0.offset
+            );
+        }
     }
 }
 
@@ -92,15 +122,7 @@ fn round_trip(control: Control) {
                 table
                     .check_code_len(text.len() as u32)
                     .unwrap_or_else(|e| panic!("{what}: {e:?}"));
-                let mut last = None;
-                for insn in ep9_bytecode::Instructions::new(&f.bytecode) {
-                    let off = insn.expect("verified code decodes").offset;
-                    let pc = table
-                        .pc_of(off)
-                        .unwrap_or_else(|| panic!("{what}: no site at offset {off}"));
-                    assert!(last < Some(pc), "{what}: the instruction pcs rise");
-                    last = Some(pc);
-                }
+                pcs_rise(&f.bytecode, &table, &what);
                 assert!(!t.calls.is_empty(), "{what}: a function makes table calls");
                 for &(at, off) in &t.tail_jumps {
                     assert_eq!(table.offset_of(at), Some(off), "{what}: the jump at {at}");
@@ -445,15 +467,7 @@ fn check_function_round_trip(what: &str, f: &ep9_bytecode::Function, flags: u32)
             table
                 .check_code_len(code.text().len() as u32)
                 .unwrap_or_else(|e| panic!("{label}: {e:?}"));
-            let mut last = None;
-            for insn in ep9_bytecode::Instructions::new(&f.bytecode) {
-                let off = insn.expect("decodes").offset;
-                let pc = table
-                    .pc_of(off)
-                    .unwrap_or_else(|| panic!("{label}: missing site for offset {off}"));
-                assert!(last < Some(pc), "{label}: pcs must rise at offset {off}");
-                last = Some(pc);
-            }
+            pcs_rise(&f.bytecode, &table, &label);
             for c in &t.calls {
                 let off = if c.off == OFF_IN_REGISTER { 0 } else { c.off };
                 assert_eq!(table.offset_of(c.ret - 1), Some(off), "{label}: call {c:?}");

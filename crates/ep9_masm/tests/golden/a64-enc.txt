@@ -217,3 +217,5 @@ b87e6bff ; ldr wzr, [sp, x30]
 1202dbdf ; and wsp, w30, #0xdfdfdfdf
 72000d1f ; tst w8, #0xf
 720107df ; tst w30, #0x80000001
+1e630001 ; ucvtf d1, w0
+1e630222 ; ucvtf d2, w17

@@ -10,9 +10,12 @@
 //! The programs: `arith/bit-operands.js` (ToInt32 of doubles, shifts by a register, `* n`, `-x`),
 //! `arrays/element-sites.js`, `equality/operand-kinds.js`, `functions/many-sites*.js` (270 copies of
 //! each access in 1 function: a block of the site, the routine, no in-line path),
-//! `objects/add-fields.js`, `objects/instance-of-sites.js`, and each way out of a private name, an
+//! `objects/add-fields.js`, `objects/instance-of-sites.js`, each way out of a private name, an
 //! accessor, a class field initializer and a megamorphic name (`classes/private-ways.js`,
-//! `classes/field-ways.js`, `objects/accessor-ways.js`, `objects/megamorphic-ways.js`).
+//! `classes/field-ways.js`, `objects/accessor-ways.js`, `objects/megamorphic-ways.js`),
+//! `arith/wide-results.js` (a result that is no int32), `functions/known-state.js` and
+//! `known-ways.js` (what a template leaves out, `templates/block.rs`, and the ways on which it must
+//! not).
 #![cfg(all(
     feature = "jit",
     any(
@@ -24,7 +27,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const PROGRAMS: [&str; 14] = [
+const PROGRAMS: [&str; 17] = [
     "arith/bit-operands",
     "arrays/element-sites",
     "classes/field-ways",
@@ -39,6 +42,9 @@ const PROGRAMS: [&str; 14] = [
     "objects/add-fields",
     "objects/instance-of-sites",
     "objects/megamorphic-ways",
+    "arith/wide-results",
+    "functions/known-state",
+    "functions/known-ways",
 ];
 
 fn program(name: &str) -> PathBuf {

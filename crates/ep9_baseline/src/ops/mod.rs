@@ -23,6 +23,10 @@
 //!  shared   near_call  near_pad  near_ret    a leaf routine of this text; its result is a flag
 //!           st32  shape_of  rep_in  has_room the parts of an add of a field and of a chain walk
 //!           bits32  shift32  f_to_int32      a bit field; a shift by a register; ToInt32
+//!  number   int_to_f  pair_to_f              int32, u32 and 2 numbers to doubles
+//!           box_wide  box_num                the Value of a double
+//!  loop     budget_loop                      budget_dec and the jump to the loop head
+//!  known    [`known::Known`]                 leaves out a load or a test that the block did already
 //! ```
 //!
 //! | Register | aarch64 | x86-64 |
@@ -49,6 +53,7 @@
 use ep9_masm::{Arch, Assembler, EmitError, Label};
 
 pub mod a64;
+pub mod known;
 pub mod x64;
 
 /// A template register (the temps and the accumulator; the fixed registers have their own
@@ -446,6 +451,18 @@ pub trait Ops {
     /// `dst` = the int32 product of `a` and `b` as a Value; jumps to `miss` when it is no int32
     /// (an overflow, or the -0 of a 0 and a negative factor).
     fn mul32(&mut self, dst: R, a: R, b: R, tag: u64, miss: Label) -> OpResult;
+    /// `dst` = the int32 in `r` as a double; with `unsigned` its 32 bits as a u32.
+    fn int_to_f(&mut self, dst: F, r: R, unsigned: bool) -> OpResult;
+    /// Takes 1 unit of the i64 budget at `[cx + budget]`: jumps to `head`, or to `poll` at 0 or below
+    /// ([`Ops::budget_dec`], then [`Ops::jmp`]).
+    fn budget_loop(&mut self, budget: u32, head: Label, poll: Label) -> OpResult;
+    /// F0 and F1 = the numbers in `a` and `b` as doubles; jumps to `miss` when one is no number
+    /// (2 times [`Ops::num_to_f`]).
+    fn pair_to_f(&mut self, a: R, b: R, offset: u64, miss: Label) -> OpResult;
+    /// `dst` = the Value of the double `f`, which is no NaN and no value of an int32 (-0 is none).
+    fn box_wide(&mut self, dst: R, f: F, offset: u64) -> OpResult;
+    /// [`Ops::box_f`] for the result of an operation on 2 numbers, in fewer instructions.
+    fn box_num(&mut self, dst: R, f: F, n: NumberBits, done: Label) -> OpResult;
     // T1 S6 head 3b.
 
     /// Branches to `miss` unless `a` and `b` are int32 Values.

@@ -225,3 +225,7 @@ c7 01 78 56 34 12 ; mov dword ptr [rcx], 0x12345678
 81 79 04 00 10 00 00 ; cmp dword ptr [rcx + 0x4], 0x1000
 41 83 43 10 01 ; add dword ptr [r11 + 0x10], 0x1
 81 03 7f ff ff ff ; add dword ptr [rbx], 0xffffff7f
+f2 49 0f 2a c3 ; cvtsi2sd xmm0, r11
+f2 48 0f 2a d0 ; cvtsi2sd xmm2, rax
+49 83 6f 40 01 ; sub qword ptr [r15 + 0x40], 0x1
+48 83 ab 80 00 00 00 80 ; sub qword ptr [rbx + 0x80], -0x80

@@ -1765,6 +1765,7 @@ ep9_vm::layout::ACCESS_PUSHED :: const ACCESS_PUSHED: u64
 ep9_vm::layout::ACCESS_SLOTS :: const ACCESS_SLOTS: usize
 ep9_vm::layout::ARRAY_ELEMENTS :: const ARRAY_ELEMENTS: u32
 ep9_vm::layout::ARRAY_LENGTH :: const ARRAY_LENGTH: u32
+ep9_vm::layout::BINARY_HINT_INT32_OVERFLOW :: const BINARY_HINT_INT32_OVERFLOW: u32
 ep9_vm::layout::BINARY_HINT_NUMBER :: const BINARY_HINT_NUMBER: u32
 ep9_vm::layout::BYTES_DATA :: const BYTES_DATA: u32
 ep9_vm::layout::BYTES_LENGTH :: const BYTES_LENGTH: u32

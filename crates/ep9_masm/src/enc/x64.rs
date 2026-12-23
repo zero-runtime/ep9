@@ -916,6 +916,16 @@ pub fn add_m32_ri(m: Mem, imm: i32) -> Insn {
     alu_m32_ri(0, m, imm)
 }
 
+/// `cvtsi2sd dst, src64` (`f2 REX.W 0f 2a /r`): the i64 in `src`.
+pub fn cvtsi2sd64(dst: Xmm, src: Reg) -> Insn {
+    op_0f(Some(0xf2), true, 0x2a, dst.0, src.0)
+}
+
+/// `sub qword ptr [base + disp], imm8` (`REX.W 83 /5 ib`): imm is sign-extended.
+pub fn sub_m_ri8(m: Mem, imm: i8) -> Insn {
+    op_mem(true, &[0x83], 5, m).push(imm as u8)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1277,6 +1287,13 @@ mod tests {
             ),
             ("add dword ptr [r11 + 16], 1", add_m32_ri(m(R11, 16), 1)),
             ("add dword ptr [rbx], -0x81", add_m32_ri(m(RBX, 0), -0x81)),
+            ("cvtsi2sd xmm0, r11", cvtsi2sd64(XMM0, R11)),
+            ("cvtsi2sd xmm2, rax", cvtsi2sd64(XMM2, RAX)),
+            ("sub qword ptr [r15 + 64], 1", sub_m_ri8(m(R15, 64), 1)),
+            (
+                "sub qword ptr [rbx + 0x80], -128",
+                sub_m_ri8(m(RBX, 0x80), -128),
+            ),
         ]
     }
 

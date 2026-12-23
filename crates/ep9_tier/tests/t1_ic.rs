@@ -12,6 +12,8 @@
 //! | `the_site_hits_after_a_gc_in_the_frame` | a collection between 2 loads of 1 frame, with the same control: both loads hit (the data register and the slot are good after the GC) |
 //! | `r11_facts_are_the_t0_facts` | rule R11: the facts records of every function after a T1 run are those after a T0 run, under feedback `full` and `ics_only`; no GC runs in a compared run |
 //! | `s6_scripts_under_gc_stress` | the scripts (debug: a small one) with a GC before each allocation and the heap check after it |
+//! | `strict_code_with_a_number_as_its_receiver_runs_in_t1` | the negative control `tag_bits`: strict code goes on in T1 after the named accesses of a number |
+//! | `the_guard_of_the_receiver_goes_on_in_t0` | with strict code compiled as sloppy code: a receiver that is no cell goes on in T0 at the access that found it |
 //! | `r1_a_leave_at_each_offset_of_the_s6_scripts` | rule R1 in form T: a leave for T0 at each offset of each function gives the T0 result (release only: 1 run per offset) |
 //! | `head_2_scripts_give_the_t0_results`, `head_2_facts_are_the_t0_facts`, `head_2_scripts_under_gc_stress`, `r1_a_leave_at_each_offset_of_the_head_2_scripts` | the same 4 checks for the programs of head 2, 1 per family of inline paths |
 //! | `head_3_scripts_give_the_t0_results`, `head_3_facts_are_the_t0_facts`, `head_3_scripts_under_gc_stress`, `r1_a_leave_at_each_offset_of_the_head_3_scripts` | the same 4 checks for the calls and constructs of head 3 (`functions/direct-calls.js`). Its R1 test has a second run for each offset: the other functions have T1 code too, so a function that its caller entered at DE leaves, and one that leaves has callees with T1 code |
@@ -804,6 +806,60 @@ fn under_gc_stress(runs: Runs) {
         all_compiled(&offers, &what);
         assert!(got.gcs > 0, "{what}: no GC ran");
     }
+}
+
+/// No T0 frame comes back into T1. So no access of a number sends the frame of strict code to T0
+/// (`ep9_baseline` `templates/block.rs`): a loop after it would run there.
+#[test]
+fn strict_code_with_a_number_as_its_receiver_runs_in_t1() {
+    guarded(|| {
+        let src = "Number.prototype.f = function (n) {
+                     'use strict';
+                     let r = this.f === this.f ? 1 : 0;
+                     for (let i = 0; i < n; i++) r = 5;
+                     return r;
+                   };
+                   let r = 0; for (let k = 0; k < 3; k++) r = r * 10 + (7).f(4); r;";
+        for (control, dispatch) in ARMS {
+            // T1 code with bit 1 of the int32 tag set gives 7 for 5. The first call can run in T0.
+            for (tag_bits, last) in [(0, "55"), (2, "77")] {
+                let p = Plan {
+                    tag_bits,
+                    ..arm(control)
+                };
+                let mut iso = isolate_of(dispatch, Feedback::FULL, false);
+                let (r, _) = run(&mut iso, src, Some(p));
+                let text = r.text.expect("no throw");
+                assert!(text.ends_with(last), "{control:?} {tag_bits}: {text}");
+            }
+        }
+    });
+}
+
+/// The guard of a receiver that is no cell, which no frame takes in the code of the library: T0 goes on
+/// at the access that found it, so each getter runs 1 time.
+#[test]
+fn the_guard_of_the_receiver_goes_on_in_t0() {
+    guarded(|| {
+        let src = "let seen = 0;
+                   Object.defineProperty(Number.prototype, 'g', {get() { return ++seen; }});
+                   Number.prototype.f = function (a) {
+                     'use strict';
+                     let t = 100 * this.g; t += 10 * this.g; return t + this.g + a;
+                   };
+                   let r = ''; for (let k = 0; k < 3; k++) r += (7).f(1000) + ','; r + seen;";
+        for (control, dispatch) in ARMS {
+            let want = t0(src, dispatch, Feedback::FULL);
+            assert_eq!(want.text.as_deref(), Ok("1123,1456,1789,9"));
+            let p = Plan {
+                as_sloppy: true,
+                ..arm(control)
+            };
+            let mut iso = isolate_of(dispatch, Feedback::FULL, false);
+            let (got, _) = run(&mut iso, src, Some(p));
+            assert_eq!(got.text, want.text, "{control:?}");
+        }
+    });
 }
 
 /// Release only (the time: 1 run per offset).

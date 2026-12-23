@@ -144,6 +144,7 @@ pub fn layout() -> VmLayout {
             boolean_hint: l::COMPARE_HINT_BOOLEAN,
             symbol_hint: l::COMPARE_HINT_SYMBOL,
             other_hint: l::COMPARE_HINT_OTHER,
+            overflow_hint: l::BINARY_HINT_INT32_OVERFLOW,
         },
         length: LengthFacts {
             array: l::SMI_ARRAY_LENGTH as u32,

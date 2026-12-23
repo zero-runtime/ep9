@@ -67,6 +67,9 @@ pub struct Plan {
     pub sites_max: Option<u32>,
     /// Another number of the sites with a cold block of their own (`SharedFacts::own_sites`).
     pub own_sites: Option<u32>,
+    /// The request says that strict code is sloppy: the text then has the guard of a receiver that is
+    /// no cell (`ep9_baseline` `templates/block.rs`), and a number can meet it.
+    pub as_sloppy: bool,
 }
 
 impl Default for Plan {
@@ -85,6 +88,7 @@ impl Default for Plan {
             control: Control::Nested,
             sites_max: None,
             own_sites: None,
+            as_sloppy: false,
         }
     }
 }
@@ -261,6 +265,7 @@ pub fn layout() -> VmLayout {
             boolean_hint: l::COMPARE_HINT_BOOLEAN,
             symbol_hint: l::COMPARE_HINT_SYMBOL,
             other_hint: l::COMPARE_HINT_OTHER,
+            overflow_hint: l::BINARY_HINT_INT32_OVERFLOW,
         },
         length: LengthFacts {
             array: l::SMI_ARRAY_LENGTH as u32,
@@ -514,7 +519,11 @@ fn on_hot(cx: &mut TierCx<'_>, f: FunctionRef<'_>, _: HotReason) {
         constants: f.constants(),
         register_count: f.register_count(),
         parameter_count: f.parameter_count(),
-        flags: f.flags(),
+        flags: if plan.as_sloppy {
+            f.flags() & !ep9_baseline::request::flags::STRICT
+        } else {
+            f.flags()
+        },
         has_vector: f.has_vector(),
         debug: false,
         arch: HOST,

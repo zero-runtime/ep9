@@ -690,6 +690,75 @@ impl Ops for A64 {
         self.box_int32(dst, tag)
     }
 
+    fn int_to_f(&mut self, dst: F, r: R, unsigned: bool) -> OpResult {
+        self.put(if unsigned {
+            e::ucvtf_dw(freg(dst), reg(r))
+        } else {
+            e::scvtf_dw(freg(dst), reg(r))
+        })
+    }
+
+    fn budget_loop(&mut self, budget: u32, head: Label, poll: Label) -> OpResult {
+        // `b.cond` reaches 1 MiB back; the 5 words are nothing next to the rest of it.
+        let near = self.asm.bound(head);
+        if near.is_none_or(|at| self.asm.offset() - at > (1 << 20) - 64) {
+            self.budget_dec(budget, poll)?;
+            return self.jmp(head);
+        }
+        self.mem(true, S0, CX, i64::from(budget))?;
+        self.put(e::subs_imm(S0, S0, 1, false))?;
+        self.mem(false, S0, CX, i64::from(budget))?;
+        self.jcc(Cc::Gt, head)?;
+        self.jmp(poll)
+    }
+
+    fn pair_to_f(&mut self, a: R, b: R, offset: u64, miss: Label) -> OpResult {
+        // As `num_to_f`, with 1 constant for both.
+        self.imm(S0, offset.wrapping_neg())?;
+        for (dst, r) in [(F::F0, a), (F::F1, b)] {
+            let done = self.asm.new_label();
+            self.put(e::adds(S1, reg(r), S0, Shift::NONE))?;
+            self.jcc(Cc::Lo, miss)?;
+            self.put(e::fmov_dx(freg(dst), S1))?;
+            self.put(e::cmp(reg(r), S0, Shift::NONE))?;
+            self.jcc(Cc::Lo, done)?;
+            self.put(e::scvtf_dw(freg(dst), reg(r)))?;
+            self.bind(done)?;
+        }
+        Ok(())
+    }
+
+    fn box_wide(&mut self, dst: R, f: F, offset: u64) -> OpResult {
+        self.put(e::fmov_xd(S1, freg(f)))?;
+        self.imm(S0, offset)?;
+        self.put(e::add(reg(dst), S1, S0, Shift::NONE))
+    }
+
+    fn box_num(&mut self, dst: R, f: F, n: NumberBits, done: Label) -> OpResult {
+        // The NaN of an operation is the default NaN, or an operand: then its Value is `n.nan`.
+        if n.nan != (0x7ff8 << 48) + n.offset {
+            return self.box_f(dst, f, n, done);
+        }
+        let [int, zero, double] = [0; 3].map(|_| self.asm.new_label());
+        self.put(e::fcvtzs_wd(S0, freg(f)))?;
+        self.put(e::scvtf_dw(e::D2, S0))?;
+        self.asm.put32(e::fcmp(freg(f), e::D2));
+        self.jcc(Cc::Eq, zero)?;
+        self.bind(double)?;
+        self.box_wide(dst, f, n.offset)?;
+        self.jmp(done)?;
+        // 0 or -0: only 0 has the bits 0.
+        self.bind(zero)?;
+        self.asm
+            .a64(e::cbnz(S0, 0)?, Form::A64Branch19, Target::Local(int))?;
+        self.put(e::fmov_xd(S1, freg(f)))?;
+        self.asm
+            .a64(e::cbnz(S1, 0)?, Form::A64Branch19, Target::Local(double))?;
+        self.bind(int)?;
+        self.box_int32(dst, n.tag)?;
+        self.jmp(done)
+    }
+
     fn is_int32_pair(&mut self, a: R, b: R, tag: u64, miss: Label) -> OpResult {
         if top_run(tag).is_none() {
             self.is_int32(a, tag, miss)?;

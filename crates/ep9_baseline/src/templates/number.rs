@@ -1,13 +1,17 @@
 //! The inline number paths of T1 S6 head 2: `Add`, `Sub`, `Mul`, `Div` and the 6 compares on 2
 //! numbers that are not 2 int32 (in T0 the double arms of `binop_fast`, `relational_fast` and
-//! `TestEqualStrict`), the int32 `Mul`, `MulSmi` and `Negate` (a product with a constant), and the
-//! other pairs of `TestEqual` and `TestEqualStrict` that T0 answers with no call.
+//! `TestEqualStrict`), the int32 `Mul`, `MulSmi` and `Negate` (a product with a constant), the
+//! other pairs of `TestEqual` and `TestEqualStrict` that T0 answers with no call, and the results of
+//! 2 int32 that are no int32.
 //!
 //! ```text
 //!  T0 = the left operand
 //!  2 int32?                       Add, Sub: the int32 operation of `templates/inline.rs`
-//!                                 Mul: the int32 product; an overflow and -0 miss
-//!                                 Div: miss (T0 records a quotient that is no int32)
+//!                                 Mul: the int32 product
+//!                                 an overflow, -0, and each Div: OVERFLOW
+//!  OVERFLOW (a cold block of the site, or the shared routine of the operator, `Emitter::wide_pair`):
+//!  T1 = IC word 2s+1 (the hints)  the INT32_OVERFLOW bit is set, else miss (T0 records it)
+//!  acc = the Value of the result  2 int32 are exact as doubles, and the result is rounded 1 time
 //!  NUMBER (a cold block of the site, or the shared routine of the operator):
 //!  T1 = IC word 2s+1 (the hints)  the NUMBER bit is set, else miss
 //!  F0, F1 = the operands          an int32 converts, a double is unboxed, else miss
@@ -16,7 +20,8 @@
 //!                                 (a compare: the boolean, and the jump of `fused_jump`)
 //!
 //!  before the hint test of the 2 equality tests (`Emitter::eq_test`): strings, objects, symbols,
-//!  null or undefined, booleans, a mix, each one with its own hint bit
+//!  null or undefined, booleans, a mix, each one with its own hint bit; 2 objects, 2 atoms and 2
+//!  symbols in a block of the site (`Emitter::same_block`)
 //!  `x == null` and so on (`Emitter::null_test`): an object is the case in line
 //!
 //!  miss = family_number: the T0 body, which records
@@ -26,13 +31,24 @@
 //! execution, and its record stores only a new bit (`profile::adds_bit`). So the inline path
 //! runs when the bit is set already: then T0 writes nothing too. The first pair of doubles at a
 //! site takes the miss, which sets the bit. Under the feedback `ics_only` no bit is ever set, so
-//! there each pair of doubles takes the miss. An int32 product that fits has no record. The
-//! same holds for the bits of a compare (`profile::nullish_pair_bits` for the null tests).
+//! there each pair of doubles takes the miss. An int32 result has no record. The same holds for
+//! the bits of a compare (`profile::nullish_pair_bits` for the null tests).
+//!
+//! **1 operand** (`Emitter::wide`). `AddSmi`, `SubSmi`, `Inc`, `Dec`, `>>> n`, `>>>`, `ToNumeric` and
+//! `ToNumber` have the int32 operation in line and a cold block for the rest:
+//!
+//! ```text
+//!  x + n, x - n, ++, --   the routine of Add with n on the left (x - 0 is x + -0)
+//!  x >>> 0, x >>> y       2^31 and up: the bits as a u32, with the INT32_OVERFLOW bit
+//!  x >>> n                a double: the ToInt32 of the shared routine, then the shift
+//!  +x, x++ (ToNumeric)    a double stays, with the NUMBER bit
+//! ```
 //!
 //! **Its own block or the shared one** (T1-SHARE). The first arithmetic and relational sites
 //! of a function have their own block (`templates/shared.rs`, `own_sites`), so a small hot loop of
-//! doubles pays no call; the sites after them, and each equality test (its block is the largest),
-//! call the routine of the operator.
+//! doubles pays no call; the sites after them call the routine of the operator. An equality test has
+//! a block of its own for the pairs that need no more than the compare of the 2 cells, and calls the
+//! routine for each other pair (its tests are the largest).
 //!
 //! GC: no cell, no call. The doubles are in FP registers only inside this template (H38 R2).
 
@@ -42,16 +58,33 @@ use ep9_masm::Label;
 use super::shared::{Near, Own};
 use super::{Cold, Emitter};
 use crate::classes::Miss;
-use crate::ops::{Base, Cc, F, FOp, NumberBits, R};
+use crate::ops::{Base, Cc, F, FOp, NumberBits, R, ShiftOp};
 use crate::request::Refusal;
 
 /// What a number block does with its 2 doubles.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum NumberOp {
-    /// `acc = F0 op F1`, then the next instruction.
-    Arith { op: FOp, next: Label },
+    /// `acc = F0 op F1`, then the next instruction. A block of the site is entered at `go` with the 2
+    /// doubles.
+    Arith { op: FOp, next: Label, go: Label },
     /// `acc = F0 cc F1`, then the next instruction, or where the jump after it goes.
     Compare { cc: Cc },
+}
+
+/// What a cold block of `Cold::Wide` does for an operand or a result that is no int32.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Wide {
+    /// `acc = acc + x`: the shared routine of `Add` with T0 = the second field, the Value of `x`.
+    Plus(i32, u64),
+    /// `acc` = the u32 in the low half of the register, which is no int32.
+    Unsigned(R),
+    /// `acc = acc >>> n` for a double.
+    Shift(u32),
+    /// `acc` stays, a double.
+    Number,
+    /// 2 int32 whose result is no int32, at a site with a number block of its own: the 2 doubles, then
+    /// the label in that block.
+    Pair(Label),
 }
 
 /// The left operand of a number operator.
@@ -77,7 +110,8 @@ impl Emitter<'_, '_> {
 
     /// The miss block of the binary operator or compare `insn`, T0 = its left operand, and the
     /// tests that the 2 operands are int32. Another pair goes to a number block, to the shared
-    /// routine, or to the miss when the IC word is out of reach.
+    /// routine, or to the miss when the IC word is out of reach. Gives the way of 2 int32 whose
+    /// result is no int32: the number block with a hint of its own, or the shared routine too.
     pub(super) fn number_pair(
         &mut self,
         insn: &Instruction<'_>,
@@ -87,9 +121,10 @@ impl Emitter<'_, '_> {
     ) -> Result<Label, Refusal> {
         let entry = self.miss_entry(miss, insn)?;
         let miss = self.new_label();
+        let mut over = miss;
         let tag = self.req.layout.values.int32_tag;
         let (near, next) = match op {
-            NumberOp::Arith { op, next } => (Near::Arith(op), next),
+            NumberOp::Arith { op, next, .. } => (Near::Arith(op), next),
             NumberOp::Compare { cc } => {
                 let strict = insn.opcode == Opcode::TestEqualStrict;
                 (
@@ -111,13 +146,43 @@ impl Emitter<'_, '_> {
                     op,
                     miss,
                 });
+                if let NumberOp::Arith { go, .. } = op {
+                    over = self.new_label();
+                    self.cold.push(Cold::Wide {
+                        label: over,
+                        off: insn.offset,
+                        cell,
+                        op: Wide::Pair(go),
+                        next,
+                        miss,
+                    });
+                }
                 label
             }
             Some(cell) => {
                 let label =
                     self.near_stub(insn.offset, None, Some((R::T1, cell)), near, next, None);
                 self.miss_at(miss, entry, insn)?;
-                label
+                if let NumberOp::Arith { .. } = op {
+                    over = label;
+                }
+                // The own block of the first equality tests; a constant int32 is no cell.
+                let cells = equality && !self.facts.int32;
+                self.same_sites += u32::from(cells);
+                if cells && self.same_sites <= self.req.layout.shared.own_sites {
+                    let other = label;
+                    let label = self.new_label();
+                    self.cold.push(Cold::Same {
+                        label,
+                        off: insn.offset,
+                        cell,
+                        other,
+                        miss,
+                    });
+                    label
+                } else {
+                    label
+                }
             }
             None => {
                 self.miss_at(miss, entry, insn)?;
@@ -127,14 +192,18 @@ impl Emitter<'_, '_> {
         match lhs {
             Lhs::Slot(s) => {
                 self.ops.ld_slot(R::T0, s)?;
-                self.ops.is_int32_pair(R::T0, R::Acc, tag, other)?;
+                if self.facts.int32 {
+                    self.ops.is_int32(R::T0, tag, other)?;
+                } else {
+                    self.ops.is_int32_pair(R::T0, R::Acc, tag, other)?;
+                }
             }
             Lhs::Int32(n) => {
                 self.ops.mov_imm(R::T0, tag | u64::from(n as u32))?;
                 self.ops.is_int32(R::Acc, tag, other)?;
             }
         }
-        Ok(miss)
+        Ok(over)
     }
 
     /// `MulSmi n, slot`, and `Negate slot` with `n` = -1: the product of the int32 `n` and the
@@ -149,9 +218,14 @@ impl Emitter<'_, '_> {
     ) -> Result<(), Refusal> {
         let tag = self.req.layout.values.int32_tag;
         let next = self.label(insn.next_offset())?;
-        let op = NumberOp::Arith { op: FOp::Mul, next };
-        let miss = self.number_pair(insn, miss, Lhs::Int32(n), op)?;
-        Ok(self.ops.mul32(R::Acc, R::T0, R::Acc, tag, miss)?)
+        let go = self.new_label();
+        let op = NumberOp::Arith {
+            op: FOp::Mul,
+            next,
+            go,
+        };
+        let over = self.number_pair(insn, miss, Lhs::Int32(n), op)?;
+        Ok(self.ops.mul32(R::Acc, R::T0, R::Acc, tag, over)?)
     }
 
     /// `Add`, `Sub`, `Mul`, `Div`.
@@ -164,12 +238,13 @@ impl Emitter<'_, '_> {
         let tag = self.req.layout.values.int32_tag;
         let next = self.label(insn.next_offset())?;
         let lhs = Lhs::Slot(self.slot(insn.operand(0)));
-        let miss = self.number_pair(insn, miss, lhs, NumberOp::Arith { op, next })?;
+        let go = self.new_label();
+        let over = self.number_pair(insn, miss, lhs, NumberOp::Arith { op, next, go })?;
         match op {
-            FOp::Add => self.ops.add32_ovf(R::Acc, R::T0, R::Acc, tag, miss)?,
-            FOp::Sub => self.ops.sub32_ovf(R::Acc, R::T0, R::Acc, tag, miss)?,
-            FOp::Mul => self.ops.mul32(R::Acc, R::T0, R::Acc, tag, miss)?,
-            FOp::Div => self.ops.jmp(miss)?,
+            FOp::Add => self.ops.add32_ovf(R::Acc, R::T0, R::Acc, tag, over)?,
+            FOp::Sub => self.ops.sub32_ovf(R::Acc, R::T0, R::Acc, tag, over)?,
+            FOp::Mul => self.ops.mul32(R::Acc, R::T0, R::Acc, tag, over)?,
+            FOp::Div => self.ops.jmp(over)?,
         }
         Ok(())
     }
@@ -206,8 +281,11 @@ impl Emitter<'_, '_> {
         self.miss_at(miss, entry, insn)?;
         let s = self.slot(insn.operand(0));
         self.ops.ld_slot(R::T0, s)?;
-        self.ops.cmp_imm(R::Acc, null)?;
-        self.ops.jcc(Cc::Ne, other)?;
+        // The load before the test is the one way to it, but for a jump.
+        if self.is_join(insn.offset) {
+            self.ops.cmp_imm(R::Acc, null)?;
+            self.ops.jcc(Cc::Ne, other)?;
+        }
         self.ops.is_cell(R::T0, v.not_cell_mask, other)?;
         self.ops
             .kind_outside(R::T0, h.kind_off, h.kind_object, h.kind_object_last, other)?;
@@ -215,10 +293,7 @@ impl Emitter<'_, '_> {
         for hint in [n.nullish_hint, n.receiver_hint] {
             self.ops.jz_bit(R::T1, hint.trailing_zeros(), miss)?;
         }
-        self.ops.mov_imm(R::Acc, v.false_)?;
-        if let Some((_, no)) = self.fused_jump(insn)? {
-            self.ops.jmp(no)?;
-        }
+        self.always_false(insn, false)?;
         Ok(true)
     }
 
@@ -230,6 +305,67 @@ impl Emitter<'_, '_> {
             offset: n.double_offset,
             nan: n.nan,
         }
+    }
+
+    /// The block of [`Cold::Same`]: T0 and the accumulator are the values. 2 objects, 2 atoms and 2
+    /// symbols, with the hint of their pair set, are equal when they are the same cell
+    /// ([`Emitter::eq_test`]), and 2 strings of another length are not equal; each other pair goes to
+    /// `other`.
+    pub(super) fn same_block(
+        &mut self,
+        off: u32,
+        cell: u32,
+        other: Label,
+        miss: Label,
+    ) -> Result<(), Refusal> {
+        let l = self.req.layout;
+        let (v, h, w) = (l.values, l.heap, l.shared.string);
+        let object = [h.kind_object, h.kind_object_last];
+        let [no_object, no_string, same, text] = [0; 4].map(|_| self.new_label());
+        let insn = decode_at(self.req.bytecode, off).map_err(|_| Refusal::Bytecode(off))?;
+        let ways = self.ways(&insn, false)?;
+        self.ops.is_cell(R::T0, v.not_cell_mask, other)?;
+        self.ops.is_cell(R::Acc, v.not_cell_mask, other)?;
+        self.ops.ld_ic(R::T1, cell)?;
+        self.ops
+            .kind_outside(R::T0, h.kind_off, object[0], object[1], no_object)?;
+        self.ops
+            .kind_outside(R::Acc, h.kind_off, object[0], object[1], other)?;
+        self.ops
+            .jz_bit(R::T1, l.number.receiver_hint.trailing_zeros(), miss)?;
+        self.ops.bind(same)?;
+        self.ops.cmp(R::T0, R::Acc)?;
+        self.ops.jcc(Cc::Eq, ways.yes)?;
+        self.end_ways(ways, false)?;
+        self.ops.bind(no_object)?;
+        for (r, flags, no) in [(R::T0, R::T2, no_string), (R::Acc, R::T3, other)] {
+            self.ops.is_string(r, h.kind_off, l.length.kind_last, no)?;
+            self.ops.ld(flags, Base::R(r), i64::from(w.flags_word))?;
+        }
+        for flags in [R::T2, R::T3] {
+            self.ops.jz_bit(flags, w.atom_bit, text)?;
+        }
+        self.ops.jz_bit(R::T1, w.atom_hint.trailing_zeros(), miss)?;
+        self.ops.jmp(same)?;
+        self.ops.bind(no_string)?;
+        for r in [R::T0, R::Acc] {
+            self.ops.is_kind(r, h.kind_off, h.kind_symbol, other)?;
+        }
+        self.ops
+            .jz_bit(R::T1, l.number.symbol_hint.trailing_zeros(), miss)?;
+        self.ops.jmp(same)?;
+        self.ops.bind(text)?;
+        self.ops
+            .jz_bit(R::T1, w.string_hint.trailing_zeros(), miss)?;
+        self.ops.cmp(R::T0, R::Acc)?;
+        self.ops.jcc(Cc::Eq, ways.yes)?;
+        for (r, length) in [(R::T0, R::T2), (R::Acc, R::T3)] {
+            let at = i64::from(l.length.string_length);
+            self.ops.ld(length, Base::R(r), at)?;
+        }
+        self.ops.cmp32(R::T2, R::T3)?;
+        self.ops.jcc(Cc::Ne, ways.no)?;
+        Ok(self.ops.jmp(miss)?)
     }
 
     /// The block of [`Cold::Number`]: the left operand is in T0, the right one is the
@@ -244,17 +380,17 @@ impl Emitter<'_, '_> {
         let n = self.req.layout.number;
         self.ops.ld_ic(R::T1, cell)?;
         match op {
-            NumberOp::Arith { op, next } => {
+            NumberOp::Arith { op, next, go } => {
                 self.two_doubles(n.binary_hint, miss)?;
+                self.ops.bind(go)?;
                 self.arith(op, next)?;
             }
             NumberOp::Compare { cc } => {
                 let insn = decode_at(self.req.bytecode, off).map_err(|_| Refusal::Bytecode(off))?;
-                let (yes, no) = (self.new_label(), self.new_label());
+                let ways = self.ways(&insn, false)?;
                 self.two_doubles(n.compare_hint, miss)?;
-                self.ops.f_jcc(cc, F::F0, F::F1, yes)?;
-                self.ops.jmp(no)?;
-                self.bool_ways(&insn, yes, no)?;
+                self.ops.f_jcc(cc, F::F0, F::F1, ways.yes)?;
+                self.end_ways(ways, false)?;
             }
         }
         Ok(())
@@ -267,16 +403,187 @@ impl Emitter<'_, '_> {
             self.ops.f_op(FOp::Add, F::F0, F::F0)?;
         }
         let bits = self.number_bits();
-        Ok(self.ops.box_f(R::Acc, F::F0, bits, next)?)
+        Ok(self.ops.box_num(R::Acc, F::F0, bits, next)?)
+    }
+
+    /// The first part of the shared routine of `op`: 2 int32 whose result is no int32, or for `Div`
+    /// can be none. T1 has the hints, and the hint of such a pair is another one than that of 2
+    /// numbers. Goes to `go` with the 2 doubles, and goes on after it for another pair.
+    pub(super) fn wide_pair(&mut self, go: Label, miss: Label) -> Result<(), Refusal> {
+        let tag = self.req.layout.values.int32_tag;
+        let other = self.new_label();
+        self.ops.is_int32_pair(R::T0, R::Acc, tag, other)?;
+        self.wide_doubles(go, miss)?;
+        Ok(self.ops.bind(other)?)
+    }
+
+    /// F0, F1 = the int32 in T0 and in the accumulator, when T1 has the hint of a result that is no
+    /// int32; then the jump to `go`, which has the operation. An int32 has at most 32 bits, so the sum
+    /// is exact, and the product is rounded 1 time.
+    fn wide_doubles(&mut self, go: Label, miss: Label) -> Result<(), Refusal> {
+        let overflow = self.req.layout.number.overflow_hint;
+        self.ops.jz_bit(R::T1, overflow.trailing_zeros(), miss)?;
+        self.ops.int_to_f(F::F0, R::T0, false)?;
+        self.ops.int_to_f(F::F1, R::Acc, false)?;
+        Ok(self.ops.jmp(go)?)
+    }
+
+    /// The operators with 1 operand in the accumulator whose operand or result can be another
+    /// number: the int32 path of T0, and a cold block for the rest (`Cold::Wide`). And the back edge:
+    /// 1 budget unit, then the loop head or the poll. False, and no code, for another opcode, and when
+    /// the IC word is out of reach.
+    pub(super) fn wide(&mut self, insn: &Instruction<'_>, miss: Miss) -> Result<bool, Refusal> {
+        use Opcode as O;
+        let (v, n) = (self.req.layout.values, self.req.layout.number);
+        let tag = v.int32_tag;
+        let plus = |x: i32| Wide::Plus(x, tag | u64::from(x as u32));
+        let op = match insn.opcode {
+            O::Inc => plus(1),
+            O::Dec => plus(-1),
+            O::AddSmi => plus(insn.operand(0) as i32),
+            // `x - 0` is `x + -0`: 0 would give 0 for -0.
+            O::SubSmi if insn.operand(0) == 0 => {
+                Wide::Plus(0, (-0.0f64).to_bits().wrapping_add(n.double_offset))
+            }
+            O::SubSmi => {
+                let x = (insn.operand(0) as i32).checked_neg();
+                plus(x.ok_or(Refusal::Bytecode(insn.offset))?)
+            }
+            O::ShiftRightLogicalSmi => Wide::Shift(insn.operand(0) as u32 & 31),
+            O::ShiftRightLogical => Wide::Unsigned(R::T0),
+            O::ToNumeric | O::ToNumber => Wide::Number,
+            O::JumpLoop => {
+                let target = insn.jump_target().ok_or(Refusal::Bytecode(insn.offset))?;
+                let slot = Self::slot_operand(insn)?;
+                let (head, poll) = (self.label(target)?, self.new_label());
+                self.ops
+                    .budget_loop(self.req.layout.cx_budget, head, poll)?;
+                self.cold.push(Cold::Poll {
+                    label: poll,
+                    off: insn.offset,
+                    slot,
+                    target,
+                });
+                return Ok(true);
+            }
+            _ => return Ok(false),
+        };
+        let Some(cell) = self.hint_word(insn)? else {
+            return Ok(false);
+        };
+        let next = self.label(insn.next_offset())?;
+        let entry = self.miss_entry(miss, insn)?;
+        let miss = self.miss(entry, insn)?;
+        let block = |e: &mut Self, op: Wide| {
+            let label = e.new_label();
+            e.cold.push(Cold::Wide {
+                label,
+                off: insn.offset,
+                cell,
+                op,
+                next,
+                miss,
+            });
+            label
+        };
+        match op {
+            Wide::Plus(x, _) => {
+                self.near(Near::Arith(FOp::Add));
+                let other = block(self, op);
+                self.ops.is_int32(R::Acc, tag, other)?;
+                self.ops.add32_imm_ovf(R::Acc, R::Acc, x, tag, other)?;
+            }
+            Wide::Shift(by) => {
+                self.near(Near::Int32 { pair: false });
+                let other = block(self, op);
+                self.ops.is_int32(R::Acc, tag, other)?;
+                // Only a shift by 0 has a result that is no int32.
+                let over = if by == 0 {
+                    block(self, Wide::Unsigned(R::Acc))
+                } else {
+                    miss
+                };
+                self.ops.shr32_imm(R::Acc, R::Acc, by, tag, over)?;
+            }
+            Wide::Unsigned(_) => {
+                let s = self.slot(insn.operand(0));
+                self.ops.ld_slot(R::T0, s)?;
+                self.ops.is_int32_pair(R::T0, R::Acc, tag, miss)?;
+                let over = block(self, op);
+                self.ops
+                    .shift32(ShiftOp::RightLogical, R::Acc, R::T0, R::Acc, tag, over)?;
+            }
+            Wide::Number => {
+                let other = block(self, op);
+                self.ops.is_int32(R::Acc, tag, other)?;
+            }
+            // No operator with 1 operand.
+            Wide::Pair(_) => return Err(Refusal::Bytecode(insn.offset)),
+        }
+        Ok(true)
+    }
+
+    /// The block of [`Cold::Wide`]. Nothing changes before the last miss.
+    pub(super) fn wide_block(
+        &mut self,
+        cell: u32,
+        op: Wide,
+        next: Label,
+        miss: Label,
+    ) -> Result<(), Refusal> {
+        let (tag, n) = (self.req.layout.values.int32_tag, self.req.layout.number);
+        self.ops.ld_ic(R::T1, cell)?;
+        match op {
+            Wide::Plus(_, x) => {
+                self.ops.mov_imm(R::T0, x)?;
+                let to = self.near(Near::Arith(FOp::Add));
+                self.ops.near_call(to)?;
+                self.ops.jcc(Cc::Eq, next)?;
+                self.ops.jmp(miss)?;
+            }
+            Wide::Unsigned(r) => {
+                self.ops
+                    .jz_bit(R::T1, n.overflow_hint.trailing_zeros(), miss)?;
+                self.unsigned(r, next)?;
+            }
+            Wide::Shift(by) => {
+                let to = self.near(Near::Int32 { pair: false });
+                self.ops.near_call(to)?;
+                self.ops.jcc(Cc::Ne, miss)?;
+                // The operand is converted, so no miss from here on. The hint of a double operand
+                // is the one that the routine tested, for each result.
+                let over = self.new_label();
+                self.ops.shr32_imm(R::Acc, R::Acc, by, tag, over)?;
+                self.ops.jmp(next)?;
+                self.ops.bind(over)?;
+                if by == 0 {
+                    self.unsigned(R::Acc, next)?;
+                }
+            }
+            Wide::Number => {
+                self.ops
+                    .jz_bit(R::T1, n.binary_hint.trailing_zeros(), miss)?;
+                self.ops.is_no_number(R::Acc, n.double_offset, next)?;
+                self.ops.jmp(miss)?;
+            }
+            Wide::Pair(go) => self.wide_doubles(go, miss)?,
+        }
+        Ok(())
+    }
+
+    /// acc = the Value of the u32 in `r`, which is no int32; then the jump to `next`.
+    fn unsigned(&mut self, r: R, next: Label) -> Result<(), Refusal> {
+        self.ops.int_to_f(F::F0, r, true)?;
+        let offset = self.req.layout.number.double_offset;
+        self.ops.box_wide(R::Acc, F::F0, offset)?;
+        Ok(self.ops.jmp(next)?)
     }
 
     /// F0 and F1 = the doubles of T0 and the accumulator; `hint` is set in T1.
     pub(super) fn two_doubles(&mut self, hint: u32, miss: Label) -> Result<(), Refusal> {
         let offset = self.req.layout.number.double_offset;
         self.ops.jz_bit(R::T1, hint.trailing_zeros(), miss)?;
-        self.ops.num_to_f(F::F0, R::T0, offset, miss)?;
-        self.ops.num_to_f(F::F1, R::Acc, offset, miss)?;
-        Ok(())
+        Ok(self.ops.pair_to_f(R::T0, R::Acc, offset, miss)?)
     }
 
     /// An equality test (`==`, or `===` for `strict`) of 2 values that are not 2 int32, before

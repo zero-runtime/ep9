@@ -712,6 +712,73 @@ impl Ops for X64 {
         self.box_int32(dst, tag)
     }
 
+    fn int_to_f(&mut self, dst: F, r: R, unsigned: bool) -> OpResult {
+        if unsigned {
+            self.put(e::mov_r32(S0, reg(r)));
+            self.put(e::cvtsi2sd64(xmm(dst), S0));
+        } else {
+            self.put(e::cvtsi2sd(xmm(dst), reg(r)));
+        }
+        Ok(())
+    }
+
+    fn budget_loop(&mut self, budget: u32, head: Label, poll: Label) -> OpResult {
+        let m = Mem::new(CX, disp(i64::from(budget))?);
+        self.put(e::sub_m_ri8(m, 1));
+        self.jcc(Cc::Gt, head)?;
+        self.jmp(poll)
+    }
+
+    fn pair_to_f(&mut self, a: R, b: R, offset: u64, miss: Label) -> OpResult {
+        // As `num_to_f`, with 1 constant for both.
+        self.imm(S1, offset.wrapping_neg())?;
+        for (dst, r) in [(F::F0, a), (F::F1, b)] {
+            let done = self.asm.new_label();
+            self.put(e::mov_rr(S0, reg(r)));
+            self.put(e::add(S0, S1));
+            self.jcc_raw(Cond::Ae, miss)?;
+            self.put(e::movq_xr(xmm(dst), S0));
+            self.put(e::cmp(reg(r), S1));
+            self.jcc_raw(Cond::B, done)?;
+            self.put(e::cvtsi2sd(xmm(dst), reg(r)));
+            self.bind(done)?;
+        }
+        Ok(())
+    }
+
+    fn box_wide(&mut self, dst: R, f: F, offset: u64) -> OpResult {
+        self.imm(S1, offset)?;
+        self.put(e::movq_rx(reg(dst), xmm(f)));
+        self.put(e::add(reg(dst), S1));
+        Ok(())
+    }
+
+    fn box_num(&mut self, dst: R, f: F, n: NumberBits, done: Label) -> OpResult {
+        let [int, zero, double, nan] = [0; 4].map(|_| self.asm.new_label());
+        // As `box_f`, with the compare of the doubles: unordered for a NaN, equal for -0 and 0.
+        self.put(e::cvttsd2si(S0, xmm(f)));
+        self.put(e::cvtsi2sd(e::XMM2, S0));
+        self.put(e::ucomisd(xmm(f), e::XMM2));
+        self.jcc_raw(Cond::P, nan)?;
+        self.jcc_raw(Cond::E, zero)?;
+        self.bind(double)?;
+        self.box_wide(dst, f, n.offset)?;
+        self.jmp(done)?;
+        // 0 or -0: only 0 has the bits 0.
+        self.bind(zero)?;
+        self.put(e::test_r32(S0, S0));
+        self.jcc_raw(Cond::Ne, int)?;
+        self.put(e::movq_rx(S1, xmm(f)));
+        self.put(e::test(S1, S1));
+        self.jcc_raw(Cond::Ne, double)?;
+        self.bind(int)?;
+        self.box_int32(dst, n.tag)?;
+        self.jmp(done)?;
+        self.bind(nan)?;
+        self.imm(reg(dst), n.nan)?;
+        self.jmp(done)
+    }
+
     fn is_int32_pair(&mut self, a: R, b: R, tag: u64, miss: Label) -> OpResult {
         if let Some(n) = top_run(tag) {
             self.put(e::mov_rr(S1, reg(a)));

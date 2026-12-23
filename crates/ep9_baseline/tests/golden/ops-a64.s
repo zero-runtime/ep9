@@ -652,3 +652,61 @@ b.vs .Lf_to_int32_f1
 lsr w17, w17, #0
 orr x9, x17, #0xfffe000000000000
 .Lf_to_int32_f1:
+// op int_to_f
+scvtf d0, w9
+// op int_to_f_unsigned
+ucvtf d1, w0
+// op budget_loop
+.Lbudget_loop_head:
+ldr x17, [x28, #64]
+subs x17, x17, #1
+str x17, [x28, #64]
+b.gt .Lbudget_loop_head
+b .Lbudget_loop
+.Lbudget_loop:
+// op budget_loop_not_bound
+ldr x17, [x28, #64]
+subs x17, x17, #1
+str x17, [x28, #64]
+b.le .Lbudget_loop_not_bound
+b .Lbudget_loop_not_bound
+.Lbudget_loop_not_bound:
+// op pair_to_f
+movz x17, #0xfffe, lsl #48
+adds x12, x9, x17
+b.lo .Lpair_to_f
+fmov d0, x12
+cmp x9, x17
+b.lo .Lpair_to_f_a
+scvtf d0, w9
+.Lpair_to_f_a:
+adds x12, x0, x17
+b.lo .Lpair_to_f
+fmov d1, x12
+cmp x0, x17
+b.lo .Lpair_to_f_b
+scvtf d1, w0
+.Lpair_to_f_b:
+.Lpair_to_f:
+// op box_wide
+fmov x12, d0
+movz x17, #0x2, lsl #48
+add x0, x12, x17
+// op box_num
+fcvtzs w17, d0
+scvtf d2, w17
+fcmp d0, d2
+b.eq .Lbox_num_zero
+.Lbox_num_double:
+fmov x12, d0
+movz x17, #0x2, lsl #48
+add x0, x12, x17
+b .Lbox_num
+.Lbox_num_zero:
+cbnz x17, .Lbox_num_int
+fmov x12, d0
+cbnz x12, .Lbox_num_double
+.Lbox_num_int:
+orr x0, x17, #0xfffe000000000000
+b .Lbox_num
+.Lbox_num:

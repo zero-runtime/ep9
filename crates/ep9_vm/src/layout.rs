@@ -702,6 +702,9 @@ pub const PROFILE_WINDOW_FLOOR: i64 = crate::interp::BUDGET - crate::profile::CA
 /// FACT_SCHEMA. The bit of the value half of a BinaryOp slot for a number pair that is not 2
 /// int32 (`profile::NUMBER_PAIR`).
 pub const BINARY_HINT_NUMBER: u32 = crate::profile::NUMBER_PAIR;
+/// FACT_SCHEMA. The bit of the value half of a BinaryOp slot for 2 int32 whose result is no int32
+/// (`profile::INT32_OVERFLOW`).
+pub const BINARY_HINT_INT32_OVERFLOW: u32 = crate::profile::INT32_OVERFLOW;
 /// FACT_SCHEMA. The bit of the value half of a CompareOp slot for a number pair that is not 2
 /// int32 (`profile::NUMBER_COMPARE`).
 pub const COMPARE_HINT_NUMBER: u32 = crate::profile::NUMBER_COMPARE;

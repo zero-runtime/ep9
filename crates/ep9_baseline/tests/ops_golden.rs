@@ -322,6 +322,17 @@ fn cases() -> Vec<Case> {
         }),
         ("f_to_int32", |o, l| o.f_to_int32(R::Acc, F::F0, TAG, l)),
         ("f_to_int32_f1", |o, l| o.f_to_int32(R::T0, F::F1, TAG, l)),
+        ("int_to_f", |o, _| o.int_to_f(F::F0, R::T0, false)),
+        ("int_to_f_unsigned", |o, _| o.int_to_f(F::F1, R::Acc, true)),
+        ("budget_loop", |o, l| {
+            let head = o.asm().new_label();
+            o.bind(head)?;
+            o.budget_loop(64, head, l)
+        }),
+        ("budget_loop_not_bound", |o, l| o.budget_loop(64, l, l)),
+        ("pair_to_f", |o, l| o.pair_to_f(R::T0, R::Acc, 1 << 49, l)),
+        ("box_wide", |o, _| o.box_wide(R::Acc, F::F0, 1 << 49)),
+        ("box_num", |o, l| o.box_num(R::Acc, F::F0, NUMBER, l)),
     ]
 }
 

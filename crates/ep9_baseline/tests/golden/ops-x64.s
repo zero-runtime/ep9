@@ -740,3 +740,72 @@ mov r10, -131072
 shl r10, 32
 or r10, r11
 .Lf_to_int32_f1:
+# op int_to_f
+cvtsi2sd xmm0, r10d
+# op int_to_f_unsigned
+mov r11d, eax
+cvtsi2sd xmm1, r11
+# op budget_loop
+.Lbudget_loop_head:
+sub qword ptr [r15 + 64], 1
+{disp32} jg .Lbudget_loop_head
+{disp32} jmp .Lbudget_loop
+.Lbudget_loop:
+# op budget_loop_not_bound
+sub qword ptr [r15 + 64], 1
+{disp32} jg .Lbudget_loop_not_bound
+{disp32} jmp .Lbudget_loop_not_bound
+.Lbudget_loop_not_bound:
+# op pair_to_f
+mov rcx, -131072
+shl rcx, 32
+mov r11, r10
+add r11, rcx
+{disp32} jae .Lpair_to_f
+movq xmm0, r11
+cmp r10, rcx
+{disp32} jb .Lpair_to_f_a
+cvtsi2sd xmm0, r10d
+.Lpair_to_f_a:
+mov r11, rax
+add r11, rcx
+{disp32} jae .Lpair_to_f
+movq xmm1, r11
+cmp rax, rcx
+{disp32} jb .Lpair_to_f_b
+cvtsi2sd xmm1, eax
+.Lpair_to_f_b:
+.Lpair_to_f:
+# op box_wide
+mov rcx, 131072
+shl rcx, 32
+movq rax, xmm0
+add rax, rcx
+# op box_num
+cvttsd2si r11d, xmm0
+cvtsi2sd xmm2, r11d
+ucomisd xmm0, xmm2
+{disp32} jp .Lbox_num_nan
+{disp32} je .Lbox_num_zero
+.Lbox_num_double:
+mov rcx, 131072
+shl rcx, 32
+movq rax, xmm0
+add rax, rcx
+{disp32} jmp .Lbox_num
+.Lbox_num_zero:
+test r11d, r11d
+{disp32} jne .Lbox_num_int
+movq rcx, xmm0
+test rcx, rcx
+{disp32} jne .Lbox_num_double
+.Lbox_num_int:
+mov rax, -131072
+shl rax, 32
+or rax, r11
+{disp32} jmp .Lbox_num
+.Lbox_num_nan:
+mov rax, 0x7ffa0000
+shl rax, 32
+{disp32} jmp .Lbox_num
+.Lbox_num:
