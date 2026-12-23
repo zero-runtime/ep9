@@ -1521,10 +1521,10 @@ jobs:
       # at fcac3a08 (8 jobs, a cold target dir): 202 s and 97 s (the step above: 856 s).
       - name: release tests with jit (ep9_vm lib)
         if: ${{ !cancelled() && contains(matrix.parts, 'ep9_vm with jit') }}
-        run: cargo test --release --locked -p ep9_vm --features ep9_vm/jit --lib
+        run: cargo test --release --locked -p ep9_vm --features ep9_vm/jit,ep9_vm/rx2 --lib # ep9_vm/rx2: as in ep9, where ep9_tier turns both on
       - name: release tests with jit (ep9_tier)
         if: ${{ !cancelled() && contains(matrix.parts, 'ep9_tier') }}
-        run: cargo test --release --locked -p ep9_tier
+        run: cargo test --release --locked -p ep9_tier -p ep9_rx2 # ep9_rx2: the machine code for RegExp without the checks of a debug build; ep9_tier turns it on in ep9_vm
       # T2: with `CI` set, a release run compiles 20,000 random functions for both CPUs (with its build 3 to 5 min); the debug run of
       # build + test takes 1,000. No other crate links ep9_opt yet.
       - name: release tests (ep9_opt)
@@ -1984,7 +1984,7 @@ jobs:
   # CI-BUILDTEST-SHARD (route CI-BUILDTEST-SHARD; DL M9-P2-WPRE-6): the ep9_builtins debug tests,
   # out of the build-test test step for wall time (they were 60-67% of that step; build + test
   # (windows-x64) took 127 min and the next job 75 min in run 43884142543). The same debug profile
-  # (.github/ci-debug-fast.toml) and ep9 features as that step: `--features ep9_vm/jit` is the feature
+  # (.github/ci-debug-fast.toml) and ep9 features as that step: `ep9_vm/jit,ep9_vm/rx2` are the features
   # that ep9_cli turns on in the workspace build (cargo tree: no other ep9 crate feature differs).
   # build-test keeps the step name that m0-exit and m1-exit read, with ep9_cli and ep9_frontend
   # in it (the nesting tests). No xtask reads this job.
@@ -2032,7 +2032,7 @@ jobs:
           node-version: '24.22.1'
       - name: ep9_builtins tests (debug)
         if: ${{ !cancelled() && contains(matrix.parts, 'ep9_builtins') }}
-        run: cargo --config .github/ci-debug-fast.toml test -p ep9_builtins --features ep9_vm/jit --locked
+        run: cargo --config .github/ci-debug-fast.toml test -p ep9_builtins --features ep9_vm/jit,ep9_vm/rx2 --locked # ep9_vm/rx2: tests/regexp.rs runs its scripts with machine code for RegExp too
       # The crates of text and numbers, from build + test (CI-SPLIT): 43 of its 161 test binaries. The
       # profile is that of build + test, and the 2 features give them the ep9_vm that they had there.
       - name: ep9_intl, ep9_temporal, ep9_bigint, ep9_rx1 tests (debug)

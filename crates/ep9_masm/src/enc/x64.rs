@@ -790,6 +790,132 @@ pub fn mov_load32(dst: Reg, m: Mem) -> Insn {
     long.as_bytes()[1..].iter().fold(i, |i, &b| i.push(b))
 }
 
+// ---- the RegExp machine code (RX2) ----
+
+/// `[REX] op.. ModRM(mem) [SIB] [disp]` with no index: the REX byte only with W or a register
+/// above 7, the displacement rule of [`rm`]. `reg` is a register or an opcode extension.
+fn op_mem(w: bool, op: &[u8], reg: u8, m: Mem) -> Insn {
+    let base = m.base.low();
+    let md = if m.disp == 0 && base != 5 {
+        0
+    } else if i8::try_from(m.disp).is_ok() {
+        1
+    } else {
+        2
+    };
+    let rex = 0x40 | u8::from(w) << 3 | (reg >> 3) << 2 | m.base.high();
+    let mut i = Insn::empty();
+    if rex != 0x40 {
+        i = i.push(rex);
+    }
+    for &b in op {
+        i = i.push(b);
+    }
+    i = i.push(md << 6 | (reg & 7) << 3 | base);
+    if base == 4 {
+        i = i.push(0x24);
+    }
+    match md {
+        0 => i,
+        1 => i.push(m.disp as u8),
+        _ => i.push32(m.disp as u32),
+    }
+}
+
+/// [`rm_x`] of a 32-bit operation with an opcode of one or more bytes.
+fn op_mem_x(op: &[u8], reg: u8, m: MemX) -> Result<Insn, EncError> {
+    if m.index == RSP || m.shift > 3 {
+        return Err(EncError::Range);
+    }
+    let md = if m.disp == 0 && m.base.low() != 5 {
+        0
+    } else if i8::try_from(m.disp).is_ok() {
+        1
+    } else {
+        2
+    };
+    let rex = 0x40 | (reg >> 3) << 2 | m.index.high() << 1 | m.base.high();
+    let mut i = Insn::empty();
+    if rex != 0x40 {
+        i = i.push(rex);
+    }
+    for &b in op {
+        i = i.push(b);
+    }
+    i = i
+        .push(md << 6 | (reg & 7) << 3 | 4)
+        .push(m.shift << 6 | m.index.low() << 3 | m.base.low());
+    Ok(match md {
+        0 => i,
+        1 => i.push(m.disp as u8),
+        _ => i.push32(m.disp as u32),
+    })
+}
+
+/// An ALU operation of group 1 (`/ext`) on 32 bits of memory: `83 /ext ib` when imm fits in an
+/// i8, else `81 /ext id`.
+fn alu_m32_ri(ext: u8, m: Mem, imm: i32) -> Insn {
+    match i8::try_from(imm) {
+        Ok(imm8) => op_mem(false, &[0x83], ext, m).push(imm8 as u8),
+        Err(_) => op_mem(false, &[0x81], ext, m).push32(imm as u32),
+    }
+}
+
+/// `movzx dst32, byte ptr [base + index * scale + disp]`: zero-extended.
+pub fn movzx_load8_x(dst: Reg, m: MemX) -> Result<Insn, EncError> {
+    op_mem_x(&[0x0f, 0xb6], dst.0, m)
+}
+
+/// `movzx dst32, word ptr [base + index * scale + disp]`: zero-extended.
+pub fn movzx_load16_x(dst: Reg, m: MemX) -> Result<Insn, EncError> {
+    op_mem_x(&[0x0f, 0xb7], dst.0, m)
+}
+
+/// `mov dst32, dword ptr [base + index * scale + disp]`: zero-extended.
+pub fn mov_load32_x(dst: Reg, m: MemX) -> Result<Insn, EncError> {
+    op_mem_x(&[0x8b], dst.0, m)
+}
+
+/// `cmp byte ptr [base + index * scale + disp], imm`.
+pub fn cmp_m8_ri_x(m: MemX, imm: i8) -> Result<Insn, EncError> {
+    Ok(op_mem_x(&[0x80], 7, m)?.push(imm as u8))
+}
+
+/// `mov dword ptr [base + disp], src32`.
+pub fn mov_store32(m: Mem, src: Reg) -> Insn {
+    op_mem(false, &[0x89], src.0, m)
+}
+
+/// `mov dword ptr [base + disp], imm` (`c7 /0 id`).
+pub fn mov_store32_ri(m: Mem, imm: i32) -> Insn {
+    op_mem(false, &[0xc7], 0, m).push32(imm as u32)
+}
+
+/// `mov qword ptr [base + disp], imm` (`REX.W c7 /0 id`): imm is sign-extended to 64 bits.
+pub fn mov_store_ri(m: Mem, imm: i32) -> Insn {
+    op_mem(true, &[0xc7], 0, m).push32(imm as u32)
+}
+
+/// `cmp a, qword ptr [base + disp]` (`REX.W 3b /r`): the flags of a - memory.
+pub fn cmp_load(a: Reg, m: Mem) -> Insn {
+    op_mem(true, &[0x3b], a.0, m)
+}
+
+/// `cmp a32, dword ptr [base + disp]` (`3b /r`): the flags of a - memory.
+pub fn cmp_r32_load(a: Reg, m: Mem) -> Insn {
+    op_mem(false, &[0x3b], a.0, m)
+}
+
+/// `cmp dword ptr [base + disp], imm` (imm8 if it fits, else imm32).
+pub fn cmp_m32_ri(m: Mem, imm: i32) -> Insn {
+    alu_m32_ri(7, m, imm)
+}
+
+/// `add dword ptr [base + disp], imm` (imm8 if it fits, else imm32).
+pub fn add_m32_ri(m: Mem, imm: i32) -> Insn {
+    alu_m32_ri(0, m, imm)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1078,6 +1204,79 @@ mod tests {
             ("rol r9, 1", ok(rol_ri(R9, 1))),
             ("btc r10, 49", ok(btc_ri(R10, 49))),
             ("btc rax, 63", ok(btc_ri(RAX, 63))),
+            // The RegExp machine code (RX2).
+            (
+                "movzx edx, byte ptr [r8 + r9]",
+                ok(movzx_load8_x(RDX, mx(R8, R9, 0, 0))),
+            ),
+            (
+                "movzx edx, byte ptr [r8 + r9 - 1]",
+                ok(movzx_load8_x(RDX, mx(R8, R9, 0, -1))),
+            ),
+            (
+                "movzx r12d, byte ptr [rcx + rdx]",
+                ok(movzx_load8_x(R12, mx(RCX, RDX, 0, 0))),
+            ),
+            (
+                "movzx eax, byte ptr [r13 + rax + 0x100]",
+                ok(movzx_load8_x(RAX, mx(R13, RAX, 0, 0x100))),
+            ),
+            (
+                "movzx edx, word ptr [r8 + r9*2 + 6]",
+                ok(movzx_load16_x(RDX, mx(R8, R9, 1, 6))),
+            ),
+            (
+                "movzx ecx, word ptr [rbp + rcx*2]",
+                ok(movzx_load16_x(RCX, mx(RBP, RCX, 1, 0))),
+            ),
+            (
+                "mov edx, dword ptr [r8 + r9 + 4]",
+                ok(mov_load32_x(RDX, mx(R8, R9, 0, 4))),
+            ),
+            (
+                "mov eax, dword ptr [rcx + rdx*2]",
+                ok(mov_load32_x(RAX, mx(RCX, RDX, 1, 0))),
+            ),
+            (
+                "mov r15d, dword ptr [rsp + r12*4 - 0x81]",
+                ok(mov_load32_x(R15, mx(RSP, R12, 2, -0x81))),
+            ),
+            (
+                "cmp byte ptr [rax + rcx], 0",
+                ok(cmp_m8_ri_x(mx(RAX, RCX, 0, 0), 0)),
+            ),
+            (
+                "cmp byte ptr [r13 + r9 + 8], -1",
+                ok(cmp_m8_ri_x(mx(R13, R9, 0, 8), -1)),
+            ),
+            ("mov dword ptr [r10], eax", mov_store32(m(R10, 0), RAX)),
+            (
+                "mov dword ptr [r11 + 0x100], r9d",
+                mov_store32(m(R11, 0x100), R9),
+            ),
+            ("mov dword ptr [rsp + 4], ecx", mov_store32(m(RSP, 4), RCX)),
+            ("mov dword ptr [rbp], ecx", mov_store32(m(RBP, 0), RCX)),
+            ("mov dword ptr [r11 + 8], -1", mov_store32_ri(m(R11, 8), -1)),
+            (
+                "mov dword ptr [rcx], 0x12345678",
+                mov_store32_ri(m(RCX, 0), 0x1234_5678),
+            ),
+            ("mov qword ptr [r11 + 8], -1", mov_store_ri(m(R11, 8), -1)),
+            (
+                "mov qword ptr [rax], 0x7fffffff",
+                mov_store_ri(m(RAX, 0), i32::MAX),
+            ),
+            ("cmp r10, qword ptr [rbx + 40]", cmp_load(R10, m(RBX, 40))),
+            ("cmp rax, qword ptr [r12]", cmp_load(RAX, m(R12, 0))),
+            ("cmp r9d, dword ptr [r10 - 4]", cmp_r32_load(R9, m(R10, -4))),
+            ("cmp ecx, dword ptr [rbx]", cmp_r32_load(RCX, m(RBX, 0))),
+            ("cmp dword ptr [r11 + 0x80], 5", cmp_m32_ri(m(R11, 0x80), 5)),
+            (
+                "cmp dword ptr [rcx + 4], 0x1000",
+                cmp_m32_ri(m(RCX, 4), 0x1000),
+            ),
+            ("add dword ptr [r11 + 16], 1", add_m32_ri(m(R11, 16), 1)),
+            ("add dword ptr [rbx], -0x81", add_m32_ri(m(RBX, 0), -0x81)),
         ]
     }
 
@@ -1186,5 +1385,7 @@ mod tests {
         assert_eq!(mov_load_x(RAX, m(RSP, 0)), Err(EncError::Range));
         assert_eq!(mov_store_x(m(RCX, 4), RAX), Err(EncError::Range));
         assert!(lea_x(RAX, m(R12, 3)).is_ok(), "r12 is an index");
+        assert_eq!(movzx_load8_x(RAX, m(RSP, 0)), Err(EncError::Range));
+        assert_eq!(mov_load32_x(RAX, m(RCX, 4)), Err(EncError::Range));
     }
 }

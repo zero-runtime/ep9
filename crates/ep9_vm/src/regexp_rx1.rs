@@ -24,6 +24,14 @@
 //! on, and the flip changes no handler. The program (`ep9_rx1::Regex`) is behind the `Rc` of
 //! `regexp::Compiled`, in Rust heap memory, never in `Runtime`.
 //!
+//! Machine code (RX2, `ep9_rx2`; the feature `rx2`, which `ep9_tier` turns on): in an isolate with
+//! a tier table (`Rx1Scratch::arm`) a hot program gets machine code for each subject form, and
+//! `exec_regs` asks for it first. The code is part of [`Rx1Program`], so it dies with the program:
+//! when the GC frees the last RegExp object with it and the caches let it go. Its memory goes back
+//! to the isolate's `ep9_rx2::Isolate`. When that memory is full, a hot program with no code asks
+//! for a GC: its exec ends as interrupted, `regexp::stopped` runs the GC, and the exec runs again.
+//! With no tier table (T0) one test of a null pointer is all.
+//!
 //! Native stack: the interpreter is a flat loop, but the parser, the node compile and the
 //! code generator recurse (groups at most `ep9_rx1::MAX_NESTING` deep, the code generator at
 //! most 100 levels). `regexp.rs` calls [`native_stack_ok`] before each compile and before
@@ -78,6 +86,27 @@ const _: () = {
 /// The words of `Rx0Scratch` after the one word of the box: [`Rx1Scratch`] pads to its size.
 const PAD_WORDS: usize = size_of::<Rx0Scratch>() / size_of::<usize>() - 1;
 
+/// A program of [`Rx1`], and the machine code of its two forms (RX2).
+#[derive(Debug)]
+pub(crate) struct Rx1Program {
+    regex: Regex,
+    /// Empty until the program is hot in an isolate with RX2.
+    #[cfg(feature = "rx2")]
+    native: ep9_rx2::Native,
+}
+
+impl core::ops::Deref for Rx1Program {
+    type Target = Regex;
+
+    #[inline(always)]
+    fn deref(&self) -> &Regex {
+        &self.regex
+    }
+}
+
+/// The words of [`Rx1Scratch`] for RX2.
+const NATIVE_WORDS: usize = cfg!(feature = "rx2") as usize;
+
 /// The memory of [`Rx1`] execs: the registers and the backtrack stack of `ep9_rx1::Scratch`,
 /// boxed and made at the first exec, then padded to the size of `ep9_regexp::Rx0Scratch` (the
 /// module doc, "Layout"). Rust memory, no Value; the backtrack stack keeps at most
@@ -86,15 +115,47 @@ const PAD_WORDS: usize = size_of::<Rx0Scratch>() / size_of::<usize>() - 1;
 pub(crate) struct Rx1Scratch {
     /// `None` until the first exec of the isolate.
     memory: Option<Box<ep9_rx1::Scratch>>,
+    /// RX2: the code memory of the isolate, if it makes machine code ([`Rx1Scratch::arm`]).
+    #[cfg(feature = "rx2")]
+    native: Option<Box<ep9_rx2::Isolate>>,
     /// Padding only, never read.
-    _pad: [usize; PAD_WORDS],
+    _pad: [usize; PAD_WORDS - NATIVE_WORDS],
+}
+
+#[cfg(feature = "rx2")]
+impl Rx1Scratch {
+    /// Hot programs get machine code from now on; `forced`: each one at its first exec.
+    pub(crate) fn arm(&mut self, forced: bool) {
+        self.native = Some(Box::new(ep9_rx2::Isolate::new(forced)));
+    }
+
+    /// Whether a hot program found no room for its code and asks for a GC; yes once for each request.
+    pub(crate) fn take_gc_request(&self) -> bool {
+        let native = self.native.as_deref();
+        native.is_some_and(ep9_rx2::Isolate::take_gc_request)
+    }
+
+    /// Whether the code memory is full.
+    pub(crate) fn is_full(&self) -> bool {
+        self.native
+            .as_deref()
+            .is_some_and(ep9_rx2::Isolate::is_full)
+    }
+
+    /// The counts of RX2, if it is on.
+    #[cfg(any(test, feature = "fastdiff-hits"))]
+    pub(crate) fn native_stats(&self) -> Option<ep9_rx2::Stats> {
+        self.native.as_deref().map(ep9_rx2::Isolate::stats)
+    }
 }
 
 impl Default for Rx1Scratch {
     fn default() -> Rx1Scratch {
         Rx1Scratch {
             memory: None,
-            _pad: [0; PAD_WORDS],
+            #[cfg(feature = "rx2")]
+            native: None,
+            _pad: [0; PAD_WORDS - NATIVE_WORDS],
         }
     }
 }
@@ -135,10 +196,10 @@ fn is_trail(u: u16) -> bool {
 }
 
 impl Backend for Rx1 {
-    type Program = Regex;
+    type Program = Rx1Program;
     type Scratch = Rx1Scratch;
 
-    fn compile(pattern: &[u16], flags: Flags) -> Result<Regex, SyntaxErr> {
+    fn compile(pattern: &[u16], flags: Flags) -> Result<Rx1Program, SyntaxErr> {
         if flags.contains(Flags::UNICODE.union(Flags::UNICODE_SETS)) {
             // RegExpInitialize step 11 (ECMA-262 22.2.3.3): u and v together; RX0's text.
             return Err(SyntaxErr {
@@ -148,18 +209,25 @@ impl Backend for Rx1 {
                 ),
             });
         }
-        Regex::new(pattern, ep9_rx1::Flags::from_bits(flags.bits())).map_err(|e| SyntaxErr {
-            message: format!(
-                "Invalid regular expression: /{}/{}: {}",
-                String::from_utf16_lossy(pattern),
-                flags.to_letters(),
-                e.text()
-            ),
-        })
+        match Regex::new(pattern, ep9_rx1::Flags::from_bits(flags.bits())) {
+            Ok(regex) => Ok(Rx1Program {
+                regex,
+                #[cfg(feature = "rx2")]
+                native: ep9_rx2::Native::default(),
+            }),
+            Err(e) => Err(SyntaxErr {
+                message: format!(
+                    "Invalid regular expression: /{}/{}: {}",
+                    String::from_utf16_lossy(pattern),
+                    flags.to_letters(),
+                    e.text()
+                ),
+            }),
+        }
     }
 
     fn exec(
-        program: &Regex,
+        program: &Rx1Program,
         input: Input<'_>,
         start: usize,
         caps: &mut Vec<Option<Span>>,
@@ -173,17 +241,42 @@ impl Backend for Rx1 {
 
     #[inline]
     fn exec_regs(
-        program: &Regex,
+        program: &Rx1Program,
         input: Input<'_>,
         start: usize,
         regs: &mut Vec<i32>,
         scratch: &mut Rx1Scratch,
         poll: &mut dyn FnMut() -> bool,
     ) -> ExecResult {
+        #[cfg(feature = "rx2")]
+        if scratch.native.is_some() {
+            return exec_native(program, input, start, regs, scratch, poll);
+        }
         let (subject, start) = subject_of(program, input, start);
         let memory = scratch.memory.get_or_insert_with(Box::default);
         result_of(program.exec_registers(subject, start, regs, memory, poll))
     }
+}
+
+/// [`Backend::exec_regs`] in an isolate with RX2: the machine code of the program, or the
+/// interpreter. Out of line and with the same arguments, so that with T0 the one more thing in
+/// `exec_regs` is a load and a branch.
+#[cfg(feature = "rx2")]
+#[inline(never)]
+fn exec_native(
+    program: &Rx1Program,
+    input: Input<'_>,
+    start: usize,
+    regs: &mut Vec<i32>,
+    scratch: &mut Rx1Scratch,
+    poll: &mut dyn FnMut() -> bool,
+) -> ExecResult {
+    let (subject, start) = subject_of(program, input, start);
+    let memory = scratch.memory.get_or_insert_with(Box::default);
+    let isolate = scratch.native.as_deref().expect("RX2 is on");
+    let native = &program.native;
+    let seat = ep9_rx2::Exec { isolate, native };
+    result_of(program.exec_registers_with(subject, start, regs, memory, &seat, poll))
 }
 
 /// The subject of an exec and the unit it starts at (the start rule of the module doc).

@@ -1,0 +1,24 @@
+[package]
+name = "ep9_rx2"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# RX2: machine code for RegExp (docs/plan/04-execution.md section 3, "RX2"). It turns the decoded
+# steps of RX1 (`ep9_rx1::interpreter::native`) into aarch64 or x86-64 code. Only ep9_vm depends on
+# it, behind its feature `rx2`, which the `jit` feature of ep9_tier turns on; the jitless ep9 never
+# links it (H27).
+
+[dependencies]
+ep9_platform = { path = "../ep9_platform", features = ["jit"] }
+ep9_rx1 = { path = "../ep9_rx1" }
+
+[lints]
+workspace = true
+
+[dependencies.ep9_masm]
+path = "../ep9_masm"
+default-features = false
+features = ["jit"]

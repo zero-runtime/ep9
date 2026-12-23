@@ -139,6 +139,11 @@ impl Skip {
         }
     }
 
+    /// The sets, made now if need be (for machine code, which has no visits to count).
+    pub(crate) fn now(&self, code: &Ops) -> Option<&Sets> {
+        self.sets.get_or_init(|| self.make(code)).as_deref()
+    }
+
     /// The sets, if they are made and of use.
     #[cfg(test)]
     pub(crate) fn made(&self) -> Option<&Sets> {

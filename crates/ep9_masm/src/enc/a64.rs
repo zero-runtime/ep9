@@ -758,3 +758,131 @@ pub fn ldr_x(rt: Reg, rn: Reg, rm: Reg) -> Result<u32, EncError> {
 pub fn str_x(rt: Reg, rn: Reg, rm: Reg) -> Result<u32, EncError> {
     Ok(0xf820_6800 | zr(rm)? << 16 | sp(rn)? << 5 | zr(rt)?)
 }
+
+// ---- the RegExp machine code (RX2) ----
+
+/// A load or store of 1, 2 or 4 bytes with an unsigned offset, a multiple of `size`, up to
+/// 4,095 times `size`.
+fn ldst_small(op: u32, size: i64, rt: Reg, rn: Reg, offset: i64) -> Result<u32, EncError> {
+    if offset % size != 0 {
+        return Err(EncError::Alignment);
+    }
+    if !(0..=size * 0xfff).contains(&offset) {
+        return Err(EncError::Range);
+    }
+    Ok(op | ((offset / size) as u32) << 10 | sp(rn)? << 5 | zr(rt)?)
+}
+
+/// `ldrh wt, [rn, #offset]`: 2 bytes, zero-extended (offset 0 to 8,190, a multiple of 2).
+pub fn ldrh(rt: Reg, rn: Reg, offset: i64) -> Result<u32, EncError> {
+    ldst_small(0x7940_0000, 2, rt, rn, offset)
+}
+
+/// `ldr wt, [rn, #offset]`: 4 bytes, zero-extended (offset 0 to 16,380, a multiple of 4).
+pub fn ldr_w(rt: Reg, rn: Reg, offset: i64) -> Result<u32, EncError> {
+    ldst_small(0xb940_0000, 4, rt, rn, offset)
+}
+
+/// `str wt, [rn, #offset]` (offset 0 to 16,380, a multiple of 4).
+pub fn str_w(rt: Reg, rn: Reg, offset: i64) -> Result<u32, EncError> {
+    ldst_small(0xb900_0000, 4, rt, rn, offset)
+}
+
+/// `ldurb wt, [rn, #offset]`: 1 byte, zero-extended (offset -256 to 255).
+pub fn ldurb(rt: Reg, rn: Reg, offset: i64) -> Result<u32, EncError> {
+    ldst_unscaled(0x3840_0000, rt, rn, offset)
+}
+
+/// `ldurh wt, [rn, #offset]`: 2 bytes, zero-extended (offset -256 to 255).
+pub fn ldurh(rt: Reg, rn: Reg, offset: i64) -> Result<u32, EncError> {
+    ldst_unscaled(0x7840_0000, rt, rn, offset)
+}
+
+/// `ldur wt, [rn, #offset]`: 4 bytes, zero-extended (offset -256 to 255).
+pub fn ldur_w(rt: Reg, rn: Reg, offset: i64) -> Result<u32, EncError> {
+    ldst_unscaled(0xb840_0000, rt, rn, offset)
+}
+
+/// `ldr wt, [rn, #offset]!`: rn moves by the offset, then 4 bytes, zero-extended (offset -256 to
+/// 255; rt and rn are 2 registers).
+pub fn ldr_w_pre(rt: Reg, rn: Reg, offset: i64) -> Result<u32, EncError> {
+    if rt == rn {
+        return Err(EncError::Unpredictable);
+    }
+    ldst_unscaled(0xb840_0c00, rt, rn, offset)
+}
+
+/// `str wt, [rn], #offset`: 4 bytes, then rn moves by the offset (-256 to 255; rt and rn are 2
+/// registers).
+pub fn str_w_post(rt: Reg, rn: Reg, offset: i64) -> Result<u32, EncError> {
+    if rt == rn {
+        return Err(EncError::Unpredictable);
+    }
+    ldst_unscaled(0xb800_0400, rt, rn, offset)
+}
+
+/// `ldrb wt, [rn, rm]`: 1 byte, zero-extended.
+pub fn ldrb_x(rt: Reg, rn: Reg, rm: Reg) -> Result<u32, EncError> {
+    Ok(0x3860_6800 | zr(rm)? << 16 | sp(rn)? << 5 | zr(rt)?)
+}
+
+/// `ldrh wt, [rn, rm, lsl #1]`: 2 bytes, zero-extended.
+pub fn ldrh_x(rt: Reg, rn: Reg, rm: Reg) -> Result<u32, EncError> {
+    Ok(0x7860_7800 | zr(rm)? << 16 | sp(rn)? << 5 | zr(rt)?)
+}
+
+/// `ldr wt, [rn, rm]`: 4 bytes, zero-extended.
+pub fn ldr_w_x(rt: Reg, rn: Reg, rm: Reg) -> Result<u32, EncError> {
+    Ok(0xb860_6800 | zr(rm)? << 16 | sp(rn)? << 5 | zr(rt)?)
+}
+
+/// `mov wd, wm`: the upper half of rd gets 0.
+pub fn mov_w(rd: Reg, rm: Reg) -> Result<u32, EncError> {
+    w(orr(rd, XZR, rm, Shift::NONE))
+}
+
+/// `add wd, wn, wm`.
+pub fn add_w(rd: Reg, rn: Reg, rm: Reg) -> Result<u32, EncError> {
+    w(add(rd, rn, rm, Shift::NONE))
+}
+
+/// `sub wd, wn, wm`.
+pub fn sub_w(rd: Reg, rn: Reg, rm: Reg) -> Result<u32, EncError> {
+    w(sub(rd, rn, rm, Shift::NONE))
+}
+
+/// `add wd, wn, #imm12` (`lsl #12` when `lsl12`).
+pub fn add_w_imm(rd: Reg, rn: Reg, imm12: u32, lsl12: bool) -> Result<u32, EncError> {
+    w(add_imm(rd, rn, imm12, lsl12))
+}
+
+/// `sub wd, wn, #imm12` (`lsl #12` when `lsl12`).
+pub fn sub_w_imm(rd: Reg, rn: Reg, imm12: u32, lsl12: bool) -> Result<u32, EncError> {
+    w(sub_imm(rd, rn, imm12, lsl12))
+}
+
+/// `and wd, wn, wm`.
+pub fn and_w(rd: Reg, rn: Reg, rm: Reg) -> Result<u32, EncError> {
+    w(and(rd, rn, rm, Shift::NONE))
+}
+
+/// `tst wn, wm`.
+pub fn tst_w(rn: Reg, rm: Reg) -> Result<u32, EncError> {
+    w(tst(rn, rm, Shift::NONE))
+}
+
+/// Twice the word `imm`: the 64-bit value whose `N:immr:imms` are those of the 32-bit form (N is
+/// 0, as the value repeats).
+const fn twice(imm: u32) -> u64 {
+    (imm as u64) << 32 | imm as u64
+}
+
+/// `and wd, wn, #imm` (a 32-bit logical immediate, else [`EncError::Range`]); rd may be [`SP`].
+pub fn and_w_imm(rd: Reg, rn: Reg, imm: u32) -> Result<u32, EncError> {
+    w(and_imm(rd, rn, twice(imm)))
+}
+
+/// `tst wn, #imm` (a 32-bit logical immediate, else [`EncError::Range`]).
+pub fn tst_w_imm(rn: Reg, imm: u32) -> Result<u32, EncError> {
+    w(tst_imm(rn, twice(imm)))
+}

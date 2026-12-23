@@ -31,7 +31,7 @@ use crate::{Cx, Dispatch, Isolate, JsObject, JsString, Local};
 
 // ---- the corpora ------------------------------------------------------------------------------
 
-fn units(s: &str) -> Vec<u16> {
+pub(super) fn units(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
 }
 
@@ -567,7 +567,7 @@ fn take_error(cx: &mut Cx<'_>, rt: &Runtime) -> String {
 }
 
 /// `new RegExp(p, f)` (prototype: a new ordinary object), or the error text.
-fn create<'s>(
+pub(super) fn create<'s>(
     cx: &mut Cx<'s>,
     rt: &Runtime,
     p: &str,
@@ -580,7 +580,12 @@ fn create<'s>(
 }
 
 /// One exec of `r` on `s` from 0: the whole match, "null", or the error text.
-fn exec_text<'s>(cx: &mut Cx<'s>, rt: &Runtime, r: Local<'s, JsObject>, s: &[u16]) -> String {
+pub(super) fn exec_text<'s>(
+    cx: &mut Cx<'s>,
+    rt: &Runtime,
+    r: Local<'s, JsObject>,
+    s: &[u16],
+) -> String {
     let s = cx.new_string_utf16(s).unwrap();
     match cx.regexp_exec(r, s, 0) {
         Ok(Some(m)) => whole(&m),

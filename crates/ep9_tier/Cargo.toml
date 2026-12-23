@@ -17,6 +17,7 @@ default = ["jit"]
 jit = [
     "ep9_platform/jit",
     "ep9_vm/jit",
+    "ep9_vm/rx2",
     "dep:ep9_baseline",
     "dep:ep9_bytecode",
     "dep:ep9_masm",

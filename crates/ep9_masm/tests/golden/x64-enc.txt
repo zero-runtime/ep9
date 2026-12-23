@@ -198,3 +198,30 @@ c1 f8 00 ; sar eax, 0x0
 49 d1 c1 ; rol r9
 49 0f ba fa 31 ; btc r10, 0x31
 48 0f ba f8 3f ; btc rax, 0x3f
+43 0f b6 14 08 ; movzx edx, byte ptr [r8 + r9]
+43 0f b6 54 08 ff ; movzx edx, byte ptr [r8 + r9 - 0x1]
+44 0f b6 24 11 ; movzx r12d, byte ptr [rcx + rdx]
+41 0f b6 84 05 00 01 00 00 ; movzx eax, byte ptr [r13 + rax + 0x100]
+43 0f b7 54 48 06 ; movzx edx, word ptr [r8 + 2*r9 + 0x6]
+0f b7 4c 4d 00 ; movzx ecx, word ptr [rbp + 2*rcx]
+43 8b 54 08 04 ; mov edx, dword ptr [r8 + r9 + 0x4]
+8b 04 51 ; mov eax, dword ptr [rcx + 2*rdx]
+46 8b bc a4 7f ff ff ff ; mov r15d, dword ptr [rsp + 4*r12 - 0x81]
+80 3c 08 00 ; cmp byte ptr [rax + rcx], 0x0
+43 80 7c 0d 08 ff ; cmp byte ptr [r13 + r9 + 0x8], -0x1
+41 89 02 ; mov dword ptr [r10], eax
+45 89 8b 00 01 00 00 ; mov dword ptr [r11 + 0x100], r9d
+89 4c 24 04 ; mov dword ptr [rsp + 0x4], ecx
+89 4d 00 ; mov dword ptr [rbp], ecx
+41 c7 43 08 ff ff ff ff ; mov dword ptr [r11 + 0x8], 0xffffffff
+c7 01 78 56 34 12 ; mov dword ptr [rcx], 0x12345678
+49 c7 43 08 ff ff ff ff ; mov qword ptr [r11 + 0x8], -0x1
+48 c7 00 ff ff ff 7f ; mov qword ptr [rax], 0x7fffffff
+4c 3b 53 28 ; cmp r10, qword ptr [rbx + 0x28]
+49 3b 04 24 ; cmp rax, qword ptr [r12]
+45 3b 4a fc ; cmp r9d, dword ptr [r10 - 0x4]
+3b 0b ; cmp ecx, dword ptr [rbx]
+41 83 bb 80 00 00 00 05 ; cmp dword ptr [r11 + 0x80], 0x5
+81 79 04 00 10 00 00 ; cmp dword ptr [rcx + 0x4], 0x1000
+41 83 43 10 01 ; add dword ptr [r11 + 0x10], 0x1
+81 03 7f ff ff ff ; add dword ptr [rbx], 0xffffff7f

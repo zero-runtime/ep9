@@ -20,20 +20,20 @@ use super::{BIT_TABLE_BYTES, StandardCharacterSet, reads};
 use crate::bytecode::{Bytecode as B, Code, OperandType};
 
 /// The index of a step.
-pub(crate) type To = u32;
+pub type To = u32;
 
 /// One step of the interpreter: an op, and the target of its jump (0 for an op with none).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Step {
-    pub(crate) op: Op,
-    pub(crate) to: To,
+pub struct Step {
+    pub op: Op,
+    pub to: To,
 }
 
 const _: () = assert!(size_of::<Step>() == 16);
 
 /// What a step does. "Jumps" means: to [`Step::to`]; with no jump the next step runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Op {
+pub enum Op {
     PushPosition,
     /// Pushes [`Step::to`].
     PushBacktrack,
@@ -138,9 +138,9 @@ pub(crate) enum Op {
     /// The loop of any unit (`Outside` and a step back by one): goes on to where the position + the
     /// operand is the end, then jumps.
     ToEnd(i16),
-    /// [`Ops::skips`]: a load at the head of a loop.
+    /// `Ops::skips`: a load at the head of a loop.
     SkipLoad(u32),
-    /// [`Ops::skips`]: the step back of a loop (`AdvanceGoTo(1)`) whose head is no load.
+    /// `Ops::skips`: the step back of a loop (`AdvanceGoTo(1)`) whose head is no load.
     SkipBack(u32),
     /// [`Ops::masked`].
     Masked(u32),
@@ -150,7 +150,7 @@ pub(crate) enum Op {
 
 /// How a back reference compares.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Case {
+pub enum Case {
     Exact,
     Ignore,
     IgnoreUnicode,
@@ -158,7 +158,7 @@ pub(crate) enum Case {
 
 /// The test of a unit in a [`Scan`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Until {
+pub enum Until {
     Char(u32),
     CharAnd(u32, u32),
     Chars(u32, u32),
@@ -170,60 +170,63 @@ pub(crate) enum Until {
 /// subject, read the unit at the position + `cp`; stop at the first one that passes the test
 /// (`hit`), else advance by `by`; past the end: `miss`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Scan {
-    pub(crate) until: Until,
-    pub(crate) cp: i32,
-    pub(crate) by: i32,
-    pub(crate) bounds: i32,
-    pub(crate) hit: To,
-    pub(crate) miss: To,
+pub struct Scan {
+    pub until: Until,
+    pub cp: i32,
+    pub by: i32,
+    pub bounds: i32,
+    pub hit: To,
+    pub miss: To,
 }
 
 /// V8 `SkipUntilOneOfMasked`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Masked {
-    pub(crate) cp: i32,
-    pub(crate) by: i32,
-    pub(crate) bounds: i32,
+pub struct Masked {
+    pub cp: i32,
+    pub by: i32,
+    pub bounds: i32,
     /// The bits that both alternatives have, and their mask.
-    pub(crate) both: (u32, u32),
+    pub both: (u32, u32),
     /// Each alternative: characters, mask, target.
-    pub(crate) hits: [(u32, u32, To); 2],
-    pub(crate) miss: To,
+    pub hits: [(u32, u32, To); 2],
+    pub miss: To,
 }
 
 /// V8 `SkipUntilOneOfMasked3` (the names bc0 ... bc7 are V8's: the bytecodes it stands for).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Masked3 {
+pub struct Masked3 {
     /// bc0, the `SkipUntilBitInTable`.
-    pub(crate) table: [u8; BIT_TABLE_BYTES],
-    pub(crate) table_cp: i32,
-    pub(crate) table_by: i32,
+    pub table: [u8; BIT_TABLE_BYTES],
+    pub table_cp: i32,
+    pub table_by: i32,
     /// bc1, bc2: a load of 4 and its test.
-    pub(crate) first_bounds: i32,
-    pub(crate) first_cp: i32,
-    pub(crate) first: (u32, u32),
+    pub first_bounds: i32,
+    pub first_cp: i32,
+    pub first: (u32, u32),
     /// bc3: the step to the next turn.
-    pub(crate) by: i32,
+    pub by: i32,
     /// bc4: a load of 4; bc5, bc6, bc7: characters, mask, target.
-    pub(crate) then_bounds: i32,
-    pub(crate) then_cp: i32,
-    pub(crate) hits: [(u32, u32, To); 3],
-    pub(crate) miss: To,
+    pub then_bounds: i32,
+    pub then_cp: i32,
+    pub hits: [(u32, u32, To); 3],
+    pub miss: To,
 }
 
 /// The decoded form of a [`Code`].
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Ops {
-    pub(crate) steps: Vec<Step>,
+pub struct Ops {
+    pub steps: Vec<Step>,
     /// The bit tables of [`Op::InTable`], as (bits 0-63, bits 64-127).
-    pub(crate) tables: Vec<(u64, u64)>,
-    pub(crate) scans: Vec<Scan>,
+    pub tables: Vec<(u64, u64)>,
+    pub scans: Vec<Scan>,
     pub(crate) skips: Vec<Skip>,
-    pub(crate) masked: Vec<Masked>,
-    pub(crate) masked3: Vec<Masked3>,
-    pub(crate) registers: u32,
-    pub(crate) one_byte: bool,
+    pub masked: Vec<Masked>,
+    pub masked3: Vec<Masked3>,
+    pub registers: u32,
+    pub one_byte: bool,
+    /// An exec tries each start up to the end of the subject: the pattern is not sticky, not
+    /// anchored at the start, and has no known place near the end. (`Regex::build` sets it.)
+    pub searches: bool,
 }
 
 // ---- operand reads (little-endian, as the generator writes them) -----------------------
