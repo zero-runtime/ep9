@@ -9,11 +9,14 @@
 //!    frames : Vec<FrameState>  the T0 state before an instruction; its guards share it
 //!    shapes : Vec<ShapeFact>   ShapeSpan -> the shapes of a fact, by content
 //!    cells  : Vec<u32>         CellRef -> a word of the FEEDBACK cell (word 2s + 1 = value of slot s)
+//!    ids    : Vec<Vec<u32>>    IdSet -> ShapeIds of this isolate, sorted
+//!    cases  : Vec<Vec<Case>>   CaseList -> what a load or a store does for each shape
 //!    funcs  : Vec<FunctionRef> call targets (S3, S4)
 //!
 //!  file         holds
 //!  ty.rs        Repr, Trust, Ty
 //!  op.rs        Op and its properties
+//!  keep.rs      what still holds after a node: Graph::keeps, the known shapes
 //!  frame.rs     FrameState, JsValue: when are two nodes the same JS value
 //!  analysis.rs  BitSet, dominators, loops, liveness
 //!  verify.rs    the rules V1 to V8 and the form rules
@@ -23,7 +26,8 @@
 //!
 //! | Rule | Text |
 //! |---|---|
-//! | G1 | No heap constant: a Value in the graph is an immediate. A string or a BigInt is a [`Op::UnitConst`], a shape a [`ShapeFact`] behind a [`CellRef`] |
+//! | G1 | No heap constant: a Value in the graph is an immediate. A string or a BigInt is a [`Op::UnitConst`], a shape a [`ShapeFact`] behind a [`CellRef`]. A holder and a validity cell are an index of [`LiveIds::holders`](crate::request::LiveIds::holders) |
+//! | G8 | A ShapeId is a number, not an address: it is in the graph and in the code. The caller keeps the shape alive (rule I2 of [`LiveIds`](crate::request::LiveIds)) |
 //! | G2 | A critical edge (from a block with 2 successors to a block with 2 predecessors) has a block of its own. That block has the bytecode offset of its successor |
 //! | G3 | Each predecessor of a block with phis ends in `Jump`: the moves of the phis go there |
 //! | G4 | A loop header has one predecessor from outside, the **pre-header**, and the pre-header has no other successor. A hoisted check goes to its end |
@@ -34,21 +38,24 @@
 pub mod analysis;
 pub mod eval;
 mod frame;
+mod keep;
 mod op;
 mod print;
 mod ty;
 pub mod verify;
 
 use core::fmt;
+use std::collections::BTreeSet;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
 use ep9_facts::{FactSource, FunctionRef, ShapeDesc};
 
 pub use frame::{FrameState, JsValue};
+pub use keep::{Checked, Known};
 pub use op::{
-    Cond, FloatOp, FrameWord, Int32Op, Mem, Op, OpText, RegRange, Safepoint, StepEntry, Stores,
-    Takes,
+    Cond, FieldAt, FloatOp, FrameWord, Int32Op, Mem, Op, OpText, RealmCell, RegRange, Safepoint,
+    StepEntry, Stores, Takes,
 };
 pub use ty::{Repr, Trust, Ty};
 pub use verify::Rule;
@@ -91,6 +98,53 @@ ids! {
     FrameId "f";
     /// A word of [`Graph::cells`].
     CellRef "c";
+    /// A set of ShapeIds of [`Graph::ids`]. Two equal sets have one id.
+    IdSet "i";
+    /// A list of [`Graph::cases`]. Two equal lists have one id.
+    CaseList "t";
+}
+
+/// One case of a [`CaseList`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Case {
+    /// The shapes of the object.
+    pub ids: IdSet,
+    /// Where the property is.
+    pub get: Get,
+}
+
+/// Where a case has the property.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Get {
+    /// In a field of the object.
+    Own(FieldAt),
+    /// In a field of the holder, while the validity cell is valid. Both are indices of
+    /// [`LiveIds::holders`](crate::request::LiveIds::holders).
+    Holder {
+        /// The object that has the field.
+        holder: u32,
+        /// The validity cell.
+        cell: u32,
+        /// The field of the holder.
+        at: FieldAt,
+    },
+    /// Nowhere, while the validity cell is valid: the value is `undefined`.
+    Missing {
+        /// The validity cell.
+        cell: u32,
+    },
+}
+
+/// How many checks and loads the property instructions of a function ask for, before one is used
+/// again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Asked {
+    /// Checks of a shape.
+    pub shapes: u32,
+    /// Checks of a validity cell.
+    pub chains: u32,
+    /// Loads of a field.
+    pub loads: u32,
 }
 
 /// A run of [`Graph::shapes`]: the shapes that one check takes.
@@ -254,8 +308,17 @@ pub struct Graph {
     pub shapes: Vec<ShapeFact>,
     /// The feedback words of the checks.
     pub cells: Vec<u32>,
+    /// The sets of ShapeIds, each sorted.
+    pub ids: Vec<Vec<u32>>,
+    /// The case lists.
+    pub cases: Vec<Vec<Case>>,
+    /// The ShapeIds of arrays, and those that an added field takes away: an object with one of them can
+    /// get another shape between two steps (rule K6 of `keep.rs`).
+    pub loose: BTreeSet<u32>,
     /// The call targets (S3, S4).
     pub funcs: Vec<FunctionRef>,
+    /// What `build` counted.
+    pub asked: Asked,
 }
 
 impl Graph {
@@ -276,7 +339,11 @@ impl Graph {
             frames: Vec::new(),
             shapes: Vec::new(),
             cells: Vec::new(),
+            ids: Vec::new(),
+            cases: Vec::new(),
+            loose: BTreeSet::new(),
             funcs: Vec::new(),
+            asked: Asked::default(),
         }
     }
 
@@ -330,6 +397,37 @@ impl Graph {
             self.cells.push(word);
             self.cells.len() - 1
         }))
+    }
+
+    /// The set of these ShapeIds, in any order; each set is stored once.
+    pub fn add_ids(&mut self, ids: &[u32]) -> IdSet {
+        let mut ids = ids.to_vec();
+        ids.sort_unstable();
+        ids.dedup();
+        let i = self.ids.iter().position(|s| *s == ids);
+        IdSet::at(i.unwrap_or_else(|| {
+            self.ids.push(ids);
+            self.ids.len() - 1
+        }))
+    }
+
+    /// The case list; each list is stored once.
+    pub fn add_cases(&mut self, cases: Vec<Case>) -> CaseList {
+        let i = self.cases.iter().position(|c| *c == cases);
+        CaseList::at(i.unwrap_or_else(|| {
+            self.cases.push(cases);
+            self.cases.len() - 1
+        }))
+    }
+
+    /// The ShapeIds of a set. Empty for a set that is not there.
+    pub fn ids_of(&self, set: IdSet) -> &[u32] {
+        self.ids.get(set.index()).map_or(&[], |s| s)
+    }
+
+    /// The cases of a list. Empty for a list that is not there.
+    pub fn cases_of(&self, list: CaseList) -> &[Case] {
+        self.cases.get(list.index()).map_or(&[], |c| c)
     }
 
     /// The shapes of one check, as a run of the arena.

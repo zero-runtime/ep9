@@ -15,7 +15,7 @@
 
 use ep9_bytecode::Register;
 use ep9_masm::Arch;
-use ep9_opt::ir::{Op, Repr};
+use ep9_opt::ir::{Graph, NodeId, Op, Repr};
 use ep9_opt::mach::machine;
 use ep9_opt::{CompileRequest, Product, build, cfg, pass};
 
@@ -228,9 +228,10 @@ pub fn check(req: &CompileRequest<'_>, p: &Product) -> Result<Vec<Record>, Strin
     let mut g = build::build(req, &cfg).map_err(|e| format!("{e:?}"))?;
     let passed = pass::run(&mut g, req).map_err(|e| format!("{e:?}"))?;
     let guards = g.guards();
-    if [records.len() as u32, p.exits, p.stats.guards] != [guards.len() as u32; 3] {
-        return Err("the numbers of guards, of exits and of records differ".into());
+    if [p.exits, p.stats.guards] != [guards.len() as u32; 2] {
+        return Err("the numbers of guards and of exits differ".into());
     }
+    lost(req, &cfg, &g, p, &records)?;
     let machine = machine(req.arch);
     let doubles = machine.fp.len() as u32;
     for (k, (rec, &guard)) in records.iter().zip(&guards).enumerate() {
@@ -251,7 +252,11 @@ pub fn check(req: &CompileRequest<'_>, p: &Product) -> Result<Vec<Record>, Strin
         if rec.slot != node.guard.and_then(|g| g.slot) {
             return bad("another feedback slot");
         }
-        if rec.reason != u32::from(matches!(node.op, Op::CheckShape { .. })) {
+        let shape = matches!(
+            node.op,
+            Op::CheckShape { .. } | Op::CheckShapes(_) | Op::LoadCases(_) | Op::StoreCases { .. }
+        );
+        if rec.reason != u32::from(shape) {
             return bad("another reason");
         }
         if rec.pc >= p.desc.text.len() as u32 || !is_stub(req.arch, &p.desc.text[rec.pc as usize..])
@@ -304,4 +309,53 @@ fn is_stub(arch: Arch, text: &[u8]) -> bool {
         Arch::A64 => text.len() >= 4 && text[3] >> 2 == 0b10_0101,
         Arch::X64 => text.first() == Some(&0xe8),
     }
+}
+
+/// The records below those of the guards: one for each added field that can get another shape from T0.
+/// T0 goes on after the instruction, so nothing may be missing in the frame there.
+fn lost(
+    req: &CompileRequest<'_>,
+    cfg: &cfg::Cfg,
+    g: &Graph,
+    p: &Product,
+    records: &[Record],
+) -> Result<(), String> {
+    let mut adds: Vec<NodeId> = g
+        .order()
+        .filter(|&n| matches!(g.node(n).op, Op::AddField { .. }))
+        .collect();
+    let more = records.get(p.exits as usize..).unwrap_or(&[]);
+    if records.len() < p.exits as usize || more.len() != adds.len() {
+        return Err("the numbers of added fields and of their records differ".into());
+    }
+    for rec in more {
+        let bad = |what: &str| Err(format!("the record of an added field: {what}\n{rec:?}"));
+        let next = |n: NodeId| match g.node(n).op {
+            Op::AddField { next, .. } => next,
+            _ => 0,
+        };
+        let Some(i) = adds.iter().position(|&n| next(n) == rec.bytecode) else {
+            return bad("no such instruction");
+        };
+        let n = adds.swap_remove(i);
+        let Some(at) = cfg.insn_at(rec.bytecode) else {
+            return bad("T0 can not go on inside an instruction");
+        };
+        if rec.slot.is_some() || rec.reason != 1 || !rec.values.is_empty() {
+            return bad("a value, a slot or another reason");
+        }
+        if cfg.acc_is_live(at) {
+            return bad("the accumulator is live");
+        }
+        // The cold block writes each register of the state before the step.
+        let state = g.frame_of(n).ok_or("an added field with no state")?;
+        if let Some(r) = cfg.live_before(at).find(|&r| state.get(r).is_none()) {
+            return bad(&format!("{r} is not in the state"));
+        }
+        if rec.pc >= p.desc.text.len() as u32 || !is_stub(req.arch, &p.desc.text[rec.pc as usize..])
+        {
+            return bad("no stub is there");
+        }
+    }
+    Ok(())
 }

@@ -46,12 +46,31 @@ pub enum A {
     K(ElementsKind, &'static [A]),
     /// A frozen array of numbers.
     Frozen(&'static [f64]),
-    /// An object.
+    /// An object with no prototype.
     O(&'static [(&'static str, A)]),
+    /// An object with the first prototype of the world.
+    P(&'static [(&'static str, A)]),
     /// A hole of an array.
     Hole,
     /// A native function, by its name.
     F(&'static str),
+    /// The first prototype of the world.
+    Proto,
+    /// The same Value as this argument, which comes before it.
+    Same(usize),
+}
+
+/// The Values of a list of arguments.
+pub fn values(args: &[A], t: &mut T0<'_>) -> Vec<u64> {
+    let mut out = Vec::new();
+    for a in args {
+        let v = match *a {
+            A::Same(i) => out[i],
+            a => a.make(t),
+        };
+        out.push(v);
+    }
+    out
 }
 
 impl A {
@@ -65,6 +84,8 @@ impl A {
             A::B(b) => V.boolean(b),
             A::Hole => V.hole,
             A::F(name) => T0::native(name).expect("a native function"),
+            A::Proto => t.protos[0],
+            A::Same(_) => panic!("only a whole argument is the same as another one"),
             A::L(items) => t.numbers(items),
             A::K(kind, items) => {
                 let items: Vec<u64> = items.iter().map(|&i| i.make(t)).collect();
@@ -78,10 +99,14 @@ impl A {
                     items,
                 })
             }
-            A::O(fields) => {
-                let fields: Vec<(&str, u64)> =
-                    fields.iter().map(|&(k, v)| (k, v.make(t))).collect();
-                t.object(&fields)
+            A::O(list) | A::P(list) => {
+                let fields: Vec<(&str, u64)> = list.iter().map(|&(k, v)| (k, v.make(t))).collect();
+                let proto = if let A::P(_) = self {
+                    t.protos[0]
+                } else {
+                    V.null
+                };
+                t.object(proto, &fields)
             }
         }
     }
@@ -93,6 +118,8 @@ pub struct Trained<'a> {
     pub src: &'a str,
     /// T0 with the feedback.
     pub t0: T0<'a>,
+    /// The request has the live ids.
+    pub live: bool,
     unit: &'a VerifiedUnit,
     function: u32,
 }
@@ -129,14 +156,31 @@ pub fn trained_unit<R>(
 ) -> R {
     let mut t0 = T0::new(unit, function);
     for args in train {
-        let args: Vec<u64> = args.iter().map(|a| a.make(&mut t0)).collect();
+        let args = values(args, &mut t0);
         t0.call(&args);
     }
     f(&Trained {
         src,
         t0,
+        live: false,
         unit,
         function,
+    })
+}
+
+/// [`trained`], with a request that has the live ids.
+pub fn trained_live<R>(
+    src: &str,
+    function: u32,
+    train: &[&[A]],
+    f: impl FnOnce(&Trained<'_>) -> R,
+) -> R {
+    trained(src, function, train, |t| {
+        f(&Trained {
+            t0: t.t0.clone(),
+            live: true,
+            ..*t
+        })
     })
 }
 
@@ -147,10 +191,11 @@ impl<'a> Trained<'a> {
         change: impl FnOnce(&mut CompileRequest<'_>),
         f: impl FnOnce(&CompileRequest<'_>) -> R,
     ) -> R {
-        let facts = self.t0.facts();
+        let (facts, ids, _) = self.t0.facts();
         let function = &self.unit.unit().functions[self.function as usize];
         let mut req = request(self.function, function, &facts);
         req.force = true;
+        req.live = self.live.then_some(&ids);
         change(&mut req);
         f(&req)
     }
@@ -181,6 +226,8 @@ impl<'a> Trained<'a> {
             good(&g, "after repr");
             pass::hoist::run(&mut g)?;
             good(&g, "after hoist");
+            pass::gvn::run(&mut g);
+            good(&g, "after gvn");
             pass::dce::run(&mut g);
             good(&g, "after dce");
             let passed = pass::prepare(&g)?;
@@ -192,7 +239,8 @@ impl<'a> Trained<'a> {
     /// The end of `run` on `args`, in a new world.
     pub fn end(&self, args: &[A], run: impl FnOnce(&mut T0<'a>, &[u64]) -> Out) -> End {
         let mut t = self.t0.fresh();
-        let args: Vec<u64> = args.iter().map(|a| a.make(&mut t)).collect();
+        t.tables.holds = self.t0.facts().2;
+        let args = values(args, &mut t);
         let out = run(&mut t, &args);
         let mut cells = t.world();
         cells.retain(|s| !s.starts_with('"'));
@@ -214,11 +262,15 @@ impl<'a> Trained<'a> {
         fail_guard: Option<u32>,
         what: &dyn Fn() -> String,
     ) {
-        for sync in [Some(plan), None] {
+        for (sync, lose_add) in [(Some(plan), false), (None, false), (Some(plan), true)] {
+            if lose_add && !(self.live && fail_guard.is_none()) {
+                continue;
+            }
             let options = Options {
                 fail_guard,
                 poison: sync.is_none(),
                 sync,
+                lose_add,
                 ..Options::default()
             };
             let end = self.end(right.args, |t, args| t.graph(g, args, options));

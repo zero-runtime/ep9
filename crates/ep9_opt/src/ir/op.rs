@@ -3,10 +3,11 @@
 //! ```text
 //!  family      ops                                                          leaves  memory
 //!  values      Param Const ConstInt32 ConstFloat64 UnitConst Phi            -       -
-//!              SlotLoad FrameWord                                           -       reads the frame
+//!              SlotLoad FrameWord Realm                                     -       reads the frame
 //!  checks      CheckInt32 CheckNumber CheckBool CheckNotHole                guard   -
 //!              TruncateInt32 TruncateFloat64                                guard   -
-//!              CheckShape CheckArray                                        guard   reads
+//!              CheckShape CheckArray CheckShapes CheckValid                 guard   reads
+//!              CheckString CheckTag                                         guard   -
 //!  int32       Int32(And Or Xor Shl Sar)                                    -       -
 //!              Int32(Add Sub Mul Div Mod Shr)                               guard   -
 //!  double      Float64(Add Sub Mul Div) Float64Neg Int32ToFloat64           -       -
@@ -14,8 +15,10 @@
 //!              RefEqual BoolNot Float64ToBool
 //!  box         BoxInt32 BoxFloat64 BoxBool                                  -       -
 //!  memory      LoadField LoadSlotsField ArrayLength DoubleElements          -       reads
-//!              LoadElement LoadContextSlot                                  guard   reads
-//!              StoreElement                                                 guard   reads, writes
+//!              LoadElement LoadContextSlot LoadCases                        guard   reads
+//!              StoreElement StoreCases                                      guard   reads, writes
+//!              StoreField AddField                                          -       reads, writes
+//!              StringLength                                                 -       -
 //!  safepoints  Step StepBranch CallAny                                      T0      writes all
 //!              Poll                                                         T0      -
 //!  control     Jump Branch Return LeaveT0
@@ -34,7 +37,7 @@ use ep9_bytecode::Register;
 use ep9_facts::{ElementsKind, ElementsKindSet};
 
 use super::ty::{Repr, Ty};
-use super::{CellRef, ShapeSpan};
+use super::{CaseList, CellRef, IdSet, ShapeSpan};
 use crate::request::ValueBits;
 
 /// An int32 operation with two inputs.
@@ -375,10 +378,48 @@ pub enum FrameWord {
     Context,
 }
 
+/// A cell of the current realm. It is one cell as long as the function runs: a call that goes to another
+/// realm comes back to this one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RealmCell {
+    /// The global object.
+    Global,
+    /// The global lexical record: the `let`, `const` and `class` bindings of the scripts.
+    Lexical,
+}
+
+/// The place of a field, as a byte offset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FieldAt {
+    /// In the object.
+    Inside(u32),
+    /// In the SLOTS cell of the object.
+    Outside(u32),
+}
+
+impl FieldAt {
+    /// The load of the field.
+    pub const fn load(self) -> Op {
+        match self {
+            FieldAt::Inside(offset) => Op::LoadField { offset },
+            FieldAt::Outside(offset) => Op::LoadSlotsField { offset },
+        }
+    }
+}
+
+impl fmt::Display for FieldAt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            FieldAt::Inside(o) => write!(f, "+{o}"),
+            FieldAt::Outside(o) => write!(f, "slots+{o}"),
+        }
+    }
+}
+
 /// A set of memory classes. A node may be shared with an earlier equal node, or move over other
 /// nodes, only if no node between writes a class that it reads ([`Op::reads`], [`Op::writes`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Mem(u8);
+pub struct Mem(u16);
 
 impl Mem {
     /// Nothing.
@@ -399,8 +440,10 @@ impl Mem {
     pub const CONTEXT: Mem = Mem(1 << 6);
     /// The register slots of the frame.
     pub const FRAME: Mem = Mem(1 << 7);
+    /// The state of the validity cells: which objects are on a prototype chain, and what they have.
+    pub const CHAIN: Mem = Mem(1 << 8);
     /// Everything.
-    pub const ALL: Mem = Mem(0xFF);
+    pub const ALL: Mem = Mem(0x1FF);
 
     /// The classes of both.
     pub const fn union(self, o: Mem) -> Mem {
@@ -446,6 +489,8 @@ pub enum Op {
     SlotLoad(Register),
     /// A word of the frame header.
     FrameWord(FrameWord),
+    /// A cell of the current realm.
+    Realm(RealmCell),
 
     // ---- checks ----
     /// The Value is an int32. A double Value leaves, also 5.0.
@@ -479,6 +524,21 @@ pub enum Op {
         /// True for the array of a store: a frozen array leaves too.
         writable: bool,
     },
+    /// The Value is a cell whose ShapeId is one of the set.
+    CheckShapes(IdSet),
+    /// The validity cell is valid. No input: the two are indices of
+    /// [`LiveIds::holders`](crate::request::LiveIds::holders). The result is the holder. Where nothing
+    /// reads a field of it, `holder` is `cell`.
+    CheckValid {
+        /// The validity cell.
+        cell: u32,
+        /// The object that has the field.
+        holder: u32,
+    },
+    /// The Value is a string.
+    CheckString,
+    /// The Value is a number (`true`), or is no number (`false`). It stays a Value.
+    CheckTag(bool),
 
     // ---- int32 ----
     /// An int32 operation.
@@ -558,6 +618,41 @@ pub enum Op {
         /// The slot.
         index: u32,
     },
+    /// The `length` of a string.
+    StringLength,
+    /// The property of an object by its shape: one compare for each shape of the cases, in their order.
+    /// Leaves when no case has the shape, and when the validity cell of the case is not valid.
+    LoadCases(CaseList),
+    /// `object.field = value`, inputs `object, value`, for an object below its check. With `barrier` the
+    /// value may be a cell: a store that needs the barrier of the collector goes through `step1` in a
+    /// cold block. Without it the value is no cell, and the node has no state.
+    StoreField {
+        /// The field.
+        at: FieldAt,
+        /// True if the value may be a cell.
+        barrier: bool,
+    },
+    /// The same by the shape of the object, as [`Op::LoadCases`]. Each case is a field of the object.
+    StoreCases {
+        /// The cases.
+        cases: CaseList,
+        /// True if the value may be a cell.
+        barrier: bool,
+    },
+    /// A new field, inputs `object, value`: the object has the shape `from`; it gets the field and the
+    /// shape `to`. Each of the two sets has one shape. A store that needs the barrier, or room in the SLOTS
+    /// cell, goes through `step1` in a cold block. After it the block compares the shape with `to`: if T0
+    /// gave another one, T0 goes on at the next instruction.
+    AddField {
+        /// The shape before.
+        from: IdSet,
+        /// The shape after.
+        to: IdSet,
+        /// The field.
+        at: FieldAt,
+        /// The next instruction.
+        next: u32,
+    },
 
     // ---- safepoints ----
     /// The instruction in T0. The input is the accumulator, if it is live into the instruction (with
@@ -617,6 +712,8 @@ impl Op {
             | Op::UnitConst(_)
             | Op::SlotLoad(_)
             | Op::FrameWord(_)
+            | Op::Realm(_)
+            | Op::CheckValid { .. }
             | Op::CallAny
             | Op::Poll { .. }
             | Op::Jump => (0, 0),
@@ -629,6 +726,9 @@ impl Op {
             | Op::TruncateFloat64
             | Op::CheckShape { .. }
             | Op::CheckArray { .. }
+            | Op::CheckShapes(_)
+            | Op::CheckString
+            | Op::CheckTag(_)
             | Op::Float64Neg
             | Op::Int32ToFloat64
             | Op::IsTrue
@@ -644,13 +744,18 @@ impl Op {
             | Op::ArrayLength
             | Op::DoubleElements
             | Op::LoadContextSlot { .. }
+            | Op::StringLength
+            | Op::LoadCases(_)
             | Op::Branch
             | Op::Return => (1, 1),
             Op::Int32(_)
             | Op::Float64(_)
             | Op::CompareInt32(_)
             | Op::CompareFloat64(_)
-            | Op::RefEqual => (2, 2),
+            | Op::RefEqual
+            | Op::StoreField { .. }
+            | Op::StoreCases { .. }
+            | Op::AddField { .. } => (2, 2),
             Op::LoadElement { .. } => (2, 3),
             Op::StoreElement { .. } => (3, 4),
             Op::Step { .. } | Op::StepBranch { .. } | Op::LeaveT0 => (0, 1),
@@ -674,6 +779,9 @@ impl Op {
             Op::LoadElement { .. } if i == 1 => Takes::Is(Repr::Int32),
             Op::StoreElement { .. } if i == 1 => Takes::Is(Repr::Int32),
             Op::StoreElement { .. } if i == 2 => Takes::Number,
+            Op::StoreField { .. } | Op::StoreCases { .. } | Op::AddField { .. } if i == 1 => {
+                Takes::Number
+            }
             _ => Takes::Is(Repr::Tagged),
         }
     }
@@ -696,9 +804,15 @@ impl Op {
             | Op::Phi
             | Op::SlotLoad(_)
             | Op::FrameWord(_)
+            | Op::Realm(_)
             | Op::CheckNotHole
             | Op::CheckShape { .. }
             | Op::CheckArray { .. }
+            | Op::CheckShapes(_)
+            | Op::CheckValid { .. }
+            | Op::CheckString
+            | Op::CheckTag(_)
+            | Op::LoadCases(_)
             | Op::BoxInt32
             | Op::BoxFloat64
             | Op::BoxBool
@@ -714,7 +828,8 @@ impl Op {
             | Op::TruncateInt32
             | Op::TruncateFloat64
             | Op::Int32(_)
-            | Op::ArrayLength => Repr::Int32,
+            | Op::ArrayLength
+            | Op::StringLength => Repr::Int32,
             Op::ConstFloat64(_)
             | Op::CheckNumber
             | Op::Float64(_)
@@ -730,6 +845,9 @@ impl Op {
             | Op::BoolNot
             | Op::Float64ToBool => Repr::Bool,
             Op::StoreElement { .. }
+            | Op::StoreField { .. }
+            | Op::StoreCases { .. }
+            | Op::AddField { .. }
             | Op::StepBranch { .. }
             | Op::Poll { .. }
             | Op::Jump
@@ -752,17 +870,20 @@ impl Op {
             | Op::LoadField { .. }
             | Op::LoadSlotsField { .. }
             | Op::LoadContextSlot { .. }
+            | Op::LoadCases(_)
             | Op::Step { .. } => Ty::TOP,
             Op::FrameWord(FrameWord::Callee) => Ty::FUNCTION,
             Op::FrameWord(FrameWord::NewTarget) => Ty::RECEIVER.union(Ty::UNDEFINED),
             Op::FrameWord(FrameWord::Context) => Ty::OTHER,
+            Op::Realm(_) => Ty::RECEIVER,
             Op::ConstInt32(_)
             | Op::CheckInt32
             | Op::TruncateInt32
             | Op::TruncateFloat64
             | Op::Int32(_)
             | Op::BoxInt32
-            | Op::ArrayLength => Ty::INT32,
+            | Op::ArrayLength
+            | Op::StringLength => Ty::INT32,
             Op::ConstFloat64(_)
             | Op::CheckNumber
             | Op::Float64(_)
@@ -780,7 +901,17 @@ impl Op {
             | Op::Float64ToBool
             | Op::BoxBool => Ty::BOOL,
             Op::CheckNotHole => first.intersect(Ty::ANY),
-            Op::CheckShape { .. } => first.intersect(Ty::RECEIVER),
+            Op::CheckShape { .. } | Op::CheckShapes(_) => first.intersect(Ty::RECEIVER),
+            Op::CheckValid { cell, holder } => {
+                if cell == holder {
+                    Ty::OTHER
+                } else {
+                    Ty::RECEIVER
+                }
+            }
+            Op::CheckString => first.intersect(Ty::STRING),
+            Op::CheckTag(true) => first.intersect(Ty::NUMBER),
+            Op::CheckTag(false) => first.without(Ty::NUMBER),
             Op::CheckArray { .. } => first.intersect(Ty::ARRAY),
             Op::DoubleElements => Ty::OTHER,
             Op::LoadElement { stores } => {
@@ -792,6 +923,9 @@ impl Op {
             }
             Op::CallAny => Ty::ANY,
             Op::StoreElement { .. }
+            | Op::StoreField { .. }
+            | Op::StoreCases { .. }
+            | Op::AddField { .. }
             | Op::StepBranch { .. }
             | Op::Poll { .. }
             | Op::Jump
@@ -809,6 +943,8 @@ impl Op {
             | Op::ConstFloat64(_)
             | Op::UnitConst(_)
             | Op::FrameWord(_)
+            | Op::Realm(_)
+            | Op::StringLength
             | Op::TruncateInt32
             | Op::TruncateFloat64
             | Op::Float64(_)
@@ -839,9 +975,15 @@ impl Op {
             | Op::TruncateFloat64
             | Op::CheckShape { .. }
             | Op::CheckArray { .. }
+            | Op::CheckShapes(_)
+            | Op::CheckValid { .. }
+            | Op::CheckString
+            | Op::CheckTag(_)
             | Op::LoadElement { .. }
             | Op::StoreElement { .. }
-            | Op::LoadContextSlot { .. } => true,
+            | Op::LoadContextSlot { .. }
+            | Op::LoadCases(_)
+            | Op::StoreCases { .. } => true,
             Op::Int32(o) => !o.proven(),
             _ => false,
         }
@@ -851,7 +993,11 @@ impl Op {
     pub const fn safepoint(&self) -> Safepoint {
         match self {
             Op::Step { .. } | Op::StepBranch { .. } | Op::CallAny | Op::LeaveT0 => Safepoint::Hot,
-            Op::Poll { .. } | Op::StoreElement { .. } => Safepoint::Cold,
+            Op::Poll { .. }
+            | Op::StoreElement { .. }
+            | Op::StoreField { barrier: true, .. }
+            | Op::StoreCases { barrier: true, .. }
+            | Op::AddField { .. } => Safepoint::Cold,
             _ => Safepoint::None,
         }
     }
@@ -881,7 +1027,8 @@ impl Op {
         match self {
             Op::SlotLoad(_) => Mem::FRAME,
             Op::FrameWord(FrameWord::Context) => Mem::CONTEXT,
-            Op::CheckShape { .. } => Mem::SHAPE,
+            Op::CheckShape { .. } | Op::CheckShapes(_) => Mem::SHAPE,
+            Op::CheckValid { .. } => Mem::CHAIN,
             Op::CheckArray { .. } => Mem::KIND,
             Op::LoadField { .. } | Op::LoadSlotsField { .. } => Mem::FIELD,
             Op::ArrayLength => Mem::LENGTH,
@@ -890,19 +1037,28 @@ impl Op {
                 Mem::STORE.union(Mem::LENGTH).union(Mem::ELEMENT)
             }
             Op::LoadContextSlot { .. } => Mem::CONTEXT,
+            Op::LoadCases(_) => Mem::SHAPE.union(Mem::FIELD).union(Mem::CHAIN),
+            Op::StoreCases { .. } => Mem::SHAPE,
             Op::Step { .. } | Op::StepBranch { .. } | Op::CallAny | Op::LeaveT0 => Mem::ALL,
             _ => Mem::NONE,
         }
     }
 
     /// The memory that the node changes. A store into an element that is there changes the elements;
-    /// its cold arm can change the kind, the cell and so the shape of the array.
+    /// its cold arm can change the kind, the cell and so the shape of the array, and an array can be a
+    /// prototype. A store into a field changes that field only. An added field also changes the shape of
+    /// its object, which is no prototype: such an object has a shape of its own that no row names.
+    ///
+    /// [`Graph::keeps`](super::Graph::keeps) says more: which fields and which shapes.
     pub const fn writes(&self) -> Mem {
         match self {
             Op::StoreElement { .. } => Mem::ELEMENT
                 .union(Mem::KIND)
                 .union(Mem::STORE)
-                .union(Mem::SHAPE),
+                .union(Mem::SHAPE)
+                .union(Mem::CHAIN),
+            Op::StoreField { .. } | Op::StoreCases { .. } => Mem::FIELD,
+            Op::AddField { .. } => Mem::FIELD.union(Mem::SHAPE),
             Op::Step { .. } | Op::StepBranch { .. } | Op::CallAny | Op::LeaveT0 => Mem::ALL,
             _ => Mem::NONE,
         }
@@ -934,6 +1090,9 @@ impl Op {
                 | Op::CheckNotHole
                 | Op::CheckShape { .. }
                 | Op::CheckArray { .. }
+                | Op::CheckShapes(_)
+                | Op::CheckString
+                | Op::CheckTag(_)
                 | Op::Int32ToFloat64
                 | Op::BoxInt32
                 | Op::BoxFloat64
@@ -952,6 +1111,7 @@ impl Op {
             Op::Phi => "Phi",
             Op::SlotLoad(_) => "SlotLoad",
             Op::FrameWord(_) => "FrameWord",
+            Op::Realm(_) => "Realm",
             Op::CheckInt32 => "CheckInt32",
             Op::CheckNumber => "CheckNumber",
             Op::CheckBool => "CheckBool",
@@ -960,6 +1120,11 @@ impl Op {
             Op::TruncateFloat64 => "TruncateFloat64",
             Op::CheckShape { .. } => "CheckShape",
             Op::CheckArray { .. } => "CheckArray",
+            Op::CheckShapes(_) => "CheckShapes",
+            Op::CheckValid { .. } => "CheckValid",
+            Op::CheckString => "CheckString",
+            Op::CheckTag(true) => "CheckIsNumber",
+            Op::CheckTag(false) => "CheckNoNumber",
             Op::Int32(_) => "Int32",
             Op::Float64(_) => "Float64",
             Op::Float64Neg => "Float64Neg",
@@ -982,6 +1147,11 @@ impl Op {
             Op::LoadElement { .. } => "LoadElement",
             Op::StoreElement { .. } => "StoreElement",
             Op::LoadContextSlot { .. } => "LoadContextSlot",
+            Op::StringLength => "StringLength",
+            Op::LoadCases(_) => "LoadCases",
+            Op::StoreField { .. } => "StoreField",
+            Op::StoreCases { .. } => "StoreCases",
+            Op::AddField { .. } => "AddField",
             Op::Step { .. } => "Step",
             Op::StepBranch { .. } => "StepBranch",
             Op::CallAny => "CallAny",
@@ -1013,6 +1183,22 @@ impl fmt::Display for OpText {
             Op::ConstFloat64(b) => write!(f, "{name}({:?})", f64::from_bits(b)),
             Op::UnitConst(i) => write!(f, "{name}(k{i})"),
             Op::FrameWord(w) => write!(f, "{name}({w:?})"),
+            Op::Realm(c) => write!(f, "{name}({c:?})"),
+            Op::CheckShapes(ids) => write!(f, "{name}({ids})"),
+            Op::CheckValid { cell, holder } if cell == holder => write!(f, "{name}(h{cell})"),
+            Op::CheckValid { cell, holder } => write!(f, "{name}(h{cell}, h{holder})"),
+            Op::LoadCases(cases) => write!(f, "{name}({cases})"),
+            Op::StoreField { at, barrier } => {
+                write!(f, "{name}({at}{})", if barrier { ", barrier" } else { "" })
+            }
+            Op::StoreCases { cases, barrier } => {
+                write!(
+                    f,
+                    "{name}({cases}{})",
+                    if barrier { ", barrier" } else { "" }
+                )
+            }
+            Op::AddField { from, to, at, .. } => write!(f, "{name}({from} -> {to}, {at})"),
             Op::CheckShape {
                 cell,
                 shapes,

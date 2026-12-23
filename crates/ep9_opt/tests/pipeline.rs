@@ -19,8 +19,9 @@ mod common;
 use std::collections::BTreeMap;
 use std::time::Instant;
 
-use common::check::trained;
+use common::check::{Trained, trained, trained_live};
 use common::functions::{GOLDEN, KERNELS};
+use common::props::{PROP_KERNELS, PROPS};
 use common::random::{Rng, mix};
 use common::*;
 use ep9_masm::Arch;
@@ -101,53 +102,72 @@ fn code_or_no_feed(p: Result<Product, Refusal>, name: &dyn Fn() -> String) -> Op
 #[test]
 fn the_golden_functions() {
     let kernels = KERNELS.iter().map(|k| &k.1);
-    let (mut products, mut no_feed) = (0, 0);
+    let mut seen = [0; 2];
     for (src, function, train) in GOLDEN.iter().chain(kernels) {
-        trained(src, *function, train, |t| {
-            let name = || src.to_string();
-            let mut all = |req: &CompileRequest<'_>| {
-                let p = code_or_no_feed(checked(req, &name), &name);
-                *(if p.is_some() {
-                    &mut products
-                } else {
-                    &mut no_feed
-                }) += 1;
-                p
-            };
-            for (arch, control) in TARGETS {
-                let target = |req: &mut CompileRequest<'_>| {
-                    (req.arch, req.control) = (arch, control);
-                };
-                t.with(target, |req| {
-                    let guards = all(req).map_or(0, |p| p.exits);
-                    let cfg = cfg::build(req).expect("blocks");
-                    let off = TestControls::OFF;
-                    let fails = (0..guards).map(|k| TestControls {
-                        fail_guard: Some(k),
-                        ..off
-                    });
-                    let leaves = cfg.insns.iter().map(|x| TestControls {
-                        leave_at: Some(x.offset),
-                        ..off
-                    });
-                    let poison = TestControls {
-                        poison: true,
-                        ..off
-                    };
-                    for tests in fails.chain(leaves).chain([poison]) {
-                        all(&CompileRequest { tests, ..*req });
-                    }
-                    let slots: Vec<u32> = (0..req.slot_kinds.len() as u32).collect();
-                    for exited in slots.chunks(1).chain([&slots[..]]) {
-                        all(&CompileRequest { exited, ..*req });
-                    }
-                });
-            }
-        });
+        trained(src, *function, train, |t| every_way(t, 1, &mut seen));
     }
+    enough(seen);
+}
+
+/// The same for the functions with named properties, by the live ids.
+#[test]
+fn the_property_functions() {
+    let kernels = PROP_KERNELS.iter().map(|&(_, src, train)| (src, train));
+    let mut seen = [0; 2];
+    for (src, train) in PROPS.iter().map(|p| (p.0, p.1)).chain(kernels) {
+        trained_live(src, 1, train, |t| every_way(t, 4, &mut seen));
+    }
+    enough(seen);
+}
+
+fn enough([products, no_feed]: [u32; 2]) {
     eprintln!("{products} products, {no_feed} functions that need the native word");
     assert!(products > 500, "{products}");
     assert_eq!(no_feed > 0, !native_feed());
+}
+
+/// Each guard, and each `stride`th instruction and slot. `seen`: the products, and the functions that need
+/// the native word.
+fn every_way(t: &Trained<'_>, stride: usize, seen: &mut [u32; 2]) {
+    let name = || t.src.to_string();
+    let mut all = |req: &CompileRequest<'_>| {
+        let p = code_or_no_feed(checked(req, &name), &name);
+        seen[usize::from(p.is_none())] += 1;
+        p
+    };
+    for (arch, control) in TARGETS {
+        let target = |req: &mut CompileRequest<'_>| {
+            (req.arch, req.control) = (arch, control);
+        };
+        t.with(target, |req| {
+            let guards = all(req).map_or(0, |p| p.exits);
+            let cfg = cfg::build(req).expect("blocks");
+            let off = TestControls::OFF;
+            let fails = (0..guards).map(|k| TestControls {
+                fail_guard: Some(k),
+                ..off
+            });
+            let leaves = cfg.insns.iter().step_by(stride).map(|x| TestControls {
+                leave_at: Some(x.offset),
+                ..off
+            });
+            let poison = TestControls {
+                poison: true,
+                ..off
+            };
+            let lose_add = TestControls {
+                lose_add: true,
+                ..off
+            };
+            for tests in fails.chain(leaves).chain([poison, lose_add]) {
+                all(&CompileRequest { tests, ..*req });
+            }
+            let slots: Vec<u32> = (0..req.slot_kinds.len() as u32).collect();
+            for exited in slots.chunks(1).step_by(stride).chain([&slots[..]]) {
+                all(&CompileRequest { exited, ..*req });
+            }
+        });
+    }
 }
 
 /// The bytes of code for each instruction of bytecode. The plan allows 100 on aarch64 (section 6 of the
@@ -192,6 +212,63 @@ fn the_size_of_the_code() {
     assert_eq!(insns > 0, native_feed());
 }
 
+/// The loops with named properties, without the live ids (the forms of S1: a load behind the IC cell, and
+/// a step for each store and each global) and with them. The counts are those of the graph: what the
+/// instructions ask for, what is left after `build`, and what is left at the end.
+#[test]
+fn the_property_kernels_in_numbers() {
+    eprintln!(
+        "kernel       insns | steps | a64 N   a64 T   x64 N   x64 T | shapes       chains     loads        | ns for 1 insn"
+    );
+    for &(name, src, train) in PROP_KERNELS {
+        let row = |t: &Trained<'_>, what: &str| {
+            let mut code = [0; 4];
+            let (mut count, mut stats, mut built, mut best) = (0, None, None, u64::MAX);
+            for (k, (arch, control)) in TARGETS.into_iter().enumerate() {
+                let target = |req: &mut CompileRequest<'_>| {
+                    (req.arch, req.control) = (arch, control);
+                };
+                t.with(target, |req| {
+                    let cfg = cfg::build(req).expect("blocks");
+                    count = cfg.insns.len() as u64;
+                    let g = ep9_opt::build::build(req, &cfg).expect("a graph");
+                    built = Some(Stats::of(&g, 0, 0).left);
+                    let name = || src.to_string();
+                    if let Some(p) = code_or_no_feed(checked(req, &name), &name) {
+                        code[k] = p.stats.text;
+                        stats = Some(p.stats);
+                    }
+                    for _ in 0..5 {
+                        if let Ok(p) = compile(req) {
+                            let t = p.stats.times;
+                            best = best.min(t.build + t.pass + t.regalloc + t.lower);
+                        }
+                    }
+                });
+            }
+            let Some(s) = stats else {
+                eprintln!("{name:12} {count:5} | no code without the native word ({what})");
+                return;
+            };
+            let b = built.expect("a graph");
+            let three = |f: fn(&ep9_opt::ir::Asked) -> u32| {
+                format!("{:3} {:3} {:3}", f(&s.asked), f(&b), f(&s.left))
+            };
+            let [a64n, a64t, x64n, x64t] = code;
+            eprintln!(
+                "{name:12} {count:5} | {:5} |{a64n:6} {a64t:7} {x64n:7} {x64t:7} | {} {} {} | {} ({what})",
+                s.steps,
+                three(|c| c.shapes),
+                three(|c| c.chains),
+                three(|c| c.loads),
+                best / count,
+            );
+        };
+        trained(src, 1, train, |t| row(t, "without ids"));
+        trained_live(src, 1, train, |t| row(t, "with ids"));
+    }
+}
+
 fn number(name: &str) -> Option<u64> {
     let text = std::env::var(name).ok()?;
     Some(text.parse().expect("a number"))
@@ -223,6 +300,7 @@ fn random_functions() {
         let f = &made.unit.unit().functions[1];
         let mut rng = Rng(mix(seed ^ 0x5EED));
         let force = !rng.chance(10);
+        let live = !rng.chance(15);
         // One control for each function, on every target.
         let mut tests = TestControls::OFF;
         match rng.below(6) {
@@ -244,6 +322,7 @@ fn random_functions() {
                 force,
                 tests,
                 exited: &made.exited,
+                live: live.then_some(&made.live),
                 ..request(1, f, &made.facts)
             };
             let end = checked(&req, &|| format!("seed {seed}"));

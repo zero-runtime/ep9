@@ -15,7 +15,7 @@
 use core::fmt;
 
 use super::analysis::Analysis;
-use super::{Graph, NodeId, Op, Repr};
+use super::{Get, Graph, NodeId, Op, Repr};
 
 impl fmt::Display for Graph {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -69,6 +69,26 @@ impl fmt::Display for Graph {
                 write!(f, " {}", k.name())?;
             }
             writeln!(f, " {} keys", s.desc.keys.len())?;
+        }
+        for (i, s) in self.ids.iter().enumerate() {
+            write!(f, "i{i}")?;
+            for id in s {
+                write!(f, " {id:#x}")?;
+            }
+            writeln!(f)?;
+        }
+        for (i, list) in self.cases.iter().enumerate() {
+            write!(f, "t{i}")?;
+            for (k, c) in list.iter().enumerate() {
+                let sep = if k > 0 { " |" } else { "" };
+                write!(f, "{sep} {}: ", c.ids)?;
+                match c.get {
+                    Get::Own(at) => write!(f, "{at}")?,
+                    Get::Holder { holder, cell, at } => write!(f, "h{holder}{at} if h{cell}")?,
+                    Get::Missing { cell } => write!(f, "undefined if h{cell}")?,
+                }
+            }
+            writeln!(f)?;
         }
         Ok(())
     }

@@ -5,9 +5,9 @@
 //!  CompileRequest
 //!     │ request::check ──────────────────────────────────────────────> Refusal
 //!     v
-//!  cfg ──> build ──> pass ──────────────────────────> regalloc ──> lower ──> Product
-//!  blocks  Graph     repr hoist dce worth verify sync  Allocation   Mach a64 | x64
-//!  live    guards,   └── front half ────────────────┘ └── back half ────────┘
+//!  cfg ──> build ──> pass ──────────────────────────────> regalloc ──> lower ──> Product
+//!  blocks  Graph     repr hoist gvn dce worth verify sync  Allocation   Mach a64 | x64
+//!  live    guards,   └── front half ────────────────────┘ └── back half ────────┘
 //!  regs    steps
 //! ```
 //!
@@ -19,7 +19,7 @@
 //! | [`mod@cfg`] | blocks and register liveness of the bytecode |
 //! | [`ir`] | the graph, its rules, its text, its meaning (`eval`) |
 //! | [`build`] | bytecode to graph, one file for each op family |
-//! | [`pass`] | `repr`, `hoist`, `dce`, `worth`, `verify`, `sync` |
+//! | [`pass`] | `repr`, `hoist`, `gvn`, `dce`, `worth`, `verify`, `sync` |
 //! | [`regalloc`] | linear scan and its check |
 //! | [`lower`] | graph and allocation to code, the seams, the exits, the deopt bytes |
 //! | [`mach`] | the trait [`mach::Mach`] and its two forms, the register files, the encodings that `ep9_masm` lacks |

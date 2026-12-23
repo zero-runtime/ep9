@@ -16,7 +16,9 @@
 //! | `num.rs` | arithmetic, bit operations, `Inc`, `Dec`, `Negate`, `ToNumber`, `ToNumeric` | the BinaryOp bits are in int32 and number, or the inputs are numbers for certain |
 //! | `cmp.rs` | compares, `TestNull` and its family, `ToBoolean`, the `JumpIf` opcodes, `LogicalNot` | the CompareOp bits, or the type of the input |
 //! | `elem.rs` | `GetKeyedProperty`, `SetKeyedProperty` | index keys, an Array, kinds with a fast form, no miss seen |
-//! | `field.rs` | `GetNamedProperty` and its `Star` form | 1 shape, a field or an array `length` |
+//! | `field.rs` | `GetNamedProperty` and its `Star` form | the `length` of an array; with no live ids: 1 shape, a field |
+//! | `prop.rs` | the named loads, `SetNamedProperty`, `DefineNamedOwnProperty` | with live ids: at most 4 shapes; a field, a prototype field, a missing property, an added field, the `length` of a string |
+//! | `global.rs` | `LdaGlobal`, its form for `typeof`, `StaGlobal` | with live ids: 1 binding |
 //! | `ctx.rs` | the context slot loads, `ThrowReferenceErrorIfHole` | depth at most 2 |
 //! | `call.rs` | the calls of `call_any`, the leaves | - |
 //! | `step.rs` | all others, and every instruction with no typed form | - |
@@ -46,9 +48,11 @@ pub mod elem;
 pub mod env;
 pub mod field;
 pub mod flow;
+pub mod global;
 pub mod learn;
 pub mod memo;
 pub mod num;
+pub mod prop;
 pub mod step;
 
 use ep9_bytecode::{Constant, Instruction, Opcode, Register};
@@ -113,8 +117,10 @@ pub enum Family {
     Cmp,
     /// `elem.rs`.
     Elem,
-    /// `field.rs`.
+    /// `field.rs` and `prop.rs`.
     Field,
+    /// `global.rs`.
+    Global,
     /// `ctx.rs`.
     Ctx,
     /// `call.rs`.
@@ -194,7 +200,11 @@ pub const fn family(op: Opcode) -> Family {
         | O::JumpIfToBooleanTrue
         | O::JumpIfToBooleanFalse => Family::Cmp,
         O::GetKeyedProperty | O::SetKeyedProperty => Family::Elem,
-        O::GetNamedProperty | O::GetNamedPropertyStar => Family::Field,
+        O::GetNamedProperty
+        | O::GetNamedPropertyStar
+        | O::SetNamedProperty
+        | O::DefineNamedOwnProperty => Family::Field,
+        O::LdaGlobal | O::LdaGlobalInsideTypeof | O::StaGlobal => Family::Global,
         O::LdaContextSlot
         | O::LdaImmutableContextSlot
         | O::LdaCurrentContextSlot
@@ -295,25 +305,28 @@ impl<'a> Builder<'a> {
 
     /// A node with no guard: the one that is there, or a new one.
     pub fn op(&mut self, op: Op, ins: &[NodeId]) -> NodeId {
-        if let Some(n) = self.memo.find(op, ins) {
+        if let Some(n) = self.memo.find(&self.g, op, ins) {
             return n;
         }
         let bc = self.bc();
         let n = self.g.push(self.block, bc, op, ins);
-        self.memo.add(op, ins, n);
+        // Rule R4 of `memo.rs`.
+        if !matches!(op, Op::FrameWord(_) | Op::UnitConst(_)) {
+            self.memo.add(&self.g, op, ins, n);
+        }
         n
     }
 
     /// A check that leaves with the state before the instruction: the one that is there, or a new
     /// one.
     pub fn check(&mut self, op: Op, ins: &[NodeId], guard: Guard) -> Result<NodeId, Refusal> {
-        if let Some(n) = self.memo.find(op, ins) {
+        if let Some(n) = self.memo.find(&self.g, op, ins) {
             return Ok(n);
         }
         let state = self.state()?;
         let bc = self.bc();
         let n = self.g.push_guard(self.block, bc, op, ins, state, guard);
-        self.memo.add(op, ins, n);
+        self.memo.add(&self.g, op, ins, n);
         Ok(n)
     }
 
@@ -351,7 +364,9 @@ impl<'a> Builder<'a> {
         if self.g.node(form).repr != Repr::Tagged {
             return form;
         }
-        elem::checked_array(&self.memo, v, false).unwrap_or(form)
+        elem::checked_array(&self.g, &self.memo, v, false)
+            .or_else(|| self.memo.object(&self.g, v))
+            .unwrap_or(form)
     }
 
     /// `v` as a Value.
@@ -487,6 +502,7 @@ impl Builder<'_> {
                 Family::Cmp => cmp::build(self)?,
                 Family::Elem => elem::build(self)?,
                 Family::Field => field::build(self)?,
+                Family::Global => global::build(self)?,
                 Family::Ctx => ctx::build(self)?,
                 Family::Control => self.control()?,
                 Family::Call | Family::Step => Done::Generic,

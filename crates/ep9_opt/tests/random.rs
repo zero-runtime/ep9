@@ -13,8 +13,8 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use common::check::trained;
-use common::programs::{FUNCTION, MORE, TRAIN, source};
+use common::check::{Trained, trained, trained_live};
+use common::programs::{FUNCTION, MORE, MORE_OBJECTS, TRAIN, objects, source, train_objects};
 use ep9_opt::ir::Op;
 
 /// A number of the environment.
@@ -23,8 +23,8 @@ fn number(name: &str) -> Option<u64> {
     Some(text.parse().expect("a number"))
 }
 
-#[test]
-fn random_programs() {
+/// Runs `one` for each seed that there is time for: it gives the numbers of typed nodes and of steps.
+fn all(what: &str, mut one: impl FnMut(u64) -> [u32; 2]) {
     let start = Instant::now();
     let seconds = number("EP9_OPT_TIME");
     let time = Duration::from_secs(seconds.unwrap_or(30));
@@ -34,28 +34,55 @@ fn random_programs() {
         None => 200,
     };
     let first = number("EP9_OPT_SEED").unwrap_or(1);
-    let (mut done, mut typed, mut generic, mut calls) = (0u64, 0, 0, 0);
+    let (mut done, mut typed, mut generic) = (0u64, 0u64, 0u64);
     for seed in first.. {
         if start.elapsed() > time || done == count {
             break;
         }
+        let [t, s] = one(seed);
+        typed += u64::from(t);
+        generic += u64::from(s);
+        done += 1;
+    }
+    eprintln!("{done} {what} from seed {first}, {typed} typed nodes, {generic} steps");
+    // The programs are no test of the typed forms if most of them are steps.
+    assert!(typed > 4 * generic, "{done} {what}");
+}
+
+/// The typed nodes and the steps of the graph.
+fn nodes(t: &Trained<'_>) -> [u32; 2] {
+    let (g, _) = t.graph();
+    let mut out = [0; 2];
+    for n in g.order() {
+        match g.node(n).op {
+            Op::Step { .. } | Op::StepBranch { .. } | Op::LeaveT0 => out[1] += 1,
+            Op::CallAny => {}
+            _ => out[0] += 1,
+        }
+    }
+    out
+}
+
+#[test]
+fn random_programs() {
+    all("programs", |seed| {
         trained(&source(seed), FUNCTION, TRAIN, |t| {
             t.sample(TRAIN, 11);
             t.sample(MORE, 13);
-            let (g, _) = t.graph();
-            for n in g.order() {
-                match g.node(n).op {
-                    Op::Step { .. } | Op::StepBranch { .. } | Op::LeaveT0 => generic += 1,
-                    Op::CallAny => calls += 1,
-                    _ => typed += 1,
-                }
-            }
-        });
-        done += 1;
-    }
-    eprintln!(
-        "{done} programs from seed {first}, {typed} typed nodes, {generic} steps, {calls} calls"
-    );
-    // The programs are no test of the typed forms if most of them are steps.
-    assert!(typed > 4 * generic, "{done} programs");
+            nodes(t)
+        })
+    });
+}
+
+/// Programs with named properties and globals, by the live ids.
+#[test]
+fn random_objects() {
+    all("programs with objects", |seed| {
+        let train = train_objects(seed);
+        trained_live(&objects(seed), FUNCTION, train, |t| {
+            t.sample(train, 11);
+            t.sample(MORE_OBJECTS, 13);
+            nodes(t)
+        })
+    });
 }

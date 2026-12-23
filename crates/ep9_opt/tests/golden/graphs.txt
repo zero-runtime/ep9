@@ -449,9 +449,9 @@ f0 @1 acc v2, a0 v1
 function 1: 1 parameters, 1 registers
 b0 @0
   v1 = Param(a0) : tagged any unknown
-  v3 = CheckShape(c0, s0, 0xc1) v1 : tagged receiver runtime ; f0 slot 0
+  v3 = CheckShape(c0, s0, 0x181) v1 : tagged receiver runtime ; f0 slot 0
   v4 = LoadField(+24) v3 : tagged top unknown
-  v5 = CheckShape(c1, s1, 0x82) v1 : tagged receiver runtime ; f1 slot 1
+  v5 = CheckShape(c1, s1, 0x102) v1 : tagged receiver runtime ; f1 slot 1
   v6 = LoadSlotsField(+16) v5 : tagged top unknown
   v7 = CheckInt32 v4 : int32 int32 runtime ; f2 slot 2
   v8 = CheckInt32 v6 : int32 int32 runtime ; f2 slot 2
@@ -474,7 +474,7 @@ b0 @0 -> b1
   v2 = Param(a1) : tagged any unknown
   v26 = ConstInt32(0) : int32 int32 proven
   v9 = CheckInt32 v2 : int32 int32 runtime ; f6 slot 0
-  v12 = CheckShape(c0, s0, 0xc1) v1 : tagged receiver runtime ; f6 slot 1
+  v12 = CheckShape(c0, s0, 0x181) v1 : tagged receiver runtime ; f6 slot 1
   v13 = LoadField(+24) v12 : tagged top unknown
   v15 = CheckInt32 v13 : int32 int32 runtime ; f6 slot 2
   Jump

@@ -72,6 +72,8 @@ fn a64() -> Vec<(&'static str, Vec<u8>)> {
         ("fcvtzs x0, d1", fcvtzs_x(g(0), d(1))),
         ("fcvtzs x16, d31", fcvtzs_x(g(16), d(31))),
         ("sxtw x0, w1", sxtw(g(0), g(1))),
+        ("ldr x0, #0", ldr_literal(g(0))),
+        ("ldr x17, #0", ldr_literal(g(17))),
     ];
     cases
         .into_iter()
@@ -431,6 +433,7 @@ fn every_operand_a64() {
         put(format!("negs w{a}, w{b}"), negs_w(ga, gb));
         put(format!("mov w{a}, w{b}"), mov_w(ga, gb));
         put(format!("sxtw x{a}, w{b}"), sxtw(ga, gb));
+        put(format!("ldr x{a}, #0"), ldr_literal(ga));
         put(format!("fcvtzs x{a}, d{b}"), fcvtzs_x(ga, d(b)));
         // The base: x0 to x30, and sp in the place of x18.
         let (base, n) = if b == 18 {

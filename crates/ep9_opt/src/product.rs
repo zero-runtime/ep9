@@ -4,7 +4,7 @@
 //! ```text
 //!  Product
 //!    desc    one instruction stream with relocations ──> finalize_jit
-//!    deopt   the H29 bytes: one exit record for each guard ──> the side table of the isolate
+//!    deopt   the H29 bytes: one exit record for each guard and for each added field ──> the side table of the isolate
 //!    unwind  the rows of the native record and of the spill area ──> DWARF CFI or Win64 codes
 //!    osr     (bytecode offset, text offset): empty before step S5
 //! ```
@@ -12,14 +12,17 @@
 //! | Rule | Text |
 //! |---|---|
 //! | R1 | The same request gives the same product, but for the times in [`Stats`] |
-//! | R2 | `exits` is the number of guards. Record k of `deopt` is guard k of the graph, sorted by the text offset of its stub: the stubs are in guard order |
+//! | R2 | `exits` is the number of guards. Record k of `deopt` is guard k of the graph, sorted by the text offset of its stub: the stubs are in guard order. The records below them are those of the added fields that need one |
 
 use ep9_masm::CodeDesc;
+
+use crate::ir::Asked;
 
 /// The code of one function.
 #[derive(Clone, Debug)]
 pub struct Product {
-    /// The stream. Its relocations are `Local`, `Runtime` and `IcCell`.
+    /// The stream. Its relocations are `Local`, `Runtime`, `IcCell` and, with live ids, `HeapConst`: index k
+    /// is the cell k of [`LiveIds::holders`](crate::request::LiveIds::holders).
     pub desc: CodeDesc,
     /// The deopt table in the H29 byte form.
     pub deopt: Vec<u8>,
@@ -52,6 +55,10 @@ pub struct Stats {
     pub calls: u32,
     /// Places where T0 takes over.
     pub leaves: u32,
+    /// What the property instructions ask for (`build`).
+    pub asked: Asked,
+    /// What of it is in the code.
+    pub left: Asked,
     /// Loops.
     pub loops: u32,
     /// Bytes of text.
@@ -81,6 +88,7 @@ impl Stats {
             bytecode: bytecode as u32,
             blocks: g.blocks.len() as u32,
             loops: loops as u32,
+            asked: g.asked,
             ..Stats::default()
         };
         for n in g.order() {
@@ -91,6 +99,15 @@ impl Stats {
                 Op::Step { .. } | Op::StepBranch { .. } => s.steps += 1,
                 Op::CallAny => s.calls += 1,
                 Op::LeaveT0 => s.leaves += 1,
+                Op::CheckShape { .. } | Op::CheckShapes(_) | Op::StoreCases { .. } => {
+                    s.left.shapes += 1;
+                }
+                Op::LoadCases(_) => {
+                    s.left.shapes += 1;
+                    s.left.loads += 1;
+                }
+                Op::CheckValid { .. } => s.left.chains += 1,
+                Op::LoadField { .. } | Op::LoadSlotsField { .. } => s.left.loads += 1,
                 _ => {}
             }
         }

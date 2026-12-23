@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use ep9_bytecode::*;
 use ep9_facts::*;
+use ep9_opt::request::{LiveAccess, LiveCase, LiveHolder, LiveIds};
 
 use super::no_facts;
 use super::random::Rng;
@@ -25,7 +26,7 @@ const SLOTS: u32 = 8;
 const SCOPES: u32 = 4;
 
 /// Opcodes that the builder has a typed form for: they come more often.
-const COMMON: [Opcode; 47] = {
+const COMMON: [Opcode; 57] = {
     use Opcode as O;
     [
         O::LdaZero,
@@ -75,6 +76,16 @@ const COMMON: [Opcode; 47] = {
         O::LdaContextSlot,
         O::LdaCurrentContextSlot,
         O::ThrowReferenceErrorIfHole,
+        O::GetNamedProperty,
+        O::GetNamedProperty,
+        O::GetNamedProperty,
+        O::SetNamedProperty,
+        O::SetNamedProperty,
+        O::SetNamedProperty,
+        O::DefineNamedOwnProperty,
+        O::LdaGlobal,
+        O::LdaGlobal,
+        O::StaGlobal,
     ]
 };
 
@@ -99,6 +110,8 @@ const JUMPS: [Opcode; 11] = {
 pub struct Made {
     pub unit: VerifiedUnit,
     pub facts: FactSnapshot,
+    /// The live ids: 4 in 5 rows agree with the fact.
+    pub live: LiveIds,
     /// The slots with exits.
     pub exited: Vec<u32>,
     /// The accumulator has a value at each read.
@@ -169,6 +182,7 @@ pub fn function(seed: u64) -> Made {
     let unit = unit.finish().expect("a unit that the verifier takes");
 
     let mut facts = no_facts();
+    let mut live = LiveIds::default();
     let mut exited = Vec::new();
     for (slot, kind) in slots.into_iter().enumerate() {
         let slot = slot as u32;
@@ -186,13 +200,97 @@ pub fn function(seed: u64) -> Made {
             flags,
             confidence: 0,
         };
+        rows(&mut rng, slot, &fact, &mut live);
         facts.insert_with(1, slot, fact, meta).expect("a good fact");
     }
     Made {
         unit,
         facts,
+        live,
         exited,
         sane,
+    }
+}
+
+/// The rows of the slot.
+fn rows(rng: &mut Rng, slot: u32, fact: &SlotFacts, live: &mut LiveIds) {
+    let cell = |rng: &mut Rng, live: &mut LiveIds, case| {
+        // Some sites have a holder and a validity cell in common.
+        if !live.holders.is_empty() && rng.chance(50) {
+            return rng.below(live.holders.len()) as u32;
+        }
+        let cell = 0x5000 + 16 * live.holders.len() as u64;
+        live.holders.push(LiveHolder { slot, case, cell });
+        live.holders.len() as u32 - 1
+    };
+    let id = |rng: &mut Rng| 0x3_0000 + 64 * rng.below(5) as u32;
+    let handler = |rng: &mut Rng, field: u32, kinds: usize| {
+        let (inside, k) = (field < 4, rng.below(kinds) as i32);
+        let kind = [1, 9, 11, 13][k as usize] + i32::from(!inside);
+        let offset = 24 + 8 * if inside { field } else { field - 4 };
+        super::V.int32(kind | (offset as i32) << 4)
+    };
+    let row = |rng: &mut Rng, case, handler, access| LiveCase {
+        slot,
+        case,
+        shape_id: id(rng),
+        handler,
+        access,
+    };
+    let (facts, kinds) = match fact {
+        SlotFacts::LoadNamed(f) => (f, 1),
+        SlotFacts::StoreNamed(f) | SlotFacts::DefineNamedOwn(f) => (f, 4),
+        SlotFacts::LoadGlobal(_)
+        | SlotFacts::LoadGlobalInsideTypeof(_)
+        | SlotFacts::StoreGlobal(_) => {
+            let access = if rng.chance(50) {
+                LiveAccess::Lexical
+            } else {
+                LiveAccess::Global { lexical: id(rng) }
+            };
+            let h = handler(rng, 5, 1);
+            for _ in 0..rng.pick(&[1, 1, 1, 1, 0, 2]) {
+                live.cases.push(row(rng, 0, h, access));
+            }
+            return;
+        }
+        _ => return,
+    };
+    if facts.cases.is_empty() && rng.chance(70) {
+        let zero = super::V.int32(0);
+        live.cases.push(row(rng, 0, zero, LiveAccess::StringLength));
+        return;
+    }
+    for (i, case) in facts.cases.iter().enumerate() {
+        for _ in 0..rng.pick(&[1, 1, 1, 1, 1, 2, 0]) {
+            let good = rng.chance(95);
+            let i = i as u32;
+            let capacity = |s: &ShapeDesc| u32::from(s.capacity);
+            let field =
+                |place: u32, capacity: u32| if place < capacity { place } else { 4 + place };
+            let (at, access) = match &case.access {
+                Access::OwnField { field: k } if good => (
+                    field(u32::from(*k), capacity(&case.receiver)),
+                    LiveAccess::Own,
+                ),
+                Access::ProtoField { field: k, .. } if good => {
+                    let (holder, valid) = (cell(rng, live, i), cell(rng, live, i));
+                    (u32::from(*k), LiveAccess::Proto { holder, valid })
+                }
+                Access::Missing { .. } if good => {
+                    let valid = cell(rng, live, i);
+                    (0, LiveAccess::Missing { valid })
+                }
+                Access::AddField { to, field: k } if good => {
+                    let valid = rng.chance(70).then(|| cell(rng, live, i));
+                    let at = field(u32::from(*k), capacity(to));
+                    (at, LiveAccess::Add { to: id(rng), valid })
+                }
+                _ => (rng.below(8) as u32, LiveAccess::Own),
+            };
+            let handler = handler(rng, at, kinds);
+            live.cases.push(row(rng, i, handler, access));
+        }
     }
 }
 
@@ -576,7 +674,14 @@ fn fact(rng: &mut Rng, kind: FeedbackSlotKind) -> Option<SlotFacts> {
             let state = rng.pick(&[IcState::Monomorphic, IcState::Uninitialized]);
             SlotFacts::StoreKeyed(keyed(rng, state))
         }
-        FeedbackSlotKind::LoadNamed => SlotFacts::LoadNamed(named(rng)),
+        FeedbackSlotKind::LoadNamed => SlotFacts::LoadNamed(named(rng, false)),
+        FeedbackSlotKind::StoreNamed => SlotFacts::StoreNamed(named(rng, true)),
+        FeedbackSlotKind::DefineNamedOwn => SlotFacts::DefineNamedOwn(named(rng, true)),
+        FeedbackSlotKind::LoadGlobal => SlotFacts::LoadGlobal(GlobalFacts::default()),
+        FeedbackSlotKind::LoadGlobalInsideTypeof => {
+            SlotFacts::LoadGlobalInsideTypeof(GlobalFacts::default())
+        }
+        FeedbackSlotKind::StoreGlobal => SlotFacts::StoreGlobal(GlobalFacts::default()),
         _ => return None,
     })
 }
@@ -601,10 +706,10 @@ fn keyed(rng: &mut Rng, state: IcState) -> KeyedFacts {
     facts
 }
 
-fn named(rng: &mut Rng) -> PropertyFacts {
+fn named(rng: &mut Rng, store: bool) -> PropertyFacts {
     let count = rng.pick(&[1, 1, 1, 1, 2, 0]);
     let cases = (0..count).map(|i| {
-        let array = rng.chance(25);
+        let array = !store && rng.chance(25);
         let keys = 1 + rng.below(6) as u16;
         let kind = if array {
             ObjectKind::Array
@@ -613,31 +718,41 @@ fn named(rng: &mut Rng) -> PropertyFacts {
         } else {
             ObjectKind::Function
         };
-        PropertyCase {
-            receiver: Arc::new(ShapeDesc {
+        let adds = store && count == 1 && rng.chance(40);
+        let elements = rng.pick(&[
+            Some(ElementsKind::PackedInt32),
+            Some(ElementsKind::HoleyDouble),
+            Some(ElementsKind::Dictionary),
+            None,
+        ]);
+        let capacity = i + rng.below(5) as u16;
+        let any = FieldHint {
+            rep: FieldRep::Any,
+            constant: false,
+        };
+        let shape = |keys: u16| {
+            let name = |k| KeyRef::String(UnitString::new(&format!("k{k}")));
+            Arc::new(ShapeDesc {
                 proto: ProtoRef::Unknown,
                 kind,
-                elements: rng.pick(&[
-                    Some(ElementsKind::PackedInt32),
-                    Some(ElementsKind::HoleyDouble),
-                    Some(ElementsKind::Dictionary),
-                    None,
-                ]),
+                elements,
                 flags: ShapeFlags::EXTENSIBLE,
-                capacity: i + rng.below(5) as u16,
-                keys: (0..keys)
-                    .map(|k| {
-                        (
-                            KeyRef::String(UnitString::new(&format!("k{k}"))),
-                            PropAttrs::WRITABLE,
-                        )
-                    })
-                    .collect(),
-                fields: vec![FieldHint::default(); usize::from(keys)],
-            }),
+                capacity,
+                keys: (0..keys).map(|k| (name(k), PropAttrs::WRITABLE)).collect(),
+                // Each kind of handler agrees with it (rule L7 of `build/prop.rs`).
+                fields: vec![any; usize::from(keys)],
+            })
+        };
+        PropertyCase {
+            receiver: shape(keys),
             access: match rng.below(10) {
                 _ if array => Access::ArrayLength,
+                _ if adds => Access::AddField {
+                    to: shape(keys + 1),
+                    field: keys,
+                },
                 0 => Access::Missing { depth: 1 },
+                1 if !store => Access::ProtoField { depth: 1, field: 2 },
                 _ => Access::OwnField {
                     field: rng.below(usize::from(keys)) as u16,
                 },
@@ -645,6 +760,8 @@ fn named(rng: &mut Rng) -> PropertyFacts {
         }
     });
     let mut cases: Vec<PropertyCase> = cases.collect();
+    // The snapshot sorts them, and a row has the index in the sorted list.
+    cases.sort();
     cases.dedup_by(|a, b| a.receiver == b.receiver);
     PropertyFacts {
         state: match cases.len() {

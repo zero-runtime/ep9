@@ -8,21 +8,24 @@
 //!    guard exit, leave, throw ──> the bytecode loop goes on from the state
 //! ```
 //!
-//! It has numbers, strings, plain objects, arrays, contexts and five native functions. What it does
-//! not have is a panic, so a test cannot pass by a hole in it.
+//! It has numbers, strings, plain objects (`object.rs`), arrays, contexts, a global object, the record of
+//! the scripts, two prototypes and some native functions. What it does not have is a panic, so a test
+//! cannot pass by a hole in it.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use ep9_bytecode::{
-    Constant, FeedbackSlotKind, Function, Opcode, Register, UnitString, VerifiedUnit, decode_at,
+    Constant, FeedbackSlotKind, Function, Oddball, Opcode, Register, UnitString, VerifiedUnit,
+    decode_at,
 };
 use ep9_facts::*;
 use ep9_opt::ir::eval::{
     Args, ArrayInfo, End, Host, Options, POISON, Slots, Stored, T0 as Did, run,
 };
-use ep9_opt::ir::{FrameWord, Graph};
+use ep9_opt::ir::{FieldAt, FrameWord, Graph, RealmCell};
+use ep9_opt::request::LiveIds;
 
+use super::object::{Hold, How, Live, Object, Shape, Site, Tables};
 use super::{LAYOUT, V, no_facts};
 
 /// The native functions, by the name of their global.
@@ -39,14 +42,39 @@ pub enum Native {
     Grow,
     /// `bump()`: adds 1 to slot 0 of the current context.
     Bump,
+    /// `poke()`: adds 1 to the field `k` of the first prototype. No shape changes.
+    Poke,
+    /// `extend()`: a new field in the first prototype.
+    Extend,
+    /// `setter()`: the first prototype gets an accessor `w`.
+    Setter,
+    /// `drop(o)`: takes the first property away; the object is a dictionary then.
+    Drop,
+    /// `freeze(o)`: no new property, and no store.
+    Freeze,
+    /// `reproto(o)`: the other prototype.
+    Reproto,
+    /// `hide()`: the scripts get a binding `gx`, which hides the global property.
+    Hide,
+    /// `shadow()`: the first prototype gets the fields `n`, which the second one has, and `none`, which no
+    /// object has.
+    Shadow,
 }
 
-const NATIVES: [(&str, Native); 5] = [
+const NATIVES: [(&str, Native); 13] = [
     ("id", Native::Id),
     ("boom", Native::Boom),
     ("spoil", Native::Spoil),
     ("grow", Native::Grow),
     ("bump", Native::Bump),
+    ("poke", Native::Poke),
+    ("extend", Native::Extend),
+    ("setter", Native::Setter),
+    ("drop", Native::Drop),
+    ("freeze", Native::Freeze),
+    ("reproto", Native::Reproto),
+    ("hide", Native::Hide),
+    ("shadow", Native::Shadow),
 ];
 
 /// A cell.
@@ -61,8 +89,8 @@ pub enum Cell {
         /// The elements; `None` is a hole.
         items: Vec<Option<u64>>,
     },
-    /// A plain object with 2 fields in the object, the others in the SLOTS cell.
-    Object(Vec<(String, u64)>),
+    /// A plain object.
+    Object(Object),
     /// A context.
     Context {
         /// The context around it; 0 for none.
@@ -84,17 +112,7 @@ pub const CAPACITY: u16 = 2;
 struct Seen {
     binary: u8,
     compare: u16,
-    shapes: Vec<(Shape, Access)>,
     keyed: KeyedFacts,
-}
-
-/// The shape of an object: an array, or the keys.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Shape {
-    /// An array of this kind.
-    Array(ElementsKind),
-    /// A plain object with these keys.
-    Keys(Vec<String>),
 }
 
 /// How a run ended.
@@ -125,7 +143,13 @@ pub struct T0<'a> {
     /// The current context.
     pub context: u64,
     seen: BTreeMap<u32, Seen>,
-    /// The calls of `id`.
+    /// The shapes, the validity cells and the rows of the property sites.
+    pub tables: Tables,
+    /// The first prototype, whose prototype is the second one; the global object; the record.
+    pub protos: [u64; 2],
+    pub global: u64,
+    pub record: u64,
+    /// The calls of `id` and of the accessors.
     pub log: Vec<String>,
     /// The exception that ended the frame.
     pub thrown: Option<u64>,
@@ -139,7 +163,8 @@ const STEPS: u32 = 200_000;
 
 impl<'a> T0<'a> {
     /// Function `function` of `unit`, with two contexts around it: slot 0 of the inner one is 10, and
-    /// of the outer one 20; the slots 1 are the hole.
+    /// of the outer one 20; the slots 1 are the hole. The cells that every world has come first, so they
+    /// have one Value in all worlds.
     pub fn new(unit: &'a VerifiedUnit, function: u32) -> T0<'a> {
         let mut t = T0 {
             unit,
@@ -148,6 +173,10 @@ impl<'a> T0<'a> {
             heap: Vec::new(),
             context: 0,
             seen: BTreeMap::new(),
+            tables: Tables::default(),
+            protos: [0; 2],
+            global: 0,
+            record: 0,
             log: Vec::new(),
             thrown: None,
             steps: 0,
@@ -167,6 +196,31 @@ impl<'a> T0<'a> {
             });
         }
         t.context = context;
+        let s = t.text("far");
+        let own = |proto: u64, fields: &[(&str, u64)]| {
+            Cell::Object(Object {
+                own: true,
+                ..Object::new(proto, fields)
+            })
+        };
+        let id = T0::native("id").expect("id");
+        let far = t.add(own(
+            V.null,
+            &[("deep", s), ("n", V.number(2.5)), ("far", id)],
+        ));
+        let near = [("k", V.int32(5)), ("m", id), ("p", V.int32(9))];
+        let near = t.add(own(far, &near));
+        t.protos = [near, far];
+        let mut fields: Vec<(&str, u64)> = vec![("gx", V.int32(3)), ("gy", V.number(1.5))];
+        let native = |n: &(&'static str, Native)| (n.0, T0::native(n.0).expect("a function"));
+        fields.extend(NATIVES.iter().map(native));
+        fields.extend([
+            ("undefined", V.undefined),
+            ("NaN", V.number(f64::NAN)),
+            ("Infinity", V.number(f64::INFINITY)),
+        ]);
+        t.global = t.add(own(V.null, &fields));
+        t.record = t.add(own(V.null, &[("lx", V.int32(4)), ("later", V.hole)]));
         t
     }
 
@@ -178,10 +232,14 @@ impl<'a> T0<'a> {
 
     /// The same function with what its sites saw, in a new world.
     pub fn fresh(&self) -> T0<'a> {
-        T0 {
+        let mut t = T0 {
             seen: self.seen.clone(),
+            tables: self.tables.clone(),
             ..T0::new(self.unit, self.function)
-        }
+        };
+        // The world of the training may have had other prototypes.
+        t.settle();
+        t
     }
 
     /// A new cell.
@@ -213,10 +271,13 @@ impl<'a> T0<'a> {
         })
     }
 
-    /// An object with these fields.
-    pub fn object(&mut self, fields: &[(&str, u64)]) -> u64 {
-        let fields = fields.iter().map(|&(k, v)| (k.to_string(), v)).collect();
-        self.add(Cell::Object(fields))
+    /// An object with these fields and this prototype.
+    pub fn object(&mut self, proto: u64, fields: &[(&str, u64)]) -> u64 {
+        let v = self.add(Cell::Object(Object::new(proto, &[])));
+        for &(name, value) in fields {
+            self.append(v, name, value);
+        }
+        v
     }
 
     /// A string.
@@ -232,7 +293,7 @@ impl<'a> T0<'a> {
         self.heap.get((v.checked_sub(0x1010)? / 16) as usize)
     }
 
-    fn cell_mut(&mut self, v: u64) -> Option<&mut Cell> {
+    pub fn cell_mut(&mut self, v: u64) -> Option<&mut Cell> {
         self.cell(v)?;
         self.heap.get_mut(((v - 0x1010) / 16) as usize)
     }
@@ -270,11 +331,29 @@ impl<'a> T0<'a> {
                         .join(" ")
                 )
             }
-            Some(Cell::Object(f)) => {
-                let f: Vec<_> = f
-                    .iter()
-                    .map(|(k, v)| format!("{k}: {}", self.show(*v)))
-                    .collect();
+            Some(Cell::Object(o)) => {
+                // A prototype is shown by its cell: it is in no field.
+                let proto = self.protos.iter().position(|&p| p == o.proto);
+                let mut f: Vec<_> = proto.map(|i| format!("[{i}]")).into_iter().collect();
+                f.extend(o.closed.then(|| "closed".to_string()));
+                f.extend(o.dictionary.then(|| "dictionary".to_string()));
+                for (k, &v) in o.keys.iter().zip(&o.values) {
+                    let how = if k.how == How::Data {
+                        String::new()
+                    } else {
+                        format!(" ({:?})", k.how)
+                    };
+                    let v = match self.object_at(v) {
+                        // Its number among the objects: a repeated instruction can make one more string.
+                        Some(_) => {
+                            let before = &self.heap[..((v - 0x1010) / 16) as usize];
+                            let objects = before.iter().filter(|c| matches!(c, Cell::Object(_)));
+                            format!("object {}", objects.count())
+                        }
+                        None => self.show(v),
+                    };
+                    f.push(format!("{}{how}: {v}", k.name));
+                }
                 format!("{{{}}}", f.join(", "))
             }
             Some(Cell::Array { kind, items, .. }) => {
@@ -295,9 +374,20 @@ impl<'a> T0<'a> {
             .collect()
     }
 
-    /// The facts of the runs up to now, as the exporter of the VM makes them.
-    pub fn facts(&self) -> FactSnapshot {
+    /// The facts of the runs up to now, as the exporter of the VM makes them, with the live ids and
+    /// their cells.
+    pub fn facts(&self) -> (FactSnapshot, LiveIds, Vec<Hold>) {
         let mut facts = no_facts();
+        let Live {
+            facts: named,
+            ids,
+            holds,
+        } = self.live();
+        for (slot, fact) in named {
+            facts
+                .insert(self.function, slot, fact)
+                .expect("a good fact");
+        }
         for (slot, kind) in self.f.feedback_slots.iter().enumerate() {
             let slot = slot as u32;
             let seen = self.seen.get(&slot).cloned().unwrap_or_default();
@@ -308,24 +398,6 @@ impl<'a> T0<'a> {
                 FeedbackSlotKind::CompareOp => SlotFacts::CompareOp(
                     CompareHint::from_bits_truncate(seen.compare) | CompareHint::INT32,
                 ),
-                FeedbackSlotKind::LoadNamed => SlotFacts::LoadNamed(PropertyFacts {
-                    state: match seen.shapes.len() {
-                        0 => IcState::Uninitialized,
-                        1 => IcState::Monomorphic,
-                        2..=4 => IcState::Polymorphic,
-                        _ => IcState::Megamorphic,
-                    },
-                    cases: seen
-                        .shapes
-                        .iter()
-                        .take(4)
-                        .map(|(shape, access)| PropertyCase {
-                            receiver: Arc::new(describe(shape)),
-                            access: access.clone(),
-                        })
-                        .collect(),
-                    values: TypeSet::EMPTY,
-                }),
                 FeedbackSlotKind::LoadKeyed => {
                     let mut k = seen.keyed;
                     k.keys |= KeySet::INDEX;
@@ -339,7 +411,7 @@ impl<'a> T0<'a> {
                 .insert(self.function, slot, fact)
                 .expect("a good fact");
         }
-        facts
+        (facts, ids, holds)
     }
 
     /// Runs the function in the bytecode loop.
@@ -573,56 +645,87 @@ impl<'a> T0<'a> {
         self.seen.entry(slot).or_default().compare |= bits.bits();
     }
 
-    /// The shape of the object `v`.
-    pub fn shape_of(&self, v: u64) -> Option<Shape> {
-        match self.cell(v)? {
-            Cell::Array { kind, .. } => Some(Shape::Array(*kind)),
-            Cell::Object(f) => Some(Shape::Keys(f.iter().map(|x| x.0.clone()).collect())),
-            _ => None,
-        }
-    }
-
-    /// The IC entry of a named load: the shapes that the site saw, each with its handler if it is a
-    /// field.
-    pub fn entry(&self, slot: u32) -> Vec<(Shape, Option<u64>)> {
-        let f = &LAYOUT.feedback;
-        let handler = |access: &Access| {
-            let Access::OwnField { field } = access else {
-                return None;
-            };
-            let (kind, offset) = match field.checked_sub(CAPACITY) {
-                None => (f.in_object, LAYOUT.object.fields + 8 * u32::from(*field)),
-                Some(k) => (f.out_of_line, LAYOUT.object.slots_data + 8 * u32::from(k)),
-            };
-            Some(V.int32(kind | (offset << f.shift) as i32))
-        };
-        let seen = self.seen.get(&slot).map_or(&[][..], |s| &s.shapes);
-        let row = |(shape, access): &(Shape, Access)| (shape.clone(), handler(access));
-        seen.iter().map(row).collect()
-    }
-
     fn get_named(&mut self, slot: u32, object: u64, name: &str) -> Result<u64, u64> {
-        let (value, access) = match self.cell(object) {
+        let (value, site) = match self.cell(object) {
             Some(Cell::Array { items, .. }) if name == "length" => {
-                (V.int32(items.len() as i32), Some(Access::ArrayLength))
+                (V.int32(items.len() as i32), Site::ArrayLength)
             }
-            Some(Cell::Object(fields)) => match fields.iter().position(|f| f.0 == name) {
-                Some(i) => (fields[i].1, Some(Access::OwnField { field: i as u16 })),
-                None => (V.undefined, Some(Access::Missing { depth: 1 })),
-            },
-            Some(Cell::Text(s)) if name == "length" => (V.int32(s.len() as i32), None),
+            Some(Cell::Object(_)) => self.get(object, name),
+            Some(Cell::Text(s)) if name == "length" => {
+                (V.int32(s.len() as i32), Site::StringLength)
+            }
             None if object == V.undefined || object == V.null => {
                 return Err(self.error("no properties"));
             }
-            _ => (V.undefined, None),
+            _ => return Ok(V.undefined),
         };
-        if let (Some(shape), Some(access)) = (self.shape_of(object), access) {
-            let seen = &mut self.seen.entry(slot).or_default().shapes;
-            if !seen.iter().any(|s| s.0 == shape) {
-                seen.push((shape, access));
-            }
-        }
+        // A string has no shape that a fact names.
+        let id = self.shape_id(object).unwrap_or(0);
+        self.note(slot, id, site);
         Ok(value)
+    }
+
+    /// `SetNamedProperty` and `DefineNamedOwnProperty`.
+    fn set_named(
+        &mut self,
+        slot: u32,
+        object: u64,
+        name: &str,
+        value: u64,
+        define: bool,
+    ) -> Result<(), u64> {
+        if object == V.undefined || object == V.null {
+            return Err(self.error("no properties"));
+        }
+        if self.object_at(object).is_some() {
+            let id = self.shape_id(object).expect("a shape");
+            let site = self.set(object, name, value, define);
+            self.note(slot, id, site);
+        }
+        Ok(())
+    }
+
+    /// The binding `name`: the record first, then the global object.
+    fn binding(&mut self, name: &str) -> Option<(u64, usize, Site)> {
+        let find = |t: &Self, v: u64| t.object_at(v).expect("an object").find(name);
+        if let Some(i) = find(self, self.record) {
+            return Some((self.record, i, Site::Lexical(i)));
+        }
+        let field = find(self, self.global)?;
+        let lexical = self.shape_id(self.record).expect("a shape");
+        Some((self.global, field, Site::Global { field, lexical }))
+    }
+
+    fn get_global(&mut self, slot: u32, name: &str, inside_typeof: bool) -> Result<u64, u64> {
+        let Some((object, i, site)) = self.binding(name) else {
+            if inside_typeof {
+                return Ok(V.undefined);
+            }
+            return Err(self.error(&format!("{name} is not defined")));
+        };
+        let v = self.object_at(object).expect("an object").values[i];
+        if v == V.hole {
+            return Err(self.error(&format!("{name} before its declaration")));
+        }
+        let id = self.shape_id(object).expect("a shape");
+        // One entry: the last binding.
+        self.tables.rows.insert(slot, vec![(id, site)]);
+        Ok(v)
+    }
+
+    fn set_global(&mut self, slot: u32, name: &str, value: u64) -> Result<(), u64> {
+        let Some((object, i, site)) = self.binding(name) else {
+            let global = self.global;
+            self.append(global, name, value);
+            return Ok(());
+        };
+        if self.object_at(object).expect("an object").values[i] == V.hole {
+            return Err(self.error(&format!("{name} before its declaration")));
+        }
+        let id = self.shape_id(object).expect("a shape");
+        self.put(object, i, value);
+        self.tables.rows.insert(slot, vec![(id, site)]);
+        Ok(())
     }
 
     fn note_keyed(&mut self, slot: u32, object: u64, key: u64, store: bool) {
@@ -674,9 +777,9 @@ impl<'a> T0<'a> {
             (Some(Cell::Array { items, .. }), Some(i)) => {
                 items.get(i).copied().flatten().unwrap_or(V.undefined)
             }
-            (Some(Cell::Object(f)), _) => {
+            (Some(Cell::Object(_)), _) => {
                 let name = self.to_text(key);
-                f.iter().find(|x| x.0 == name).map_or(V.undefined, |x| x.1)
+                self.get(object, &name).0
             }
             (Some(Cell::Array { items, .. }), _) if self.to_text(key) == "length" => {
                 V.int32(items.len() as i32)
@@ -692,6 +795,10 @@ impl<'a> T0<'a> {
         }
         let at = self.index(key);
         let name = self.to_text(key);
+        if self.object_at(object).is_some() {
+            self.set(object, &name, value, false);
+            return Ok(());
+        }
         match (self.cell_mut(object), at) {
             (Some(Cell::Array { frozen: true, .. }), _) => {}
             (Some(Cell::Array { kind, items, .. }), Some(i)) => {
@@ -703,10 +810,6 @@ impl<'a> T0<'a> {
                 items[i] = Some(value);
                 *kind = kind_with(*kind, value, holes);
             }
-            (Some(Cell::Object(f)), _) => match f.iter_mut().find(|x| x.0 == name) {
-                Some(x) => x.1 = value,
-                None => f.push((name, value)),
-            },
             _ => {}
         }
         Ok(())
@@ -745,7 +848,9 @@ impl<'a> T0<'a> {
                         *kind = ElementsKind::PackedElements;
                         *items = vec![Some(x)];
                     }
-                    Some(Cell::Object(f)) if !f.is_empty() => f[0].1 = x,
+                    Some(Cell::Object(o)) if !o.values.is_empty() => {
+                        self.put(first, 0, x);
+                    }
                     _ => {}
                 }
                 Ok(V.undefined)
@@ -759,7 +864,82 @@ impl<'a> T0<'a> {
             Native::Bump => {
                 let context = self.context;
                 let slot = self.slot_of(context, 0, 0).expect("a context");
-                *slot = V.int32(*slot as u32 as i32 + 1);
+                // Another value may be a cell, whose number differs from run to run.
+                let old = if V.is_int32(*slot) { *slot as i32 } else { 0 };
+                *slot = V.int32(old.wrapping_add(1));
+                Ok(V.undefined)
+            }
+            Native::Poke => {
+                let near = self.protos[0];
+                let o = self.object_at(near).expect("an object");
+                let i = o.find("k").expect("a field");
+                let k = self.to_number(o.values[i]);
+                self.put(near, i, V.number(k + 1.0));
+                Ok(V.undefined)
+            }
+            Native::Extend => {
+                let near = self.protos[0];
+                if self.object_at(near).expect("an object").keys.len() < 8 {
+                    let name = format!("e{}", self.object_at(near).expect("an object").keys.len());
+                    self.append(near, &name, V.int32(1));
+                }
+                Ok(V.undefined)
+            }
+            Native::Setter => {
+                let near = self.protos[0];
+                let o = self.object_mut(near).expect("an object");
+                if o.find("w").is_none() {
+                    o.push("w", How::Accessor, V.undefined);
+                }
+                self.settle();
+                Ok(V.undefined)
+            }
+            Native::Drop | Native::Freeze | Native::Reproto => {
+                let far = self.protos[1];
+                if let Some(o) = self.object_mut(first).filter(|o| !o.own) {
+                    match native {
+                        Native::Drop if !o.keys.is_empty() => {
+                            o.keys.remove(0);
+                            o.values.remove(0);
+                            o.dictionary = true;
+                        }
+                        Native::Freeze => {
+                            o.closed = true;
+                            for k in o.keys.iter_mut().filter(|k| k.how == How::Data) {
+                                k.how = How::ReadOnly;
+                            }
+                        }
+                        Native::Reproto => o.proto = far,
+                        _ => {}
+                    }
+                    // The fields of the new shape take the values that are there.
+                    let values = o.values.clone();
+                    for (i, v) in values.into_iter().enumerate() {
+                        self.put(first, i, v);
+                    }
+                }
+                Ok(first)
+            }
+            Native::Hide => {
+                let record = self.record;
+                if self
+                    .object_at(record)
+                    .expect("an object")
+                    .find("gx")
+                    .is_none()
+                {
+                    self.append(record, "gx", V.int32(100));
+                }
+                Ok(V.undefined)
+            }
+            Native::Shadow => {
+                let near = self.protos[0];
+                for (name, v) in [("n", 77), ("none", 88)] {
+                    let o = self.object_at(near).expect("an object");
+                    if o.find(name).is_none() {
+                        self.append(near, name, V.int32(v));
+                    }
+                }
                 Ok(V.undefined)
             }
         }
@@ -811,15 +991,26 @@ impl<'a> T0<'a> {
                 frame.set(insn.register(1), v);
                 acc
             }
-            O::LdaGlobal => {
+            O::LdaGlobal | O::LdaGlobalInsideTypeof => {
                 let name = self.name(insn.unsigned(0));
-                match T0::native(&name) {
-                    Some(f) => f,
-                    None if name == "undefined" => V.undefined,
-                    None if name == "NaN" => V.number(f64::NAN),
-                    None if name == "Infinity" => V.number(f64::INFINITY),
-                    None => return Err(self.error(&format!("{name} is not defined"))),
-                }
+                self.get_global(insn.unsigned(1), &name, op == O::LdaGlobalInsideTypeof)?
+            }
+            O::StaGlobal => {
+                let name = self.name(insn.unsigned(0));
+                self.set_global(insn.unsigned(1), &name, acc)?;
+                POISON
+            }
+            O::TypeOf => {
+                let s = match self.cell(acc) {
+                    Some(Cell::Text(_)) => "string",
+                    Some(Cell::Native(_)) => "function",
+                    Some(_) => "object",
+                    None if V.is_number(acc) => "number",
+                    None if acc == V.undefined => "undefined",
+                    None if acc == V.null => "object",
+                    None => "boolean",
+                };
+                self.text(s)
             }
             O::LdaCurrentContext => self.context,
             O::LdaCurrentContextSlot
@@ -885,17 +1076,31 @@ impl<'a> T0<'a> {
                 }
                 v
             }
-            O::SetNamedProperty => {
+            O::SetNamedProperty | O::DefineNamedOwnProperty => {
                 let (object, name) = (reg(frame, 0), self.name(insn.unsigned(1)));
-                match self.cell_mut(object) {
-                    Some(Cell::Object(f)) => match f.iter_mut().find(|x| x.0 == name) {
-                        Some(x) => x.1 = acc,
-                        None => f.push((name, acc)),
-                    },
-                    None => return Err(self.error("no properties")),
-                    _ => {}
-                }
+                let define = op == O::DefineNamedOwnProperty;
+                self.set_named(insn.unsigned(2), object, &name, acc, define)?;
                 POISON
+            }
+            O::CreateEmptyObjectLiteral => {
+                let proto = self.protos[0];
+                self.object(proto, &[])
+            }
+            O::CreateObjectLiteral => {
+                let Constant::ObjectBoilerplate(list) =
+                    &self.f.constants[insn.unsigned(0) as usize]
+                else {
+                    panic!("no boilerplate");
+                };
+                let proto = self.protos[0];
+                let v = self.object(proto, &[]);
+                for &(key, value) in list {
+                    // A value that the code computes later has its place already.
+                    let value = value.map_or(V.undefined, |i| self.constant(i.0));
+                    let name = self.name(key.0);
+                    self.append(v, &name, value);
+                }
+                v
             }
             O::GetKeyedProperty => self.get_keyed(insn.unsigned(1), reg(frame, 0), acc)?,
             O::SetKeyedProperty => {
@@ -1042,6 +1247,13 @@ impl<'a> T0<'a> {
                 let s = words(self.unit.unit().string(*id));
                 self.text(&s)
             }
+            Constant::Oddball(o) => match o {
+                Oddball::Undefined => V.undefined,
+                Oddball::Null => V.null,
+                Oddball::True => V.true_,
+                Oddball::False => V.false_,
+                Oddball::Hole => V.hole,
+            },
             c => panic!("{c:?} is not in the small T0"),
         }
     }
@@ -1071,37 +1283,6 @@ fn kind_with(kind: ElementsKind, value: u64, holes: bool) -> ElementsKind {
     }
 }
 
-fn describe(shape: &Shape) -> ShapeDesc {
-    let keys: Vec<_> = match shape {
-        Shape::Array(_) => Vec::new(),
-        Shape::Keys(keys) => keys
-            .iter()
-            .map(|k| {
-                let k = UnitString::new(k);
-                (
-                    KeyRef::String(k),
-                    PropAttrs::WRITABLE | PropAttrs::ENUMERABLE | PropAttrs::CONFIGURABLE,
-                )
-            })
-            .collect(),
-    };
-    ShapeDesc {
-        proto: ProtoRef::Unknown,
-        kind: match shape {
-            Shape::Array(_) => ObjectKind::Array,
-            Shape::Keys(_) => ObjectKind::Ordinary,
-        },
-        elements: Some(match shape {
-            Shape::Array(kind) => *kind,
-            Shape::Keys(_) => ElementsKind::PackedInt32,
-        }),
-        flags: ShapeFlags::EXTENSIBLE,
-        capacity: CAPACITY,
-        fields: vec![FieldHint::default(); keys.len()],
-        keys,
-    }
-}
-
 impl Host for T0<'_> {
     fn step(&mut self, bc: u32, acc: Option<u64>, frame: &mut Slots) -> Option<Did> {
         self.table_calls += 1;
@@ -1117,13 +1298,13 @@ impl Host for T0<'_> {
         let f = &LAYOUT.feedback;
         assert_eq!(word % (f.slot_size / 8), f.key / 8);
         let slot = word / (f.slot_size / 8);
-        let have = self.shape_of(v);
+        let have = self.shape_id(v);
         // The IC entry holds the shapes that the site saw, with the place of the field in each.
         let entry = self.entry(slot);
         Some(
             entry
                 .iter()
-                .any(|(shape, h)| Some(shape) == have.as_ref() && *h == Some(handler)),
+                .any(|&(id, h)| Some(id) == have && h == Some(handler)),
         )
     }
 
@@ -1138,15 +1319,79 @@ impl Host for T0<'_> {
     }
 
     fn field(&mut self, object: u64, offset: u32, out_of_line: bool) -> Option<u64> {
-        let i = if out_of_line {
-            (offset - LAYOUT.object.slots_data) / 8 + u32::from(CAPACITY)
+        let i = number(if out_of_line {
+            FieldAt::Outside(offset)
         } else {
-            (offset - LAYOUT.object.fields) / 8
-        };
-        match self.cell(object) {
-            Some(Cell::Object(f)) => f.get(i as usize).map(|x| x.1),
-            _ => None,
+            FieldAt::Inside(offset)
+        });
+        let o = self.object_at(object).filter(|o| !o.dictionary)?;
+        o.values.get(i).copied()
+    }
+
+    fn has_shape(&mut self, v: u64, ids: &[u32]) -> Option<bool> {
+        let id = self.shape_id(v);
+        Some(id.is_some_and(|id| ids.contains(&id)))
+    }
+
+    fn is_valid(&mut self, cell: u32) -> Option<bool> {
+        match *self.tables.holds.get(cell as usize)? {
+            Hold::Valid(k) => Some(self.tables.valid[k].ok),
+            Hold::Object(_) => None,
         }
+    }
+
+    fn holder(&mut self, holder: u32) -> Option<u64> {
+        match *self.tables.holds.get(holder as usize)? {
+            Hold::Object(v) => Some(v),
+            Hold::Valid(_) => None,
+        }
+    }
+
+    fn string_length(&mut self, v: u64) -> Option<Option<i32>> {
+        Some(match self.cell(v) {
+            Some(Cell::Text(s)) => Some(s.len() as i32),
+            _ => None,
+        })
+    }
+
+    fn realm(&mut self, cell: RealmCell) -> Option<u64> {
+        Some(match cell {
+            RealmCell::Global => self.global,
+            RealmCell::Lexical => self.record,
+        })
+    }
+
+    fn set_field(&mut self, object: u64, at: FieldAt, value: u64, barrier: bool) -> Option<Stored> {
+        if !barrier && V.is_cell(value) {
+            return None;
+        }
+        // Some cells need the barrier.
+        if V.is_cell(value) && (object / 16).is_multiple_of(3) {
+            return Some(Stored::Slow);
+        }
+        let i = number(at);
+        let o = self.object_mut(object).filter(|o| !o.dictionary)?;
+        *o.values.get_mut(i)? = value;
+        // The check of the value came before.
+        self.fits(object).then_some(Stored::Done)
+    }
+
+    fn add_field(&mut self, object: u64, at: FieldAt, value: u64, to: u32) -> Option<Stored> {
+        if (object / 16).is_multiple_of(3) {
+            return Some(Stored::Slow);
+        }
+        let Shape::Object { keys, .. } = self.shape_at(to).clone() else {
+            return None;
+        };
+        let o = self
+            .object_mut(object)
+            .filter(|o| !o.dictionary && !o.own)?;
+        if o.keys.len() != number(at) || o.keys[..] != keys[..o.keys.len()] {
+            return None;
+        }
+        o.push(&keys.last()?.name, How::Data, value);
+        let same = self.shape_id(object) == Some(to);
+        (same && self.fits(object)).then_some(Stored::Done)
     }
 
     fn length(&mut self, array: u64) -> Option<i32> {
@@ -1192,6 +1437,15 @@ impl Host for T0<'_> {
     fn unit_const(&mut self, i: u32) -> Option<u64> {
         Some(self.constant(i))
     }
+}
+
+/// The number of a field.
+fn number(at: FieldAt) -> usize {
+    let i = match at {
+        FieldAt::Inside(o) => (o - LAYOUT.object.fields) / 8,
+        FieldAt::Outside(o) => (o - LAYOUT.object.slots_data) / 8 + u32::from(CAPACITY),
+    };
+    i as usize
 }
 
 /// ToInt32 of any double, by its bits.

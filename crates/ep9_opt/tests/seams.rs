@@ -495,6 +495,80 @@ fn safepoints() -> Graph {
     m.g
 }
 
+/// Named properties: each load, check and store of [`ep9_opt::lower`]'s `prop.rs`, in the object and out
+/// of line, with and without the barrier.
+fn properties() -> Graph {
+    let mut m = Make::new(4, 0);
+    let p = [0, 1, 2, 3].map(|i| m.op(Op::Param(a(i)), &[]));
+    let [o, x, s, v] = p;
+    // Each store is an instruction.
+    let next = |m: &mut Make| {
+        m.at(m.bc + 4);
+        m.state(None, &[(a(0), o), (a(1), x), (a(2), s), (a(3), v)])
+    };
+    let (one, two) = (m.g.add_ids(&[0x80]), m.g.add_ids(&[0x100, 0x180]));
+    m.g.add_loose(&[0x80]);
+    let (inside, outside) = (FieldAt::Inside(24), FieldAt::Outside(16));
+    let f = next(&mut m);
+    let i = m.guard(Op::CheckInt32, &[v], f);
+    let n = m.guard(Op::CheckTag(false), &[x], f);
+    let t = m.guard(Op::CheckString, &[s], f);
+    let len = m.op(Op::StringLength, &[t]);
+    let g = m.op(Op::Realm(RealmCell::Global), &[]);
+    let g = m.guard(Op::CheckShapes(two), &[g], f);
+    let h = m.guard(Op::CheckValid { cell: 1, holder: 0 }, &[], f);
+    let far = m.op(outside.load(), &[h]);
+    m.op(store(inside, false), &[g, len]);
+    let f = next(&mut m);
+    let c = m.guard(Op::CheckShapes(one), &[o], f);
+    m.op(store(outside, false), &[c, i]);
+    let f = next(&mut m);
+    m.safe(store(inside, true), &[c, n], f);
+    let own = |ids, at| ep9_opt::ir::Case {
+        ids,
+        get: Get::Own(at),
+    };
+    let stores = m.g.add_cases(vec![own(one, inside), own(two, outside)]);
+    let op = Op::StoreCases {
+        cases: stores,
+        barrier: true,
+    };
+    let f = next(&mut m);
+    m.guard(op, &[x, far], f);
+    let holder = Get::Holder {
+        holder: 0,
+        cell: 1,
+        at: outside,
+    };
+    let last = ep9_opt::ir::Case {
+        ids: two,
+        get: holder,
+    };
+    let loads = m.g.add_cases(vec![own(one, inside), last]);
+    let f = next(&mut m);
+    let w = m.guard(Op::LoadCases(loads), &[x], f);
+    let to = m.g.add_ids(&[0x200]);
+    for (at, value) in [(FieldAt::Outside(24), w), (inside, i)] {
+        let f = next(&mut m);
+        let c = m.guard(Op::CheckShapes(one), &[o], f);
+        let op = Op::AddField {
+            from: one,
+            to,
+            at,
+            next: m.bc + 4,
+        };
+        m.safe(op, &[c, value], f);
+    }
+    next(&mut m);
+    m.op(Op::Return, &[w]);
+    m.g.settle();
+    m.g
+}
+
+fn store(at: FieldAt, barrier: bool) -> Op {
+    Op::StoreField { at, barrier }
+}
+
 fn compiled(g: &Graph, arch: Arch) -> Product {
     let facts = no_facts();
     let req = CompileRequest {
@@ -520,6 +594,7 @@ fn whole_functions() {
             ("divide", divide()),
             ("sum loop", sum_loop()),
             ("safepoints", safepoints()),
+            ("properties", properties()),
         ] {
             let p = compiled(&g, arch);
             let _ = writeln!(out, "## {what}: {} exits, {} slots", p.exits, p.spills);

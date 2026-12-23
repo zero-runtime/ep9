@@ -2,29 +2,37 @@
 //!
 //! ```text
 //!  pure      reads no memory: a check of a value, a change of form, arithmetic
-//!  memory    reads a class of `Mem`: a load, a check of a shape or of an array
+//!  memory    reads a class of `Mem`: a load, a check of an array or of a validity cell
+//!  shapes    which objects have which ShapeIds (`ir::Known`)
 //!
-//!  a node      add                       a store    memory: only what the store does not write
-//!  a merge     what every edge has       a step     memory: nothing
-//!  a loop      pure only                 a call     memory: nothing ; pure: values with a home
+//!  a node      add                       a store    memory, shapes: what Graph::keeps says
+//!  a merge     what every edge has       a step     memory, shapes: nothing
+//!  a loop      pure only                 a call     memory, shapes: nothing ; pure: values with a home
 //! ```
+//!
+//! `pass::gvn` walks the finished graph with the same tables. It knows what the body of a loop writes, so
+//! it keeps more there.
 //!
 //! | Rule | Text |
 //! |---|---|
 //! | R1 | An entry is a node that every path to this point has run, so the node dominates the point |
 //! | R2 | The key names the raw inputs: a check is under the value that it checked. So [`Builder::form`](super::Builder::form) finds the int32 of a register that any instruction above has checked |
-//! | R3 | A loop may write any memory that a body not built yet writes, so a loop starts with no memory entry. `pass::hoist` moves what the loop does not change |
-//! | R4 | A value that lives across a JS call needs a home (rule V5). So a call, and a loop with a call in it, keeps only entries whose JS value is in a register of the state: the checks and the changes of form. A callee, a `new.target` and a constant of the unit are never an entry |
-//! | R5 | The slow arm of an element store can change the kind of an array, and with it its shape. An array stays an Array with dense elements that is not frozen, and its fields stay where they are: a [`Op::CheckArray`] and a [`Op::CheckShape`] above a store still hold for what they are asked, and each element op tests the form of the elements cell itself |
+//! | R3 | A loop may write any memory that a body not built yet writes, so `build` starts a loop with no memory entry. `pass::hoist` moves what the loop does not change |
+//! | R4 | A value that lives across a JS call needs a home (rule V5). So a call, and a loop with a call in it, keeps only entries whose JS value is in a register of the state: the checks and the changes of form. A callee, a `new.target` and a constant of the unit are an entry in `pass::gvn` only |
+//! | R5 | A store keeps what [`Graph::keeps`] says. The value that a store writes into a field is the value of the next load of that field (rule R6) |
+//! | R6 | A field load is under the object, not under the check of it ([`Graph::key`]): two checks of one object give one entry |
 
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::BuildHasherDefault;
 
-use crate::ir::{Graph, Ins, Mem, NodeId, Op};
+use crate::ir::{Checked, Graph, IdSet, Ins, Known, Mem, NodeId, Op};
 
 /// A hash with no random seed. The order of a table is never read (rule L3 of the crate).
 type Table = HashMap<(Op, Ins), NodeId, BuildHasherDefault<DefaultHasher>>;
+
+/// The loads and the checks that read memory: the node, and the object that it reads, as the node has it.
+type Reads = HashMap<(Op, Ins), (NodeId, Option<NodeId>), BuildHasherDefault<DefaultHasher>>;
 
 /// The most entries of a table. Each edge copies the tables, so a long function needs a bound. A full
 /// table starts again: that costs a check more, and no result changes.
@@ -34,70 +42,108 @@ const MOST: usize = 512;
 #[derive(Clone, Debug, Default)]
 pub struct Memo {
     pure: Table,
-    memory: Table,
+    memory: Reads,
+    shapes: Known,
 }
 
 impl Memo {
     /// The node of `op` on `ins`, if there is one.
-    pub fn find(&self, op: Op, ins: &[NodeId]) -> Option<NodeId> {
-        let key = (op, Ins::new(ins));
-        self.table(op).get(&key).copied()
+    pub fn find(&self, g: &Graph, op: Op, ins: &[NodeId]) -> Option<NodeId> {
+        let key = (op, g.key(op, ins));
+        if op.reads() == Mem::NONE {
+            self.pure.get(&key).copied()
+        } else {
+            self.memory.get(&key).map(|e| e.0)
+        }
     }
 
     /// `n` is `op` on `ins`.
-    pub fn add(&mut self, op: Op, ins: &[NodeId], n: NodeId) {
-        let table = if op.reads() != Mem::NONE {
-            &mut self.memory
-        } else if !matches!(op, Op::FrameWord(_) | Op::UnitConst(_)) {
-            &mut self.pure
+    pub fn add(&mut self, g: &Graph, op: Op, ins: &[NodeId], n: NodeId) {
+        let key = (op, g.key(op, ins));
+        if op.reads() == Mem::NONE {
+            if self.pure.len() >= MOST {
+                self.pure.clear();
+            }
+            self.pure.insert(key, n);
         } else {
-            return;
-        };
-        if table.len() >= MOST {
-            table.clear();
+            if self.memory.len() >= MOST {
+                self.memory.clear();
+            }
+            self.memory.insert(key, (n, ins.first().copied()));
         }
-        table.insert((op, Ins::new(ins)), n);
+    }
+
+    /// `object` below a check that it has one of the shapes `ids`.
+    pub fn shape(&self, g: &Graph, object: NodeId, ids: IdSet) -> Option<NodeId> {
+        self.shapes.find(g, g.js(object), ids)
+    }
+
+    /// `object` below the last check of its shape.
+    pub fn object(&self, g: &Graph, object: NodeId) -> Option<NodeId> {
+        self.shapes.object(g.js(object))
+    }
+
+    /// `node` is `object` with one of the shapes `ids`.
+    pub fn add_shape(&mut self, g: &Graph, object: NodeId, ids: IdSet, node: NodeId) {
+        let object = g.js(object);
+        self.shapes.add(Checked { object, ids, node });
     }
 
     /// A step ran: any memory may be new.
     pub fn step(&mut self) {
         self.memory.clear();
+        self.shapes.clear();
     }
 
-    /// An element store ran (rule R5).
-    pub fn store(&mut self, store: Op) {
-        self.memory.retain(|(op, _), _| {
-            matches!(op, Op::CheckArray { .. } | Op::CheckShape { .. })
-                || op.reads().disjoint(store.writes())
-        });
+    /// The store `n` ran (rules R5 and R6).
+    pub fn store(&mut self, g: &Graph, n: NodeId) {
+        let node = g.node(n);
+        self.memory
+            .retain(|&(op, _), &mut (_, object)| g.keeps(n, op, object));
+        self.shapes.after(g, n);
+        let (Op::StoreField { at, .. } | Op::AddField { at, .. }) = node.op else {
+            return;
+        };
+        if let [object, value] = node.ins[..] {
+            self.add(g, at.load(), &[object], value);
+        }
     }
 
     /// A JS call ran: `home` says if the JS value of a node is in the state of the call (rule R4).
     pub fn call(&mut self, home: impl Fn(NodeId) -> bool) {
-        self.memory.clear();
+        self.step();
         self.pure.retain(|_, n| home(*n));
     }
 
-    /// The start of a loop (rules R3 and R4).
+    /// The start of a loop that is not built yet (rules R3 and R4).
     pub fn enter_loop(&mut self, g: &Graph, calls: bool) {
-        self.memory.clear();
+        self.step();
         if calls {
-            self.pure
-                .retain(|(op, _), n| op.same_js_value() || g.const_value(*n).is_some());
+            self.keep_checks(g);
         }
+    }
+
+    /// The start of a loop whose nodes that write memory are `writers`.
+    pub fn enter_known_loop(&mut self, g: &Graph, writers: &[NodeId]) {
+        let holds = |op: Op, object| writers.iter().all(|&w| g.keeps(w, op, object));
+        self.memory
+            .retain(|&(op, _), &mut (_, object)| holds(op, object));
+        self.shapes.enter_loop(g, writers);
+        if writers.iter().any(|&w| g.node(w).op.is_js_call()) {
+            self.keep_checks(g);
+        }
+    }
+
+    /// Rule R4: a value whose input is alive at a use has a home if the input has one.
+    fn keep_checks(&mut self, g: &Graph) {
+        let keep = |op: Op, n: NodeId| op.same_js_value() || g.const_value(n).is_some();
+        self.pure.retain(|&(op, _), n| keep(op, *n));
     }
 
     /// Only what `other` has too.
     pub fn join(&mut self, other: &Memo) {
         self.pure.retain(|k, n| other.pure.get(k) == Some(n));
-        self.memory.retain(|k, n| other.memory.get(k) == Some(n));
-    }
-
-    fn table(&self, op: Op) -> &Table {
-        if op.reads() == Mem::NONE {
-            &self.pure
-        } else {
-            &self.memory
-        }
+        self.memory.retain(|k, e| other.memory.get(k) == Some(e));
+        self.shapes.join(&other.shapes);
     }
 }

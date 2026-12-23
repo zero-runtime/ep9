@@ -99,8 +99,15 @@ fn needs(op: &Op) -> Needs {
         Op::CheckShape { .. }
         | Op::CheckArray { .. }
         | Op::DoubleElements
-        | Op::LoadContextSlot { .. } => Needs {
+        | Op::LoadContextSlot { .. }
+        | Op::StoreField { .. }
+        | Op::StoreCases { .. }
+        | Op::AddField { .. } => Needs {
             gp_temps: 2,
+            ..Needs::NONE
+        },
+        Op::CheckValid { .. } | Op::LoadCases(_) => Needs {
+            gp_temps: 1,
             ..Needs::NONE
         },
         Op::LoadElement { .. } | Op::StoreElement { .. } => Needs {
@@ -746,6 +753,20 @@ impl Mach for X64 {
         self.store64(G11, p)
     }
 
+    fn store32_imm(&mut self, v: u32, p: Place) -> MachResult {
+        let m = self.mem(p)?;
+        self.put(e::mov_store32_ri(m, v as i32));
+        Ok(())
+    }
+
+    fn heap_const(&mut self, dst: Gp, index: u32) -> MachResult {
+        let i = n::movabs(dst, 0)?;
+        // REX.W, B8 + r, then the 8 bytes.
+        self.asm
+            .x64(i.as_bytes(), 2, Form::Abs64, Target::HeapConst(index))?;
+        Ok(())
+    }
+
     fn copy(&mut self, to: Place, from: Place) -> MachResult {
         let from = self.mem(from)?;
         self.put(e::mov_load(R11, from));
@@ -1045,6 +1066,32 @@ impl Mach for X64 {
         let m = self.place(p)?;
         self.op(n::cmp_m8_imm(m, v))?;
         self.j(if when { Flag::E } else { Flag::Ne }, to)
+    }
+
+    fn br_byte_above(&mut self, p: Place, v: u8, to: Label) -> MachResult {
+        let m = self.place(p)?;
+        self.op(n::cmp_m8_imm(m, v))?;
+        self.j(Flag::A, to)
+    }
+
+    fn br_none32(&mut self, p: Place, any: &[u32], out: Label) -> MachResult {
+        let (last, first) = any.split_last().ok_or(MachError::Range)?;
+        let m = self.mem(p)?;
+        let good = self.new_label();
+        for &v in first {
+            self.put(e::cmp_m32_ri(m, v as i32));
+            self.j(Flag::E, good)?;
+        }
+        self.put(e::cmp_m32_ri(m, *last as i32));
+        self.j(Flag::Ne, out)?;
+        self.bind(good)
+    }
+
+    fn br_number(&mut self, v: Gp, when: bool, to: Label) -> MachResult {
+        // A number has a bit of the tag; no other Value has one.
+        self.tag()?;
+        self.put(e::test(x(v)?, R11));
+        self.j(if when { Flag::Ne } else { Flag::E }, to)
     }
 
     fn br_not_in_mask(&mut self, a: Gp, mask: u32, out: Label) -> MachResult {

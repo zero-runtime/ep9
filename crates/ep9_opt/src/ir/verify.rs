@@ -11,6 +11,7 @@
 //! | V6 | No [`Repr::Raw`] value is live across a safepoint |
 //! | V7 | A type is narrow only for a reason: `ty` holds each type that the op and its inputs give, `trust` is not stronger, and each guard has the policy `Deopt` |
 //! | V8 | A guard at the end of a pre-header with the state of the loop header has the values of the loop entry ([`Graph::entry_from`]): for each register, the input that the phi of the header takes from the pre-header |
+//! | V9 | A field is read or written only below a check that its object has it, with no node between that ends the check ([`Graph::keeps`]): [`Op::CheckShape`], [`Op::CheckShapes`], [`Op::CheckValid`] for a holder, or the [`Op::AddField`] that gave the object its shape. The object of the op is the node of that check. An [`Op::AddField`] needs the check of exactly its shape, and that shape is in [`Graph::loose`] |
 //! | shape | Rules G2 to G5 of the graph, edges that agree at both ends, one terminator at the end |
 //! | form | The number and the forms of the inputs, and the form of the result, are those of the op |
 //! | state | A guard and a safepoint have a state; no other node has. A loop header may have one too ([`super::Block::entry`]): its values are the phis of the header, or are made above it. The state follows rules F1 to F3. The accumulator that a safepoint takes is the one of its state |
@@ -21,7 +22,8 @@ use core::fmt;
 
 use super::analysis::{Analysis, Liveness};
 use super::frame::frame_order;
-use super::{BlockId, Graph, JsValue, NodeId, Op, Repr, Safepoint, Takes};
+use super::ty::Ty;
+use super::{BlockId, Graph, IdSet, JsValue, NodeId, Op, Repr, Safepoint, Takes};
 use crate::request::Policy;
 
 /// A rule of the graph or of the allocation.
@@ -43,6 +45,8 @@ pub enum Rule {
     Narrow,
     /// V8.
     Hoist,
+    /// V9.
+    Known,
     /// The control flow.
     Shape,
     /// The inputs and the result of an op.
@@ -115,6 +119,7 @@ pub fn verify_all(g: &Graph) -> Vec<Broken> {
     if v.out.is_empty() {
         v.effects(&a);
         v.hoisted(&a);
+        v.known(&a);
     }
     let l = Liveness::new(g);
     v.liveness(&l);
@@ -306,6 +311,16 @@ impl Verifier<'_> {
                         let text = format!("input {i} ({v}) is {}", r.name());
                         self.bad(Rule::Form, b, Some(n), text);
                     }
+                    if matches!(
+                        node.op,
+                        Op::StoreField { barrier: false, .. }
+                            | Op::StoreCases { barrier: false, .. }
+                    ) && i == 1
+                        && r == Repr::Tagged
+                        && !g.node(v).ty.disjoint(Ty::CELL)
+                    {
+                        self.bad(Rule::Form, b, Some(n), format!("{v} needs the barrier"));
+                    }
                     let elements = matches!(node.op, Op::LoadElement { .. }) && i == 2
                         || matches!(node.op, Op::StoreElement { .. }) && i == 3;
                     if (g.node(v).op == Op::DoubleElements) != elements {
@@ -330,7 +345,11 @@ impl Verifier<'_> {
                             self.bad(Rule::Form, b, Some(n), "a cell or a shape not in its table");
                         }
                     }
-                    _ => {}
+                    _ => {
+                        if let Some(text) = tables(g, node.op) {
+                            self.bad(Rule::Form, b, Some(n), text);
+                        }
+                    }
                 }
                 match (node.op.is_guard(), &node.guard) {
                     (true, Some(gd)) if gd.policy == Policy::Deopt => {}
@@ -568,6 +587,65 @@ impl Verifier<'_> {
         }
     }
 
+    /// V9. The walk is that of [`super::Known`], but with every check and by its node.
+    fn known(&mut self, a: &Analysis) {
+        let g = self.g;
+        let uses = |op: Op| {
+            matches!(
+                op,
+                Op::LoadField { .. }
+                    | Op::LoadSlotsField { .. }
+                    | Op::StoreField { .. }
+                    | Op::AddField { .. }
+            )
+        };
+        if !g.order().any(|n| uses(g.node(n).op)) {
+            return;
+        }
+        let writers = g.loop_writers(a);
+        let mut out: Vec<Vec<(NodeId, Op)>> = vec![Vec::new(); g.blocks.len()];
+        for b in g.block_ids() {
+            let mut above = g.block(b).preds.iter().filter(|&&p| !a.is_back_edge(p, b));
+            let mut held = above.next().map_or(Vec::new(), |p| out[p.index()].clone());
+            for p in above {
+                held.retain(|h| out[p.index()].contains(h));
+            }
+            if let Some((_, w)) = writers.iter().find(|w| w.0 == b) {
+                held.retain(|h| w.iter().all(|&by| g.keeps(by, h.1, None)));
+            }
+            for &n in &g.block(b).nodes {
+                let node = g.node(n);
+                let object = node.ins.first().copied();
+                if uses(node.op) {
+                    let mut checks = held.iter().filter(|h| Some(h.0) == object);
+                    let good = match node.op {
+                        Op::AddField { from, .. } => {
+                            let loose = |id: &u32| g.loose.contains(id);
+                            checks.any(|h| h.1 == Op::CheckShapes(from))
+                                && g.ids_of(from).iter().all(loose)
+                        }
+                        _ => checks.next().is_some(),
+                    };
+                    if !good {
+                        let text = "no check says that the object has the field";
+                        self.bad(Rule::Known, b, Some(n), text);
+                    }
+                }
+                if node.op.is_effect() {
+                    held.retain(|h| g.keeps(n, h.1, None));
+                }
+                match (node.op, object) {
+                    (Op::CheckShape { .. } | Op::CheckShapes(_) | Op::CheckValid { .. }, _) => {
+                        held.push((n, node.op));
+                    }
+                    (Op::AddField { to, .. }, Some(o)) => held.push((o, Op::CheckShapes(to))),
+                    _ => {}
+                }
+            }
+            out[b.index()] = held;
+        }
+    }
+
     /// V5 and V6.
     fn liveness(&mut self, l: &Liveness) {
         let g = self.g;
@@ -597,4 +675,24 @@ impl Verifier<'_> {
             }
         }
     }
+}
+
+/// What is wrong with the sets and the lists that `op` names.
+fn tables(g: &Graph, op: Op) -> Option<&'static str> {
+    let ids = |set: IdSet| !g.ids_of(set).is_empty();
+    let good = match op {
+        Op::CheckShapes(set) => ids(set),
+        Op::LoadCases(list) => {
+            let cases = g.cases_of(list);
+            !cases.is_empty() && cases.iter().all(|c| ids(c.ids))
+        }
+        Op::StoreCases { cases, .. } => {
+            let cases = g.cases_of(cases);
+            let own = |c: &super::Case| matches!(c.get, super::Get::Own(_));
+            !cases.is_empty() && cases.iter().all(|c| ids(c.ids) && own(c))
+        }
+        Op::AddField { from, to, .. } => g.ids_of(from).len() == 1 && g.ids_of(to).len() == 1,
+        _ => true,
+    };
+    (!good).then_some("a set of shapes or a list of cases that is not good")
 }

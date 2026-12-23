@@ -9,7 +9,7 @@ use ep9_opt::ir::analysis::{Analysis, Liveness};
 use ep9_opt::ir::verify::{Rule, verify, verify_all};
 use ep9_opt::ir::*;
 use ep9_opt::pass::sync::SyncPlan;
-use ep9_opt::pass::{dce, worth};
+use ep9_opt::pass::{dce, gvn, hoist, worth};
 use ep9_opt::request::Policy;
 
 /// The rules that `g` breaks.
@@ -92,6 +92,37 @@ fn the_table_of_the_ops() {
             stores: Stores::Doubles,
         },
         Op::LoadContextSlot { depth: 1, index: 2 },
+        Op::Realm(RealmCell::Global),
+        Op::Realm(RealmCell::Lexical),
+        Op::CheckShapes(IdSet(0)),
+        Op::CheckValid { cell: 1, holder: 0 },
+        Op::CheckString,
+        Op::CheckTag(true),
+        Op::CheckTag(false),
+        Op::StringLength,
+        Op::LoadCases(CaseList(0)),
+        Op::StoreField {
+            at: FieldAt::Inside(24),
+            barrier: false,
+        },
+        Op::StoreField {
+            at: FieldAt::Outside(16),
+            barrier: true,
+        },
+        Op::StoreCases {
+            cases: CaseList(1),
+            barrier: false,
+        },
+        Op::StoreCases {
+            cases: CaseList(1),
+            barrier: true,
+        },
+        Op::AddField {
+            from: IdSet(0),
+            to: IdSet(1),
+            at: FieldAt::Outside(24),
+            next: 7,
+        },
         Op::Step {
             entry: StepEntry::Step1,
             writes: RegRange {
@@ -128,7 +159,12 @@ fn the_table_of_the_ops() {
         let truncates = matches!(op, Op::TruncateInt32 | Op::TruncateFloat64);
         assert_eq!(op.proven() && op.is_guard(), truncates, "{op:?}");
         assert!(!op.is_js_call() || op.safepoint() == Safepoint::Hot);
-        assert!(!op.is_effect() || op.safepoint() != Safepoint::None);
+        // Only a store of a value that is no cell runs nothing of T0.
+        let plain = matches!(
+            op,
+            Op::StoreField { barrier: false, .. } | Op::StoreCases { barrier: false, .. }
+        );
+        assert_eq!(op.is_effect() && op.safepoint() == Safepoint::None, plain);
         let (min, max) = op.arity();
         assert!(min <= max);
     }
@@ -758,7 +794,7 @@ fn shapes_and_cells_in_the_text() {
         desc,
         live_id: None,
     }]);
-    let handler = V.int32(1 | 24 << 3);
+    let handler = V.int32(1 | 24 << 4);
     let o = m.guard(
         Op::CheckShape {
             cell,
@@ -777,4 +813,375 @@ fn shapes_and_cells_in_the_text() {
         *handler = 0x1000;
     }
     assert_eq!(rules(&m.g), [Rule::CellConst]);
+}
+
+const X: FieldAt = FieldAt::Inside(24);
+const Y: FieldAt = FieldAt::Inside(32);
+
+/// `a0` and `a1` with the state of the start.
+fn two_objects() -> (Make, [NodeId; 2], FrameId) {
+    let mut m = Make::new(2, 1);
+    let (p, q) = (m.op(Op::Param(a(0)), &[]), m.op(Op::Param(a(1)), &[]));
+    let f = m.state(None, &[(a(0), p), (a(1), q)]);
+    (m, [p, q], f)
+}
+
+fn store(at: FieldAt) -> Op {
+    let barrier = false;
+    Op::StoreField { at, barrier }
+}
+
+#[test]
+fn v9_a_field_needs_the_check_of_its_object() {
+    // The load of the parameter itself, of the checked one, and below a step.
+    let (mut m, [p, _], _) = two_objects();
+    let v = m.op(X.load(), &[p]);
+    m.op(Op::Return, &[v]);
+    assert_eq!(rules(&m.g), [Rule::Known]);
+
+    let (mut m, [p, q], f) = two_objects();
+    let ids = m.g.add_ids(&[0x80]);
+    let c = m.guard(Op::CheckShapes(ids), &[p], f);
+    let v = m.op(X.load(), &[c]);
+    let good_so_far = m.g.clone();
+    m.op(Op::Return, &[v]);
+    good(&m.g);
+
+    m.g = good_so_far;
+    m.at(4);
+    let f4 = m.state(None, &[(a(0), c), (a(1), q)]);
+    m.safe(Op::CallAny, &[], f4);
+    let v = m.op(Y.load(), &[c]);
+    m.op(Op::Return, &[v]);
+    assert_eq!(rules(&m.g), [Rule::Known], "a call ends the check");
+
+    // Only one way has the check.
+    let (mut m, [p, _], f) = two_objects();
+    let ids = m.g.add_ids(&[0x80]);
+    let c = m.guard(Op::CheckShapes(ids), &[p], f);
+    let i = m.op(Op::IsTrue, &[p]);
+    let (yes, no, end) = (m.g.add_block(4), m.g.add_block(8), m.g.add_block(12));
+    m.branch(i, yes, no);
+    (m.b, m.bc) = (yes, 4);
+    let state = m.state(None, &[(a(0), c)]);
+    m.safe(Op::CallAny, &[], state);
+    m.jump(end);
+    (m.b, m.bc) = (no, 8);
+    m.jump(end);
+    (m.b, m.bc) = (end, 12);
+    let v = m.op(X.load(), &[c]);
+    m.op(Op::Return, &[v]);
+    assert_eq!(rules(&m.g), [Rule::Known]);
+}
+
+/// An added field needs the exact shape, changes it, and its shape is one that an object can lose.
+#[test]
+fn v9_an_added_field() {
+    let make = |loose: bool, exact: bool, twice: bool| {
+        let (mut m, [p, q], f) = two_objects();
+        let (s, t, both) = (
+            m.g.add_ids(&[0x80]),
+            m.g.add_ids(&[0x100]),
+            m.g.add_ids(&[0x80, 0x100]),
+        );
+        if loose {
+            m.g.add_loose(&[0x80]);
+        }
+        let c = m.guard(Op::CheckShapes(if exact { s } else { both }), &[p], f);
+        let add = Op::AddField {
+            from: s,
+            to: t,
+            at: X,
+            next: 4,
+        };
+        m.safe(add, &[c, q], f);
+        if twice {
+            m.at(4);
+            let f = m.state(None, &[(a(0), c), (a(1), q)]);
+            m.safe(add, &[c, q], f);
+        }
+        let v = m.op(X.load(), &[c]);
+        m.op(Op::Return, &[v]);
+        m.g
+    };
+    good(&make(true, true, false));
+    assert_eq!(rules(&make(false, true, false)), [Rule::Known]);
+    assert_eq!(rules(&make(true, false, false)), [Rule::Known]);
+    // The object has the shape `t` now.
+    assert_eq!(rules(&make(true, true, true)), [Rule::Known]);
+}
+
+/// What a store of field `at` of the object `q` keeps of a load of `+24` of `p`.
+#[test]
+fn what_a_store_keeps() {
+    // The shapes of the objects ; the loose ones ; the field of the store ; is the load kept?
+    type Row = (
+        &'static [u32],
+        &'static [u32],
+        &'static [u32],
+        FieldAt,
+        bool,
+    );
+    let rows: [Row; 7] = [
+        (&[0x80], &[0x80], &[], X, false),
+        (&[0x80], &[0x80], &[], Y, true),
+        // Two shapes at one time: two objects.
+        (&[0x80], &[0x100], &[], X, true),
+        (&[0x80, 0x100], &[0x180, 0x200], &[], X, true),
+        (&[0x80, 0x100], &[0x100, 0x200], &[], X, false),
+        // An object can go from one to the other.
+        (&[0x80], &[0x100], &[0x80], X, false),
+        (&[0x80], &[0x100], &[0x100], X, false),
+    ];
+    for (of_p, of_q, loose, at, kept) in rows {
+        let (mut m, [p, q], f) = two_objects();
+        m.g.add_loose(loose);
+        let (i, j) = (m.g.add_ids(of_p), m.g.add_ids(of_q));
+        let c = m.guard(Op::CheckShapes(i), &[p], f);
+        let d = m.guard(Op::CheckShapes(j), &[q], f);
+        let x = m.op(X.load(), &[c]);
+        let one = m.op(Op::ConstInt32(1), &[]);
+        let n = m.op(store(at), &[d, one]);
+        let again = m.op(X.load(), &[c]);
+        m.op(Op::Return, &[again]);
+        good(&m.g);
+        assert_eq!(m.g.keeps(n, X.load(), Some(c)), kept, "{of_p:x?} {of_q:x?}");
+        // A check of a shape always stays, and with no object the answer is the careful one.
+        assert!(m.g.keeps(n, Op::CheckShapes(i), Some(c)));
+        assert_eq!(m.g.keeps(n, X.load(), None), at != X);
+        gvn::run(&mut m.g);
+        good(&m.g);
+        let end = *m.g.block(BlockId(0)).nodes.last().expect("a node");
+        let want = if kept { x } else { again };
+        assert_eq!(m.g.node(end).ins[..], [want], "{of_p:x?} {of_q:x?}");
+    }
+}
+
+/// The rules K2 to K6 of `ir/keep.rs`: a row for each node that writes memory, a column for each question.
+#[test]
+fn what_each_write_keeps() {
+    let (mut m, [p, q], f) = two_objects();
+    let [s, t, u] = [0x80, 0x100, 0x180].map(|id| m.g.add_ids(&[id]));
+    m.g.add_loose(&[0x180]);
+    let [c, d] = [(s, p), (t, q)].map(|(ids, v)| m.guard(Op::CheckShapes(ids), &[v], f));
+    let own = |ids, at| Case {
+        ids,
+        get: Get::Own(at),
+    };
+    let (holder, cell) = (0, 1);
+    let at = X;
+    let of_chain = Case {
+        ids: t,
+        get: Get::Holder { holder, cell, at },
+    };
+    let missing = Case {
+        ids: t,
+        get: Get::Missing { cell },
+    };
+    let mut loads = |a: Case, b: Case| Op::LoadCases(m.g.add_cases(vec![a, b]));
+    let asks = [
+        (Op::CheckShapes(s), Some(p)),
+        (Op::CheckShapes(u), Some(p)),
+        (
+            Op::CheckArray {
+                kinds: ElementsKindSet::EMPTY,
+                writable: true,
+            },
+            Some(p),
+        ),
+        (Op::CheckValid { cell, holder: cell }, None),
+        // An object of the shape `s`, and one of any shape.
+        (X.load(), Some(c)),
+        (Y.load(), Some(c)),
+        (X.load(), Some(p)),
+        (loads(own(s, X), own(t, Y)), Some(p)),
+        (loads(own(s, Y), of_chain), Some(p)),
+        (loads(own(s, Y), missing), Some(p)),
+    ];
+    let cases = m.g.add_cases(vec![own(s, X), own(t, Y)]);
+    let (from, to, next) = (u, t, 4);
+    let stores = Stores::Values;
+    let entry = StepEntry::Step1;
+    let writes = RegRange::NONE;
+    //              CheckShapes ; CheckArray ; CheckValid ; the three fields ; the three lists of cases
+    let rows = [
+        (store(X), c, "yy y y nyn nny"),
+        (store(X), d, "yy y y yyn yny"),
+        (store(X), q, "yy y y nyn nny"),
+        (store(Y), d, "yy y y yyy nyy"),
+        (
+            Op::StoreCases {
+                cases,
+                barrier: false,
+            },
+            q,
+            "yy y y nyn nny",
+        ),
+        (Op::AddField { from, to, at, next }, q, "yn y y yyn nnn"),
+        // An array can be a prototype, and it can get another shape.
+        (Op::StoreElement { stores }, q, "yy y n yyy nnn"),
+        (Op::Step { entry, writes }, q, "nn n n nnn nnn"),
+        (Op::CallAny, q, "nn n n nnn nnn"),
+    ];
+    for (op, object, want) in rows {
+        // The node is not run and not checked: the rules read its op and its object.
+        let n = m.g.push(m.b, 0, op, &[object]);
+        let kept = asks.map(|(what, object)| m.g.keeps(n, what, object));
+        let want: Vec<bool> = want
+            .chars()
+            .filter(|&k| k != ' ')
+            .map(|k| k == 'y')
+            .collect();
+        assert_eq!(kept[..], want[..], "{}", op.text(&V));
+    }
+}
+
+/// A loop asks one node of each kind, in the order of the code.
+#[test]
+fn the_kinds_of_writers() {
+    let (mut m, [p, q], f) = two_objects();
+    let [s, t] = [0x80, 0x100].map(|id| m.g.add_ids(&[id]));
+    let c = m.guard(Op::CheckShapes(s), &[p], f);
+    let again = m.guard(Op::CheckShapes(s), &[q], f);
+    let d = m.guard(Op::CheckShapes(t), &[q], f);
+    let one = m.op(Op::ConstInt32(1), &[]);
+    let n = [(Y, c), (X, c), (X, again), (X, d), (Y, c), (X, q)]
+        .map(|(at, object)| m.op(store(at), &[object, one]));
+    let all = m.g.block(m.b).nodes.clone();
+    assert_eq!(m.g.writers(all.into_iter()), [n[0], n[1], n[3], n[5]]);
+}
+
+/// `gvn` in a straight line: a second check goes away if the first one says at least as much, a load
+/// goes to the value of the store above it, and a call ends all.
+#[test]
+fn gvn_in_a_line() {
+    let (mut m, [p, q], f) = two_objects();
+    let (s, more) = (m.g.add_ids(&[0x80]), m.g.add_ids(&[0x80, 0x100]));
+    let c = m.guard(Op::CheckShapes(s), &[p], f);
+    let wide = m.guard(Op::CheckShapes(more), &[p], f);
+    let same = m.guard(Op::CheckShapes(s), &[wide], f);
+    let x = m.op(X.load(), &[same]);
+    m.op(store(Y), &[wide, x]);
+    let y = m.op(Y.load(), &[c]);
+    m.at(4);
+    let f = m.state(None, &[(a(0), wide), (a(1), q), (r(0), y)]);
+    m.safe(Op::CallAny, &[], f);
+    let after = m.guard(Op::CheckShapes(s), &[p], f);
+    let z = m.op(X.load(), &[after]);
+    m.op(Op::Return, &[z]);
+    // V9 wants the check of the store itself, and `x` may be a cell: only the shape of the graph counts
+    // here.
+    gvn::run(&mut m.g);
+    let live = |n: NodeId| m.g.order().any(|k| k == n);
+    assert_eq!(
+        [c, wide, same, x, y, after, z].map(live),
+        [true, false, false, true, false, true, true]
+    );
+    assert_eq!(m.g.frame_of(after).expect("a state").get(r(0)), Some(x));
+}
+
+/// Two ways to a block: only what both have is known there. A wider set after a narrow one stays.
+#[test]
+fn gvn_at_a_merge() {
+    for (both, kept) in [(true, false), (false, true)] {
+        let (mut m, [p, q], f) = two_objects();
+        let s = m.g.add_ids(&[0x80]);
+        let i = m.op(Op::IsTrue, &[q]);
+        let (yes, no, end) = (m.g.add_block(4), m.g.add_block(8), m.g.add_block(12));
+        let c = both.then(|| m.guard(Op::CheckShapes(s), &[p], f));
+        m.branch(i, yes, no);
+        (m.b, m.bc) = (yes, 4);
+        if !both {
+            let f = m.state(None, &[(a(0), p)]);
+            m.guard(Op::CheckShapes(s), &[p], f);
+        }
+        m.jump(end);
+        (m.b, m.bc) = (no, 8);
+        m.jump(end);
+        (m.b, m.bc) = (end, 12);
+        let f = m.state(None, &[(a(0), p)]);
+        let d = m.guard(Op::CheckShapes(s), &[p], f);
+        let v = m.op(X.load(), &[d]);
+        m.op(Op::Return, &[v]);
+        good(&m.g);
+        gvn::run(&mut m.g);
+        good(&m.g);
+        assert_eq!(m.g.order().any(|n| n == d), kept);
+        assert_eq!(m.g.node(v).ins[0], c.unwrap_or(d));
+    }
+}
+
+/// A loop with a check and a load of `a0` that stores into a field of `a1`: what moves up.
+#[test]
+fn what_moves_above_a_loop() {
+    // The field of the store, the shape of the other object, and if the load moves.
+    for (at, other, moves) in [(Y, 0x80, true), (X, 0x80, false), (X, 0x100, true)] {
+        let (mut m, [p, q], _) = two_objects();
+        let (s, t) = (m.g.add_ids(&[0x80]), m.g.add_ids(&[other]));
+        let zero = m.op(Op::ConstInt32(0), &[]);
+        let (head, body, end) = (m.g.add_block(4), m.g.add_block(8), m.g.add_block(40));
+        m.jump(head);
+        let start = m.b;
+        (m.b, m.bc) = (head, 4);
+        let i = m.phi(Repr::Int32, &[zero]);
+        let entry = m.state(None, &[(a(0), p), (a(1), q), (r(0), zero)]);
+        let ten = m.op(Op::ConstInt32(10), &[]);
+        let less = m.op(Op::CompareInt32(Cond::Lt), &[i, ten]);
+        m.branch(less, body, end);
+        (m.b, m.bc) = (body, 8);
+        let f8 = m.state(None, &[(a(0), p), (a(1), q), (r(0), i)]);
+        let c = m.guard(Op::CheckShapes(s), &[p], f8);
+        let x = m.op(X.load(), &[c]);
+        let d = m.guard(Op::CheckShapes(t), &[q], f8);
+        m.op(store(at), &[d, i]);
+        m.at(12);
+        let one = m.op(Op::ConstInt32(1), &[]);
+        let f = m.state(None, &[(a(0), p), (a(1), q), (r(0), i)]);
+        let j = m.guard(Op::Int32(Int32Op::Add), &[i, one], f);
+        m.at(20);
+        let f = m.state(None, &[(a(0), p), (a(1), q), (r(0), j)]);
+        m.safe(Op::Poll { slot: 0 }, &[], f);
+        m.jump(head);
+        m.g.set_ins(i, &[zero, j]);
+        m.g.blocks[head.index()].entry = Some(entry);
+        (m.b, m.bc) = (end, 40);
+        m.op(Op::Return, &[p]);
+        m.g.settle();
+        hoist::run(&mut m.g).expect("a good graph");
+        good(&m.g);
+        let above = |n: NodeId| m.g.block(start).nodes.contains(&n);
+        assert_eq!(
+            [c, d, x].map(above),
+            [true, true, moves],
+            "{at:?} {other:x}\n{}",
+            m.g
+        );
+    }
+}
+
+/// A short function that adds a field has code: a function with no loop is worth it if its typed work is
+/// more than its generic work.
+#[test]
+fn worth_takes_a_function_with_no_loop() {
+    let make = |loads: u32, steps: u32| {
+        let (mut m, [p, q], mut f) = two_objects();
+        for i in 1..=steps {
+            let (entry, writes) = (StepEntry::Step1, RegRange::NONE);
+            m.safe(Op::Step { entry, writes }, &[], f);
+            m.at(4 * i);
+            f = m.state(None, &[(a(0), p), (a(1), q)]);
+        }
+        let s = m.g.add_ids(&[0x80]);
+        let c = m.guard(Op::CheckShapes(s), &[p], f);
+        let mut v = c;
+        for k in 0..loads {
+            v = m.op(FieldAt::Inside(16 + 8 * k).load(), &[c]);
+        }
+        m.op(Op::Return, &[v]);
+        good(&m.g);
+        worth::worth(&m.g, &Analysis::new(&m.g))
+    };
+    assert!(make(6, 0));
+    assert!(!make(1, 0), "too little work");
+    assert!(!make(6, 8), "most of it is in T0");
 }

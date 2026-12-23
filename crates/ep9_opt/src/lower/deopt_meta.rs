@@ -13,7 +13,7 @@
 //!
 //! | Rule | Text |
 //! |---|---|
-//! | M1 | The records are in the order of their stubs, so sorted by `pc`; two records never have one `pc`. The counter of a record is its index |
+//! | M1 | The records are in the order of their stubs, so sorted by `pc`; two records never have one `pc`. The counter of a record is its index. Those of the guards are first ([`lost_record`]) |
 //! | M2 | A record lists the registers that the frame does not have ([`SyncPlan::unsynced`](crate::pass::sync::SyncPlan::unsynced)) and the accumulator, if it is live |
 //! | M3 | A value in its home or a constant is a Tagged Value, whatever the form of the node |
 //! | M4 | No cell is in the table: a constant is an immediate Value |
@@ -100,10 +100,28 @@ pub fn record(
         bytecode: state.bc,
         slot: g.node(n).guard.and_then(|guard| guard.slot),
         reason: match g.node(n).op {
-            Op::CheckShape { .. } => SHAPE_DIFFERS,
+            Op::CheckShape { .. }
+            | Op::CheckShapes(_)
+            | Op::LoadCases(_)
+            | Op::StoreCases { .. } => SHAPE_DIFFERS,
             _ => UNKNOWN,
         },
         values,
+    })
+}
+
+/// The record of the added field `n` whose step gave another shape, with its stub at `pc`: every
+/// register is in the frame, and the instruction leaves no accumulator.
+pub fn lost_record(g: &Graph, n: NodeId, pc: u32) -> Result<ExitRecord, Refusal> {
+    let Op::AddField { next, .. } = g.node(n).op else {
+        return Err(Refusal::Emit);
+    };
+    Ok(ExitRecord {
+        pc,
+        bytecode: next,
+        slot: None,
+        reason: SHAPE_DIFFERS,
+        values: Vec::new(),
     })
 }
 

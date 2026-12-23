@@ -23,7 +23,7 @@
 use ep9_bytecode::Register;
 use ep9_facts::{ElementsKind, ElementsKindSet};
 
-use super::{BlockId, FrameWord, Graph, NodeId, Op, Repr, Stores};
+use super::{BlockId, FieldAt, FrameWord, Get, Graph, IdSet, NodeId, Op, RealmCell, Repr, Stores};
 use crate::pass::sync::SyncPlan;
 use crate::request::ValueBits;
 
@@ -128,14 +128,15 @@ pub enum T0 {
     Gone,
 }
 
-/// What a store into an element did.
+/// What a store did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stored {
-    /// The element has the value.
+    /// The element or the field has the value.
     Done,
     /// The check failed: nothing changed.
     Leaves,
-    /// The cell can not take the value as it is: the instruction must run in T0.
+    /// The cell can not take the value as it is, or the store needs the barrier: the instruction must run
+    /// in T0.
     Slow,
 }
 
@@ -218,6 +219,49 @@ pub trait Host {
         let _ = i;
         None
     }
+
+    /// True if the ShapeId of the cell `v` is one of `ids`.
+    fn has_shape(&mut self, v: u64, ids: &[u32]) -> Option<bool> {
+        let _ = (v, ids);
+        None
+    }
+
+    /// True if the validity cell `cell` (an index of the live cells) is valid.
+    fn is_valid(&mut self, cell: u32) -> Option<bool> {
+        let _ = cell;
+        None
+    }
+
+    /// The live cell `holder`: an object.
+    fn holder(&mut self, holder: u32) -> Option<u64> {
+        let _ = holder;
+        None
+    }
+
+    /// The length of the string `v`; the inner `None` if `v` is no string.
+    fn string_length(&mut self, v: u64) -> Option<Option<i32>> {
+        let _ = v;
+        None
+    }
+
+    /// A cell of the current realm.
+    fn realm(&mut self, cell: RealmCell) -> Option<u64> {
+        let _ = cell;
+        None
+    }
+
+    /// `object.at = value` for a field that is there. With `barrier` the answer may be
+    /// [`Stored::Slow`].
+    fn set_field(&mut self, object: u64, at: FieldAt, value: u64, barrier: bool) -> Option<Stored> {
+        let _ = (object, at, value, barrier);
+        None
+    }
+
+    /// A new field `at` with the shape `to`.
+    fn add_field(&mut self, object: u64, at: FieldAt, value: u64, to: u32) -> Option<Stored> {
+        let _ = (object, at, value, to);
+        None
+    }
 }
 
 /// A host that answers nothing: for a graph of numbers.
@@ -237,6 +281,9 @@ pub struct Options<'a> {
     pub sync: Option<&'a SyncPlan>,
     /// The most nodes to run.
     pub limit: u64,
+    /// After a step for an added field the shape is another one than the graph counts on
+    /// (`TestControls::lose_add`).
+    pub lose_add: bool,
 }
 
 impl Default for Options<'_> {
@@ -246,6 +293,7 @@ impl Default for Options<'_> {
             poison: false,
             sync: None,
             limit: 1_000_000,
+            lose_add: false,
         }
     }
 }
@@ -515,6 +563,35 @@ impl Machine<'_, '_> {
         })
     }
 
+    fn has_shape(&mut self, n: NodeId, v: u64, ids: IdSet) -> Result<bool, Error> {
+        if !self.g.values.is_cell(v) {
+            return Ok(false);
+        }
+        let ids = self.g.ids_of(ids);
+        self.host.has_shape(v, ids).ok_or(Error::Host(n))
+    }
+
+    fn field(&mut self, n: NodeId, object: u64, at: FieldAt) -> Result<u64, Error> {
+        let (offset, far) = match at {
+            FieldAt::Inside(o) => (o, false),
+            FieldAt::Outside(o) => (o, true),
+        };
+        self.host.field(object, offset, far).ok_or(Error::Host(n))
+    }
+
+    /// The end of a store.
+    fn stored(&mut self, n: NodeId, did: Stored) -> Result<Flow, Error> {
+        match did {
+            Stored::Done => Ok(Flow::Next),
+            Stored::Leaves => self.leave(n),
+            Stored::Slow => match self.t0(n)? {
+                T0::Next(_) => Ok(Flow::Next),
+                T0::At { bc, acc } => Ok(self.gone(bc, Some(acc))),
+                T0::Gone => Ok(Flow::End(End::Gone)),
+            },
+        }
+    }
+
     fn node(&mut self, n: NodeId) -> Result<Flow, Error> {
         let node = self.g.node(n);
         let values = self.g.values;
@@ -654,15 +731,8 @@ impl Machine<'_, '_> {
                 if !info.is_some_and(|x| takes(stores, x.kind)) {
                     return self.leave(n);
                 }
-                return match self.host.store(a, i, v).ok_or(Error::Host(n))? {
-                    Stored::Done => Ok(Flow::Next),
-                    Stored::Leaves => self.leave(n),
-                    Stored::Slow => match self.t0(n)? {
-                        T0::Next(_) => Ok(Flow::Next),
-                        T0::At { bc, acc } => Ok(self.gone(bc, Some(acc))),
-                        T0::Gone => Ok(Flow::End(End::Gone)),
-                    },
-                };
+                let did = self.host.store(a, i, v).ok_or(Error::Host(n))?;
+                return self.stored(n, did);
             }
             Op::LoadContextSlot { depth, index } => {
                 let c = self.tagged(n, 0)?;
@@ -671,6 +741,109 @@ impl Machine<'_, '_> {
                     Some(None) => return self.leave(n),
                     None => return Err(Error::Host(n)),
                 }
+            }
+            Op::Realm(cell) => Word::Tagged(self.host.realm(cell).ok_or(Error::Host(n))?),
+            Op::CheckShapes(ids) => {
+                let v = self.tagged(n, 0)?;
+                if !self.has_shape(n, v, ids)? {
+                    return self.leave(n);
+                }
+                Word::Tagged(v)
+            }
+            Op::CheckValid { cell, holder } => {
+                if !self.host.is_valid(cell).ok_or(Error::Host(n))? {
+                    return self.leave(n);
+                }
+                if cell == holder {
+                    // No node reads it.
+                    Word::Tagged(POISON)
+                } else {
+                    Word::Tagged(self.host.holder(holder).ok_or(Error::Host(n))?)
+                }
+            }
+            Op::CheckString => {
+                let v = self.tagged(n, 0)?;
+                let text = if values.is_cell(v) {
+                    self.host.string_length(v).ok_or(Error::Host(n))?
+                } else {
+                    None
+                };
+                if text.is_none() {
+                    return self.leave(n);
+                }
+                Word::Tagged(v)
+            }
+            Op::StringLength => {
+                let v = self.host.string_length(self.tagged(n, 0)?).flatten();
+                Word::Int32(v.ok_or(Error::Host(n))?)
+            }
+            Op::CheckTag(number) => {
+                let v = self.tagged(n, 0)?;
+                if values.is_number(v) != number {
+                    return self.leave(n);
+                }
+                Word::Tagged(v)
+            }
+            Op::LoadCases(list) => {
+                let v = self.tagged(n, 0)?;
+                let mut found = None;
+                for c in self.g.cases_of(list) {
+                    if self.has_shape(n, v, c.ids)? {
+                        found = Some(c.get);
+                        break;
+                    }
+                }
+                let (cell, from) = match found {
+                    None => return self.leave(n),
+                    Some(Get::Own(at)) => (None, Some((v, at))),
+                    Some(Get::Holder { holder, cell, at }) => {
+                        let h = self.host.holder(holder).ok_or(Error::Host(n))?;
+                        (Some(cell), Some((h, at)))
+                    }
+                    Some(Get::Missing { cell }) => (Some(cell), None),
+                };
+                if let Some(cell) = cell
+                    && !self.host.is_valid(cell).ok_or(Error::Host(n))?
+                {
+                    return self.leave(n);
+                }
+                Word::Tagged(match from {
+                    Some((object, at)) => self.field(n, object, at)?,
+                    None => values.undefined,
+                })
+            }
+            Op::StoreField { at, barrier } => {
+                let (o, v) = (self.tagged(n, 0)?, self.input(n, 1)?.1.boxed(&values));
+                let did = self.host.set_field(o, at, v, barrier);
+                return self.stored(n, did.ok_or(Error::Host(n))?);
+            }
+            Op::StoreCases { cases, barrier } => {
+                let (o, v) = (self.tagged(n, 0)?, self.input(n, 1)?.1.boxed(&values));
+                for c in self.g.cases_of(cases) {
+                    if let Get::Own(at) = c.get
+                        && self.has_shape(n, o, c.ids)?
+                    {
+                        let did = self.host.set_field(o, at, v, barrier);
+                        return self.stored(n, did.ok_or(Error::Host(n))?);
+                    }
+                }
+                return self.leave(n);
+            }
+            Op::AddField { from, to, at, next } => {
+                let (o, v) = (self.tagged(n, 0)?, self.input(n, 1)?.1.boxed(&values));
+                let to_id = *self.g.ids_of(to).first().ok_or(Error::Value(n, n))?;
+                if !self.has_shape(n, o, from)? {
+                    // A check above it said so.
+                    return Err(Error::Value(n, n));
+                }
+                let did = self.host.add_field(o, at, v, to_id).ok_or(Error::Host(n))?;
+                let end = self.stored(n, did)?;
+                let there = did != Stored::Slow || self.has_shape(n, o, to)?;
+                let lost = did == Stored::Slow && self.options.lose_add;
+                return Ok(match end {
+                    Flow::Next if !there || lost => self.gone(next, None),
+                    end => end,
+                });
             }
             Op::Step { .. } | Op::CallAny => {
                 let r = self.t0(n)?;

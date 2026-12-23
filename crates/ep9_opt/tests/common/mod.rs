@@ -7,7 +7,9 @@ pub mod check;
 pub mod code;
 pub mod functions;
 pub mod naive;
+pub mod object;
 pub mod programs;
+pub mod props;
 pub mod random;
 pub mod reader;
 pub mod t0;
@@ -30,6 +32,8 @@ pub const LAYOUT: OptLayout = OptLayout {
         table: 128,
         rt_inline: 2560,
         heap: 2408,
+        global_this: 2416,
+        realm: 2424,
     },
     frame: FrameFacts {
         caller_fp: -64,
@@ -85,6 +89,12 @@ pub const LAYOUT: OptLayout = OptLayout {
         frozen: 32,
         fields: 24,
         slots_data: 16,
+        slots_capacity: 8,
+        string_last: 4,
+        string_length: 8,
+        validity_state: 8,
+        validity_valid: 0xFFFE << 48 | 1,
+        realm_lexical: 40,
     },
     array: ArrayFacts {
         kind: 21,
@@ -107,11 +117,14 @@ pub const LAYOUT: OptLayout = OptLayout {
         slot_size: 16,
         key: 0,
         value: 8,
-        kind_mask: 7,
-        shift: 3,
+        kind_mask: 15,
+        shift: 4,
         in_object: 1,
         out_of_line: 2,
         array_length: 3,
+        store_int32: 9,
+        store_number: 11,
+        store_heap: 13,
     },
     runtime: RuntimeFacts {
         barrier_threshold: 0,
@@ -398,8 +411,8 @@ impl JitEnv for AtZero {
     fn deopt_entry(&self) -> u64 {
         0
     }
-    fn heap_const(&self, _: u32) -> Option<u64> {
-        None
+    fn heap_const(&self, index: u32) -> Option<u64> {
+        Some(0x7000 + 16 * u64::from(index))
     }
 }
 

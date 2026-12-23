@@ -137,6 +137,11 @@ pub fn str_w(rt: Gp, rn: Gp, offset: u32) -> Word {
     Ok(0xb900_0000 | scaled(offset, 4)? | base(rn)? << 5 | g(rt)?)
 }
 
+/// `ldr xt, <place>` with the distance 0: the distance is the field of a conditional branch.
+pub fn ldr_literal(rt: Gp) -> Word {
+    Ok(0x5800_0000 | g(rt)?)
+}
+
 /// `ldr xt, [xn, wm, uxtw #3]`.
 pub fn ldr_uxtw(rt: Gp, rn: Gp, rm: Gp) -> Word {
     Ok(0xf860_5800 | g(rm)? << 16 | base(rn)? << 5 | g(rt)?)

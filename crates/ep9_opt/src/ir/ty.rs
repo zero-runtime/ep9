@@ -166,6 +166,11 @@ impl Ty {
         Ty(self.0 & other.0)
     }
 
+    /// The types that are not in `other`.
+    pub const fn without(self, other: Ty) -> Ty {
+        Ty(self.0 & !other.0)
+    }
+
     /// True if each type of `self` is in `other`.
     pub const fn is(self, other: Ty) -> bool {
         self.0 & !other.0 == 0
