@@ -2636,3 +2636,76 @@ pub(crate) fn call_frame_fp_at(
     let top = fp.wrapping_add(fi.register_count as usize);
     (top.addr() <= limit.addr()).then_some(fp)
 }
+
+// ---- the call of a getter or a setter (GETTER-CALL) ----------------------------------------------
+
+/// Call(`f`, `this`) of a getter (`arg` `None`) or Call(`f`, `this`, «`arg`») of a setter:
+/// [`call_function`], with few tests for the usual accessor. That is a bytecode function of this
+/// realm that runs in T0, has its vector and gets an object as `this`: no class-constructor
+/// TypeError, no realm switch, no native code, no call to count, no receiver to wrap. Everything
+/// else goes to [`call_function`] with nothing changed: a bound function, a proxy, a host function,
+/// a class constructor, a primitive receiver, a function that is not warm, a due interrupt poll, a
+/// full native stack. The frame, its budget unit, the RangeError of a full VM stack and the scratch
+/// area are those of [`call_bytecode`]. The result, or 0 if an exception is pending (the form of
+/// the cold blocks, `interp::slow`). GC point (JS runs): `f`, `this` and `arg` go into the callee
+/// frame.
+#[inline(never)]
+pub(crate) fn call_accessor(cx: &mut Cx, f: u64, this: u64, arg: Option<u64>) -> u64 {
+    let rt = cx.rt();
+    if is_function(f) && is_object(this) && rt.native_stack_ok() && cx.budget > 0 {
+        let fi = function_info(f);
+        // A function with a vector has bytecode and is compiled (`feedback::count_call`).
+        if fi.vector.get() != UNDEFINED
+            && !fi.is_class_constructor()
+            && fi.slot.kind_byte() == crate::dispatch::DispatchKind::Interp as u8
+            && object::function_realm(f) == cx.realm
+        {
+            return run_accessor(cx, f, fi, this, arg);
+        }
+    }
+    call_function(cx, f, this, arg.as_slice()).unwrap_or(0)
+}
+
+/// The usual accessor of [`call_accessor`].
+#[inline(always)]
+fn run_accessor(cx: &mut Cx, f: u64, fi: &FunctionInfo, this: u64, arg: Option<u64>) -> u64 {
+    #[cfg(test)]
+    SHORT_CALLS.with(|n| n.set(n.get() + 1));
+    let stack = cx.rt().stack();
+    let (caller, saved) = (stack.fp(), stack.scratch_top());
+    // SAFETY: `top_of` is the first free slot above the top frame and its scratch area; `this` and
+    // `arg` are valid Values.
+    let fp = unsafe {
+        push_frame(
+            top_of(cx, caller),
+            cx.stack_limit,
+            fi,
+            f,
+            this,
+            u32::from(arg.is_some()),
+            |_| arg.unwrap_or(UNDEFINED),
+            caller,
+            EXIT_STUB.as_ptr(),
+            function_context(f),
+            UNDEFINED,
+        )
+    };
+    cx.budget -= 1;
+    let Some(fp) = fp else {
+        return stack_overflow::<u64>(cx).unwrap_or(0);
+    };
+    stack.set_fp(fp);
+    stack.clear_scratch();
+    // SAFETY: `fp` is the frame of `fi` that `push_frame` just wrote, with the `Exit` stub as its
+    // return pc; its code is verified.
+    let r = unsafe { interp::run_from(cx, fi.code, fp, UNDEFINED) };
+    stack.set_fp(caller);
+    restore_scratch(cx.rt(), saved);
+    r
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: how many getters and setters [`run_accessor`] ran.
+    pub(crate) static SHORT_CALLS: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+}

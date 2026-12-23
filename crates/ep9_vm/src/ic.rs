@@ -3704,3 +3704,137 @@ thread_local! {
     /// Tests: the stores that [`store_logged`] did on this thread.
     pub(crate) static LOGGED_STORES: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
 }
+
+// ---- getters (GETTER-DIRECT; `accessor::direct_read`) -------------------------------------------
+
+/// The load that a getter whose whole body is `return this.name` makes: the load hit path of slot
+/// `slot` of its vector, for the object `o` as `this`. `fi` is the getter, which has a vector, and
+/// `name` its name constant. A megamorphic entry asks the primary entry of the stub cache, as the
+/// one-byte 0x21 does ([`load_or_mega_k`]). `None`: no case, so the getter must run. No allocation,
+/// no JS, no call: not a GC point.
+#[inline(always)]
+pub(crate) fn load_this(
+    rt: &Runtime,
+    fi: &FunctionInfo,
+    o: u64,
+    slot: u32,
+    name: u32,
+) -> Option<u64> {
+    debug_assert!(kind::is_object(o));
+    let (key, value) = word_entry(fi, slot)?;
+    let id = shape_id(o);
+    let h = if key == HOLE && value == MEGA {
+        stub_cache::probe_lean(rt, stub_cache::Op::Load, id, fi.constant(name))?
+    } else {
+        handler_for(key, value, id)?
+    };
+    load_lean(rt, o, id, move || fi.constant(name), h)
+}
+
+/// The case of a named load that the front of `slow::get_named` takes ([`front`]).
+pub(crate) enum Front {
+    /// The getter (`[[Get]]` of the pair, undefined if it has none) to run on the receiver.
+    Getter(u64),
+    /// The receiver is in dictionary mode and its case is known: the walk over the storage.
+    Dictionary,
+    /// The holder on the chain, an object in dictionary mode, whose table has the data property
+    /// (`PROTO_DICT_LOAD`).
+    Holder(u64),
+    /// The case is `SLOW` for another reason (a proxy, `length` of a String wrapper): `[[Get]]`,
+    /// with no case to look for, to compute or to record.
+    Generic,
+}
+
+/// The case of the object `o` in slot `slot` of the vector of `fi` for a named load `o.key`, if it is
+/// one that the fast body leaves with nothing to record: a `GETTER` or `PROTO_DICT_LOAD` case (as
+/// [`cold_load`]), or `SLOW`, which says what the miss path would do: the walk over the storage for a
+/// dictionary-mode object that is no Array and whose hooks answer no key (`exotic::is_hooked`), else
+/// `[[Get]]` (a mono or poly case, so the slot is not megamorphic, and [`skip_miss`] is true).
+/// `None`: the miss path. No call, so the caller keeps no frame: the words are read as [`load_lean`]
+/// reads them ([`known_cell`]). No JS, no allocation: not a GC point.
+#[inline(always)]
+pub(crate) fn front(rt: &Runtime, fi: &FunctionInfo, o: u64, slot: u32, key: u64) -> Option<Front> {
+    if !is_cell_bits(o) {
+        return None;
+    }
+    let id = shape_id(o);
+    if id == 0 {
+        // A string (its cases are under KEY_STRING, with ShapeId 0), a symbol or a BigInt.
+        return None;
+    }
+    let (k, value) = word_entry(fi, slot)?;
+    let h = if k as u32 == id {
+        value
+    } else if k == HOLE && is_cell_bits(value) {
+        poly_case(value, id)?
+    } else {
+        return None;
+    };
+    if is_i32(h) {
+        if h != SLOW {
+            return None;
+        }
+        let k = kind::cell_kind(o);
+        let stored = shape::is_dictionary(shape::shape_of(o))
+            && k != kind::ARRAY.get()
+            && !crate::exotic::is_hooked(k);
+        return Some(if stored {
+            Front::Dictionary
+        } else {
+            Front::Generic
+        });
+    }
+    let c = known_cell(h);
+    let case = rd_i32(c, hc::KIND);
+    if case != hk::GETTER && case != hk::PROTO_DICT_LOAD {
+        return None;
+    }
+    // [`cached_pair`]: the receiver has the pair, or the holder while the chain is as it was. A
+    // `PROTO_DICT_LOAD` case always has a chain.
+    let holder = if rd(c, hc::CELL) == int32_bits(0) {
+        o
+    } else {
+        if !chain_valid(c) {
+            return None;
+        }
+        match rd(c, hc::REF) {
+            UNDEFINED => return None,
+            holder => holder,
+        }
+    };
+    if case == hk::PROTO_DICT_LOAD {
+        #[cfg(debug_assertions)]
+        cross_check(rt, o, key, c);
+        return cold_hit(Some(Front::Holder(holder)));
+    }
+    let loc = rd_i32(c, hc::LOCATION);
+    let at = match loc & smi::KIND_MASK {
+        smi::FIELD_IN_OBJECT => known_cell(holder),
+        smi::FIELD_OUT_OF_LINE => known_cell(rd(known_cell(holder), obj::SLOTS)),
+        _ => return None,
+    };
+    let pair = rd(at, (loc >> smi::SHIFT) as usize);
+    debug_assert_eq!(cached_pair(rt, o, c, key), Some(pair));
+    #[cfg(not(debug_assertions))]
+    let _ = rt;
+    cold_hit(Some(Front::Getter(crate::accessor::getter_of(known_cell(
+        pair,
+    )))))
+}
+
+/// [`entry_fi`] for the runtime calls of this section: the same words, but the counts of the ring
+/// forms (`FI_WORD_READS`, `tests::nl1`) stay as they are.
+#[inline(always)]
+fn word_entry(fi: &FunctionInfo, i: u32) -> Option<(u64, u64)> {
+    let v = fi.vector.get();
+    if v == UNDEFINED {
+        return None;
+    }
+    debug_assert!(i < feedback::slot_count(v));
+    let at = feedback::fv::SLOTS + feedback::fv::SLOT_SIZE * i as usize;
+    let v = known_cell(v);
+    Some((
+        rd(v, at + feedback::fv::KEY),
+        rd(v, at + feedback::fv::VALUE),
+    ))
+}

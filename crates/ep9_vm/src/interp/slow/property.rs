@@ -19,6 +19,10 @@
 //!                     a data property, or none ─► the value                     (property::stored_get)
 //!                     an accessor ─► enter, the getter
 //!                     anything the storage does not tell ─► the path as before
+//!                     a symbol: the same walk in get_symbol, which gives an own data property a
+//!                     case for the next load (ic/private.rs)
+//!  get_named        a GETTER case ─► the getter; a PROTO_DICT_LOAD case ─► the table of the
+//!                     holder; any other SLOW case ─► `[[Get]]`                (ic::front)
 //!  set_named_miss   0x24 on such a dictionary-mode receiver: its own writable data property,
 //!                   or its own accessor with a setter (props::dictionary_store); a new key goes
 //!                   on at the prototype (property::set_absent)
@@ -317,15 +321,22 @@ pub(crate) fn prop(
 ) -> u64 {
     // A private name (`#x`, symbol.rs) goes to the private paths (C7).
     let private = symbol::is_private_key(k);
-    if op == PropOp::GetKeyed && !private && is_object(o) && (is_symbol(k) || string::is_atom(k)) {
-        // The storage has no `length` and no element: an Array gives them before the walk.
-        if object::is_array(o)
-            && let Some(x) = property::array_own(cx.rt(), o, k)
-        {
-            return x;
-        }
-        if let Some(hit) = property::stored_get(cx.rt(), o, k) {
-            return stored_value(cx, fp, pc, o, hit);
+    if op == PropOp::GetKeyed && !private && is_object(o) {
+        if string::is_atom(k) {
+            // The storage has no `length` and no element: an Array gives them before the walk.
+            if object::is_array(o)
+                && let Some(x) = property::array_own(cx.rt(), o, k)
+            {
+                return x;
+            }
+            if let Some(hit) = property::stored_get(cx.rt(), o, k) {
+                return stored_value(cx, fp, pc, o, hit);
+            }
+        } else if is_symbol(k) {
+            return match ic::private::symbol_hit(cx.rt(), o, k) {
+                Some(x) => x,
+                None => get_symbol(cx, fp, pc, o, k),
+            };
         }
     }
     enter(cx, fp, pc);
@@ -365,14 +376,32 @@ pub(crate) fn get_named(
     key: u64,
     slot: u32,
 ) -> u64 {
+    match ic::front(cx.rt(), info(fp), o, slot, key) {
+        Some(ic::Front::Dictionary) => get_named_dictionary(cx, fp, pc, o, key),
+        Some(ic::Front::Getter(g)) => match accessor::direct_read(cx.rt(), g, o) {
+            Some(v) => v,
+            None => get_cached(cx, fp, pc, g, o),
+        },
+        Some(ic::Front::Holder(h)) => get_from_holder(cx, fp, pc, o, key, h),
+        Some(ic::Front::Generic) => get_generic(cx, fp, pc, o, key),
+        None => get_named_miss(cx, fp, pc, o, key, slot),
+    }
+}
+
+/// [`get_named`] with no answer from its front ([`ic::front`]). GC point.
+#[inline(never)]
+fn get_named_miss(cx: &mut Cx, fp: *mut u64, pc: *const u8, o: u64, key: u64, slot: u32) -> u64 {
     let rt = cx.rt();
     let vector = feedback::vector(info(fp));
-    if dictionary_case_known(vector, slot, o) {
+    // With a vector the front has answered this ([`dictionary_case_known`] asks for the case).
+    if vector.is_none() && dictionary_case_known(None, slot, o) {
         return get_named_dictionary(cx, fp, pc, o, key);
     }
+    debug_assert!(!dictionary_case_known(vector, slot, o));
     enter(cx, fp, pc);
-    // A GETTER or PROTO_DICT_LOAD case (M6-P1 ACCIC): no lookup and no chain walk. A
-    // megamorphic slot has none, so the order of the two tests does not matter.
+    // The GETTER or PROTO_DICT_LOAD case of a string receiver (M6-P1 ACCIC; the front takes those of
+    // an object): no lookup and no chain walk. A megamorphic slot has none, so the order of the two
+    // tests does not matter.
     // GC point (a getter runs JS): the pair and `o` live in Rust locals.
     match vector.and_then(|v| ic::cold_load(rt, v, slot, o, key)) {
         Some(ic::ColdLoad::Value(x)) => return ret(Ok(x)),
@@ -404,8 +433,7 @@ fn get_named_dictionary(cx: &mut Cx, fp: *mut u64, pc: *const u8, o: u64, key: u
     if let Some(hit) = property::stored_get(cx.rt(), o, key) {
         return stored_value(cx, fp, pc, o, hit);
     }
-    enter(cx, fp, pc);
-    ret(property::get(cx, o, key))
+    get_generic(cx, fp, pc, o, key)
 }
 
 /// `GetNamedPropertyFromSuper` (0x22) after an IC miss: `super[key]` with the home object
@@ -656,4 +684,67 @@ pub(crate) fn set_named_prefixed(
         return v;
     }
     set_named_miss(cx, fp, pc, o, key, v, slot, define)
+}
+
+/// The call of the getter `g` that the case of a named load gave ([`get_named`]): `Call(g, o)`, or
+/// undefined for a pair with no getter. GC point (JS runs): `g` and `o` go into the callee frame.
+#[inline(never)]
+fn get_cached(cx: &mut Cx, fp: *mut u64, pc: *const u8, g: u64, o: u64) -> u64 {
+    if g == UNDEFINED {
+        return UNDEFINED;
+    }
+    enter(cx, fp, pc);
+    crate::call::call_accessor(cx, g, o, None)
+}
+
+/// The data property `key` that the case of the slot names in `holder`, an object in dictionary mode
+/// on the chain of `o` ([`ic::Front::Holder`]). A change of the chain or of the table pops the cell
+/// that the front has tested, so the property is there; if not, `[[Get]]` gives the answer. GC point
+/// (that `[[Get]]`).
+#[inline(never)]
+fn get_from_holder(cx: &mut Cx, fp: *mut u64, pc: *const u8, o: u64, key: u64, holder: u64) -> u64 {
+    debug_assert!(key::probe(key) == key::Probe::Bits);
+    match props::own_get_with(cx.rt(), holder, key, key::Probe::Bits) {
+        Some((v, a)) if a & attr::ACCESSOR == 0 && v != HOLE => v,
+        _ => get_generic(cx, fp, pc, o, key),
+    }
+}
+
+/// `[[Get]]` of `o` for a load that has nothing to compute and nothing to record: the case of the
+/// slot is `SLOW` ([`ic::Front::Generic`]: a proxy, `length` of a String wrapper, a lazy
+/// `prototype`). GC point.
+#[inline(never)]
+fn get_generic(cx: &mut Cx, fp: *mut u64, pc: *const u8, o: u64, key: u64) -> u64 {
+    enter(cx, fp, pc);
+    ret(property::get(cx, o, key))
+}
+
+/// `o[k]` for the object `o` and the public symbol `k`: the answer of `property::stored_get`, or
+/// `[[Get]]` where the storage does not tell. The first step is here and not in that walk, because an
+/// own data property gets a case for the next load ([`ic::private::learn_symbol`]). One lookup for
+/// each object of the chain, so a symbol of the prototype (`a[Symbol.iterator]`) or a missing one
+/// costs what it did with no such case. `property::may_be_exotic` has no answer to ask for: its keys
+/// are strings. GC point (a getter, a trap).
+#[inline(never)]
+pub(crate) fn get_symbol(cx: &mut Cx, fp: *mut u64, pc: *const u8, o: u64, k: u64) -> u64 {
+    let rt = cx.rt();
+    if !exotic::is_hooked(crate::kinds::cell_kind(o)) {
+        let hit = match props::own_value_or_proto(rt, o, k, key::Probe::Bits) {
+            Ok((v, a)) => {
+                let data = a & attr::ACCESSOR == 0;
+                if data && v != HOLE {
+                    ic::private::learn_symbol(rt, o, k);
+                    return v;
+                }
+                // The hole: a lazy key of a namespace object, which `[[Get]]` makes.
+                (!data).then_some((v, a))
+            }
+            Err(NULL) => return UNDEFINED,
+            Err(p) => property::stored_get(rt, p, k),
+        };
+        if let Some(hit) = hit {
+            return stored_value(cx, fp, pc, o, hit);
+        }
+    }
+    get_generic(cx, fp, pc, o, k)
 }

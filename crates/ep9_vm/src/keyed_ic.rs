@@ -140,11 +140,19 @@ fn note_receiver(rt: &Runtime, v: u64, i: u32, o: u64, key: u64) {
 }
 
 /// `o[k]` (LoadKeyed slot `s`), after the array-only path of `GetKeyedProperty` missed (a
-/// hole, out of bounds, another receiver or key). Always cold: the view case is in the cold
-/// body ([`cold_get`]; here it made the x86-64 handler save 6 registers on entry, TA-X86-KEYED).
+/// hole, out of bounds, another receiver or key): a symbol key with a case in the stub cache
+/// (`ic::private::fast_load`), else cold. The view case is in the cold body ([`cold_get`]; here it
+/// made the x86-64 handler save 6 registers on entry, TA-X86-KEYED).
 #[inline(always)]
-pub(crate) fn fast_get(_st: &mut St<'_>, _o: u64, _k: u64, _s: FSlot) -> Flow {
-    Flow::Cold
+pub(crate) fn fast_get(st: &mut St<'_>, o: u64, k: u64, _s: FSlot) -> Flow {
+    // SAFETY: `st` is the state of this `GetKeyedProperty` (`St::new`).
+    match unsafe { private::fast_load(st.cx, st.fp, st.pc, st.next, o, k) } {
+        Some(v) => {
+            st.acc = v;
+            Flow::Next
+        }
+        None => Flow::Cold,
+    }
 }
 
 /// `o[k] = v` (StoreKeyed slot `s`): the fast case stores a present Array element in place,
@@ -750,8 +758,9 @@ mod view {
 
 /// The `GetKeyedProperty` cold body after `profile::record_keyed_cold`: the view case
 /// ([`view::get`]: the element or undefined into the accumulator), then a private name that the
-/// stub cache knows (`ic::private::probe_load`, E8), else the generic operation (`slow::prop`,
-/// as `ops.rs` `prop_cold`). The view case is here, not in [`fast_get`], so the
+/// stub cache knows (`ic::private::probe_load`, E8), then a public symbol key
+/// (`slow::property::get_symbol`), else the generic operation (`slow::prop`, as `ops.rs`
+/// `prop_cold`). The view case is here, not in [`fast_get`], so the
 /// fast handler keeps the base code of its Array path (TA-X86-KEYED: in the fast handler its
 /// bound code made the x86-64 handler save 6 registers on entry). A view load hit pays the
 /// jump to the cold handler and its record, as before TA-2.
@@ -761,9 +770,16 @@ pub(crate) fn cold_get(st: &mut St<'_>, o: u64, k: u64) -> Done {
         st.acc = v;
         return Done::Next;
     }
-    if let Some(v) = private::probe_load(st.rt(), o, k) {
-        st.acc = v;
-        return Done::Next;
+    if kinds::is_symbol(k) {
+        if let Some(v) = private::probe_load(st.rt(), o, k) {
+            st.acc = v;
+            return Done::Next;
+        }
+        // A public symbol: the walk. The fast body of a one-byte site has asked the stub cache.
+        if !crate::symbol::is_private_key(k) && kinds::is_object(o) {
+            let r = slow::property::get_symbol(st.cx, st.fp, st.pc, o, k);
+            return st.result(r);
+        }
     }
     let r = crate::interp::slow::prop(
         st.cx,
