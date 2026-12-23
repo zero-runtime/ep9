@@ -552,32 +552,59 @@ fn a_polymorphic_clone_hit_stores_only_into_fields_that_allow_any_value() {
     });
 }
 
-/// `{...src}` with src's properties all in the source's out-of-line storage past its
-/// in-object slots: `src = {}` (4 in-object slots) gets 4 + 2 keys; the result (4 in-object
-/// slots too) cannot hold 6, so the site records no case.
-fn clone_too_big() -> (VerifiedUnit, Vec<FeedbackSlot>) {
+/// `{...src}` 3 times with `n` keys in src, some in the source's out-of-line storage: `src = {}`
+/// has 4 in-object slots.
+fn clone_of_keys(n: i32) -> (VerifiedUnit, Vec<FeedbackSlot>) {
     let mut s = Asm::script(0);
     let site = s.b.feedback_slot(FeedbackSlotKind::CloneObject);
     let (src, c) = (s.b.new_register(), s.b.new_register());
     s.b.create_empty_object_literal().star(src);
-    for j in 0..6 {
+    for j in 0..n {
         s.b.lda_smi(j + 1);
         s.set_named(src, &format!("k{j}"));
     }
     for _ in 0..3 {
         s.b.clone_object(src, 0, site).star(c);
     }
-    s.get_named(c, "k5");
+    s.get_named(c, &format!("k{}", n - 1));
     s.print_acc();
     s.b.lda_undefined().return_();
     (unit("", vec![s.finish()]), vec![site])
 }
 
+/// A copy has in-object slots for all its fields and 2 more (`slow/clone.rs`), up to the 255 that an
+/// object can have. The site keeps the case, and the later copies are hits.
 #[test]
-fn a_clone_past_the_in_object_slots_is_not_cached() {
-    run_checked(clone_too_big, &["6"], |iso, slots| {
-        assert_eq!(slot_of(iso, slots[0]), (UNDEFINED, int32_bits(0)));
-    });
+fn a_clone_has_an_in_object_slot_for_each_field() {
+    run_checked(
+        || clone_of_keys(6),
+        &["6"],
+        |iso, slots| {
+            let (_, h) = slot_of(iso, slots[0]);
+            assert_eq!(handler_i32(h, ch::KIND), hk::CLONE);
+            assert_eq!(handler_i32(h, ch::COUNT), 1, "1 cold clone, 2 hits");
+            let rs = object::rd(object::cell(h), ch::RESULT);
+            assert_eq!(shape::field_layout(rs), (8, kinds::OBJECT.get()));
+            assert_eq!(shape::count(rs), 6);
+        },
+    );
+    run_checked(
+        || clone_of_keys(253),
+        &["253"],
+        |iso, slots| {
+            let (_, h) = slot_of(iso, slots[0]);
+            let rs = object::rd(object::cell(h), ch::RESULT);
+            assert_eq!(shape::field_layout(rs), (255, kinds::OBJECT.get()));
+        },
+    );
+    // More: the copy of CopyDataProperties, with 4 in-object slots. The site keeps no case.
+    run_checked(
+        || clone_of_keys(254),
+        &["254"],
+        |iso, slots| {
+            assert_eq!(slot_of(iso, slots[0]), (UNDEFINED, int32_bits(0)));
+        },
+    );
 }
 
 // ---- the checked boilerplate of a nested literal (M7-P1 OBJ1) ------------------------------

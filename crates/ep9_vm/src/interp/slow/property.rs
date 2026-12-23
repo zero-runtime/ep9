@@ -23,7 +23,8 @@
 //!                     case for the next load (ic/private.rs)
 //!  get_named        a GETTER case ─► the getter; a PROTO_DICT_LOAD case ─► the table of the
 //!                     holder; any other SLOW case ─► `[[Get]]`                (ic::front)
-//!  set_named_miss   0x24 with a SETTER case ─► the setter                     (ic::setter::store_front)
+//!  set_named_miss   0x24 with a SETTER case ─► the setter                     (ic::setter::store_front;
+//!                   a handler of T0 reads it itself, `ops::access_store`)
 //!  set_named_dictionary   0x24 on such a dictionary-mode receiver: its own writable data
 //!                   property, or its own accessor with a setter (props::dictionary_store); a new
 //!                   key goes on at the prototype (property::set_absent)
@@ -408,9 +409,23 @@ pub(crate) fn prop(
 /// `GetNamedProperty` (0x21) after an IC miss: `o[key]`, then the IC update of feedback slot
 /// `slot`. The case is computed before the load (no GC point, no JS) and recorded only if the
 /// load succeeded. GC point.
+#[inline(always)]
+pub(crate) fn get_named(
+    cx: &mut Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    o: u64,
+    key: u64,
+    slot: u32,
+) -> u64 {
+    get_named_as::<false>(cx, fp, pc, o, key, slot)
+}
+
+/// [`get_named`], with the way to call a getter that the case names: from Rust, or in a frame of the
+/// loop of the handler (`FRAME`, `slow/access.rs`; then the result is 0 with no pending exception).
 #[cold]
 #[inline(never)]
-pub(crate) fn get_named(
+pub(crate) fn get_named_as<const FRAME: bool>(
     cx: &mut Cx,
     fp: *mut u64,
     pc: *const u8,
@@ -429,6 +444,7 @@ pub(crate) fn get_named(
         },
         Some(ic::Front::Getter(g)) => match accessor::direct_read(cx.rt(), g, o) {
             Some(v) => v,
+            None if FRAME => super::access::getter(cx, fp, pc, g, o),
             None => get_cached(cx, fp, pc, g, o),
         },
         Some(ic::Front::Holder(h)) => get_from_holder(cx, fp, pc, o, key, h),
@@ -641,11 +657,9 @@ pub(crate) fn set_named(
 }
 
 /// The runtime call of [`set_named`]. First what the case of the slot says ([`ic::setter::store_front`]):
-/// a `SETTER` case calls the setter, and a receiver in dictionary mode is asked for the entry of its
-/// table that this store found last time (DICT-GUESS), then for its own property
-/// ([`set_named_dictionary`]). A function with no feedback vector yet has no case
-/// ([`set_named_first`]). Then the rest ([`set_named_rest`]). The other paths are out of line, so that
-/// these save no registers for them. GC point.
+/// a `SETTER` case calls the setter ([`set_cached`]), a receiver in dictionary mode is asked for its own
+/// property ([`set_named_guessed`]), and with no such case [`set_named_unknown`] goes on. The paths are
+/// out of line, so that this one saves no registers for them. GC point.
 #[cold]
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
@@ -659,22 +673,53 @@ pub(crate) fn set_named_miss(
     slot: u32,
     define: bool,
 ) -> u64 {
-    if !define {
-        match ic::setter::store_front(cx.rt(), info(fp), o, slot, key) {
-            Some(ic::setter::StoreFront::Setter(s)) => return set_cached(cx, fp, pc, s, o, v),
-            Some(ic::setter::StoreFront::Dictionary) => {
-                if props::dict_guess_store(cx.rt(), o, key, v, pc) {
-                    return v;
-                }
-                return set_named_dictionary(cx, fp, pc, o, key, v, slot);
-            }
-            None if info(fp).vector.get() == UNDEFINED && is_object(o) => {
-                return set_named_first(cx, fp, pc, o, key, v);
-            }
-            None => {}
-        }
+    if define {
+        return set_named_rest(cx, fp, pc, o, key, v, slot, true);
     }
-    set_named_rest(cx, fp, pc, o, key, v, slot, define)
+    match ic::setter::store_front(cx.rt(), info(fp), o, slot, key) {
+        Some(ic::setter::StoreFront::Setter(s)) => set_cached(cx, fp, pc, s, o, v),
+        Some(ic::setter::StoreFront::Dictionary) => set_named_guessed(cx, fp, pc, o, key, v, slot),
+        None => set_named_unknown(cx, fp, pc, o, key, v, slot),
+    }
+}
+
+/// The 0x24 store of a receiver in dictionary mode whose case is known
+/// (`ic::setter::StoreFront::Dictionary`): the entry of its table that this store found last time
+/// (DICT-GUESS), else [`set_named_dictionary`]. GC point.
+#[cold]
+#[inline(never)]
+pub(crate) fn set_named_guessed(
+    cx: &mut Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    o: u64,
+    key: u64,
+    v: u64,
+    slot: u32,
+) -> u64 {
+    if props::dict_guess_store(cx.rt(), o, key, v, pc) {
+        return v;
+    }
+    set_named_dictionary(cx, fp, pc, o, key, v, slot)
+}
+
+/// The 0x24 store for which `ic::setter::store_front` has no answer: a function with no feedback vector
+/// yet has no case ([`set_named_first`]), all others take the rest ([`set_named_rest`]). GC point.
+#[cold]
+#[inline(never)]
+pub(crate) fn set_named_unknown(
+    cx: &mut Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    o: u64,
+    key: u64,
+    v: u64,
+    slot: u32,
+) -> u64 {
+    if info(fp).vector.get() == UNDEFINED && is_object(o) {
+        return set_named_first(cx, fp, pc, o, key, v);
+    }
+    set_named_rest(cx, fp, pc, o, key, v, slot, false)
 }
 
 /// [`set_named_miss`] of a dictionary-mode receiver whose case is known ([`dictionary_case_known`];
@@ -747,7 +792,7 @@ fn set_named_first(cx: &mut Cx, fp: *mut u64, pc: *const u8, o: u64, key: u64, v
 /// `Call(s, o, «v»)`. GC point (JS runs): `s`, `o` and `v` go into the callee frame, and `v` lives in
 /// a Rust local for the answer.
 #[inline(never)]
-fn set_cached(cx: &mut Cx, fp: *mut u64, pc: *const u8, s: u64, o: u64, v: u64) -> u64 {
+pub(crate) fn set_cached(cx: &mut Cx, fp: *mut u64, pc: *const u8, s: u64, o: u64, v: u64) -> u64 {
     enter(cx, fp, pc);
     match crate::call::call_accessor(cx, s, o, Some(v)) {
         0 => 0,
@@ -915,7 +960,7 @@ pub(crate) fn set_named_prefixed(
 /// The call of the getter `g` that the case of a named load gave ([`get_named`]): `Call(g, o)`, or
 /// undefined for a pair with no getter. GC point (JS runs): `g` and `o` go into the callee frame.
 #[inline(never)]
-fn get_cached(cx: &mut Cx, fp: *mut u64, pc: *const u8, g: u64, o: u64) -> u64 {
+pub(super) fn get_cached(cx: &mut Cx, fp: *mut u64, pc: *const u8, g: u64, o: u64) -> u64 {
     if g == UNDEFINED {
         return UNDEFINED;
     }

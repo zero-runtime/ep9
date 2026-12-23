@@ -26,7 +26,10 @@ ics CallUndefinedReceiver2 3
 ics CloneObject 6
 ics Construct 6
 ics CreateArrayLiteral 6
+ics CreateBlockContext 4
+ics CreateClosure 6
 ics CreateEmptyArrayLiteral 6
+ics CreateFunctionContext 4
 ics CreateObjectLiteral 6
 ics GetKeyedProperty 0
 ics GetNamedPropertyFromSuper 0
@@ -48,7 +51,10 @@ sib CallUndefinedReceiver2 3
 sib CloneObject 6
 sib Construct 6
 sib CreateArrayLiteral 6
+sib CreateBlockContext 4
+sib CreateClosure 6
 sib CreateEmptyArrayLiteral 6
+sib CreateFunctionContext 4
 sib CreateObjectLiteral 6
 sib ExtraWide_cold 1
 sib GetKeyedProperty 0

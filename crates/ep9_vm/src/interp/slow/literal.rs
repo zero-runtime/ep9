@@ -14,7 +14,7 @@ use crate::runtime::{Atom, Root, Runtime, val};
 use crate::unit::FunctionInfo;
 use crate::{elements, kinds, property, shape};
 
-use super::runtime::copy_data_properties;
+use super::runtime::{copy_by_key, copy_data_properties};
 use super::{context, enter, info, ret, throw_msg_now};
 
 // ---- closures, contexts, literals ----------------------------------------------------------
@@ -59,7 +59,8 @@ pub(crate) fn create_closure(cx: &mut Cx, fp: *mut u64, pc: *const u8, k: u32) -
 
 #[cfg(test)]
 std::thread_local! {
-    /// Tests: the functions that [`create_closure`] filled in place (CLOSURE-DIRECT).
+    /// Tests: the functions that [`create_closure`] and `closure_site::closure` filled in place
+    /// (CLOSURE-DIRECT).
     pub(crate) static CLOSURES_DIRECT: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
 }
 
@@ -395,8 +396,19 @@ fn template_object(cx: &mut Cx, fp: *mut u64, k: u32) -> Res<u64> {
 #[inline(never)]
 pub(crate) fn clone_object(cx: &mut Cx, fp: *mut u64, pc: *const u8, source: u64) -> u64 {
     enter(cx, fp, pc);
-    let o = object::new_plain_object(cx.rt());
-    let r = copy_data_properties(cx, o, source, UNDEFINED).map(|_| o);
+    let shape = super::clone::plain(source);
+    let r = match shape.and_then(|s| super::clone::fields(cx.rt(), source, s, |_| false)) {
+        Some(o) => Ok(o),
+        None => {
+            let o = object::new_plain_object(cx.rt());
+            let copy = if shape.is_some() {
+                copy_data_properties
+            } else {
+                copy_by_key
+            };
+            copy(cx, o, source, UNDEFINED).map(|()| o)
+        }
+    };
     // The literal-site hook of CloneObject (M4-P0; M4-P1 OBJ-ALLOC): a stub.
     if let Ok(o) = r {
         crate::literal_site::miss_clone(cx, fp, pc, source, o);

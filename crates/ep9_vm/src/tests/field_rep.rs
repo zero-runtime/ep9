@@ -637,3 +637,88 @@ fn a_prototype_store_leaves_the_branch_and_the_owner_fuse_pops_on_the_next_store
         assert!(!fuses.intact(rt, f, ac));
     });
 }
+
+/// A copy with the shape of an earlier copy (`interp/slow/clone.rs`): each field of the shape is
+/// widened to a kind that its new value fits, for a new object and for the object of a literal.
+#[test]
+fn a_copy_widens_the_fields_of_its_shape() {
+    use crate::interp::slow::clone;
+    each(|iso| {
+        let p = object_prototype(&iso.rt);
+        // The sources have a first property that the copy leaves out, so no source has a shape of the
+        // family of the copies, and only the copies widen it.
+        let q = key(&iso.rt, "q");
+        let skip = |k: u64| k == q;
+        let source = |rt: &Runtime, props: &[(&str, u64)]| {
+            let all: Vec<_> = [("q", int(0))].into_iter().chain(props.to_vec()).collect();
+            object_with(rt, p, &all)
+        };
+        let first = source(&iso.rt, &[("a", int(1)), ("b", dbl(0.5))]);
+        let one = clone::fields(&iso.rt, first, clone::plain(first).unwrap(), skip).unwrap();
+        assert_eq!((bits(one, 0).0, bits(one, 1).0), (rep::INT32, rep::DOUBLE));
+        let s = text(&iso.rt, "s");
+        let second = source(&iso.rt, &[("a", dbl(2.5)), ("b", s)]);
+        let two = clone::fields(&iso.rt, second, clone::plain(second).unwrap(), skip).unwrap();
+        assert_eq!(shape::shape_of(one), shape::shape_of(two), "one shape");
+        for i in 0..2 {
+            let v = props::own_get(two, key(&iso.rt, ["a", "b"][i])).unwrap().0;
+            assert!(crate::field_rep::fits(bits(two, i).0, v), "field {i}");
+        }
+        // Into an object: the step `z` is there already, with an int32.
+        let z = source(&iso.rt, &[("z", int(1))]);
+        let target = object::new_object(&iso.rt, p);
+        assert_eq!(clone::into(&mut iso.cx, target, z, skip), Ok(true));
+        assert_eq!(bits(target, 0).0, rep::INT32);
+        let z = source(&iso.rt, &[("z", s)]);
+        let target = object::new_object(&iso.rt, p);
+        assert_eq!(clone::into(&mut iso.cx, target, z, skip), Ok(true));
+        assert!(crate::field_rep::fits(bits(target, 0).0, s));
+        assert_eq!(props::own_get(target, key(&iso.rt, "z")).unwrap().0, s);
+    });
+}
+
+/// Each target that `clone::into` can get: a plain object takes the step that its shape knows, and a
+/// target that has the key, is in dictionary mode, is a prototype or is not extensible goes through
+/// `property::define`. An array and the source itself are left to the caller.
+#[test]
+fn a_copy_into_each_kind_of_target() {
+    use crate::interp::slow::clone;
+    each(|iso| {
+        let p = object_prototype(&iso.rt);
+        let source = object_with(&iso.rt, p, &[("a", int(1)), ("b", int(2))]);
+        let (a, b) = (key(&iso.rt, "a"), key(&iso.rt, "b"));
+        let all = |_| false;
+        // The steps `a` and `b` from the shape of `{q}` are known.
+        let known = object_with(&iso.rt, p, &[("q", int(0)), ("a", int(0)), ("b", int(0))]);
+        let q = || [("q", int(0))];
+        let plain = object_with(&iso.rt, p, &q());
+        let has = object_with(&iso.rt, p, &[("b", int(9)), ("q", int(0))]);
+        let dictionary = object_with(&iso.rt, p, &[("w", int(0)), ("q", int(0))]);
+        props::own_delete(&iso.rt, dictionary, key(&iso.rt, "w"));
+        assert!(shape::is_dictionary(shape::shape_of(dictionary)));
+        let prototype = object_with(&iso.rt, p, &q());
+        let below = object::new_object(&iso.rt, prototype);
+        let flags = |o: u64| shape::flags(shape::shape_of(o));
+        assert!(flags(prototype) & shape::flag::UNIQUE != 0);
+        for o in [plain, has, dictionary, prototype] {
+            assert_eq!(clone::into(&mut iso.cx, o, source, all), Ok(true));
+            for (k, v) in [(a, 1), (b, 2)] {
+                assert_eq!(props::own_get(o, k), Some((int(v), attr::DEFAULT)));
+            }
+        }
+        assert_eq!(shape::shape_of(plain), shape::shape_of(known));
+        assert!(flags(prototype) & shape::flag::UNIQUE != 0);
+        assert_eq!(props::own_get(has, key(&iso.rt, "q")).unwrap().0, int(0));
+        // Not extensible: the TypeError of CreateDataPropertyOrThrow.
+        let sealed = object_with(&iso.rt, p, &q());
+        assert!(crate::property::prevent_extensions(&iso.rt, sealed));
+        assert!(clone::into(&mut iso.cx, sealed, source, all).is_err());
+        assert_eq!(props::own_get(sealed, a), None);
+        let array = object::new_array(&iso.rt, 1);
+        for (target, source) in [(array, source), (source, source), (plain, array)] {
+            assert_eq!(clone::into(&mut iso.cx, target, source, all), Ok(false));
+        }
+        assert_eq!(props::own_get(array, a), None);
+        std::hint::black_box([known, below]);
+    });
+}

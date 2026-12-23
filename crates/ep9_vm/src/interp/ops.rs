@@ -1869,16 +1869,40 @@ op!(GetTemplateObject(st, description: K, _s: FSlot) { Flow::Cold } cold {
 
 // ---- closures, contexts, arguments ---------------------------------------------------------
 
-op!(CreateClosure(st, function: K, s: FSlot, _flags: u8) { Flow::Cold } cold {
+op!(CreateClosure(st, function: K, s: FSlot, _flags: u8) {
+    let f = crate::closure_site::closure(st.cx, st.fp, st.pc, function.0);
+    if f == 0 {
+        return Flow::Cold;
+    }
+    profile::record_closure(st, s, f);
+    st.acc = f;
+    Flow::Next
+} cold {
     let r = slow::create_closure(st.cx, st.fp, st.pc, function.0);
     profile::record_closure(st, s, r);
     st.result(r)
 });
-op!(CreateFunctionContext(st, scope: K, slots: u32) { Flow::Cold } cold {
+op!(CreateFunctionContext(st, scope: K, slots: u32) {
+    match crate::closure_site::context(st.cx, st.fp, st.pc, scope.0, slots, false) {
+        0 => Flow::Cold,
+        c => {
+            st.acc = c;
+            Flow::Next
+        }
+    }
+} cold {
     let r = slow::create_context(st.cx, st.fp, st.pc, CtxKind::Function, scope.0, slots, UNDEFINED);
     st.result(r)
 });
-op!(CreateBlockContext(st, scope: K) { Flow::Cold } cold {
+op!(CreateBlockContext(st, scope: K) {
+    match crate::closure_site::context(st.cx, st.fp, st.pc, scope.0, 0, true) {
+        0 => Flow::Cold,
+        c => {
+            st.acc = c;
+            Flow::Next
+        }
+    }
+} cold {
     let r = slow::create_context(st.cx, st.fp, st.pc, CtxKind::Block, scope.0, 0, UNDEFINED);
     st.result(r)
 });
@@ -3800,4 +3824,98 @@ fn typeof_fast(v: u64) -> (crate::runtime::Atom, u32) {
     };
     debug_assert!(name.id() == crate::conv::type_of(v).id());
     (name, bits)
+}
+
+// ---- the cold bodies of T0 that push the frame of an accessor (ACCESS-FRAME, slow/access.rs) ----
+
+/// The opcodes whose cold body in a handler of T0 (and in an arm of the match loop) is not the one of
+/// a step of T1 code: it may leave the frame of an accessor or of a field initializer ([`cold_of_t0`]).
+macro_rules! if_access {
+    (GetNamedProperty { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (SetNamedProperty { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (CallRuntime { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    ($other:ident { $($y:tt)* } else { $($n:tt)* }) => { $($n)* };
+}
+pub(crate) use if_access;
+
+/// The cold body of an instruction at one-byte scale in T0.
+macro_rules! cold_of_t0 {
+    (GetNamedProperty, $st:ident; $o:ident, $k:ident, $s:ident) => {
+        $crate::interp::ops::access_load(&mut $st, $o, $k, $s)
+    };
+    (SetNamedProperty, $st:ident; $o:ident, $k:ident, $s:ident) => {
+        $crate::interp::ops::access_store(&mut $st, $o, $k, $s)
+    };
+    (CallRuntime, $st:ident; $id:ident, $args:ident, $argc:ident) => {
+        if $id.0 == ep9_bytecode::RuntimeId::RunClassFieldsInitializer as u16 && $argc.0 == 2 {
+            $crate::interp::ops::access_initializer(&mut $st, $args)
+        } else {
+            $crate::interp::ops::CallRuntime::cold(&mut $st, $id, $args, $argc)
+        }
+    };
+    ($name:ident, $st:ident; $($a:ident),*) => {
+        $crate::interp::ops::$name::cold(&mut $st, $($a),*)
+    };
+}
+pub(crate) use cold_of_t0;
+
+/// The result 0 of an access: the new frame (no exception is pending), or the unwind.
+#[inline(always)]
+fn access_zero(st: &mut St<'_>) -> Done {
+    if st.rt().pending() != 0 {
+        return st.unwind();
+    }
+    st.fp = st.cx.out_fp;
+    st.acc = UNDEFINED;
+    Done::Jump(st.cx.out_pc)
+}
+
+/// The cold body of `GetNamedProperty`.
+#[inline(always)]
+pub(crate) fn access_load(st: &mut St<'_>, object: R, name: K, s: FSlot) -> Done {
+    let (o, k) = (st.reg(object), st.constant(name));
+    let r = slow::property::get_named_as::<true>(st.cx, st.fp, st.pc, o, k, s.0);
+    if r == 0 {
+        return access_zero(st);
+    }
+    st.acc = r;
+    Done::Next
+}
+
+/// The cold body of `SetNamedProperty`.
+#[inline(always)]
+pub(crate) fn access_store(st: &mut St<'_>, object: R, name: K, s: FSlot) -> Done {
+    let (o, k, v) = (st.reg(object), st.constant(name), st.acc);
+    if ic::store_logged(st.rt(), st.info(), o, s.0, name.0, v, false)
+        || ic::handler_mega_store_k::<MH_V>(st.rt(), st.info(), o, s.0, k, v, false)
+    {
+        return Done::Next;
+    }
+    // As `slow::property::set_named_miss`, but the setter gets a frame of this loop if it can.
+    let r = match ic::setter::store_front(st.rt(), st.info(), o, s.0, k) {
+        Some(ic::setter::StoreFront::Setter(f)) => {
+            if slow::access::setter(st.cx, st.fp, st.pc, f, o, v) {
+                st.fp = st.cx.out_fp;
+                st.acc = UNDEFINED;
+                return Done::Jump(st.cx.out_pc);
+            }
+            slow::property::set_cached(st.cx, st.fp, st.pc, f, o, v)
+        }
+        Some(ic::setter::StoreFront::Dictionary) => {
+            slow::property::set_named_guessed(st.cx, st.fp, st.pc, o, k, v, s.0)
+        }
+        None => slow::property::set_named_unknown(st.cx, st.fp, st.pc, o, k, v, s.0),
+    };
+    st.result(r)
+}
+
+/// `CallRuntime RunClassFieldsInitializer`.
+#[inline(always)]
+pub(crate) fn access_initializer(st: &mut St<'_>, args: RList) -> Done {
+    let r = slow::access::initializer(st.cx, st.fp, st.pc, args.0);
+    if r == 0 {
+        return access_zero(st);
+    }
+    st.acc = r;
+    Done::Next
 }

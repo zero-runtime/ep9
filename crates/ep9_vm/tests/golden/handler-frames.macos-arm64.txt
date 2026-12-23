@@ -15,7 +15,10 @@ ics CallUndefinedReceiver2 2
 ics CloneObject 12
 ics Construct 12
 ics CreateArrayLiteral 12
+ics CreateBlockContext 8
+ics CreateClosure 12
 ics CreateEmptyArrayLiteral 10
+ics CreateFunctionContext 8
 ics CreateObjectLiteral 12
 ics TestInstanceOf 2
 sib BadOpcode 2
@@ -27,6 +30,9 @@ sib CallUndefinedReceiver2 2
 sib CloneObject 12
 sib Construct 12
 sib CreateArrayLiteral 12
+sib CreateBlockContext 8
+sib CreateClosure 12
 sib CreateEmptyArrayLiteral 10
+sib CreateFunctionContext 8
 sib CreateObjectLiteral 12
 sib TestInstanceOf 2
