@@ -19,7 +19,27 @@ SELF="scripts/$(basename "$0")"
 
 miri() { cargo "+$MIRI_TOOLCHAIN" miri test --locked --target-dir "$LANE_TARGET" "$@"; }
 
-lane_heap() { miri -p ep9_heap; }
+# ep9_heap takes 35 to 45 min on 1 CPU, 3 times the next lane, so its unit tests go in 4 lanes. A new
+# test is in one of them without a change here: each lane lists the tests and takes every 4th.
+# every_nth <k> <n>: the lines k, k + n, k + 2n, .. of the input (k from 1).
+every_nth() { awk -v k="$1" -v n="$2" 'NR % n == k % n'; }
+heap_part() {
+  local list names
+  list="$(miri -q -p ep9_heap --lib -- --list --format terse)"
+  names="$(sed -n 's/: test$//p' <<< "$list" | every_nth "$1" 4)"
+  [ -n "$names" ] || { echo "miri.sh: no unit test of ep9_heap for part $1"; return 1; }
+  # shellcheck disable=SC2086 # one word per test name
+  miri -p ep9_heap --lib -- --exact $names
+}
+# Part 1 also has what is no unit test.
+lane_heap_1() {
+  miri -p ep9_heap --doc
+  if [ -d crates/ep9_heap/tests ]; then miri -p ep9_heap --test '*'; fi
+  heap_part 1
+}
+lane_heap_2() { heap_part 2; }
+lane_heap_3() { heap_part 3; }
+lane_heap_4() { heap_part 4; }
 lane_value_math() { miri -p ep9_value -p ep9_math; }
 
 # R38 section 9.5: plain = SSE2 arms without SSSE3; +ssse3 = SSSE3 arms; aarch64 = NEON arms.
@@ -43,7 +63,7 @@ lane_platform_loom() {
     --target-dir "$LANE_TARGET/loom" -p ep9_heap --lib parallel::loom_tests
 }
 
-LANES="heap value_math url_plain_neon url_ssse3 platform_loom"
+LANES="heap_1 heap_2 heap_3 heap_4 value_math url_plain_neon url_ssse3 platform_loom"
 
 # ---- the runner --------------------------------------------------------------------------------
 
@@ -119,6 +139,12 @@ case "${1:-}" in
     self_test_case 0 "the slow lane ran" test_slow test_ok
     self_test_case 1 "the bad lane ran" test_ok test_bad
     self_test_case 1 "miri lane test_first_bad failed (exit 1)" test_first_bad test_ok
+    all="$(printf 'a\nb\nc\nd\ne\nf\ng\n')"
+    parts="$(for k in 1 2 3 4; do every_nth "$k" 4 <<< "$all"; done)"
+    if [ "$(sort <<< "$parts")" != "$all" ] || [ "$(every_nth 4 4 <<< "$all")" != d ]; then
+      echo "miri.sh self-test: FAIL: the 4 parts of 7 lines: $parts"
+      exit 1
+    fi
     echo "miri.sh self-test: ok"
     ;;
   "" | --only | --skip)
