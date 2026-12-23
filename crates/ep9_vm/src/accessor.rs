@@ -190,6 +190,12 @@ pub(crate) fn getter_of(pair: CellPtr) -> u64 {
     rd(pair, pairf::GET)
 }
 
+/// `[[Set]]` of the ACCESSOR_PAIR cell `pair`: [`setter`] with no test of the word.
+#[inline(always)]
+pub(crate) fn setter_of(pair: CellPtr) -> u64 {
+    rd(pair, pairf::SET)
+}
+
 /// What the call of `g` with `this` = `o` gives, if the body of `g` only reads a field of `this`
 /// and a cache has the case (above); `None`: call it. `g` is a callable or undefined, `o` an object
 /// (both callers know it). The first opcode of `g` is the first test that most other getters fail, so

@@ -2868,3 +2868,23 @@ pub(crate) fn for_in_seen(atoms: &[u64], other: &[u64], k: u64, atom: bool) -> b
     };
     seen.has_string(k, atom)
 }
+
+// ---- the storage first (DICT-GUESS, and code with no feedback vector) -----------------------
+// At the file end: no line above moves.
+
+/// [`stored_get`] on the chain above the object `o`, whose own storage is known not to have `key`. `o`
+/// is of a kind that is not hooked. `None` also if an exotic own property of `o` may have the key.
+/// Not a GC point.
+#[inline(always)]
+pub(crate) fn stored_get_above(rt: &Runtime, o: u64, key: u64) -> Option<(u64, i32)> {
+    let k = kind::cell_kind(o);
+    debug_assert!(!exotic::is_hooked(k));
+    debug_assert!(props::own_get_with(rt, o, key, Probe::Bits).is_none());
+    if may_be_exotic(rt, k, o, key) {
+        return None;
+    }
+    match object::proto_of(o) {
+        NULL => Some((UNDEFINED, 0)),
+        p => stored_get(rt, p, key),
+    }
+}
