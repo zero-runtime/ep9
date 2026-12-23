@@ -245,11 +245,10 @@ pub const fn class_of(op: Opcode) -> Class {
         O::Throw | O::ReThrow => Z(Seam::Throw),
         O::Return => Z(Seam::Return),
         O::ThrowReferenceErrorIfHole => I(Miss::Step),
-        O::SetPendingMessage
-        | O::ThrowSuperNotCalledIfHole
+        O::SetPendingMessage | O::ThrowIfNotSuperConstructor => S,
+        O::ThrowSuperNotCalledIfHole
         | O::ThrowSuperAlreadyCalledIfNotHole
-        | O::ThrowIfNotSuperConstructor
-        | O::GetSuperConstructor => S,
+        | O::GetSuperConstructor => I(Miss::Step),
         // ---- async / generators (sync and async generators stay refused; async functions compile) and the debugger ----
         O::SwitchOnGeneratorState => I(Miss::Step),
         O::SuspendGenerator | O::ResumeGenerator => S,

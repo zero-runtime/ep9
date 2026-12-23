@@ -27,9 +27,10 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const PROGRAMS: [&str; 17] = [
+const PROGRAMS: [&str; 18] = [
     "arith/bit-operands",
     "arrays/element-sites",
+    "classes/construct-ways",
     "classes/field-ways",
     "classes/private-ways",
     "equality/operand-kinds",

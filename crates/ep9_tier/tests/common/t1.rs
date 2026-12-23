@@ -186,6 +186,7 @@ pub fn layout() -> VmLayout {
             call_push: rt(l::RT_CALL_PUSH),
             call_frame: rt(l::RT_CALL_FRAME),
             access_push: rt(l::RT_ACCESS_PUSH),
+            construct_frame: rt(l::RT_CONSTRUCT_FRAME),
         },
         values: ValueBits {
             undefined: Value::UNDEFINED.to_bits(),
@@ -284,6 +285,11 @@ pub fn layout() -> VmLayout {
             pushed: l::ACCESS_PUSHED,
             slots: l::ACCESS_SLOTS as u32,
             initializer: ep9_bytecode::RuntimeId::RunClassFieldsInitializer as u32,
+        },
+        construct: ep9_baseline::ConstructFacts {
+            slot: l::CONSTRUCT_FRAME_SLOT,
+            stub: l::CONSTRUCT_FRAME_STUB as u32,
+            kind_function: l::KIND_FUNCTION,
         },
         call_frame: CallFrameFacts {
             callee: l::CALL_FRAME_CALLEE,

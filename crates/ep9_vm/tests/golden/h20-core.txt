@@ -964,6 +964,8 @@ embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub enum Co
 embed (not core): impl<'t> TierCx<'t> :: pub unsafe fn register_form<'r>(&mut self, FunctionRef<'r>, DispatchKind, CodeForm, Range<usize>) -> Result<Registered<'r>, InstallRefused> where 't: 'r
 embed (not core): pub const ACCESS_PUSHED: u64
 embed (not core): pub const ACCESS_SLOTS: usize
+embed (not core): pub const CONSTRUCT_FRAME_SLOT: u32
+embed (not core): pub const CONSTRUCT_FRAME_STUB: usize
 embed (not core): RuntimeTableTail field 08: pub call_push: RtFn1
 embed (not core): pub const RT_CALL_PUSH: usize
 embed (not core): pub const IC_HANDLER_CELL: u32
@@ -989,6 +991,7 @@ embed (not core): pub const REPS_HEAP: u32
 embed (not core): pub const REPS_INT32: u32
 embed (not core): pub const REPS_NUMBER: u32
 embed (not core): pub const RT_ACCESS_PUSH: usize
+embed (not core): pub const RT_CONSTRUCT_FRAME: usize
 embed (not core): #[derive(Clone, Copy, Debug)] pub struct LazyEvalHooks { one line per pub field }
 embed (not core): #[derive(Clone, Debug, PartialEq, Eq)] pub struct LazyUnit { one line per pub field }
 embed (not core): LazyEvalHooks field 00: pub compile_eval: fn(source: &str, ctx: &EvalContext) -> LazyCompileResult
@@ -1014,6 +1017,7 @@ embed (not core): pub const STRING_CELL_LENGTH: u32
 abi: impl<'s> Cx<'s> :: pub fn promise_then_element(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>, i32, impl Into<Local<'s>>) -> bool
 embed (not core): RuntimeTableTail field 09: pub call_frame: RtFn1
 embed (not core): RuntimeTableTail field 10: pub access_push: RtFn1
+embed (not core): RuntimeTableTail field 11: pub construct_frame: RtFn1
 embed (not core): pub const CALL_FRAME_ARGC: u32
 embed (not core): pub const CALL_FRAME_CALLEE: u32
 embed (not core): pub const CALL_FRAME_RECEIVER: u32
@@ -1036,6 +1040,7 @@ embed (not core): pub const STUB_VICTIM_LOADS: usize
 embed (not core): pub const STUB_VICTIM_LOG2: u32
 embed (not core): pub const STUB_VICTIM_STORES: usize
 embed (not core): pub fn call_frame_counts() -> [u64; 9]
+embed (not core): pub fn construct_frame_counts() -> [u64; 4]
 embed (not core): pub const FI_SLOT_FORM: usize
 embed (not core): pub const KIND_OBJECT_LAST: u8
 embed (not core): pub const KIND_POLY_IC: u8

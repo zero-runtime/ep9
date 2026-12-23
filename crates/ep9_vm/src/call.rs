@@ -677,7 +677,7 @@ pub(crate) fn construct_function_object(
     let this = if fi.is_derived() {
         HOLE
     } else {
-        ordinary_create_from_constructor(cx, new_target)?
+        construct_receiver(cx, f, new_target)?
     };
     let r = call_function_object(cx, f, this, argc, arg, new_target)?;
     // §10.2.2 steps 10-12, as `interp::construct_return` does for JS callers: after the call,
@@ -692,6 +692,21 @@ pub(crate) fn construct_function_object(
     construct_result(cx, r, this)
 }
 
+/// The receiver of a `[[Construct]]` of the base constructor `callee` with `new_target`, which runs
+/// `callee` next: the object of [`ordinary_create_from_constructor`], from the first shape of
+/// `new_target` if that is known (`construct_ic.rs`, FIRST-SHAPE), and then with the constant fields of
+/// the class if those are known too (FIRST-FIELDS). GC point.
+pub(crate) fn construct_receiver(cx: &mut Cx, callee: u64, new_target: u64) -> Res<u64> {
+    let rt = cx.rt();
+    match rt.first_shapes.get(rt, new_target) {
+        Some(e) => Ok(e.receiver(rt, callee).unwrap_or_else(|| {
+            let this = object::alloc_from_shape(rt, OBJECT, e.shape());
+            this.to_value().to_bits()
+        })),
+        None => ordinary_create_from_constructor(cx, new_target),
+    }
+}
+
 /// OrdinaryCreateFromConstructor(F, "%Object.prototype%") (§10.1.13): a `prototype` that is
 /// not an object falls back to `%Object.prototype%` of GetFunctionRealm(F) (§10.1.14 step 4).
 ///
@@ -699,7 +714,10 @@ pub(crate) fn construct_function_object(
 /// `exotic.rs`) reads it with one shape lookup; every other `f` (a lazy `prototype`, an
 /// accessor, a bound function, a Proxy) takes the generic `[[Get]]` (M4-P1 OBJ-ALLOC; the
 /// probe: `new` was 16% of earley-boyer samples, mostly this `[[Get]]`).
-pub(crate) fn ordinary_create_from_constructor(cx: &mut Cx, f: u64) -> Res<u64> {
+///
+/// At the end it asks for the first shape of `f`, with which [`construct_receiver`] needs none of these
+/// steps.
+fn ordinary_create_from_constructor(cx: &mut Cx, f: u64) -> Res<u64> {
     let rt = cx.rt();
     let key = rt.atom(Atom::Prototype);
     let own = if is_function(f) {
@@ -719,10 +737,12 @@ pub(crate) fn ordinary_create_from_constructor(cx: &mut Cx, f: u64) -> Res<u64> 
     }
     // The in-object capacity from `f`'s own `this.<name> =` stores (`slack.rs`). GC point
     // below: `p` lives in a Rust local.
-    Ok(match crate::slack::instance_capacity(rt, f, p) {
+    let this = match crate::slack::instance_capacity(rt, f, p) {
         Some(n) => object::new_object_with_capacity(rt, p, n),
         None => object::new_object(rt, p),
-    })
+    };
+    rt.first_shapes.put(rt, f, crate::shape::shape_of(this));
+    Ok(this)
 }
 
 /// Interrupt poll at a function entry from Rust.

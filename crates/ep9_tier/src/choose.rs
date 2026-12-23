@@ -25,8 +25,7 @@
 //!          another call                                           - CALL      - CALL_N
 //!        0 for a basic block whose sites have no record, if a named or global one is among them
 //! pays = no function of more than SIZE_MAX bytes
-//!        gain >= 0          the caller has T1 code (form T): its call is direct
-//!        gain >= CONSTRUCT  the same for the construct of a class
+//!        gain >= 0          the caller has T1 code (form T): its call or construct is direct
 //!                           a loop poll before the 8th call: 1 call runs thousands of passes
 //!        gain >= DISPATCH   each other sample (form N: DISPATCH_N)
 //! ```
@@ -40,6 +39,10 @@
 //! nothing. So a rare case of a hot loop still counts as if it ran in each pass, and the gain of a very
 //! large function says nothing at all: 1 run takes a small part of it, and its text costs memory and
 //! time (`SIZE_MAX`).
+//!
+//! A construct counts as a step although form T pushes its frames as for a call. A `new` is often in a
+//! path that seldom runs (the object for a miss of a cache). As a call it gave code to more small
+//! functions, and one program then took 4% to 7% more time on x86-64 machines of AMD.
 
 use ep9_baseline::{Class, Control, Miss, Seam, class_of};
 use ep9_bytecode::{Instruction, Opcode, OpcodeFlags as F, RuntimeId};
@@ -83,13 +86,8 @@ const DISPATCH: i64 = if cfg!(target_arch = "x86_64") {
 /// The same in form N, where Rust makes the call: 2 times its cost from T0. The T0 that gave it
 /// (`--dispatch=match`) is slower than the T0 of the hosts that need form N.
 const DISPATCH_N: i64 = 1000;
-/// The construct of a class from form T code: the entry is direct, but the return goes through the stub
-/// frame of the construct and the dispatch.
-const CONSTRUCT: i64 = 100;
 /// The most bytecode of a function with code.
 const SIZE_MAX: usize = 16 << 10;
-/// The flag bit of a class constructor ([`FunctionRef::flags`]).
-const CLASS_CONSTRUCTOR: u32 = 64;
 /// The flags operand of a `DefineKeyedOwnProperty` that adds a private name.
 const PRIVATE_FLAGS: i64 = ep9_vm::layout::DEFINE_PRIVATE_FLAGS as i64;
 /// Each loop around an instruction counts as this many passes.
@@ -112,8 +110,6 @@ pub(crate) fn pays(f: FunctionRef<'_>, reason: HotReason, control: Control) -> b
     }
     let few_calls = f.calls() < IsolateConfig::DEFAULT_FEEDBACK_THRESHOLD;
     let bound = match control {
-        // Only a construct calls a class constructor.
-        _ if reason == HotReason::CallPoll && f.flags() & CLASS_CONSTRUCTOR != 0 => CONSTRUCT,
         _ if reason == HotReason::CallPoll => 0,
         _ if reason == HotReason::LoopPoll && few_calls => 0,
         Control::Threaded => DISPATCH,
@@ -234,7 +230,7 @@ mod tests {
     use ep9_vm::tier::{FunctionRef, HotReason, TierCx, TierHooks, TierStart, TierState};
     use ep9_vm::{Dispatch, ExecOptions, Isolate, IsolateConfig};
 
-    use super::{CONSTRUCT, DISPATCH, DISPATCH_N, gain};
+    use super::{DISPATCH, DISPATCH_N, gain};
 
     /// One sample: the name of the function, the reason, its gain, and its state after the hook.
     type Sample = (String, HotReason, i64, TierState);
@@ -686,7 +682,7 @@ mod tests {
     }
 
     /// Each form of a call samples its callee when it takes the last budget unit, also one whose
-    /// frame a direct path pushes. Form T text enters only the class constructor directly.
+    /// frame a direct path pushes. Form T text enters a constructor directly.
     #[test]
     fn each_call_form_gives_its_callee_code() {
         let rounds: String = (1..=30)
@@ -723,7 +719,7 @@ mod tests {
                 let name = if call.contains('K') { "K" } else { "F" };
                 assert!(has_code(&s, name), "{control:?} {call}: {s:?}");
                 let callee = of(&s, name);
-                let direct = control == Control::Threaded && call == "new K(i, 1)";
+                let direct = control == Control::Threaded && !call.contains("...");
                 assert!(
                     callee
                         .iter()
@@ -736,50 +732,40 @@ mod tests {
         }
     }
 
-    /// A construct returns through the dispatch, also in T1 text: a small constructor gets no code,
-    /// where the same function gets it as a plain call. That of a class needs less than that of a
-    /// plain function, and its field initializer is a gain.
+    /// T1 text constructs directly, so a small constructor gets code where the text calls it, that of a
+    /// class and a plain function. `new F(...a)` goes through the dispatch: the same body gets none.
     #[test]
-    fn a_small_constructor_gets_no_code() {
+    fn a_small_constructor_gets_code_below_t1_code() {
         let Some(s) = samples(
             Control::Threaded,
-            "const o = { v: 0 };
-             function plain(p, x) { p.v = x; }
+            "const o = { v: 0 }, A = [o, 1];
              function Made(p, x) { p.v = x; }
              class Klass { constructor(p, x) { p.v = x; } }
-             class Middle { constructor(p, x) { p.v = x; p.v = x; p.v = x; p.v = x; p.v = x; p.v = x; } }
              class Fields { f = 1; constructor(p, x) { p.v = x; } }
-             function calls(n) { for (let i = 0; i < n; i++) plain(o, i); }
+             function Far(p, x) { p.v = x; }
              function makes(n) {
                  // Enough inline work for the loop to get code.
                  let r = 0;
                  for (let i = 0; i < n; i++) {
-                     new Made(o, i); new Klass(o, i); new Middle(o, i); new Fields(o, i);
+                     new Made(o, i); new Klass(o, i); new Fields(o, i); new Far(...A);
                      r = (r ^ i ^ (i >> 1) ^ (i >> 2) ^ (i >> 3) ^ (i >> 4) ^ (i >> 5) ^ (i >> 6)) & 1023;
                      r = (r ^ i ^ (i >> 1) ^ (i >> 2) ^ (i >> 3) ^ (i >> 4) ^ (i >> 5) ^ (i >> 6)) & 1023;
                      r = (r ^ i ^ (i >> 1) ^ (i >> 2) ^ (i >> 3) ^ (i >> 4) ^ (i >> 5) ^ (i >> 6)) & 1023;
                  }
                  return r;
              }
-             for (let k = 0; k < 60; k++) { calls(2500); makes(2500); }
+             for (let k = 0; k < 60; k++) makes(2500);
              1;",
         ) else {
             return;
         };
-        for name in ["calls", "makes", "plain", "Middle", "Fields"] {
+        for name in ["makes", "Made", "Klass", "Fields"] {
             assert!(has_code(&s, name), "{name}: {s:?}");
         }
-        for (name, class) in [("Made", false), ("Klass", true)] {
-            let made = of(&s, name);
-            assert!(!has_code(&s, name), "{name}: {made:?}");
-            // The gain is enough for a direct call.
-            assert!(made.iter().all(|s| s.2 >= 0), "{name}: {made:?}");
-            let direct = made.iter().any(|s| s.1 == HotReason::CallPoll);
-            assert_eq!(direct, class, "{name}: {made:?}");
-        }
-        // Too small for the dispatch, and large enough for the construct of a class.
-        let middle = of(&s, "Middle").last().unwrap().2;
-        assert!((CONSTRUCT..DISPATCH).contains(&middle), "{middle}");
+        let far = of(&s, "Far");
+        assert!(!has_code(&s, "Far"), "{far:?}");
+        // The gain is enough for a direct construct.
+        assert!(far.iter().all(|s| s.2 >= 0), "{far:?}");
     }
 
     /// A keyed site with a symbol key: a private name is inline in form T and form N, and a public

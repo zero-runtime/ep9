@@ -202,7 +202,7 @@ fn do_call(cx: &mut Cx, fp: *mut u64, s: &CallSite, acc: u64) -> Res<u64> {
             HOLE
         } else {
             // GC point; `this` then lives in a Rust local until the stub frame holds it.
-            call::ordinary_create_from_constructor(cx, new_target)?
+            call::construct_receiver(cx, callee, new_target)?
         };
         // The construct-site hook (M4-P0; filled by M4-P1 OBJ-ALLOC, `construct_ic.rs`): it
         // records the site's state (MCV-w36-1). GC point allowed: `this` is a Rust local, the
@@ -1336,7 +1336,7 @@ fn construct_native_cold(
     } else {
         // GC point; `this` then lives in a Rust local until the frame holds it, and after the
         // return until the result check.
-        call::ordinary_create_from_constructor(cx, new_target)?
+        call::construct_receiver(cx, callee, new_target)?
     };
     // The construct-site hook, as in `do_call` (it records the site's state). GC point.
     crate::construct_ic::miss(cx, fp, s, callee, new_target, this);
@@ -2284,7 +2284,7 @@ unsafe fn construct_direct<const SPREAD: bool>(
     let this = if fi.is_derived() {
         HOLE
     } else {
-        match call::ordinary_create_from_constructor(cx, new_target) {
+        match call::construct_receiver(cx, callee, new_target) {
             Ok(t) => t,
             Err(Throw) => return Some(Err(Throw)),
         }

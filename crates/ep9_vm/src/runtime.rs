@@ -343,6 +343,9 @@ pub(crate) struct Runtime {
     pub buffers: crate::array_buffer::BufferTable,
     /// The tier slot (`tier.rs`, T1 S4a): the tier manager's state, only through `TierCx::state`.
     pub tier_state: Cell<Option<Box<dyn core::any::Any>>>,
+    /// The first shape of the objects of each constructor (`construct_ic.rs`, FIRST-SHAPE), emptied
+    /// at every GC. Rust memory, no root slot.
+    pub(crate) first_shapes: crate::construct_ic::FirstShapes,
 }
 
 /// The next [`Runtime::id`].
@@ -404,6 +407,7 @@ impl Runtime {
             call_window_jitter: Cell::new(0),
             buffers: crate::array_buffer::BufferTable::new(&heap),
             tier_state: Cell::new(None),
+            first_shapes: crate::construct_ic::FirstShapes::new(&heap),
             heap,
             shared,
             units: RefCell::new(Vec::new()),

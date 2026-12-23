@@ -2037,11 +2037,12 @@ const RUNTIME_TABLE_TAIL: crate::layout::RuntimeTableTail = crate::layout::Runti
     call_push: rt_call_lean,
     call_frame: rt_call_frame,
     access_push: rt_access_push,
+    construct_frame: rt_construct_frame,
 };
 
 /// The entries from 14 on in declaration order (the tail of `RuntimeTable::ENTRIES`).
 #[cfg(feature = "spike-native")]
-const TAIL_ENTRIES: [(&str, usize, &str); 11] = [
+const TAIL_ENTRIES: [(&str, usize, &str); 12] = [
     ("step1", layout::RT_STEP1, "RtFn1"),
     ("run_t0", layout::RT_RUN_T0, "RtFn1"),
     ("record_call", layout::RT_RECORD_CALL, "RtFn1"),
@@ -2053,6 +2054,7 @@ const TAIL_ENTRIES: [(&str, usize, &str); 11] = [
     ("call_push", layout::RT_CALL_PUSH, "RtFn1"),
     ("call_frame", layout::RT_CALL_FRAME, "RtFn1"),
     ("access_push", layout::RT_ACCESS_PUSH, "RtFn1"),
+    ("construct_frame", layout::RT_CONSTRUCT_FRAME, "RtFn1"),
 ];
 
 /// The length of `RuntimeTable::ENTRIES`: the 14 entries of its literal, then [`TAIL_ENTRIES`].
@@ -3859,10 +3861,18 @@ unsafe fn push_access(cx: *mut NativeCx, fp: *mut u64, off: u32, acc: u64) -> Op
         RUNTIME if u16::from_le_bytes([byte(1), byte(2)]) == INITIALIZER && byte(4) == 2 => {
             // SAFETY: the register list of 2 registers from operand 1 lies in the frame.
             let this = unsafe { *fp.offset(slot_of(3) + 1) };
+            if crate::construct_ic::has_first_fields(reg(3), this) {
+                crate::interp::dsl::count_step(op);
+                return Some(UNDEFINED);
+            }
             let Some(f) = slow::class_fields::class_fields_initializer(cx, reg(3)) else {
                 crate::interp::dsl::count_step(op);
                 return Some(UNDEFINED);
             };
+            if crate::construct_ic::keeps_fields(reg(3), this, f) {
+                // The step runs the initializer and keeps what it did for the next objects.
+                return None;
+            }
             (Some(f), this, None, Rest::Step)
         }
         _ => return None,
@@ -3959,4 +3969,254 @@ unsafe fn push_accessor(
     cx.out_pc = start;
     cx.tier.out_acc = layout::ACCESS_PUSHED;
     Some(0)
+}
+
+// ---- T1-CONSTRUCT: entry 25 `construct_frame` --------------------------------------------------
+//
+// ```text
+// T1 code (form T), `Construct` --25--> rt_construct_frame(cx, fp, off, w), a leaf:
+//     a constructor with form T code, the first shape of new.target is known, room in the TLAB
+//                                 --> the receiver, the 2 frames; the code start: the text jumps
+//     else a tail jump to rt_construct_frame_any, the same steps, and also
+//       a constructor that runs in T0; the first shape from the site handler; a receiver from the heap
+//     a construct that T0 polls, records or does not push --> 0 (the text: entry 22)
+// ```
+//
+// The tests are those of the T0 construct path (`construct_ic::fast`, `slow::call::construct`), and
+// the frames are the ones of `call::push_construct_stub` and `call::push_frame`. A derived
+// constructor gets the hole as its receiver: it makes no object, so new.target needs no first shape.
+
+/// What entry 25 did (the `tier-stats` counts, `tier::construct_frame_counts`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ConstructFrame {
+    /// The frames for form T code, from the leaf.
+    Leaf,
+    /// The same with a receiver from the heap, or with a first shape from the site.
+    Direct,
+    /// The frames for T0.
+    T0,
+    /// Entry 22 makes the construct.
+    Refused,
+}
+
+/// The `tier-stats` count of one run of entry 25. Nothing without the feature.
+#[inline(always)]
+fn count_construct_frame(what: ConstructFrame) {
+    #[cfg(feature = "tier-stats")]
+    CONSTRUCT_FRAMES[what as usize].fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(feature = "tier-stats"))]
+    let _ = what;
+}
+
+/// The counts of [`count_construct_frame`]: process totals.
+#[cfg(feature = "tier-stats")]
+static CONSTRUCT_FRAMES: [core::sync::atomic::AtomicU64; 4] =
+    [const { core::sync::atomic::AtomicU64::new(0) }; 4];
+
+/// The counts of entry 25 so far (`tier::construct_frame_counts`): zeros without the feature.
+pub(crate) fn construct_frame_counts() -> [u64; 4] {
+    #[cfg(feature = "tier-stats")]
+    return core::array::from_fn(|i| {
+        CONSTRUCT_FRAMES[i].load(core::sync::atomic::Ordering::Relaxed)
+    });
+    #[cfg(not(feature = "tier-stats"))]
+    [0; 4]
+}
+
+native_fns! {
+    /// [`RuntimeTableTail::construct_frame`](crate::layout::RuntimeTableTail::construct_frame).
+    ///
+    /// # Safety
+    /// The [`RuntimeTable`] contract for `(cx, fp, off)`, with `w` the site word of the `Construct`
+    /// at `off` of the function of frame `fp`, which is the live top frame, and new.target in
+    /// `Cx::out_acc`.
+    unsafe fn rt_construct_frame(cx: *mut NativeCx, fp: *mut u64, off: u32, w: u64) -> u64 {
+        // SAFETY: caller contract.
+        unsafe { construct_frame::<true>(cx, fp, off, w) }
+    }
+
+    /// [`rt_construct_frame`] for what the leaf does not do. A function of its own, reached by a tail
+    /// jump, so the leaf saves no register for it.
+    ///
+    /// # Safety
+    /// As [`rt_construct_frame`].
+    #[inline(never)]
+    unsafe fn rt_construct_frame_any(cx: *mut NativeCx, fp: *mut u64, off: u32, w: u64) -> u64 {
+        // SAFETY: caller contract.
+        unsafe { construct_frame::<false>(cx, fp, off, w) }
+    }
+}
+
+/// The body of [`rt_construct_frame`] (`LEAF`: no call) and of [`rt_construct_frame_any`].
+///
+/// All tests come before the first write: a result 0 changes no word.
+///
+/// # Safety
+/// As [`rt_construct_frame`].
+#[inline(always)]
+unsafe fn construct_frame<const LEAF: bool>(
+    cx: *mut NativeCx,
+    fp: *mut u64,
+    off: u32,
+    w: u64,
+) -> u64 {
+    let refused = || {
+        count_construct_frame(ConstructFrame::Refused);
+        0
+    };
+    #[cfg(debug_assertions)]
+    assert!(insn_start(fp, off) && site_insn(fp, off, is_call_seam).is_some());
+    let native_cx = cx;
+    // SAFETY: caller contract, for each `any()` below: nothing changed yet.
+    let any = || unsafe { rt_construct_frame_any(native_cx, fp, off, w) };
+    // SAFETY: caller contract: `cx` came from `&mut Cx`, whose borrow is not used while
+    // native code runs.
+    let cx = unsafe { &mut *cx.cast::<Cx>() };
+    let register = (w >> layout::CALL_FRAME_CALLEE) as i16;
+    // SAFETY: the site word names registers of the live frame `fp` (caller contract).
+    let callee = unsafe { *fp.offset(register as isize) };
+    if !object::is_function(callee) {
+        return refused();
+    }
+    let fi = object::function_info(callee);
+    let threaded = fi.slot.form() == crate::dispatch::FORM_THREADED;
+    if LEAF && !threaded {
+        // (A host constructor, as `new Map()`, ends here.)
+        if fi.slot.kind_byte() != DispatchKind::Interp as u8 {
+            return refused();
+        }
+        return any();
+    }
+    if !fi.is_constructor()
+        || (!threaded && fi.slot.kind_byte() != DispatchKind::Interp as u8)
+        || object::function_realm(callee) != cx.realm
+    {
+        return refused();
+    }
+    if threaded {
+        // What a form T slot says (`call_frame`).
+        debug_assert!(is_threaded(fi) && fi.is_bytecode() && !fi.feedback.get().is_null());
+    }
+    // The record of the site is made: the slot has this callee, or the site is megamorphic.
+    let i = u32::from((w >> layout::CONSTRUCT_FRAME_SLOT) as u16);
+    let caller = FrameRef(fp).info();
+    let Some(v) = crate::feedback::vector(caller) else {
+        return refused();
+    };
+    let key = crate::feedback::key(v, i);
+    let new_target = cx.tier.out_acc;
+    let record = crate::feedback::value(v, i);
+    let handler = crate::kinds::is_cell_bits(record);
+    if key != callee {
+        if key != crate::frame::HOLE {
+            return refused();
+        }
+    } else if !handler && new_target == callee && !fi.is_derived() {
+        // T0 asks each time whether the site can have a handler now.
+        return refused();
+    }
+    let argc = u32::from((w >> layout::CALL_FRAME_ARGC) as u8);
+    let registers = (w >> layout::CALL_FRAME_REGISTERS) as usize;
+    debug_assert_eq!(registers, caller.register_count as usize);
+    let stub = fp.wrapping_add(registers + crate::construct_ic::STUB_SLOTS);
+    // The place and the size test, as in `call_frame`: the stub frame has no registers, so the frame
+    // of the constructor starts at its `fp`.
+    let nfp = stub
+        .wrapping_add(call::frame_args_branch(argc, fi.parameter_count) + 1 + HEADER)
+        .map_addr(|a| a & !7);
+    if nfp.wrapping_add(fi.register_count as usize + FILL).addr() > cx.stack_limit.addr() {
+        return refused();
+    }
+    // The last unit is for entry 22: it samples the constructor (`tier.rs`).
+    let budget = cx.budget - 1;
+    if budget <= 0 {
+        return refused();
+    }
+    // The count of a callee with no vector (`interp::ops::count_call`).
+    let mut calls = None;
+    if !threaded && fi.feedback.get().is_null() {
+        let n = fi.invocations.get() + 1;
+        if n >= cx.feedback_threshold {
+            return refused();
+        }
+        calls = Some(n);
+    }
+    let rt = cx.rt();
+    let mut what = ConstructFrame::Leaf;
+    let this = if fi.is_derived() {
+        // T0 takes the callee for a new.target that is no constructor (`slow::call`).
+        if new_target != callee && !object::is_constructor(new_target) {
+            return refused();
+        }
+        crate::frame::HOLE
+    } else if LEAF {
+        let Some(e) = rt.first_shapes.get(rt, new_target) else {
+            return any();
+        };
+        let Some(this) = e.receiver(rt, callee) else {
+            return any();
+        };
+        this
+    } else {
+        // As `construct_ic::fast`, also the request for an entry after the allocation: the table of T1
+        // code holds what the one of T0 holds, and with it the counts of the sites are the same.
+        let e = rt.first_shapes.get(rt, new_target);
+        let shape = match e {
+            Some(e) => e.shape(),
+            None => match crate::construct_ic::site_shape(v, i, new_target) {
+                Some(shape) => shape,
+                None => return refused(),
+            },
+        };
+        what = ConstructFrame::Direct;
+        match e.and_then(|e| e.receiver(rt, callee)) {
+            Some(this) => this,
+            None => {
+                // GC point: the constructor and the arguments are in registers of `fp`, new.target
+                // and the shape in Rust locals.
+                rt.enter(fp, caller.code.wrapping_add(off as usize));
+                let this = object::alloc_from_shape(rt, crate::kinds::OBJECT, shape);
+                if e.is_none() {
+                    crate::construct_ic::put_first(rt, new_target, shape);
+                }
+                this.to_value().to_bits()
+            }
+        }
+    };
+    if let Some(n) = calls {
+        fi.invocations.set(n);
+    }
+    if !handler {
+        // A site with no handler counts its constructs, as T0 does (`construct_ic::miss`).
+        crate::feedback::set_count(v, i, crate::construct_ic::next_count(record));
+    }
+    // (A GC of the allocation can have asked for a poll: the budget is read again.)
+    cx.budget -= 1;
+    cx.out_fp = nfp;
+    // SAFETY: `fp` is the live top frame, so `[fp + registers, stack_limit)` is free, and the 2
+    // frames with `FILL` more slots lie in it (the size test). The return pc of the stub frame is
+    // null until the text writes the marker: nothing walks the frames before (no GC point and no
+    // call lies between).
+    unsafe {
+        *fp.offset(slot::BYTECODE_OFFSET) = crate::frame::int32_bits(off as i32);
+        *stub.offset(slot::RECEIVER) = this;
+        let none = || UNDEFINED;
+        let info = &rt.construct_stub;
+        call::write_call_header::<false>(stub, info, callee, 0, fp, core::ptr::null(), none);
+        *nfp.offset(slot::RECEIVER) = this;
+        let context = || object::function_context(callee);
+        let ret = crate::interp::CONSTRUCT_RETURN_STUB.as_ptr();
+        let argc_word = argc | crate::frame::CONSTRUCT_BIT;
+        call::write_call_header::<false>(nfp, fi, callee, argc_word, stub, ret, context);
+        *nfp.offset(slot::NEW_TARGET) = new_target;
+        call::fill_missing_args(stub, nfp, argc);
+        fill_frame_registers(nfp, nfp.wrapping_add(fi.register_count as usize));
+    }
+    if threaded {
+        count_construct_frame(what);
+        return fi.slot.entry() as u64;
+    }
+    count_construct_frame(ConstructFrame::T0);
+    cx.out_pc = fi.code;
+    layout::CALL_FRAME_T0
 }

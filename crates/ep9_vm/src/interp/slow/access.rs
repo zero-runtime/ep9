@@ -30,6 +30,7 @@ use ep9_bytecode::{AccUse, OPCODES, OperandScale};
 
 use super::{info, property};
 use crate::call;
+use crate::construct_ic;
 use crate::frame::UNDEFINED;
 use crate::interp::Cx;
 use crate::object;
@@ -155,17 +156,26 @@ pub(crate) fn setter(cx: &mut Cx, fp: *mut u64, pc: *const u8, f: u64, o: u64, v
 }
 
 /// `RunClassFieldsInitializer(constructor, receiver)` at one-byte scale in a handler of T0: undefined
-/// if the class has no initializer, 0 with no pending exception for the frame of it, else the runtime
-/// call. The result is undefined, whatever the initializer returns. GC point.
+/// if the class has no initializer or the object came with its fields (`construct_ic.rs`,
+/// FIRST-FIELDS), 0 with no pending exception for the frame of it, else the runtime call. The result is
+/// undefined, whatever the initializer returns. GC point.
 #[inline(never)]
 pub(crate) fn initializer(cx: &mut Cx, fp: *mut u64, pc: *const u8, args: isize) -> u64 {
     // SAFETY: the verifier checked that the 2 registers of the list lie in the live frame `fp`.
     let (constructor, this) = unsafe { (*fp.offset(args), *fp.offset(args + 1)) };
+    if construct_ic::has_first_fields(constructor, this) {
+        return UNDEFINED;
+    }
     let Some(f) = super::class_fields::class_fields_initializer(cx, constructor) else {
         return UNDEFINED;
     };
+    // The runtime call keeps the constant fields that `f` defines for the next objects, so it calls `f`
+    // itself.
     let next = pc.wrapping_add(CALL_RUNTIME_LEN);
-    if next_writes(next) && push(cx, fp, next, f, this, None) {
+    if !construct_ic::keeps_fields(constructor, this, f)
+        && next_writes(next)
+        && push(cx, fp, next, f, this, None)
+    {
         return 0;
     }
     let id = ep9_bytecode::RuntimeId::RunClassFieldsInitializer as u16;

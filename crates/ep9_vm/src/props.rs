@@ -216,6 +216,16 @@ pub(crate) fn dict_get_found(rt: &Runtime, o: u64, key: u64, pc: *const u8) -> O
     Some((rd(p, e + 8), rd_i32(p, e + 16)))
 }
 
+/// Where the property table of `o` (dictionary mode) has the own property `key`, an atom or a symbol:
+/// the byte offset of its entry (key, value, attributes). A delete, a compaction or a new table moves an
+/// entry with no change of the shape, so a reader that keeps the offset tests the key word. The offset
+/// stays inside the table of `o`: each new table of an object is larger than the one before it
+/// ([`dict_add`], `props_index::add`). Not a GC point.
+pub(crate) fn table_place(o: u64, key: u64) -> Option<usize> {
+    debug_assert!(shape::is_dictionary(shape::shape_of(o)) && key::probe(key) == Probe::Bits);
+    dict_find(o, key, Probe::Bits).map(|(_, e)| e)
+}
+
 /// Appends an entry to the table of `o` (dictionary mode; `key` is not in it). The entry
 /// after the 8th moves a PROPS table to PROPS_INDEXED (Dictionary v1; never back). GC point.
 fn dict_add(rt: &Runtime, o: u64, key: u64, v: u64, attrs: i32) {

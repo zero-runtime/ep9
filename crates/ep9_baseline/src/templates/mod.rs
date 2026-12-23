@@ -41,11 +41,12 @@
 //! | throw seam | `unwind_frame(off)`, then the leave | `unwind(off)` (the full walk: the caller is a VM frame), then the leave |
 //! | overflow | `stack_overflow(0)`, then the exit (result 0) | `stack_overflow(0)`, then the throw seam |
 //! | call | `call_any` (nested) | `call_frame(off, word)`: not 0 is the code of the callee, whose frame it pushed: a jump to its direct entry, or the leave for a callee in T0, then R, P and DP in line; 0 is a cold `Slow` block that calls `call_push` (`Emitter::call_direct`) |
-//! | construct | `construct` (nested) | `call_push(off, P)`: not 0 is the accumulator; 0 is a cold `Resume` block |
+//! | construct | `construct` (nested) | as the call, with `construct_frame` (`templates/construct.rs`) |
 //! | `Resume` (form T) | - | the leave with `Cx.out_acc`; R: `marker`; P: the pad, `enter_record_t`; DP: the pad, the data register; jump to the next instruction |
 //! | step result 0 (the tail) | the leave with `Cx.out_acc` | the same; but `Cx.out_acc` 0 (a throw with no handler in this frame: the step entry stopped its walk at this frame) goes to the throw seam first |
 
 mod block;
+mod construct;
 mod elements;
 mod ic;
 mod inline;
@@ -995,8 +996,8 @@ impl<'r, 'a> Emitter<'r, 'a> {
                 self.ops.bind(label)?;
                 self.site(off)?;
                 self.push_call(off, pad)?;
-                let to = self.label(next)?;
                 self.ops.cmp_imm(R::Acc, 0)?;
+                let to = self.label(next)?;
                 self.ops.jcc(Cc::Ne, to)?;
                 self.ops
                     .ld(R::Acc, Base::Cx, i64::from(self.req.layout.cx_out_acc))?;

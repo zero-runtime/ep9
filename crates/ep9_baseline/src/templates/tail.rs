@@ -37,7 +37,7 @@ use ep9_bytecode::{Instruction, Opcode};
 
 use super::{After, Cold, Emitter};
 use crate::ops::{Arg, Base, Cc, R};
-use crate::request::Refusal;
+use crate::request::{Refusal, flags};
 use crate::translate::{CallSite, OFF_IN_REGISTER};
 
 impl Emitter<'_, '_> {
@@ -146,9 +146,26 @@ impl Emitter<'_, '_> {
             && insn.operand(0) == i64::from(self.req.layout.access.initializer)
     }
 
-    /// [`Emitter::is_initializer_call`]: `access_push`, which pushes the frame of the initializer.
+    /// [`Emitter::is_initializer_call`]: `access_push`, which pushes the frame of the initializer. The
+    /// receiver of a base class that has properties already came with its constant fields (`ep9_vm`
+    /// `construct_ic`, FIRST-FIELDS): then there is nothing to do, and the text sees it.
     pub(super) fn initializer_call(&mut self, insn: &Instruction<'_>) -> Result<(), Refusal> {
+        let l = self.req.layout;
         let off = insn.offset;
+        if self.req.flags & (flags::CLASS_CONSTRUCTOR | flags::DERIVED) == flags::CLASS_CONSTRUCTOR
+        {
+            let next = self.label(insn.next_offset())?;
+            let field = l.shared.last_field;
+            let bits = field.count_mask.count_ones();
+            debug_assert_eq!(field.count_mask, (1 << bits) - 1);
+            self.ops.ld(R::T0, Base::Fp, i64::from(l.fp_receiver))?;
+            self.ops.shape_of(R::T1, R::T0, l.shared.shape_cage)?;
+            self.ops
+                .ld(R::T1, Base::R(R::T1), i64::from(field.counts))?;
+            self.ops.bits32(R::T1, R::T1, 0, bits)?;
+            self.ops.mov_imm(R::Acc, l.values.undefined)?;
+            self.ops.jnz(R::T1, next)?;
+        }
         self.call(self.req.layout.rt.access_push, off, Arg::R(R::Acc))?;
         let zero = self.new_label();
         self.ops.jz(R::Acc, zero)?;

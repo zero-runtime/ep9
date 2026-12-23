@@ -166,6 +166,9 @@ impl Emitter<'_, '_> {
             O::LogicalNot | O::TestNull | O::ToBooleanLogicalNot | O::ThrowReferenceErrorIfHole => {
                 self.acc_test(insn, miss)?
             }
+            O::ThrowSuperNotCalledIfHole
+            | O::ThrowSuperAlreadyCalledIfNotHole
+            | O::GetSuperConstructor => self.super_step(insn, miss)?,
             O::TestReferenceEqual => {
                 let s = self.slot(insn.operand(0));
                 self.ops.ld_slot(R::T0, s)?;
@@ -448,6 +451,9 @@ pub(crate) const TEMPLATED: &[Opcode] = &[
     Opcode::TestNull,
     Opcode::ToBooleanLogicalNot,
     Opcode::ThrowReferenceErrorIfHole,
+    Opcode::ThrowSuperNotCalledIfHole,
+    Opcode::ThrowSuperAlreadyCalledIfNotHole,
+    Opcode::GetSuperConstructor,
     Opcode::ToNumeric,
     Opcode::ToNumber,
     Opcode::GetKeyedProperty,

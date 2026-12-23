@@ -1783,6 +1783,8 @@ ep9_vm::layout::COMPARE_HINT_OTHER :: const COMPARE_HINT_OTHER: u32
 ep9_vm::layout::COMPARE_HINT_RECEIVER :: const COMPARE_HINT_RECEIVER: u32
 ep9_vm::layout::COMPARE_HINT_STRING :: const COMPARE_HINT_STRING: u32
 ep9_vm::layout::COMPARE_HINT_SYMBOL :: const COMPARE_HINT_SYMBOL: u32
+ep9_vm::layout::CONSTRUCT_FRAME_SLOT :: const CONSTRUCT_FRAME_SLOT: u32
+ep9_vm::layout::CONSTRUCT_FRAME_STUB :: const CONSTRUCT_FRAME_STUB: usize
 ep9_vm::layout::CONTEXT_LENGTH :: const CONTEXT_LENGTH: u32
 ep9_vm::layout::CONTEXT_PREVIOUS :: const CONTEXT_PREVIOUS: u32
 ep9_vm::layout::CONTEXT_SCOPE :: const CONTEXT_SCOPE: u32
@@ -1934,6 +1936,7 @@ ep9_vm::layout::RT_CALL_PUSH :: const RT_CALL_PUSH: usize
 ep9_vm::layout::RT_CLONE_WIDEN :: const RT_CLONE_WIDEN: usize
 ep9_vm::layout::RT_COMPARE :: const RT_COMPARE: usize
 ep9_vm::layout::RT_CONSTRUCT :: const RT_CONSTRUCT: usize
+ep9_vm::layout::RT_CONSTRUCT_FRAME :: const RT_CONSTRUCT_FRAME: usize
 ep9_vm::layout::RT_DEOPT :: const RT_DEOPT: usize
 ep9_vm::layout::RT_FAMILY_ACCESS :: const RT_FAMILY_ACCESS: usize
 ep9_vm::layout::RT_FAMILY_NUMBER :: const RT_FAMILY_NUMBER: usize
@@ -1980,6 +1983,7 @@ ep9_vm::layout::RuntimeTableTail :: field access_push: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field call_frame: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field call_push: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field construct: RtFn1
+ep9_vm::layout::RuntimeTableTail :: field construct_frame: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field family_access: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field family_number: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field poll_loop: RtFn1
@@ -2234,6 +2238,7 @@ ep9_vm::tier::TierWord :: impl core::marker::StructuralPartialEq for TierWord
 ep9_vm::tier::TierWord :: impl core::marker::Sync for TierWord (auto)
 ep9_vm::tier::TierWord :: struct TierWord(_)
 ep9_vm::tier::call_frame_counts :: fn call_frame_counts() -> [u64; 9]
+ep9_vm::tier::construct_frame_counts :: fn construct_frame_counts() -> [u64; 4]
 ep9_vm::tier::family_of :: const fn family_of(ep9_bytecode::opcodes::Opcode) -> core::option::Option<Family>
 ep9_vm::tier::named_step_counts :: fn named_step_counts() -> [[u64; 14]; 3]
 ep9_vm::tier::step_counts :: fn step_counts() -> [u64; 256]
