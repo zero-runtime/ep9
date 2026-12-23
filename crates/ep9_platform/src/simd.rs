@@ -12,11 +12,12 @@
 //!             the first read of any table picks all of them, once, from the bitset and the env
 //!   SEARCH    scalar, sse2, avx2, neon, simd128    the bodies: ep9_vm string/search.rs
 //!   JSON      scalar, swar, sse2, avx2, neon, simd128    the bodies: ep9_vm string/json_quote.rs
+//!   JSON-PARSE  scalar, sse2, avx2, neon, simd128  the bodies: ep9_vm string/json_scan.rs
 //!   SHA256    scalar, sha-ni, armv8-sha2           the bodies: here; the slot: ep9_bytecode sha256.rs
 //!             (sha256_slot_body: the value to set, None for scalar = leave the slot unset)
 //! report()    one line: the target, each feature bit and the body of every table (never inside a
 //!             timed run): "SIMD-REPORT target=<arch> avx2=yes|no ... search=<body> json=<body>
-//!             sha256=<body>"
+//!             sha256=<body> json-parse=<body>"
 //! ```
 //!
 //! Each SIMD body is a leaf: it has no GC point, takes no lock and calls nothing but its own
@@ -325,6 +326,77 @@ impl Body for JsonBody {
     }
 }
 
+/// The bodies that read the text of a JSON.parse (`ep9_vm` `string/json_scan.rs`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum JsonParseBody {
+    /// No vector instruction: 8 one-byte units in a u64, or one two-byte unit, per step.
+    Scalar = 1,
+    Sse2 = 2,
+    /// As `Sse2`, and AVX2 for the rest of a long string.
+    Avx2 = 3,
+    Neon = 4,
+    Simd128 = 5,
+}
+
+impl JsonParseBody {
+    /// Every body, in order.
+    pub const ALL: [JsonParseBody; 5] = [
+        JsonParseBody::Scalar,
+        JsonParseBody::Sse2,
+        JsonParseBody::Avx2,
+        JsonParseBody::Neon,
+        JsonParseBody::Simd128,
+    ];
+
+    /// The `EP9_SIMD` name of the body.
+    pub const fn name(self) -> &'static str {
+        match self {
+            JsonParseBody::Scalar => "scalar",
+            JsonParseBody::Sse2 => "sse2",
+            JsonParseBody::Avx2 => "avx2",
+            JsonParseBody::Neon => "neon",
+            JsonParseBody::Simd128 => "simd128",
+        }
+    }
+
+    /// Whether this build and the running CPU can run the body.
+    pub fn available(self) -> bool {
+        match self {
+            JsonParseBody::Scalar => true,
+            // SSE2 is part of the x86-64 base.
+            JsonParseBody::Sse2 => cfg!(target_arch = "x86_64"),
+            JsonParseBody::Avx2 => has(AVX2),
+            JsonParseBody::Neon => NEON_SEARCH_BUILD && has(NEON),
+            JsonParseBody::Simd128 => cfg!(target_arch = "wasm32") && has(SIMD128),
+        }
+    }
+}
+
+impl Body for JsonParseBody {
+    const TABLE: &'static str = "json-parse";
+    fn all() -> &'static [Self] {
+        &JsonParseBody::ALL
+    }
+    fn best_order() -> &'static [Self] {
+        &[
+            JsonParseBody::Avx2,
+            JsonParseBody::Sse2,
+            JsonParseBody::Neon,
+            JsonParseBody::Simd128,
+        ]
+    }
+    fn fallback() -> Self {
+        JsonParseBody::Scalar
+    }
+    fn name(self) -> &'static str {
+        JsonParseBody::name(self)
+    }
+    fn available(self) -> bool {
+        JsonParseBody::available(self)
+    }
+}
+
 /// The SHA-256 block bodies (FIPS 180-4 compression over whole 64-byte blocks).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
@@ -432,6 +504,7 @@ fn forced_name<'a, B: Body>(simd: Option<&'a str>, old: Option<&'a str>) -> Opti
 static SEARCH: AtomicU8 = AtomicU8::new(0);
 static JSON: AtomicU8 = AtomicU8::new(0);
 static SHA256: AtomicU8 = AtomicU8::new(0);
+static JSON_PARSE: AtomicU8 = AtomicU8::new(0);
 
 /// The body of each table, picked at once.
 #[derive(Clone, Copy, Debug)]
@@ -439,6 +512,7 @@ struct Picks {
     search: SearchBody,
     json: JsonBody,
     sha256: Sha256Body,
+    json_parse: JsonParseBody,
 }
 
 /// Picks the body of every table from the bitset and the env, once per process (two threads
@@ -453,10 +527,12 @@ fn pick_tables() -> Picks {
         search: pick(simd.as_deref(), search_old.as_deref()),
         json: pick(simd.as_deref(), json_old.as_deref()),
         sha256: pick(simd.as_deref(), None),
+        json_parse: pick(simd.as_deref(), None),
     };
     SEARCH.store(p.search as u8, Ordering::Relaxed);
     JSON.store(p.json as u8, Ordering::Relaxed);
     SHA256.store(p.sha256 as u8, Ordering::Relaxed);
+    JSON_PARSE.store(p.json_parse as u8, Ordering::Relaxed);
     p
 }
 
@@ -498,6 +574,19 @@ pub fn sha256() -> Sha256Body {
     }
 }
 
+/// The body of the JSON-PARSE table for this process.
+#[inline]
+pub fn json_parse() -> JsonParseBody {
+    match JSON_PARSE.load(Ordering::Relaxed) {
+        1 => JsonParseBody::Scalar,
+        2 => JsonParseBody::Sse2,
+        3 => JsonParseBody::Avx2,
+        4 => JsonParseBody::Neon,
+        5 => JsonParseBody::Simd128,
+        _ => pick_tables().json_parse,
+    }
+}
+
 /// The value for the SHA-256 body slot of `ep9_bytecode` (ALLOC-SET design 6.2; `ep9_vm` sets
 /// the slot to it at the first isolate of a process, the corpus test too): the block function
 /// of the SHA256 pick, or `None` when the pick is the scalar body (the slot stays unset).
@@ -510,7 +599,7 @@ pub fn sha256_slot_body() -> Option<Sha256Blocks> {
 
 /// One line: the target, each feature bit and the body of every table, as `key=value` words
 /// (`SIMD-REPORT target=aarch64 avx2=no sha_ni=no avx512_popcnt=no neon=yes sha2=yes simd128=no
-/// search=neon json=neon sha256=armv8-sha2`). A run that forces a body prints it (never inside
+/// search=neon json=neon sha256=armv8-sha2 json-parse=neon`). A run that forces a body prints it (never inside
 /// a timed run): a force that the CPU cannot take is not an error, so only this line proves it.
 pub fn report() -> String {
     let f = features();
@@ -522,10 +611,11 @@ pub fn report() -> String {
         ));
     }
     line.push_str(&format!(
-        " search={} json={} sha256={}",
+        " search={} json={} sha256={} json-parse={}",
         search().name(),
         json().name(),
-        sha256().name()
+        sha256().name(),
+        json_parse().name()
     ));
     line
 }

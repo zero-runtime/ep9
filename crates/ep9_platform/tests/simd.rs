@@ -11,7 +11,7 @@
 //! `sha-ni`, `armv8-sha2`; a body this CPU lacks fails); unset = every body this CPU has.
 //!
 //! ```text
-//! simd_report          "SIMD-REPORT target=.. search=<body> json=<body> sha256=<body>"  (not ignored)
+//! simd_report          "SIMD-REPORT target=.. search=<body> json=<body> sha256=<body> json-parse=<body>"  (not ignored)
 //! simd_digest          "SIMD-DIGEST <body> <vector> <64 hex>" per NIST vector
 //! simd_corpus_files    "SIMD-CORPUS-FILES <body> <64 hex> <files> <bytes>": the digest of the
 //!                      digests of every corpus source file (the decoded-source hash input)
@@ -20,8 +20,8 @@
 //! ```
 
 use ep9_platform::simd::{
-    self, AVX2, AVX512_POPCNT, Body, JsonBody, NEON, SHA_NI, SHA2, SIMD128, SearchBody,
-    Sha256Blocks, Sha256Body,
+    self, AVX2, AVX512_POPCNT, Body, JsonBody, JsonParseBody, NEON, SHA_NI, SHA2, SIMD128,
+    SearchBody, Sha256Blocks, Sha256Body,
 };
 
 // ---- a SHA-256 driver over a block function -----------------------------------------------
@@ -413,9 +413,11 @@ fn the_pick_is_the_widest_body_or_the_forced_one() {
     assert!(best::<JsonBody>().available());
     assert!(best::<Sha256Body>().available());
     assert_ne!(best::<JsonBody>(), JsonBody::Scalar);
+    assert!(best::<JsonParseBody>().available());
     if cfg!(target_arch = "aarch64") {
         assert_eq!(best::<SearchBody>(), SearchBody::Neon);
         assert_eq!(best::<JsonBody>(), JsonBody::Neon);
+        assert_eq!(best::<JsonParseBody>(), JsonParseBody::Neon);
     }
     if cfg!(target_arch = "x86_64") {
         let want = if simd::has(AVX2) {
@@ -424,6 +426,7 @@ fn the_pick_is_the_widest_body_or_the_forced_one() {
             SearchBody::Sse2
         };
         assert_eq!(best::<SearchBody>(), want);
+        assert_eq!(best::<JsonParseBody>().name(), want.name());
     }
     let sha = if Sha256Body::ShaNi.available() {
         Sha256Body::ShaNi
@@ -501,6 +504,15 @@ fn the_pick_is_the_widest_body_or_the_forced_one() {
         let want = if b.available() { b } else { best() };
         assert_eq!(simd::pick::<JsonBody>(None, Some(b.name())), want);
     }
+    for b in JsonParseBody::ALL {
+        let want = if b.available() { b } else { best() };
+        assert_eq!(simd::pick::<JsonParseBody>(Some(b.name()), None), want);
+        let item = format!("json=scalar,json-parse={}", b.name());
+        assert_eq!(simd::pick::<JsonParseBody>(Some(&item), None), want);
+        // The table `json` is another one.
+        let item = format!("json={}", b.name());
+        assert_eq!(simd::pick::<JsonParseBody>(Some(&item), None), best());
+    }
     for b in Sha256Body::ALL {
         let want = if b.available() { b } else { best() };
         assert_eq!(simd::pick::<Sha256Body>(Some(b.name()), None), want);
@@ -526,18 +538,21 @@ fn simd_report() {
     let s: SearchBody = simd::pick(all.as_deref(), search.as_deref());
     let j: JsonBody = simd::pick(all.as_deref(), json.as_deref());
     let h: Sha256Body = simd::pick(all.as_deref(), None);
+    let p: JsonParseBody = simd::pick(all.as_deref(), None);
     assert_eq!(simd::search(), s);
     assert_eq!(simd::json(), j);
     assert_eq!(simd::sha256(), h);
+    assert_eq!(simd::json_parse(), p);
     assert_eq!(simd::search(), s, "the second read");
     let line = simd::report();
     println!("\n{line}");
     assert!(line.starts_with(&format!("SIMD-REPORT target={} ", std::env::consts::ARCH)));
     assert!(line.ends_with(&format!(
-        " search={} json={} sha256={}",
+        " search={} json={} sha256={} json-parse={}",
         s.name(),
         j.name(),
-        h.name()
+        h.name(),
+        p.name()
     )));
     for (bit, key) in simd::FEATURE_NAMES {
         let v = if simd::has(bit) { "yes" } else { "no" };

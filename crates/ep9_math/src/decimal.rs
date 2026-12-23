@@ -168,6 +168,58 @@ fn without_zeros(mut d: u64, mut e: i32) -> (u64, i32) {
     (d, e)
 }
 
+/// The smallest and the largest `e` of [`decimal_to_double`]: every result is a normal double.
+const SCALE_MIN: i32 = POW10_MIN;
+const SCALE_MAX: i32 = 288;
+
+/// The double closest to `m * 10^e` (ties to even): the value of a decimal text with the digits `m`
+/// and `-e` of them after the point. `None` for an `e` outside -292 ..= 288.
+///
+/// The method is Eisel-Lemire. Ported for ep9 from simdjson include/simdjson/generic/numberparsing.h
+/// (`compute_float_64`) at e341c8b43861b43de29c48ab65f292d997096953 (v3.10.1; Apache-2.0,
+/// `THIRD-PARTY-LICENSE`): one 64 x 64 bit product with the first 64 bits of 10^e, and in 1 of 512
+/// cases a second one with the next 64. "Fast Number Parsing Without Fallback" (Mushtak and Lemire,
+/// 2022) proves that these bits decide the rounding for each `m`. Its powers are those of
+/// [`shortest_decimal`], rounded down outside -27 ..= 55 (`power_bits`).
+#[inline(never)]
+pub fn decimal_to_double(m: u64, e: i32) -> Option<f64> {
+    if !(SCALE_MIN..=SCALE_MAX).contains(&e) {
+        return None;
+    }
+    if m == 0 {
+        return Some(0.0);
+    }
+    let lz = m.leading_zeros() as i32;
+    let w = u128::from(m << lz);
+    let g = power_bits(e);
+    let mut p = w * (g >> 64);
+    if (p >> 64) as u64 & 0x1FF == 0x1FF {
+        p += (w * u128::from(g as u64)) >> 64;
+    }
+    let (upper, lower) = ((p >> 64) as u64, p as u64);
+    // 54 bits: the mantissa and one bit below it.
+    let top = (upper >> 63) as i32;
+    let shift = top + 9;
+    let mut mantissa = upper >> shift;
+    // An exact half: `m * 10^e` has no bit below these 54, which needs a small power. To even.
+    if lower <= 1 && (-4..=23).contains(&e) && mantissa & 3 == 1 && mantissa << shift == upper {
+        mantissa &= !1;
+    }
+    // Rounded; a carry into bit 53 moves the exponent, and leaves the fraction 0.
+    mantissa = (mantissa + (mantissa & 1)) >> 1;
+    // floor(log2(10^e)) + 63 + the bias, less the places that the product and `m` start lower.
+    let biased = ((e * (152_170 + 65_536)) >> 16) + 63 + 1023 + top - lz;
+    debug_assert!((1..2046).contains(&biased), "a normal double: {m}e{e}");
+    Some(f64::from_bits(((biased as u64 - 1) << 52) + mantissa))
+}
+
+/// The first 128 bits of 10^e as the proof of [`decimal_to_double`] wants them: rounded up for
+/// -27 ..= -1, exact for 0 ..= 55, else rounded down.
+#[inline(always)]
+fn power_bits(e: i32) -> u128 {
+    POW10[(e - POW10_MIN) as usize] - u128::from(!(-27..=55).contains(&e))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -299,5 +351,116 @@ mod tests {
             }
         }
         assert!(halves > 100, "{halves} exact halves");
+    }
+
+    /// `m * 10^e` against the parse of core, which is correctly rounded too.
+    fn check_double(m: u64, e: i32) {
+        let want: f64 = format!("{m}e{e}").parse().unwrap();
+        let got = decimal_to_double(m, e).expect("an exponent in the range");
+        assert_eq!(
+            got.to_bits(),
+            want.to_bits(),
+            "{m}e{e}: {got:e}, core {want:e}"
+        );
+    }
+
+    /// The powers against exact integers of another program (Python): known ones, and a digest of
+    /// all. (The table of simdjson 3.10.1 has other last bits for -26 ..= -18.)
+    #[test]
+    fn powers_of_the_proof() {
+        for (e, want) in [
+            (-292, 0xFF77_B1FC_BEBC_DC4F_25E8_E89C_13BB_0F7Au128),
+            (-28, 0xFD87_B5F2_8300_CA0D_8BCA_9D6E_1888_53FC),
+            (-27, 0x9E74_D1B7_91E0_7E48_775E_A264_CF55_347E),
+            (-1, 0xCCCC_CCCC_CCCC_CCCC_CCCC_CCCC_CCCC_CCCD),
+            (55, 0xD0CF_4B50_CFE2_0765_FFF4_B4E3_F741_CF6D),
+        ] {
+            assert_eq!(power_bits(e), want, "10^{e}");
+        }
+        let digest = (SCALE_MIN..=SCALE_MAX).fold(0u128, |h, e| {
+            h.wrapping_mul(0x100_0000_01B3) ^ power_bits(e)
+        });
+        assert_eq!(digest, 0x6657_47A6_DED5_06D5_2E99_1C63_01DE_835B);
+    }
+
+    #[test]
+    fn doubles_of_known_decimals() {
+        for (m, e) in [
+            (0, 0),
+            (0, -292),
+            (1, 0),
+            (1, -292),
+            (1, 288),
+            (u64::MAX, 288),
+            (u64::MAX, -292),
+            (u64::MAX, 0),
+            // 2^53 and its odd neighbour: an exact half, down and up to even.
+            (9_007_199_254_740_992, 0),
+            (9_007_199_254_740_993, 0),
+            (9_007_199_254_740_995, 0),
+            (90_071_992_547_409_925, -1),
+            (9_007_199_254_740_993, 23),
+            (9_007_199_254_740_993, -4),
+            // The carry out of the mantissa.
+            (72_057_594_037_927_933, 0),
+            // The hard lines of the test suites of fast_float and simdjson.
+            (89_255, -22),
+            (35_844_466_002_796_428, 282),
+            (12_345_678_901_234_567_890, -20),
+            (6_250_000_000_000_000_000, -3),
+            (9_214_843_084_008_499, 0),
+            (7_450_580_596_923_828_125, -27),
+            (17_976_931_348_623_157, 288),
+            (1_448_997_445_238_699, 0),
+            (15_177_100_720_513_508, 0),
+        ] {
+            check_double(m, e);
+        }
+        assert_eq!(decimal_to_double(1, -293), None);
+        assert_eq!(decimal_to_double(1, 289), None);
+    }
+
+    /// Random digits and exponents, the shortest decimals of random doubles, and the decimals of
+    /// the points in the middle of two doubles with their neighbours. `EP9_DECIMAL_ROUNDS` sets
+    /// the count.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn doubles_are_those_of_core() {
+        let rounds = std::env::var("EP9_DECIMAL_ROUNDS")
+            .map_or(300_000, |n| n.parse::<u64>().expect("a count"));
+        let mut r = 0x2545_F491_4F6C_DD1Du64;
+        let mut halves = 0;
+        for i in 0..rounds {
+            r ^= r << 13;
+            r ^= r >> 7;
+            r ^= r << 17;
+            let e = (r >> 32) as i32 % 40;
+            match i % 5 {
+                0 => check_double(r, SCALE_MIN + ((r >> 20) % 581) as i32),
+                // 1 to 20 digits with a point in or before them.
+                1 => check_double(r >> (r % 64), -(e % 20)),
+                2 => check_double(r >> 11, e - 20),
+                3 => {
+                    let x = f64::from_bits(r & !(1 << 63));
+                    if x.is_finite() && x > 1e-270 && x < 1e290 {
+                        let (m, e) = shortest_decimal(x);
+                        check_double(m, e);
+                        assert_eq!(decimal_to_double(m, e), Some(x));
+                    }
+                }
+                // An odd 54-bit integer over 2^k: exactly between two doubles.
+                _ => {
+                    let k = (r % 5) as u32;
+                    let odd = (r >> 10 | 1 << 53 | 1) >> k << k | 1 << k;
+                    if let Some(m) = (odd >> k).checked_mul(5u64.pow(k)) {
+                        halves += 1;
+                        for m in [m - 1, m, m + 1] {
+                            check_double(m, -(k as i32));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(halves > 1000 || rounds < 300_000, "{halves} exact halves");
     }
 }

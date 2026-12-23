@@ -450,3 +450,6 @@ mod gc_at_poll;
 mod star_ahead;
 // The layout facts of the stub cache for T1 text, on a live isolate (layout_stub.rs).
 mod layout_stub;
+
+// JSON-SIMD-READ (`string/json_scan.rs`): at the file end.
+mod json_scan;
