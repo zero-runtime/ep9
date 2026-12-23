@@ -5,7 +5,7 @@
 #   history  <doc file name> <token> <text the doc line holds> <commit> <pattern> [<path>]
 # A pattern is a literal with optional ^ and $ anchors; write \ before a punctuation character.
 pin	H09-pages-and-side-metadata.md	crates/ep9_heap/src/layout.rs:67	crates/ep9_heap/src/layout.rs	^pub const PAGE_REMEMBERED_OFFSET: usize = 16;$	0
-pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/slow/call.rs:625	crates/ep9_vm/src/interp/slow/call.rs	// One unit, also when the frame does not fit \(R3-2\), as in `do_call`\.	1
+pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/slow/call.rs:626	crates/ep9_vm/src/interp/slow/call.rs	// One unit, also when the frame does not fit \(R3-2\), as in `do_call`\.	1
 pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/mod.rs:175	crates/ep9_vm/src/interp/mod.rs	pub const TERMINATE: u32 = 1;	0
 pin	H20-builtin-abi.md	crates/ep9_vm/src/abi/mod.rs:380	crates/ep9_vm/src/abi/mod.rs	^pub struct ScratchList<'s> \{	0
 pin	H19-strings.md	crates/ep9_vm/src/symbol.rs:412	crates/ep9_vm/src/symbol.rs	^pub\(crate\) fn well_known\(	0
@@ -407,7 +407,7 @@ history	H13-snapshot-stable-indices.md	crates/ep9_vm/src/realm.rs:266	4 Data (M7
 pin	H20-builtin-abi.md	crates/ep9_vm/src/builtins.rs:1424	crates/ep9_vm/src/builtins.rs	^pub struct PropDef \{	0
 pin	H20-builtin-abi.md	crates/ep9_vm/src/builtins.rs:1504	crates/ep9_vm/src/builtins.rs	^pub struct BuiltinModule \{	0
 pin	H20-builtin-abi.md	crates/ep9_vm/src/builtins.rs:1583	crates/ep9_vm/src/builtins.rs	^pub struct BuiltinTable \{	0
-pin	H20-builtin-abi.md	crates/ep9_vm/src/builtins.rs:1635	crates/ep9_vm/src/builtins.rs	^pub fn check_tables\(	0
+pin	H20-builtin-abi.md	crates/ep9_vm/src/builtins.rs:1649	crates/ep9_vm/src/builtins.rs	^pub fn check_tables\(	0
 # M7-P3 A2-ENTRY (C-10): `mod native` and `Cx::runtime_table` are no longer behind `spike-native`;
 # these rows say where 18492a40 (tag m7-p2) put the lines they name.
 history	H23-limits-and-failure-policy.md	crates/ep9_vm/src/lib.rs:102-103	| Failed deopt (2026-10-29) |	18492a40	^#\[cfg\(feature \= \"spike\-native\"\)\]$
@@ -651,7 +651,7 @@ pin	H32-guard-failure-policy.md	docs/adr/H14-frames-and-dispatch.md:69	docs/adr/
 # A1 EVAL-LAZY (2026-12-17) put one more dated note in H14:69 (kind byte 5); H32:49 still means that line.
 # H23:33 cites the budget line of the construct path, now slow/call.rs:231. H23 had the token :223 for
 # another line before (from 1709c9eb), so the diff map reads it from there; the pin names the line.
-pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/slow/call.rs:235	crates/ep9_vm/src/interp/slow/call.rs	^        // must not keep the budget from running out, or the poll never comes\.$	1
+pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/slow/call.rs:236	crates/ep9_vm/src/interp/slow/call.rs	^        // must not keep the budget from running out, or the poll never comes\.$	1
 pin	H01-front-end-boundary.md	.github/workflows/ci.yml:1509-1511	.github/workflows/ci.yml	^      \- name\: release tests \(ep9_vm, ep9_frontend\)$	0	^        run\: cargo test \-\-release \-\-locked \-p ep9_vm \-p ep9_frontend 	0
 # T1 S6 head 3b (2026-12-17): `mod strf` is `pub(crate)` now, so the first line of H19:29 changed in place (pin).
 pin	H19-strings.md	crates/ep9_vm/src/string.rs:73-76	crates/ep9_vm/src/string.rs	^pub\(crate\) mod strf \{$	0	^    pub const DATA: usize = 16;$	0
@@ -669,7 +669,7 @@ history	H27-compiler-features.md	tools/xtask/src/exit/adrline-pins.tsv:659	| 1 R
 pin	13-execution-modes.md	crates/ep9_vm/src/profile.rs:47-70	crates/ep9_vm/src/profile.rs	^//! \| Flow \| Fast bodies \| Record 	0	^//! \| \[`record_for_in_next`\] \| the `ForInNext` cold body 	0
 # The same change: H23 names the unit that `call_fast` takes by a line number that it had at 37b341278 too, for another
 # line (the pin names the line by the one 3 lines after it).
-pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/ops.rs:520	crates/ep9_vm/src/interp/ops.rs	^        uncount_call\(fi\);$	-3
+pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/ops.rs:524	crates/ep9_vm/src/interp/ops.rs	^        uncount_call\(fi\);$	-3
 # CODE-LOAD stage 2: H03 names the ABI 4 row of `ABI_VERSION` by a line number that it had at 5d6faa3 too, for
 # another line.
 pin	H03-ts-runtime-semantics.md	crates/ep9_bytecode/src/unit.rs:37	crates/ep9_bytecode/src/unit.rs	^/// \| 4 \| Runtime ids 	0

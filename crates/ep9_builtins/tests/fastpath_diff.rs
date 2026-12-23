@@ -103,7 +103,8 @@ const INVENTORY: &[FastPath] = &[
                without spike-native: interp/ops.rs forward_or_call, M8-P0)",
         off: Off::Switch,
         what: "f.apply(thisArg, list) of a bytecode f with an unmodified arguments object, a \
-               packed Array, undefined or null: the frame pushed from the source",
+               packed Array, undefined or null: the frame pushed from the source; of a host \
+               function f of the same realm: its host call from the source",
     },
     FastPath {
         id: "forward-call",
@@ -111,7 +112,8 @@ const INVENTORY: &[FastPath] = &[
                forward_frame (the T0 form in interp/ops.rs call_fast, M7-P4 LEVER-3; x86-64 \
                without spike-native: interp/ops.rs forward_or_call, M8-P0)",
         off: Off::Switch,
-        what: "f.call(thisArg, ...args) of a bytecode f: the frame pushed from the registers",
+        what: "f.call(thisArg, ...args) of a bytecode f: the frame pushed from the registers; of \
+               a host function f of the same realm: its host call from the registers",
     },
     // ---- M9 OXC-W2-HOSTCALL (the switch) ----
     FastPath {
@@ -122,6 +124,16 @@ const INVENTORY: &[FastPath] = &[
         what: "a host callee of an unprefixed CallProperty0, CallProperty1 or CallProperty2 \
                that is not apply or call of a function: the host call with the argument count and \
                the operand places known, no opcode decode; `charCodeAt` on a flat string with an int32 index in range: the code unit with no host call (M15-P1 CHARCODE)",
+    },
+    // ---- the lane host-calls (the switch) ----
+    FastPath {
+        id: "host-leaf",
+        site: "crates/ep9_vm/src/leaf.rs (from interp/slow/call.rs call_fixed, and \
+               call_forwarder for f.call and f.apply)",
+        off: Off::Switch,
+        what: "a call of a host function with a leaf form (ep9_builtins/src/leaves.rs) for \
+               this argument count: the result with no host frame, when the form knows it; all \
+               forms and their ways out: tests/host_leaf.rs",
     },
     // ---- B0, the switch ----
     FastPath {
@@ -705,6 +717,17 @@ const CASES: &[Case] = &[
               var it = { [Symbol.iterator]: function () { new Map(it); return [][Symbol.iterator](); } };\n\
               try { new Map(it); } catch (e) { print(e.name); }\n\
               print('after');",
+        spec: None,
+    },
+    // ---- host-leaf (the lane host-calls) ----
+    Case {
+        path: "host-leaf",
+        name: "each kind of form in a hot loop, and its way out in the same loop",
+        src: "var m = new Map([[1, 'a'], ['k', 'b']]), s = 'ab\\u0100\\ud83c\\udca1', a = [], o = { p: 1 }, h = o.hasOwnProperty, out = [], n = 0;\n\
+              var keys = [1, 'k', 1.5, '1', null, o]; for (var i = 0; i < 60; i++) {\n\
+                var k = keys[i % 6]; out.push(Math.floor(i / 7), Math.max(i, k), m.get(k), m.has(k), s.codePointAt(i % 7), s.charAt(i % 7), String.fromCharCode(i * 9), String(k));\n\
+                a.push(k); if (i % 3 == 0) out.push(a.pop()); out.push(Array.isArray(k), o.hasOwnProperty('p'), h.call(o, k), h.apply(o, ['p']), 'aBc'.toLowerCase(), 'abc'.toLowerCase()); }\n\
+              print(out.join('|')); print(a.length); try { Math.floor(Symbol()); } catch (e) { print(e.name, e.stack); }",
         spec: None,
     },
     // ---- host-call-property (M9 OXC-W2-HOSTCALL) ----

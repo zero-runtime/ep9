@@ -4,7 +4,8 @@
 //!
 //! | Test | It shows |
 //! |---|---|
-//! | `each_way_through_form_t_code_keeps_the_native_stack` | the native stack pointer that a host function sees does not move over 300 rounds of a program whose calls go each way: direct, through `call_push`, a construct with each kind of result, a throw to a handler 1 and 2 frames up, a callee in T0, a callee that leaves for T0 in the middle |
+//! | `each_way_through_form_t_code_keeps_the_native_stack` | the native stack pointer that a host function sees does not move over 900 rounds (3 budget polls) of a program whose calls go each way: direct, through `call_push`, a construct with each kind of result, a throw to a handler 1 and 2 frames up, a callee in T0, a callee that leaves for T0 in the middle. The host function itself has [`WAYS_IN`] ways in, each with its own constant depth |
+//! | `the_stack_check_finds_a_leak` | the check of that test fails for a leak of 16 bytes at each round, at each poll, and once |
 //! | `a_native_walk_passes_direct_callees` | the system unwinder, started 5 direct calls deep, finds 1 frame of T1 text and then the Rust frames of the thread: the direct calls add no native frame, and the unwind rows hold behind a direct entry and behind a resume pad (not shown on macOS: its walk needs the unwind entry of the text, but it passes without the rows) |
 //! | `a_leave_in_a_direct_callee` | a leave for T0 at each offset of 1 callee, between 2 T1 frames: the results are those of T0 |
 //!
@@ -157,9 +158,9 @@ fn t1(
     (r, ranges)
 }
 
-/// The calls of 1 round (`way(k)`), and the rounds, each followed by `sp()`. The first loop takes
-/// the budget past the record window, so that the calls after it can be direct ones. The spread
-/// call is the last one: T1 code leaves for T0 at it, and the rest of `way` runs in T0.
+/// The calls of 1 round (`way(k)`), and `rounds(n)`, with `sp()` after each round. The first loop
+/// takes the budget past the record window, so that the calls after it can be direct ones. The
+/// spread call is the last one: T1 code leaves for T0 at it, and the rest of `way` runs in T0.
 const WAYS: &str = "for (let i = 0; i < 100; i++);
     function leaf(x) { return x + 1; }
     function two(x) { return leaf(x) + leaf(x + 1); }
@@ -182,8 +183,60 @@ const WAYS: &str = "for (let i = 0; i < 100; i++);
       r += leaf(...[k]) + (0, o.m).name.length;
       return r | 0;
     }
-    function rounds(n) { let s = 0; for (let k = 0; k < n; k++) { s = (s + way(k)) | 0; sp(); } return s; }
-    rounds(300);";
+    function rounds(n) { let s = 0; for (let k = 0; k < n; k++) { s = (s + way(k)) | 0; sp(); } return s; }";
+
+/// The rounds of a run of [`WAYS`]. A round takes about 34 budget units and a poll comes each
+/// 10,000, so the run has 3 polls, with rounds after each one. A build whose T0 handlers nest
+/// ([`t0_nests`]) has native stack for a third of them only, and its addresses are not checked.
+const ROUNDS: usize = 900;
+
+/// The ways of T1 code into a host function. Each one has other Rust frames between the text and
+/// the host function, so each has a native depth of its own (in a release build on x86-64 linux the
+/// second is 32 bytes less deep than the first):
+///
+/// 1. entry 23 runs the call (`native::rt_call_host`): the usual way;
+/// 2. entry 23 refuses, because a call record is due (the first budget units after a poll: 4
+///    or 5 rounds), and entry 22 runs the call;
+/// 3. the same with the poll itself due, which takes `slow::call`.
+const WAYS_IN: usize = 3;
+
+/// Checks `seen`, the native stack address that a host function saw in each round: at most
+/// [`WAYS_IN`] different ones, and the same usual one in each block of 50 rounds. A leak moves each
+/// later address: one at each round, or at each call, gives a new address each time, and one on a
+/// rare way (a poll, a record) moves the usual address for good. Gives each address, as the bytes
+/// above the first usual one, with its number of rounds.
+fn stack_is_kept(seen: &[usize]) -> Result<Vec<(isize, usize)>, String> {
+    let counts = |part: &[usize]| {
+        let mut n = std::collections::BTreeMap::new();
+        for a in part {
+            *n.entry(*a).or_insert(0usize) += 1;
+        }
+        n
+    };
+    let usual: Vec<usize> = seen
+        .chunks(50)
+        .map(|block| {
+            let n = counts(block);
+            *n.iter().max_by_key(|(_, n)| **n).expect("a round").0
+        })
+        .collect();
+    let first = usual[0];
+    let ways: Vec<_> = counts(seen)
+        .into_iter()
+        .map(|(a, n)| (a.wrapping_sub(first) as isize, n))
+        .collect();
+    if ways.len() > WAYS_IN {
+        let some = &ways[..WAYS_IN + 1];
+        return Err(format!("{} native depths: {some:?}..", ways.len()));
+    }
+    match usual.iter().position(|a| *a != first) {
+        Some(b) => Err(format!(
+            "the usual depth moves after round {}: {ways:?}",
+            b * 50
+        )),
+        None => Ok(ways),
+    }
+}
 
 /// True when this build runs a T0 handler as a real call (a plain debug build), so T0 frames
 /// between T1 frames grow the native stack in any case.
@@ -200,10 +253,12 @@ fn t0_nests() -> bool {
 fn each_way_through_form_t_code_keeps_the_native_stack() {
     guarded(|| {
         let nests = t0_nests();
-        let want = t0(WAYS);
+        let rounds = if nests { ROUNDS / 3 } else { ROUNDS };
+        let src = &format!("{WAYS} rounds({rounds});");
+        let want = t0(src);
         assert!(want.is_ok(), "{want:?}");
-        let (half, starts) = function(WAYS, "half");
-        let cold = function(WAYS, "cold").0;
+        let (half, starts) = function(src, "half");
+        let cold = function(src, "cold").0;
         let in_t0 = Plan {
             skip: Some(cold),
             ..arm()
@@ -213,17 +268,44 @@ fn each_way_through_form_t_code_keeps_the_native_stack() {
             leave_in: Some(half),
             ..arm()
         };
-        for (p, to_t0) in [(arm(), 0), (in_t0, 250), (leaves, 0)] {
+        // At least 23 direct calls in each round, and in 5 of 6 rounds a call of a callee in T0.
+        let direct = 23 * rounds as u64;
+        let to_t0 = rounds as u64 * 5 / 6;
+        for (p, to_t0) in [(arm(), 0), (in_t0, to_t0), (leaves, 0)] {
             STACK.with(|s| s.borrow_mut().clear());
-            let (got, _) = t1(WAYS, p, 7_000, to_t0);
+            let (got, _) = t1(src, p, direct, to_t0);
             assert_eq!(got, want, "{p:?}");
             let seen = STACK.with(|s| s.take());
-            assert_eq!(seen.len(), 300, "{p:?}");
+            assert_eq!(seen.len(), rounds, "{p:?}");
             if !nests {
-                assert!(seen.iter().all(|a| *a == seen[0]), "{p:?}: {seen:x?}");
+                match stack_is_kept(&seen) {
+                    Ok(ways) => println!("(bytes above the usual depth, rounds): {ways:?}"),
+                    Err(e) => panic!("{p:?}: {e}"),
+                }
             }
         }
     });
+}
+
+/// The negative control of [`stack_is_kept`], with addresses as a run on x86-64 gives them: 3 rounds
+/// after each poll come from 32 bytes above the usual address.
+#[test]
+fn the_stack_check_finds_a_leak() {
+    let after_poll = |k: usize| k % 291 >= 288;
+    // The address in round `k` with `leaked` bytes below the record of the run.
+    let at = |k: usize, leaked: usize| 0x7f00_0000 + 32 * usize::from(after_poll(k)) - leaked;
+    let run = |leaked: &dyn Fn(usize) -> usize| {
+        let seen: Vec<usize> = (0..ROUNDS).map(|k| at(k, leaked(k))).collect();
+        stack_is_kept(&seen)
+    };
+    assert_eq!(run(&|_| 0), Ok(vec![(0, 891), (32, 9)]));
+    // 16 bytes at each round, at each poll, at each record, and once in the middle.
+    assert!(run(&|k| 16 * k).is_err());
+    assert!(run(&|k| 16 * (k / 291)).is_err());
+    assert!(run(&|k| 16 * (0..k).filter(|k| after_poll(*k)).count()).is_err());
+    assert!(run(&|k| 16 * usize::from(k > ROUNDS / 2)).is_err());
+    // A leak of the distance of the two ways gives no third address, but it moves the usual one.
+    assert!(run(&|k| 32 * usize::from(k > ROUNDS / 2)).is_err());
 }
 
 #[test]

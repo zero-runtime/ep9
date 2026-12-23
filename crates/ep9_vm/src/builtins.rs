@@ -1588,6 +1588,8 @@ pub struct BuiltinTable {
     /// The lazy namespace groups of the VM table followed by this table ([`LazyGroups`];
     /// once per process, after [`check`]).
     lazy: OnceLock<LazyGroups>,
+    /// The leaf forms of builtins of `modules` ([`BuiltinTable::with_leaves`]).
+    leaves: &'static [(BuiltinId, crate::leaf::Leaf)],
 }
 
 impl BuiltinTable {
@@ -1597,7 +1599,19 @@ impl BuiltinTable {
             modules,
             checked: OnceLock::new(),
             lazy: OnceLock::new(),
+            leaves: &[],
         }
+    }
+
+    /// The table with the leaf forms `leaves` (`ep9_vm::internals::leaf`): a call instruction
+    /// answers the builtin of an entry with that form when it can, with the same result.
+    #[doc(hidden)]
+    pub const fn with_leaves(
+        mut self,
+        leaves: &'static [(BuiltinId, crate::leaf::Leaf)],
+    ) -> BuiltinTable {
+        self.leaves = leaves;
+        self
     }
 }
 
@@ -1904,7 +1918,7 @@ pub(crate) fn prepare(rt: &Runtime, embedder: Option<&'static BuiltinTable>) {
         let infos = if lazy.module.get(mi).copied().flatten().is_some() {
             Box::default()
         } else {
-            function_infos(module)
+            function_infos(module, embedder)
         };
         let functions: Box<[Slot]> = module
             .defs
@@ -1929,16 +1943,25 @@ pub(crate) fn prepare(rt: &Runtime, embedder: Option<&'static BuiltinTable>) {
     rt.builtins.definitions.set(first);
 }
 
-/// One FunctionInfo per definition of `module`.
-fn function_infos(module: &BuiltinModule) -> Box<[FunctionInfo]> {
-    module
+/// One FunctionInfo per definition of `module`, with the leaf forms of the table `embedder`.
+fn function_infos(
+    module: &BuiltinModule,
+    embedder: Option<&'static BuiltinTable>,
+) -> Box<[FunctionInfo]> {
+    let mut infos: Box<[FunctionInfo]> = module
         .defs
         .iter()
         .map(|d| {
             let constructor = d.kind == BuiltinKind::Constructor;
             FunctionInfo::host(d.f, &d.function_name(), d.length, constructor)
         })
-        .collect()
+        .collect();
+    let marks = embedder.map_or(&[][..], |t| t.leaves);
+    for (id, leaf) in marks.iter().filter(|(id, _)| id.block() == module.block) {
+        let fi = &mut infos[usize::from(id.index())];
+        (fi.leaf, fi.leaf_key) = leaf.parts();
+    }
+    infos
 }
 
 /// Starts the install of a realm after the first: a new install list (one undefined entry per
@@ -2759,7 +2782,7 @@ pub(crate) fn install_group(rt: &Runtime, realm: u64, g: u8) {
         .zip(&lazy_of(rt).module)
     {
         if *lg == Some(g) && st.infos.is_empty() {
-            st.infos = function_infos(st.module);
+            st.infos = function_infos(st.module, rt.builtins.table());
         }
     }
     // GC points below: `current` and `saved` live in Rust locals (conservative scan), so the

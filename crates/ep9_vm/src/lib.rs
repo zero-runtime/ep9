@@ -215,6 +215,11 @@ pub mod internals {
     /// through `Cx`, as before.
     #[doc(hidden)]
     pub const STRING_CHAR_CODE_AT: crate::HostFn = crate::abi::strings::char_code_at;
+    /// The leaf forms (`leaf.rs`) that a builtin table gives its builtins
+    /// (`BuiltinTable::with_leaves`): a call instruction answers such a builtin with no host
+    /// frame when nothing can see the difference.
+    #[doc(hidden)]
+    pub use crate::leaf::{Leaf, forms as leaf};
 }
 
 // The eval cache (route EVAL-LAZY-CACHE): `eval_cache.rs`. Declared here, after the cited lines
@@ -223,6 +228,8 @@ mod eval_cache;
 
 // Lazy eval units (A1 EVAL-LAZY): `lazy_eval.rs`, and the host's hooks. Here for the same reason.
 mod lazy_eval;
+// The leaf forms of builtins (lane host-calls). Here for the same reason.
+mod leaf;
 pub use compiler::{LazyCompileResult, LazyEvalHooks, LazyUnit};
 
 // The tier hooks (T1 stage S4a, H38 R14): `tier.rs`, in every build. Declared here, after the

@@ -84,6 +84,10 @@ pub(crate) struct FunctionInfo {
     /// The in-object capacity of `new F` (`slack::instance_capacity`), chosen at the first
     /// construct: 0 not chosen yet, `slack::NO_COUNT` the generous capacity, else capacity + 1.
     pub slack_capacity: Cell<u8>,
+    /// The key of the leaf form of a host function (`leaf::key`): 0 for a function with none, and
+    /// `leaf::FORWARD` for `apply` and `call`.
+    /// It lies in the padding after `slack_capacity`, so no field above or below moves.
+    pub leaf_key: u8,
     /// The unit code of this function (doc 13 §3.1, 13:263; M7-P4 A2-LOADER): its code set,
     /// the code ranges and the `select()` pick, set once by the unit loader
     /// (`unit_loader::load`). Empty while the function has only bytecode; no T0 path reads it,
@@ -98,8 +102,12 @@ pub(crate) struct FunctionInfo {
     /// above moves (`layout::FI_*`); exported since VM_LAYOUT 2 (`layout::FI_VECTOR`, T1 S4a).
     pub vector: Cell<u64>,
     /// The tier word (T1 stage S4a, `tier::TierWord`): hotness, tier state and refusal cause.
-    /// 0 from the 3 constructors; only `tier.rs` reads or writes it. The last field.
+    /// 0 from the 3 constructors; only `tier.rs` reads or writes it.
     pub tier: Cell<u32>,
+    /// The body of the leaf form of a host function (`leaf.rs`), which the call instructions run
+    /// when `leaf_key` fits the call. The builtin tables set both
+    /// (`builtins::function_infos`). The last field.
+    pub leaf: Option<crate::leaf::LeafFn>,
 }
 
 /// The FunctionInfo flags of a unit function.
@@ -173,13 +181,16 @@ impl FunctionInfo {
             invocations: Cell::new(0),
             shared_slots: OnceCell::new(),
             slack_capacity: Cell::new(0),
+            leaf_key: 0,
             code_set: OnceCell::new(),
             vector: Cell::new(crate::frame::UNDEFINED),
             tier: Cell::new(0),
+            leaf: None,
         }
     }
 
     pub fn host(f: HostFn, name: &str, length: u32, constructor: bool) -> FunctionInfo {
+        let (leaf, leaf_key) = crate::leaf::of_host_function(f);
         FunctionInfo {
             slot: DispatchSlot::empty(),
             register_count: 0,
@@ -204,9 +215,11 @@ impl FunctionInfo {
             invocations: Cell::new(0),
             shared_slots: OnceCell::new(),
             slack_capacity: Cell::new(0),
+            leaf_key,
             code_set: OnceCell::new(),
             vector: Cell::new(crate::frame::UNDEFINED),
             tier: Cell::new(0),
+            leaf,
         }
     }
 
@@ -230,9 +243,11 @@ impl FunctionInfo {
             invocations: Cell::new(0),
             shared_slots: OnceCell::new(),
             slack_capacity: Cell::new(0),
+            leaf_key: 0,
             code_set: OnceCell::new(),
             vector: Cell::new(crate::frame::UNDEFINED),
             tier: Cell::new(0),
+            leaf: None,
         }
     }
 

@@ -1989,6 +1989,18 @@ pub(crate) fn may_forward(cx: &Cx, callee: u64) -> bool {
         || realm_intrinsic(cx, IntrinsicId::FunctionPrototypeCall).is_none_or(|f| f == callee)
 }
 
+/// `Some(true)` for the current realm's recorded %Function.prototype.apply%, `Some(false)` for its
+/// %Function.prototype.call%, `None` for every other function and before the first run of the two
+/// (`Cx::forward_apply`, `Cx::forward_call` record them). Not a GC point.
+#[inline(always)]
+pub(crate) fn forwarder(cx: &Cx, callee: u64) -> Option<bool> {
+    use crate::builtins::IntrinsicId;
+    if realm_intrinsic(cx, IntrinsicId::FunctionPrototypeCall) == Some(callee) {
+        return Some(false);
+    }
+    (realm_intrinsic(cx, IntrinsicId::FunctionPrototypeApply) == Some(callee)).then_some(true)
+}
+
 /// The intrinsic `id` of the current realm read from its REALM record (`Cx::realm`): the
 /// value `builtins::intrinsic` gives, without its bound test (`realm::record_intrinsic` keeps
 /// the record's list a copy of the intrinsic slots; `realm::switch` reads it back). `None`
@@ -2063,7 +2075,7 @@ pub(crate) mod fast_hits {
     use core::cell::Cell;
 
     /// The Switch rows of the FASTDIFF inventory, in counter order.
-    pub const NAMES: [&str; 39] = [
+    pub const NAMES: [&str; 40] = [
         "host-entry",
         "forward-apply",
         "forward-call",
@@ -2123,6 +2135,8 @@ pub(crate) mod fast_hits {
         "call-spread",
         // THEN-GET-FAST (`abi/jobs.rs` plain_then).
         "promise-then-get",
+        // HOST-LEAF (`leaf.rs`, `interp/slow/call.rs` answer).
+        "host-leaf",
     ];
 
     thread_local! {
@@ -2170,12 +2184,13 @@ thread_local! {
     /// The calls of [`HOST_ENTRY_HITS`] that `interp/slow/call.rs` `call_property` (the host call
     /// of `CallProperty0`-`2`) took on this thread.
     pub(crate) static HOST_PROPERTY_HITS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
-    /// The calls that the `charCodeAt` arm of `interp/slow/call.rs` `call_property` answered on
-    /// this thread, with no host call (M15-P1 CHARCODE).
+    /// The calls that the `charCodeAt` form (`leaf.rs`) answered on this thread, with no host
+    /// call (M15-P1 CHARCODE).
     pub(crate) static CHAR_CODE_ARM_HITS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
-    /// True turns the `charCodeAt` arm of `interp/slow/call.rs` `call_property` off on this
-    /// thread (the base steps take the call).
+    /// True turns the `charCodeAt` form off on this thread (the builtin takes the call).
     pub(crate) static CHAR_CODE_ARM_OFF: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    /// The calls that a leaf form answered on this thread (`interp/slow/call.rs` `answer`).
+    pub(crate) static LEAF_HITS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
 }
 
 /// The non-bytecode arm of [`call_bytecode`] (M7-P5 A2-RW, route MC-w30-2): a call from Rust
@@ -2389,8 +2404,8 @@ unsafe fn fill_registers(fp: *mut u64, count: u32) {
 
 // ---- the stack tests of a host call that a fast path answers (SET-16 car 2, C') -------------
 //
-// The `charCodeAt` arm of `interp/slow/call.rs` (`call_property::<1>`, M15-P1 CHARCODE) gives
-// the result of the builtin with no host call. Redesign D-11: its behaviour is the behaviour
+// A leaf form (`leaf.rs`; first the `charCodeAt` arm, M15-P1 CHARCODE) gives the result of the
+// builtin with no host call. Redesign D-11: its behaviour is the behaviour
 // of the base, so it takes a call only when the 2 stack tests of [`call_host_from_bytecode`]
 // hold for that call; else the base runs them and throws the RangeError at the call:
 //
@@ -2418,6 +2433,18 @@ pub(crate) const HOST_ARM_NATIVE_SLACK: usize = 16 << 10;
 #[inline(always)]
 pub(crate) fn host_call_fits(cx: &Cx, caller_fp: *mut u64, fi: &FunctionInfo, argc: u32) -> bool {
     host_native_stack_ok(cx.rt()) && host_frame_fits(cx.stack_limit, caller_fp, fi, argc)
+}
+
+/// [`host_call_fits`] for a host function, whose FunctionInfo has 0 parameters and 0 registers
+/// (`FunctionInfo::host`): the frame of `argc` arguments ends at its header. The native limit
+/// comes from the copy in `Cx`.
+#[inline(always)]
+pub(crate) fn leaf_call_fits(cx: &Cx, caller_fp: *mut u64, argc: u32) -> bool {
+    let top = frame_top(caller_fp).wrapping_add(argc as usize + 1 + HEADER);
+    let fits = ep9_platform::stack_pointer() > cx.native_limit + HOST_ARM_NATIVE_SLACK
+        && top.addr() <= cx.stack_limit.addr();
+    debug_assert_eq!(cx.native_limit, cx.rt().native_limit);
+    fits
 }
 
 /// The native stack test of [`call_host_from_bytecode`] (`Runtime::native_stack_ok`), with
@@ -2720,4 +2747,93 @@ fn run_accessor(cx: &mut Cx, f: u64, fi: &FunctionInfo, this: u64, arg: Option<u
 thread_local! {
     /// Tests: how many getters and setters [`run_accessor`] ran.
     pub(crate) static SHORT_CALLS: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+}
+
+// ---- the host call of a short call instruction (lane host-calls) ----------------------------
+//
+// [`call_host_from_bytecode`] takes any host call of bytecode. `interp/slow/call.rs` `host_call`
+// knows more, so [`call_host_at`] does less for the same frame:
+//
+// | Step of the general form | Here |
+// |---|---|
+// | `enter`: the top frame, and its bytecode offset if `pc` lies in its code | the offset only: the caller is bytecode at `pc`, and the host frame is the top frame next |
+// | the fill of missing arguments and registers | none: a host FunctionInfo has 0 parameters and 0 registers (`FunctionInfo::host`) |
+// | the realm switch and back | none: the callee is of the current realm (the caller tested it) |
+//
+// The header words, the receiver and the arguments are those of [`push_frame`]; the native stack
+// test comes first and the frame test second, as there, and both throw with the caller as the
+// top frame.
+
+/// The call of the host function `h` (`callee`, its info `fi`, of the current realm) with `argc`
+/// arguments from the call instruction at `pc` of the bytecode frame `fp`; `next` is the
+/// instruction after it. The result, or the unwind of a throw; it sets `cx.out_fp` and
+/// `cx.out_pc`.
+///
+/// # Safety
+/// `fp` is the live top frame, with no scratch area above it, `pc` lies in its code, and `arg(i)`
+/// gives valid Value bits, rooted in `fp`, for `i < argc`.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn call_host_at(
+    cx: &mut Cx,
+    callee: u64,
+    fi: &FunctionInfo,
+    h: crate::host::HostFn,
+    this: u64,
+    argc: u32,
+    arg: impl Fn(u32) -> u64,
+    fp: *mut u64,
+    pc: *const u8,
+    next: *const u8,
+) -> u64 {
+    let rt = cx.rt();
+    debug_assert!(rt.stack().scratch_top().is_null());
+    debug_assert!(fi.parameter_count == 0 && fi.register_count == 0);
+    debug_assert!(object::function_realm(callee) == cx.realm);
+    let caller = FrameRef(fp).info();
+    debug_assert!(caller.offset_of(pc).is_some());
+    let hfp = fp.wrapping_add(caller.register_count as usize + argc as usize + 1 + HEADER);
+    // SAFETY: header slot 7 of the live frame `fp`.
+    unsafe {
+        let off = pc.addr().wrapping_sub(caller.code.addr());
+        *fp.offset(slot::BYTECODE_OFFSET) = int32_bits(off as i32);
+    }
+    if !rt.native_stack_ok() || hfp.addr() > cx.stack_limit.addr() {
+        core::hint::cold_path();
+        rt.stack().set_fp(fp);
+        let _ = stack_overflow::<u64>(cx);
+        return crate::error::unwind(cx, fp, pc);
+    }
+    // SAFETY: the frame lies above the live top frame and ends at `hfp`, at or below the limit.
+    unsafe {
+        write_call_header::<false>(hfp, fi, callee, argc, fp, next, || UNDEFINED);
+        *hfp.offset(slot::RECEIVER) = this;
+        for i in 0..argc {
+            *hfp.offset(slot::PARAM0 - i as isize) = arg(i);
+        }
+    }
+    rt.stack().set_fp(hfp);
+    // SAFETY: `hfp` is the host frame above; it stays live until `h` returns.
+    let args = unsafe { Args::from_fp(hfp) };
+    #[cfg(feature = "ic-stats")]
+    abi::strings::char_code_stats::host_run(h);
+    let r = {
+        let mut hcx = abi::Cx::new(cx);
+        let this = Local::from_bits(this);
+        h(&mut hcx, this, args, Local::from_bits(UNDEFINED)).map(|v| v.bits())
+    };
+    let r = host_return(cx, r, fp, core::ptr::null_mut());
+    debug_assert!(
+        r.is_ok() == (cx.rt().pending() == 0),
+        "host function {:?}: Err goes with a pending exception",
+        fi.name
+    );
+    match r {
+        Ok(v) => {
+            cx.out_fp = fp;
+            cx.out_pc = next;
+            v
+        }
+        Err(ep9_value::Throw) => crate::error::unwind(cx, fp, pc),
+    }
 }

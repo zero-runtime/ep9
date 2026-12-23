@@ -487,8 +487,12 @@ fn call_fast<const LIST: bool, const EARLY: bool>(
         // `call::forward_frame` (no call, no GC point), then the unit of the cold path. A
         // call that the cold path would record (`profile::record_call`: its budget unit is
         // in the window) goes cold, so the record stays that of `apply` or `call`.
+        // A builtin with a leaf form is neither of the 2, and a host target is the cold path's
+        // (`slow::call_forwarder`): both go cold at once (lane host-calls).
         if fi.host.is_some()
+            && fi.leaf.is_none()
             && object::is_function(this)
+            && object::function_info(this).host.is_none()
             && !profile::call_window_after_unit(st.cx.budget - 1)
         {
             let (fp, next) = (st.fp, st.next);
@@ -746,6 +750,19 @@ fn call_record_cold(st: &mut St<'_>, callee: R, s: FSlot) -> Done {
     let f = st.reg(callee);
     profile::record_call(st, s, f);
     call_cold(st)
+}
+
+/// The cold body of `CallUndefinedReceiver0`-`2` (`N` arguments): [`call_record_cold`] with the
+/// call of `slow::call_undefined` in place of `slow::call` after the record: a host callee
+/// (`String(x)`, `parseInt(s)`) with nothing to decode.
+#[inline(always)]
+fn call_undefined_cold<const N: u32>(st: &mut St<'_>, callee: R, s: FSlot) -> Done {
+    let f = st.reg(callee);
+    profile::record_call(st, s, f);
+    // SAFETY: the cold handler's state: `fp` is the live top frame (bytecode runs with no scratch
+    // area) and `pc` its current `CallUndefinedReceiver<N>` (or its prefix) of verified code.
+    let v = unsafe { slow::call_undefined::<N>(st.cx, st.fp, st.pc, st.acc) };
+    st.switch(v)
 }
 
 /// Every call and construct cold path: `slow::call` pushes the frame or runs the host
@@ -1752,19 +1769,19 @@ op!(CallUndefinedReceiver0(st, callee: R, s: FSlot) {
     let f = st.reg(callee);
     call_fast::<false, false>(st, s, f, UNDEFINED, 0, |_, _| UNDEFINED)
 } cold {
-    call_record_cold(st, callee, s)
+    call_undefined_cold::<0>(st, callee, s)
 });
 op!(CallUndefinedReceiver1(st, callee: R, a0: R, s: FSlot) {
     let (f, v0) = (st.reg(callee), call_operand(st, a0));
     call_fast::<false, false>(st, s, f, UNDEFINED, 1, move |_, _| v0)
 } cold {
-    call_record_cold(st, callee, s)
+    call_undefined_cold::<1>(st, callee, s)
 });
 op!(CallUndefinedReceiver2(st, callee: R, a0: R, a1: R, s: FSlot) {
     let (f, v0, v1) = (st.reg(callee), call_operand(st, a0), call_operand(st, a1));
     call_fast::<false, true>(st, s, f, UNDEFINED, 2, move |_, i| if i == 0 { v0 } else { v1 })
 } cold {
-    call_record_cold(st, callee, s)
+    call_undefined_cold::<2>(st, callee, s)
 });
 op!(CallWithSpread(st, callee: R, _args: RList, _argc: Count, s: FSlot) { Flow::Cold } cold {
     let f = st.reg(callee);
@@ -2264,13 +2281,13 @@ pub(crate) const COLD_COUNT: usize = {
 /// per call, 1-3% of all instructions on t0-call, deltablue, richards and t0-prop; x86-64
 /// callgrind, m5-p0). The order here:
 ///
-/// 1. the callee tests (with `EARLY`: only the function test) and the receiver test, without
-///    the global object (`call::try_bind_this(.., UNDEFINED)`);
+/// 1. the callee tests (with `EARLY`: the function test and [`refused_early`]) and the receiver
+///    test, without the global object (`call::try_bind_this(.., UNDEFINED)`);
 /// 2. the frame size test (`call::call_frame_fp`), then the missing arguments are written
 ///    (`call::fill_missing_args`), so the frame base is dead before the next tests;
 /// 3. with `EARLY` (M6-P1 CBC): the receiver with the global object
 ///    (`call::bound_with_global`) and the arguments (`call::write_call_args`), then the
-///    other callee tests (kind, class constructor, realm), so the receiver and the arguments
+///    other callee tests ([`refused_late`], realm), so the receiver and the arguments
 ///    hold no register across those tests and the count;
 /// 4. the unit (`budget <= 1` goes cold, X-PF1) and the count;
 /// 5. the decrement, without `EARLY` the receiver and the arguments as in step 3, and the
@@ -2310,6 +2327,10 @@ fn call_fast<const LIST: bool, const EARLY: bool>(
         return Flow::Cold;
     }
     let fi = object::function_info(callee);
+    // A host function goes cold before the first write (lane host-calls).
+    if EARLY && refused_early(fi) {
+        return Flow::Cold;
+    }
     if !EARLY && !callee_runs_here(st, callee, fi) {
         return Flow::Cold;
     }
@@ -2331,7 +2352,7 @@ fn call_fast<const LIST: bool, const EARLY: bool>(
         let this = call::bound_with_global(fi, this, rd.cx.global_this);
         // SAFETY: as above; `arg` reads registers of the current verified instruction.
         unsafe { call::write_call_args::<LIST>(nfp, this, argc, |i| arg(rd.fp, i)) };
-        if !callee_runs_here(st, callee, fi) {
+        if refused_late(fi) || object::function_realm(callee) != st.cx.realm {
             return Flow::Cold;
         }
     }
@@ -2361,6 +2382,44 @@ fn call_fast<const LIST: bool, const EARLY: bool>(
     };
     st.fp = nfp;
     jump_to_callee(st, fi.code, s)
+}
+
+/// The tests of [`callee_runs_here`] on the FunctionInfo in 2 parts, for `EARLY`: this one before
+/// the first write, [`refused_late`] after the receiver and the arguments. Each part is one test of
+/// a byte in memory:
+///
+/// | Target | Before the first write | After the arguments |
+/// |---|---|---|
+/// | Windows | the flags: a host function, a class constructor | the slot kind: native code |
+/// | the others | the slot kind: a host function, native code | the flags: a class constructor |
+///
+/// Windows has another order because LLVM makes one 64-bit address constant for each field there,
+/// not one base for all. The constant of the slot kind (offset 0) is also the last word of the
+/// header (int32 0). With the kind test first, it stays in a register from there to the header,
+/// and 4 handlers save 1 or 2 registers more on entry (rule 81). The flags are read as one volatile
+/// byte: LLVM would keep a word that it can use again for the strict bit, which costs the same.
+#[cfg(all(not(feature = "spike-native"), target_arch = "x86_64"))]
+#[inline(always)]
+fn refused_early(fi: &FunctionInfo) -> bool {
+    use crate::function_info::fi_flags::{CLASS_CONSTRUCTOR, HOST};
+    if cfg!(not(windows)) {
+        return fi.slot.kind_byte() != DispatchKind::Interp as u8;
+    }
+    const { assert!(HOST | CLASS_CONSTRUCTOR <= u8::MAX as u32) };
+    // SAFETY: the low byte of a field of the live FunctionInfo (x86-64 is little-endian).
+    let low = unsafe { (&raw const fi.flags).cast::<u8>().read_volatile() };
+    u32::from(low) & (HOST | CLASS_CONSTRUCTOR) != 0
+}
+
+/// The second part of [`refused_early`].
+#[cfg(all(not(feature = "spike-native"), target_arch = "x86_64"))]
+#[inline(always)]
+fn refused_late(fi: &FunctionInfo) -> bool {
+    if cfg!(windows) {
+        fi.slot.kind_byte() != DispatchKind::Interp as u8
+    } else {
+        fi.is_class_constructor()
+    }
 }
 
 /// The callee tests of the x86-64 `call_fast` after the function test: bytecode that T0 runs
@@ -2459,7 +2518,8 @@ fn call_record_out_or_cold(st: &mut St<'_>) -> Done {
 }
 
 /// The cold body of `CallProperty0`, `CallProperty1` and `CallProperty2` (`N` arguments) on
-/// x86-64 (not spike-native): [`call_receiver_cold`] with the call of `slow::call_property`
+/// x86-64 (not spike-native): [`call_receiver_cold`] (for a FUNCTION receiver
+/// [`function_receiver`]) with the call of `slow::call_property`
 /// in place of `slow::call` at its end (M9 OXC-W2-HOSTCALL), where a call with a receiver
 /// that is not a FUNCTION and no record due arrives (a host method of a String, an Array,
 /// `Math`). `slow::call_property` runs a host callee with `N` known and gives every other
@@ -2468,9 +2528,13 @@ fn call_record_out_or_cold(st: &mut St<'_>) -> Done {
 #[cfg(all(not(feature = "spike-native"), target_arch = "x86_64"))]
 #[inline(always)]
 fn call_property_cold<const N: u32>(st: &mut St<'_>, callee: R, s: FSlot, receiver: R) -> Done {
+    // As in `call_receiver_cold`.
+    let _ = (callee, s);
     let this = st.reg(receiver);
     if object::is_function(this) {
-        return call_receiver_cold(st, callee, s, Some(receiver));
+        // SAFETY: as in `call_receiver_cold`, and `this` is the receiver.
+        let v = unsafe { function_receiver::<N>(st.cx, st.pc, st.fp, this) };
+        return st.switch(v);
     }
     if st.cx.budget > crate::interp::BUDGET - profile::CALL_WINDOW {
         // SAFETY: as in `call_receiver_cold`.
@@ -2482,6 +2546,43 @@ fn call_property_cold<const N: u32>(st: &mut St<'_>, callee: R, s: FSlot, receiv
     // verified code, and `this` its receiver register.
     let v = unsafe { slow::call_property::<N>(st.cx, st.fp, st.pc, this, st.acc) };
     st.switch(v)
+}
+
+/// [`call_property_cold`] of a FUNCTION receiver `this`, out of line (inline it cost the cold
+/// handler 3 callee-saved registers). A builtin with a leaf form (`Array.isArray(x)`,
+/// `Promise.resolve(x)`; lane host-calls) is no `apply` and no `call`, so it takes
+/// `slow::call_property` at once; every other call takes the way of [`call_receiver_cold`].
+///
+/// # Safety
+/// As [`forward_or_call`], for a `CallProperty<N>` or its prefix; `this` is its receiver.
+#[cfg(all(not(feature = "spike-native"), target_arch = "x86_64"))]
+#[inline(never)]
+unsafe fn function_receiver<const N: u32>(
+    cx: &mut crate::interp::Cx,
+    pc: *const u8,
+    fp: *mut u64,
+    this: u64,
+) -> u64 {
+    let window = cx.budget > crate::interp::BUDGET - profile::CALL_WINDOW;
+    // SAFETY: caller contract.
+    unsafe {
+        let Some(f) = fixed_callee(pc, fp) else {
+            return record_call_out(cx, pc, fp);
+        };
+        if object::is_function(f) {
+            let fi = object::function_info(f);
+            if fi.leaf.is_some() && !window {
+                return slow::call_property::<N>(cx, fp, pc, this, UNDEFINED);
+            }
+            if fi.host.is_some() {
+                return forward_or_call(cx, pc, fp, f);
+            }
+        }
+        if window {
+            return record_call_out(cx, pc, fp);
+        }
+    }
+    slow::call(cx, fp, pc, UNDEFINED)
 }
 
 /// The cold body of `CallProperty0`-`2` on the other targets and builds: [`call_record_cold`]
@@ -2693,6 +2794,20 @@ unsafe fn forward_or_call(cx: &mut crate::interp::Cx, pc: *const u8, fp: *mut u6
     };
     // SAFETY: as above.
     let this = unsafe { *fp.offset(this) };
+    if object::function_info(this).host.is_some() && call::may_forward(cx, f) {
+        use crate::interp::dsl::S1;
+        // A host target of `apply` or `call` (HOST-FORWARD).
+        // SAFETY: the contract of this function: `pc` is the `CallProperty<N>` of its arm, with no
+        // prefix, and `this` its receiver, a FUNCTION.
+        return unsafe {
+            match op {
+                CALL_PROPERTY0 => slow::call_forwarder::<0, S1>(cx, fp, pc, this, f),
+                CALL_PROPERTY1 => slow::call_forwarder::<1, S1>(cx, fp, pc, this, f),
+                CALL_PROPERTY2 => slow::call_forwarder::<2, S1>(cx, fp, pc, this, f),
+                _ => slow::call(cx, fp, pc, acc),
+            }
+        };
+    }
     // SAFETY: the contract of this function.
     let (nfp, code) = unsafe { call::forward_frame(cx, fp, next, f, this, argc, arg) };
     if nfp.is_null() {

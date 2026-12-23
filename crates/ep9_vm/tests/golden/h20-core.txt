@@ -1137,3 +1137,8 @@ abi: impl<'s> Cx<'s> :: pub fn single_units(&mut self, impl Into<Local<'s, JsStr
 abi: impl<'s> Cx<'s> :: pub fn split_keep(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>, impl Into<Local<'s>>)
 abi: impl<'s> Cx<'s> :: pub fn split_kept(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>) -> Option<Local<'s, JsArray>>
 embed (not core): #[doc(hidden)] #[cfg(feature = "fastdiff-hits")] pub fn regexp_code_made(&Isolate) -> Option<u32>
+embed (not core): #[derive(Clone, Copy)] pub struct Leaf { .. }
+embed (not core): forms: no item in the source text (a macro makes it: M3-P3-H20-GOLDEN-LIMIT)
+path: ep9_vm::internals::Leaf = leaf::Leaf
+path: ep9_vm::internals::leaf = leaf::forms as leaf
+tables: impl BuiltinTable :: #[doc(hidden)] pub const fn with_leaves(mut self, &'static [(BuiltinId, leaf::Leaf)]) -> BuiltinTable

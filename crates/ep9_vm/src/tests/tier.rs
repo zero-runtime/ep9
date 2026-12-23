@@ -527,7 +527,10 @@ fn vm_layout_2_appends_and_moves_nothing() {
     let fi = [layout::FI_VECTOR, layout::FI_CONSTS];
     assert_eq!(fi, [168, 48], "{MOVED}");
     assert_eq!(offset_of!(FunctionInfo, tier), 176, "{MOVED}");
-    assert_eq!(size_of::<FunctionInfo>(), 184);
+    // The leaf form of a host function (lane host-calls): its key in the padding after
+    // `slack_capacity`, its body after the tier word.
+    assert_eq!(offset_of!(FunctionInfo, leaf), 184, "{MOVED}");
+    assert_eq!(size_of::<FunctionInfo>(), 192);
     let heap = [
         layout::HEAP_BARRIER_THRESHOLD,
         layout::HEAP_TLAB_CURSOR,

@@ -8,10 +8,10 @@
 //! | Test | It shows |
 //! |---|---|
 //! | `t1_frame_is_the_frame_of_the_t0_push` | a callee with form T code and one in T0, 0 to 3 arguments, 0 to 3 formals, 6 receivers, sloppy and strict, on a stack filled with a mark: each word is the word of entry 22, but the argument slots and the return pc, which the text writes; the budget, the offset slot of the caller and `Cx::out_fp` too, and `Cx::out_pc` for a callee in T0; the last frame that fits (with 4 slots more for the fill), and 1 slot too few |
-//! | `t1_frame_a_result_0_changes_nothing` | each reason of a 0: the budget, the counts, the stack words, `Cx::out_fp` and `Cx::out_pc` are as before |
+//! | `t1_frame_a_result_0_changes_nothing` | each reason of a 0 with no call: the budget, the counts, the stack words, `Cx::out_fp` and `Cx::out_pc` are as before |
 //! | `t1_frame_the_unit_and_the_window_are_those_of_t0` | budgets at the edges: the direct call takes the unit of entry 22, and it never takes a call that entry 22 records or polls |
 //! | `t1_frame_the_count_of_a_callee_with_no_vector` | the calls of a T0 callee count as in entry 22, up to the threshold, where the vector is entry 22's |
-//! | `t1_frame_a_host_method_is_the_t0_call` | entry 22 with a host callee, for each call form, 5 receivers and budgets at the edges, a result and a throw, with and without the records: the result, the budget, the stack words, `Cx::out_*`, the Call slot and the exception are those of the lean step of the T0 call path, and a `tier-stats` build counts the step |
+//! | `t1_frame_a_host_method_is_the_t0_call` | entry 22 with a host callee, and entry 23 then entry 22 (the way of the text), for each call form, 5 receivers and budgets at the edges, a result and a throw, with and without the records: the result, the budget, the stack words, `Cx::out_*`, the Call slot and the exception are those of the lean step of the T0 call path, and a `tier-stats` build counts the step |
 //! | `t1_frame_the_layout` | the site word fields and the stub bytes |
 //! | `t1_frame_the_reason_of_a_sample_names_the_caller` | the reason of a call sample, for the callee and for the function that polls: form T code, T0, Rust, a construct and the function itself as the caller |
 //! | `t1_frame_a_cold_step_sees_the_return_pc_of_its_form` | `native::step_cold`: the cold body of a step runs with the `Exit` stub as the return pc in a frame with no form T code, and with the own return pc in a form T frame |
@@ -474,11 +474,12 @@ fn t1_frame_a_result_0_changes_nothing() {
         let host = global(&iso, "host");
         let class = global(&iso, "C");
         let cold = global(&iso, "cold");
-        let cases: [(&str, u64, u64, i64); 18] = [
+        let cases: [(&str, u64, u64, i64); 19] = [
             ("undefined", UNDEFINED, object, QUIET),
             ("a number", int32_bits(5), object, QUIET),
             ("an object", object, object, QUIET),
-            ("a host function", host, object, QUIET),
+            ("a host function at a poll", host, object, 0),
+            ("a host function in the window", host, object, BUDGET),
             ("a bound function", bound, object, QUIET),
             ("a class constructor", class, object, QUIET),
             ("a function with form N code", nested, object, QUIET),
@@ -654,7 +655,7 @@ fn t1_frame_the_count_of_a_callee_with_no_vector() {
 type HostCall = (u64, State, u64, (u64, u64), Option<String>);
 
 /// Runs the entry of a call with the opcode byte `op`. Each entry 22 counts its call 1 time in a
-/// `tier-stats` build (`dsl::count_step`), also with the host shortcut. The counts are process
+/// `tier-stats` build (`dsl::count_step`), also when entry 23 ran it. The counts are process
 /// totals, so more of them is no failure.
 fn counted(op: Opcode, call: impl FnOnce() -> u64) -> u64 {
     let steps = || crate::tier::step_counts()[op as usize];
@@ -667,9 +668,19 @@ fn counted(op: Opcode, call: impl FnOnce() -> u64) -> u64 {
     r
 }
 
-/// Entry 22 for `s`, or (`table`) what it does with no host shortcut: the offset slot, then the
-/// lean step of the opcode.
-fn host_call(iso: &mut Isolate, fp: *mut u64, s: &Site, table: bool) -> HostCall {
+/// How [`host_call`] runs the call.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Way {
+    /// The offset slot, then the lean step of the opcode: the T0 call path.
+    Table,
+    /// Entry 22 alone.
+    Push,
+    /// Entry 23, which gives 0 for a host callee, then entry 22: the way of the T1 text.
+    Direct,
+}
+
+/// The call of `s` on one [`Way`].
+fn host_call(iso: &mut Isolate, fp: *mut u64, s: &Site, way: Way) -> HostCall {
     let fi = FrameRef(fp).info();
     let v = crate::feedback::vector(fi).expect("a vector");
     // SAFETY: the code of a bytecode FunctionInfo is `code_len` bytes of verified bytecode.
@@ -679,8 +690,13 @@ fn host_call(iso: &mut Isolate, fp: *mut u64, s: &Site, table: bool) -> HostCall
     crate::feedback::set_slot(&iso.rt, v, slot, UNDEFINED, UNDEFINED);
     let cx = &mut iso.cx;
     let r = counted(s.op, || {
-        if !table {
-            return call_push(cx, fp, s);
+        if way != Way::Table {
+            if way == Way::Direct {
+                assert_eq!(call_frame(cx, fp, s), 0, "{s:?}");
+            }
+            let r = call_push(cx, fp, s);
+            assert_eq!(cx.out_fp.addr() % 8, 0, "{s:?}: the mark of entry 23 stays");
+            return r;
         }
         let resume = MARKER.as_ptr().addr() + crate::interp::MARKER_LEN;
         // SAFETY: as in `entry`: the lean step of the call at `off` of the live top frame `fp`.
@@ -694,7 +710,11 @@ fn host_call(iso: &mut Isolate, fp: *mut u64, s: &Site, table: bool) -> HostCall
             )
         }
     });
-    let after = state(cx, fp);
+    let mut after = state(cx, fp);
+    if r != 0 {
+        // No state: the text reads only the result.
+        (after.out_fp, after.out_pc) = (0, 0);
+    }
     let site = (
         crate::feedback::key(v, slot),
         crate::feedback::value(v, slot),
@@ -758,10 +778,13 @@ fn t1_frame_a_host_method_is_the_t0_call() {
                         ] {
                             let what = format!("{name} {s:?} this {this:#x} at {budget} {full}");
                             prepare(&mut iso.cx, fp, &s, f, this, budget);
-                            let want = host_call(&mut iso, fp, &s, true);
-                            prepare(&mut iso.cx, fp, &s, f, this, budget);
-                            let got = host_call(&mut iso, fp, &s, false);
-                            assert_eq!(got, want, "{what}");
+                            let want = host_call(&mut iso, fp, &s, Way::Table);
+                            for way in [Way::Push, Way::Direct] {
+                                prepare(&mut iso.cx, fp, &s, f, this, budget);
+                                let got = host_call(&mut iso, fp, &s, way);
+                                assert_eq!(got, want, "{way:?} {what}");
+                            }
+                            let got = want;
                             assert_eq!(got.0 == 0, name == "thrower", "{what}");
                             done += u32::from(got.0 != 0);
                             thrown += u32::from(got.0 == 0);

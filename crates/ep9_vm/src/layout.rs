@@ -545,8 +545,8 @@ pub const HEAP_TLAB_LIMIT: usize = ep9_heap::Heap::TLAB_LIMIT_OFFSET;
 // version (C-18: the table length is no VM_LAYOUT fact). The next free entry is 24 (offset 192).
 
 /// The [`RuntimeTable`] entries from 14 on (T1 stage S4b, the S4 design §4, §5, §9 and §11 row
-/// 5). They take `(cx, fp, off, ..)` and run `Runtime::enter` first, as entries 0-13 do; 14, 18,
-/// 19 and 22 do it only on a cold path, as T0; 23 never. The step entries have their own result rule (§4):
+/// 5). They take `(cx, fp, off, ..)` and run `Runtime::enter` first, as entries 0-13 do; 14, 18, 19
+/// and 22 do it only on a cold path, as T0, and 23 only for a host callee. The step entries have their own result rule (§4):
 ///
 /// | Result | The next state |
 /// |---|---|
@@ -620,15 +620,15 @@ pub struct RuntimeTableTail {
     /// code, a function of another realm), or 0 with the callee's first state (accumulator
     /// undefined), a handler or the `Exit` stub. An internal error (another opcode) walks on too.
     pub call_push: RtFn1,
-    /// Entry 23, the direct call of form T (T1 S6 head 3): a leaf (no `Runtime::enter`, no GC
-    /// point, no poll, no throw) that pushes the frame of the `Call*` instruction at `off`,
-    /// when T0 would push it with no record and no poll. Operand: the site word
-    /// ([`CALL_FRAME_CALLEE`] and the 4 names after it). The result is the start of the callee's
-    /// form T code, or [`CALL_FRAME_T0`] for a callee that runs in T0 (its first pc in
-    /// `Cx::out_pc`), with the new frame in `Cx::out_fp`, the budget unit taken and `off` in the
-    /// offset slot of `fp`. The caller's text then writes the arguments and the return pc (the
-    /// resume marker R): the frame has neither, so nothing may walk it before. 0: nothing
-    /// changed, and the text makes the call through entry 22.
+    /// Entry 23, the direct call of form T (T1 S6 head 3): pushes the frame of the `Call*`
+    /// instruction at `off` when T0 would push it with no record and no poll (no GC point, no
+    /// throw). For a host callee it may run the whole call: a GC point that can run JS and throw.
+    /// Operand: the site word ([`CALL_FRAME_CALLEE`] and the 4 names after it). The result: the start
+    /// of the callee's form T code, or [`CALL_FRAME_T0`] for a callee that runs in T0 (its first pc in
+    /// `Cx::out_pc`), the new frame in `Cx::out_fp`, the budget unit taken, `off` in the offset slot
+    /// of `fp`. The text then writes the arguments and the return pc (the resume marker R), and
+    /// nothing may walk the frame before. 0: the text must call entry 22 next, for the same call and
+    /// with no GC point between: it makes the call, or gives the result of the host call that ran.
     pub call_frame: RtFn1,
 }
 

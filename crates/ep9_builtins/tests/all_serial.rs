@@ -19,6 +19,8 @@ mod collection_fast;
 mod eval;
 #[path = "fastpath_diff.rs"]
 mod fastpath_diff;
+#[path = "host_leaf.rs"]
+mod host_leaf;
 #[path = "iter_result.rs"]
 mod iter_result;
 #[path = "json_parse_fast.rs"]
