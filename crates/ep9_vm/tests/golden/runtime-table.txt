@@ -27,3 +27,4 @@
      21     168  unwind_frame  RtFn0
      22     176  call_push  RtFn1
      23     184  call_frame  RtFn1
+     24     192  access_push  RtFn1

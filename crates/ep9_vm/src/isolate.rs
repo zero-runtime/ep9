@@ -316,7 +316,7 @@ impl Isolate {
             out_pc: core::ptr::null(),
             dispatch: config.dispatch,
             feedback_threshold: exec.feedback_threshold(config.feedback_threshold),
-            tier: crate::tier::CxWords::new(&rt.heap),
+            tier: crate::tier::CxWords::new(&rt),
             interrupt: Arc::as_ptr(&rt.terminate),
             native_limit: rt.native_limit,
             // The process table in every build (MC-w30-8, M7-P3 A2-ENTRY): until then it was

@@ -13,7 +13,7 @@
 //! | `t1_frame_the_count_of_a_callee_with_no_vector` | the calls of a T0 callee count as in entry 22, up to the threshold, where the vector is entry 22's |
 //! | `t1_frame_a_host_method_is_the_t0_call` | entry 22 with a host callee, and entry 23 then entry 22 (the way of the text), for each call form, 5 receivers and budgets at the edges, a result and a throw, with and without the records: the result, the budget, the stack words, `Cx::out_*`, the Call slot and the exception are those of the lean step of the T0 call path, and a `tier-stats` build counts the step |
 //! | `t1_frame_the_layout` | the site word fields and the stub bytes |
-//! | `t1_frame_the_reason_of_a_sample_names_the_caller` | the reason of a call sample, for the callee and for the function that polls: form T code, T0, Rust, a construct and the function itself as the caller |
+//! | `t1_frame_the_reason_of_a_sample_names_the_caller` | the reason of a call sample, for the callee and for the function that polls: form T code, T0, Rust, a construct of a class and of a plain function, and the function itself as the caller |
 //! | `t1_frame_a_cold_step_sees_the_return_pc_of_its_form` | `native::step_cold`: the cold body of a step runs with the `Exit` stub as the return pc in a frame with no form T code, and with the own return pc in a form T frame |
 
 use ep9_bytecode::{
@@ -806,7 +806,7 @@ fn t1_frame_the_layout() {
             offset_of!(layout::RuntimeTable, tail.call_frame),
             size_of::<layout::RuntimeTable>()
         ),
-        (184, 184, 192)
+        (184, 184, 200)
     );
     let s = Site {
         off: 0,
@@ -889,6 +889,25 @@ fn t1_frame_the_reason_of_a_sample_names_the_caller() {
         // `s0` has form T code, so each callee of its frame is called directly.
         let s0 = push_above(&iso, fp, "s0", bytecode);
         assert_eq!(callee_reason(s0, cold), CallPoll);
+        // A constructor names the function with its construct, through the stub frame of the construct
+        // (only its return pc counts, so a frame of `cold` stands for it), and only as a class.
+        for (stub_pc, from_s0, want) in [
+            (MARKER.as_ptr(), false, CallPoll),
+            (bytecode, true, CallPoll),
+            (bytecode, false, DispatchCall),
+            (EXIT_STUB.as_ptr(), false, DispatchCall),
+        ] {
+            let below = if from_s0 {
+                push_above(&iso, fp, "s0", bytecode)
+            } else {
+                fp
+            };
+            let stub = push_above(&iso, below, "cold", stub_pc);
+            let class = push_above(&iso, stub, "C", CONSTRUCT_RETURN_STUB.as_ptr());
+            assert_eq!(caller_reason(class), want);
+            let plain = push_above(&iso, stub, "caller", CONSTRUCT_RETURN_STUB.as_ptr());
+            assert_eq!(caller_reason(plain), DispatchCall);
+        }
     });
 }
 

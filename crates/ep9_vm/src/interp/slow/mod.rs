@@ -42,7 +42,7 @@ use crate::unit::FunctionInfo;
 pub(crate) mod async_fn;
 pub(crate) mod async_gen;
 mod call;
-mod class_fields;
+pub(crate) mod class_fields;
 mod eval;
 mod generator;
 mod iter;

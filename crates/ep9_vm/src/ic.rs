@@ -433,6 +433,17 @@ fn read_field(o: u64, loc: i32) -> Option<u64> {
     field_ref(o, loc).map(|(c, off)| rd(c, off))
 }
 
+/// The ACCESSOR_PAIR of a GETTER or SETTER handler `c` whose holder is on the chain of the receiver,
+/// while the chain is as it was; `None` for an own accessor too. Not a GC point.
+pub(crate) fn holder_pair(c: CellPtr) -> Option<u64> {
+    let chain = rd(c, hc::CELL);
+    let holder = rd(c, hc::REF);
+    if chain == int32_bits(0) || !validity::valid_cell(chain) || holder == UNDEFINED {
+        return None;
+    }
+    read_field(holder, rd_i32(c, hc::LOCATION))
+}
+
 /// The debug cross-check of a hit through the valid validity cell of the handler `c` (plan v9
 /// R1, V9-A25): unless no prototype changed since the cell was made (the runtime's
 /// `ShapeState::proto_epoch` equals the epoch the cell keeps, and it is not saturated), walks the chain of `o` (the receiver or
@@ -3837,4 +3848,54 @@ fn word_entry(fi: &FunctionInfo, i: u32) -> Option<(u64, u64)> {
         rd(v, at + feedback::fv::KEY),
         rd(v, at + feedback::fv::VALUE),
     ))
+}
+
+// ---- the access entry of form T (`native::rt_access_push`) --------------------------------------
+
+/// True if slot `i` of the vector of `fi` is megamorphic and `o` is an object: the runtime call has
+/// the answer or fills the stub cache. Not a GC point.
+#[inline(always)]
+pub(crate) fn is_mega_object(fi: &FunctionInfo, i: u32, o: u64) -> bool {
+    kind::is_object(o) && word_entry(fi, i).is_some_and(|(k, v)| k == HOLE && v == MEGA)
+}
+
+/// The case of a named store that no fast body takes ([`store_front`]).
+pub(crate) enum StoreFront {
+    /// The setter to run on the receiver.
+    Setter(u64),
+    /// The runtime call: a pair with no setter, an object in dictionary mode or with another slow
+    /// store, a megamorphic site.
+    Generic,
+}
+
+/// The case of the object `o` in slot `slot` of the vector of `fi` for a store `o.key = v` (0x24 only),
+/// if it is a `SETTER`, a `SLOW` or a megamorphic one. `None`: another case, or none. No JS, no
+/// allocation: not a GC point.
+#[inline(always)]
+pub(crate) fn store_front(
+    rt: &Runtime,
+    fi: &FunctionInfo,
+    o: u64,
+    slot: u32,
+    key: u64,
+) -> Option<StoreFront> {
+    if !kind::is_object(o) {
+        return None;
+    }
+    let (k, value) = word_entry(fi, slot)?;
+    if k == HOLE && value == MEGA {
+        return Some(StoreFront::Generic);
+    }
+    let h = handler_for(k, value, shape_id(o))?;
+    if is_i32(h) {
+        return (h == SLOW).then_some(StoreFront::Generic);
+    }
+    let c = known_cell(h);
+    if rd_i32(c, hc::KIND) != hk::SETTER {
+        return None;
+    }
+    Some(match crate::accessor::setter(cached_pair(rt, o, c, key)?) {
+        UNDEFINED => StoreFront::Generic,
+        f => StoreFront::Setter(f),
+    })
 }

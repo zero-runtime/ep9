@@ -66,8 +66,16 @@ fn the_direct_entry_is_at_one_distance() {
     }
 }
 
+/// 1 if a site of `t` can push the frame of an accessor: the function has 1 shared way back for all
+/// of them (`templates/tail.rs`).
+fn push_tail(t: &Translation) -> usize {
+    let entry = layout().rt.access_push;
+    usize::from(t.calls.iter().any(|c| c.entry == entry))
+}
+
 /// Every resume marker R of every function has the pad P after it and the direct pad DP at
-/// `resume_direct_off`, and a function has 1 marker for each call site of form T.
+/// `resume_direct_off`, and a function has 1 marker for each call site of form T, and 1 for its
+/// accessors ([`push_tail`]).
 #[test]
 fn the_direct_pad_is_at_one_distance() {
     for arch in [Arch::A64, Arch::X64] {
@@ -84,7 +92,7 @@ fn the_direct_pad_is_at_one_distance() {
                 .filter(|&i| text[i..].starts_with(&r))
                 .collect();
             let calls = t.calls.iter().filter(|c| c.entry == call_push).count();
-            assert_eq!(at.len(), calls, "{what}: the markers");
+            assert_eq!(at.len(), calls + push_tail(t), "{what}: the markers");
             for i in at {
                 assert_eq!(text[i + c..i + c + 4], pad(arch), "{what}: DP of R at {i}");
             }
@@ -116,7 +124,7 @@ fn places(text: &[u8], what: &[u8]) -> usize {
 }
 
 /// Each call site has 1 jump to the direct entry of a callee that `call_push` pushed, and 1 to
-/// that of a callee that `call_frame` pushed.
+/// that of a callee that `call_frame` pushed. The shared way of the accessors has 1 as the first one.
 #[test]
 fn a_pushed_callee_is_entered_directly() {
     for arch in [Arch::A64, Arch::X64] {
@@ -127,7 +135,16 @@ fn a_pushed_callee_is_entered_directly() {
             let mut sites = 0;
             each_text(arch, |what, _, t, text| {
                 let calls = t.calls.iter().filter(|c| c.entry == entry).count();
-                assert_eq!(places(text, &jump), calls, "{what}: the jumps to DE");
+                let shared = if entry == rt.call_push {
+                    push_tail(t)
+                } else {
+                    0
+                };
+                assert_eq!(
+                    places(text, &jump),
+                    calls + shared,
+                    "{what}: the jumps to DE"
+                );
                 sites += calls;
             });
             assert!(sites > 40, "{arch:?} entry {entry}: {sites} call sites");

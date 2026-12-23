@@ -630,6 +630,17 @@ pub struct RuntimeTableTail {
     /// nothing may walk the frame before. 0: the text must call entry 22 next, for the same call and
     /// with no GC point between: it makes the call, or gives the result of the host call that ran.
     pub call_frame: RtFn1,
+    /// Entry 24, the access entry of form T: `step1` for `GetNamedProperty`,
+    /// `GetNamedPropertyStar`, `SetNamedProperty` and `CallRuntime`, but a call that is all the
+    /// instruction has left to do (the getter or the setter of the case of the site, or the class
+    /// field initializer of `RunClassFieldsInitializer`) gets its frame, when T0 would make it with
+    /// no record and no poll. Operand: the accumulator. The step result rule; and for a pushed frame
+    /// 0 with [`ACCESS_PUSHED`] in `Cx::out_acc`, the frame in `Cx::out_fp`, its start (as entry 22)
+    /// in `Cx::out_pc`, the budget unit taken and `off` in the offset slot of `fp`. The frame has no
+    /// return pc yet: the text writes one (a resume marker R) before anything can walk it. It
+    /// starts [`ACCESS_SLOTS`] slots above the registers of `fp`: the first one is free for a native
+    /// word of the text, the last one holds the value of a store (else undefined).
+    pub access_push: RtFn1,
 }
 
 /// VM_LAYOUT. Entry 14 (T1 S4b): the step entry `step1` (class S).
@@ -885,3 +896,58 @@ pub const FLAG_ATOM_BIT: u32 = crate::kinds::FLAG_ATOM.trailing_zeros();
 pub const COMPARE_HINT_ATOM: u32 = ep9_facts::CompareHint::ATOM.bits() as u32;
 /// FACT_SCHEMA. CompareOp slot: 2 strings that are not 2 atoms (`CompareHint::STRING`).
 pub const COMPARE_HINT_STRING: u32 = ep9_facts::CompareHint::STRING.bits() as u32;
+
+// ---- T1-STUB: the stub cache as the shared routines of T1 text read it ----
+// Appended at the end, so no line above moves. Facts of the tables that exist already
+// (`stub_cache.rs`): no version moves. The 2 addresses are in the last words of the inline table
+// copy, which held 0. `tests::layout_stub` proves them on a live isolate.
+/// VM_LAYOUT. `Cx` word: the address of the primary stub cache entries of the loads.
+pub const CX_STUB_LOADS: usize = CX_RT_INLINE + 8 * (RT_INLINE_CAP - 2);
+/// VM_LAYOUT. `Cx` word: the address of the primary stub cache entries of the stores and defines.
+pub const CX_STUB_STORES: usize = CX_STUB_LOADS + 8;
+/// IC_LAYOUT. log2 of the entries at each of the 2 addresses.
+pub const STUB_ENTRIES_LOG2: u32 = crate::stub_cache::ENTRIES_LOG2;
+/// IC_LAYOUT. log2 of the size of an entry. Its key is at 0 (the ShapeId, and the operation in the
+/// high half), its name at 8 and its handler at 16.
+pub const STUB_ENTRY_LOG2: u32 = crate::stub_cache::ENTRY_LOG2;
+/// IC_LAYOUT. The byte offset of the second entries of the loads from the address at
+/// [`CX_STUB_LOADS`]: the cases that another one pushed out of its entry.
+pub const STUB_VICTIM_LOADS: usize = crate::stub_cache::VICTIM_AT[0];
+/// IC_LAYOUT. The same for the stores and defines, from the address at [`CX_STUB_STORES`].
+pub const STUB_VICTIM_STORES: usize = crate::stub_cache::VICTIM_AT[1];
+/// IC_LAYOUT. log2 of the second entries of a region.
+pub const STUB_VICTIM_LOG2: u32 = crate::stub_cache::VICTIM_LOG2;
+/// IC_LAYOUT. The operation of a named load.
+pub const STUB_OP_LOAD: u32 = crate::stub_cache::Op::Load as u32;
+/// IC_LAYOUT. The operation of a named store.
+pub const STUB_OP_STORE: u32 = crate::stub_cache::Op::Store as u32;
+/// IC_LAYOUT. The operation of `DefineNamedOwnProperty`.
+pub const STUB_OP_DEFINE: u32 = crate::stub_cache::Op::Define as u32;
+/// IC_LAYOUT. The operation of a load of a private name or of an own public symbol.
+pub const STUB_OP_SYMBOL_LOAD: u32 = crate::stub_cache::PrivateOp::Load as u32;
+/// IC_LAYOUT. The operation of a store to a private name.
+pub const STUB_OP_SYMBOL_STORE: u32 = crate::stub_cache::PrivateOp::Store as u32;
+/// IC_LAYOUT. The operation of the add of a private name.
+pub const STUB_OP_SYMBOL_DEFINE: u32 = crate::stub_cache::PrivateOp::Define as u32;
+/// IC_LAYOUT. The value half of a megamorphic named site (`ic::MEGA`).
+pub const IC_MEGA: u64 = crate::ic::MEGA;
+/// FACT_SCHEMA. Keyed slot, value half: the bit of a symbol key (`profile::keyed::SYMBOL`).
+pub const KEYED_SYMBOL_BIT: u32 = crate::profile::keyed::SYMBOL.trailing_zeros();
+/// FACT_SCHEMA. Keyed slot, value half: the bit of a receiver that is an object but no Array
+/// (`profile::keyed::OBJECT`).
+pub const KEYED_OBJECT_BIT: u32 = crate::profile::keyed::OBJECT.trailing_zeros();
+/// BYTECODE_ABI. The flags operand of a `DefineKeyedOwnProperty` that adds a private name
+/// (`ic::private::ADD_FLAGS`).
+pub const DEFINE_PRIVATE_FLAGS: u8 = crate::ic::private::ADD_FLAGS;
+
+// ---- T1-ACCESS: entry 24, the access entry of form T ----
+// Appended at the end, so no line above moves: 1 more field at the end of [`RuntimeTableTail`], an
+// H13 index (H13-Q3), and the 2 facts of its result; no version moves (C-18).
+/// VM_LAYOUT. Entry 24: the access entry of form T `access_push`.
+pub const RT_ACCESS_PUSH: usize = offset_of!(RuntimeTable, tail.access_push);
+/// `Cx::out_acc` after a result 0 of entry 24 that pushed a frame: the hole, which is no
+/// accumulator at a boundary.
+pub const ACCESS_PUSHED: u64 = crate::frame::HOLE;
+/// The slots between the registers of the caller and the frame that entry 24 pushes: one for the text
+/// and, as the last one, one for the value of a store.
+pub const ACCESS_SLOTS: usize = 2;

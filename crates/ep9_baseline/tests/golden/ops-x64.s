@@ -637,6 +637,57 @@ shr ecx, 4
 cmp ecx, r11d
 {disp32} jae .Lhas_room
 .Lhas_room:
+# op stub_case
+mov r11d, r9d
+shr r11d, 11
+xor r11, r9
+shr r11d, 3
+mov ecx, r8d
+shr ecx, 11
+xor rcx, r8
+shr ecx, 3
+add r11d, ecx
+and r11d, 2047
+shl r11d, 5
+mov rsi, qword ptr [r15 + 3200]
+add rsi, r11
+cmp r8, qword ptr [rsi + 8]
+{disp32} jne .Lstub_case
+cmp r9d, dword ptr [rsi]
+{disp32} jne .Lstub_case
+cmp dword ptr [rsi + 4], 4
+{disp32} jne .Lstub_case
+mov rsi, qword ptr [rsi + 16]
+.Lstub_case:
+# op stub_victim
+shl rsi, 32
+mov r9d, r9d
+or r9, rsi
+mov r11d, r9d
+shr r11d, 3
+mov ecx, r8d
+shr ecx, 3
+shl rcx, 11
+xor r11, rcx
+mov rcx, r11
+shr rcx, 32
+xor r11, rcx
+mov rcx, r11
+mov rsi, r11
+shr rcx, 10
+shr rsi, 20
+xor r11, rcx
+xor r11, rsi
+and r11d, 1023
+shl r11d, 5
+mov rsi, qword ptr [r15 + 3200]
+add rsi, r11
+cmp r8, qword ptr [rsi + 98312]
+{disp32} jne .Lstub_victim
+cmp r9, qword ptr [rsi + 98304]
+{disp32} jne .Lstub_victim
+mov rsi, qword ptr [rsi + 98320]
+.Lstub_victim:
 # op bits32
 mov esi, r9d
 shr esi, 12

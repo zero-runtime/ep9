@@ -30,11 +30,11 @@
 //!
 //! `DefineNamedOwnProperty` of an existing data property is the same store.
 
-use ep9_bytecode::Instruction;
+use ep9_bytecode::{Instruction, Opcode};
 use ep9_masm::Label;
 
 use super::shared::{Near, Own};
-use super::{Cold, Emitter};
+use super::{After, Cold, Emitter};
 use crate::classes::Miss;
 use crate::ops::{Base, Cc, R};
 use crate::request::Refusal;
@@ -58,11 +58,21 @@ impl Emitter<'_, '_> {
             other,
             off: insn.offset,
             value,
-            to: [Near::StorePoly, Near::StoreHandler],
+            name: insn.operand(1) as u32,
+            to: [
+                Near::StorePoly {
+                    define: insn.opcode == Opcode::DefineNamedOwnProperty,
+                },
+                Near::StoreHandler,
+            ],
             done,
             miss,
         });
-        self.miss_at(miss, entry, insn)?;
+        if insn.opcode == Opcode::SetNamedProperty {
+            self.miss_push_at(miss, entry, insn, After::Store(done))?;
+        } else {
+            self.miss_at(miss, entry, insn)?;
+        }
         let kind = self.new_label();
         let own = self.own_site(Own::Store).then(|| self.new_label());
         if let Some(label) = own {

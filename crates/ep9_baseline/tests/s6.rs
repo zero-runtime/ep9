@@ -378,22 +378,22 @@ fn the_site_sizes_with_their_blocks() {
             "a[i]",
             "function f(a, i) { return a[i]; }",
             O::GetKeyedProperty,
-            256,
-            343,
+            284,
+            377,
         ),
         (
             "a[i] = v",
             "function f(a, i, v) { a[i] = v; }",
             O::SetKeyedProperty,
-            348,
-            468,
+            376,
+            502,
         ),
         (
             "o.a = v",
             "function f(o, v) { o.a = v; }",
             O::SetNamedProperty,
-            204,
-            275,
+            208,
+            282,
         ),
         (
             "a global",
@@ -553,9 +553,9 @@ fn head_3b_the_shared_tail() {
     let rt = common::layout().rt;
     for (arch, control, entry, want) in [
         (Arch::A64, Control::Nested, rt.run_t0, [28, 8, 36, 28]),
-        (Arch::A64, Control::Threaded, rt.unwind, [28, 8, 36, 36]),
+        (Arch::A64, Control::Threaded, rt.unwind, [28, 8, 48, 36]),
         (Arch::X64, Control::Nested, rt.run_t0, [33, 10, 43, 31]),
-        (Arch::X64, Control::Threaded, rt.unwind, [33, 10, 43, 51]),
+        (Arch::X64, Control::Threaded, rt.unwind, [33, 10, 59, 51]),
     ] {
         let mut r = request(f, arch, DataReg::Vector);
         r.control = control;

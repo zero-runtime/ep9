@@ -1674,6 +1674,7 @@ fn all_entries(t: &RuntimeTable) -> Vec<(&'static str, usize, usize, usize)> {
         e!(unwind_frame, RT_UNWIND_FRAME),
         e!(call_push, RT_CALL_PUSH),
         e!(call_frame, RT_CALL_FRAME),
+        e!(access_push, RT_ACCESS_PUSH),
     ]);
     all
 }

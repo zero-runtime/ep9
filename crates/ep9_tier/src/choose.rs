@@ -16,11 +16,17 @@
 //!          inline, no miss in the feedback                        + INLINE    + INLINE
 //!          table call (step, family, miss)                        - STEP      - STEP
 //!          table call that runs the T0 fast body                  - LEAN      - LEAN
-//!          table call of a megamorphic site                       - MEGA      - MEGA
+//!          a megamorphic site                                     - MEGA      - MEGA
+//!          a private name in the stub cache                       + INLINE    + INLINE
+//!          a getter or a setter with bytecode                     - ACCESSOR  - STEP
+//!            before the hotness ACCESSOR_HOT                      - STEP      - STEP
+//!          the class field initializer                            + FIELDS    - STEP
 //!          construct, call of a host function                     - STEP      - CALL_N
 //!          another call                                           - CALL      - CALL_N
 //!        0 for a basic block whose sites have no record, if a named or global one is among them
-//! pays = gain >= 0          the caller has T1 code (form T): its call is direct
+//! pays = no function of more than SIZE_MAX bytes
+//!        gain >= 0          the caller has T1 code (form T): its call is direct
+//!        gain >= CONSTRUCT  the same for the construct of a class
 //!                           a loop poll before the 8th call: 1 call runs thousands of passes
 //!        gain >= DISPATCH   each other sample (form N: DISPATCH_N)
 //! ```
@@ -31,10 +37,12 @@
 //! numbers of form N come from the same rows under `--dispatch=match`, where form N runs on every host.
 //!
 //! The feedback does not say how often a block runs, and a block with no named or global site says
-//! nothing. So a rare case of a hot loop still counts as if it ran in each pass.
+//! nothing. So a rare case of a hot loop still counts as if it ran in each pass, and the gain of a very
+//! large function says nothing at all: 1 run takes a small part of it, and its text costs memory and
+//! time (`SIZE_MAX`).
 
 use ep9_baseline::{Class, Control, Miss, Seam, class_of};
-use ep9_bytecode::{Opcode, OpcodeFlags as F};
+use ep9_bytecode::{Instruction, Opcode, OpcodeFlags as F, RuntimeId};
 use ep9_vm::IsolateConfig;
 use ep9_vm::tier::{FunctionRef, HotReason, SiteUse};
 
@@ -46,8 +54,18 @@ const INLINE: i64 = 15;
 const STEP: i64 = 90;
 /// A table call that needs no cold body: the entry runs the T0 fast body.
 const LEAN: i64 = 15;
-/// A table call that finds its case in the stub cache, as T0 does.
+/// A megamorphic site. T1 text asks the stub cache itself, so a hit is a gain, but such a site misses
+/// often. As a gain it gave code to functions whose programs then lost time (up to 4%), and no program
+/// won.
 const MEGA: i64 = 40;
+/// A getter or a setter: form T pushes the frame, as for a call, and the site asks 1 table entry.
+const ACCESSOR: i64 = 10;
+/// The hotness from which an accessor counts as [`ACCESSOR`], and not as a table call. The gain of a
+/// function that needs this is small, so its code pays late: with it from the second sample on, a short
+/// program lost 2% of its time.
+const ACCESSOR_HOT: u32 = 16;
+/// The class field initializer in form T. T0 calls it from Rust.
+const FIELDS: i64 = 200;
 /// A call in form T, on the side of the caller.
 const CALL: i64 = 10;
 /// A call or a construct in form N: 2 table calls (`record_call`, `call_any`), then a call from
@@ -65,6 +83,15 @@ const DISPATCH: i64 = if cfg!(target_arch = "x86_64") {
 /// The same in form N, where Rust makes the call: 2 times its cost from T0. The T0 that gave it
 /// (`--dispatch=match`) is slower than the T0 of the hosts that need form N.
 const DISPATCH_N: i64 = 1000;
+/// The construct of a class from form T code: the entry is direct, but the return goes through the stub
+/// frame of the construct and the dispatch.
+const CONSTRUCT: i64 = 100;
+/// The most bytecode of a function with code.
+const SIZE_MAX: usize = 16 << 10;
+/// The flag bit of a class constructor ([`FunctionRef::flags`]).
+const CLASS_CONSTRUCTOR: u32 = 64;
+/// The flags operand of a `DefineKeyedOwnProperty` that adds a private name.
+const PRIVATE_FLAGS: i64 = ep9_vm::layout::DEFINE_PRIVATE_FLAGS as i64;
 /// Each loop around an instruction counts as this many passes.
 const LOOP: i64 = 8;
 /// The loops that count: more change no choice.
@@ -80,8 +107,13 @@ pub(crate) fn pays(f: FunctionRef<'_>, reason: HotReason, control: Control) -> b
     if f.function_id() == 0 || hotness < 2 || !hotness.is_power_of_two() {
         return false;
     }
+    if f.bytecode().len() > SIZE_MAX {
+        return false;
+    }
     let few_calls = f.calls() < IsolateConfig::DEFAULT_FEEDBACK_THRESHOLD;
     let bound = match control {
+        // Only a construct calls a class constructor.
+        _ if reason == HotReason::CallPoll && f.flags() & CLASS_CONSTRUCTOR != 0 => CONSTRUCT,
         _ if reason == HotReason::CallPoll => 0,
         _ if reason == HotReason::LoopPoll && few_calls => 0,
         Control::Threaded => DISPATCH,
@@ -92,9 +124,11 @@ pub(crate) fn pays(f: FunctionRef<'_>, reason: HotReason, control: Control) -> b
 
 /// The gain of one run of `f` in the form `control` (the module docs).
 fn gain(f: FunctionRef<'_>, control: Control) -> i64 {
-    let (construct, host, call) = match control {
-        Control::Threaded => (STEP, STEP, CALL),
-        Control::Nested => (CALL_N, CALL_N, CALL_N),
+    let hot = f.tier().hotness() >= ACCESSOR_HOT;
+    let accessor = if hot { ACCESSOR } else { STEP };
+    let (construct, host, call, accessor, fields) = match control {
+        Control::Threaded => (STEP, STEP, CALL, -accessor, FIELDS),
+        Control::Nested => (CALL_N, CALL_N, CALL_N, -STEP, -STEP),
     };
     // The jump targets in order. The bytecode of a loop is one range from its header, the target of
     // the one jump that goes back, to that `JumpLoop`.
@@ -114,11 +148,22 @@ fn gain(f: FunctionRef<'_>, control: Control) -> i64 {
         }
         let used = f.site_use(&insn);
         let weight = match (class_of(insn.opcode), used) {
+            // The text has the add of a private name only (the flags are part of the opcode's class).
+            (Class::Inline(_), _) if insn.opcode == Opcode::DefineKeyedOwnProperty => {
+                if insn.operand(2) == PRIVATE_FLAGS && f.private_site(&insn) {
+                    INLINE
+                } else {
+                    -STEP
+                }
+            }
             (Class::Inline(_), SiteUse::Megamorphic) => -MEGA,
+            (Class::Inline(_), SiteUse::Step) if f.accessor_site(&insn) => accessor,
+            (Class::Inline(_), SiteUse::Step) if f.private_site(&insn) => INLINE,
             (Class::Inline(_), SiteUse::Step | SiteUse::Unused) => -STEP,
             (Class::Inline(Miss::None), _) => MOVE,
             (Class::Inline(_), _) => INLINE,
             (Class::Step, _) if is_lean(insn.opcode) => -LEAN,
+            (Class::Step, _) if runs_initializer(&insn) => fields,
             (Class::Family(_) | Class::Step, _) => -STEP,
             (Class::Seam(Seam::Construct), _) => -construct,
             (Class::Seam(Seam::Call { .. }), SiteUse::Step) => -host,
@@ -137,6 +182,12 @@ fn gain(f: FunctionRef<'_>, control: Control) -> i64 {
         depth -= u32::from(back);
     }
     total.saturating_add(block.gain())
+}
+
+/// The call of the class field initializer, for which form T pushes a frame.
+fn runs_initializer(insn: &Instruction<'_>) -> bool {
+    insn.opcode == Opcode::CallRuntime
+        && insn.operand(0) == RuntimeId::RunClassFieldsInitializer as i64
 }
 
 /// The class S opcodes whose step runs the T0 fast body to its end.
@@ -183,7 +234,7 @@ mod tests {
     use ep9_vm::tier::{FunctionRef, HotReason, TierCx, TierHooks, TierStart, TierState};
     use ep9_vm::{Dispatch, ExecOptions, Isolate, IsolateConfig};
 
-    use super::{DISPATCH, DISPATCH_N, gain};
+    use super::{CONSTRUCT, DISPATCH, DISPATCH_N, gain};
 
     /// One sample: the name of the function, the reason, its gain, and its state after the hook.
     type Sample = (String, HotReason, i64, TierState);
@@ -220,6 +271,9 @@ mod tests {
         };
         let mut iso = Isolate::new_with(config, exec).expect("an isolate");
         iso.register_host_function("host", 1, |_, _, _, new_target| Ok(new_target));
+        iso.register_host_function("symbol", 0, |cx, _, _, undefined| {
+            Ok(cx.new_symbol(undefined)?.into())
+        });
         let unit =
             ep9_frontend::compile_script_with_completion(src, ep9_frontend::Strictness::Sloppy)
                 .expect("the script compiles");
@@ -351,8 +405,9 @@ mod tests {
         }
     }
 
-    /// Rust calls a getter: only the larger one pays for the entry through the dispatch, which
-    /// costs more in form N and on x86-64.
+    /// Rust calls a getter with a computed name: only the larger one pays for the entry through the
+    /// dispatch, which costs more in form N and on x86-64. The small one gets code where the text
+    /// calls it, which form T does for a plain name.
     #[test]
     fn a_call_from_rust_needs_a_larger_gain() {
         // No sum that leaves int32: the next `| 0` would convert a double.
@@ -378,11 +433,12 @@ mod tests {
                          get middle() {{ let x = this.v; {middle} return x & 1023; }},
                          get small() {{ return ((this.v + 1) ^ 3) & 7; }},
                      }};
+                     const HASH = 'hash', MIDDLE = 'middle', SMALL = 'small';
                      function loop(n) {{
                          let s = 0;
                          for (let i = 0; i < n; i++) {{
                              o.v = i & 255;
-                             s = (s + o.hash + o.middle + o.small) | 0;
+                             s = (s + o[HASH] + o[MIDDLE] + o[SMALL]) | 0;
                          }}
                          return s;
                      }}
@@ -630,7 +686,7 @@ mod tests {
     }
 
     /// Each form of a call samples its callee when it takes the last budget unit, also one whose
-    /// frame a direct path pushes. T1 text calls none of these callees directly.
+    /// frame a direct path pushes. Form T text enters only the class constructor directly.
     #[test]
     fn each_call_form_gives_its_callee_code() {
         let rounds: String = (1..=30)
@@ -667,16 +723,22 @@ mod tests {
                 let name = if call.contains('K') { "K" } else { "F" };
                 assert!(has_code(&s, name), "{control:?} {call}: {s:?}");
                 let callee = of(&s, name);
+                let direct = control == Control::Threaded && call == "new K(i, 1)";
                 assert!(
-                    callee.iter().all(|s| s.1 == HotReason::DispatchCall),
+                    callee
+                        .iter()
+                        .all(|s| s.1 == HotReason::DispatchCall || direct),
                     "{control:?} {call}: {callee:?}"
                 );
+                let last = callee.last().unwrap().1;
+                assert_eq!(last == HotReason::CallPoll, direct, "{call}: {callee:?}");
             }
         }
     }
 
-    /// A construct goes through the dispatch, also from T1 text: a small constructor gets no code,
-    /// where the same function gets it as a plain call.
+    /// A construct returns through the dispatch, also in T1 text: a small constructor gets no code,
+    /// where the same function gets it as a plain call. That of a class needs less than that of a
+    /// plain function, and its field initializer is a gain.
     #[test]
     fn a_small_constructor_gets_no_code() {
         let Some(s) = samples(
@@ -685,35 +747,130 @@ mod tests {
              function plain(p, x) { p.v = x; }
              function Made(p, x) { p.v = x; }
              class Klass { constructor(p, x) { p.v = x; } }
+             class Middle { constructor(p, x) { p.v = x; p.v = x; p.v = x; p.v = x; p.v = x; p.v = x; } }
+             class Fields { f = 1; constructor(p, x) { p.v = x; } }
              function calls(n) { for (let i = 0; i < n; i++) plain(o, i); }
              function makes(n) {
                  // Enough inline work for the loop to get code.
                  let r = 0;
                  for (let i = 0; i < n; i++) {
-                     new Made(o, i);
-                     new Klass(o, i);
+                     new Made(o, i); new Klass(o, i); new Middle(o, i); new Fields(o, i);
+                     r = (r ^ i ^ (i >> 1) ^ (i >> 2) ^ (i >> 3) ^ (i >> 4) ^ (i >> 5) ^ (i >> 6)) & 1023;
                      r = (r ^ i ^ (i >> 1) ^ (i >> 2) ^ (i >> 3) ^ (i >> 4) ^ (i >> 5) ^ (i >> 6)) & 1023;
                      r = (r ^ i ^ (i >> 1) ^ (i >> 2) ^ (i >> 3) ^ (i >> 4) ^ (i >> 5) ^ (i >> 6)) & 1023;
                  }
                  return r;
              }
-             for (let k = 0; k < 40; k++) { calls(2500); makes(2500); }
+             for (let k = 0; k < 60; k++) { calls(2500); makes(2500); }
              1;",
         ) else {
             return;
         };
-        for name in ["calls", "makes", "plain"] {
+        for name in ["calls", "makes", "plain", "Middle", "Fields"] {
             assert!(has_code(&s, name), "{name}: {s:?}");
         }
-        for name in ["Made", "Klass"] {
-            assert!(!has_code(&s, name), "{name}: {s:?}");
+        for (name, class) in [("Made", false), ("Klass", true)] {
+            let made = of(&s, name);
+            assert!(!has_code(&s, name), "{name}: {made:?}");
             // The gain is enough for a direct call.
-            assert!(
-                of(&s, name)
-                    .iter()
-                    .all(|s| s.1 == HotReason::DispatchCall && s.2 >= 0),
-                "{name}: {s:?}"
-            );
+            assert!(made.iter().all(|s| s.2 >= 0), "{name}: {made:?}");
+            let direct = made.iter().any(|s| s.1 == HotReason::CallPoll);
+            assert_eq!(direct, class, "{name}: {made:?}");
+        }
+        // Too small for the dispatch, and large enough for the construct of a class.
+        let middle = of(&s, "Middle").last().unwrap().2;
+        assert!((CONSTRUCT..DISPATCH).contains(&middle), "{middle}");
+    }
+
+    /// A keyed site with a symbol key: a private name is inline in form T and form N, and a public
+    /// symbol is a table call (here in a class with a computed field name, which has a hidden slot).
+    #[test]
+    fn a_private_name_is_no_step() {
+        for control in FORMS {
+            let Some(s) = samples(
+                control,
+                "const K = symbol();
+                 class P {
+                     #a = 1; #b = 2;
+                     static hidden(o) { return o.#a + o.#b + o.#a + o.#b; }
+                     static inc(o) { o.#a = (o.#a + 1) & 7; return o.#a; }
+                 }
+                 class Q { [K] = 1; static open(o) { return o[K] + o[K] + o[K] + o[K]; } }
+                 const p = new P, q = new Q;
+                 function loop(n) {
+                     let r = 0;
+                     for (let i = 0; i < n; i++) r = (r + P.hidden(p) + P.inc(p) + Q.open(q)) & 1023;
+                     return r;
+                 }
+                 let r = 0; for (let k = 0; k < 60; k++) r = (r + loop(2500)) | 0; r;",
+            ) else {
+                continue;
+            };
+            for name in ["hidden", "inc"] {
+                let gains = of(&s, name);
+                assert!(gains.iter().all(|s| s.2 > 0), "{control:?}: {gains:?}");
+                // Only form T calls the function directly, and the gain is small.
+                let code = control == Control::Threaded;
+                assert_eq!(has_code(&s, name), code, "{control:?}: {gains:?}");
+            }
+            assert!(loses(&s, "open"), "{control:?}: {s:?}");
+        }
+    }
+
+    /// An accessor costs as much as a table call until the sample [`ACCESSOR_HOT`]: a function that gains
+    /// only without that cost gets its code there, and in form N never.
+    #[test]
+    fn an_accessor_costs_little_in_a_hot_function() {
+        for control in FORMS {
+            let Some(s) = samples(
+                control,
+                "const o = { v: 3, get a() { return this.v + 1; }, get b() { return this.v ^ 1; } };
+                 function reads(o) { let r = o.a; r = r ^ 5; r = r & 1023; r = (r + 7) & 511; return r ^ o.b; }
+                 function loop(n) { let s = 0; for (let i = 0; i < n; i++) s = (s ^ reads(o)) & 1023; return s; }
+                 let r = 0; for (let k = 0; k < 100; k++) r = (r + loop(5000)) | 0; r;",
+            ) else {
+                continue;
+            };
+            let reads = of(&s, "reads");
+            if control == Control::Nested {
+                assert!(reads.len() > 16 && loses(&s, "reads"), "{reads:?}");
+                continue;
+            }
+            // The sample that made the vector is not in the list.
+            let at = reads.iter().position(|s| s.2 >= 0).expect("a gain");
+            assert!((14..16).contains(&at), "{at}: {reads:?}");
+            assert_eq!(reads[at].3, TierState::Installed, "{reads:?}");
+            assert!(reads[..at].iter().all(|s| s.3 == TierState::Idle));
+        }
+    }
+
+    /// The gain of a very large function says nothing: it gets no code, also from a loop poll.
+    #[test]
+    fn a_very_large_function_gets_no_code() {
+        let line = "s = (s ^ i ^ (s >> 1)) & 1023;\n";
+        // The long part never runs, so the test is short. It has no named site, so it counts.
+        for control in FORMS {
+            let body = |lines: usize| {
+                let text = line.repeat(lines);
+                format!(
+                    "(n) {{ let s = 0; for (let i = 0; i < n; i++) {{ s = (s ^ i) & 1023; if (i < 0) {{ {text} }} }} return s; }}"
+                )
+            };
+            let Some(s) = samples(
+                control,
+                &format!(
+                    "function large{}
+                     function huge{}
+                     large(50000) + huge(50000);",
+                    body(500),
+                    body(1500)
+                ),
+            ) else {
+                continue;
+            };
+            assert!(has_code(&s, "large"), "{control:?}: {s:?}");
+            assert!(!has_code(&s, "huge"), "{control:?}: {s:?}");
+            assert!(of(&s, "huge").iter().any(|s| s.2 >= DISPATCH_N), "{s:?}");
         }
     }
 

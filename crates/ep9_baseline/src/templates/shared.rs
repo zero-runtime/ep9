@@ -7,13 +7,13 @@
 //!  stub (cold)      [T1 = the IC word]  near_call ROUTINE  j<hit> DONE  (falls into the miss block)
 //!                                          |      ^
 //!  ROUTINE (after the return seam)         v      | near_ret: Eq = a hit, Ne = a miss
-//!                   the tests and the work of the case; no table call, no frame access
+//!                   the tests and the work of the case; no table call, no slot of the frame
 //! ```
 //!
 //! | Routine | In | A hit gives |
 //! |---|---|---|
 //! | [`Near::Load`] | T0 = the receiver, T3 = the key word, T1 = the value word | acc = the value |
-//! | [`Near::LoadPoly`] | T0 = the object, T2 = its ShapeId, T1 = the value word | acc |
+//! | [`Near::LoadPoly`] | T0 = the object, T2 = its ShapeId, T1 = the value word, T3 = the constant of the name | acc |
 //! | [`Near::LoadHandler`] | T0 = the object, T1 = the handler of its shape | acc |
 //! | [`Near::Store`], [`Near::StorePoly`], [`Near::StoreHandler`] | the same, acc = the value | the store is done |
 //! | [`Near::Arith`] | T0 and acc = the operands, T1 = the hints | acc = the number |
@@ -21,6 +21,8 @@
 //! | [`Near::Int32`] | acc = the operand (`pair`: T0 too), T1 = the hints | acc (and T0) = its ToInt32 |
 //! | [`Near::InstanceOf`] | T0 = the left operand, acc = the function, T1 and T2 = the key and value words | acc = the boolean |
 //! | [`Near::ArrayStore`] | T0 = an Array, T1 = the key, T3 = the key word, acc = the value | the store is done |
+//! | [`Near::SymbolLoad`] | T1 = the receiver, acc = the key, T3 = the value word | acc = the value |
+//! | [`Near::SymbolStore`] | T0 = the receiver, T1 = the key, T3 = the value word, acc = the value | the store is done |
 //!
 //! The second most common case of a site (a method of a prototype, a field out of line, the length
 //! of an Array, a store of a value that is no int32, an operator on 2 doubles) has a cold block of
@@ -37,6 +39,9 @@
 //!   register (aarch64; its caller value is in the native record) or in 1 native stack word
 //!   (x86-64). The unwind rows of the text have the native frame pointer as their base, so they
 //!   hold inside a routine too. So a routine is no GC point, and it needs no site of its own.
+//! - **1 read of the frame.** A routine reads no register and no argument of the frame: a site gives
+//!   it each value in a machine register. Only the function word of the header is the same at every
+//!   site and has no writer in the text, so the routine of a megamorphic site reads the name through it.
 //! - **The text of a function depends on its bytecode only**, as before: a routine is there when a
 //!   site can call it.
 //!
@@ -75,6 +80,20 @@
 //! In the record window T0 records the kind there, so the routine misses in it, as the inline
 //! keyed load does.
 //!
+//! **The stub cache** (`ep9_vm::stub_cache`). A megamorphic named site, and each site with a private
+//! name, asks for the entry of (operation, ShapeId, name): the primary entry, then the victim entry,
+//! with no write (T0 moves a victim entry back). Then the handler of the entry runs as the handler of
+//! a site with 1 shape. The name is in the entry, so the names of 2 evaluations of a class stay
+//! apart. A private name records nothing only at a site that has the bits of the access already; else
+//! it misses.
+//!
+//! ```text
+//!  T2 = the ShapeId, T1 = the name        i = a hash of the 2
+//!  entry i of the table in Cx             its name and its key (operation, ShapeId), else j
+//!  entry j of the second table            j = another hash; the same 2 tests, else miss
+//!  T1 = its handler                       as for a site with 1 shape
+//! ```
+//!
 //! **instanceof.** The hit of `ep9_vm::instance_ic`: the handler of the function, then at most
 //! [`WALK`] steps up the chain. T0 takes budget units after each full group of 8 steps; a longer
 //! walk misses, so a routine takes none.
@@ -84,7 +103,7 @@ use ep9_masm::Label;
 
 use super::{Cold, Emitter};
 use crate::classes::Miss;
-use crate::ops::{Base, Cc, F, FOp, R};
+use crate::ops::{Base, Cc, F, FOp, R, StubCase};
 use crate::request::Refusal;
 
 /// A kind of site whose first `SharedFacts::own_sites` sites have a cold block of their own for the
@@ -116,8 +135,8 @@ pub(super) enum Near {
     LoadHandler,
     /// A whole named store.
     Store,
-    /// A named store at a site with another key.
-    StorePoly,
+    /// A named store at a site with another key; `define`: `DefineNamedOwnProperty`.
+    StorePoly { define: bool },
     /// A named store with its handler.
     StoreHandler,
     /// 2 numbers that are not 2 int32.
@@ -130,6 +149,31 @@ pub(super) enum Near {
     InstanceOf,
     /// A store to an Array at a megamorphic site.
     ArrayStore,
+    /// A load with a symbol key.
+    SymbolLoad,
+    /// A store with a private name, or with `define` the add of one.
+    SymbolStore { define: bool },
+}
+
+/// The entries of the routine of the named loads or of the named stores ([`Near`]), each one only
+/// when a site calls it, with the stub cache entries that it asks.
+struct Cases {
+    /// A whole access.
+    site: Option<Label>,
+    /// The stores with a private name.
+    symbol: [Option<(Label, StubCase)>; 2],
+    /// A site with another key. The last one falls into the code of the handler.
+    poly: [Option<(Label, StubCase)>; 2],
+    /// An access with its handler.
+    handler: Option<Label>,
+}
+
+impl Cases {
+    fn is_empty(&self) -> bool {
+        self.site.is_none()
+            && self.handler.is_none()
+            && self.symbol.iter().chain(&self.poly).all(Option::is_none)
+    }
 }
 
 impl Emitter<'_, '_> {
@@ -184,11 +228,17 @@ impl Emitter<'_, '_> {
         done: Label,
         miss: Option<Label>,
     ) -> Result<(), Refusal> {
-        if let Some(s) = slot {
-            self.ops.ld_slot(R::T1, s)?;
-        }
         if let Some((r, w)) = word {
             self.ops.ld_ic(r, w)?;
+        }
+        let end = self.new_label();
+        if matches!(to, Near::SymbolLoad | Near::SymbolStore { .. }) {
+            // A site that has seen no symbol (a string key, a typed array) makes no call.
+            let bit = self.req.layout.shared.stub.symbol_bit;
+            self.ops.jz_bit(R::T3, bit, miss.unwrap_or(end))?;
+        }
+        if let Some(s) = slot {
+            self.ops.ld_slot(R::T1, s)?;
         }
         let to = self.near(to);
         self.ops.near_call(to)?;
@@ -196,7 +246,7 @@ impl Emitter<'_, '_> {
         if let Some(miss) = miss {
             self.ops.jmp(miss)?;
         }
-        Ok(())
+        Ok(self.ops.bind(end)?)
     }
 
     /// The block of [`Cold::NearCases`]: `poly` comes here with the ShapeId of the object in T2,
@@ -204,13 +254,14 @@ impl Emitter<'_, '_> {
     pub(super) fn near_cases_block(
         &mut self,
         [poly, other]: [Label; 2],
-        value: u32,
+        [value, name]: [u32; 2],
         [to_poly, to_other]: [Near; 2],
         done: Label,
         miss: Label,
     ) -> Result<(), Refusal> {
         self.ops.bind(poly)?;
         self.ops.ld_ic(R::T1, value)?;
+        self.ops.mov_imm(R::T3, u64::from(name))?;
         let l = self.near(to_poly);
         self.ops.near_call(l)?;
         self.ops.jcc(Cc::Eq, done)?;
@@ -242,14 +293,29 @@ impl Emitter<'_, '_> {
         // No call, so no site needs a row of its own (as the shared tail, offset 0).
         self.site(0)?;
         let at = |n: Near| near.iter().find(|(m, _)| *m == n).map(|&(_, l)| l);
-        let load = [Near::Load, Near::LoadPoly, Near::LoadHandler].map(at);
-        if load != [None; 3] {
-            self.cases_routine(load, Self::load_body)?;
-        }
-        let store = [Near::Store, Near::StorePoly, Near::StoreHandler].map(at);
-        if store != [None; 3] {
-            self.cases_routine(store, Self::store_body)?;
-        }
+        let stub = self.req.layout.shared.stub;
+        let load = Cases {
+            site: at(Near::Load),
+            symbol: [None; 2],
+            poly: [
+                at(Near::LoadPoly).map(|l| (l, stub.load_case(stub.load))),
+                None,
+            ],
+            handler: at(Near::LoadHandler),
+        };
+        self.cases_routine(load, Self::load_body)?;
+        let (set, define) = (stub.store, stub.define);
+        let store = Cases {
+            site: at(Near::Store),
+            symbol: [(false, stub.symbol_store), (true, stub.symbol_define)].map(|(define, op)| {
+                at(Near::SymbolStore { define }).map(|l| (l, stub.store_case(op)))
+            }),
+            poly: [(true, define), (false, set)].map(|(define, op)| {
+                at(Near::StorePoly { define }).map(|l| (l, stub.store_case(op)))
+            }),
+            handler: at(Near::StoreHandler),
+        };
+        self.cases_routine(store, Self::store_body)?;
         for (n, l) in near {
             match n {
                 Near::Arith(op) => self.routine(l, |e, done, miss| e.arith_body(op, done, miss))?,
@@ -261,6 +327,7 @@ impl Emitter<'_, '_> {
                 }
                 Near::ArrayStore => self.routine(l, Self::array_store_body)?,
                 Near::InstanceOf => self.routine(l, Self::instance_of_body)?,
+                Near::SymbolLoad => self.routine(l, Self::symbol_load_body)?,
                 _ => {}
             }
         }
@@ -288,20 +355,20 @@ impl Emitter<'_, '_> {
         Ok(self.ops.near_ret(false)?)
     }
 
-    /// A routine of a named access with its 3 entries (a site, 2 to 4 shapes, a handler), each one
-    /// only when a site calls it; then `body` with the object in T0 and its handler in T1.
+    /// A routine of a named access or of a private name with its entries ([`Cases`]); then `body`
+    /// with the object in T0 and its handler in T1. No code when no site calls it.
     fn cases_routine(
         &mut self,
-        [site, poly, handler]: [Option<Label>; 3],
+        c: Cases,
         body: fn(&mut Self, Label, Label) -> Result<(), Refusal>,
     ) -> Result<(), Refusal> {
-        let (v, ic, h) = (
-            self.req.layout.values,
-            self.req.layout.ic,
-            self.req.layout.heap,
-        );
+        if c.is_empty() {
+            return Ok(());
+        }
+        let (v, ic) = (self.req.layout.values, self.req.layout.ic);
         let (done, miss, found) = (self.new_label(), self.new_label(), self.new_label());
-        if let Some(l) = site {
+        let mut second = Vec::new();
+        if let Some(l) = c.site {
             self.ops.bind(l)?;
             self.ops.near_pad()?;
             self.ops.is_cell(R::T0, v.not_cell_mask, miss)?;
@@ -309,25 +376,162 @@ impl Emitter<'_, '_> {
                 .ld(R::T2, Base::R(R::T0), i64::from(ic.shape_id_off))?;
             self.ops.cmp32(R::T3, R::T2)?;
             self.ops.jcc(Cc::Eq, found)?;
+            // The routine does not know the name, so a megamorphic site misses.
+            self.poly_cell(miss, miss)?;
+            self.ops.jmp(found)?;
         }
-        if let Some(l) = poly {
+        for (l, s) in c.symbol.into_iter().flatten() {
             self.ops.bind(l)?;
             self.ops.near_pad()?;
+            self.symbol_site(R::T0, miss)?;
+            second.push((self.stub_handler(s)?, s));
+            self.ops.jmp(found)?;
         }
-        if site.is_some() || poly.is_some() {
-            // A POLY_IC cell is the value half only under the key of a site with 2 to 4 shapes.
-            let kind = self.req.layout.shared.kind_poly;
-            self.ops.is_cell(R::T1, v.not_cell_mask, miss)?;
-            self.ops.is_kind(R::T1, h.kind_off, kind, miss)?;
-            self.ops.poly_case(R::T1, R::T2, ic.poly, miss)?;
+        let mut falls = false;
+        for (l, s) in c.poly.into_iter().flatten() {
+            if falls {
+                self.ops.jmp(found)?;
+            }
+            let mega = self.new_label();
+            self.ops.bind(mega)?;
+            self.mega_name(miss)?;
+            second.push((self.stub_handler(s)?, s));
+            self.ops.jmp(found)?;
+            self.ops.bind(l)?;
+            self.ops.near_pad()?;
+            self.poly_cell(mega, miss)?;
+            falls = true;
         }
-        if let Some(l) = handler {
+        if let Some(l) = c.handler {
             self.ops.bind(l)?;
             self.ops.near_pad()?;
         }
         self.ops.bind(found)?;
         body(self, done, miss)?;
+        self.second_entries(&second, found, miss)?;
         self.returns(done, miss)
+    }
+
+    /// The code of a routine whose first stub cache entry was another case (the labels of `cases`):
+    /// T1 = the handler of the second entry, then `found`.
+    fn second_entries(
+        &mut self,
+        cases: &[(Label, StubCase)],
+        found: Label,
+        miss: Label,
+    ) -> Result<(), Refusal> {
+        let Some(&(_, any)) = cases.first() else {
+            return Ok(());
+        };
+        let probe = self.new_label();
+        for (i, &(l, s)) in cases.iter().enumerate() {
+            self.ops.bind(l)?;
+            self.ops.mov_imm(R::T3, u64::from(s.op))?;
+            if i + 1 != cases.len() {
+                self.ops.jmp(probe)?;
+            }
+        }
+        self.ops.bind(probe)?;
+        self.ops.stub_victim(R::T3, R::T2, R::T1, any, miss)?;
+        self.ops.mov(R::T1, R::T3)?;
+        Ok(self.ops.jmp(found)?)
+    }
+
+    /// T1 = the handler of the ShapeId T2 in the POLY_IC cell T1, the value half of a site with 2 to
+    /// 4 shapes only. Another value goes to `no_cell`.
+    fn poly_cell(&mut self, no_cell: Label, miss: Label) -> Result<(), Refusal> {
+        let l = self.req.layout;
+        self.ops.is_cell(R::T1, l.values.not_cell_mask, no_cell)?;
+        self.ops
+            .is_kind(R::T1, l.heap.kind_off, l.shared.kind_poly, miss)?;
+        Ok(self.ops.poly_case(R::T1, R::T2, l.ic.poly, miss)?)
+    }
+
+    /// T1 = the name of a megamorphic site with the value half T1: the constant T3 of the function.
+    fn mega_name(&mut self, miss: Label) -> Result<(), Refusal> {
+        let l = self.req.layout;
+        self.ops.cmp32_imm(R::T1, l.shared.stub.mega)?;
+        self.ops.jcc(Cc::Ne, miss)?;
+        self.ops
+            .ld(R::T1, Base::Fp, i64::from(l.fp_function_info))?;
+        self.ops.untag_native(R::T1, l.native_word_offset)?;
+        self.ops
+            .ld(R::T1, Base::R(R::T1), i64::from(l.heap.fi_consts))?;
+        Ok(self.ops.ld_elem(R::T1, R::T1, R::T3, 0)?)
+    }
+
+    /// T1 = the handler of the stub cache entry of the ShapeId T2 and the name T1. Gives the label
+    /// where the text goes with both of them when the entry has another case
+    /// (`Emitter::second_entries`).
+    fn stub_handler(&mut self, s: StubCase) -> Result<Label, Refusal> {
+        let second = self.new_label();
+        self.ops.stub_case(R::T3, R::T2, R::T1, s, second)?;
+        self.ops.mov(R::T1, R::T3)?;
+        Ok(second)
+    }
+
+    /// The tests of a site with a symbol key, and T2 = the ShapeId of `object`. T0 hits with no
+    /// record only when the value half of the site (T3) has the bits of the access
+    /// (`ep9_vm::ic::private::recorded`): a symbol key, and an object that is no Array. The site has
+    /// tested the first bit ([`Emitter::near_block`]); a define with the private flags has only symbol
+    /// keys, so it has that bit with the other one.
+    fn symbol_site(&mut self, object: R, miss: Label) -> Result<(), Refusal> {
+        let l = self.req.layout;
+        let (v, h, s) = (l.values, l.heap, l.shared.stub);
+        let go = self.new_label();
+        self.ops.jz_bit(R::T3, s.object_bit, miss)?;
+        self.ops.is_cell(object, v.not_cell_mask, miss)?;
+        self.ops.is_kind(object, h.kind_off, h.kind_array, go)?;
+        self.ops.jmp(miss)?;
+        self.ops.bind(go)?;
+        Ok(self
+            .ops
+            .ld(R::T2, Base::R(object), i64::from(l.ic.shape_id_off))?)
+    }
+
+    /// acc = the field of the object T1 with the symbol acc as its key, at a site with the value
+    /// half T3 (`ep9_vm::ic::private::load_hit`). The entry has the symbol in it, so the key needs
+    /// no test of its own. A field with the hole (a lazy property) misses.
+    fn symbol_load_body(&mut self, _: Label, miss: Label) -> Result<(), Refusal> {
+        let l = self.req.layout;
+        let (v, ic, s) = (l.values, l.ic, l.shared.stub);
+        let bias = self.req.tests.ic_bias;
+        let case = s.load_case(s.symbol_load);
+        let [second, found, out_of_line, load] = [0; 4].map(|_| self.new_label());
+        self.symbol_site(R::T1, miss)?;
+        self.ops.stub_case(R::T3, R::T2, R::Acc, case, second)?;
+        self.ops.bind(found)?;
+        self.ops.smi_off(
+            R::T2,
+            R::T3,
+            ic.field.in_object,
+            ic.field,
+            v.int32_tag,
+            out_of_line,
+        )?;
+        self.ops.bind(load)?;
+        self.ops.ld_off(R::T1, R::T1, R::T2, ic.field, bias)?;
+        self.ops.cmp_imm(R::T1, v.hole)?;
+        self.ops.jcc(Cc::Eq, miss)?;
+        self.ops.mov(R::Acc, R::T1)?;
+        self.ops.near_ret(true)?;
+        self.ops.bind(out_of_line)?;
+        self.ops.smi_off(
+            R::T2,
+            R::T3,
+            ic.field.out_of_line,
+            ic.field,
+            v.int32_tag,
+            miss,
+        )?;
+        self.ops
+            .ld(R::T1, Base::R(R::T1), i64::from(ic.object_slots))?;
+        self.ops.is_cell(R::T1, v.not_cell_mask, miss)?;
+        self.ops.jmp(load)?;
+        self.ops.bind(second)?;
+        self.ops.mov_imm(R::T3, u64::from(case.op))?;
+        self.ops.stub_victim(R::T3, R::T2, R::Acc, case, miss)?;
+        Ok(self.ops.jmp(found)?)
     }
 
     /// acc = what the handler T1 gives for the object T0.

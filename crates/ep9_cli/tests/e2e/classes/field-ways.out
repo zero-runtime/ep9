@@ -1,0 +1,6 @@
+order 575 1969958054 ebody string:{"a":472,"b1":473,"q":471,"f":472,"h":{"big":[472,944]},"same":true,"i":7}
+none 25 1408522557 string:[{},{"x":1},{"x":1},{"x":1,"y":2}] string:[{},{"x":1},{"x":1},{"x":1,"y":2}]
+other objects 45 503337159 throws TypeError number:3
+throws 50 1308400220 string:{"x":1,"y":1,"z":1} string:{"x":1,"y":1,"z":1}
+itself 15 1915484072 string:{"v":{"v":{"v":{"v":null,"w":1,"u":4},"w":1,"u":4},"w":1,"u":4},"w":1,"u":4} string:{"v":{"v":{"v":{"v":null,"w":1,"u":4},"w":1,"u":4},"w":1,"u":4},"w":1,"u":4}
+other calls 180 298469450 ebody boolean:true

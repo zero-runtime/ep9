@@ -381,6 +381,8 @@ embed (not core): impl Feedback :: pub const FULL: Feedback
 embed (not core): impl Feedback :: pub const ICS_ONLY: Feedback
 embed (not core): impl Feedback :: pub const fn name(self) -> &'static str
 embed (not core): impl Feedback :: pub fn from_name(&str) -> Option<Feedback>
+embed (not core): impl FunctionRef<'_> :: pub fn accessor_site(self, &ep9_bytecode::Instruction<'_>) -> bool
+embed (not core): impl FunctionRef<'_> :: pub fn private_site(self, &ep9_bytecode::Instruction<'_>) -> bool
 embed (not core): impl InterruptHandle :: pub fn request(&self, Box<dyn FnOnce() + Send>)
 embed (not core): impl Isolate :: pub fn builtin_table(&self) -> Option<&'static BuiltinTable>
 embed (not core): impl Isolate :: pub fn collect_garbage(&mut self)
@@ -429,8 +431,11 @@ embed (not core): pub const CX_OUT_FP: usize
 embed (not core): pub const CX_OUT_PC: usize
 embed (not core): pub const CX_RUNTIME_TABLE: usize
 embed (not core): pub const CX_STACK_LIMIT: usize
+embed (not core): pub const CX_STUB_LOADS: usize
+embed (not core): pub const CX_STUB_STORES: usize
 embed (not core): pub const CX_TABLE: usize
 embed (not core): pub const CX_UNIT_DATA: usize
+embed (not core): pub const DEFINE_PRIVATE_FLAGS: u8
 embed (not core): pub const DEOPT_META_VERSION: u32
 embed (not core): pub const DESCRIPTORS_DETAILS: u32
 embed (not core): pub const DESCRIPTOR_SIZE_LOG2: u32
@@ -481,10 +486,13 @@ embed (not core): pub const FUSE_SIZE: u32
 embed (not core): pub const HOLE: u32
 embed (not core): pub const HOLE: u64
 embed (not core): pub const IC_LAYOUT_VERSION: u32
+embed (not core): pub const IC_MEGA: u64
 embed (not core): pub const INSTANCEOF_CELL: u32
 embed (not core): pub const INSTANCEOF_FIELD: u32
 embed (not core): pub const INSTANCEOF_SHAPE: u32
 embed (not core): pub const KEYED_KINDS_SET_SHIFT: u32
+embed (not core): pub const KEYED_OBJECT_BIT: u32
+embed (not core): pub const KEYED_SYMBOL_BIT: u32
 embed (not core): pub const KIND_ARRAY: u8
 embed (not core): pub const KIND_BYTE: u32
 embed (not core): pub const KIND_CONTEXT: u8
@@ -953,6 +961,8 @@ embed (not core): pub const RT_CONSTRUCT: usize
 embed (not core): pub const RT_UNWIND_FRAME: usize
 embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub enum CodeForm { Nested, Threaded }
 embed (not core): impl<'t> TierCx<'t> :: pub unsafe fn register_form<'r>(&mut self, FunctionRef<'r>, DispatchKind, CodeForm, Range<usize>) -> Result<Registered<'r>, InstallRefused> where 't: 'r
+embed (not core): pub const ACCESS_PUSHED: u64
+embed (not core): pub const ACCESS_SLOTS: usize
 embed (not core): RuntimeTableTail field 08: pub call_push: RtFn1
 embed (not core): pub const RT_CALL_PUSH: usize
 embed (not core): pub const IC_HANDLER_CELL: u32
@@ -976,6 +986,7 @@ embed (not core): pub const REALM_GLOBAL_LEXICAL: u32
 embed (not core): pub const REPS_HEAP: u32
 embed (not core): pub const REPS_INT32: u32
 embed (not core): pub const REPS_NUMBER: u32
+embed (not core): pub const RT_ACCESS_PUSH: usize
 embed (not core): #[derive(Clone, Copy, Debug)] pub struct LazyEvalHooks { one line per pub field }
 embed (not core): #[derive(Clone, Debug, PartialEq, Eq)] pub struct LazyUnit { one line per pub field }
 embed (not core): LazyEvalHooks field 00: pub compile_eval: fn(source: &str, ctx: &EvalContext) -> LazyCompileResult
@@ -1000,6 +1011,7 @@ embed (not core): pub const SMI_STRING_LENGTH: i32
 embed (not core): pub const STRING_CELL_LENGTH: u32
 abi: impl<'s> Cx<'s> :: pub fn promise_then_element(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>, i32, impl Into<Local<'s>>) -> bool
 embed (not core): RuntimeTableTail field 09: pub call_frame: RtFn1
+embed (not core): RuntimeTableTail field 10: pub access_push: RtFn1
 embed (not core): pub const CALL_FRAME_ARGC: u32
 embed (not core): pub const CALL_FRAME_CALLEE: u32
 embed (not core): pub const CALL_FRAME_RECEIVER: u32
@@ -1009,7 +1021,18 @@ embed (not core): pub const CALL_FRAME_T0: u64
 embed (not core): pub const RT_CALL_FRAME: usize
 embed (not core): pub const STUB_CONSTRUCT_RETURN: u8
 embed (not core): pub const STUB_ENTER_NATIVE: u8
+embed (not core): pub const STUB_ENTRIES_LOG2: u32
+embed (not core): pub const STUB_ENTRY_LOG2: u32
+embed (not core): pub const STUB_OP_DEFINE: u32
+embed (not core): pub const STUB_OP_LOAD: u32
+embed (not core): pub const STUB_OP_STORE: u32
+embed (not core): pub const STUB_OP_SYMBOL_DEFINE: u32
+embed (not core): pub const STUB_OP_SYMBOL_LOAD: u32
+embed (not core): pub const STUB_OP_SYMBOL_STORE: u32
 embed (not core): pub const STUB_RESUME_NATIVE: u8
+embed (not core): pub const STUB_VICTIM_LOADS: usize
+embed (not core): pub const STUB_VICTIM_LOG2: u32
+embed (not core): pub const STUB_VICTIM_STORES: usize
 embed (not core): pub fn call_frame_counts() -> [u64; 9]
 embed (not core): pub const FI_SLOT_FORM: usize
 embed (not core): pub const KIND_OBJECT_LAST: u8

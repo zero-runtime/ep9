@@ -447,3 +447,5 @@ mod regexp_rx2;
 mod gc_at_poll;
 // The `Star` that the dispatch before it runs on x86-64 (star_ahead.rs). At the file end.
 mod star_ahead;
+// The layout facts of the stub cache for T1 text, on a live isolate (layout_stub.rs).
+mod layout_stub;

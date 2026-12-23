@@ -520,7 +520,7 @@ pub(crate) fn set_named(
 #[cold]
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-fn set_named_miss(
+pub(crate) fn set_named_miss(
     cx: &mut Cx,
     fp: *mut u64,
     pc: *const u8,
@@ -747,4 +747,25 @@ pub(crate) fn get_symbol(cx: &mut Cx, fp: *mut u64, pc: *const u8, o: u64, k: u6
         }
     }
     get_generic(cx, fp, pc, o, k)
+}
+
+/// [`get_named`] after its front, for a caller that asked it (`native::rt_access_push`): `case` is the
+/// answer, and a getter is no direct read. GC point.
+#[inline(always)]
+pub(crate) fn get_named_case(
+    cx: &mut Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    o: u64,
+    key: u64,
+    slot: u32,
+    case: Option<ic::Front>,
+) -> u64 {
+    match case {
+        Some(ic::Front::Dictionary) => get_named_dictionary(cx, fp, pc, o, key),
+        Some(ic::Front::Getter(g)) => get_cached(cx, fp, pc, g, o),
+        Some(ic::Front::Holder(h)) => get_from_holder(cx, fp, pc, o, key, h),
+        Some(ic::Front::Generic) => get_generic(cx, fp, pc, o, key),
+        None => get_named_miss(cx, fp, pc, o, key, slot),
+    }
 }
