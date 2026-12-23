@@ -792,6 +792,29 @@ fn a_terminated_run_or_call_drops_its_queued_jobs() {
     }
 }
 
+/// A job that is terminated drops the rest of the queue before the checkpoint returns.
+#[test]
+fn a_terminated_job_drops_the_queue_at_once() {
+    for stress in [false, true] {
+        on_big_stack(move || {
+            let mut iso = doomed_isolate(stress);
+            let e = iso
+                .with_cx(|cx| {
+                    let f = cx.global_binding("doomed")?.expect("doomed");
+                    for x in 0..3 {
+                        cx.enqueue_job(f, Local::int32(x))?;
+                    }
+                    let r = cx.perform_microtask_checkpoint();
+                    assert_eq!(cx.inner().rt().jobs.queue_len(), 0, "stress={stress}");
+                    r
+                })
+                .unwrap_err();
+            assert!(e.terminated, "{e:?}");
+            assert!(take_output().is_empty(), "no job ran after it");
+        });
+    }
+}
+
 /// `queue_call(f)`: queues a job that calls `f` with no argument.
 fn queue_call<'s>(
     cx: &mut Cx<'s>,

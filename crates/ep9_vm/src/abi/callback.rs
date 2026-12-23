@@ -124,6 +124,18 @@ pub(crate) fn call_with_args<const N: usize>(
     this: u64,
     args: [u64; N],
 ) -> JsResult<u64> {
+    call_in_place(cx, f, this, args)
+}
+
+/// [`call_with_args`] inside its caller, for the job loop (`Cx::run_jobs`), which tested most of
+/// what [`direct`] tests. GC point; runs JS.
+#[inline(always)]
+pub(super) fn call_in_place<const N: usize>(
+    cx: &mut interp::Cx,
+    f: u64,
+    this: u64,
+    args: [u64; N],
+) -> JsResult<u64> {
     if let Some((fi, bound)) = direct(cx, f, this)
         && let Some(r) = run_direct(cx, fi, f, bound, args)
     {

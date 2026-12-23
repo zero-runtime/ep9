@@ -34,12 +34,11 @@
 //! ([`of_host_function`]). A program that replaces `Math.floor` calls another function.
 //! `apply` and `call` have the mark [`FORWARD`] and no form: they run the function that they get.
 
-use crate::abi::{self, Local};
+use crate::abi;
 use crate::call;
 use crate::conv::as_number;
 use crate::frame::{FALSE, HOLE, NULL, TRUE, UNDEFINED, int32_bits, int32_of};
 use crate::interp::Cx;
-use crate::jobs;
 use crate::kinds::{self, is_object, is_string};
 use crate::object;
 use crate::ordered_table::{self as table, Class};
@@ -690,85 +689,49 @@ fn has_own_property(cx: &mut Cx, o: u64, k: u64, _: u64) -> u64 {
 
 /// Promise.resolve ( x ) of this realm's %Promise% (`Cx::promise_resolve`,
 /// PROMISE-RESOLVE-FAST). `x` is no object: a new fulfilled promise. `x` is a promise whose
-/// `constructor` is %Promise%, known from the place of the last lookup: `x` itself. The builtin
-/// takes another object (it may have a `then`).
+/// `constructor` is %Promise%, known from the place of the last lookup: `x` itself. `x` is another
+/// object that has no `then` (`Cx::has_no_then`): a new fulfilled promise. The builtin takes every
+/// other object.
 fn promise_resolve(cx: &mut Cx, c: u64, x: u64, _: u64) -> u64 {
     if c != crate::builtins::intrinsic(cx.rt(), crate::builtins::IntrinsicId::Promise)
         || !is_object(c)
     {
         return DECLINE;
     }
+    // A promise with no `then` on its chain is still a promise: IsPromise(x) comes first.
     if is_object(x) {
-        let cache = cx.rt().jobs.promise_cache();
-        let same = object::slot_class(x) == Some(abi::ObjectClass::Promise.id())
-            && cache.is_plain(x)
-            && cache.constructor_holds();
-        if !same {
+        if object::slot_class(x) == Some(abi::ObjectClass::Promise.id()) {
+            let cache = cx.rt().jobs.promise_cache();
+            if !cache.is_plain(x) || !cache.constructor_holds() {
+                return DECLINE;
+            }
+            call::fast_hit!(22);
+            return x;
+        }
+        if !abi::Cx::new(cx).has_no_then(x) {
             return DECLINE;
         }
-        call::fast_hit!(22);
-        return x;
     }
-    let mut hcx = abi::Cx::new(cx);
-    let c: Local<'_> = Local::from_bits(c);
-    let Some(c) = c.as_object() else {
-        return DECLINE;
-    };
-    let x: Local<'_> = Local::from_bits(x);
-    match hcx.promise_resolve(c, x) {
-        Ok(p) => p.bits(),
-        // It throws nothing for such an `x`.
-        Err(_) => unreachable!("a plain value resolves"),
-    }
+    abi::Cx::new(cx).resolved_in_place(x).unwrap_or(DECLINE)
 }
 
-/// True if a new reaction of `p` calls no hook of the embedder: `p` is a promise, and not a rejected
-/// one that has no handler yet. The builtin takes that one.
-#[inline(always)]
-fn calls_no_hook(p: u64) -> bool {
-    if object::slot_class(p) != Some(abi::ObjectClass::Promise.id()) {
-        return false;
-    }
-    let fields = jobs::PromiseFields::of(p);
-    fields.state() != jobs::promise::REJECTED || fields.is_handled()
-}
-
-/// `p.then(f, r)` for a promise `p` for which [`calls_no_hook`] holds and whose species is the
-/// intrinsic one, known from the places of the last lookup (PROMISE-SPECIES-FAST,
-/// `Cx::promise_species_is_intrinsic`): the builtin looks them up when they are not known.
-#[inline(always)]
-fn derive(cx: &mut Cx, p: u64, f: u64, r: u64) -> u64 {
-    let rt = cx.rt();
-    let cache = rt.jobs.promise_cache();
-    if !crate::builtins::promise_ids(rt).is_some_and(|(id, _)| cache.is_for_species(id))
-        || !cache.species_path_holds(p)
-    {
-        return DECLINE;
-    }
-    let mut hcx = abi::Cx::new(cx);
-    let p: Local<'_> = Local::from_bits(p);
-    let Some(p) = p.as_object() else {
-        return DECLINE;
-    };
-    let f: Local<'_> = Local::from_bits(f);
-    let r: Local<'_> = Local::from_bits(r);
-    hcx.perform_promise_then_derived(p, f, r).bits()
-}
-
+/// `p.then(f)` of a plain promise (`Cx::then_in_place`): the builtin looks the species up when its
+/// place is not known, and takes a rejected promise with no handler (the embedder's hook runs).
 fn promise_then1(cx: &mut Cx, p: u64, f: u64, _: u64) -> u64 {
-    if !calls_no_hook(p) {
-        return DECLINE;
-    }
-    derive(cx, p, f, UNDEFINED)
+    abi::Cx::new(cx)
+        .then_in_place(p, f, UNDEFINED)
+        .unwrap_or(DECLINE)
 }
 
 /// Promise.prototype.catch ( r ): Invoke(p, "then", undefined, r), when `then` of a plain promise
 /// is the built-in one with no JS run (`jobs::PromiseCache::then_holds`).
 fn promise_catch(cx: &mut Cx, p: u64, r: u64, _: u64) -> u64 {
-    if !calls_no_hook(p) || !(cx.rt().jobs.promise_cache().then_holds() || find_then(cx)) {
+    if !(cx.rt().jobs.promise_cache().then_holds() || find_then(cx, p)) {
         return DECLINE;
     }
-    derive(cx, p, UNDEFINED, r)
+    abi::Cx::new(cx)
+        .then_in_place(p, UNDEFINED, r)
+        .unwrap_or(DECLINE)
 }
 
 /// Finds the place of `then` for the next calls, and says if the built-in one is there. The cache
@@ -777,8 +740,11 @@ fn promise_catch(cx: &mut Cx, p: u64, r: u64, _: u64) -> u64 {
 /// (the key).
 #[cold]
 #[inline(never)]
-fn find_then(cx: &Cx) -> bool {
+fn find_then(cx: &Cx, p: u64) -> bool {
     let rt = cx.rt();
+    if object::slot_class(p) != Some(abi::ObjectClass::Promise.id()) {
+        return false;
+    }
     if rt.jobs.then_key() == UNDEFINED {
         rt.jobs.set_then_key(crate::atoms::intern_str(rt, "then"));
     }

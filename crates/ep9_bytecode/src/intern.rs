@@ -20,6 +20,7 @@ use std::hash::{BuildHasher, Hasher, RandomState};
 use std::sync::OnceLock;
 
 use crate::latin1::Latin1;
+use crate::same::same_slice;
 use crate::string::UnitString;
 
 /// The keys of the hash: random, one pair per process.
@@ -206,8 +207,11 @@ impl StringPool {
         }
         let b = s.as_bytes();
         let hash = self.keys.bytes(b) as u32;
-        self.find(hash, |t| matches!(t, UnitString::Latin1(t) if **t == *b))
-            .unwrap_or_else(|| self.add(hash, UnitString::Latin1(b.into())))
+        self.find(
+            hash,
+            |t| matches!(t, UnitString::Latin1(t) if same_slice(t, b)),
+        )
+        .unwrap_or_else(|| self.add(hash, UnitString::Latin1(b.into())))
     }
 
     fn hash(&self, s: &UnitString) -> u32 {

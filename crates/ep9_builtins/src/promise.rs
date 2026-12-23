@@ -339,20 +339,8 @@ fn promise_ctor<'s>(
     if !executor.is_callable() {
         return Err(cx.throw_type_error("Promise resolver is not a function"));
     }
-    // 3-7. OrdinaryCreateFromConstructor(NewTarget, "%Promise.prototype%"), pending.
-    let proto = cx.get_prototype_from_constructor(nt, IntrinsicId::PromisePrototype)?;
-    let p = cx.new_promise(proto);
-    // 8. Let resolvingFunctions be CreateResolvingFunctions(promise).
-    let (res, rej) = cx.create_resolving_functions(p);
-    // 9. Let completion be Completion(Call(executor, undefined, « resolve, reject »)).
-    if let Err(t) = cx.call(executor, Local::undefined(), &[res.into(), rej.into()]) {
-        // 10. If completion is an abrupt completion, then
-        //     a. Perform ? Call(resolvingFunctions.[[Reject]], undefined, « completion.[[Value]] »).
-        let e = cx.catch_exception(t)?;
-        cx.call(rej, Local::undefined(), &[e])?;
-    }
-    // 11. Return promise.
-    Ok(p.value())
+    // 3-11. The promise, its resolving functions and the call of the executor.
+    Ok(cx.construct_promise(nt, executor)?.value())
 }
 
 // ---- the statics -------------------------------------------------------------------------------
@@ -660,16 +648,6 @@ fn all_resolve_element<'s>(
     element_done(cx, &args, args.get(0), false)
 }
 
-/// A `{ status, value | reason }` object of `Promise.allSettled`.
-fn settled_object<'s>(cx: &mut Cx<'s>, fulfilled: bool, x: Local<'s>) -> JsResult<Local<'s>> {
-    let obj = cx.new_object();
-    let status = cx.new_string(if fulfilled { "fulfilled" } else { "rejected" })?;
-    cx.create_data_property_or_throw(obj, "status", status)?;
-    let key = if fulfilled { "value" } else { "reason" };
-    cx.create_data_property_or_throw(obj, key, x)?;
-    Ok(obj.value())
-}
-
 /// Promise.allSettled Resolve Element Functions (§27.2.4.2.2).
 fn all_settled_resolve_element<'s>(
     cx: &mut Cx<'s>,
@@ -685,7 +663,7 @@ fn all_settled_resolve_element<'s>(
     if rec_get(cx, already, 0)?.as_bool() == Some(true) {
         return Ok(Local::undefined());
     }
-    let obj = settled_object(cx, true, args.get(0))?;
+    let obj = cx.settled_result(true, args.get(0))?.value();
     element_done(cx, &args, obj, false)
 }
 
@@ -703,7 +681,7 @@ fn all_settled_reject_element<'s>(
     if rec_get(cx, already, 0)?.as_bool() == Some(true) {
         return Ok(Local::undefined());
     }
-    let obj = settled_object(cx, false, args.get(0))?;
+    let obj = cx.settled_result(false, args.get(0))?.value();
     element_done(cx, &args, obj, false)
 }
 
@@ -982,7 +960,8 @@ fn keyed_settled_value<'s>(
     // Let obj be OrdinaryObjectCreate(%Object.prototype%); CreateDataPropertyOrThrow(obj,
     // "status", "fulfilled" | "rejected"); CreateDataPropertyOrThrow(obj, "value" | "reason",
     // x).
-    settled_object(cx, fulfilled, args.get(0)).map(Some)
+    let obj = cx.settled_result(fulfilled, args.get(0))?;
+    Ok(Some(obj.value()))
 }
 
 /// PerformPromiseAllKeyed step 6.b.vi, variant all-settled: the fulfilledSteps closure.
@@ -1094,14 +1073,8 @@ fn with_resolvers<'s>(
     _args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    // 1-2. Let C be the this value; let promiseCapability be ? NewPromiseCapability(C).
-    let cap = cx.new_promise_capability(this)?;
-    // 3-6. An ordinary object with promise, resolve and reject.
-    let obj = cx.new_object();
-    cx.create_data_property_or_throw(obj, "promise", cap.promise)?;
-    cx.create_data_property_or_throw(obj, "resolve", cap.resolve)?;
-    cx.create_data_property_or_throw(obj, "reject", cap.reject)?;
-    Ok(obj.value())
+    // 1. Let C be the this value.
+    Ok(cx.promise_with_resolvers(this)?.value())
 }
 
 /// get Promise [ %Symbol.species% ] (§27.2.4.9): the this value.

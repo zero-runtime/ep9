@@ -91,7 +91,7 @@
 use core::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
-use ep9_bytecode::{EvalContext, FunctionCtorKind, VerifiedUnit};
+use ep9_bytecode::{EvalContext, FunctionCtorKind, VerifiedUnit, same_text};
 
 use crate::error::FrameRef;
 use crate::runtime::{Runtime, val};
@@ -395,11 +395,11 @@ impl Kept {
     fn has_texts(&self, text: &str, k: &Key<'_>) -> bool {
         let params = match (&self.form, &k.form) {
             (OwnedForm::Function { params, .. }, Form::Function { params: ps, .. }) => {
-                **params == **ps
+                same_text(params, ps)
             }
             _ => true,
         };
-        params && *text == *k.text
+        params && same_text(text, k.text)
     }
 }
 

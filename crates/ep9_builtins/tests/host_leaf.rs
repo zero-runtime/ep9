@@ -275,6 +275,9 @@ fn each_form_takes_its_calls() {
         ("var f = Math.floor;", "f.call(null, i / 3)"),
         ("", "Promise.resolve(i) instanceof Promise"),
         ("var p = Promise.resolve(1);", "Promise.resolve(p) === p"),
+        // An object with no `then`, known from the second call on.
+        ("var x = {};", "Promise.resolve(x) instanceof Promise"),
+        ("", "Promise.resolve([i]) instanceof Promise"),
         ("var x = /b/;", "x.test('abc')"),
         ("var x = /b/;", "x.test('xyz')"),
         ("var x = /5/;", "x.test(i)"),
@@ -413,7 +416,19 @@ fn each_way_out_takes_no_form() {
         ("var o = { a: 1 };", "o.hasOwnProperty(-1)"),
         ("var o = { a: 1 };", "o.hasOwnProperty(1.5)"),
         ("class P extends Promise { }", "P.resolve(1) instanceof P"),
-        ("var x = {};", "Promise.resolve(x) instanceof Promise"),
+        // An object that has a `then`, or may have one.
+        (
+            "var x = { then: undefined };",
+            "Promise.resolve(x) instanceof Promise",
+        ),
+        (
+            "class C { get then() {} } var x = new C();",
+            "Promise.resolve(x) instanceof Promise",
+        ),
+        (
+            "var x = Object.create(new Proxy({}, {}));",
+            "Promise.resolve(x) instanceof Promise",
+        ),
         (
             "var p = Promise.resolve(1); p.constructor = Promise;",
             "p.then() !== p",

@@ -114,6 +114,7 @@ abi: impl<'s> Cx<'s> :: pub fn collection_size(&mut self, impl Into<Local<'s>>, 
 abi: impl<'s> Cx<'s> :: pub fn construct(&mut self, impl Into<Local<'s>>, &[Local<'s>], impl Into<Local<'s>>) -> JsResult<Local<'s, JsObject>>
 abi: impl<'s> Cx<'s> :: pub fn construct_args(&mut self, impl Into<Local<'s>>, Rest<'s>, impl Into<Local<'s>>) -> JsResult<Local<'s, JsObject>>
 abi: impl<'s> Cx<'s> :: pub fn construct_built(&mut self, impl Into<Local<'s>>, ArgsBuilder<'s>, impl Into<Local<'s>>) -> JsResult<Local<'s, JsObject>>
+abi: impl<'s> Cx<'s> :: pub fn construct_promise(&mut self, impl Into<Local<'s, JsObject>>, impl Into<Local<'s>>) -> JsResult<Local<'s, JsObject>>
 abi: impl<'s> Cx<'s> :: pub fn create_array_from_list(&mut self, &[Local<'s>]) -> JsResult<Local<'s, JsArray>>
 abi: impl<'s> Cx<'s> :: pub fn create_data_property(&mut self, impl Into<Local<'s, JsObject>>, impl IntoKey<'s>, impl Into<Local<'s>>) -> JsResult<bool>
 abi: impl<'s> Cx<'s> :: pub fn create_data_property_index_or_throw(&mut self, impl Into<Local<'s, JsObject>>, u64, impl Into<Local<'s>>) -> JsResult<()>
@@ -205,6 +206,7 @@ abi: impl<'s> Cx<'s> :: pub fn promise_is_handled(&mut self, impl Into<Local<'s>
 abi: impl<'s> Cx<'s> :: pub fn promise_resolve(&mut self, impl Into<Local<'s, JsObject>>, impl Into<Local<'s>>) -> JsResult<Local<'s>>
 abi: impl<'s> Cx<'s> :: pub fn promise_result(&mut self, impl Into<Local<'s>>) -> JsResult<Local<'s>>
 abi: impl<'s> Cx<'s> :: pub fn promise_state(&mut self, impl Into<Local<'s>>) -> JsResult<PromiseState>
+abi: impl<'s> Cx<'s> :: pub fn promise_with_resolvers(&mut self, impl Into<Local<'s>>) -> JsResult<Local<'s, JsObject>>
 abi: impl<'s> Cx<'s> :: pub fn prototype_walk_step(&mut self, impl Into<Local<'s, JsObject>>, &mut u32) -> JsResult<Local<'s>>
 abi: impl<'s> Cx<'s> :: pub fn proxy_create(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>) -> JsResult<Local<'s, JsObject>>
 abi: impl<'s> Cx<'s> :: pub fn proxy_revoke(&mut self, impl Into<Local<'s>>)
@@ -230,6 +232,7 @@ abi: impl<'s> Cx<'s> :: pub fn set_index(&mut self, impl Into<Local<'s, JsObject
 abi: impl<'s> Cx<'s> :: pub fn set_prototype_of(&mut self, impl Into<Local<'s, JsObject>>, impl Into<Local<'s>>) -> JsResult<bool>
 abi: impl<'s> Cx<'s> :: pub fn set_slot(&mut self, impl Into<Local<'s>>, ObjectClass, usize, impl Into<Local<'s>>) -> JsResult<()>
 abi: impl<'s> Cx<'s> :: pub fn set_with_receiver(&mut self, impl Into<Local<'s, JsObject>>, impl IntoKey<'s>, impl Into<Local<'s>>, impl Into<Local<'s>>) -> JsResult<bool>
+abi: impl<'s> Cx<'s> :: pub fn settled_result(&mut self, bool, impl Into<Local<'s>>) -> JsResult<Local<'s, JsObject>>
 abi: impl<'s> Cx<'s> :: pub fn slot(&mut self, impl Into<Local<'s>>, ObjectClass, usize) -> JsResult<Local<'s>>
 abi: impl<'s> Cx<'s> :: pub fn string_len(&self, impl Into<Local<'s, JsString>>) -> usize
 abi: impl<'s> Cx<'s> :: pub fn substring(&mut self, impl Into<Local<'s, JsString>>, usize, usize) -> JsResult<Local<'s, JsString>>

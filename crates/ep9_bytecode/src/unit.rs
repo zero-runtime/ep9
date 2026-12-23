@@ -17,11 +17,13 @@
 //!              import entries, local / indirect / star export entries, has-TLA
 //! ```
 
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use crate::feedback::FeedbackSlotKind;
 use crate::operand::{ConstIndex, FunctionId, Register, ScopeId, StringId};
 use crate::positions::Positions;
+use crate::same::same_slice;
 use crate::source_hash::SourceHash;
 use crate::string::UnitString;
 
@@ -633,12 +635,27 @@ impl NumberBits {
 /// A BigInt constant: sign and magnitude, 64-bit limbs, least significant first.
 ///
 /// Canonical: no most-significant zero limb; zero has no limbs and is not negative.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug, Eq, PartialOrd, Ord)]
 pub struct BigIntConst {
     /// True if negative.
     pub negative: bool,
     /// Magnitude limbs, least significant first.
     pub limbs: Box<[u64]>,
+}
+
+// By hand: `0n` has no limbs, and each one of a unit is looked up in the table of its constants
+// (`same_slice`).
+impl PartialEq for BigIntConst {
+    fn eq(&self, other: &Self) -> bool {
+        self.negative == other.negative && same_slice(&self.limbs, &other.limbs)
+    }
+}
+
+impl Hash for BigIntConst {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.negative.hash(state);
+        self.limbs.hash(state);
+    }
 }
 
 impl BigIntConst {

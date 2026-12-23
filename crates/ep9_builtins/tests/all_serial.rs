@@ -39,6 +39,8 @@ mod promise_all_fast;
 mod promise_cells;
 #[path = "promise_finally_fast.rs"]
 mod promise_finally_fast;
+#[path = "promise_jobs.rs"]
+mod promise_jobs;
 #[path = "promise_resolve_fast.rs"]
 mod promise_resolve_fast;
 #[path = "regexp_glue.rs"]
