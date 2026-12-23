@@ -21,14 +21,15 @@
 //!  n.wellFormed(s)      s itself when it has no lone surrogate (0 allocations), else a new string
 //!                       with U+FFFD for each (webidl's USVString; here because it is the same
 //!                       kind of scan)
-//!  n.headersMethods(env)  returns { append, delete, get, has, set, forEach } as non-constructor
-//!                       builtin closures (`Args::len()` is free: no `CreateUnmappedArguments`).
-//!                       Each checks the `#s` brand via `env[0]`, handles the common string path
-//!                       by scans of the elements of the list (`Cx::dense_items`; 0 JS string
-//!                       allocation for mixed-case lookup/overwrite/delete up to 64 chars) with
-//!                       copy-on-write detach on mutation, and delegates non-string, missing-arg,
-//!                       multi-value `get`, or invalid inputs, and a list with a hole, to
-//!                       `env[1..7]` with the exact `argc`.
+//!  n.headersMethods(parts)  returns { append, delete, get, has, set, forEach, keys, values,
+//!                       entries, next } as non-constructor builtin closures (`Args::len()` is free:
+//!                       no `CreateUnmappedArguments`). Each reads `#s` of its receiver itself
+//!                       (`Cx::private_get`). The first 6 handle the common string path by scans of
+//!                       the elements of the list (`Cx::dense_items`; 0 JS string allocation for
+//!                       mixed-case lookup/overwrite/delete up to 64 chars) with copy-on-write
+//!                       detach on mutation, and delegate non-string, missing-arg, multi-value `get`,
+//!                       or invalid inputs, and a list with a hole, to the functions of `parts` with
+//!                       the exact `argc`. `next` is the method of the Headers Iterator.
 //!  n.copyList(list)     a copy of an even-length header list (immune to `Array.prototype` index
 //!                       setters)
 //! ```
@@ -45,9 +46,10 @@
 
 use std::borrow::Cow;
 
-use ep9_vm::{Args, Cx, HostFn, JsArray, JsResult, JsStr, JsString, Local};
+use ep9_vm::{Args, Cx, HostFn, JsArray, JsKey, JsResult, JsStr, JsString, Local};
 
-use super::list::ListBuilder;
+use super::list::{ListBuilder, sorted_list};
+use super::{put_slot, slot, slots};
 
 /// The class of a header name.
 #[derive(Debug, PartialEq, Eq)]
@@ -270,6 +272,79 @@ pub(super) fn normal_value<'s>(cx: &mut Cx<'s>, s: Local<'s, JsString>) -> JsRes
     give(cx, s, out)
 }
 
+/// The places of a [`Names`] table.
+const PLACES: usize = 64;
+
+/// The lower-case form of the header names that are constants of the program: a table of
+/// [`Cx::memo_put`]. A program has few of them and gives each to many requests. A string that is not
+/// interned (it was made at run time, or came from the network) is not put here.
+#[derive(Clone, Copy)]
+pub(super) struct Names<'s>(Local<'s, JsArray>);
+
+impl<'s> Names<'s> {
+    /// A new table.
+    pub(super) fn make(cx: &mut Cx<'s>) -> Local<'s> {
+        cx.new_record(&[Local::undefined(); 2 * PLACES]).into()
+    }
+
+    /// The table that [`Names::make`] made.
+    pub(super) fn of(table: Local<'s>) -> Option<Names<'s>> {
+        table.as_array().map(Names)
+    }
+
+    /// The name `s` in lower case, interned; `None` when `s` is not interned, is no name, or is
+    /// longer than 64 chars.
+    fn lower(&self, cx: &mut Cx<'s>, s: Local<'s, JsString>) -> Option<Local<'s, JsKey>> {
+        let key = cx.as_key(s.into())?;
+        match cx.memo_get(self.0, key) {
+            Some(name) => cx.as_key(name),
+            None => self.first(cx, s, key),
+        }
+    }
+
+    /// [`Names::lower`] of a name with no place in the table.
+    #[inline(never)]
+    fn first(
+        &self,
+        cx: &mut Cx<'s>,
+        s: Local<'s, JsString>,
+        key: Local<'s, JsKey>,
+    ) -> Option<Local<'s, JsKey>> {
+        let mut few = [0u8; 64];
+        // An interned string is flat, or gets its units here.
+        let flat = cx.flatten(s).ok()?;
+        // The view ends here: no allocation while it lives.
+        let lower = match cx.json_units(flat) {
+            JsStr::Latin1(b) => match name_class(b) {
+                NameClass::Normal => None,
+                NameClass::Lower => {
+                    let buf = few.get_mut(..b.len())?;
+                    buf.copy_from_slice(b);
+                    buf.make_ascii_lowercase();
+                    // Token chars are ASCII.
+                    Some(std::str::from_utf8(buf).unwrap_or_default())
+                }
+                NameClass::Bad | NameClass::Wide(_) => return None,
+            },
+            JsStr::Utf16(_) => return None,
+        };
+        let name = match lower {
+            Some(lower) => cx.key(lower),
+            None => key,
+        };
+        cx.memo_put(self.0, key, name.value());
+        Some(name)
+    }
+
+    /// [`normal_name`], interned if it can be.
+    pub(super) fn normal(&self, cx: &mut Cx<'s>, s: Local<'s, JsString>) -> JsResult<Normal<'s>> {
+        match self.lower(cx, s).and_then(|name| name.value().as_string()) {
+            Some(name) => Ok(Normal::Text(name)),
+            None => normal_name(cx, s),
+        }
+    }
+}
+
 /// `n.headerName(s)`.
 pub(super) fn host_header_name<'s>(
     cx: &mut Cx<'s>,
@@ -329,17 +404,23 @@ pub(super) fn host_is_token<'s>(
     )))
 }
 
-/// Slots of the `env` array passed to [`host_headers_methods`] and kept in each method's closure
-/// data.
-const ENV_GET_STATE: u64 = 0;
-const ENV_SLOW_APPEND: u64 = 1;
-const ENV_SLOW_DELETE: u64 = 2;
-const ENV_SLOW_GET: u64 = 3;
-const ENV_SLOW_HAS: u64 = 4;
-const ENV_SLOW_SET: u64 = 5;
-const ENV_SLOW_FOR_EACH: u64 = 6;
-const ENV_BAD_THIS: u64 = 7;
-const ENV_LEN: u64 = 8;
+/// The Array in the closure data of each method: 2 private names, an instance of the Headers
+/// Iterator, 8 functions, the table of [`Names`]. `parts`, which the lib gives, has an instance of Headers in place of the
+/// names.
+const ENV_HEADERS: u64 = 0;
+const ENV_ITERATOR: u64 = 1;
+const ENV_ITERATOR_LIKE: u64 = 2;
+const ENV_SLOW_APPEND: u64 = 3;
+const ENV_SLOW_DELETE: u64 = 4;
+const ENV_SLOW_GET: u64 = 5;
+const ENV_SLOW_HAS: u64 = 6;
+const ENV_SLOW_SET: u64 = 7;
+const ENV_SLOW_FOR_EACH: u64 = 8;
+const ENV_BAD_THIS: u64 = 9;
+const ENV_SORT: u64 = 10;
+/// The table of [`Names`].
+const ENV_NAMES: u64 = 11;
+const ENV_LEN: usize = 12;
 
 /// Slots of a `Headers` private `#s` array: `[list, sorted, flags]`.
 /// When adopted by a `Response` or `Request`, both hold this exact 3-slot cell (no back-pointer
@@ -350,9 +431,11 @@ const STATE_FLAGS: u64 = 2;
 
 /// Bit flags and wrapping mutation generation counter in `s[STATE_FLAGS]`.
 /// Bit 0: `list` is copy-on-write shared with another holder; detach before mutating.
-const FLAG_SHARED: u32 = 1;
+pub(super) const FLAG_SHARED: u32 = 1;
 /// Bit 1: `list` may contain an empty value `""` (so `HeadersInit` copy must check/combine).
-const FLAG_HAS_EMPTY: u32 = 2;
+pub(super) const FLAG_HAS_EMPTY: u32 = 2;
+/// The flags of a list (the other bits are the change counter of its holder).
+pub(super) const FLAG_BITS: u32 = 3;
 /// Bits 2..29: wrapping mutation generation counter (incremented on every mutation so any
 /// re-entrant hole-getter mutation, even with net-zero length change, is detected).
 const FLAG_GEN_STEP: u32 = 4;
@@ -363,13 +446,15 @@ fn bump_gen(flags: u32) -> u32 {
 }
 
 /// The length of `list` when it is even, else `None`.
-fn list_len_even<'s>(cx: &Cx<'s>, list: Local<'s, JsArray>) -> Option<u64> {
+pub(super) fn list_len_even<'s>(cx: &Cx<'s>, list: Local<'s, JsArray>) -> Option<u64> {
     cx.array_length(list).filter(|len| len.is_multiple_of(2))
 }
 
 /// A normalized header name ready for matching against `list` without forcing a JS string
 /// allocation when an uppercase name fits on the Rust stack.
-enum NameTarget<'s, 'b> {
+pub(super) enum NameTarget<'s, 'b> {
+    /// An interned lower-case name, as a string and as a key.
+    Key(Local<'s, JsString>, Local<'s, JsKey>),
     /// Already a lower-case JS string (input was normal, or longer than 64 chars).
     Str(Local<'s, JsString>),
     /// Lower-case ASCII token bytes in a Rust stack buffer.
@@ -379,14 +464,14 @@ enum NameTarget<'s, 'b> {
 impl<'s> NameTarget<'s, '_> {
     fn len(&self, cx: &Cx<'s>) -> usize {
         match self {
-            NameTarget::Str(s) => cx.string_len(*s),
+            NameTarget::Key(s, _) | NameTarget::Str(s) => cx.string_len(*s),
             NameTarget::Bytes(b) => b.len(),
         }
     }
 
     fn into_js_string(self, cx: &mut Cx<'s>) -> JsResult<Local<'s, JsString>> {
         match self {
-            NameTarget::Str(s) => Ok(s),
+            NameTarget::Key(s, _) | NameTarget::Str(s) => Ok(s),
             NameTarget::Bytes(b) => cx.new_string(std::str::from_utf8(b).unwrap_or_default()),
         }
     }
@@ -396,9 +481,15 @@ impl<'s> NameTarget<'s, '_> {
 /// JS slow path runs to produce undici's exact error).
 fn normal_name_target<'s, 'b>(
     cx: &mut Cx<'s>,
+    names: &Names<'s>,
     s: Local<'s, JsString>,
     buf: &'b mut [u8; 64],
 ) -> JsResult<Option<NameTarget<'s, 'b>>> {
+    if let Some(key) = names.lower(cx, s)
+        && let Some(name) = key.value().as_string()
+    {
+        return Ok(Some(NameTarget::Key(name, key)));
+    }
     enum Prepared {
         Same,
         Stack(usize),
@@ -453,7 +544,7 @@ fn matches_target<'s>(
         return Ok(false);
     }
     match target {
-        NameTarget::Str(s) => Ok(cx.is_strictly_equal(other, *s)),
+        NameTarget::Key(s, _) | NameTarget::Str(s) => Ok(cx.is_strictly_equal(other, *s)),
         NameTarget::Bytes(bytes) => {
             let flat = cx.flatten(other)?;
             Ok(match cx.json_units(flat) {
@@ -472,21 +563,33 @@ fn matches_target<'s>(
 const CHUNK: usize = 8;
 
 /// The places of a name in a flat list: the index of its first pair, and whether it has more.
-struct Found {
-    first: Option<u64>,
+pub(super) struct Found {
+    pub(super) first: Option<u64>,
     more: bool,
 }
 
 /// Looks for `target` among the names (the even indices) of `list`, up to the second pair of that
 /// name, or to the first with `one`. `None` when an item is a hole or a name is no string: the lib
 /// takes the steps then. No JS runs.
-fn find_name<'s>(
+pub(super) fn find_name<'s>(
     cx: &mut Cx<'s>,
     list: Local<'s, JsArray>,
     len: u64,
     target: &NameTarget<'s, '_>,
     one: bool,
 ) -> JsResult<Option<Found>> {
+    if let NameTarget::Key(_, key) = target
+        && let Some(first) = cx.find_key(list, 0, *key)
+    {
+        let next = match first {
+            Some(at) if !one => cx.find_key(list, at + 2, *key),
+            _ => Some(None),
+        };
+        if let Some(next) = next {
+            let more = next.is_some();
+            return Ok(Some(Found { first, more }));
+        }
+    }
     let mut found = Found {
         first: None,
         more: false,
@@ -554,7 +657,7 @@ fn copy_array<'s>(
 }
 
 /// [`copy_array`] of a list with no hole, so no JS runs; `None` when there is one.
-fn copy_dense<'s>(
+pub(super) fn copy_dense<'s>(
     cx: &mut Cx<'s>,
     list: Local<'s, JsArray>,
     len: u64,
@@ -598,17 +701,32 @@ fn env_of<'s>(cx: &mut Cx<'s>, args: &Args<'s>) -> JsResult<Local<'s, JsArray>> 
         .ok_or_else(|| cx.throw_type_error("ep9_rt: broken Headers method env"))
 }
 
-/// Brand-checks `this` via `env[ENV_GET_STATE]` (called with `this` as receiver, 0 args) and
-/// returns its `#s` state array; throws node's `ERR_INVALID_THIS` ("Illegal invocation") on any
-/// other receiver.
+/// The private name in the item `i` of `env` (another value finds no state).
+fn name_of<'s>(cx: &mut Cx<'s>, env: Local<'s, JsArray>, i: u64) -> JsResult<Local<'s, JsKey>> {
+    let name = slot(cx, env, i)?;
+    match name.as_symbol() {
+        Some(name) => Ok(name.into()),
+        None => Err(cx.throw_type_error("ep9_rt: broken Headers method env")),
+    }
+}
+
+/// The table of `env`.
+fn names_of<'s>(cx: &mut Cx<'s>, env: Local<'s, JsArray>) -> JsResult<Names<'s>> {
+    match Names::of(slot(cx, env, ENV_NAMES)?) {
+        Some(names) => Ok(names),
+        None => Err(cx.throw_type_error("ep9_rt: broken Headers method env")),
+    }
+}
+
+/// The `#s` array of the Headers `this`; throws node's `ERR_INVALID_THIS` ("Illegal invocation") for
+/// any other receiver.
 fn headers_state<'s>(
     cx: &mut Cx<'s>,
     env: Local<'s, JsArray>,
     this: Local<'s>,
 ) -> JsResult<Local<'s, JsArray>> {
-    let get_state = cx.get_index(env, ENV_GET_STATE)?;
-    let state = cx.call(get_state, this, &[])?;
-    if let Some(s) = state.as_array() {
+    let name = name_of(cx, env, ENV_HEADERS)?;
+    if let Some(s) = cx.private_get(this, name).and_then(|s| s.as_array()) {
         return Ok(s);
     }
     let bad_this = cx.get_index(env, ENV_BAD_THIS)?;
@@ -661,17 +779,17 @@ impl<'s> HeadersState<'s> {
     ) -> JsResult<()> {
         let mut flags = self.flags;
         if let Some(list) = list {
-            cx.create_data_property_index_or_throw(self.s, STATE_LIST, list)?;
+            put_slot(cx, self.s, STATE_LIST, list)?;
             flags &= !FLAG_SHARED;
         }
         if empty {
             flags |= FLAG_HAS_EMPTY;
         }
         if self.sorted {
-            cx.create_data_property_index_or_throw(self.s, STATE_SORTED, Local::null())?;
+            put_slot(cx, self.s, STATE_SORTED, Local::null())?;
         }
         let flags = Local::number(f64::from(bump_gen(flags)));
-        cx.create_data_property_index_or_throw(self.s, STATE_FLAGS, flags)
+        put_slot(cx, self.s, STATE_FLAGS, flags)
     }
 
     /// Adds the pair (`name`, `value`) at the end. False (nothing changed) when a shared list has
@@ -710,7 +828,7 @@ impl<'s> HeadersState<'s> {
             None
         };
         let to = list.unwrap_or(self.list);
-        cx.create_data_property_index_or_throw(to, at + 1, value)?;
+        put_slot(cx, to, at + 1, value)?;
         self.commit(cx, list, cx.string_len(value) == 0)?;
         Ok(true)
     }
@@ -764,7 +882,7 @@ fn host_headers_append<'s>(
     let s = headers_state(cx, env, this)?;
     if args.len() >= 2
         && let (Some(name_in), Some(val_in)) = (args.get(0).as_string(), args.get(1).as_string())
-        && let Normal::Text(name) = normal_name(cx, name_in)?
+        && let Normal::Text(name) = names_of(cx, env)?.normal(cx, name_in)?
         && let Normal::Text(value) = normal_value(cx, val_in)?
         && let Some(state) = read_state(cx, s)
         && state.append(cx, name, value)?
@@ -797,7 +915,8 @@ fn host_headers_delete<'s>(
         && let Some(name_in) = args.get(0).as_string()
     {
         let mut buf = [0u8; 64];
-        if let Some(target) = normal_name_target(cx, name_in, &mut buf)?
+        let names = names_of(cx, env)?;
+        if let Some(target) = normal_name_target(cx, &names, name_in, &mut buf)?
             && let Some(state) = read_state(cx, s)
             && let Some(found) = find_name(cx, state.list, state.len, &target, true)?
             && match found.first {
@@ -829,7 +948,8 @@ fn host_headers_get<'s>(
         && let Some(name_in) = args.get(0).as_string()
     {
         let mut buf = [0u8; 64];
-        if let Some(target) = normal_name_target(cx, name_in, &mut buf)?
+        let names = names_of(cx, env)?;
+        if let Some(target) = normal_name_target(cx, &names, name_in, &mut buf)?
             && let Some(state) = read_state(cx, s)
             && let Some(found) = find_name(cx, state.list, state.len, &target, false)?
             && !found.more
@@ -861,7 +981,8 @@ fn host_headers_has<'s>(
         && let Some(name_in) = args.get(0).as_string()
     {
         let mut buf = [0u8; 64];
-        if let Some(target) = normal_name_target(cx, name_in, &mut buf)?
+        let names = names_of(cx, env)?;
+        if let Some(target) = normal_name_target(cx, &names, name_in, &mut buf)?
             && let Some(state) = read_state(cx, s)
             && let Some(found) = find_name(cx, state.list, state.len, &target, true)?
         {
@@ -889,7 +1010,8 @@ fn host_headers_set<'s>(
         && let (Some(name_in), Some(val_in)) = (args.get(0).as_string(), args.get(1).as_string())
     {
         let mut buf = [0u8; 64];
-        if let Some(target) = normal_name_target(cx, name_in, &mut buf)?
+        let names = names_of(cx, env)?;
+        if let Some(target) = normal_name_target(cx, &names, name_in, &mut buf)?
             && let Normal::Text(value) = normal_value(cx, val_in)?
             && let Some(state) = read_state(cx, s)
             && let Some(found) = find_name(cx, state.list, state.len, &target, false)?
@@ -943,34 +1065,172 @@ fn host_headers_for_each<'s>(
     )
 }
 
-/// `n.headersMethods(env)`: builds `{ append, delete, get, has, set, forEach }` as
-/// non-constructor builtin closures sharing `env` in their closure data.
+/// The kinds of a Headers Iterator, the item 1 of its `#s`.
+const KIND_KEYS: i32 = 0;
+const KIND_VALUES: i32 = 1;
+const KIND_ENTRIES: i32 = 2;
+
+/// A new Headers Iterator (undici `createIterator`) over the Headers `this`: `#s` is
+/// `[the state of the Headers, kind, index]`.
+fn new_iterator<'s>(
+    cx: &mut Cx<'s>,
+    this: Local<'s>,
+    args: &Args<'s>,
+    kind: i32,
+) -> JsResult<Local<'s>> {
+    let env = env_of(cx, args)?;
+    let s = headers_state(cx, env, this)?;
+    let like = slot(cx, env, ENV_ITERATOR_LIKE)?;
+    let state = cx.new_record(&[s.into(), Local::int32(kind), Local::int32(0)]);
+    let Some(like) = like.as_object() else {
+        return Err(cx.throw_type_error("ep9_rt: broken Headers method env"));
+    };
+    match cx.new_object_like(like, state) {
+        Some(it) => Ok(it.into()),
+        None => Err(cx.throw_type_error("ep9_rt: broken Headers method env")),
+    }
+}
+
+/// `Headers.prototype.keys()`.
+fn host_headers_keys<'s>(
+    cx: &mut Cx<'s>,
+    this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    new_iterator(cx, this, &args, KIND_KEYS)
+}
+
+/// `Headers.prototype.values()`.
+fn host_headers_values<'s>(
+    cx: &mut Cx<'s>,
+    this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    new_iterator(cx, this, &args, KIND_VALUES)
+}
+
+/// `Headers.prototype.entries()`.
+fn host_headers_entries<'s>(
+    cx: &mut Cx<'s>,
+    this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    new_iterator(cx, this, &args, KIND_ENTRIES)
+}
+
+/// The sorted view of the Headers state `s`: the kept one, or a new one that is kept from now on.
+/// `env[ENV_SORT]` is `sortAndCombine` of the lib, for the lists that [`sorted_list`] does not take.
+fn sorted_view<'s>(
+    cx: &mut Cx<'s>,
+    env: Local<'s, JsArray>,
+    s: Local<'s, JsArray>,
+) -> JsResult<Local<'s>> {
+    let [list, sorted] = slots(cx, s, STATE_LIST)?;
+    if !sorted.is_null() {
+        return Ok(sorted);
+    }
+    if let Some(list) = list.as_array()
+        && let Some(sorted) = sorted_list(cx, list)?
+    {
+        put_slot(cx, s, STATE_SORTED, sorted)?;
+        return Ok(sorted.into());
+    }
+    let sort = cx.get_index(env, ENV_SORT)?;
+    cx.call(sort, Local::undefined(), &[s.into()])
+}
+
+/// `next()` of a Headers Iterator. Each call reads the sorted view again, so a change of the list
+/// shows at the next step.
+fn host_iterator_next<'s>(
+    cx: &mut Cx<'s>,
+    this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let env = env_of(cx, &args)?;
+    let name = name_of(cx, env, ENV_ITERATOR)?;
+    let Some(it) = cx.private_get(this, name).and_then(|it| it.as_array()) else {
+        return Err(cx.throw_type_error(
+            "'next' called on an object that does not implement interface Headers Iterator.",
+        ));
+    };
+    let [target, kind, index] = slots(cx, it, 0)?;
+    let Some(target) = target.as_array() else {
+        return Err(cx.throw_type_error("ep9_rt: broken Headers Iterator state"));
+    };
+    let pairs = sorted_view(cx, env, target)?;
+    let index = index.as_number().unwrap_or_default() as u64;
+    if index >= cx.array_length(pairs).unwrap_or(0) {
+        return Ok(cx.create_iterator_result(Local::undefined(), true).into());
+    }
+    let next = Local::number((index + 2) as f64);
+    put_slot(cx, it, 2, next)?;
+    let pair: [Local<'s>; 2] = slots(cx, pairs, index)?;
+    let value = match kind.as_int32() {
+        Some(KIND_KEYS) => pair[0],
+        Some(KIND_VALUES) => pair[1],
+        _ => cx.new_record(&pair).into(),
+    };
+    Ok(cx.create_iterator_result(value, false).into())
+}
+
+/// `n.headersMethods(parts)`: builds `{ append, delete, get, has, set, forEach, keys, values,
+/// entries, next }` as non-constructor builtin closures. `parts` is an instance of Headers, one of the
+/// Headers Iterator, then the 8 functions of the items `ENV_SLOW_APPEND` to `ENV_SORT`.
 pub(super) fn host_headers_methods<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let Some(env) = args.get(0).as_array() else {
-        return Err(cx.throw_type_error("ep9_rt: n.headersMethods needs an array"));
-    };
-    if cx.array_length(env) != Some(ENV_LEN) {
-        return Err(cx.throw_type_error("ep9_rt: n.headersMethods needs 8 functions"));
-    }
-    for i in 0..ENV_LEN {
-        let f = cx.get_index(env, i)?;
-        if !cx.is_callable(f) {
-            return Err(cx.throw_type_error("ep9_rt: n.headersMethods needs 8 functions"));
+    let mut env = [Local::undefined(); ENV_LEN];
+    let mut len = 0;
+    if let Some(parts) = args.get(0).as_array()
+        && cx.array_length(parts) == Some(ENV_NAMES - 1)
+    {
+        let mut put = |v: Local<'s>| {
+            if let Some(slot) = env.get_mut(len) {
+                *slot = v;
+                len += 1;
+            }
+        };
+        let [headers, iterator]: [Local<'s>; 2] = slots(cx, parts, 0)?;
+        if let (Some(headers), Some(iterator)) = (headers.as_object(), iterator.as_object())
+            && let (Some(a), Some(b)) = (cx.private_name(headers), cx.private_name(iterator))
+        {
+            put(a.value());
+            put(b.value());
+            if let Some(proto) = cx.get_prototype_of(iterator)?.as_object() {
+                put(cx.new_private_object(proto, b, Local::null()).into());
+            }
+        }
+        for i in 2..ENV_NAMES - 1 {
+            let f = cx.get_index(parts, i)?;
+            if cx.is_callable(f) {
+                put(f);
+            }
         }
     }
+    let Some([names]) = env.get_mut(len..) else {
+        return Err(cx.throw_type_error("ep9_rt: n.headersMethods needs 2 objects and 8 functions"));
+    };
+    *names = Names::make(cx);
+    let env = cx.new_record(&env);
     let out = cx.new_object();
-    let specs: [(&str, u32, HostFn); 6] = [
+    let specs: [(&str, u32, HostFn); 10] = [
         ("append", 2, host_headers_append),
         ("delete", 1, host_headers_delete),
         ("get", 1, host_headers_get),
         ("has", 1, host_headers_has),
         ("set", 2, host_headers_set),
         ("forEach", 1, host_headers_for_each),
+        ("keys", 0, host_headers_keys),
+        ("values", 0, host_headers_values),
+        ("entries", 0, host_headers_entries),
+        ("next", 0, host_iterator_next),
     ];
     for (name, len, f) in specs {
         let method = cx.new_builtin_closure(f, name, len, env);

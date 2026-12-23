@@ -17,6 +17,8 @@
 //!  n.wideAt                                 headers.rs (the ByteString step of a string)
 //!  n.headersMethods, n.copyList             headers.rs (builtin Headers.prototype methods with
 //!                                           direct index scans and CoW detach; dense list copy)
+//!  n.fetchClasses, n.record                 class.rs (the constructors of Headers and Response, and
+//!                                           the other objects that Rust makes)
 //!  n.wellFormed                             headers.rs (the USVString step of a string)
 //!  n.headerRecord, n.sortedList             list.rs (a header list from a plain record, and the
 //!                                           sort-and-combine view of a list)
@@ -34,14 +36,16 @@
 //! Every read of `K.mods` checks its value: a broken entry is a `TypeError` (H40 rule 9).
 
 mod body;
+mod class;
 mod headers;
 mod list;
 mod request;
 #[cfg(test)]
 mod tests;
 
-use ep9_vm::{Args, Cx, HostFn, JsObject, JsResult, Local, PropertyDescriptor};
+use ep9_vm::{Args, Cx, HostFn, JsArray, JsObject, JsResult, Local, PropertyDescriptor};
 
+pub(crate) use self::class::{ServeParts, request_state, serve_parts, take_response};
 pub(super) use self::headers::well_formed;
 pub(crate) use self::list::ListBuilder;
 use crate::keep;
@@ -51,7 +55,7 @@ use crate::node::{global_value, object_of, run_lib, set_lazy};
 pub(crate) const RECORD: &str = "ep9:fetch";
 
 /// The host functions of `lib/fetch.js`: name, `length`, function.
-const TABLE: [(&str, u32, HostFn); 15] = [
+const TABLE: [(&str, u32, HostFn); 17] = [
     ("headerName", 1, headers::host_header_name),
     ("headerValue", 1, headers::host_header_value),
     ("wideAt", 1, headers::host_wide_at),
@@ -59,6 +63,8 @@ const TABLE: [(&str, u32, HostFn); 15] = [
     ("wellFormed", 1, headers::host_well_formed),
     ("headersMethods", 1, headers::host_headers_methods),
     ("copyList", 1, headers::host_copy_list),
+    ("fetchClasses", 1, class::host_fetch_classes),
+    ("record", 0, class::host_record),
     ("headerRecord", 2, list::host_header_record),
     ("sortedList", 1, list::host_sorted_list),
     ("requestUrl", 2, request::host_request_url),
@@ -68,6 +74,49 @@ const TABLE: [(&str, u32, HostFn); 15] = [
     ("encode", 1, super::encoding::host_encode),
     ("requestHeaders", 1, crate::serve::host_request_headers),
 ];
+
+/// The `N` items of the Array `a` from index `from` on: a state, or another Array that only the lib and
+/// Rust write. It has no hole, so no JS runs. A `TypeError` when `a` is no Array.
+pub(crate) fn slots<'s, const N: usize>(
+    cx: &mut Cx<'s>,
+    a: impl Into<Local<'s>>,
+    from: u64,
+) -> JsResult<[Local<'s>; N]> {
+    let a = a.into();
+    let mut out = [Local::undefined(); N];
+    if cx.dense_items(a, from, &mut out) == N {
+        return Ok(out);
+    }
+    let Some(a) = a.as_array() else {
+        return Err(cx.throw_type_error("ep9_rt: an internal record is not an array"));
+    };
+    for (i, slot) in (from..).zip(&mut out) {
+        *slot = cx.get_index(a, i)?;
+    }
+    Ok(out)
+}
+
+/// The item `i` of such an Array.
+pub(crate) fn slot<'s>(cx: &mut Cx<'s>, a: Local<'s, JsArray>, i: u64) -> JsResult<Local<'s>> {
+    match cx.dense_element(a, i) {
+        Some(v) => Ok(v),
+        None => cx.get_index(a, i),
+    }
+}
+
+/// Writes the item `i`, which such an Array has.
+pub(crate) fn put_slot<'s>(
+    cx: &mut Cx<'s>,
+    a: Local<'s, JsArray>,
+    i: u64,
+    v: impl Into<Local<'s>>,
+) -> JsResult<()> {
+    let v = v.into();
+    if cx.set_dense_item(a, i, v) {
+        return Ok(());
+    }
+    cx.create_data_property_index_or_throw(a, i, v)
+}
 
 /// Runs `lib/fetch.js` with its host functions and gives its record (`node/mod.rs` keeps it in
 /// `K.mods["ep9:fetch"]`).

@@ -288,6 +288,8 @@ pub(crate) struct Runtime {
     /// The microtask job queue, the rejected-promise list and the built-in closure infos
     /// (`jobs.rs`, P4-PROMISE): heap records behind a root source.
     pub jobs: crate::jobs::JobState,
+    /// The FunctionInfos of the host constructors (`Cx::new_builtin_constructor`, `abi/host_forms.rs`).
+    pub(crate) host_classes: crate::abi::host_forms::HostClasses,
     /// A number that no other runtime of the process gets ([`NEXT_ID`]): the key of the
     /// isolate's module hosts (`module::host_key`). An address can come again after a drop;
     /// this number does not.
@@ -394,6 +396,7 @@ impl Runtime {
         let rt = Box::new(Runtime {
             // The fields that register a heap source come before `heap` moves in.
             jobs: crate::jobs::JobState::new(&heap),
+            host_classes: crate::abi::host_forms::HostClasses::default(),
             stub_cache: crate::stub_cache::StubCache::new(&heap),
             shape_cache: crate::shape_cache::ShapeCache::new(&heap),
             for_in_cache: crate::property::ForInCache::new(&heap),
