@@ -8,7 +8,7 @@
 //!
 //! | Rule | Text |
 //! |---|---|
-//! | H1 | Only in a loop with no `Step`, no `StepBranch` and no `CallAny`: nothing in it changes a class that a check reads, but the slow arm of a store ([`crate::ir::Op::writes`]). A [`Op::CheckArray`] and a [`Op::CheckShape`] still hold after that arm (rule R5 of `build/memo.rs`) |
+//! | H1 | Only in a loop with no `Step`, no `StepBranch` and no `CallAny`. A node moves if each node of the loop that writes memory keeps it ([`Graph::keeps`]) |
 //! | H2 | Only a node whose inputs are made outside the loop, and only one that runs in every round: its block dominates each back edge. Else a round that never ran the check would leave. A loop with no round can leave for a check of its body; that costs one exit |
 //! | H3 | The state of a moved check is the state at the entry of the loop (rule V8): [`Graph::entry_from`]. A loop whose header has no entry state moves nothing |
 //! | H4 | The guard keeps its source and its slot, so an exit counts at the site it came from |
@@ -17,21 +17,28 @@
 //! | H7 | Loads of fields, of the length and of context slots, and arithmetic move by the same rules, but for H3 if they are no guard. A compare stays next to its `Branch`. A constant moves only with a node that reads it |
 //! | H8 | Inner loops first: what is in the pre-header of an inner loop can then leave the outer loop too |
 //! | H9 | Two checks of one array in a pre-header are one check: it takes the kinds of both, and it is `writable` if one of them is. An element op tests the cell itself |
+//! | H10 | At most [`MOST`] nodes move in one function, the first ones of this walk. A value that moved can live over the whole loop, and a function that needs more than [`MAX_SPILLS`](crate::regalloc::MAX_SPILLS) native slots has no code |
+
+use std::collections::BTreeSet;
 
 use crate::ir::analysis::{Analysis, BitSet, Loop};
-use crate::ir::{BlockId, FrameId, Graph, Mem, NodeId, Op, Repr, Stores};
+use crate::ir::{BlockId, FrameId, Graph, NodeId, Op, Repr, Stores};
 use crate::pass::forms::Subst;
 use crate::request::Refusal;
+
+/// The most nodes that move (rule H10): with them half of the native slots is left for the rest.
+pub const MOST: usize = 128;
 
 /// Moves the checks.
 pub fn run(g: &mut Graph) -> Result<(), Refusal> {
     let a = Analysis::new(g);
+    let mut moved = BTreeSet::new();
     let mut loops: Vec<&Loop> = a.loops.iter().collect();
     // Rule H8. The order of two loops of one depth is that of their headers.
     loops.sort_by_key(|l| core::cmp::Reverse(l.depth));
     for l in loops {
         if let Some(pre) = l.preheader {
-            Hoist::new(g, l, pre).run(&a);
+            Hoist::new(g, l, pre, &mut moved).run(&a);
         }
     }
     Ok(())
@@ -47,10 +54,17 @@ struct Hoist<'a> {
     /// The state of the moved checks, when there is one.
     state: Option<FrameId>,
     subst: Subst,
+    /// The nodes that moved, out of this loop or out of one in it.
+    moved: &'a mut BTreeSet<NodeId>,
 }
 
 impl<'a> Hoist<'a> {
-    fn new(g: &'a mut Graph, l: &'a Loop, pre: BlockId) -> Hoist<'a> {
+    fn new(
+        g: &'a mut Graph,
+        l: &'a Loop,
+        pre: BlockId,
+        moved: &'a mut BTreeSet<NodeId>,
+    ) -> Hoist<'a> {
         let mut inside = BitSet::new(g.blocks.len());
         for b in &l.blocks {
             inside.insert(b.index());
@@ -63,6 +77,7 @@ impl<'a> Hoist<'a> {
             inside,
             state: None,
             subst,
+            moved,
         }
     }
 
@@ -79,7 +94,7 @@ impl<'a> Hoist<'a> {
         if ops().any(runs_js) {
             return;
         }
-        let writes = ops().fold(Mem::NONE, |w, op| w.union(op.writes()));
+        let writers = g.writers(nodes.iter().copied());
         // Rule H6.
         let numbers = nodes.iter().map(|&n| g.node(n)).all(|n| {
             !matches!(n.op, Op::StoreElement { .. })
@@ -98,13 +113,18 @@ impl<'a> Hoist<'a> {
                 let v = self.subst.get(self.g.node(n).ins[i]);
                 self.g.node_mut(n).ins[i] = v;
             }
-            if !always || !self.may_move(n, writes, numbers) {
+            if !always || !self.may_move(n, &writers, numbers) {
                 continue;
             }
             if let Some(same) = self.same_in_pre(n) {
                 self.subst.set(n, same);
                 continue;
             }
+            // Rule H10.
+            if self.moved.len() >= MOST && !self.moved.contains(&n) {
+                continue;
+            }
+            self.moved.insert(n);
             for i in 0..self.g.node(n).ins.len() {
                 let v = self.g.node(n).ins[i];
                 if self.is_inside(v) {
@@ -132,7 +152,7 @@ impl<'a> Hoist<'a> {
     }
 
     /// Rules H1, H2, H6 and H7, but for the place in the loop.
-    fn may_move(&self, n: NodeId, writes: Mem, numbers: bool) -> bool {
+    fn may_move(&self, n: NodeId, writers: &[NodeId], numbers: bool) -> bool {
         let node = self.g.node(n);
         let kept = match node.op {
             Op::CheckInt32
@@ -150,13 +170,23 @@ impl<'a> Hoist<'a> {
             | Op::BoxBool
             | Op::UnitConst(_)
             | Op::FrameWord(_)
+            | Op::Realm(_)
+            | Op::CheckString
+            | Op::CheckTag(_)
+            | Op::StringLength
+            | Op::CheckShapes(_)
+            | Op::CheckValid { .. }
+            | Op::CheckShape { .. }
+            | Op::CheckArray { .. }
+            | Op::LoadCases(_)
             | Op::LoadField { .. }
             | Op::LoadSlotsField { .. }
             | Op::ArrayLength
             | Op::LoadElement { .. }
-            | Op::LoadContextSlot { .. } => node.op.reads().disjoint(writes),
-            // The only writes in the loop are those of a store.
-            Op::CheckShape { .. } | Op::CheckArray { .. } => true,
+            | Op::LoadContextSlot { .. } => {
+                let object = node.ins.first().copied();
+                writers.iter().all(|&w| self.g.keeps(w, node.op, object))
+            }
             Op::DoubleElements => numbers,
             _ => false,
         };
@@ -174,13 +204,11 @@ impl<'a> Hoist<'a> {
     fn same_in_pre(&mut self, n: NodeId) -> Option<NodeId> {
         let node = self.g.node(n);
         let (op, ins, form) = (node.op, node.ins.clone(), node.repr);
-        let check = matches!(op, Op::CheckArray { .. } | Op::CheckShape { .. });
         for &m in self.g.block(self.pre).nodes.iter().rev() {
             let have = self.g.node(m);
-            let store = matches!(have.op, Op::StoreElement { .. });
             // A value from above a call has no home in the loop (rule V5).
-            let changed = !have.op.writes().disjoint(op.reads()) && !(check && store);
-            if changed || have.op.is_js_call() {
+            let object = ins.first().copied();
+            if !self.g.keeps(m, op, object) || have.op.is_js_call() {
                 return None;
             }
             if have.ins != ins || have.repr != form {

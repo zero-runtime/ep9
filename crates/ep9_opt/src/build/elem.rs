@@ -20,7 +20,7 @@ use ep9_facts::{ElementsKind, ElementsKindSet, IcState, KeySet, KeyedFacts, Keye
 use super::memo::Memo;
 use super::num::never;
 use super::{Builder, Done};
-use crate::ir::{Guard, NodeId, Op, Repr, Stores, Ty};
+use crate::ir::{Graph, Guard, NodeId, Op, Repr, Stores, Ty};
 use crate::request::Refusal;
 
 const VALUES: [ElementsKind; 4] = [
@@ -46,10 +46,10 @@ pub fn kinds_of(stores: Stores) -> ElementsKindSet {
 }
 
 /// The check of the array `v` that holds here (rule M5).
-pub(super) fn checked_array(memo: &Memo, v: NodeId, writable: bool) -> Option<NodeId> {
+pub(super) fn checked_array(g: &Graph, memo: &Memo, v: NodeId, writable: bool) -> Option<NodeId> {
     let find = |stores: Stores, writable: bool| {
         let kinds = kinds_of(stores);
-        memo.find(Op::CheckArray { kinds, writable }, &[v])
+        memo.find(g, Op::CheckArray { kinds, writable }, &[v])
     };
     let all = [Stores::Values, Stores::Doubles, Stores::Both];
     let store = all.into_iter().find_map(|s| find(s, true));
@@ -68,7 +68,7 @@ impl Builder<'_> {
         writable: bool,
         guard: Guard,
     ) -> Result<NodeId, Refusal> {
-        if let Some(a) = checked_array(&self.memo, v, writable) {
+        if let Some(a) = checked_array(&self.g, &self.memo, v, writable) {
             return Ok(a);
         }
         let kinds = kinds_of(stores);
@@ -137,8 +137,8 @@ pub fn build(b: &mut Builder<'_>) -> Result<Done, Refusal> {
     let (block, bc) = (b.block, b.bc());
     let op = Op::StoreElement { stores };
     let ins = [array, index, value];
-    b.g.push_guard(block, bc, op, &ins, state, guard);
-    b.memo.store(op);
+    let n = b.g.push_guard(block, bc, op, &ins, state, guard);
+    b.memo.store(&b.g, n);
     // The instruction leaves no value in the accumulator.
     b.env.acc = None;
     Ok(Done::Typed)

@@ -39,3 +39,5 @@ fcmp d5, #0.0
 fcvtzs x0, d1
 fcvtzs x16, d31
 sxtw x0, w1
+ldr x0, #0
+ldr x17, #0

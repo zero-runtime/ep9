@@ -8,7 +8,9 @@
 //!              polls, slow arms of stores, full tests      this file, memory.rs
 //!              step results that are 0                     seams.rs (leave, throw)
 //!              the full native stack                       seams.rs
-//!           exit stubs in guard order, the shared exit     exit.rs
+//!           exit stubs in guard order, those of the added
+//!           fields, the shared exit                        exit.rs
+//!           aarch64: the addresses of the live cells       Mach::finish
 //!  deopt    1 record for each stub                         deopt_meta.rs
 //! ```
 //!
@@ -19,15 +21,17 @@
 //! | W3 | A compare or a test whose one use is the `Branch` of its block, with only constants between and no move before the `Branch`, makes no boolean: it is a compare and branch. Its `out` in the allocation is then not written |
 //! | W4 | `Branch` and `StepBranch` fall through to a successor that is the next block; `Jump` to the next block is no code |
 //! | W5 | `TestControls::fail_guard = k`: guard k jumps to its stub with no test. `poison`: before a safepoint a bad Value goes to each frame slot that is not in the state and that the code does not rely on later (`lower/poison.rs`); after it, to each register that has no value |
-//! | W6 | Text has no address: the relocations are `Local`, `Runtime` and `IcCell` |
+//! | W6 | Text has no address: the relocations are `Local`, `Runtime`, `IcCell` and `HeapConst` |
 //! | W7 | The code of a `CheckShape`, a `CheckArray` and the element ops follows the meaning in `ir::eval` and the layout facts. A bound test is one unsigned compare ([`Mach::br_index`]) |
 //! | W8 | The stores of one safepoint are parallel, like moves (rule K7): a store must not write a slot that a later one still reads as a [`Loc::Home`]. [`moves::order`] orders them, and breaks a cycle (two locals that change places) with one more native slot. An exit record has no order: its reader reads every value before it writes one |
+//! | W9 | The accumulator of a slow arm is read below the stores of rule W1. If its only place is the slot of a register that gets another value there, it goes to a native slot first |
 
 pub mod deopt_meta;
 pub mod exit;
 mod memory;
 pub mod moves;
 mod poison;
+mod prop;
 pub mod seams;
 
 use ep9_bytecode::Register;
@@ -77,7 +81,7 @@ enum Cold {
         n: NodeId,
         back: Label,
     },
-    /// An arm of an element op.
+    /// An arm of a load or a store.
     Memory { label: Label, arm: Arm },
 }
 
@@ -92,6 +96,8 @@ struct Lower<'a, M> {
     seams: Seams<'a>,
     blocks: Vec<Label>,
     sites: Vec<ExitSite>,
+    /// The added fields whose slow arm can go on in T0, with the labels of their stubs.
+    lost: Vec<ExitSite>,
     /// The label of the stub of each guard.
     exits: Vec<Option<Label>>,
     /// How often each value is read, by nodes and by states.
@@ -101,6 +107,8 @@ struct Lower<'a, M> {
     /// The slow arm of each store that has one, with the way back.
     slow: Vec<Option<Label>>,
     cold: Vec<Cold>,
+    /// The native slot of [`acc_slot`].
+    old_acc: Place,
 }
 
 impl<'a, M: Mach> Lower<'a, M> {
@@ -125,7 +133,8 @@ impl<'a, M: Mach> Lower<'a, M> {
         }
         let blocks = g.block_ids().map(|_| m.new_label()).collect();
         let text = m.new_label();
-        let extra = u32::from(extra_slot(g, passed, alloc));
+        let cycles = u32::from(extra_slot(g, passed, alloc));
+        let extra = cycles + u32::from(acc_slot(g, passed, alloc));
         let mut this = Lower {
             m,
             req,
@@ -137,6 +146,7 @@ impl<'a, M: Mach> Lower<'a, M> {
             seams: Seams::new(req, machine, alloc.spills + extra),
             blocks,
             sites,
+            lost: Vec::new(),
             exits,
             reads,
             free: if req.tests.poison {
@@ -146,6 +156,7 @@ impl<'a, M: Mach> Lower<'a, M> {
             },
             slow: vec![None; g.nodes.len()],
             cold: Vec::new(),
+            old_acc: Place::Spill(alloc.spills + cycles),
         };
         this.m.bind(text)?;
         let data = g
@@ -171,13 +182,14 @@ impl<'a, M: Mach> Lower<'a, M> {
             alloc,
             machine,
             &this.sites,
+            &this.lost,
             text,
         )?;
         Ok(Product {
             deopt: deopt_meta::write(&records)?,
             unwind: this.seams.rows,
             osr: Vec::new(),
-            exits: records.len() as u32,
+            exits: this.sites.len() as u32,
             spills: alloc.spills + extra,
             stats: Default::default(),
             desc: this.m.finish()?,
@@ -567,6 +579,10 @@ impl<'a, M: Mach> Lower<'a, M> {
                 let dst = self.out(n)?;
                 self.m.load64(dst, Place::Frame(from))?;
             }
+            Op::Realm(cell) => {
+                let dst = self.out(n)?;
+                self.realm(dst, cell)?;
+            }
             Op::UnitConst(i) => {
                 let dst = self.out(n)?;
                 let consts = self.l.function.consts;
@@ -603,6 +619,14 @@ impl<'a, M: Mach> Lower<'a, M> {
             }
             Op::CheckShape { .. } => self.check_shape(n)?,
             Op::CheckArray { .. } => self.check_array(n)?,
+            Op::CheckShapes(ids) => self.check_shapes(n, ids)?,
+            Op::CheckValid { cell, holder } => self.check_valid(n, cell, holder)?,
+            Op::CheckString => self.check_string(n)?,
+            Op::CheckTag(number) => {
+                let (dst, a, exit) = (self.out(n)?, self.gp(n, 0)?, self.exit(n)?);
+                self.m.br_number(a, !number, exit)?;
+                self.m.mov(dst, a)?;
+            }
 
             Op::Int32(o) => {
                 let exit = if o.proven() {
@@ -692,6 +716,16 @@ impl<'a, M: Mach> Lower<'a, M> {
             Op::LoadElement { .. } => self.load_element(n)?,
             Op::StoreElement { .. } => self.store_element(n)?,
             Op::LoadContextSlot { depth, index } => self.context_slot(n, depth, index)?,
+            Op::StringLength => {
+                let (dst, a) = (self.out(n)?, self.gp(n, 0)?);
+                self.m.load32(dst, near(a, self.l.object.string_length)?)?;
+            }
+            Op::LoadCases(list) => self.load_cases(n, list)?,
+            Op::StoreField { at, barrier } => self.store_field(n, at, barrier)?,
+            Op::StoreCases { cases, barrier } => self.store_cases(n, cases, barrier)?,
+            Op::AddField {
+                from: _, to, at, ..
+            } => self.add_field(n, to, at)?,
 
             Op::Step { entry, .. } => {
                 self.step_call(n, entry)?;
@@ -855,6 +889,25 @@ fn extra_slot(g: &Graph, passed: &Passed, alloc: &Allocation) -> bool {
                 needs_slot(&ends)
             }
         })
+}
+
+/// The register whose slot has the accumulator of the store `n`, if the stores of its slow arm write another
+/// value there.
+fn acc_below(g: &Graph, passed: &Passed, alloc: &Allocation, n: NodeId) -> Option<Register> {
+    let state = g.frame_of(n).filter(|s| s.acc.is_some())?;
+    let from = alloc.nodes[n.index()].state.get(state.regs.len());
+    let Some(&Loc::Home(r)) = from else {
+        return None;
+    };
+    let mut written = passed.sync.unsynced(n).iter();
+    written.any(|w| w.0 == r).then_some(r)
+}
+
+/// True if some store needs one more native slot for that accumulator.
+fn acc_slot(g: &Graph, passed: &Passed, alloc: &Allocation) -> bool {
+    let store = |n: NodeId| g.node(n).op.is_effect() && g.node(n).op.safepoint() == Safepoint::Cold;
+    g.order()
+        .any(|n| store(n) && acc_below(g, passed, alloc, n).is_some())
 }
 
 /// The word at `offset` of the cell in `r`.

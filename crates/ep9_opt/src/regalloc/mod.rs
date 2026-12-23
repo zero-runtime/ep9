@@ -16,7 +16,7 @@
 //!
 //! ```text
 //!   hot path     before moves ; [safepoint: write unsynced(n) from `state`] ; the op: ins, temps -> out
-//!   cold block   (Poll, the slow arm of StoreElement)
+//!   cold block   (Poll, the slow arm of a store)
 //!                saves: register -> slot ; write unsynced(n) from `state` ; the table call ;
 //!                saves again: slot -> register ; back to the hot path
 //!   exit stub    unsynced(n) from `state` -> the exit record
@@ -117,6 +117,7 @@ pub const fn takes_const(op: &Op, i: usize) -> bool {
     match op {
         Op::Int32(_) | Op::CompareInt32(_) | Op::RefEqual => i == 1,
         Op::StoreElement { .. } => i == 2,
+        Op::StoreField { .. } | Op::StoreCases { .. } | Op::AddField { .. } => i == 1,
         _ => false,
     }
 }

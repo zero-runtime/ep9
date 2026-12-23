@@ -27,7 +27,7 @@ use crate::mach::{Fp, Gp, Mach, Place, RtArg, Src, Src64};
 use crate::regalloc::Loc;
 use crate::request::Refusal;
 
-use super::{Cold, Lower, NOT_BELOW, near};
+use super::{Cold, Lower, NOT_BELOW, acc_below, near};
 
 /// A cold part of an element op.
 #[derive(Clone, Copy, Debug)]
@@ -47,6 +47,8 @@ pub(super) enum Arm {
     Narrow { n: NodeId, to: Place, back: Label },
     /// The store runs in T0.
     Slow { n: NodeId, back: Label },
+    /// The store that adds a field runs in T0. Then the object must have the shape `to`.
+    Add { n: NodeId, to: u32, back: Label },
 }
 
 /// The kinds whose cells take any Value.
@@ -56,14 +58,14 @@ fn general() -> u32 {
 }
 
 impl<M: Mach> Lower<'_, M> {
-    fn temps(&self, n: NodeId) -> Result<(Gp, Gp), Refusal> {
+    pub(super) fn temps(&self, n: NodeId) -> Result<(Gp, Gp), Refusal> {
         match self.alloc(n).gp_temps[..] {
             [a, b] => Ok((a, b)),
             _ => Err(Refusal::Emit),
         }
     }
 
-    fn arm(&mut self, arm: Arm) -> Label {
+    pub(super) fn arm(&mut self, arm: Arm) -> Label {
         let label = self.m.new_label();
         self.cold.push(Cold::Memory { label, arm });
         label
@@ -457,21 +459,41 @@ impl<M: Mach> Lower<'_, M> {
                 self.m.store64(t, to)?;
                 self.m.jmp(back)?;
             }
-            Arm::Slow { n, back } => self.store_slow(n, back)?,
+            Arm::Slow { n, back } => {
+                self.store_slow(n)?;
+                self.restore(n)?;
+                self.m.jmp(back)?;
+            }
+            Arm::Add { n, to, back } => {
+                self.store_slow(n)?;
+                self.is_added(n, to)?;
+                self.restore(n)?;
+                self.m.jmp(back)?;
+            }
         }
         Ok(())
     }
 
     /// The slow arm: `step1` runs the store in T0, with the frame of before the store.
-    fn store_slow(&mut self, n: NodeId, back: Label) -> Result<(), Refusal> {
+    fn store_slow(&mut self, n: NodeId) -> Result<(), Refusal> {
         let g = self.g;
         let node = g.node(n);
         let acc = self.machine.acc;
         self.moves(&self.alloc(n).saves)?;
+        // Rule W9.
+        let below = acc_below(g, self.passed, self.alloc, n);
+        if let Some(r) = below {
+            let from = self.slot(r);
+            self.m.copy(self.old_acc, from)?;
+        }
         self.sync(n)?;
         let state = g.frame_of(n).ok_or(Refusal::Emit)?;
         let arg = match state.acc {
             None => RtArg::Imm(self.l.values.undefined),
+            Some(_) if below.is_some() => {
+                self.m.load64(acc, self.old_acc)?;
+                RtArg::Reg(acc)
+            }
             Some(v) => {
                 let from = self.alloc(n).state.get(state.regs.len());
                 self.boxed(acc, v, *from.ok_or(Refusal::Emit)?)?;
@@ -485,8 +507,7 @@ impl<M: Mach> Lower<'_, M> {
             label,
             off: node.bc,
         });
-        self.restore(n)?;
-        Ok(self.m.jmp(back)?)
+        Ok(())
     }
 
     /// `dst` = the Value of `v`, which is at `from`. Every register is saved: it may change them.

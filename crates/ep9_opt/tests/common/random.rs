@@ -61,14 +61,31 @@ pub const LOCALS: u32 = 12;
 pub const SITES: u32 = 4;
 pub const CONSTS: u32 = 5;
 
-/// How many random graphs a test takes: 300, or `EP9_OPT_SEEDS`.
-pub fn seeds() -> u64 {
-    std::env::var("EP9_OPT_SEEDS").map_or(300, |n| n.parse().expect("a number"))
+/// The random graphs of a test: `EP9_OPT_SEEDS` of them (300), from seed `EP9_OPT_SEED` (0).
+pub fn seeds() -> std::ops::Range<u64> {
+    let number = |name| std::env::var(name).map(|n| n.parse::<u64>().expect("a number"));
+    let first = number("EP9_OPT_SEED").unwrap_or(0);
+    first..first + number("EP9_OPT_SEEDS").unwrap_or(300)
 }
 
 /// The handler of the named load at feedback slot `s`: field `s` in the object.
 pub fn handler(s: u32) -> u64 {
-    V.int32((1 | (16 + 8 * s) << 3) as i32)
+    V.int32((1 | (16 + 8 * s) << 4) as i32)
+}
+
+/// The ShapeIds of the object `a3`, by the number of its fields above 8. Those of the arrays are the
+/// multiples of 128 above `0x3_0000`.
+pub const OBJECT_SHAPES: [u32; 3] = [0x3_0040, 0x3_00c0, 0x3_0140];
+/// The live cells: 2 validity cells, then an object with 8 fields.
+pub const VALID: [u32; 2] = [0, 1];
+pub const HOLDER: u32 = 2;
+
+/// Field `k` of the object: 4 are in it.
+pub fn place(k: u32) -> FieldAt {
+    match k.checked_sub(4) {
+        None => FieldAt::Inside(16 + 8 * k),
+        Some(k) => FieldAt::Outside(16 + 8 * k),
+    }
 }
 
 /// The elements kinds of the arrays.
@@ -129,7 +146,7 @@ pub enum Operand {
 /// A graph, and what T0 needs to run its stores.
 pub struct Plan {
     pub g: Graph,
-    /// By instruction: the array, the index and the value.
+    /// By instruction: the array, the index and the value; for a field the object, nothing, and the value.
     pub stores: BTreeMap<u32, [Operand; 3]>,
 }
 
@@ -171,6 +188,7 @@ pub fn graph(seed: u64, features: Features) -> Plan {
         env: [None; LOCALS as usize],
         open: Vec::new(),
         cells: Vec::new(),
+        shape: None,
         frozen: [false; LOCALS as usize],
         depth: 0,
         left: features.size,
@@ -188,9 +206,35 @@ pub fn graph(seed: u64, features: Features) -> Plan {
     make.ret();
     let mut g = make.m.g;
     g.settle();
+    no_barriers(&mut g, &mut make.rng);
     Plan {
         g,
         stores: make.stores,
+    }
+}
+
+/// Some stores of a value that is no cell know it.
+fn no_barriers(g: &mut Graph, rng: &mut Rng) {
+    let all: Vec<NodeId> = g.order().collect();
+    for n in all {
+        let new = match g.node(n).op {
+            Op::StoreField { at, .. } => Op::StoreField { at, barrier: false },
+            Op::StoreCases { cases, .. } => Op::StoreCases {
+                cases,
+                barrier: false,
+            },
+            _ => continue,
+        };
+        let v = g.node(g.node(n).ins[1]);
+        let cell = v.repr == Repr::Tagged && !v.ty.disjoint(Ty::CELL);
+        if cell || rng.chance(30) {
+            continue;
+        }
+        let node = g.node_mut(n);
+        node.op = new;
+        if !new.is_guard() {
+            node.frame = None;
+        }
     }
 }
 
@@ -206,6 +250,8 @@ struct Gen {
     /// An array with its `DoubleElements`, while no node could change the array, and if it may be
     /// written.
     cells: Vec<(NodeId, NodeId, bool)>,
+    /// The object below a check of its shape, while no node could change it, and the shape if it is one.
+    shape: Option<(NodeId, Option<usize>)>,
     /// The registers that the loops around this place do not write.
     frozen: [bool; LOCALS as usize],
     depth: u32,
@@ -358,7 +404,11 @@ impl Gen {
                 Some(v) => v,
                 None => return,
             },
-            83..=88 => self.memory(),
+            83..=84 => self.memory(),
+            85..=88 => match self.property() {
+                Some(v) => v,
+                None => return,
+            },
             _ if !self.effects => self.value(Repr::Int32),
             89..=96 => self.step(),
             _ if self.calls => self.call(),
@@ -491,19 +541,7 @@ impl Gen {
                 Operand::Slot(r(i as u32))
             }
         };
-        let form = self.rng.pick(&[Repr::Int32, Repr::Float64, Repr::Tagged]);
-        let all: Vec<usize> = (0..LOCALS as usize)
-            .filter(|&i| self.env[i].is_some_and(|v| self.m.g.node(v).repr == form))
-            .collect();
-        let (value, from) = if all.is_empty() || self.rng.chance(20) {
-            let c = self.constant(form);
-            (c, Operand::Value(self.m.g.const_value(c)?))
-        } else if form == Repr::Tagged && self.rng.chance(30) {
-            (self.params[3], Operand::Slot(a(3)))
-        } else {
-            let i = self.rng.pick(&all);
-            (self.env[i]?, Operand::Slot(r(i as u32)))
-        };
+        let (value, from) = self.stored()?;
         let mut ins = vec![array, index, value];
         ins.extend(cell);
         self.guard(Op::StoreElement { stores }, &ins);
@@ -514,20 +552,179 @@ impl Gen {
         None
     }
 
+    /// A value for a store, and where T0 finds it.
+    fn stored(&mut self) -> Option<(NodeId, Operand)> {
+        let form = self.rng.pick(&[Repr::Int32, Repr::Float64, Repr::Tagged]);
+        let all: Vec<usize> = (0..LOCALS as usize)
+            .filter(|&i| self.env[i].is_some_and(|v| self.m.g.node(v).repr == form))
+            .collect();
+        Some(if all.is_empty() || self.rng.chance(20) {
+            let c = self.constant(form);
+            (c, Operand::Value(self.m.g.const_value(c)?))
+        } else if form == Repr::Tagged && self.rng.chance(30) {
+            (self.params[3], Operand::Slot(a(3)))
+        } else {
+            let i = self.rng.pick(&all);
+            (self.env[i]?, Operand::Slot(r(i as u32)))
+        })
+    }
+
+    // ---- properties ----
+
+    fn ids(&mut self, shapes: &[usize]) -> IdSet {
+        let ids: Vec<u32> = shapes.iter().map(|&k| OBJECT_SHAPES[k]).collect();
+        self.m.g.add_ids(&ids)
+    }
+
+    /// The object `a3` below a check of its shape: one shape, or any of them.
+    fn object(&mut self, one: Option<usize>) -> NodeId {
+        if let Some((n, have)) = self.shape
+            && (one.is_none() || one == have)
+            && self.rng.chance(80)
+        {
+            return n;
+        }
+        let one = one.or_else(|| self.rng.chance(30).then_some(0));
+        let ids = match one {
+            Some(k) => self.ids(&[k]),
+            None => self.ids(&[0, 1, 2]),
+        };
+        let p = self.params[3];
+        let n = self.guard(Op::CheckShapes(ids), &[p]);
+        self.shape = Some((n, one));
+        n
+    }
+
+    fn cases(&mut self, store: bool) -> CaseList {
+        let mut shapes = vec![0, 1, 2];
+        if self.rng.chance(20) {
+            shapes.pop();
+        }
+        if self.rng.chance(50) {
+            shapes.reverse();
+        }
+        let mut cases = Vec::new();
+        while !shapes.is_empty() {
+            let count = 1 + self.rng.below(shapes.len());
+            let some: Vec<usize> = shapes.drain(..count).collect();
+            let ids = self.ids(&some);
+            let at = place(self.rng.below(8) as u32);
+            let cell = self.rng.pick(&VALID);
+            let get = match self.rng.below(4) {
+                0 if !store => Get::Holder {
+                    holder: HOLDER,
+                    cell,
+                    at,
+                },
+                1 if !store => Get::Missing { cell },
+                _ => Get::Own(at),
+            };
+            cases.push(Case { ids, get });
+        }
+        self.m.g.add_cases(cases)
+    }
+
+    fn property(&mut self) -> Option<NodeId> {
+        let at = place(self.rng.below(8) as u32);
+        match self.rng.below(if self.effects { 16 } else { 10 }) {
+            0 | 1 => {
+                let o = self.object(None);
+                Some(self.op(at.load(), &[o]))
+            }
+            2 => {
+                let cell = self.rng.pick(&VALID);
+                let holder = HOLDER;
+                let o = self.guard(Op::CheckValid { cell, holder }, &[]);
+                Some(self.op(at.load(), &[o]))
+            }
+            3 => {
+                let cell = self.rng.pick(&VALID);
+                self.guard(Op::CheckValid { cell, holder: cell }, &[]);
+                // Nothing may read the result.
+                self.open.pop();
+                None
+            }
+            4 => {
+                let x = self.params[0];
+                let s = self.guard(Op::CheckString, &[x]);
+                Some(self.op(Op::StringLength, &[s]))
+            }
+            5 => {
+                let x = self.value(Repr::Tagged);
+                let ty = self.m.g.node(x).ty;
+                let number = ty.is(Ty::NUMBER) || x == self.params[0];
+                let number = number != self.rng.chance(5);
+                Some(self.guard(Op::CheckTag(number), &[x]))
+            }
+            6 => {
+                let cell = self.rng.pick(&[RealmCell::Global, RealmCell::Lexical]);
+                let o = self.op(Op::Realm(cell), &[]);
+                let ids = self.ids(&[0, 1, 2]);
+                let o = self.guard(Op::CheckShapes(ids), &[o]);
+                Some(self.op(at.load(), &[o]))
+            }
+            7..=9 => {
+                let list = self.cases(false);
+                let o = self.params[3];
+                Some(self.guard(Op::LoadCases(list), &[o]))
+            }
+            10..=12 => {
+                let (value, from) = self.stored()?;
+                let o = self.object(None);
+                let f = self.state(None);
+                let op = Op::StoreField { at, barrier: true };
+                self.m.safe(op, &[o, value], f);
+                self.put(from)
+            }
+            13 => {
+                let (value, from) = self.stored()?;
+                let cases = self.cases(true);
+                let o = self.params[3];
+                let op = Op::StoreCases {
+                    cases,
+                    barrier: true,
+                };
+                self.guard(op, &[o, value]);
+                self.put(from)
+            }
+            _ => {
+                let (value, from) = self.stored()?;
+                let k = match self.shape {
+                    Some((_, Some(k))) if k < 2 => k,
+                    _ => self.rng.below(2),
+                };
+                let o = self.object(Some(k));
+                let f = self.state(None);
+                self.m.g.add_loose(&[OBJECT_SHAPES[k]]);
+                let op = Op::AddField {
+                    from: self.ids(&[k]),
+                    to: self.ids(&[k + 1]),
+                    at: place(8 + k as u32),
+                    next: self.m.bc + 2,
+                };
+                self.m.safe(op, &[o, value], f);
+                self.shape = Some((o, Some(k + 1)));
+                self.put(from)
+            }
+        }
+    }
+
+    fn put(&mut self, from: Operand) -> Option<NodeId> {
+        let bc = self.m.bc;
+        let from = [Operand::Slot(a(3)), Operand::Value(0), from];
+        self.stores.insert(bc, from);
+        None
+    }
+
     fn memory(&mut self) -> NodeId {
         if self.features.native && self.rng.chance(40) {
             return self.unit();
         }
         match self.rng.below(6) {
-            0 => {
-                let offset = 16 + 8 * self.rng.below(4) as u32;
-                let object = self.params[3];
-                self.op(Op::LoadField { offset }, &[object])
-            }
-            1 => {
-                let offset = 16 + 8 * self.rng.below(4) as u32;
-                let object = self.params[3];
-                self.op(Op::LoadSlotsField { offset }, &[object])
+            0 | 1 => {
+                let at = place(self.rng.below(8) as u32);
+                let object = self.object(None);
+                self.op(at.load(), &[object])
             }
             2 => {
                 let w = self.rng.pick(&[FrameWord::Callee, FrameWord::NewTarget]);
@@ -598,6 +795,7 @@ impl Gen {
         let n = self.m.safe(Op::Step { entry, writes }, &ins, f);
         self.open.push(n);
         self.cells.clear();
+        self.shape = None;
         for w in writes.iter() {
             let i = w.local_index().expect("a local") as usize;
             self.env[i] = None;
@@ -614,6 +812,7 @@ impl Gen {
         let f = self.state(None);
         let n = self.m.safe(Op::CallAny, &[], f);
         self.cells.clear();
+        self.shape = None;
         self.keep_homes();
         self.open.push(n);
         n
@@ -622,10 +821,22 @@ impl Gen {
     /// Only the values that a register has are there after a JS call.
     fn keep_homes(&mut self) {
         let g = &self.m.g;
+        // `Graph::js`, but an `IsTrue` is a value of its own: it is that of its input only while the input is
+        // a boolean, and the phi of a loop can get a wider type when its last input comes.
+        let js = |v: NodeId| {
+            let mut from = v;
+            while g.node(from).op.same_js_value() {
+                from = g.node(from).ins[0];
+            }
+            match g.node(from).op {
+                Op::IsTrue if g.const_value(v).is_none() => JsValue::Node(from),
+                _ => g.js(v),
+            }
+        };
         let all = self.env.iter().flatten().chain(&self.params);
-        let homes: Vec<JsValue> = all.map(|&v| g.js(v)).collect();
+        let homes: Vec<JsValue> = all.map(|&v| js(v)).collect();
         self.open
-            .retain(|&v| g.const_value(v).is_some() || homes.contains(&g.js(v)));
+            .retain(|&v| g.const_value(v).is_some() || homes.contains(&js(v)));
     }
 
     fn in_loop(&self) -> bool {
@@ -687,6 +898,7 @@ impl Gen {
         let entry = StepEntry::Step1;
         self.m.safe(Op::StepBranch { entry }, &ins, f);
         self.cells.clear();
+        self.shape = None;
         let (next, target) = (self.m.g.add_block(0), self.m.g.add_block(0));
         self.m.g.add_edge(self.m.b, next);
         self.m.g.add_edge(self.m.b, target);
@@ -697,9 +909,12 @@ impl Gen {
     fn arms(&mut self, yes: BlockId, no: BlockId) {
         self.depth += 1;
         let (env, open, cells) = (self.env, self.open.clone(), self.cells.clone());
+        let shape = self.shape;
+        let mut shapes = Vec::new();
         let mut ends = Vec::new();
         for b in [yes, no] {
             (self.env, self.open, self.cells) = (env, open.clone(), cells.clone());
+            self.shape = shape;
             self.m.bc += 4;
             self.enter(b);
             if self.rng.chance(75) {
@@ -707,7 +922,9 @@ impl Gen {
             }
             self.m.bc += 4;
             ends.push((self.m.b, self.env, self.open.clone(), self.cells.clone()));
+            shapes.push(self.shape);
         }
+        self.shape = shapes[0].filter(|_| shapes[0] == shapes[1]);
         self.depth -= 1;
         self.m.bc += 4;
         let to = self.m.g.add_block(self.m.bc);
@@ -768,6 +985,7 @@ impl Gen {
         }
         if self.effects {
             self.cells.clear();
+            self.shape = None;
         }
         let header = self.m.bc + 4;
         let from = self.m.b;
@@ -808,6 +1026,7 @@ impl Gen {
         let (body, exit) = (self.m.g.add_block(0), self.m.g.add_block(0));
         self.m.branch(c, body, exit);
         let (env, open, cells) = (self.env, self.open.clone(), self.cells.clone());
+        let shape = self.shape;
         self.m.bc += 4;
         self.enter(body);
         self.body();
@@ -825,6 +1044,7 @@ impl Gen {
         }
         self.m.bc += 4;
         (self.env, self.open, self.cells) = (env, open, cells);
+        self.shape = shape;
         self.enter(exit);
         self.env[counter] = None;
         self.depth -= 1;

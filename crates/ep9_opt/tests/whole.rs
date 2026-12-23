@@ -9,9 +9,10 @@
 //! ```
 //!
 //! ```text
-//!  random_programs     200 seeds, 20 in debug, and at most 30 seconds
-//!  EP9_OPT_SEEDS=<n>   that many
-//!  EP9_OPT_SEED=<n>    the first seed (1)
+//!  random_programs, random_objects    200 seeds, 20 in debug, and at most 30 seconds
+//!  EP9_OPT_SEEDS=<n>                  that many
+//!  EP9_OPT_SEED=<n>                   the first seed (1)
+//!  EP9_OPT_TIME=<s>                   at most so many seconds
 //! ```
 
 #![cfg(all(unix, any(target_arch = "aarch64", target_arch = "x86_64")))]
@@ -21,15 +22,16 @@ mod native;
 
 use std::time::{Duration, Instant};
 
-use common::check::{A, A::*, Right, Trained, trained};
+use common::check::{A, A::*, Right, Trained, trained, trained_live};
 use common::functions::{GOLDEN, KERNELS};
-use common::programs::{FUNCTION, MORE, TRAIN, source};
+use common::programs::{FUNCTION, MORE, MORE_OBJECTS, TRAIN, objects, source, train_objects};
+use common::props::{PROP_KERNELS, PROPS};
 use common::random::Plan;
 use common::*;
 use ep9_opt::ir::Graph;
 use ep9_opt::request::*;
 use ep9_opt::{CompileRequest, cfg, compile};
-use native::mirror::{Way, call};
+use native::mirror::{Mirror, Way, call};
 use native::world::{LAYOUT, World};
 use native::{Code, HOST};
 
@@ -79,7 +81,7 @@ fn check<'a>(
             Err(e) => panic!("{}: {e:?}", what()),
         };
         seen.codes += 1;
-        let code = Code::new(&p.desc);
+        let code = Code::with_cells(&p.desc, &Mirror::cells_of(&w.arena, &t.t0));
         w.control = req.control;
         w.records = reader::check(req, &p).unwrap_or_else(|e| panic!("{}: {e}", what()));
         for right in rights {
@@ -142,6 +144,16 @@ fn every_way(t: &Trained<'_>, runs: &[&[A]], stride: usize, seen: &mut Seen) {
         let guards = with(off, &[]).unwrap_or(0);
         let poison = true;
         with(TestControls { poison, ..off }, &[]);
+        if t.live {
+            let lose_add = true;
+            with(TestControls { lose_add, ..off }, &[]);
+            let tests = TestControls {
+                lose_add,
+                poison,
+                ..off
+            };
+            with(tests, &[]);
+        }
         for k in (0..guards).step_by(stride) {
             let fail_guard = Some(k);
             with(TestControls { fail_guard, ..off }, &[]);
@@ -214,28 +226,83 @@ fn the_kernels() {
     enough(&seen, 1000);
 }
 
+/// The functions with named properties and globals, with the live ids.
+#[test]
+fn the_property_functions() {
+    let mut seen = Seen::default();
+    for (src, train, more) in PROPS {
+        trained_live(src, 1, train, |t| {
+            every_way(t, train, 1, &mut seen);
+            every_way(t, more, 5, &mut seen);
+        });
+    }
+    enough(&seen, 1000);
+}
+
+#[test]
+fn the_property_kernels() {
+    let mut seen = Seen::default();
+    for (_, src, train) in PROP_KERNELS {
+        trained_live(src, 1, train, |t| {
+            every_way(t, train, 1, &mut seen);
+            let args = train[0];
+            let mut others: Vec<Vec<A>> = Vec::new();
+            for i in 0..args.len() {
+                for other in [O(&[("x", N(1.0))]), P(&[]), N(2.5), U] {
+                    let mut list = args.to_vec();
+                    list[i] = other;
+                    others.push(list);
+                }
+            }
+            let others: Vec<&[A]> = others.iter().map(|l| &l[..]).collect();
+            every_way(t, &others, 9, &mut seen);
+        });
+    }
+    enough(&seen, 500);
+}
+
 fn number(name: &str) -> Option<u64> {
     let text = std::env::var(name).ok()?;
     Some(text.parse().expect("a number"))
 }
 
-#[test]
-fn random_programs() {
+/// Runs `one` for each seed that there is time for.
+fn all(one: impl Fn(u64, &mut Seen)) {
     let count = if cfg!(debug_assertions) { 20 } else { 200 };
     let count = number("EP9_OPT_SEEDS").unwrap_or(count);
     let first = number("EP9_OPT_SEED").unwrap_or(1);
+    let time = number("EP9_OPT_TIME").map_or(TIME, Duration::from_secs);
     let (start, mut done) = (Instant::now(), 0);
     let mut seen = Seen::default();
     for seed in first..first + count {
-        if start.elapsed() > TIME {
+        if start.elapsed() > time {
             break;
         }
         done += 1;
-        trained(&source(seed), FUNCTION, TRAIN, |t| {
-            every_way(t, TRAIN, 11, &mut seen);
-            every_way(t, MORE, 13, &mut seen);
-        });
+        one(seed, &mut seen);
     }
     eprintln!("{done} programs from seed {first} in {:?}", start.elapsed());
     enough(&seen, 40 * done);
+}
+
+#[test]
+fn random_programs() {
+    all(|seed, seen| {
+        trained(&source(seed), FUNCTION, TRAIN, |t| {
+            every_way(t, TRAIN, 11, seen);
+            every_way(t, MORE, 13, seen);
+        });
+    });
+}
+
+/// Programs with named properties and globals, by the live ids.
+#[test]
+fn random_objects() {
+    all(|seed, seen| {
+        let train = train_objects(seed);
+        trained_live(&objects(seed), FUNCTION, train, |t| {
+            every_way(t, train, 11, seen);
+            every_way(t, MORE_OBJECTS, 13, seen);
+        });
+    });
 }

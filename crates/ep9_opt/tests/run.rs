@@ -9,7 +9,7 @@
 mod common;
 mod native;
 
-use common::random::{Features, Plan, graph};
+use common::random::{Features, Operand, Plan, graph};
 use common::reader::read;
 use common::*;
 use ep9_opt::ir::eval::{End, Options};
@@ -17,7 +17,7 @@ use ep9_opt::ir::*;
 use ep9_opt::lower::lower;
 use ep9_opt::mach::machine;
 use ep9_opt::pass::{Passed, prepare};
-use ep9_opt::regalloc::{Allocation, allocate};
+use ep9_opt::regalloc::{Allocation, Loc, allocate};
 use ep9_opt::request::*;
 use ep9_opt::{CompileRequest, Product};
 use native::world::{LAYOUT, World, canonical};
@@ -67,6 +67,8 @@ struct Seen {
     exits: u32,
     leaves: u32,
     gone: u32,
+    /// T0 added a field in another way.
+    lost: u32,
     steps: u32,
     polls: u32,
 }
@@ -90,6 +92,7 @@ fn compare(
         poison: false,
         sync: Some(&p.sync),
         limit: 100_000,
+        lose_add: tests.lose_add,
     };
     let end = match eval::run(g, &args, w, options) {
         Ok(end) => end,
@@ -140,6 +143,20 @@ fn compare(
                 bad("another exit");
             }
             seen.exits += 1;
+        }
+        // T0 added a field and gave another shape than the graph counts on.
+        (End::Leave { bc, frame, .. }, Ran::Left, Some((i, None)), Some((to, _, slots)))
+            if *i as usize >= g.guards().len() =>
+        {
+            let same = |r| slots.get(r).map(canonical) == frame.get(r).map(canonical);
+            let node = g
+                .order()
+                .find(|&n| matches!(g.node(n).op, Op::AddField { next, .. } if next == *bc));
+            let state = node.and_then(|n| g.frame_of(n)).expect("the state");
+            if *to != Some(*bc) || !state.regs.iter().all(|&(r, _)| same(r)) {
+                bad("T0 goes on at another state");
+            }
+            seen.lost += 1;
         }
         (End::Leave { bc, acc, frame }, Ran::Left, None, Some((to, a, slots))) => {
             let node = g
@@ -200,9 +217,9 @@ fn check(
             ..TestControls::OFF
         };
         let product = product(g, &p, alloc, control, tests);
-        let code = Code::new(&product.desc);
+        let code = Code::with_cells(&product.desc, &w.live_cells());
         w.records = read(&product.deopt).expect("a good table");
-        assert_eq!(w.records.len(), guards as usize);
+        assert!(w.records.len() >= guards as usize);
         for seed in worlds.clone() {
             compare(name, (plan, &p), &code, &mut w, seed + 100 * k, tests, seen);
         }
@@ -217,7 +234,7 @@ fn scan(g: &Graph) -> Allocation {
 fn random_graphs() {
     let forms = forms();
     let mut seen = [Seen::default(), Seen::default()];
-    for seed in 0..random::seeds() {
+    for seed in random::seeds() {
         let size = [4, 12, 40, 100][seed as usize % 4];
         let native = forms.len() > 1 && seed % 8 >= 4;
         let plan = graph(seed, Features { native, size });
@@ -342,6 +359,53 @@ fn a_dead_slot_comes_back() {
         assert!(whole > 10, "{whole} runs to the end");
     }
     assert!(seen.returns > 40);
+}
+
+/// The accumulator of a store is in the slot of `r0` only, and the slow arm of the store writes another value
+/// into that slot (rule W9 of `lower`).
+#[test]
+fn an_accumulator_in_an_old_slot() {
+    let mut m = Make::new(random::PARAMS, 1);
+    let p = [0, 1, 2, 3].map(|k| m.op(Op::Param(a(k)), &[]));
+    let regs = |v| {
+        let params = (0..).zip(p).map(|(k, p)| (a(k), p));
+        params.chain([(r(0), v)]).collect::<Vec<_>>()
+    };
+    let old = m.op(Op::IsTrue, &[p[0]]);
+    let f = m.state(None, &regs(old));
+    m.safe(Op::CallAny, &[], f);
+    m.at(4);
+    let new = m.op(Op::ConstInt32(7), &[]);
+    let f = m.state(Some(old), &regs(new));
+    let ids = m.g.add_ids(&random::OBJECT_SHAPES);
+    let o = m.guard(Op::CheckShapes(ids), &[p[3]], f);
+    let op = Op::StoreField {
+        at: FieldAt::Inside(24),
+        barrier: true,
+    };
+    m.safe(op, &[o, p[2]], f);
+    m.at(8).op(Op::Return, &[p[0]]);
+    m.g.settle();
+    let store = [Operand::Slot(a(3)), Operand::Value(0), Operand::Slot(a(2))];
+    let plan = Plan {
+        g: m.g,
+        stores: [(4, store)].into(),
+    };
+    let alloc = scan(&plan.g);
+    let last = plan.g.order().filter(|&n| plan.g.frame_of(n).is_some());
+    let last = last.last().expect("the store");
+    let place = alloc.nodes[last.index()].state.last();
+    assert_eq!(
+        place,
+        Some(&Loc::Home(r(0))),
+        "the place of the accumulator"
+    );
+    let mut seen = Seen::default();
+    for &form in forms() {
+        check("old slot", &plan, &alloc, form, 0..60, &mut seen);
+    }
+    // 1 step is the call, so more of them say that the slow arm ran.
+    assert!(seen.steps > seen.returns + 20, "{seen:?}");
 }
 
 /// Each poll sees the state of its loop in the frame, as Values: the collector reads it there.

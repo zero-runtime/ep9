@@ -238,11 +238,11 @@ fn bool_base(v: &ValueBits) -> MachResult<u32> {
 /// |---|---|
 /// | stream | `new` `asm` `finish` `offset` `new_label` `bind` `jmp` `brk` |
 /// | moves | `mov` `fmov` `swap` `fswap` `imm64` `imm32` `fimm` `bits_to_f64` `f64_to_bits` |
-/// | memory | `load64` `store64` `load32` `load8` `fload` `fstore` `store_imm` `copy` `load_ic` `untag_native` `load_data` |
+/// | memory | `load64` `store64` `load32` `load8` `fload` `fstore` `store_imm` `store32_imm` `copy` `load_ic` `untag_native` `load_data` `heap_const` |
 /// | int32 | `int32` |
 /// | double | `float64` `fneg` `int32_to_f64` `truncate_f64` |
 /// | checks | `check_int32` `check_number` `check_bool` `check_cell` `truncate_number` |
-/// | compare | `br_int32` `set_int32` `br_f64` `br_nan` `set_f64` `br_eq64` `set_eq64` `br_bool` `not_bool` `set_truthy_f64` `br_is_int32` `br_index` `br_byte` `br_not_in_mask` |
+/// | compare | `br_int32` `set_int32` `br_f64` `br_nan` `set_f64` `br_eq64` `set_eq64` `br_bool` `not_bool` `set_truthy_f64` `br_is_int32` `br_index` `br_byte` `br_byte_above` `br_not_in_mask` `br_none32` `br_number` |
 /// | box | `box_int32` `box_f64` `box_bool` `store_boxed` `load_unboxed` |
 /// | address | `add_imm` `shape` `field32` |
 /// | table | `call_rt` `budget_dec` `barrier` |
@@ -309,6 +309,11 @@ pub trait Mach {
     fn fstore(&mut self, src: Fp, p: Place) -> MachResult;
     /// `[p] = v`, 64 bits.
     fn store_imm(&mut self, v: u64, p: Place) -> MachResult;
+    /// `[p] = v`, 32 bits. `p` is no [`Place::Item`].
+    fn store32_imm(&mut self, v: u32, p: Place) -> MachResult;
+    /// `dst` = the address of the live cell `index`: 8 bytes in the text with a `HeapConst` relocation.
+    /// aarch64 puts them below the code ([`Mach::finish`]).
+    fn heap_const(&mut self, dst: Gp, index: u32) -> MachResult;
     /// `[to] = [from]`, 64 bits. Neither is a [`Place::Item`].
     fn copy(&mut self, to: Place, from: Place) -> MachResult;
     /// `dst` = the feedback word `word`, through the data register: a load with an `IcCell`
@@ -383,6 +388,13 @@ pub trait Mach {
     fn br_index(&mut self, index: Gp, limit: Gp, out: Label) -> MachResult;
     /// To `to` if (the byte at `p` is `v`) is `when`.
     fn br_byte(&mut self, p: Place, v: u8, when: bool, to: Label) -> MachResult;
+    /// To `to` if the byte at `p` is above `v`, both unsigned.
+    fn br_byte_above(&mut self, p: Place, v: u8, to: Label) -> MachResult;
+    /// To `out` if the 32 bits at `p` are none of `any`, which has at least one number. `p` is no
+    /// [`Place::Item`].
+    fn br_none32(&mut self, p: Place, any: &[u32], out: Label) -> MachResult;
+    /// To `to` if (the Value `v` is a number) is `when`.
+    fn br_number(&mut self, v: Gp, when: bool, to: Label) -> MachResult;
     /// To `out` if bit `n` of `mask` is 0. `n` is a register with a number below 32.
     fn br_not_in_mask(&mut self, n: Gp, mask: u32, out: Label) -> MachResult;
 

@@ -1,4 +1,4 @@
-//! The exits of the guards: one call instruction for each guard, and one shared exit.
+//! The exits of the guards and of the added fields: one call instruction for each, and one shared exit.
 //!
 //! ```text
 //!  exit_17:      call shared                     the return address says which guard
@@ -22,24 +22,27 @@ use crate::pass::Passed;
 use crate::regalloc::Allocation;
 use crate::request::{CompileRequest, Refusal};
 
-use super::deopt_meta::{ExitRecord, record};
+use super::deopt_meta::{ExitRecord, lost_record, record};
 use super::seams::{Seams, Way};
 
 /// The bytes from the double words to the general words of the dump.
 pub const DUMP_AT: u32 = 128;
 
-/// A guard with the label that its checks jump to.
+/// A guard, or an added field, with the label that its checks jump to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExitSite {
-    /// The guard.
+    /// The node.
     pub guard: NodeId,
     /// The label of its stub.
     pub label: Label,
 }
 
-/// The stubs of `sites` (in guard order) and the shared exit, at the end of the text. `text` is the
-/// label of text offset 0. It gives the record of each stub ([`super::deopt_meta::record`]). No code for
-/// a graph with no guard.
+/// The stubs of `sites` (in guard order), then those of `lost`, and the shared exit, at the end of the
+/// text. `text` is the label of text offset 0. It gives the record of each stub
+/// ([`super::deopt_meta::record`]). No code for a graph with no guard.
+///
+/// `lost` are the added fields whose step gave the object another shape than the graph counts on. The
+/// step is done and the frame is right: T0 goes on at the next instruction, and the record has no value.
 #[expect(clippy::too_many_arguments, reason = "the record reads all of them")]
 pub fn emit<M: Mach>(
     m: &mut M,
@@ -50,10 +53,11 @@ pub fn emit<M: Mach>(
     alloc: &Allocation,
     machine: &'static Machine,
     sites: &[ExitSite],
+    lost: &[ExitSite],
     text: Label,
 ) -> Result<Vec<ExitRecord>, Refusal> {
     let mut records = Vec::with_capacity(sites.len());
-    if sites.is_empty() {
+    if sites.is_empty() && lost.is_empty() {
         return Ok(records);
     }
     let shared = m.new_label();
@@ -61,6 +65,11 @@ pub fn emit<M: Mach>(
         m.bind(s.label)?;
         let pc = m.exit_stub(shared)?;
         records.push(record(g, passed, alloc, machine, req.layout, s.guard, pc)?);
+    }
+    for s in lost {
+        m.bind(s.label)?;
+        let pc = m.exit_stub(shared)?;
+        records.push(lost_record(g, s.guard, pc)?);
     }
     m.bind(shared)?;
     m.dump(text)?;

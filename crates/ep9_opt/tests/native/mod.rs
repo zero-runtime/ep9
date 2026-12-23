@@ -196,11 +196,12 @@ impl Drop for Arena {
     }
 }
 
-struct Env {
+struct Env<'a> {
     text: u64,
+    cells: &'a [u64],
 }
 
-impl JitEnv for Env {
+impl JitEnv for Env<'_> {
     fn code_address(&self) -> u64 {
         self.text
     }
@@ -228,8 +229,8 @@ impl JitEnv for Env {
     fn deopt_entry(&self) -> u64 {
         0
     }
-    fn heap_const(&self, _: u32) -> Option<u64> {
-        None
+    fn heap_const(&self, index: u32) -> Option<u64> {
+        self.cells.get(index as usize).copied()
     }
 }
 
@@ -241,18 +242,27 @@ pub struct Code {
 
 impl Code {
     pub fn new(desc: &CodeDesc) -> Code {
-        Code::with_tail(desc, &[])
+        Code::with(desc, &[], &[])
     }
 
     /// The text, and `tail` at the next multiple of 4.
     pub fn with_tail(desc: &CodeDesc, tail: &[u8]) -> Code {
+        Code::with(desc, tail, &[])
+    }
+
+    /// The text with the addresses of the live cells.
+    pub fn with_cells(desc: &CodeDesc, cells: &[u64]) -> Code {
+        Code::with(desc, &[], cells)
+    }
+
+    fn with(desc: &CodeDesc, tail: &[u8], cells: &[u64]) -> Code {
         let at = desc.text.len().next_multiple_of(4);
         let len = at + tail.len();
         let range = CodeRange::process().expect("a code range");
         let chunk = range.alloc(len).expect("a chunk");
         let mut mem = OwnedCodeMemory::commit(chunk, WxMode::DEFAULT).expect("code memory");
         let text = mem.memory().exec_base() as u64;
-        let code = finalize_jit(desc, &Env { text }).expect("the relocations");
+        let code = finalize_jit(desc, &Env { text, cells }).expect("the relocations");
         let mut window = mem.open_write(0, len).expect("a window");
         window.bytes()[..code.text.len()].copy_from_slice(&code.text);
         window.bytes()[at..].copy_from_slice(tail);

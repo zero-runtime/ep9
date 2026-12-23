@@ -80,9 +80,9 @@ pub fn form(g: &Graph, memo: &Memo, v: NodeId) -> NodeId {
     }
     [Op::CheckInt32, Op::CheckNumber, Op::CheckBool]
         .into_iter()
-        .find_map(|op| memo.find(op, &[v]))
+        .find_map(|op| memo.find(g, op, &[v]))
         .or_else(|| {
-            let v = memo.find(Op::CheckNotHole, &[v])?;
+            let v = memo.find(g, Op::CheckNotHole, &[v])?;
             Some(form(g, memo, v))
         })
         .unwrap_or(v)
@@ -347,7 +347,7 @@ impl<'a> Builder<'a> {
         let state = self.g.add_frame(before.clone());
         let n = self.g.push_guard(pre, bc, op, &[v], state, guard);
         self.g.place_at_end(n, pre);
-        self.memo.add(op, &[v], n);
+        self.memo.add(&self.g, op, &[v], n);
         n
     }
 

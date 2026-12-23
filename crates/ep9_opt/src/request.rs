@@ -122,6 +122,8 @@ pub struct TestControls {
     pub leave_at: Option<u32>,
     /// Check the allocation in a release build too. A debug build always does.
     pub check_alloc: bool,
+    /// The slow arm of each added field takes the shape after its step for another one.
+    pub lose_add: bool,
 }
 
 impl TestControls {
@@ -131,41 +133,111 @@ impl TestControls {
         poison: false,
         leave_at: None,
         check_alloc: false,
+        lose_add: false,
     };
 }
 
-/// The run-local side of the facts: ids that are valid in one isolate only. Step S2 reads it; a
-/// request of S1 has none.
+/// The run-local side of the facts, as plain numbers: ids that are valid in one isolate only. The code
+/// has them in it, so they are for [`Target::Jit`] only.
+///
+/// ```text
+///  the IC entry of a slot                    rows of `cases`                          `holders`
+///   shape S, field at +24                     { shape S, handler, Own }
+///   shape S, holder H, cell V, field +32      { shape S, handler, Proto { H, V } }     H, V
+///   shape S -> T, cell V, field +40           { shape S, handler, Add { T, Some(V) } } V
+/// ```
+///
+/// | Rule | Text |
+/// |---|---|
+/// | I1 | The compiler reads `shape_id`, `handler` and `access`. It never reads [`LiveHolder::cell`]: the code names a cell by its index (`RelocKind::HeapConst`), and `JitEnv::heap_const(index)` gives the address when the code is finalized. So the same request gives the same bytes in every run where the ids are the same |
+/// | I2 | **Who keeps the ids alive: the caller.** From the moment it makes the rows until no frame can return into the code and the code is unmapped, it holds a strong root of each shape that `shape_id` or [`LiveAccess`] names and of each cell of `holders`. The IC entry is not enough: its keys and its holders are weak. A shape that dies gives its id to the next shape at that address, and then a check of the id passes for a wrong object |
+/// | I3 | No collection runs between the read of the IC entry and the root |
+/// | I4 | A cell does not move while the code has its address |
+/// | I5 | The rows are what the IC has now. Later changes need no new code: a shape never changes the place, the attributes or the prototype that the row counts on, a field only takes more values than before, and a change on the prototype chain ends the validity cell |
+/// | I6 | A row that does not agree with the case of the fact makes its site generic |
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LiveIds {
-    /// One row for each IC case that has a live shape.
+    /// One row for each live shape of an IC entry, sorted by slot. Two rows can name one case of the
+    /// fact: two shapes with equal descriptions.
     pub cases: Vec<LiveCase>,
-    /// The prototype holders that the caller roots.
+    /// The cells that the rows name by index: prototype holders and validity cells.
     pub holders: Vec<LiveHolder>,
 }
 
-/// One IC case of [`LiveIds`].
+/// One live shape of an IC entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct LiveCase {
     /// The feedback slot.
     pub slot: u32,
-    /// The case index in the fact.
+    /// The case index in the fact as the snapshot has it: `FactSnapshot::insert` sorts the cases. 0 for a
+    /// global and for the `length` of a string, which have no case there.
     pub case: u32,
-    /// The ShapeId of this isolate.
+    /// The ShapeId of the receiver in this isolate. 0 for the `length` of a string.
     pub shape_id: u32,
-    /// The handler Value.
+    /// The place of the field as an int32 handler Value: `kind | offset << shift`. At a store the kind
+    /// says which values the field takes. For a prototype load the place is in the holder. For an access
+    /// with no field it is 0. For an added field the kind is that of the last field of the new shape. The
+    /// caller makes it: the ADD handler of the IC has the place alone.
     pub handler: u64,
+    /// What the row does.
+    pub access: LiveAccess,
 }
 
-/// One prototype holder of [`LiveIds`].
+/// What a [`LiveCase`] does. A cell is an index of [`LiveIds::holders`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LiveAccess {
+    /// A field of the receiver.
+    Own,
+    /// A data field of an object on the prototype chain, as long as the validity cell is valid.
+    Proto {
+        /// The object that has the field.
+        holder: u32,
+        /// The validity cell.
+        valid: u32,
+    },
+    /// No object on the chain has the property, as long as the validity cell is valid.
+    Missing {
+        /// The validity cell.
+        valid: u32,
+    },
+    /// A store that adds the field and gives the receiver the shape `to`. `valid`: the chain has no setter
+    /// and no read-only property of the name as long as the cell is valid; `None` where the chain is not
+    /// asked (`DefineNamedOwnProperty`).
+    Add {
+        /// The ShapeId after the store.
+        to: u32,
+        /// The validity cell.
+        valid: Option<u32>,
+    },
+    /// The `length` of a string.
+    StringLength,
+    /// A binding of the global lexical record; `shape_id` is the shape of the record.
+    Lexical,
+    /// A data property of the global object; `shape_id` is its shape.
+    Global {
+        /// The shape of the lexical record: it has no binding of the name.
+        lexical: u32,
+    },
+}
+
+/// One cell of [`LiveIds`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct LiveHolder {
     /// The feedback slot.
     pub slot: u32,
     /// The case index in the fact.
     pub case: u32,
-    /// The holder cell. The caller keeps it alive as long as the code.
+    /// The cell. The caller keeps it alive as long as the code (rule I2 of [`LiveIds`]).
     pub cell: u64,
+}
+
+impl LiveIds {
+    /// The rows of one feedback slot.
+    pub fn of(&self, slot: u32) -> &[LiveCase] {
+        let from = self.cases.partition_point(|c| c.slot < slot);
+        let to = self.cases.partition_point(|c| c.slot <= slot);
+        self.cases.get(from..to).unwrap_or(&[])
+    }
 }
 
 /// One compile.
@@ -197,7 +269,8 @@ pub struct CompileRequest<'a> {
     pub facts: &'a FactSnapshot,
     /// The feedback slots with a speculation exit, sorted: no guard there.
     pub exited: &'a [u32],
-    /// The run-local ids; none in S1 and none for unit text.
+    /// The run-local ids; none for unit text. Without them a named load is typed by its IC cell, and
+    /// a named store and a global are generic.
     pub live: Option<&'a LiveIds>,
     /// The CPU.
     pub arch: Arch,
@@ -246,7 +319,7 @@ pub enum Refusal {
     Debug,
     /// More bytecode than [`MAX_BYTECODE`], or more registers than [`MAX_REGISTERS`].
     TooLarge,
-    /// The graph has no loop, or too much generic code in it.
+    /// Too little typed code in the graph, or too much generic code.
     NotWorth,
     /// The bytecode at this offset does not decode, or its control flow is not a tree of loops.
     Bytecode(u32),
@@ -361,6 +434,10 @@ facts! {
         rt_inline: u32 = "layout::CX_RT_INLINE",
         /// The word that holds the address of the heap.
         heap: u32 = "layout::CX_HEAP",
+        /// The global object of the current realm.
+        global_this: u32 = "layout::CX_GLOBAL_THIS",
+        /// The REALM cell of the current realm.
+        realm: u32 = "layout::CX_REALM",
     }
 }
 
@@ -485,6 +562,18 @@ facts! {
         fields: u32 = "layout::OBJECT_FIELDS",
         /// The offset of field 0 in a SLOTS cell: the first field above the in-object capacity.
         slots_data: u32 = "layout::SLOTS_DATA",
+        /// The offset of the capacity of a SLOTS cell (an int32 Value).
+        slots_capacity: u32 = "layout::SLOTS_CAPACITY",
+        /// The last kind byte of a string cell; the first one is 1.
+        string_last: u8 = "layout::KIND_STRING_LAST",
+        /// The offset of the length of a string cell (32 bits).
+        string_length: u32 = "layout::STRING_CELL_LENGTH",
+        /// The offset of the state word of a validity cell.
+        validity_state: u32 = "layout::VALIDITY_STATE",
+        /// The state word of a valid cell. The low half says it: no other state has it.
+        validity_valid: u64 = "layout::VALIDITY_VALID",
+        /// The offset of the global lexical record in a REALM cell.
+        realm_lexical: u32 = "layout::REALM_GLOBAL_LEXICAL",
     }
 }
 
@@ -547,6 +636,13 @@ facts! {
         out_of_line: i32 = "layout::SMI_FIELD_OUT_OF_LINE",
         /// The handler kind of the `length` of an Array.
         array_length: i32 = "layout::SMI_ARRAY_LENGTH",
+        /// The handler kind of a store into a field in the object that takes int32 values only. This
+        /// kind and the 2 below plus 1: the same field in the SLOTS cell.
+        store_int32: i32 = "layout::SMI_FIELD_INT32_IN_OBJECT",
+        /// The same for a field that takes numbers only.
+        store_number: i32 = "layout::SMI_FIELD_NUMBER_IN_OBJECT",
+        /// The same for a field that takes no number.
+        store_heap: i32 = "layout::SMI_FIELD_HEAP_IN_OBJECT",
     }
 }
 

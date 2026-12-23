@@ -16,6 +16,7 @@
 //! |---|---|
 //! | A1 | Inside an operation x17 is the address or the constant, x16 the value. An operation that calls another one knows which of the two it changes |
 //! | A2 | The native record is that of T1: 48 bytes, x29 and x30 at `[sp]`, x26 and x27 at `[sp, #16]`, x28 at `[sp, #32]`. The CFA is `x29 + 48` in the whole body, so the spill area and the dumps need no row |
+//! | A3 | The address of a live cell is a word below the code: 8 bytes, at a multiple of 8, one for each cell. A load with a distance of up to 1 MiB reads it. No code runs into the words: the last instruction above them is a jump, a return or a trap |
 
 use ep9_masm::enc::a64::{
     self as e, Cond as Flag, EncError, FReg, PairMode, Reg, SP, Shift, X0, X1, X2, X3, X4, X16,
@@ -93,8 +94,15 @@ fn needs(op: &Op) -> Needs {
         Op::CheckShape { .. }
         | Op::CheckArray { .. }
         | Op::DoubleElements
-        | Op::LoadContextSlot { .. } => Needs {
+        | Op::LoadContextSlot { .. }
+        | Op::StoreField { .. }
+        | Op::StoreCases { .. }
+        | Op::AddField { .. } => Needs {
             gp_temps: 2,
+            ..Needs::NONE
+        },
+        Op::CheckValid { .. } | Op::LoadCases(_) => Needs {
+            gp_temps: 1,
             ..Needs::NONE
         },
         Op::LoadElement { .. } | Op::StoreElement { .. } => Needs {
@@ -204,6 +212,8 @@ const ANDS: (ImmForm, RegForm) = (e::ands_imm, e::ands);
 pub struct A64 {
     asm: Assembler,
     v: ValueBits,
+    /// The live cells that the code loads, with the labels of their words below the code.
+    cells: Vec<(u32, Label)>,
 }
 
 impl A64 {
@@ -618,6 +628,7 @@ impl Mach for A64 {
         A64 {
             asm: Assembler::new(Arch::A64),
             v: values,
+            cells: Vec::new(),
         }
     }
 
@@ -625,7 +636,17 @@ impl Mach for A64 {
         &mut self.asm
     }
 
-    fn finish(self) -> MachResult<CodeDesc> {
+    fn finish(mut self) -> MachResult<CodeDesc> {
+        // Rule A3.
+        if !self.cells.is_empty() && !self.offset().is_multiple_of(8) {
+            self.brk()?;
+        }
+        for (index, label) in core::mem::take(&mut self.cells) {
+            self.bind(label)?;
+            let at = self.offset();
+            self.asm.put(&[0; 8]);
+            self.asm.reloc(at, Form::Abs64, Target::HeapConst(index))?;
+        }
         Ok(self.asm.finish()?)
     }
 
@@ -762,6 +783,35 @@ impl Mach for A64 {
         };
         let (rn, o) = self.base(p)?;
         self.mem(false, src, rn, o)
+    }
+
+    fn store32_imm(&mut self, v: u32, p: Place) -> MachResult {
+        let src = if v == 0 {
+            GSP
+        } else {
+            self.imm(X16, u64::from(v))?;
+            G16
+        };
+        let (rn, o) = self.scaled(p, 4)?;
+        // 31 is the zero register in a value field.
+        self.put(n::str_w(src, rn, o))
+    }
+
+    fn heap_const(&mut self, dst: Gp, index: u32) -> MachResult {
+        let label = match self.cells.iter().find(|c| c.0 == index) {
+            Some(c) => c.1,
+            None => {
+                let label = self.new_label();
+                self.cells.push((index, label));
+                label
+            }
+        };
+        self.asm.a64(
+            n::ldr_literal(dst)?,
+            Form::A64Branch19,
+            Target::Local(label),
+        )?;
+        Ok(())
     }
 
     fn copy(&mut self, to: Place, from: Place) -> MachResult {
@@ -1009,6 +1059,32 @@ impl Mach for A64 {
         self.load8(G17, p)?;
         self.put(e::cmp_imm(X17, u32::from(v), false))?;
         self.b(if when { Flag::Eq } else { Flag::Ne }, to)
+    }
+
+    fn br_byte_above(&mut self, p: Place, v: u8, to: Label) -> MachResult {
+        self.load8(G17, p)?;
+        self.put(e::cmp_imm(X17, u32::from(v), false))?;
+        self.b(Flag::Hi, to)
+    }
+
+    fn br_none32(&mut self, p: Place, any: &[u32], out: Label) -> MachResult {
+        let (last, first) = any.split_last().ok_or(MachError::Range)?;
+        self.load32(G16, p)?;
+        let good = self.new_label();
+        for &v in first {
+            self.cmp32(G16, Src::Imm(v as i32))?;
+            self.b(Flag::Eq, good)?;
+        }
+        self.cmp32(G16, Src::Imm(*last as i32))?;
+        self.b(Flag::Ne, out)?;
+        self.bind(good)
+    }
+
+    fn br_number(&mut self, v: Gp, when: bool, to: Label) -> MachResult {
+        // The sum of [`Mach::check_number`]: it has a carry for each number.
+        self.tag()?;
+        self.put(e::adds(XZR, x(v)?, X17, Shift::NONE))?;
+        self.b(if when { Flag::Hs } else { Flag::Lo }, to)
     }
 
     fn br_not_in_mask(&mut self, a: Gp, mask: u32, out: Label) -> MachResult {

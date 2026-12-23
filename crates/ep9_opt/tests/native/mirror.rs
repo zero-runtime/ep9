@@ -21,12 +21,17 @@ use ep9_opt::ir::eval::{Host, POISON, Slots, T0 as Did};
 use super::world::{LAYOUT, THRESHOLD, World};
 use super::{Arena, Code, Ran, run};
 use crate::common::V;
-use crate::common::t0::{CAPACITY, Cell, Out, Shape, T0};
+use crate::common::object::{Hold, Key, Shape};
+use crate::common::t0::{CAPACITY, Cell, Out, T0};
 
 /// The end of the cells: the bytecode is above.
 const END: usize = super::BYTES;
 /// The Value of cell 0 of [`T0::heap`].
 const FIRST: u64 = 0x1010;
+/// The validity cells: 16 bytes each.
+const VALID: usize = 0x1_6000;
+/// The REALM cell.
+const REALM: usize = 0x1_7f00;
 
 /// The elements or the fields of a cell.
 #[derive(Clone, Copy)]
@@ -43,11 +48,16 @@ pub struct Mirror<'a> {
     cells: Vec<(usize, Option<Data>)>,
     /// The cell of each place.
     by_place: BTreeMap<usize, usize>,
-    /// The shapes, with "frozen".
-    shapes: Vec<(Shape, bool)>,
+    /// The shapes that are in the arena.
+    shapes: usize,
     /// The constants of the function as Values of T0.
     consts: Vec<u64>,
     used: usize,
+}
+
+/// The state byte of a cell: some stores need the barrier.
+fn state(i: usize) -> u8 {
+    [9, 0, THRESHOLD, THRESHOLD + 1][i % 4]
 }
 
 fn is_double(kind: ElementsKind) -> bool {
@@ -66,7 +76,7 @@ impl<'a> Mirror<'a> {
             t,
             cells: Vec::new(),
             by_place: BTreeMap::new(),
-            shapes: Vec::new(),
+            shapes: 0,
             consts,
             used: 0,
         }
@@ -113,27 +123,34 @@ impl<'a> Mirror<'a> {
         at
     }
 
-    /// The shape id: an offset in the arena.
-    fn shape(&mut self, arena: &Arena, shape: Shape, frozen: bool) -> u32 {
-        let key = (shape, frozen);
-        let i = self.shapes.iter().position(|s| *s == key);
-        let i = i.unwrap_or_else(|| {
-            let i = self.shapes.len();
+    /// Writes the new shapes. A shape id is an offset in the arena.
+    fn write_shapes(&mut self, arena: &Arena) {
+        for (i, shape) in self.t.tables.shapes.iter().enumerate().skip(self.shapes) {
             let at = Arena::SHAPES + 128 * (i + 1);
             assert!(at + 128 <= Arena::CELLS, "the shapes do not fit");
             let o = &LAYOUT.object;
-            let kind = match key.0 {
-                Shape::Array(kind) => kind,
-                Shape::Keys(_) => ElementsKind::PackedInt32,
+            let (kind, frozen) = match *shape {
+                Shape::Array(kind, frozen) => (kind, frozen),
+                Shape::Object { closed, .. } => (ElementsKind::PackedInt32, closed),
             };
             let counts = (kind as u32) << o.shape_kind_shift | 0x5;
             arena.set_half(at + o.shape_counts as usize, counts);
             let flags = if frozen { o.frozen as u32 } else { 0 };
             arena.set_half(at + o.shape_flags as usize, flags | 1);
-            self.shapes.push(key);
-            i
-        });
-        (Arena::SHAPES + 128 * (i + 1)) as u32
+        }
+        self.shapes = self.t.tables.shapes.len();
+    }
+
+    /// The addresses of the cells of `t`, the same in every run: they are among the cells that every
+    /// world has.
+    pub fn cells_of(arena: &Arena, t: &T0<'a>) -> Vec<u64> {
+        let mut m = Mirror::new(t.fresh());
+        m.push(arena);
+        let place = |h: &Hold| match *h {
+            Hold::Object(v) => m.out(arena, v),
+            Hold::Valid(k) => arena.base() + (VALID + 16 * k) as u64,
+        };
+        t.facts().2.iter().map(place).collect()
     }
 
     /// The place for `count` words of cell `i`: the one that is there, if it fits.
@@ -149,9 +166,9 @@ impl<'a> Mirror<'a> {
         }
         // Some cells have room, and some stores need the barrier.
         let capacity = count + i % 3;
-        let state = [9, 0, THRESHOLD, THRESHOLD + 1][i % 4];
-        let at = self.place(arena, head + 8 * capacity, kind, state);
-        arena.set_half(at + LAYOUT.array.capacity as usize, capacity as u32);
+        let at = self.place(arena, head + 8 * capacity, kind, state(i));
+        let words = V.int32(capacity as i32);
+        arena.set_word(at + LAYOUT.array.capacity as usize, words);
         let d = Data {
             at,
             capacity,
@@ -164,6 +181,12 @@ impl<'a> Mirror<'a> {
     /// Writes every cell of T0 to the arena.
     pub fn push(&mut self, arena: &Arena) {
         let (o, e, c) = (&LAYOUT.object, &LAYOUT.array, &LAYOUT.context);
+        for (k, v) in self.t.tables.valid.iter().enumerate() {
+            let at = VALID + 16 * k;
+            assert!(at + 16 <= REALM, "the validity cells do not fit");
+            let state = if v.ok { o.validity_valid } else { V.int32(0) };
+            arena.set_word(at + o.validity_state as usize, state);
+        }
         for i in self.cells.len()..self.t.heap.len() {
             let (bytes, kind) = match &self.t.heap[i] {
                 Cell::Array { .. } => (48, e.kind),
@@ -172,7 +195,11 @@ impl<'a> Mirror<'a> {
                 Cell::Text(_) => (16, 2),
                 Cell::Native(_) => (16, 13),
             };
-            let at = self.place(arena, bytes, kind, 0);
+            let state = match self.t.heap[i] {
+                Cell::Object(_) => state(i / 2),
+                _ => 0,
+            };
+            let at = self.place(arena, bytes, kind, state);
             self.by_place.insert(at, i);
             self.cells.push((at, None));
         }
@@ -185,7 +212,7 @@ impl<'a> Mirror<'a> {
                     frozen,
                     items,
                 } => {
-                    let id = self.shape(arena, Shape::Array(kind), frozen);
+                    let id = self.t.id_of(Shape::Array(kind, frozen));
                     arena.set_half(at + o.shape_id as usize, id);
                     let length = V.int32(items.len() as i32);
                     arena.set_word(at + e.length as usize, length);
@@ -215,20 +242,27 @@ impl<'a> Mirror<'a> {
                         arena.set_word(d.at + e.data as usize + 8 * k, bits);
                     }
                 }
-                Cell::Object(fields) => {
-                    let shape = self.t.shape_of(value).expect("an object");
-                    let id = self.shape(arena, shape, false);
+                Cell::Object(object) => {
+                    let id = self.t.shape_id(value).expect("an object");
                     arena.set_half(at + o.shape_id as usize, id);
                     let inside = usize::from(CAPACITY);
-                    let more = fields.len().saturating_sub(inside);
-                    let slots = self.data(arena, i, more, false, 12).at;
-                    arena.set_word(at + o.slots as usize, arena.base() + slots as u64);
-                    for (k, (_, v)) in fields.iter().enumerate() {
-                        let to = match k.checked_sub(inside) {
-                            None => at + o.fields as usize + 8 * k,
-                            Some(k) => slots + o.slots_data as usize + 8 * k,
+                    let more = object.values.len().saturating_sub(inside);
+                    // Some objects have no SLOTS cell yet.
+                    let slots = if more == 0 && self.cells[i].1.is_none() && i % 2 == 0 {
+                        None
+                    } else {
+                        Some(self.data(arena, i, more, false, 12))
+                    };
+                    let word = slots.map_or(V.undefined, |d| arena.base() + d.at as u64);
+                    arena.set_word(at + o.slots as usize, word);
+                    let outside = slots.map_or(0, |d| d.capacity);
+                    for k in 0..inside + outside {
+                        // The fields of a dictionary are at no place that a check of a shape names.
+                        let v = match object.values.get(k) {
+                            Some(&v) if !object.dictionary => self.out(arena, v),
+                            _ => POISON,
                         };
-                        arena.set_word(to, self.out(arena, *v));
+                        arena.set_word(self.field(i, k), v);
                     }
                 }
                 Cell::Context { previous, slots } => {
@@ -242,7 +276,11 @@ impl<'a> Mirror<'a> {
                         arena.set_word(at + c.slots as usize + 8 * k, self.out(arena, *v));
                     }
                 }
-                Cell::Text(_) | Cell::Native(_) => {}
+                Cell::Text(s) => {
+                    let length = s.encode_utf16().count() as u32;
+                    arena.set_half(at + o.string_length as usize, length);
+                }
+                Cell::Native(_) => {}
             }
         }
         // The IC entries: 1 shape, or the mark of a site with none or with more.
@@ -250,12 +288,9 @@ impl<'a> Mirror<'a> {
             if self.t.f.feedback_slots[slot as usize] != FeedbackSlotKind::LoadNamed {
                 continue;
             }
-            let (key, value) = match &self.t.entry(slot)[..] {
-                [(shape, Some(handler))] => {
-                    let id = self.shape(arena, shape.clone(), false);
-                    // The high half is other bits of the cell.
-                    (0x7654 << 32 | u64::from(id), *handler)
-                }
+            let (key, value) = match self.t.entry(slot)[..] {
+                // The high half is other bits of the cell.
+                [(id, Some(handler))] => (0x7654 << 32 | u64::from(id), handler),
                 [] => (V.undefined, V.int32(0)),
                 _ => (V.hole, V.int32(1)),
             };
@@ -267,12 +302,82 @@ impl<'a> Mirror<'a> {
         }
         let context = self.out(arena, self.t.context);
         arena.set_frame(LAYOUT.frame.context, context);
+        let record = self.out(arena, self.t.record);
+        arena.set_word(REALM + o.realm_lexical as usize, record);
+        arena.set_cx(LAYOUT.cx.realm, arena.base() + REALM as u64);
+        arena.set_cx(LAYOUT.cx.global_this, self.out(arena, self.t.global));
+        self.write_shapes(arena);
     }
 
-    /// Takes the elements that the code stored. It writes no other word of a cell.
+    /// The place of field `k` of cell `i`.
+    fn field(&self, i: usize, k: usize) -> usize {
+        let (at, data) = self.cells[i];
+        let o = &LAYOUT.object;
+        match (k.checked_sub(usize::from(CAPACITY)), data) {
+            (None, _) => at + o.fields as usize + 8 * k,
+            (Some(k), Some(d)) => d.at + o.slots_data as usize + 8 * k,
+            (Some(_), None) => panic!("no SLOTS cell for field {k} of cell {i}"),
+        }
+    }
+
+    /// Takes the fields and the shape that the code stored in the object `i`.
+    fn pull_object(&mut self, arena: &Arena, i: usize) {
+        let o = &LAYOUT.object;
+        let value = FIRST + 16 * i as u64;
+        let (at, data) = self.cells[i];
+        let low = |at: usize| arena.byte(at + o.gc_state as usize) <= THRESHOLD;
+        let id = self.t.shape_id(value).expect("an object");
+        let now = arena.half(at + o.shape_id as usize);
+        if now != id {
+            // The code added fields.
+            assert!(!low(at), "a new shape in cell {i} with no barrier");
+            let object = self.t.object_at(value).expect("an object");
+            let have = object.keys.len();
+            let Shape::Object { keys, .. } = self.t.shape_at(now).clone() else {
+                panic!("the shape of an array in cell {i}");
+            };
+            assert!(keys.len() > have, "cell {i}");
+            let object = self.t.object_mut(value).expect("an object");
+            for Key { name, how } in &keys[have..] {
+                object.push(name, *how, V.undefined);
+            }
+            assert_eq!(self.t.shape_id(value), Some(now), "the shape of cell {i}");
+        }
+        let object = self.t.object_at(value).expect("an object").clone();
+        if object.dictionary {
+            return;
+        }
+        let room = usize::from(CAPACITY) + data.map_or(0, |d| d.capacity);
+        assert!(object.values.len() <= room, "no room in cell {i}");
+        for (k, &old) in object.values.iter().enumerate() {
+            let bits = arena.word(self.field(i, k));
+            let v = self.back(arena, bits);
+            assert!(v != POISON, "a bad value in field {k} of cell {i}");
+            if v == old {
+                continue;
+            }
+            let host = match k.checked_sub(usize::from(CAPACITY)) {
+                None => at,
+                Some(_) => data.expect("a SLOTS cell").at,
+            };
+            let barrier = V.is_cell(v) && low(host);
+            assert!(!barrier, "field {k} of cell {i} is new, with no barrier");
+            self.t.object_mut(value).expect("an object").values[k] = v;
+        }
+        assert!(
+            self.t.fits(value),
+            "a value in cell {i} that its field does not take"
+        );
+    }
+
+    /// Takes the elements and the fields that the code stored. It writes no other word of a cell.
     pub fn pull(&mut self, arena: &Arena) {
         let e = &LAYOUT.array;
         for i in 0..self.cells.len() {
+            if let Cell::Object(_) = self.t.heap[i] {
+                self.pull_object(arena, i);
+                continue;
+            }
             let (at, data) = self.cells[i];
             let (Cell::Array { items, .. }, Some(d)) = (&self.t.heap[i], data) else {
                 continue;

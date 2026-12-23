@@ -60,6 +60,20 @@ DoubleElements | tagged | false | None | false | false | true
 LoadElement(both) | tagged | true | None | false | false | false
 StoreElement(doubles) | none | true | Cold | true | false | false
 LoadContextSlot(^1, 2) | tagged | true | None | false | false | false
+Realm(Global) | tagged | false | None | false | true | true
+Realm(Lexical) | tagged | false | None | false | true | true
+CheckShapes(i0) | tagged | true | None | false | false | false
+CheckValid(h1, h0) | tagged | true | None | false | false | false
+CheckString | tagged | true | None | false | false | false
+CheckIsNumber | tagged | true | None | false | false | false
+CheckNoNumber | tagged | true | None | false | false | false
+StringLength | int32 | false | None | false | true | true
+LoadCases(t0) | tagged | true | None | false | false | false
+StoreField(+24) | none | false | None | true | false | false
+StoreField(slots+16, barrier) | none | false | Cold | true | false | false
+StoreCases(t1) | none | true | None | true | false | false
+StoreCases(t1, barrier) | none | true | Cold | true | false | false
+AddField(i0 -> i1, slots+24) | none | false | Cold | true | false | false
 Step(step1, r2, r3, r4) | tagged | false | Hot | true | false | false
 StepBranch(number) | none | false | Hot | true | false | false
 CallAny | tagged | false | Hot | true | false | false

@@ -5,12 +5,14 @@ use std::collections::BTreeMap;
 use ep9_bytecode::Register;
 use ep9_facts::ElementsKind;
 use ep9_opt::ir::eval::{Args, ArrayInfo, Host, Slots, Stored, T0};
-use ep9_opt::ir::{FrameWord, Graph, NodeId, Op, Safepoint};
+use ep9_opt::ir::{FieldAt, FrameWord, Get, Graph, NodeId, Op, RealmCell, Safepoint};
 use ep9_opt::request::{Control, ObjectFacts, OptLayout};
 
 use super::Arena;
 use super::mirror::Mirror;
-use crate::common::random::{CONSTS, KINDS, Operand, Plan, Rng, SITES, handler, mix};
+use crate::common::random::{
+    CONSTS, KINDS, OBJECT_SHAPES, Operand, Plan, Rng, SITES, handler, mix, place,
+};
 use crate::common::reader::Record;
 use crate::common::{self, V};
 
@@ -27,8 +29,11 @@ pub const LAYOUT: OptLayout = OptLayout {
 pub const BUDGET: i64 = 3;
 /// A cell with a state byte that is not above this needs the barrier.
 pub const THRESHOLD: u8 = 4;
-/// The shape of the object.
-const OBJECT_SHAPE: usize = 64;
+/// The REALM cell.
+const REALM: usize = 0x1_7f00;
+/// The live cells, by their index: they are the first cells of each world.
+const VALID: usize = Arena::CELLS;
+const HOLDER: usize = VALID + 32;
 
 /// One thing that T0 or the runtime did.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,6 +58,8 @@ pub struct World<'r> {
     used: usize,
     /// The shape of the array says that it takes no store.
     frozen: bool,
+    /// The holder and the object `a3`.
+    objects: [u64; 2],
 
     // The side of the machine code.
     pub control: Control,
@@ -100,6 +107,7 @@ impl<'r> World<'r> {
             stores: plan.stores.clone(),
             used: 0,
             frozen: false,
+            objects: [0; 2],
             control,
             text: 0,
             stack_limit: 0,
@@ -143,7 +151,30 @@ impl<'r> World<'r> {
             self.arena.set_half(at(l.object.shape_counts), counts);
             self.arena.set_half(at(l.object.shape_flags), flags | 0x1);
         }
+        for k in 0..2 {
+            let at = self.cell(16, 0, 14, 0);
+            assert_eq!(at, VALID + 16 * k);
+            let valid = rng.chance(92);
+            let state = if valid {
+                l.object.validity_valid
+            } else {
+                V.int32(0)
+            };
+            let to = at + l.object.validity_state as usize;
+            self.arena.set_word(to, state);
+        }
+        let holder = self.object(&mut rng);
+        assert_eq!(holder, self.address(HOLDER));
         let object = self.object(&mut rng);
+        self.objects = [holder, object];
+        let text = self.cell(16, 0, 1 + rng.below(4) as u8, 0);
+        let length = text + l.object.string_length as usize;
+        self.arena.set_half(length, rng.below(50) as u32);
+        let text = self.address(text);
+        self.arena
+            .set_word(REALM + l.object.realm_lexical as usize, holder);
+        self.arena.set_cx(l.cx.realm, self.address(REALM));
+        self.arena.set_cx(l.cx.global_this, object);
         let array = self.array(&mut rng, object);
         let context = self.contexts(&mut rng);
         let number = rng.pick(&common::random::DOUBLES);
@@ -166,7 +197,7 @@ impl<'r> World<'r> {
         let mut args = Args {
             receiver: some(&mut rng),
             params: vec![
-                some(&mut rng),
+                if rng.chance(8) { text } else { some(&mut rng) },
                 if rng.chance(85) {
                     V.int32(small)
                 } else {
@@ -190,15 +221,16 @@ impl<'r> World<'r> {
         for s in 0..SITES {
             // The key has the shape in its low half; a site can also know another shape or handler.
             let other = rng.chance(6);
-            let shape = Arena::SHAPES + if other { 128 } else { OBJECT_SHAPE };
-            let key = 0x7654 << 32 | shape as u64;
+            let shape = if other { 0x3_0080 } else { OBJECT_SHAPES[0] };
+            let key = 0x7654 << 32 | u64::from(shape);
             let value = handler(if rng.chance(6) { s + 1 } else { s });
             self.arena.set_word(Arena::feedback(2 * s), key);
             self.arena.set_word(Arena::feedback(2 * s + 1), value);
         }
         for i in 0..CONSTS {
-            let v = self.some_value(&mut rng);
-            self.arena.set_word(Arena::constant(i), v);
+            // A string or a BigInt.
+            let at = self.cell(16, 0, 1 + rng.below(6) as u8, 0);
+            self.arena.set_word(Arena::constant(i), self.address(at));
         }
         let f = &l.frame;
         self.arena.set_frame(f.callee, object);
@@ -230,18 +262,118 @@ impl<'r> World<'r> {
         rng.pick(&[V.int32(i), V.number(d), V.true_, V.undefined, V.int32(1)])
     }
 
-    /// An object with 4 fields in it and 4 in its SLOTS cell.
+    /// An object with 4 fields in it and 4 or more in its SLOTS cell, which may have room for 2 more.
     fn object(&mut self, rng: &mut Rng) -> u64 {
-        let slots = self.cell(64, 0, 12, 0);
-        let object = self.cell(64, Arena::SHAPES + OBJECT_SHAPE, 20, 0);
-        for i in 0..4 {
-            let (x, y) = (self.some_value(rng), self.some_value(rng));
-            self.arena.set_word(slots + 16 + 8 * i, x);
-            self.arena.set_word(object + 16 + 8 * i, y);
-        }
+        let states = [0, THRESHOLD, THRESHOLD + 1, THRESHOLD + 1, 9, 9];
+        let more = if rng.chance(75) { 0 } else { 1 + rng.below(2) };
+        let shape = OBJECT_SHAPES[more] as usize;
+        let object = self.cell(48, shape, 20, rng.pick(&states));
+        let slots = self.slots_cell(4 + more + rng.below(3 - more), rng.pick(&states));
         let at = object + LAYOUT.object.slots as usize;
         self.arena.set_word(at, self.address(slots));
-        self.address(object)
+        let object = self.address(object);
+        for k in 0..8 + more as u32 {
+            let v = self.some_value(rng);
+            let to = self.field_at(object, place(k));
+            self.arena.set_word(to, v);
+        }
+        object
+    }
+
+    /// A SLOTS cell.
+    fn slots_cell(&mut self, capacity: usize, state: u8) -> usize {
+        let at = self.cell(16 + 8 * capacity, 0, 12, state);
+        let to = at + LAYOUT.object.slots_capacity as usize;
+        self.arena.set_word(to, V.int32(capacity as i32));
+        at
+    }
+
+    /// The offset of a field.
+    fn field_at(&self, object: u64, at: FieldAt) -> usize {
+        let cell = self.arena.offset(object);
+        match at {
+            FieldAt::Inside(o) => cell + o as usize,
+            FieldAt::Outside(o) => {
+                let slots = self.arena.word(cell + LAYOUT.object.slots as usize);
+                self.arena.offset(slots) + o as usize
+            }
+        }
+    }
+
+    /// The state byte of the cell that has the field.
+    fn state_at(&self, object: u64, at: FieldAt) -> usize {
+        let cell = match at {
+            FieldAt::Inside(o) | FieldAt::Outside(o) => self.field_at(object, at) - o as usize,
+        };
+        cell + LAYOUT.object.gc_state as usize
+    }
+
+    fn shape_at(&self, object: u64) -> usize {
+        self.arena.offset(object) + LAYOUT.object.shape_id as usize
+    }
+
+    /// The addresses of the live cells.
+    pub fn live_cells(&self) -> Vec<u64> {
+        [VALID, VALID + 16, HOLDER].map(|o| self.address(o)).into()
+    }
+
+    /// The store of T0 into a field, or the new field.
+    fn put_in_t0(&mut self, object: u64, at: FieldAt, value: u64) {
+        self.arena.set_word(self.field_at(object, at), value);
+        for state in [self.state_at(object, at), self.state_at(object, place(0))] {
+            let old = self.arena.byte(state);
+            self.arena.set_byte(state, old.max(THRESHOLD + 1));
+        }
+    }
+
+    /// Room for 2 more fields in the SLOTS cell of `object`.
+    fn grow(&mut self, object: u64) {
+        let old = self.field_at(object, FieldAt::Outside(0));
+        let slots = self.slots_cell(6, THRESHOLD + 1);
+        for k in 0..6 {
+            let v = if k < 4 {
+                self.arena.word(old + 16 + 8 * k)
+            } else {
+                V.undefined
+            };
+            self.arena.set_word(slots + 16 + 8 * k, v);
+        }
+        let at = self.arena.offset(object) + LAYOUT.object.slots as usize;
+        self.arena.set_word(at, self.address(slots));
+    }
+
+    /// Room for the field `at`.
+    fn grow_for(&mut self, object: u64, at: FieldAt) {
+        let slots = self.field_at(object, FieldAt::Outside(0));
+        let capacity = self
+            .arena
+            .half(slots + LAYOUT.object.slots_capacity as usize);
+        if let FieldAt::Outside(o) = at
+            && (o - LAYOUT.object.slots_data) / 8 >= capacity
+        {
+            self.grow(object);
+        }
+    }
+
+    /// What JS can do to the objects in a step.
+    fn change(&mut self, rng: &mut Rng) {
+        let object = self.objects[rng.below(2)];
+        if rng.chance(40) {
+            let at = place(rng.below(8) as u32);
+            let v = self.some_value(rng);
+            self.arena.set_word(self.field_at(object, at), v);
+        }
+        if rng.chance(10) {
+            let to = self.shape_at(object);
+            if self.arena.half(to) == OBJECT_SHAPES[0] {
+                self.grow(object);
+                self.arena.set_half(to, OBJECT_SHAPES[1]);
+            }
+        }
+        if rng.chance(4) {
+            let at = VALID + 16 * rng.below(2) + LAYOUT.object.validity_state as usize;
+            self.arena.set_word(at, V.int32(0));
+        }
     }
 
     fn array(&mut self, rng: &mut Rng, object: u64) -> u64 {
@@ -446,13 +578,44 @@ impl<'r> World<'r> {
         let mut rng = Rng(self.number_of_event(bc));
         self.events.push(Event::Step(bc, canonical(acc), regs));
         let op = self.graph.node(n).op;
-        if let Op::StoreElement { .. } = op {
+        if let Op::StoreElement { .. }
+        | Op::StoreField { .. }
+        | Op::StoreCases { .. }
+        | Op::AddField { .. } = op
+        {
             let from = self.stores[&bc];
-            let [array, i, value] = from.map(|o| match o {
+            let [cell, i, value] = from.map(|o| match o {
                 Operand::Slot(r) => canonical(frame.get(r).expect("a slot")),
                 Operand::Value(v) => v,
             });
-            self.store_in_t0(array, i as i32, value);
+            match op {
+                Op::StoreField { at, .. } => self.put_in_t0(cell, at, value),
+                Op::StoreCases { cases, .. } => {
+                    let id = self.arena.half(self.shape_at(cell));
+                    let g = &self.graph;
+                    let mut list = g.cases_of(cases).iter();
+                    let case = list.find(|c| g.ids_of(c.ids).contains(&id));
+                    let Some(Get::Own(at)) = case.map(|c| c.get) else {
+                        panic!("no case");
+                    };
+                    self.put_in_t0(cell, at, value);
+                }
+                Op::AddField { to, at, .. } => {
+                    self.grow_for(cell, at);
+                    self.put_in_t0(cell, at, value);
+                    // Now and then T0 gives another shape than the graph counts on.
+                    let id = if rng.chance(33) {
+                        0x3_0fc0
+                    } else {
+                        self.graph.ids_of(to)[0]
+                    };
+                    self.arena.set_half(self.shape_at(cell), id);
+                }
+                _ => self.store_in_t0(cell, i as i32, value),
+            }
+        }
+        if let Op::Step { .. } | Op::StepBranch { .. } | Op::CallAny = op {
+            self.change(&mut rng);
         }
         if let Op::Step { writes, .. } = op {
             for r in writes.iter() {
@@ -539,6 +702,64 @@ impl Host for World<'_> {
             at = self.arena.offset(slots);
         }
         Some(self.arena.word(at + offset as usize))
+    }
+
+    fn has_shape(&mut self, v: u64, ids: &[u32]) -> Option<bool> {
+        Some(ids.contains(&self.arena.half(self.shape_at(v))))
+    }
+
+    fn is_valid(&mut self, cell: u32) -> Option<bool> {
+        let o = &LAYOUT.object;
+        let at = VALID + 16 * cell as usize + o.validity_state as usize;
+        (cell < 2).then(|| self.arena.word(at) == o.validity_valid)
+    }
+
+    fn holder(&mut self, holder: u32) -> Option<u64> {
+        (holder == 2).then(|| self.address(HOLDER))
+    }
+
+    fn string_length(&mut self, v: u64) -> Option<Option<i32>> {
+        let (o, at) = (&LAYOUT.object, self.arena.offset(v));
+        let text = self.arena.byte(at + o.kind as usize) <= o.string_last;
+        Some(text.then(|| self.arena.half(at + o.string_length as usize) as i32))
+    }
+
+    fn realm(&mut self, cell: RealmCell) -> Option<u64> {
+        Some(match cell {
+            RealmCell::Global => self.objects[1],
+            RealmCell::Lexical => self.objects[0],
+        })
+    }
+
+    fn set_field(&mut self, object: u64, at: FieldAt, value: u64, barrier: bool) -> Option<Stored> {
+        if V.is_cell(value) {
+            if !barrier {
+                return None;
+            }
+            if self.arena.byte(self.state_at(object, at)) <= THRESHOLD {
+                return Some(Stored::Slow);
+            }
+        }
+        self.arena.set_word(self.field_at(object, at), value);
+        Some(Stored::Done)
+    }
+
+    fn add_field(&mut self, object: u64, at: FieldAt, value: u64, to: u32) -> Option<Stored> {
+        let low = |at| self.arena.byte(self.state_at(object, at)) <= THRESHOLD;
+        let slots = self.field_at(object, FieldAt::Outside(0));
+        let capacity = self
+            .arena
+            .half(slots + LAYOUT.object.slots_capacity as usize);
+        let FieldAt::Outside(o) = at else {
+            return None;
+        };
+        let room = (o - LAYOUT.object.slots_data) / 8 < capacity;
+        if low(place(0)) || !room || V.is_cell(value) && low(at) {
+            return Some(Stored::Slow);
+        }
+        self.arena.set_word(self.field_at(object, at), value);
+        self.arena.set_half(self.shape_at(object), to);
+        Some(Stored::Done)
     }
 
     fn length(&mut self, array: u64) -> Option<i32> {

@@ -6,9 +6,12 @@
 //! | a step | [`STEP`] against |
 //! | a nested call | [`CALL`] against |
 //! | a leave in a loop | the answer is no |
+//! | a leave in a function with no loop | [`STEP`] against: T0 runs the rest |
 //!
-//! The answer is yes if the graph has a loop and the typed weight is at least [`RATIO`] times the
-//! generic weight. The numbers are estimates: the tier tests tune them on the kernels.
+//! The answer is yes if the typed weight is at least [`RATIO`] times the generic weight. A function with
+//! no loop also needs a typed weight of [`SHORT`]: its entry and its exits cost about as much as they do
+//! in T1, so with less there is nothing to win. The numbers are estimates: the tier tests tune them on
+//! the kernels.
 
 use crate::ir::analysis::Analysis;
 use crate::ir::{Graph, Op};
@@ -21,6 +24,8 @@ pub const STEP: u64 = 10;
 pub const CALL: u64 = 30;
 /// How much more typed weight than generic weight a function needs.
 pub const RATIO: u64 = 2;
+/// The least typed weight of a function with no loop.
+pub const SHORT: u64 = 4;
 /// A deeper loop counts as this depth: 10^6 fits well, and more says nothing new.
 const DEEPEST: u32 = 6;
 
@@ -38,6 +43,7 @@ pub struct Weights {
 /// The weights of `g`.
 pub fn weigh(g: &Graph, a: &Analysis) -> Weights {
     let mut w = Weights::default();
+    let short = a.loops.is_empty();
     for b in g.block_ids() {
         let depth = a.depth(b);
         let scale = 10u64.pow(depth.min(DEEPEST));
@@ -47,7 +53,7 @@ pub fn weigh(g: &Graph, a: &Analysis) -> Weights {
                 Op::CallAny => (0, CALL),
                 Op::LeaveT0 => {
                     w.leaves_in_loop |= depth > 0;
-                    (0, 0)
+                    (0, if short { STEP } else { 0 })
                 }
                 // They make no code or only a move, or are one instruction with the node above.
                 Op::Param(_)
@@ -58,6 +64,7 @@ pub fn weigh(g: &Graph, a: &Analysis) -> Weights {
                 | Op::Phi
                 | Op::SlotLoad(_)
                 | Op::FrameWord(_)
+                | Op::Realm(_)
                 | Op::BoxInt32
                 | Op::BoxFloat64
                 | Op::BoxBool
@@ -77,8 +84,6 @@ pub fn weigh(g: &Graph, a: &Analysis) -> Weights {
 /// The answer.
 pub fn worth(g: &Graph, a: &Analysis) -> bool {
     let w = weigh(g, a);
-    !a.loops.is_empty()
-        && !w.leaves_in_loop
-        && w.typed > 0
-        && w.typed >= w.generic.saturating_mul(RATIO)
+    let least = if a.loops.is_empty() { SHORT } else { 1 };
+    !w.leaves_in_loop && w.typed >= least && w.typed >= w.generic.saturating_mul(RATIO)
 }

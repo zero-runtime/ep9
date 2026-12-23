@@ -145,7 +145,7 @@ fn the_scan_is_good() {
     };
     check(&sum_loop(), "sum");
     check(&mixed(), "mixed");
-    for seed in 0..random::seeds() {
+    for seed in random::seeds() {
         let native = seed % 3 == 0;
         let size = [8, 30, 120][seed as usize % 3];
         let plan = random::graph(seed, random::Features { native, size });
