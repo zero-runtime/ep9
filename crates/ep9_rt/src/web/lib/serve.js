@@ -11,23 +11,25 @@
 //                     waits for no answer
 //   n.fail(token, text)   one line on stderr and the 500 answer; only the line when that request
 //                     waits for no answer
-//   n.serveRequest, n.takeResponse   entries of the record of lib/fetch.js: a Request on
-//                     checked values; the record of a Response with its body taken
+//   n.takeResponse    an entry of the record of lib/fetch.js: the status, body and header list of a
+//                     Response with its body taken
+//   n.bridge(parts)   { dispatch, settle } of src/serve.rs, which do the request turns: they make
+//                     the Request, call fetch, and send a Response that can be sent
 // It runs after user code, so it reads no global and no prototype that user code can change
 // after this point.
 //
-//  servers[id] = { run, fetch, owner }     fetch is read once, at serve(); owner is its `this`;
-//                                          run is fetch bound to owner: 1 call with no host
-//                                          function. It is null when bind throws (a trap of a
-//                                          Proxy, a getter of `name` or `length`)
-//  lastId, lastServer                      the server of the last request
+//  servers[id] = { fetch, owner }          fetch is read once, at serve(); owner is its `this`
+//  last = [id, fetch, owner]               the server of the last request, which dispatch reads
 //
 //  dispatch(token, id, method, url, body, text)     one request (the request turn)
-//    fetch(req) ─► a Response    ─► n.respond ─► undefined
-//               ─► a throw       ─► n.fail    ─► undefined
-//               ─► a primitive   ─► n.fail    ─► undefined
-//               ─► other object  ─► it is the result: src/serve.rs waits for it as a promise
-//  settle(token, v)          the value of that promise
+//    serverOf(id)            when last is another server
+//    fetch(req) ─► a Response    ─► the answer        ─► undefined
+//               ─► a throw       ─► threw  ─► n.fail  ─► undefined
+//               ─► a promise     ─► it is the result: src/serve.rs waits for it
+//               ─► any other     ─► finish(token, v), also for a Response that cannot be sent:
+//                     a primitive   ─► n.fail    ─► undefined
+//                     other object  ─► it is the result: src/serve.rs waits for it as a promise
+//  settle(token, v)          the value of that promise: the answer, else settled(token, v)
 //  failed(token, what, e)    its rejection
 //  serveDefault(fetch, owner, port)   the default-export rule (ep9rt --port)
 //  forget(id)                the server `id` is stopped and its last connection closed
@@ -38,8 +40,6 @@
   'use strict';
 
   const NumberIsInteger = Number.isInteger;
-  const ReflectApply = Reflect.apply;
-  const FunctionBind = Function.prototype.bind;
   const StringCtor = String;
   const TypeErrorCtor = TypeError;
 
@@ -54,11 +54,10 @@
   const HEADER_MS = 60000;
   const IDLE_MS = 5000;
 
-  const { serveRequest, takeResponse, respond } = n;
+  const { takeResponse, respond } = n;
 
   const servers = { __proto__: null };
-  let lastId = -1;
-  let lastServer = null;
+  const last = [-1, null, null];
 
   function isObject(v) {
     return (typeof v === 'object' && v !== null) || typeof v === 'function';
@@ -103,32 +102,27 @@
   function serverOf(id) {
     const server = servers[id];
     if (server === undefined) throw new TypeErrorCtor('ep9_rt: Ep9.serve has no such server');
-    lastId = id;
-    lastServer = server;
-    return server;
+    last[0] = id;
+    last[1] = server.fetch;
+    last[2] = server.owner;
   }
 
-  function dispatch(token, id, method, url, body, text) {
-    const server = id === lastId ? lastServer : serverOf(id);
-    const name = method === 0 ? 'GET' : method < 8 ? METHODS[method] : text;
-    const req = serveRequest(name, url, body, token);
-    const run = server.run;
-    let res;
-    try {
-      res = run !== null ? run(req) : ReflectApply(server.fetch, server.owner, [req]);
-    } catch (e) {
-      failed(token, 'fetch threw', e);
-      return undefined;
-    }
+  function threw(token, e) {
+    failed(token, 'fetch threw', e);
+  }
+
+  function finish(token, res) {
     if (send(token, res)) return undefined;
     if (isObject(res)) return res;
     notResponse(token, res);
     return undefined;
   }
 
-  function settle(token, v) {
+  function settled(token, v) {
     if (!send(token, v)) notResponse(token, v);
   }
+
+  const { dispatch, settle } = n.bridge([last, METHODS, serverOf, threw, finish, settled]);
 
   // An option that is an integer from `min` to `max`.
   function integer(v, name, min, max, value) {
@@ -142,21 +136,16 @@
   // A server that listens, with checked options: { id, port }.
   function start(fetch, owner, port, hostname, maxBody, headerMs, idleMs) {
     const s = n.listen(port, hostname, maxBody, headerMs, idleMs);
-    let run = null;
-    try {
-      run = ReflectApply(FunctionBind, fetch, [owner]);
-    } catch {
-      // dispatch calls `fetch` itself.
-    }
-    servers[s.id] = { __proto__: null, run, fetch, owner };
+    servers[s.id] = { __proto__: null, fetch, owner };
     noLast();
     return s;
   }
 
   // The id of a server is given again, and a server that is gone must not be held.
   function noLast() {
-    lastId = -1;
-    lastServer = null;
+    last[0] = -1;
+    last[1] = null;
+    last[2] = null;
   }
 
   // The default-export rule (K.serveMain of src/serve.rs): `owner` is the default export, `fetch`

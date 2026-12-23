@@ -19,7 +19,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use ep9_vm::{Args, Cx, HostFn, JsArray, JsObject, JsResult, Local};
+use ep9_vm::{Args, Cx, HostFn, JsArray, JsKey, JsObject, JsResult, Local};
 
 use super::headers::{
     host_copy_list, host_header_name, host_header_value, host_headers_methods, host_is_token,
@@ -312,19 +312,6 @@ fn stub_slow<'s>(
     Ok(cx.new_string(&format!("slow:{tag}:{argc}"))?.into())
 }
 
-/// Sentinel `getState`: returns `this` itself when it is an array, else `null`.
-fn stub_get_state<'s>(
-    _cx: &mut Cx<'s>,
-    this: Local<'s>,
-    _args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    Ok(match this.as_array() {
-        Some(a) => a.into(),
-        None => Local::null(),
-    })
-}
-
 /// Sentinel `badThis`: throws `TypeError("bad-this")`.
 fn stub_bad_this<'s>(
     cx: &mut Cx<'s>,
@@ -335,33 +322,62 @@ fn stub_bad_this<'s>(
     Err(cx.throw_type_error("bad-this"))
 }
 
-/// Builds the builtin method object from [`host_headers_methods`] wired to the stub env.
-fn make_stub_methods<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsObject>> {
-    let env = cx.new_array();
-    let get_state = cx.new_builtin_closure(stub_get_state, "getState", 0, Local::undefined());
-    cx.create_data_property_index_or_throw(env, 0, get_state)?;
+/// The builtin methods of [`host_headers_methods`] with stubs for the functions of the lib, and the
+/// private name of their Headers.
+struct Stubs<'s> {
+    methods: Local<'s, JsObject>,
+    name: Local<'s, JsKey>,
+}
+
+impl<'s> Stubs<'s> {
+    /// Calls the method `m` on a Headers with the state `s`.
+    fn call(
+        &self,
+        cx: &mut Cx<'s>,
+        m: Local<'s>,
+        s: Local<'s, JsArray>,
+        args: &[Local<'s>],
+    ) -> JsResult<Local<'s>> {
+        let headers = cx.new_private_object(self.methods, self.name, s);
+        cx.call(m, headers, args)
+    }
+}
+
+/// Builds the builtin methods from [`host_headers_methods`] wired to the stubs.
+fn make_stub_methods<'s>(cx: &mut Cx<'s>) -> JsResult<Stubs<'s>> {
+    let parts = cx.new_array();
+    let proto = cx.new_object();
+    let (name, iterator) = (cx.new_private_name("#s"), cx.new_private_name("#s"));
+    for (i, name) in [(0, name), (1, iterator)] {
+        let object = cx.new_private_object(proto, name, Local::null());
+        cx.create_data_property_index_or_throw(parts, i, object)?;
+    }
     for (i, tag) in [
-        (1, "append"),
-        (2, "delete"),
-        (3, "get"),
-        (4, "has"),
-        (5, "set"),
-        (6, "forEach"),
+        (2, "append"),
+        (3, "delete"),
+        (4, "get"),
+        (5, "has"),
+        (6, "set"),
+        (7, "forEach"),
+        (9, "sort"),
     ] {
         let label = cx.new_string(tag)?;
         let f = cx.new_builtin_closure(stub_slow, tag, 4, label);
-        cx.create_data_property_index_or_throw(env, i, f)?;
+        cx.create_data_property_index_or_throw(parts, i, f)?;
     }
     let bad = cx.new_builtin_closure(stub_bad_this, "badThis", 0, Local::undefined());
-    cx.create_data_property_index_or_throw(env, 7, bad)?;
+    cx.create_data_property_index_or_throw(parts, 8, bad)?;
     let factory = cx.new_builtin_closure(
         host_headers_methods,
         "headersMethods",
         1,
         Local::undefined(),
     );
-    let out = cx.call(factory, Local::undefined(), &[env.into()])?;
-    Ok(out.as_object().expect("methods object"))
+    let out = cx.call(factory, Local::undefined(), &[parts.into()])?;
+    Ok(Stubs {
+        methods: out.as_object().expect("methods object"),
+        name,
+    })
 }
 
 /// Makes a 3-slot Headers state array `[list, sorted, flags]`.
@@ -396,17 +412,20 @@ fn in_time(f: fn(bool) -> Result<(), String>) {
 fn headers_methods_host_contract() {
     use El::{N, S, Undef};
     in_time(|gc_stress| {
-        // Wrong receiver throws badThis BEFORE touching arguments.
-        for name in ["append", "delete", "get", "has", "set", "forEach"] {
-            let err = with_cx_of(gc_stress, |cx| {
-                let methods = make_stub_methods(cx)?;
-                let m = cx.get(methods, name)?;
-                cx.call(m, Local::undefined(), &[]).map(|_| ())
-            });
-            assert_eq!(err.err().as_deref(), Some("TypeError: bad-this"));
-        }
         with_cx_of(gc_stress, |cx| {
-            let methods = make_stub_methods(cx)?;
+            let stubs = make_stub_methods(cx)?;
+            // Wrong receiver throws badThis BEFORE touching arguments.
+            for name in [
+                "append", "delete", "get", "has", "set", "forEach", "keys", "values", "entries",
+            ] {
+                let m = cx.get(stubs.methods, name)?;
+                let Err(t) = cx.call(m, Local::undefined(), &[]) else {
+                    panic!("{name} of no Headers");
+                };
+                let e = cx.catch_exception(t)?;
+                assert_eq!(cx.to_rust_string(e)?, "TypeError: bad-this", "{name}");
+            }
+            let methods = stubs.methods;
             let m_append = cx.get(methods, "append")?;
             let m_delete = cx.get(methods, "delete")?;
             let m_get = cx.get(methods, "get")?;
@@ -545,7 +564,7 @@ fn headers_methods_host_contract() {
                 let s = make_state(cx, a, 0)?;
                 let n = local_of(cx, name)?;
                 let v = local_of(cx, val)?;
-                let r = cx.call(m_set, s, &[n, v])?;
+                let r = stubs.call(cx, m_set, s, &[n, v])?;
                 assert_eq!(cx.to_rust_string(r)?, want_r, "set row {i}");
                 let out = cx.get_index(s, 0)?.as_array().expect("list");
                 assert_eq!(elements(cx, out)?, want_list, "set list row {i}");
@@ -553,10 +572,10 @@ fn headers_methods_host_contract() {
             // Exact argc forwarding: 0 and 1 arg.
             let a0 = array_of(cx, &abc)?;
             let s0 = make_state(cx, a0, 0)?;
-            let r0 = cx.call(m_set, s0, &[])?;
+            let r0 = stubs.call(cx, m_set, s0, &[])?;
             assert_eq!(cx.to_rust_string(r0)?, "slow:set:0");
             let k_a = local_of(cx, S("a"))?;
-            let r1 = cx.call(m_set, s0, &[k_a])?;
+            let r1 = stubs.call(cx, m_set, s0, &[k_a])?;
             assert_eq!(cx.to_rust_string(r1)?, "slow:set:1");
 
             // Large lists (>128 pairs: 130 pairs) stay on the fast path.
@@ -564,13 +583,13 @@ fn headers_methods_host_contract() {
             let s_big = make_state(cx, big, 0)?;
             let kz = local_of(cx, S("Z"))?;
             let v9 = local_of(cx, S("9"))?;
-            assert!(cx.call(m_set, s_big, &[kz, v9])?.is_undefined());
+            assert!(stubs.call(cx, m_set, s_big, &[kz, v9])?.is_undefined());
             assert_eq!(ends(&elements(cx, big)?), "[a | 1 .. z | 9] 260");
-            let big_got = cx.call(m_get, s_big, &[kz])?;
+            let big_got = stubs.call(cx, m_get, s_big, &[kz])?;
             assert_eq!(cx.to_rust_string(big_got)?, "9");
-            assert_eq!(cx.call(m_has, s_big, &[kz])?.as_bool(), Some(true));
-            assert!(cx.call(m_delete, s_big, &[kz])?.is_undefined());
-            assert_eq!(cx.call(m_has, s_big, &[kz])?.as_bool(), Some(false));
+            assert_eq!(stubs.call(cx, m_has, s_big, &[kz])?.as_bool(), Some(true));
+            assert!(stubs.call(cx, m_delete, s_big, &[kz])?.is_undefined());
+            assert_eq!(stubs.call(cx, m_has, s_big, &[kz])?.as_bool(), Some(false));
             // A delete makes a new list; the old one is as it was.
             let less = cx.get_index(s_big, 0)?.as_array().expect("list");
             assert_eq!(cx.array_length(less), Some(258));
@@ -589,21 +608,27 @@ fn headers_methods_host_contract() {
             let s_names = make_state(cx, a_names, 0)?;
             let n64 = local_of(cx, S(NAME_64))?;
             let n65 = local_of(cx, S(NAME_65))?;
-            let r64 = cx.call(m_get, s_names, &[n64])?;
+            let r64 = stubs.call(cx, m_get, s_names, &[n64])?;
             assert_eq!(cx.to_rust_string(r64)?, "2");
-            let r65 = cx.call(m_get, s_names, &[n65])?;
+            let r65 = stubs.call(cx, m_get, s_names, &[n65])?;
             assert_eq!(cx.to_rust_string(r65)?, "3");
-            assert_eq!(cx.call(m_has, s_names, &[n64])?.as_bool(), Some(true));
-            assert_eq!(cx.call(m_has, s_names, &[n65])?.as_bool(), Some(true));
+            assert_eq!(
+                stubs.call(cx, m_has, s_names, &[n64])?.as_bool(),
+                Some(true)
+            );
+            assert_eq!(
+                stubs.call(cx, m_has, s_names, &[n65])?.as_bool(),
+                Some(true)
+            );
 
             // Duplicate key: get delegates to slowGet, has returns true directly, delete removes all.
             let a_dup = array_of(cx, &twice)?;
             let s_dup = make_state(cx, a_dup, 0)?;
             let k_up = local_of(cx, S("A"))?;
-            let r_dup = cx.call(m_get, s_dup, &[k_up])?;
+            let r_dup = stubs.call(cx, m_get, s_dup, &[k_up])?;
             assert_eq!(cx.to_rust_string(r_dup)?, "slow:get:1");
-            assert_eq!(cx.call(m_has, s_dup, &[k_up])?.as_bool(), Some(true));
-            assert!(cx.call(m_delete, s_dup, &[k_up])?.is_undefined());
+            assert_eq!(stubs.call(cx, m_has, s_dup, &[k_up])?.as_bool(), Some(true));
+            assert!(stubs.call(cx, m_delete, s_dup, &[k_up])?.is_undefined());
             let dup_list = cx.get_index(s_dup, 0)?.as_array().expect("list");
             assert_eq!(elements(cx, dup_list)?, "[b | 2]");
 
@@ -611,7 +636,11 @@ fn headers_methods_host_contract() {
             let shared_orig = array_of(cx, &abc)?;
             let s_shared = make_state(cx, shared_orig, 1)?;
             let k_miss = local_of(cx, S("X-Missing"))?;
-            assert!(cx.call(m_delete, s_shared, &[k_miss])?.is_undefined());
+            assert!(
+                stubs
+                    .call(cx, m_delete, s_shared, &[k_miss])?
+                    .is_undefined()
+            );
             assert!(cx.get_index(s_shared, 0)?.is_same_bits(&shared_orig));
             let sorted_marker = cx.get_index(s_shared, 1)?;
             assert_eq!(cx.to_rust_string(sorted_marker)?, "cached");
@@ -620,7 +649,11 @@ fn headers_methods_host_contract() {
             // Mutating a shared list detaches, updates flags, clears sorted, leaves orig intact.
             let k_b = local_of(cx, S("B"))?;
             let v_empty = local_of(cx, S("  "))?;
-            assert!(cx.call(m_set, s_shared, &[k_b, v_empty])?.is_undefined());
+            assert!(
+                stubs
+                    .call(cx, m_set, s_shared, &[k_b, v_empty])?
+                    .is_undefined()
+            );
             let detached = cx.get_index(s_shared, 0)?.as_array().expect("detached");
             assert!(!detached.is_same_bits(&shared_orig));
             // FLAG_SHARED cleared, FLAG_HAS_EMPTY set (= 2), generation counter bumped (>= 4).
@@ -636,7 +669,11 @@ fn headers_methods_host_contract() {
             let s_app = make_state(cx, orig2, 1)?;
             let k_sc = local_of(cx, S("Set-Cookie"))?;
             let v_sc = local_of(cx, S(" b=2 "))?;
-            assert!(cx.call(m_append, s_app, &[k_sc, v_sc])?.is_undefined());
+            assert!(
+                stubs
+                    .call(cx, m_append, s_app, &[k_sc, v_sc])?
+                    .is_undefined()
+            );
             let app_list = cx.get_index(s_app, 0)?.as_array().expect("list");
             assert!(!app_list.is_same_bits(&orig2));
             assert_eq!(elements(cx, orig2)?, "[set-cookie | a=1]");
@@ -701,6 +738,12 @@ fn headers_methods_host_contract() {
 /// Runs the eval code `code` on a runtime of a thread with a large stack (with `gc_stress`,
 /// the heap of `ep9rt --gc-stress`) under the watchdog; the output and the exit status.
 fn run(code: &str, gc_stress: bool) -> (String, u8) {
+    run_with(code, u32::from(gc_stress), true)
+}
+
+/// [`run`], with a collection before each `gc_stress`-th allocation (0: none), and the fast paths of
+/// the engine (`Cx::set_human_fast_paths`) on or off.
+fn run_with(code: &str, gc_stress: u32, fast: bool) -> (String, u8) {
     let buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
     let mut opts = RuntimeOptions {
         entry: Entry::Eval {
@@ -711,8 +754,8 @@ fn run(code: &str, gc_stress: bool) -> (String, u8) {
         clock: ClockKind::Test,
         ..RuntimeOptions::default()
     };
-    if gc_stress {
-        opts.heap.gc_stress = 1;
+    if gc_stress > 0 {
+        opts.heap.gc_stress = gc_stress;
         opts.heap.verify_after_gc = true;
     }
     let fired = Arc::new(AtomicBool::new(false));
@@ -729,7 +772,16 @@ fn run(code: &str, gc_stress: bool) -> (String, u8) {
                     handle.terminate();
                 }
             });
+            let set = |rt: &mut Runtime, on: bool| {
+                let set = rt.isolate().with_cx(|cx| {
+                    cx.set_human_fast_paths(on);
+                    Ok(())
+                });
+                assert!(set.is_ok());
+            };
+            set(&mut rt, fast);
             let status = rt.run_main();
+            set(&mut rt, true);
             drop(done);
             let _ = watchdog.join();
             Some(status)
@@ -754,6 +806,31 @@ fn check(code: &str, want: &str) {
         let (out, status) = run(code, gc_stress);
         assert_eq!(out, want, "gc_stress {gc_stress}");
         assert_eq!(status, 0, "gc_stress {gc_stress}: {out}");
+    }
+}
+
+/// Each way of `new Response` and `new Headers` in Rust (`class.rs`), and each way out of them to the
+/// steps of the lib, gives what the steps alone give (the fast paths off): the same results, and the
+/// same reads of the user's getters in the same order.
+#[test]
+fn the_ways_of_the_constructors_give_what_the_steps_give() {
+    let (code, want) = (
+        include_str!("testdata/ways.js"),
+        include_str!("testdata/ways.txt"),
+    );
+    for (gc_stress, fast) in [(0, true), (0, false), (29, true)] {
+        let (out, status) = run_with(code, gc_stress, fast);
+        // The last line is of index setters on Array.prototype: some steps run them (node's too).
+        let lines = want.lines().count() - usize::from(!fast);
+        for (i, (got, want)) in out.lines().zip(want.lines()).take(lines).enumerate() {
+            assert_eq!(
+                got,
+                want,
+                "line {}, gc_stress {gc_stress}, fast {fast}",
+                i + 1
+            );
+        }
+        assert_eq!((out.lines().count(), status), (want.lines().count(), 0));
     }
 }
 

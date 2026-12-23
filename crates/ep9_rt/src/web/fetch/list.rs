@@ -5,7 +5,7 @@
 //!
 //! ```text
 //!  { 'Content-Type': 'a', 'X-Id': 'b' }
-//!     │ n.headerRecord(v, type)     only for a plain object of string data properties
+//!     │ n.headerRecord(v, type)     only for a plain object of data properties with primitives
 //!     ▼                             (Cx::own_data_fields): the steps would run no code
 //!  ['content-type', 'a', 'x-id', 'b']      each name and value checked and in its normal form;
 //!     │                                    with a `type`, a list with no content-type gets one
@@ -23,9 +23,11 @@
 
 use core::cmp::Ordering;
 
-use ep9_vm::{Args, Cx, FlatStr, JsArray, JsResult, JsStr, JsString, Local, WellKnownSymbol};
+use ep9_vm::{
+    Args, Cx, FlatStr, JsArray, JsObject, JsResult, JsStr, JsString, Local, WellKnownSymbol,
+};
 
-use super::headers::{Normal, normal_name, normal_value};
+use super::headers::{Names, Normal, normal_name, normal_value};
 
 /// The items that a [`ListBuilder`] has on the Rust stack.
 const FEW: usize = 32;
@@ -73,7 +75,7 @@ impl<'s> ListBuilder<'s> {
     pub(crate) fn finish(self, cx: &mut Cx<'s>) -> JsResult<Local<'s, JsArray>> {
         match self.all {
             Some(all) => Ok(all),
-            None => cx.create_array_from_list(self.few.get(..self.len).unwrap_or_default()),
+            None => Ok(cx.new_record(self.few.get(..self.len).unwrap_or_default())),
         }
     }
 }
@@ -88,7 +90,7 @@ const CONTENT_TYPE: &str = "content-type";
 const PROTO: &str = "__proto__";
 
 /// Whether `s` is `text` (ASCII).
-fn is_text<'s>(cx: &mut Cx<'s>, s: Local<'s, JsString>, text: &str) -> JsResult<bool> {
+pub(super) fn is_text<'s>(cx: &mut Cx<'s>, s: Local<'s, JsString>, text: &str) -> JsResult<bool> {
     if cx.string_len(s) != text.len() {
         return Ok(false);
     }
@@ -103,13 +105,36 @@ pub(super) fn host_header_record<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let Some(record) = args.get(0).as_object() else {
-        return Ok(Local::undefined());
+    let list = match args.get(0).as_object() {
+        Some(record) => header_record(cx, None, record, args.get(1).as_string())?,
+        None => None,
     };
+    Ok(list.map_or(Local::undefined(), Into::into))
+}
+
+/// ToString of a primitive that is no string, which runs no code; `None` for an object, and for a
+/// symbol, which has the TypeError of the lib.
+#[cold]
+#[inline(never)]
+fn text_of_primitive<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<Option<Local<'s, JsString>>> {
+    if v.is_object() || v.is_symbol() {
+        return Ok(None);
+    }
+    cx.to_string(v).map(Some)
+}
+
+/// The header list of `record`, with the content type `content_type` if it has none; `None`: the
+/// lib takes the steps. `names`: the lower-case names of the program.
+pub(super) fn header_record<'s>(
+    cx: &mut Cx<'s>,
+    names: Option<Names<'s>>,
+    record: Local<'s, JsObject>,
+    mut content_type: Option<Local<'s, JsString>>,
+) -> JsResult<Option<Local<'s, JsArray>>> {
     let no_key = cx.well_known_symbol(WellKnownSymbol::ITERATOR).into();
     let mut fields = [(no_key, Local::undefined()); FIELDS];
     let Some(count) = cx.own_data_fields(record, &mut fields) else {
-        return Ok(Local::undefined());
+        return Ok(None);
     };
     let mut out = [Local::undefined(); 2 * FIELDS + 2];
     let mut slots = out.iter_mut();
@@ -120,20 +145,28 @@ pub(super) fn host_header_record<'s>(
             len += 1;
         }
     };
-    // The content type that is still to add.
-    let mut content_type = args.get(1).as_string();
+    // `content_type`: the one that is still to add.
     for &(key, value) in fields.iter().take(count) {
-        let (Some(name), Some(value)) = (key.as_string(), value.as_string()) else {
-            return Ok(Local::undefined());
+        let Some(name) = key.as_string() else {
+            return Ok(None);
         };
-        let (Normal::Text(name), Normal::Text(value)) =
-            (normal_name(cx, name)?, normal_value(cx, value)?)
-        else {
-            return Ok(Local::undefined());
+        let value = match value.as_string() {
+            Some(value) => value,
+            None => match text_of_primitive(cx, value)? {
+                Some(value) => value,
+                None => return Ok(None),
+            },
+        };
+        let name = match names {
+            Some(names) => names.normal(cx, name)?,
+            None => normal_name(cx, name)?,
+        };
+        let (Normal::Text(name), Normal::Text(value)) = (name, normal_value(cx, value)?) else {
+            return Ok(None);
         };
         // An empty value is a flag of the list, and "__proto__" is no pair: the lib has the steps.
         if cx.string_len(value) == 0 || is_text(cx, name, PROTO)? {
-            return Ok(Local::undefined());
+            return Ok(None);
         }
         if content_type.is_some() && is_text(cx, name, CONTENT_TYPE)? {
             content_type = None;
@@ -145,9 +178,7 @@ pub(super) fn host_header_record<'s>(
         put(cx.key(CONTENT_TYPE).into());
         put(value.into());
     }
-    Ok(cx
-        .create_array_from_list(out.get(..len).unwrap_or_default())?
-        .into())
+    Ok(Some(cx.new_record(out.get(..len).unwrap_or_default())))
 }
 
 /// The order of two strings by code units (IsLessThan of strings).
@@ -188,9 +219,18 @@ pub(super) fn host_sorted_list<'s>(
     let Some(list) = args.get(0).as_array() else {
         return Err(cx.throw_type_error("ep9_rt: n.sortedList needs an array"));
     };
+    let sorted = sorted_list(cx, list)?;
+    Ok(sorted.map_or(Local::undefined(), Into::into))
+}
+
+/// The sort-and-combine view of `list`; `None`: the lib takes the steps.
+pub(super) fn sorted_list<'s>(
+    cx: &mut Cx<'s>,
+    list: Local<'s, JsArray>,
+) -> JsResult<Option<Local<'s, JsArray>>> {
     let len = cx.array_length(list).unwrap_or(0) as usize;
     if len > 2 * PAIRS || !len.is_multiple_of(2) {
-        return Ok(Local::undefined());
+        return Ok(None);
     }
     // The pairs in order: `names[i]` with `values[i]`.
     let empty = cx.new_string("")?;
@@ -202,7 +242,7 @@ pub(super) fn host_sorted_list<'s>(
         let name = cx.get_index(list, 2 * pair)?;
         let value = cx.get_index(list, 2 * pair + 1)?;
         let (Some(name), Some(value)) = (name.as_string(), value.as_string()) else {
-            return Ok(Local::undefined());
+            return Ok(None);
         };
         let name = cx.flatten(name)?;
         // The place after the last name that is not above `name`: equal names keep their order.
@@ -239,7 +279,7 @@ pub(super) fn host_sorted_list<'s>(
     for (slots, (name, value)) in pairs.zip(names.iter().zip(&values)) {
         *slots = [(*name).into(), (*value).into()];
     }
-    Ok(cx
-        .create_array_from_list(out.get(..2 * count).unwrap_or_default())?
-        .into())
+    Ok(Some(
+        cx.new_record(out.get(..2 * count).unwrap_or_default()),
+    ))
 }

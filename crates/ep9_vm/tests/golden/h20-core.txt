@@ -1222,3 +1222,19 @@ path: ep9_vm::COLLECTION_IDS = abi::COLLECTION_IDS
 path: ep9_vm::LateArray = abi::LateArray
 path: ep9_vm::abi::COLLECTION_IDS
 path: ep9_vm::abi::LateArray
+abi: impl<'s> Cx<'s> :: pub fn as_key(&self, Local<'s>) -> Option<Local<'s, JsKey>>
+abi: impl<'s> Cx<'s> :: pub fn clear_dead_stack(&self)
+abi: impl<'s> Cx<'s> :: pub fn find_key(&self, impl Into<Local<'s>>, u64, Local<'s, JsKey>) -> Option<Option<u64>>
+abi: impl<'s> Cx<'s> :: pub fn memo_get(&self, Local<'s, JsArray>, Local<'s, JsKey>) -> Option<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub fn memo_put(&mut self, Local<'s, JsArray>, Local<'s, JsKey>, impl Into<Local<'s>>)
+abi: impl<'s> Cx<'s> :: pub fn new_builtin_constructor(&mut self, HostFn, &str, u32, impl Into<Local<'s>>, impl Into<Local<'s, JsObject>>) -> Local<'s, JsFunction>
+abi: impl<'s> Cx<'s> :: pub fn new_object_like(&mut self, impl Into<Local<'s, JsObject>>, impl Into<Local<'s>>) -> Option<Local<'s, JsObject>>
+abi: impl<'s> Cx<'s> :: pub fn new_private_name(&mut self, &str) -> Local<'s, JsKey>
+abi: impl<'s> Cx<'s> :: pub fn new_private_object(&mut self, impl Into<Local<'s, JsObject>>, Local<'s, JsKey>, impl Into<Local<'s>>) -> Local<'s, JsObject>
+abi: impl<'s> Cx<'s> :: pub fn new_record(&mut self, &[Local<'s>]) -> Local<'s, JsArray>
+abi: impl<'s> Cx<'s> :: pub fn new_string_latin1(&mut self, &[u8]) -> JsResult<Local<'s, JsString>>
+abi: impl<'s> Cx<'s> :: pub fn own_is(&self, impl Into<Local<'s, JsObject>>, Local<'s, JsKey>, impl Into<Local<'s>>) -> bool
+abi: impl<'s> Cx<'s> :: pub fn private_get(&self, impl Into<Local<'s>>, Local<'s, JsKey>) -> Option<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub fn private_name(&self, impl Into<Local<'s, JsObject>>) -> Option<Local<'s, JsKey>>
+abi: impl<'s> Cx<'s> :: pub fn reads_undefined(&self, impl Into<Local<'s, JsObject>>, Local<'s, JsKey>) -> bool
+abi: impl<'s> Cx<'s> :: pub fn set_dense_item(&mut self, impl Into<Local<'s>>, u64, impl Into<Local<'s>>) -> bool

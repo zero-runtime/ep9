@@ -1739,9 +1739,10 @@ impl<'s> Cx<'s> {
     /// The source text of the function `f` (part 2, M6-P2 REALM-CLOSE for FN-SMALL): a new
     /// String with a copy of the source range `source_start..source_end` of `f`'s compiled
     /// function, made on each call, when `f` is a bytecode function whose unit embeds its
-    /// source. `Ok(None)` for any other value: a unit with no source, a host (built-in or
-    /// embedder) function, a bound function, a Proxy (asked nothing), a value that is not a
-    /// function. Runs no JS; a GC point (the copy); RangeError past the string length limit.
+    /// source, and the text of [`Cx::new_builtin_constructor`] for a class of the host. `Ok(None)`
+    /// for any other value: a unit with no source, any other host (built-in or embedder)
+    /// function, a bound function, a Proxy (asked nothing), a value that is not a function.
+    /// Runs no JS; a GC point (the copy); RangeError past the string length limit.
     /// For Function.prototype.toString (§20.2.3.5 step 2). The range is the one the compiler
     /// wrote: ep9_frontend writes the `[[SourceText]]` (§10.2) of every function kind (its
     /// BytecodeGen G12: a method from its key, a class constructor as its class, and the
@@ -1758,13 +1759,17 @@ impl<'s> Cx<'s> {
         }
         // The text lives in the unit (Rust memory the isolate keeps), not on the heap, so
         // the copy's allocation cannot move or free it.
-        match object::function_info(f).source_text_lone() {
+        let info = object::function_info(f);
+        match info.source_text_lone() {
             Some((text, _, [])) => self.new_string(text).map(Some),
             Some((text, start, lone)) => {
                 let units = crate::unit::with_lone_units(text, start, lone);
                 self.new_string_utf16(&units).map(Some)
             }
-            None => Ok(None),
+            None => match self.rt().host_classes.text(info) {
+                Some(text) => self.new_string(&text).map(Some),
+                None => Ok(None),
+            },
         }
     }
 
@@ -1871,4 +1876,4 @@ pub use self::regexp::{BatchEnd, LastMatch, MatchBatch, RegExpFast, RegExpIds, R
 pub use self::strings::NO_SPAN;
 // HOST-FORMS (H20 part 2; H40 HH-10): the fields of a plain object and the byte runs of a buffer
 // for the host functions of `ep9_rt`.
-mod host_forms;
+pub(crate) mod host_forms;

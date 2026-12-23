@@ -49,6 +49,8 @@ struct Ran {
     io: bool,
     /// The sweep timer is there at the end.
     sweep: bool,
+    /// The cells of more than a page (256 KiB) that a GC at the end leaves.
+    large_cells: usize,
 }
 
 /// Runs the module code `code` on a thread with a 64 MiB stack. A client sees the output of the
@@ -111,6 +113,8 @@ fn run_entry_with(
             });
             let status = rt.run_main();
             drop(end);
+            rt.isolate().collect_garbage();
+            let large_cells = rt.isolate().gc_stats().large_cells;
             let shared = rt.shared();
             let _ = tx.send(Ran {
                 status,
@@ -120,6 +124,7 @@ fn run_entry_with(
                 listened: shared.serve.listened.take(),
                 io: shared.lp.io_started(),
                 sweep: shared.serve.sweep.get().is_some(),
+                large_cells,
             });
         })
         .expect("a thread");
@@ -1663,4 +1668,54 @@ fn s15_async_reply_idle_timer_starts_after_serialization() {
         },
     );
     assert_eq!(r.status, 0, "{}", r.out);
+}
+
+/// S17: a Response that was sent holds no body any more, with a body handle and without one, also
+/// after a promise. It is used, as a body that was read, and an answer of any size follows it.
+#[test]
+fn s17_a_sent_response_lets_go_of_its_body() {
+    const EACH: usize = 8;
+    const BODY: usize = 16 * 20_000;
+    let r = run(
+        "globalThis.kept = [];
+         const body = () => '0123456789abcdef'.repeat(20000);
+         const make = {
+           '/plain': () => new Response(body()),
+           '/handle': () => { const r = new Response(body()); r.body; return r; },
+           '/copy': () => { const r = new Response(body()); return new Response(r.body, r); },
+           '/later': async () => { await null; return new Response(body()); },
+         };
+         const code = async (f) => { try { return typeof (await f()); } catch (e) { return e.name; } };
+         const s = Ep9.serve({ port: 0, async fetch(req) {
+           const path = new URL(req.url).pathname;
+           if (path === '/small') return new Response('small');
+           if (path !== '/end') { const r = await make[path](); kept.push(r); return r; }
+           const seen = new Set();
+           for (const r of kept) {
+             seen.add([r.bodyUsed, r.body.locked, await code(() => r.text()), await code(() => r.clone()),
+               await code(() => new Response(r.body))].join());
+           }
+           s.stop();
+           print(kept.length, [...seen].join(' '));
+           return new Response('end');
+         } });
+         print('listening ' + s.port);",
+        |buf| {
+            let p = port(&buf, 0);
+            for _ in 0..EACH {
+                for path in ["/plain", "/handle", "/copy", "/later"] {
+                    let got = get(p, path);
+                    let sent = got.split_once("\r\n\r\n").map_or(0, |(_, body)| body.len());
+                    assert_eq!(sent, BODY, "{path}");
+                    assert!(get(p, "/small").ends_with("\r\n\r\nsmall"), "{path}");
+                }
+            }
+            assert!(get(p, "/end").ends_with("\r\n\r\nend"));
+        },
+    );
+    assert_eq!(r.status, 0, "{}", r.out);
+    let want = format!("{} true,true,TypeError,TypeError,TypeError\n", 4 * EACH);
+    assert!(r.out.ends_with(&want), "{}", r.out);
+    // An old word on the native stack can hold a few (the conservative scan).
+    assert!(r.large_cells <= EACH, "{} large cells", r.large_cells);
 }

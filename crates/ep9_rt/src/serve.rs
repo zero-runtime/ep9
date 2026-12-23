@@ -5,9 +5,9 @@
 //!  POLL: HttpHandler ─► Task::Io(id, seq)          one complete request (net/http.rs)
 //!  turn.rs  for each request of the task (at most BATCH_MAX pipelined ones)
 //!    begin(id, seq)             it runs once; a late task does nothing
-//!    dispatch ─► K[0](token, server, method, url, body, text)     `dispatch` of lib/serve.js
+//!    dispatch ─► K[0](token, server, method, url, body, text)     `host_dispatch`: 1 call of JS
 //!                 ─► fetch(req)
-//!         a Response: n.respond ─► the answer is in `batch`                         (F3)
+//!         a Response: its state ─► the answer is in `batch`                         (F3)
 //!         an object:  a promise ─► the drain ─► settle_after_drain
 //!              fulfilled  the answer now                                            (F4)
 //!              pending    2 reactions; the answer goes out in their turn
@@ -51,8 +51,8 @@ use ep9_http::{
     write_head, write_head_block,
 };
 use ep9_vm::{
-    Args, Cx, ErrorKind, FlatStr, HostFn, IntrinsicId, JsObject, JsResult, JsStr, Local,
-    PromiseState, Throw,
+    Args, Cx, ErrorKind, FlatStr, HostFn, IntrinsicId, JsArray, JsObject, JsResult, JsStr,
+    JsString, Local, PromiseState, Throw,
 };
 
 use self::target::Href;
@@ -62,7 +62,10 @@ use crate::net::ListenOptions;
 use crate::net::http::{FIELD, Http, HttpHandler, Next, ServerOptions};
 use crate::node::{global_value, object_of, run_lib, shared, throw_code};
 use crate::state::Shared;
-use crate::web::{FETCH_RECORD, ListBuilder, define_lazy, new_uint8_array, utf8_of};
+use crate::web::{
+    FETCH_RECORD, ListBuilder, ServeParts, define_lazy, new_uint8_array, request_state,
+    serve_parts, slot, slots, take_response, utf8_of,
+};
 
 /// The key of the record of `lib/serve.js` in `K.mods` (not a module id).
 pub(crate) const RECORD: &str = "ep9:serve";
@@ -74,6 +77,10 @@ pub(crate) const BATCH_MAX: usize = 16;
 /// A task with this many answer bytes runs no more pipelined requests: they wait until the bytes
 /// left.
 const BATCH_BYTES: usize = 64 * 1024;
+
+/// After an answer with this many body bytes the next request starts with a clear stack
+/// ([`run_handler`]). A smaller body does not pay for the clear.
+const LARGE_BODY: usize = 4 * 1024;
 
 /// A buffer that grew past this is dropped after its use.
 const KEEP: usize = 256 * 1024;
@@ -129,6 +136,8 @@ pub(crate) struct State {
     single: RefCell<Vec<u8>>,
     /// The URL of a request.
     url: RefCell<Href>,
+    /// An answer had [`LARGE_BODY`] bytes, and no request started after it.
+    large: Cell<bool>,
     /// The second of the last answer and its validated `Date` text.
     date: Cell<Option<(u64, FixDate)>>,
     /// Monotonic second window `(from, until, unix_secs)` avoiding per-request `SystemTime::now()`.
@@ -328,6 +337,11 @@ fn run_handler<'s>(
     id: u32,
     seq: u32,
 ) -> JsResult<Option<Local<'s, JsObject>>> {
+    if rt.serve.large.take() {
+        // The calls of the last request left words here that name its body. A GC in this handler would
+        // take them for roots, and each minor GC would move one dead body to the old space.
+        cx.clear_dead_stack();
+    }
     let f = keep::serve_fn(cx, k, ServeFn::Dispatch)?;
     let Some(args) = request_args(cx, rt, id, seq)? else {
         // A refused target: 400 with no body, and the connection stays (F6).
@@ -377,7 +391,7 @@ fn request_args<'s>(
                 new_uint8_array(cx, v.body)?.into()
             };
             let text = if v.method == Method::Other {
-                latin1_string(cx, v.method_text, false)?
+                cx.new_string_latin1(v.method_text)?.into()
             } else {
                 Local::undefined()
             };
@@ -765,24 +779,50 @@ fn host_respond<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let (id, seq) = token_arg(cx, args.get(0))?;
+    let len = list_length(args.get(4));
+    respond_to(
+        cx,
+        args.get(0),
+        args.get(1),
+        args.get(2),
+        (args.get(3), len),
+        false,
+    )?;
+    Ok(Local::undefined())
+}
+
+/// The answer of the request `token`; nothing when that request waits for no answer. `list` is the
+/// header list with its length; `text_only`: it is the one line `content-type` of a string body.
+fn respond_to<'s>(
+    cx: &mut Cx<'s>,
+    token: Local<'s>,
+    status: Local<'s>,
+    body: Local<'s>,
+    list: (Local<'s>, Option<u64>),
+    text_only: bool,
+) -> JsResult<()> {
+    let (id, seq) = token_arg(cx, token)?;
     let rt = shared(cx)?;
     if rt.serve.http().borrow().asked(id, seq).is_none() {
-        return Ok(Local::undefined());
+        return Ok(());
     }
-    let status = match args.get(1).as_number() {
+    let status = match status.as_number() {
         Some(n) if n.fract() == 0.0 && (200.0..=999.0).contains(&n) => n as u16,
         _ => return Err(cx.throw_type_error("ep9_rt: not an HTTP status")),
     };
     let mut sc = rt.serve.scratch.take();
     sc.text.clear();
     sc.body.clear();
-    let body_arg = args.get(2);
-    let is_string_body = body_arg.as_string().is_some();
+    let is_string_body = body.as_string().is_some();
     let sent = {
         let mut headers = HeaderBlock::new(&mut sc.text);
-        let parsed = read_lines(cx, args.get(3), args.get(4), is_string_body, &mut headers)?;
-        let body = read_body(cx, body_arg, &mut sc.body)?;
+        let parsed = if text_only && is_string_body {
+            headers.push_content_type_text_plain_utf8();
+            ParsedHeaders::default()
+        } else {
+            read_lines(cx, list, is_string_body, &mut headers)?
+        };
+        let body = read_body(cx, body, &mut sc.body)?;
         // Plain Rust from here to the end of the borrow of `cx`.
         respond(
             cx,
@@ -808,7 +848,7 @@ fn host_respond<'s>(
             &format!("the answer cannot be written: {e:?}"),
         ),
     }
-    Ok(Local::undefined())
+    Ok(())
 }
 
 /// Writes the answer of `n.respond` from the pre-validated header block and body (RP-1 to RP-5).
@@ -835,6 +875,9 @@ fn respond(
         Body::Text(flat) => Some(utf8_of(cx.json_units(*flat), buf).0),
         Body::Bytes => Some(buf.as_slice()),
     };
+    if bytes.is_some_and(|b| b.len() >= LARGE_BODY) {
+        rt.serve.large.set(true);
+    }
     send_with(
         rt,
         id,
@@ -873,16 +916,15 @@ struct ParsedHeaders {
     error: Option<WriteError>,
 }
 
-/// Reads and validates the first `len` items of the header list `[name, value, …]` directly into
+/// Reads and validates the header list `[name, value, …]`, given with its length, directly into
 /// `headers` in one pass.
 fn read_lines<'s>(
     cx: &mut Cx<'s>,
-    list: Local<'s>,
-    len: Local<'s>,
+    (list, len): (Local<'s>, Option<u64>),
     is_string_body: bool,
     headers: &mut HeaderBlock<'_>,
 ) -> JsResult<ParsedHeaders> {
-    let (Some(a), Some(len)) = (list.as_array(), list_length(len)) else {
+    let (Some(a), Some(len)) = (list.as_array(), len) else {
         return Err(cx.throw_type_error("ep9_rt: not a header list"));
     };
     let mut out = ParsedHeaders::default();
@@ -1035,34 +1077,187 @@ fn read_body<'s>(cx: &mut Cx<'s>, v: Local<'s>, buf: &mut Vec<u8>) -> JsResult<B
     Ok(Body::Bytes)
 }
 
+// ---- the request turn in JS -------------------------------------------------------------------
+
+/// The Array in the closure data of [`host_dispatch`] and [`host_settle`]: what each request reads,
+/// then the functions of `lib/serve.js` (its head has them).
+const BRIDGE_LAST: u64 = 0;
+const BRIDGE_SERVER_OF: u64 = 5;
+const BRIDGE_THREW: u64 = 6;
+const BRIDGE_FINISH: u64 = 7;
+const BRIDGE_SETTLED: u64 = 8;
+
+/// The first items of that Array.
+struct Bridge<'s> {
+    env: Local<'s, JsArray>,
+    /// `last` and `METHODS` of the lib.
+    last: Local<'s>,
+    methods: Local<'s>,
+    classes: ServeParts<'s>,
+}
+
+impl<'s> Bridge<'s> {
+    fn of(cx: &mut Cx<'s>, args: &Args<'s>) -> JsResult<Bridge<'s>> {
+        let env = cx.closure_data(args.callee()).as_array();
+        if let Some(env) = env {
+            let [last, methods, request, response, text_list] = slots(cx, env, BRIDGE_LAST)?;
+            if let Some(request) = request.as_object() {
+                let classes = ServeParts {
+                    request,
+                    response,
+                    text_list,
+                };
+                return Ok(Bridge {
+                    env,
+                    last,
+                    methods,
+                    classes,
+                });
+            }
+        }
+        Err(cx.throw_type_error("ep9_rt: broken fetch classes"))
+    }
+
+    /// Calls the function `f` of the lib.
+    fn call(&self, cx: &mut Cx<'s>, f: u64, args: &[Local<'s>]) -> JsResult<Local<'s>> {
+        let f = slot(cx, self.env, f)?;
+        cx.call(f, Local::undefined(), args)
+    }
+
+    /// Sends `v` as the answer of the request `token` if it is a Response that can be sent. False:
+    /// it is not, and nothing changed.
+    fn send(&self, cx: &mut Cx<'s>, token: Local<'s>, v: Local<'s>) -> JsResult<bool> {
+        let Some(name) = self.classes.response.as_symbol() else {
+            return Ok(false);
+        };
+        let Some(state) = cx.private_get(v, name.into()).and_then(|s| s.as_array()) else {
+            return Ok(false);
+        };
+        let Some(taken) = take_response(cx, state)? else {
+            return Ok(false);
+        };
+        let len = cx.array_length(taken.list);
+        let text_only = taken.list.is_same_bits(&self.classes.text_list);
+        respond_to(
+            cx,
+            token,
+            taken.status,
+            taken.src,
+            (taken.list, len),
+            text_only,
+        )?;
+        Ok(true)
+    }
+}
+
+/// `n.bridge(parts)` (closure data: `serveRequest` of the record of `lib/fetch.js`): `{ dispatch,
+/// settle }`.
+fn host_bridge<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let serve_request = cx.closure_data(args.callee());
+    let Some(classes) = serve_parts(cx, serve_request) else {
+        return Err(cx.throw_type_error(&format!(
+            "ep9_rt: the internal record {FETCH_RECORD} is broken"
+        )));
+    };
+    let [last, methods, server_of, threw, finish, settled] = slots(cx, args.get(0), 0)?;
+    let env = cx.new_record(&[
+        last,
+        methods,
+        classes.request.into(),
+        classes.response,
+        classes.text_list,
+        server_of,
+        threw,
+        finish,
+        settled,
+    ]);
+    let table: [(&str, u32, HostFn); 2] =
+        [("dispatch", 6, host_dispatch), ("settle", 2, host_settle)];
+    Ok(object_of(cx, &table, env.into())?.into())
+}
+
+/// `dispatch(token, id, method, url, body, text)`: makes the Request and calls `fetch` of the server
+/// `id`. The result is undefined when the request has its answer, else an object to wait for.
+fn host_dispatch<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let env = Bridge::of(cx, &args)?;
+    let (token, id, method) = (args.get(0), args.get(1), args.get(2));
+    let mut last: [Local<'s>; 3] = slots(cx, env.last, 0)?;
+    if !cx.is_strictly_equal(id, last[0]) {
+        env.call(cx, BRIDGE_SERVER_OF, &[id])?;
+        last = slots(cx, env.last, 0)?;
+    }
+    let [_, fetch, owner] = last;
+    if !fetch.is_callable() {
+        return Err(cx.throw_type_error("ep9_rt: Ep9.serve has no such server"));
+    }
+    // `Method::Other` has its text.
+    let method = match method.as_int32().and_then(|m| u64::try_from(m).ok()) {
+        Some(m) if m < 8 => {
+            let [name] = slots(cx, env.methods, m)?;
+            name
+        }
+        _ => args.get(5),
+    };
+    let state = request_state(cx, method, args.get(3), args.get(4), token);
+    let Some(req) = cx.new_object_like(env.classes.request, state) else {
+        return Err(cx.throw_type_error("ep9_rt: broken fetch classes"));
+    };
+    let res = match cx.call(fetch, owner, &[req.into()]) {
+        Ok(res) => res,
+        Err(t) => {
+            // A termination goes on.
+            let e = cx.catch_exception(t)?;
+            env.call(cx, BRIDGE_THREW, &[token, e])?;
+            return Ok(Local::undefined());
+        }
+    };
+    if env.send(cx, token, res)? {
+        return Ok(Local::undefined());
+    }
+    if cx.is_promise(res) {
+        return Ok(res);
+    }
+    env.call(cx, BRIDGE_FINISH, &[token, res])
+}
+
+/// `settle(token, v)`: the answer `v` of the promise of `fetch`.
+fn host_settle<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let env = Bridge::of(cx, &args)?;
+    let (token, v) = (args.get(0), args.get(1));
+    if !env.send(cx, token, v)? {
+        env.call(cx, BRIDGE_SETTLED, &[token, v])?;
+    }
+    Ok(Local::undefined())
+}
+
 // ---- the request headers (lib/fetch.js) -------------------------------------------------------
 
-/// A new string from Latin-1 `bytes`; `lower`: ASCII letters in lower case.
-fn latin1_string<'s>(cx: &mut Cx<'s>, bytes: &[u8], lower: bool) -> JsResult<Local<'s>> {
-    if !lower
-        && bytes.is_ascii()
-        && let Ok(s) = std::str::from_utf8(bytes)
-    {
-        return Ok(cx.new_string(s)?.into());
+/// A new string from the Latin-1 `name`, its ASCII letters in lower case.
+fn lower_string<'s>(cx: &mut Cx<'s>, name: &[u8]) -> JsResult<Local<'s, JsString>> {
+    let mut few = [0u8; 32];
+    match few.get_mut(..name.len()) {
+        Some(lower) => {
+            lower.copy_from_slice(name);
+            lower.make_ascii_lowercase();
+            cx.new_string_latin1(lower)
+        }
+        None => cx.new_string_latin1(&name.to_ascii_lowercase()),
     }
-    let mut few = [0u8; 64];
-    if let Some(buf) = few.get_mut(..bytes.len())
-        && bytes.is_ascii()
-    {
-        buf.copy_from_slice(bytes);
-        buf.make_ascii_lowercase();
-        return Ok(cx
-            .new_string(std::str::from_utf8(buf).unwrap_or_default())?
-            .into());
-    }
-    let s = bytes
-        .iter()
-        .map(|&b| {
-            let c = char::from(b);
-            if lower { c.to_ascii_lowercase() } else { c }
-        })
-        .collect::<String>();
-    Ok(cx.new_string(&s)?.into())
 }
 
 /// `n.requestHeaders(rid)` of `lib/fetch.js`: a new array `[name, value, …]` of the request
@@ -1074,7 +1269,12 @@ pub(crate) fn host_request_headers<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let (id, seq) = token_arg(cx, args.get(0))?;
+    Ok(request_headers(cx, args.get(0))?.into())
+}
+
+/// [`host_request_headers`] of the token `rid`.
+pub(crate) fn request_headers<'s>(cx: &mut Cx<'s>, rid: Local<'s>) -> JsResult<Local<'s, JsArray>> {
+    let (id, seq) = token_arg(cx, rid)?;
     let rt = shared(cx)?;
     let mut list = ListBuilder::new();
     // No JS runs in this borrow: it makes strings and array elements.
@@ -1089,13 +1289,13 @@ pub(crate) fn host_request_headers<'s>(
             break;
         };
         let pair = [
-            latin1_string(cx, name, true)?,
-            latin1_string(cx, value, false)?,
+            lower_string(cx, name)?.into(),
+            cx.new_string_latin1(value)?.into(),
         ];
         list.extend(cx, &pair)?;
         i += 1;
     }
-    Ok(list.finish(cx)?.into())
+    list.finish(cx)
 }
 
 // ---- Ep9.serve --------------------------------------------------------------------------------
@@ -1164,10 +1364,11 @@ const TABLE: [(&str, u32, HostFn); 4] = [
 pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
     let n = object_of(cx, &TABLE, k.into())?;
     let fetch = crate::node::get(cx, k, FETCH_RECORD)?;
-    for name in ["serveRequest", "takeResponse"] {
-        let f = function_of(cx, fetch, FETCH_RECORD, name)?;
-        cx.create_data_property_or_throw(n, name, f)?;
-    }
+    let take = function_of(cx, fetch, FETCH_RECORD, "takeResponse")?;
+    cx.create_data_property_or_throw(n, "takeResponse", take)?;
+    let request = function_of(cx, fetch, FETCH_RECORD, "serveRequest")?;
+    let bridge = cx.new_builtin_closure(host_bridge, "bridge", 1, request);
+    cx.create_data_property_or_throw(n, "bridge", bridge)?;
     let f = run_lib(cx, "ep9:internal/serve", include_str!("web/lib/serve.js"))?;
     let record = cx.call(f, Local::undefined(), &[n.into()])?;
     if record.as_object().is_none() {

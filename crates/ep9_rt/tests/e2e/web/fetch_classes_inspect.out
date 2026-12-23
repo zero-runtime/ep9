@@ -1,0 +1,22 @@
+[class Headers] { C: [class Headers] } true Map(1) { [class Headers] => 1 }
+[class Sub extends Headers]
+[class Request] { C: [class Request] } true Map(1) { [class Request] => 1 }
+[class Sub extends Request]
+[class Response] {
+  error: [Function: error],
+  json: [Function: json],
+  redirect: [Function: redirect]
+} {
+  C: [class Response] {
+    error: [Function: error],
+    json: [Function: json],
+    redirect: [Function: redirect]
+  }
+} true Map(1) {
+  [class Response] {
+    error: [Function: error],
+    json: [Function: json],
+    redirect: [Function: redirect]
+  } => 1
+}
+[class Sub extends Response]
