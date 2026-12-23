@@ -586,8 +586,9 @@ fn each_maker_gives_a_new_plain_object_with_value_and_done() {
                 "helperFlatMap 1,\"f\" [1,\"f\"] [1,\"f\"] 1 \"f\"",
                 "generator \"y\" [\"y\"] [\"y\"] \"y\" undefined",
             ],
-            // Array.from makes none for the Map Iterator and the Set Iterator (`Cx::walk`).
-            175,
+            // Array.from and the spread make none for the Map Iterator and the Set Iterator
+            // (`Cx::walk`).
+            171,
         ),
     ];
     check(cases);

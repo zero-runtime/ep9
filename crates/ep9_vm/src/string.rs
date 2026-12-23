@@ -428,7 +428,7 @@ pub(crate) fn str_len(b: u64) -> usize {
 
 /// Does the flat form of `b` need UTF-16 storage? Not a GC point.
 #[inline(always)]
-fn is_two_byte(b: u64) -> bool {
+pub(crate) fn is_two_byte(b: u64) -> bool {
     match cell_kind(b) {
         1 => false,
         2 => true,
@@ -1750,7 +1750,7 @@ pub(crate) fn new_latin1_with(rt: &Runtime, len: usize, fill: impl FnOnce(&mut [
 /// Copies `src` to `dst` (the same length): a short one, such as the parts of a short [`concat()`]
 /// and the leaves of a rope, inline and not by a call of `memcpy`.
 #[inline(always)]
-fn copy_bytes(dst: &mut [u8], src: &[u8]) {
+pub(crate) fn copy_bytes(dst: &mut [u8], src: &[u8]) {
     let n = src.len();
     assert!(n == dst.len());
     if n > json_quote::SMALL {

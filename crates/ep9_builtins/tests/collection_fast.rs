@@ -18,9 +18,13 @@ use std::cell::RefCell;
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::Duration;
 
-use ep9_frontend::{CompileOptions, SourceOpts, Strictness};
+use ep9_bytecode::{EvalContext, FunctionCtorKind};
+use ep9_frontend::{CodegenError, CompileError, CompileOptions, SourceOpts, Strictness};
 use ep9_heap::HeapConfig;
-use ep9_vm::{Args, BuiltinId, Cx, Isolate, IsolateConfig, JsResult, Local, OwnKind, WalkIds};
+use ep9_vm::{
+    Args, BuiltinId, CompileFailure, CompileResult, CompilerHooks, Cx, Isolate, IsolateConfig,
+    JsResult, Local, OwnKind, WalkIds,
+};
 
 thread_local! {
     static OUT: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
@@ -40,6 +44,49 @@ fn print<'s>(
     OUT.with(|o| o.borrow_mut().push(parts.join(" ")));
     Ok(Local::undefined())
 }
+
+/// `createRealm()`: the global of a new realm.
+fn create_realm<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    _args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    Ok(cx.create_realm()?.into())
+}
+
+fn failure(e: CodegenError) -> CompileFailure {
+    match e {
+        CodegenError::Compile(CompileError::Syntax(errors)) => {
+            CompileFailure::Syntax(errors.first().message.clone())
+        }
+        CodegenError::Compile(CompileError::Range(r)) => CompileFailure::Range(r.message),
+        CodegenError::Unsupported(u) => CompileFailure::Unsupported(u.feature.to_string()),
+        CodegenError::Limit(m) => CompileFailure::Range(m),
+        CodegenError::Internal(m) => CompileFailure::Internal(m),
+    }
+}
+
+fn hook_eval(source: &str, ctx: &EvalContext) -> CompileResult {
+    ep9_frontend::compile_eval(source, ctx, CompileOptions::default()).map_err(failure)
+}
+
+fn hook_function(kind: FunctionCtorKind, params: &str, body: &str) -> CompileResult {
+    ep9_frontend::compile_function_ctor(kind, params, body, CompileOptions::default())
+        .map_err(failure)
+}
+
+fn hook_script(source: &str) -> CompileResult {
+    let opts = SourceOpts::script(Strictness::Sloppy);
+    ep9_frontend::compile(source, opts, CompileOptions::default()).map_err(failure)
+}
+
+/// For `eval` in a second realm and for `new Function`.
+static HOOKS: CompilerHooks = CompilerHooks {
+    compile_eval: hook_eval,
+    compile_function: hook_function,
+    compile_script: hook_script,
+};
 
 /// `T(f)`: the text of `f()`, or of what it throws.
 const PRELUDE: &str = "\
@@ -72,10 +119,12 @@ fn run_here(src: &str, mode: Mode) -> Result<Vec<String>, String> {
             ..HeapConfig::default()
         },
         builtins: Some(&ep9_builtins::TABLE),
+        compiler: Some(&HOOKS),
         ..IsolateConfig::default()
     })
     .expect("an isolate");
     iso.register_host_function("print", 1, print);
+    iso.register_host_function("createRealm", 0, create_realm);
     iso.register_host_function("short", 2, short);
     let r = iso.with_cx_checkpoint(|cx| {
         cx.set_human_fast_paths(mode.fast);
@@ -115,8 +164,13 @@ fn run(what: &str, src: String, mode: Mode) -> Result<Vec<String>, String> {
 
 /// Runs `src` in each mode; each run must print `want`.
 fn check(name: &str, src: &str, want: &str) {
+    check_with(name, src, want, 61);
+}
+
+/// [`check`] with a collection at every `period`-th allocation in the last mode.
+fn check_with(name: &str, src: &str, want: &str, period: u32) {
     let want: Vec<&str> = want.lines().collect();
-    for (n, fast, stress) in [(60, true, 0), (60, false, 0), (8, true, 61)] {
+    for (n, fast, stress) in [(60, true, 0), (60, false, 0), (8, true, period)] {
         let mode = Mode { fast, stress };
         let what = format!("{name} N = {n} {mode:?}");
         let got = run(&what, format!("{PRELUDE}var N = {n};\n{src}"), mode)
@@ -177,6 +231,54 @@ fn the_ready_made_shapes() {
     check("shapes", file!("shapes.js"), file!("shapes.txt"));
 }
 
+/// `concat`, `slice`, the result of `splice` and `[...x]`: each pair of element kinds, each guard of
+/// the copy with no steps (`abi/dense/whole.rs`), and Arrays of a second realm.
+#[test]
+fn the_copies_of_a_dense_array() {
+    // Its many texts are many allocations: a collection at every 61st of them takes minutes.
+    check_with("copies", file!("copies.js"), file!("copies.txt"), 997);
+}
+
+/// The Arrays of `map` and `filter` (`abi/dense/late.rs`): each order of kinds, holes and far
+/// indexes, growth, callbacks that throw or change the source, and a species of its own.
+#[test]
+fn the_results_of_map_and_filter() {
+    check("results", file!("results.js"), file!("results.txt"));
+}
+
+/// `for (x of y)`, destructuring and `[...y]` of each kind of iterable, with each property that a
+/// step reads changed and put back.
+#[test]
+fn the_steps_of_an_iteration() {
+    check("iterate", file!("iterate.js"), file!("iterate.txt"));
+}
+
+/// `sort` and `toSorted` for the lengths around the short form, with comparators that throw or
+/// change the Array, and the order of the comparisons.
+#[test]
+fn the_order_of_a_sorted_array() {
+    check("sorts", file!("sorts.js"), file!("sorts.txt"));
+}
+
+/// `join`, `toString` and `toLocaleString`: each kind of element, and an Array in itself.
+#[test]
+fn the_texts_of_an_array() {
+    check("joins", file!("joins.js"), file!("joins.txt"));
+}
+
+/// The calls of proxy traps (`abi/callback.rs`): each kind of trap function, with `this` and the
+/// arguments, a throw, a wrong result and a trap that changes the handler.
+#[test]
+fn the_traps_of_a_proxy() {
+    check("traps", file!("traps.js"), file!("traps.txt"));
+}
+
+/// Nested array and object literals: new objects for each run of the site, in each realm.
+#[test]
+fn the_values_of_a_literal() {
+    check("literals", file!("literals.js"), file!("literals.txt"));
+}
+
 /// `short(path, x, ...)`: true if the short path of `path` answers for these Values.
 fn short<'s>(
     cx: &mut Cx<'s>,
@@ -191,6 +293,8 @@ fn short<'s>(
         map_entries: BuiltinId::new(1, 2),
         map_next: BuiltinId::new(1, 3),
     };
+    // `get Array [ @@species ]` (`ep9_builtins` `array.rs`).
+    const SPECIES: BuiltinId = BuiltinId::new(3, 5);
     let path = cx.to_rust_string(args.get(0))?;
     let (x, y) = (args.get(1), args.get(2));
     let o = x.as_object().expect("an object");
@@ -210,6 +314,9 @@ fn short<'s>(
         "unshift" => cx.dense_replace(o, 0, 0, args.rest(2))?.is_some(),
         "pop" => cx.dense_pop(o).is_some(),
         "element" => cx.dense_element(o, 0).is_some(),
+        "concat" | "concat_object" => cx.dense_concat(o, args, SPECIES)?.is_some(),
+        "slice" => cx.dense_slice(o, 0, 1, SPECIES)?.is_some(),
+        "put_all" => cx.dense_put_all(o, 1, |_| y),
         _ => unreachable!("{path}"),
     };
     Ok(Local::boolean(answered))
@@ -224,18 +331,33 @@ fn each_short_path_answers_the_plain_case() {
     let src = "\
 var plain = {\n\
   callback: [function () {}], bind: [function f(a) {}, 1, 2], keys: [{ a: 1 }], values: [{ a: 1 }], entries: [{ a: 1, b: 's' }],\n\
-  assign: [{ a: 1 }, {}], walk: [[1, 2]], spread: [[1]], unshift: [[1, 2], 3], pop: [[1]], element: [[1]]\n\
+  assign: [{ a: 1 }, {}], walk: [[1, 2]], spread: [[1]], unshift: [[1, 2], 3], pop: [[1]], element: [[1]],\n\
+  concat: [[1], 0, ['a']], concat_object: [[1], new (class extends Date {})(), function () {}], slice: [[1, , 2]], put_all: [[1], 2]\n\
 };\n\
 var other = {\n\
   callback: [class {}], bind: [Object.defineProperty(function () {}, 'name', { get: function () {} })], keys: [{ 1: 1 }], values: [{ get a() {} }],\n\
   entries: [new Proxy({}, {})], assign: [new Proxy({}, {}), {}], walk: [Object.assign([1], { [Symbol.iterator]: 1 })],\n\
-  spread: [Object.assign([1], { [Symbol.isConcatSpreadable]: 1 })], unshift: [[1, , 2], 3], pop: [Object.freeze([1])], element: [[, 1]]\n\
+  spread: [Object.assign([1], { [Symbol.isConcatSpreadable]: 1 })], unshift: [[1, , 2], 3], pop: [Object.freeze([1])], element: [[, 1]],\n\
+  concat: [[1], 0, new Proxy([], {})], concat_object: [[1], { __proto__: { [Symbol.isConcatSpreadable]: false } }], slice: [Object.defineProperty([1], 'constructor', { value: Object })], put_all: [[, 1], 2]\n\
 };\n\
 var out = []; for (var cases of [plain, other]) for (var k in cases) out.push(k + ' ' + short.apply(null, [k].concat(cases[k])));\n\
 print(out.join());";
-    const PATHS: [&str; 11] = [
-        "callback", "bind", "keys", "values", "entries", "assign", "walk", "spread", "unshift",
-        "pop", "element",
+    const PATHS: [&str; 15] = [
+        "callback",
+        "bind",
+        "keys",
+        "values",
+        "entries",
+        "assign",
+        "walk",
+        "spread",
+        "unshift",
+        "pop",
+        "element",
+        "concat",
+        "concat_object",
+        "slice",
+        "put_all",
     ];
     for fast in [true, false] {
         for stress in [0, 61] {

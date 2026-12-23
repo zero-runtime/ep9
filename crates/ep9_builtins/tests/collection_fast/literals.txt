@@ -1,0 +1,74 @@
+0 [[1,2],[3,4]] 0,1
+1 [[1.5,2],["a","b"],[],[[]]] 0,1,2,3
+2 [{"a":1,"b":"x"},{"a":2,"b":"y"}] 0,1
+3 [{"a":1,"b":[1,2]},{"a":1,"b":[0.5]},{"b":1,"a":2}] 0,1,2
+4 {"p":{"q":{"r":[1,{"s":"t"}]}},"u":[]} p,u
+5 [1,[2,"undef",3],"undef",["undef","undef"],"z"] 0,1,3,4
+6 [{},{},{"x":"undef"},[null,true,false]] 0,1,2,3
+7 [{"0":"zero","a":1},{"a b":1,"1.5":2}] 0,1
+8 [{"a":2},{"b":3,"a":1}] 0,1
+9 [{"a":1},{"__proto__":5}] 0,1
+10 [["1n"],{"n":"2n"},"text","-0","NaN"] 0,1,2,3,4
+11 [["arg",1],{"v":"arg","w":["arg"]},[["arg"]]] 0,1,2
+12 {"a":[1,2.5,"m"],"b":{"c":1.5,"d":[2.5]}} a,b
+13 [{"g":5,"h":1},{"h":[2]}] 0,1
+14 [{"arg":1,"k":2},{"s":1,"t":[1]}] 0,1
+15 [{"a":1,"b":2,"c":3,"d":4,"e":5,"f":6,"g":7,"h":8,"i":9,"j":10,"k":11,"l":12},{"a":1}] 0,1
+0 [[1,2],[3,4]] 0,1
+1 [[1.5,2],["a","b"],[],[[]]] 0,1,2,3
+2 [{"a":1,"b":"x"},{"a":2,"b":"y"}] 0,1
+3 [{"a":1,"b":[1,2]},{"a":1,"b":[0.5]},{"b":1,"a":2}] 0,1,2
+4 {"p":{"q":{"r":[1,{"s":"t"}]}},"u":[]} p,u
+5 [1,[2,"undef",3],"undef",["undef","undef"],"z"] 0,1,3,4
+6 [{},{},{"x":"undef"},[null,true,false]] 0,1,2,3
+7 [{"0":"zero","a":1},{"a b":1,"1.5":2}] 0,1
+8 [{"a":2},{"b":3,"a":1}] 0,1
+9 [{"a":1},{"__proto__":5}] 0,1
+10 [["1n"],{"n":"2n"},"text","-0","NaN"] 0,1,2,3,4
+11 [["arg",1],{"v":"arg","w":["arg"]},[["arg"]]] 0,1,2
+12 {"a":[1,2.5,"m"],"b":{"c":1.5,"d":[2.5]}} a,b
+13 [{"g":5,"h":1},{"h":[2]}] 0,1
+14 [{"arg":1,"k":2},{"s":1,"t":[1]}] 0,1
+15 [{"a":1,"b":2,"c":3,"d":4,"e":5,"f":6,"g":7,"h":8,"i":9,"j":10,"k":11,"l":12},{"a":1}] 0,1
+0 true true
+true [[{},2,"p",0.5]]
+1 true true
+true [[{},2,"p",0.5]]
+2 true true
+true [{"a":"changed","later":[1]}]
+3 true true
+true [{"a":"changed","later":[1]}]
+4 true true
+true {"p":{"q":{"r":[1,{"s":"t"}]},"a":"changed","later":[1]},"u":[{},0.5]}
+5 true true
+true [1]
+6 true true
+true [{"a":"changed","later":[1]}]
+7 true true
+true [{"0":"zero","a":"changed","later":[1]}]
+8 true true
+true [{"a":"changed","later":[1]}]
+9 true true
+true [{"a":"changed","later":[1]}]
+10 true true
+true [[{},"p",0.5]]
+11 true true
+true [[{},1,"p",0.5]]
+12 true true
+true {"a":[{},2.5,"m","p",0.5],"b":{"c":1.5,"d":[2.5],"a":"changed","later":[1]}}
+13 true true
+true [{"g":5,"h":1,"a":"changed","later":[1]}]
+14 true true
+true [{"1":1,"k":2,"a":"changed","later":[1]}]
+15 true true
+true [{"a":"changed","c":3,"d":4,"e":5,"f":6,"g":7,"h":8,"i":9,"j":10,"k":11,"l":12,"later":[1]}]
+{"a":{"value":1,"writable":true,"enumerable":true,"configurable":true},"b":{"value":[1,2],"writable":true,"enumerable":true,"configurable":true}} b,a false 2 false
+[[1,2],[3,4]]
+[{"a":1,"b":"x"},{"a":2,"b":"y"}]
+[{"a":1,"b":[1,2]},{"a":1,"b":[0.5]},{"b":1,"a":2}]
+[1,[2,"undef",3],"undef",["undef","undef"],"z"]
+{"a":[1,2.5,"m"],"b":{"c":1.5,"d":[2.5]}}
+1,2,3,4 3.5
+true
+[{"a":1,"b":[2]},[3,[4]]] true true true
+true

@@ -254,7 +254,7 @@ pub use abi::{BatchEnd, LastMatch, MatchBatch, RegExpFast, RegExpIds, RegExpUse}
 pub use abi::NO_SPAN;
 // The calls, the walks and the own keys of the builtin loops (H20 part 2, `abi/callback.rs`,
 // `abi/walk.rs`, `abi/own.rs`).
-pub use abi::{Callback, OwnKind, Walk, WalkIds};
+pub use abi::{COLLECTION_IDS, Callback, LateArray, OwnKind, Walk, WalkIds};
 // The process state of the first isolate, for an embedder that hashes before it (`set_arm_init.rs`).
 pub use set_arm_init::prepare_process;
 

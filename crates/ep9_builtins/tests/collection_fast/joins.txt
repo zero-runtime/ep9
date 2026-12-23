@@ -1,0 +1,244 @@
+none "" 
+none "" 
+none "" 
+none "" 
+none "" 
+none "" 
+none "" 
+none "" 
+none "" 
+none "" 
+one "a" "a""a""a"
+one "a" 
+one "a" 
+one "a" 
+one "a" 
+one "a" 
+one "a" 
+one "a" 
+one "a" 
+one "a" 
+words "ab,cd,ef" "ab,cd,ef""ab,cd,ef""ab,cd,ef"
+words "abcdef" 
+words "ab,cd,ef" 
+words "ab, cd, ef" 
+words "ab--cd--ef" 
+words "abሴcdሴef" 
+words "abnullcdnullef" 
+words "ab0cd0ef" 
+words 806:ablong teg text ef-1644352550 
+words "abobjcdobjef" 
+ints "0,-1,7,42,2147483647,-2147483648,100" "0,-1,7,42,2147483647,-2147483648,100""0,-1,7,42,2147483647,-2147483648,100""0,-1,7,42,2147483647,-2147483648,100"
+ints "0-17422147483647-2147483648100" 
+ints "0,-1,7,42,2147483647,-2147483648,100" 
+ints "0, -1, 7, 42, 2147483647, -2147483648, 100" 
+ints "0---1--7--42--2147483647---2147483648--100" 
+ints "0ሴ-1ሴ7ሴ42ሴ2147483647ሴ-2147483648ሴ100" 
+ints "0null-1null7null42null2147483647null-2147483648null100" 
+ints "00-107042021474836470-21474836480100" 
+ints 2430:0long tex text 100-1018819285 
+ints "0obj-1obj7obj42obj2147483647obj-2147483648obj100" 
+doubles "0.5,0,NaN,1e+21,Infinity" "0.5,0,NaN,1e+21,Infinity""0.5,0,NaN,1e+21,Infinity""0.5,0,NaN,1e+21,Infinity"
+doubles "0.50NaN1e+21Infinity" 
+doubles "0.5,0,NaN,1e+21,Infinity" 
+doubles "0.5, 0, NaN, 1e+21, Infinity" 
+doubles "0.5--0--NaN--1e+21--Infinity" 
+doubles "0.5ሴ0ሴNaNሴ1e+21ሴInfinity" 
+doubles "0.5null0nullNaNnull1e+21nullInfinity" 
+doubles "0.5000NaN01e+210Infinity" 
+doubles 1620:0.5long t Infinity-314155069 
+doubles "0.5obj0objNaNobj1e+21objInfinity" 
+mixed "a,1,,,true,obj,2.5,7,z" "a,1,,,true,obj,2.5,7,z""a,1,,,true,obj,2.5,7,z""a,1,,,true,obj,2.5,7,z"
+mixed "a1trueobj2.57z" 
+mixed "a,1,,,true,obj,2.5,7,z" 
+mixed "a, 1, , , true, obj, 2.5, 7, z" 
+mixed "a--1------true--obj--2.5--7--z" 
+mixed "aሴ1ሴሴሴtrueሴobjሴ2.5ሴ7ሴz" 
+mixed "anull1nullnullnulltruenullobjnull2.5null7nullz" 
+mixed "a01000true0obj02.5070z" 
+mixed 3214:along texng text z-229995334 
+mixed "aobj1objobjobjtrueobjobjobj2.5obj7objz" 
+holes "1,,x,," "1,,x,,""1,,x,,""1,,x,,"
+holes "1x" 
+holes "1,,x,," 
+holes "1, , x, , " 
+holes "1----x----" 
+holes "1ሴሴxሴሴ" 
+holes "1nullnullxnullnull" 
+holes "100x00" 
+holes 1602:1long texong text 1294460590 
+holes "1objobjxobjobj" 
+nils ",," ",,"",,"",,"
+nils "" 
+nils ",," 
+nils ", , " 
+nils "----" 
+nils "ሴሴ" 
+nils "nullnull" 
+nils "00" 
+nils 800:long textong text 1557875895 
+nils "objobj" 
+empties ",," ",,"",,"",,"
+empties "" 
+empties ",," 
+empties ", , " 
+empties "----" 
+empties "ሴሴ" 
+empties "nullnull" 
+empties "00" 
+empties 800:long textong text 1557875895 
+empties "objobj" 
+wide "a,ሴ,b" "a,ሴ,b""a,ሴ,b""a,ሴ,b"
+wide "aሴb" 
+wide "a,ሴ,b" 
+wide "a, ሴ, b" 
+wide "a--ሴ--b" 
+wide "aሴሴሴb" 
+wide "anullሴnullb" 
+wide "a0ሴ0b" 
+wide 803:along texng text b650179688 
+wide "aobjሴobjb" 
+latin "é,ÿ,1" "é,ÿ,1""é,ÿ,1""é,ÿ,1"
+latin "éÿ1" 
+latin "é,ÿ,1" 
+latin "é, ÿ, 1" 
+latin "é--ÿ--1" 
+latin "éሴÿሴ1" 
+latin "énullÿnull1" 
+latin "é0ÿ01" 
+latin 803:élong texng text 11282474836 
+latin "éobjÿobj1" 
+nested "1,2,a,b,3," "1,2,a,b,3,""1,2,a,b,3,""1,2,a,b,3,"
+nested "1,2a,b,3" 
+nested "1,2,a,b,3," 
+nested "1,2, a,b,3, " 
+nested "1,2--a,b,3--" 
+nested "1,2ሴa,b,3ሴ" 
+nested "1,2nulla,b,3null" 
+nested "1,20a,b,30" 
+nested 808:1,2long tong text -934852978 
+nested "1,2obja,b,3obj" 
+long 803:long textong text 428919008 803:long textong text 428919008803:long textong text 428919008803:long textong text 428919008
+long 801:long textong text -1312553462 
+long 803:long textong text 428919008 
+long 805:long textong text -1709625142 
+long 805:long textong text -712756918 
+long 803:long textong text -400856336 
+long 809:long textong text 2058031338 
+long 803:long textong text -1745336344 
+long 1601:long textong text 132279050 
+long 807:long textong text 2110084534 
+rope 803:long textg text ,y1408073182 803:long textg text ,y1408073182803:long textg text ,y1408073182803:long textg text ,y1408073182
+rope 802:long textng text y-647314872 
+rope 803:long textg text ,y1408073182 
+rope 804:long text text , y700593044 
+rope 804:long text text --y700594408 
+rope 803:long textg text ሴy1408216278 
+rope 806:long textext nully-976474591 
+rope 803:long textg text 0y1408073306 
+rope 1202:long textng text y-1814560016 
+rope 805:long texttext objy245606963 
+frozen "f,1" "f,1""f,1""f,1"
+frozen "f1" 
+frozen "f,1" 
+frozen "f, 1" 
+frozen "f--1" 
+frozen "fሴ1" 
+frozen "fnull1" 
+frozen "f01" 
+frozen 402:flong texng text 1-1671421062 
+frozen "fobj1" 
+TypeError TypeError TypeError Error: two TypeError TypeError
+14889:s0,1,2,s32998,2999304788711 11890:s012s345s7299829991216133553 26885:s0 and 1  and 2999238352934 98:ababababababababab108647064 ",,,,"
+a++c t.e.x.t  1,2 TypeError
+true true 1 2 abab 3 12
+1,el,late, 3
+1;;
+get,y
+1,,3 1,,3 1,,3 1,,3 1--3
+1,,31,,3 1,,3|1,,3 1,,3
+1,2,c,,end c,1,2,,end 1,2,c,,end c,1,2,,end 1,2,c,,end/c,1,2,,end
+,in ,in ,in
+s,<>,e s<>e
+!,5
+l: l:,l:
+Error: two Error: two Error: two
+t,ok,u t,ok,u t,ok,u
+Error: two Error: two
+1,,z 1,,z,1,,z
+1,2/,3
+290:,0,1,2,3,,97,98,991081680169
+1-2,3-x 1;
+1,P,3 ,P
+1,,3
+mine2 mine2
+[object Array]
+double 0  "1.5,1,,t3,-4,,t6,77,t8""1.5,1,,t3,-4,,t6,77,t8,1.5,end,5" "1.51t3-4t677t8""1.51t3-4t677t81.5end5" "1.5; 1; ; t3; -4; ; t6; 77; t8""1.5; 1; ; t3; -4; ; t6; 77; t8; 1.5; end; 5" "1.5ሴ1ሴሴt3ሴ-4ሴሴt6ሴ77ሴt8""1.5ሴ1ሴሴt3ሴ-4ሴሴt6ሴ77ሴt8ሴ1.5ሴendሴ5"
+double 1  "t0,1.5,,t3,-4,,t6,77,t8""t0,1.5,,t3,-4,,t6,77,t8,1.5,end,5" "t01.5t3-4t677t8""t01.5t3-4t677t81.5end5" "t0; 1.5; ; t3; -4; ; t6; 77; t8""t0; 1.5; ; t3; -4; ; t6; 77; t8; 1.5; end; 5" "t0ሴ1.5ሴሴt3ሴ-4ሴሴt6ሴ77ሴt8""t0ሴ1.5ሴሴt3ሴ-4ሴሴt6ሴ77ሴt8ሴ1.5ሴendሴ5"
+double 2  "t0,1,1.5,t3,-4,,t6,77,t8""t0,1,1.5,t3,-4,,t6,77,t8,1.5,end,5" "t011.5t3-4t677t8""t011.5t3-4t677t81.5end5" "t0; 1; 1.5; t3; -4; ; t6; 77; t8""t0; 1; 1.5; t3; -4; ; t6; 77; t8; 1.5; end; 5" "t0ሴ1ሴ1.5ሴt3ሴ-4ሴሴt6ሴ77ሴt8""t0ሴ1ሴ1.5ሴt3ሴ-4ሴሴt6ሴ77ሴt8ሴ1.5ሴendሴ5"
+double 3  "t0,1,,1.5,-4,,t6,77,t8""t0,1,,1.5,-4,,t6,77,t8,1.5,end,5" "t011.5-4t677t8""t011.5-4t677t81.5end5" "t0; 1; ; 1.5; -4; ; t6; 77; t8""t0; 1; ; 1.5; -4; ; t6; 77; t8; 1.5; end; 5" "t0ሴ1ሴሴ1.5ሴ-4ሴሴt6ሴ77ሴt8""t0ሴ1ሴሴ1.5ሴ-4ሴሴt6ሴ77ሴt8ሴ1.5ሴendሴ5"
+double 7  "t0,1,,t3,-4,,t6,1.5,t8""t0,1,,t3,-4,,t6,1.5,t8,1.5,end,5" "t01t3-4t61.5t8""t01t3-4t61.5t81.5end5" "t0; 1; ; t3; -4; ; t6; 1.5; t8""t0; 1; ; t3; -4; ; t6; 1.5; t8; 1.5; end; 5" "t0ሴ1ሴሴt3ሴ-4ሴሴt6ሴ1.5ሴt8""t0ሴ1ሴሴt3ሴ-4ሴሴt6ሴ1.5ሴt8ሴ1.5ሴendሴ5"
+double 8  "t0,1,,t3,-4,,t6,77,1.5""t0,1,,t3,-4,,t6,77,1.5,1.5,end,5" "t01t3-4t6771.5""t01t3-4t6771.51.5end5" "t0; 1; ; t3; -4; ; t6; 77; 1.5""t0; 1; ; t3; -4; ; t6; 77; 1.5; 1.5; end; 5" "t0ሴ1ሴሴt3ሴ-4ሴሴt6ሴ77ሴ1.5""t0ሴ1ሴሴt3ሴ-4ሴሴt6ሴ77ሴ1.5ሴ1.5ሴendሴ5"
+minus 0  "0,1,,t3,-4,,t6,77,t8""0,1,,t3,-4,,t6,77,t8,0,end,5" "01t3-4t677t8""01t3-4t677t80end5" "0; 1; ; t3; -4; ; t6; 77; t8""0; 1; ; t3; -4; ; t6; 77; t8; 0; end; 5" "0ሴ1ሴሴt3ሴ-4ሴሴt6ሴ77ሴt8""0ሴ1ሴሴt3ሴ-4ሴሴt6ሴ77ሴt8ሴ0ሴendሴ5"
+minus 1  "t0,0,,t3,-4,,t6,77,t8""t0,0,,t3,-4,,t6,77,t8,0,end,5" "t00t3-4t677t8""t00t3-4t677t80end5" "t0; 0; ; t3; -4; ; t6; 77; t8""t0; 0; ; t3; -4; ; t6; 77; t8; 0; end; 5" "t0ሴ0ሴሴt3ሴ-4ሴሴt6ሴ77ሴt8""t0ሴ0ሴሴt3ሴ-4ሴሴt6ሴ77ሴt8ሴ0ሴendሴ5"
+minus 2  "t0,1,0,t3,-4,,t6,77,t8""t0,1,0,t3,-4,,t6,77,t8,0,end,5" "t010t3-4t677t8""t010t3-4t677t80end5" "t0; 1; 0; t3; -4; ; t6; 77; t8""t0; 1; 0; t3; -4; ; t6; 77; t8; 0; end; 5" "t0ሴ1ሴ0ሴt3ሴ-4ሴሴt6ሴ77ሴt8""t0ሴ1ሴ0ሴt3ሴ-4ሴሴt6ሴ77ሴt8ሴ0ሴendሴ5"
+minus 3  "t0,1,,0,-4,,t6,77,t8""t0,1,,0,-4,,t6,77,t8,0,end,5" "t010-4t677t8""t010-4t677t80end5" "t0; 1; ; 0; -4; ; t6; 77; t8""t0; 1; ; 0; -4; ; t6; 77; t8; 0; end; 5" "t0ሴ1ሴሴ0ሴ-4ሴሴt6ሴ77ሴt8""t0ሴ1ሴሴ0ሴ-4ሴሴt6ሴ77ሴt8ሴ0ሴendሴ5"
+minus 7  "t0,1,,t3,-4,,t6,0,t8""t0,1,,t3,-4,,t6,0,t8,0,end,5" "t01t3-4t60t8""t01t3-4t60t80end5" "t0; 1; ; t3; -4; ; t6; 0; t8""t0; 1; ; t3; -4; ; t6; 0; t8; 0; end; 5" "t0ሴ1ሴሴt3ሴ-4ሴሴt6ሴ0ሴt8""t0ሴ1ሴሴt3ሴ-4ሴሴt6ሴ0ሴt8ሴ0ሴendሴ5"
+minus 8  "t0,1,,t3,-4,,t6,77,0""t0,1,,t3,-4,,t6,77,0,0,end,5" "t01t3-4t6770""t01t3-4t67700end5" "t0; 1; ; t3; -4; ; t6; 77; 0""t0; 1; ; t3; -4; ; t6; 77; 0; 0; end; 5" "t0ሴ1ሴሴt3ሴ-4ሴሴt6ሴ77ሴ0""t0ሴ1ሴሴt3ሴ-4ሴሴt6ሴ77ሴ0ሴ0ሴendሴ5"
+nan 0  "NaN,1,,t3,-4,,t6,77,t8""NaN,1,,t3,-4,,t6,77,t8,NaN,end,5" "NaN1t3-4t677t8""NaN1t3-4t677t8NaNend5" "NaN; 1; ; t3; -4; ; t6; 77; t8""NaN; 1; ; t3; -4; ; t6; 77; t8; NaN; end; 5" "NaNሴ1ሴሴt3ሴ-4ሴሴt6ሴ77ሴt8""NaNሴ1ሴሴt3ሴ-4ሴሴt6ሴ77ሴt8ሴNaNሴendሴ5"
+nan 1  "t0,NaN,,t3,-4,,t6,77,t8""t0,NaN,,t3,-4,,t6,77,t8,NaN,end,5" "t0NaNt3-4t677t8""t0NaNt3-4t677t8NaNend5" "t0; NaN; ; t3; -4; ; t6; 77; t8""t0; NaN; ; t3; -4; ; t6; 77; t8; NaN; end; 5" "t0ሴNaNሴሴt3ሴ-4ሴሴt6ሴ77ሴt8""t0ሴNaNሴሴt3ሴ-4ሴሴt6ሴ77ሴt8ሴNaNሴendሴ5"
+nan 2  "t0,1,NaN,t3,-4,,t6,77,t8""t0,1,NaN,t3,-4,,t6,77,t8,NaN,end,5" "t01NaNt3-4t677t8""t01NaNt3-4t677t8NaNend5" "t0; 1; NaN; t3; -4; ; t6; 77; t8""t0; 1; NaN; t3; -4; ; t6; 77; t8; NaN; end; 5" "t0ሴ1ሴNaNሴt3ሴ-4ሴሴt6ሴ77ሴt8""t0ሴ1ሴNaNሴt3ሴ-4ሴሴt6ሴ77ሴt8ሴNaNሴendሴ5"
+nan 3  "t0,1,,NaN,-4,,t6,77,t8""t0,1,,NaN,-4,,t6,77,t8,NaN,end,5" "t01NaN-4t677t8""t01NaN-4t677t8NaNend5" "t0; 1; ; NaN; -4; ; t6; 77; t8""t0; 1; ; NaN; -4; ; t6; 77; t8; NaN; end; 5" "t0ሴ1ሴሴNaNሴ-4ሴሴt6ሴ77ሴt8""t0ሴ1ሴሴNaNሴ-4ሴሴt6ሴ77ሴt8ሴNaNሴendሴ5"
+nan 7  "t0,1,,t3,-4,,t6,NaN,t8""t0,1,,t3,-4,,t6,NaN,t8,NaN,end,5" "t01t3-4t6NaNt8""t01t3-4t6NaNt8NaNend5" "t0; 1; ; t3; -4; ; t6; NaN; t8""t0; 1; ; t3; -4; ; t6; NaN; t8; NaN; end; 5" "t0ሴ1ሴሴt3ሴ-4ሴሴt6ሴNaNሴt8""t0ሴ1ሴሴt3ሴ-4ሴሴt6ሴNaNሴt8ሴNaNሴendሴ5"
+nan 8  "t0,1,,t3,-4,,t6,77,NaN""t0,1,,t3,-4,,t6,77,NaN,NaN,end,5" "t01t3-4t677NaN""t01t3-4t677NaNNaNend5" "t0; 1; ; t3; -4; ; t6; 77; NaN""t0; 1; ; t3; -4; ; t6; 77; NaN; NaN; end; 5" "t0ሴ1ሴሴt3ሴ-4ሴሴt6ሴ77ሴNaN""t0ሴ1ሴሴt3ሴ-4ሴሴt6ሴ77ሴNaNሴNaNሴendሴ5"
+wide 0  "ሴw,1,,t3,-4,,t6,77,t8""ሴw,1,,t3,-4,,t6,77,t8,ሴw,end,5" "ሴw1t3-4t677t8""ሴw1t3-4t677t8ሴwend5" "ሴw; 1; ; t3; -4; ; t6; 77; t8""ሴw; 1; ; t3; -4; ; t6; 77; t8; ሴw; end; 5" "ሴwሴ1ሴሴt3ሴ-4ሴሴt6ሴ77ሴt8""ሴwሴ1ሴሴt3ሴ-4ሴሴt6ሴ77ሴt8ሴሴwሴendሴ5"
+wide 1  "t0,ሴw,,t3,-4,,t6,77,t8""t0,ሴw,,t3,-4,,t6,77,t8,ሴw,end,5" "t0ሴwt3-4t677t8""t0ሴwt3-4t677t8ሴwend5" "t0; ሴw; ; t3; -4; ; t6; 77; t8""t0; ሴw; ; t3; -4; ; t6; 77; t8; ሴw; end; 5" "t0ሴሴwሴሴt3ሴ-4ሴሴt6ሴ77ሴt8""t0ሴሴwሴሴt3ሴ-4ሴሴt6ሴ77ሴt8ሴሴwሴendሴ5"
+wide 2  "t0,1,ሴw,t3,-4,,t6,77,t8""t0,1,ሴw,t3,-4,,t6,77,t8,ሴw,end,5" "t01ሴwt3-4t677t8""t01ሴwt3-4t677t8ሴwend5" "t0; 1; ሴw; t3; -4; ; t6; 77; t8""t0; 1; ሴw; t3; -4; ; t6; 77; t8; ሴw; end; 5" "t0ሴ1ሴሴwሴt3ሴ-4ሴሴt6ሴ77ሴt8""t0ሴ1ሴሴwሴt3ሴ-4ሴሴt6ሴ77ሴt8ሴሴwሴendሴ5"
+wide 3  "t0,1,,ሴw,-4,,t6,77,t8""t0,1,,ሴw,-4,,t6,77,t8,ሴw,end,5" "t01ሴw-4t677t8""t01ሴw-4t677t8ሴwend5" "t0; 1; ; ሴw; -4; ; t6; 77; t8""t0; 1; ; ሴw; -4; ; t6; 77; t8; ሴw; end; 5" "t0ሴ1ሴሴሴwሴ-4ሴሴt6ሴ77ሴt8""t0ሴ1ሴሴሴwሴ-4ሴሴt6ሴ77ሴt8ሴሴwሴendሴ5"
+wide 7  "t0,1,,t3,-4,,t6,ሴw,t8""t0,1,,t3,-4,,t6,ሴw,t8,ሴw,end,5" "t01t3-4t6ሴwt8""t01t3-4t6ሴwt8ሴwend5" "t0; 1; ; t3; -4; ; t6; ሴw; t8""t0; 1; ; t3; -4; ; t6; ሴw; t8; ሴw; end; 5" "t0ሴ1ሴሴt3ሴ-4ሴሴt6ሴሴwሴt8""t0ሴ1ሴሴt3ሴ-4ሴሴt6ሴሴwሴt8ሴሴwሴendሴ5"
+wide 8  "t0,1,,t3,-4,,t6,77,ሴw""t0,1,,t3,-4,,t6,77,ሴw,ሴw,end,5" "t01t3-4t677ሴw""t01t3-4t677ሴwሴwend5" "t0; 1; ; t3; -4; ; t6; 77; ሴw""t0; 1; ; t3; -4; ; t6; 77; ሴw; ሴw; end; 5" "t0ሴ1ሴሴt3ሴ-4ሴሴt6ሴ77ሴሴw""t0ሴ1ሴሴt3ሴ-4ሴሴt6ሴ77ሴሴwሴሴwሴendሴ5"
+big 0  "7,1,,t3,-4,,t6,77,t8""7,1,,t3,-4,,t6,77,t8,7,end,5" "71t3-4t677t8""71t3-4t677t87end5" "7; 1; ; t3; -4; ; t6; 77; t8""7; 1; ; t3; -4; ; t6; 77; t8; 7; end; 5" "7ሴ1ሴሴt3ሴ-4ሴሴt6ሴ77ሴt8""7ሴ1ሴሴt3ሴ-4ሴሴt6ሴ77ሴt8ሴ7ሴendሴ5"
+big 1  "t0,7,,t3,-4,,t6,77,t8""t0,7,,t3,-4,,t6,77,t8,7,end,5" "t07t3-4t677t8""t07t3-4t677t87end5" "t0; 7; ; t3; -4; ; t6; 77; t8""t0; 7; ; t3; -4; ; t6; 77; t8; 7; end; 5" "t0ሴ7ሴሴt3ሴ-4ሴሴt6ሴ77ሴt8""t0ሴ7ሴሴt3ሴ-4ሴሴt6ሴ77ሴt8ሴ7ሴendሴ5"
+big 2  "t0,1,7,t3,-4,,t6,77,t8""t0,1,7,t3,-4,,t6,77,t8,7,end,5" "t017t3-4t677t8""t017t3-4t677t87end5" "t0; 1; 7; t3; -4; ; t6; 77; t8""t0; 1; 7; t3; -4; ; t6; 77; t8; 7; end; 5" "t0ሴ1ሴ7ሴt3ሴ-4ሴሴt6ሴ77ሴt8""t0ሴ1ሴ7ሴt3ሴ-4ሴሴt6ሴ77ሴt8ሴ7ሴendሴ5"
+big 3  "t0,1,,7,-4,,t6,77,t8""t0,1,,7,-4,,t6,77,t8,7,end,5" "t017-4t677t8""t017-4t677t87end5" "t0; 1; ; 7; -4; ; t6; 77; t8""t0; 1; ; 7; -4; ; t6; 77; t8; 7; end; 5" "t0ሴ1ሴሴ7ሴ-4ሴሴt6ሴ77ሴt8""t0ሴ1ሴሴ7ሴ-4ሴሴt6ሴ77ሴt8ሴ7ሴendሴ5"
+big 7  "t0,1,,t3,-4,,t6,7,t8""t0,1,,t3,-4,,t6,7,t8,7,end,5" "t01t3-4t67t8""t01t3-4t67t87end5" "t0; 1; ; t3; -4; ; t6; 7; t8""t0; 1; ; t3; -4; ; t6; 7; t8; 7; end; 5" "t0ሴ1ሴሴt3ሴ-4ሴሴt6ሴ7ሴt8""t0ሴ1ሴሴt3ሴ-4ሴሴt6ሴ7ሴt8ሴ7ሴendሴ5"
+big 8  "t0,1,,t3,-4,,t6,77,7""t0,1,,t3,-4,,t6,77,7,7,end,5" "t01t3-4t6777""t01t3-4t67777end5" "t0; 1; ; t3; -4; ; t6; 77; 7""t0; 1; ; t3; -4; ; t6; 77; 7; 7; end; 5" "t0ሴ1ሴሴt3ሴ-4ሴሴt6ሴ77ሴ7""t0ሴ1ሴሴt3ሴ-4ሴሴt6ሴ77ሴ7ሴ7ሴendሴ5"
+yes 0  "true,1,,t3,-4,,t6,77,t8""true,1,,t3,-4,,t6,77,t8,true,end,5" "true1t3-4t677t8""true1t3-4t677t8trueend5" "true; 1; ; t3; -4; ; t6; 77; t8""true; 1; ; t3; -4; ; t6; 77; t8; true; end; 5" "trueሴ1ሴሴt3ሴ-4ሴሴt6ሴ77ሴt8""trueሴ1ሴሴt3ሴ-4ሴሴt6ሴ77ሴt8ሴtrueሴendሴ5"
+yes 1  "t0,true,,t3,-4,,t6,77,t8""t0,true,,t3,-4,,t6,77,t8,true,end,5" "t0truet3-4t677t8""t0truet3-4t677t8trueend5" "t0; true; ; t3; -4; ; t6; 77; t8""t0; true; ; t3; -4; ; t6; 77; t8; true; end; 5" "t0ሴtrueሴሴt3ሴ-4ሴሴt6ሴ77ሴt8""t0ሴtrueሴሴt3ሴ-4ሴሴt6ሴ77ሴt8ሴtrueሴendሴ5"
+yes 2  "t0,1,true,t3,-4,,t6,77,t8""t0,1,true,t3,-4,,t6,77,t8,true,end,5" "t01truet3-4t677t8""t01truet3-4t677t8trueend5" "t0; 1; true; t3; -4; ; t6; 77; t8""t0; 1; true; t3; -4; ; t6; 77; t8; true; end; 5" "t0ሴ1ሴtrueሴt3ሴ-4ሴሴt6ሴ77ሴt8""t0ሴ1ሴtrueሴt3ሴ-4ሴሴt6ሴ77ሴt8ሴtrueሴendሴ5"
+yes 3  "t0,1,,true,-4,,t6,77,t8""t0,1,,true,-4,,t6,77,t8,true,end,5" "t01true-4t677t8""t01true-4t677t8trueend5" "t0; 1; ; true; -4; ; t6; 77; t8""t0; 1; ; true; -4; ; t6; 77; t8; true; end; 5" "t0ሴ1ሴሴtrueሴ-4ሴሴt6ሴ77ሴt8""t0ሴ1ሴሴtrueሴ-4ሴሴt6ሴ77ሴt8ሴtrueሴendሴ5"
+yes 7  "t0,1,,t3,-4,,t6,true,t8""t0,1,,t3,-4,,t6,true,t8,true,end,5" "t01t3-4t6truet8""t01t3-4t6truet8trueend5" "t0; 1; ; t3; -4; ; t6; true; t8""t0; 1; ; t3; -4; ; t6; true; t8; true; end; 5" "t0ሴ1ሴሴt3ሴ-4ሴሴt6ሴtrueሴt8""t0ሴ1ሴሴt3ሴ-4ሴሴt6ሴtrueሴt8ሴtrueሴendሴ5"
+yes 8  "t0,1,,t3,-4,,t6,77,true""t0,1,,t3,-4,,t6,77,true,true,end,5" "t01t3-4t677true""t01t3-4t677truetrueend5" "t0; 1; ; t3; -4; ; t6; 77; true""t0; 1; ; t3; -4; ; t6; 77; true; true; end; 5" "t0ሴ1ሴሴt3ሴ-4ሴሴt6ሴ77ሴtrue""t0ሴ1ሴሴt3ሴ-4ሴሴt6ሴ77ሴtrueሴtrueሴendሴ5"
+object 0  "obj,1,,t3,-4,,t6,77,t8""obj,1,,t3,-4,,t6,77,t8,obj,end,5" "obj1t3-4t677t8""obj1t3-4t677t8objend5" "obj; 1; ; t3; -4; ; t6; 77; t8""obj; 1; ; t3; -4; ; t6; 77; t8; obj; end; 5" "objሴ1ሴሴt3ሴ-4ሴሴt6ሴ77ሴt8""objሴ1ሴሴt3ሴ-4ሴሴt6ሴ77ሴt8ሴobjሴendሴ5"
+object 1  "t0,obj,,t3,-4,,t6,77,t8""t0,obj,,t3,-4,,t6,77,t8,obj,end,5" "t0objt3-4t677t8""t0objt3-4t677t8objend5" "t0; obj; ; t3; -4; ; t6; 77; t8""t0; obj; ; t3; -4; ; t6; 77; t8; obj; end; 5" "t0ሴobjሴሴt3ሴ-4ሴሴt6ሴ77ሴt8""t0ሴobjሴሴt3ሴ-4ሴሴt6ሴ77ሴt8ሴobjሴendሴ5"
+object 2  "t0,1,obj,t3,-4,,t6,77,t8""t0,1,obj,t3,-4,,t6,77,t8,obj,end,5" "t01objt3-4t677t8""t01objt3-4t677t8objend5" "t0; 1; obj; t3; -4; ; t6; 77; t8""t0; 1; obj; t3; -4; ; t6; 77; t8; obj; end; 5" "t0ሴ1ሴobjሴt3ሴ-4ሴሴt6ሴ77ሴt8""t0ሴ1ሴobjሴt3ሴ-4ሴሴt6ሴ77ሴt8ሴobjሴendሴ5"
+object 3  "t0,1,,obj,-4,,t6,77,t8""t0,1,,obj,-4,,t6,77,t8,obj,end,5" "t01obj-4t677t8""t01obj-4t677t8objend5" "t0; 1; ; obj; -4; ; t6; 77; t8""t0; 1; ; obj; -4; ; t6; 77; t8; obj; end; 5" "t0ሴ1ሴሴobjሴ-4ሴሴt6ሴ77ሴt8""t0ሴ1ሴሴobjሴ-4ሴሴt6ሴ77ሴt8ሴobjሴendሴ5"
+object 7  "t0,1,,t3,-4,,t6,obj,t8""t0,1,,t3,-4,,t6,obj,t8,obj,end,5" "t01t3-4t6objt8""t01t3-4t6objt8objend5" "t0; 1; ; t3; -4; ; t6; obj; t8""t0; 1; ; t3; -4; ; t6; obj; t8; obj; end; 5" "t0ሴ1ሴሴt3ሴ-4ሴሴt6ሴobjሴt8""t0ሴ1ሴሴt3ሴ-4ሴሴt6ሴobjሴt8ሴobjሴendሴ5"
+object 8  "t0,1,,t3,-4,,t6,77,obj""t0,1,,t3,-4,,t6,77,obj,obj,end,5" "t01t3-4t677obj""t01t3-4t677objobjend5" "t0; 1; ; t3; -4; ; t6; 77; obj""t0; 1; ; t3; -4; ; t6; 77; obj; obj; end; 5" "t0ሴ1ሴሴt3ሴ-4ሴሴt6ሴ77ሴobj""t0ሴ1ሴሴt3ሴ-4ሴሴt6ሴ77ሴobjሴobjሴendሴ5"
+nested 0  "1,n,1,,t3,-4,,t6,77,t8""1,n,1,,t3,-4,,t6,77,t8,1,n,end,5" "1,n1t3-4t677t8""1,n1t3-4t677t81,nend5" "1,n; 1; ; t3; -4; ; t6; 77; t8""1,n; 1; ; t3; -4; ; t6; 77; t8; 1,n; end; 5" "1,nሴ1ሴሴt3ሴ-4ሴሴt6ሴ77ሴt8""1,nሴ1ሴሴt3ሴ-4ሴሴt6ሴ77ሴt8ሴ1,nሴendሴ5"
+nested 1  "t0,1,n,,t3,-4,,t6,77,t8""t0,1,n,,t3,-4,,t6,77,t8,1,n,end,5" "t01,nt3-4t677t8""t01,nt3-4t677t81,nend5" "t0; 1,n; ; t3; -4; ; t6; 77; t8""t0; 1,n; ; t3; -4; ; t6; 77; t8; 1,n; end; 5" "t0ሴ1,nሴሴt3ሴ-4ሴሴt6ሴ77ሴt8""t0ሴ1,nሴሴt3ሴ-4ሴሴt6ሴ77ሴt8ሴ1,nሴendሴ5"
+nested 2  "t0,1,1,n,t3,-4,,t6,77,t8""t0,1,1,n,t3,-4,,t6,77,t8,1,n,end,5" "t011,nt3-4t677t8""t011,nt3-4t677t81,nend5" "t0; 1; 1,n; t3; -4; ; t6; 77; t8""t0; 1; 1,n; t3; -4; ; t6; 77; t8; 1,n; end; 5" "t0ሴ1ሴ1,nሴt3ሴ-4ሴሴt6ሴ77ሴt8""t0ሴ1ሴ1,nሴt3ሴ-4ሴሴt6ሴ77ሴt8ሴ1,nሴendሴ5"
+nested 3  "t0,1,,1,n,-4,,t6,77,t8""t0,1,,1,n,-4,,t6,77,t8,1,n,end,5" "t011,n-4t677t8""t011,n-4t677t81,nend5" "t0; 1; ; 1,n; -4; ; t6; 77; t8""t0; 1; ; 1,n; -4; ; t6; 77; t8; 1,n; end; 5" "t0ሴ1ሴሴ1,nሴ-4ሴሴt6ሴ77ሴt8""t0ሴ1ሴሴ1,nሴ-4ሴሴt6ሴ77ሴt8ሴ1,nሴendሴ5"
+nested 7  "t0,1,,t3,-4,,t6,1,n,t8""t0,1,,t3,-4,,t6,1,n,t8,1,n,end,5" "t01t3-4t61,nt8""t01t3-4t61,nt81,nend5" "t0; 1; ; t3; -4; ; t6; 1,n; t8""t0; 1; ; t3; -4; ; t6; 1,n; t8; 1,n; end; 5" "t0ሴ1ሴሴt3ሴ-4ሴሴt6ሴ1,nሴt8""t0ሴ1ሴሴt3ሴ-4ሴሴt6ሴ1,nሴt8ሴ1,nሴendሴ5"
+nested 8  "t0,1,,t3,-4,,t6,77,1,n""t0,1,,t3,-4,,t6,77,1,n,1,n,end,5" "t01t3-4t6771,n""t01t3-4t6771,n1,nend5" "t0; 1; ; t3; -4; ; t6; 77; 1,n""t0; 1; ; t3; -4; ; t6; 77; 1,n; 1,n; end; 5" "t0ሴ1ሴሴt3ሴ-4ሴሴt6ሴ77ሴ1,n""t0ሴ1ሴሴt3ሴ-4ሴሴt6ሴ77ሴ1,nሴ1,nሴendሴ5"
+hole 0  ",1,,t3,-4,,t6,77,t8"",1,,t3,-4,,t6,77,t8,0,end,5" "1t3-4t677t8""1t3-4t677t80end5" "; 1; ; t3; -4; ; t6; 77; t8""; 1; ; t3; -4; ; t6; 77; t8; 0; end; 5" "ሴ1ሴሴt3ሴ-4ሴሴt6ሴ77ሴt8""ሴ1ሴሴt3ሴ-4ሴሴt6ሴ77ሴt8ሴ0ሴendሴ5"
+hole 1  "t0,,,t3,-4,,t6,77,t8""t0,,,t3,-4,,t6,77,t8,0,end,5" "t0t3-4t677t8""t0t3-4t677t80end5" "t0; ; ; t3; -4; ; t6; 77; t8""t0; ; ; t3; -4; ; t6; 77; t8; 0; end; 5" "t0ሴሴሴt3ሴ-4ሴሴt6ሴ77ሴt8""t0ሴሴሴt3ሴ-4ሴሴt6ሴ77ሴt8ሴ0ሴendሴ5"
+hole 2  "t0,1,,t3,-4,,t6,77,t8""t0,1,,t3,-4,,t6,77,t8,0,end,5" "t01t3-4t677t8""t01t3-4t677t80end5" "t0; 1; ; t3; -4; ; t6; 77; t8""t0; 1; ; t3; -4; ; t6; 77; t8; 0; end; 5" "t0ሴ1ሴሴt3ሴ-4ሴሴt6ሴ77ሴt8""t0ሴ1ሴሴt3ሴ-4ሴሴt6ሴ77ሴt8ሴ0ሴendሴ5"
+hole 3  "t0,1,,,-4,,t6,77,t8""t0,1,,,-4,,t6,77,t8,0,end,5" "t01-4t677t8""t01-4t677t80end5" "t0; 1; ; ; -4; ; t6; 77; t8""t0; 1; ; ; -4; ; t6; 77; t8; 0; end; 5" "t0ሴ1ሴሴሴ-4ሴሴt6ሴ77ሴt8""t0ሴ1ሴሴሴ-4ሴሴt6ሴ77ሴt8ሴ0ሴendሴ5"
+hole 7  "t0,1,,t3,-4,,t6,,t8""t0,1,,t3,-4,,t6,,t8,0,end,5" "t01t3-4t6t8""t01t3-4t6t80end5" "t0; 1; ; t3; -4; ; t6; ; t8""t0; 1; ; t3; -4; ; t6; ; t8; 0; end; 5" "t0ሴ1ሴሴt3ሴ-4ሴሴt6ሴሴt8""t0ሴ1ሴሴt3ሴ-4ሴሴt6ሴሴt8ሴ0ሴendሴ5"
+hole 8  "t0,1,,t3,-4,,t6,77,""t0,1,,t3,-4,,t6,77,,0,end,5" "t01t3-4t677""t01t3-4t6770end5" "t0; 1; ; t3; -4; ; t6; 77; ""t0; 1; ; t3; -4; ; t6; 77; ; 0; end; 5" "t0ሴ1ሴሴt3ሴ-4ሴሴt6ሴ77ሴ""t0ሴ1ሴሴt3ሴ-4ሴሴt6ሴ77ሴሴ0ሴendሴ5"
+long 0  419:long text,t6,77,t8231576630826:long textxt ,end,51850777478 411:long text3-4t677t8-1528734402815:long texttext end5-655927984 427:long text6; 77; t81133128444837:long text ; end; 5-403010829 419:long textሴt6ሴ77ሴt8-386400954826:long textxt ሴendሴ5-239467922
+long 1  420:t0,long t,t6,77,t839279513827:t0,long txt ,end,5-685848381 412:t0long te3-4t677t81017962279816:t0long tetext end5-796845895 428:t0; long 6; 77; t8-1612491121838:t0; long  ; end; 51574962374 420:t0ሴlong tሴt6ሴ77ሴt81818293145827:t0ሴlong txt ሴendሴ5338177723
+long 2  421:t0,1,long,t6,77,t8582046698828:t0,1,longxt ,end,51715746130 413:t01long t3-4t677t81528686322817:t01long ttext end5-1635500796 429:t0; 1; lo6; 77; t81464563888839:t0; 1; lo ; end; 5176660391 421:t0ሴ1ሴlongሴt6ሴ77ሴt8576888058828:t0ሴ1ሴlongxt ሴendሴ5-1788168134
+long 3  419:t0,1,,lon,t6,77,t8449368089826:t0,1,,lonxt ,end,51265255491 411:t01long t -4t677t81997769011815:t01long ttext end51957954757 427:t0; 1; ; 6; 77; t844199665837:t0; 1; ;  ; end; 5-788978008 419:t0ሴ1ሴሴlonሴt6ሴ77ሴt81898629929826:t0ሴ1ሴሴlonxt ሴendሴ5-1231563477
+long 7  419:t0,1,,t3, text ,t8-961889382826:t0,1,,t3,xt ,end,51801070498 411:t01t3-4t6g text t8206177682815:t01t3-4t6text end5-1888433244 427:t0; 1; ; text ; t8-2018151024837:t0; 1; ;  ; end; 5-2020391801 419:t0ሴ1ሴሴt3ሴ text ሴt81489974954826:t0ሴ1ሴሴt3ሴxt ሴendሴ51073035402
+long 8  419:t0,1,,t3,ong text -1123812058826:t0,1,,t3,xt ,end,51962420374 411:t01t3-4t6ong text -402394066815:t01t3-4t6text end5-240380864 427:t0; 1; ; ong text -1956313748837:t0; 1; ;  ; end; 51863006563 419:t0ሴ1ሴሴt3ሴong text -1588180426826:t0ሴ1ሴሴt3ሴxt ሴendሴ5-1252448386
+el,now,p2,,,,, 3
+p0,el,now,p3,,,, 4
+p0,p1,el,now,p4,,, 5
+p0,p1,p2,p3,p4,el,now,p7 8
+TypeError
+x,y,z,,w xyzw
+Error: two Error: two
+x,y,z,4,w
+done
