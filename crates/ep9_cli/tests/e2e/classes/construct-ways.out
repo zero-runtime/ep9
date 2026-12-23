@@ -1,0 +1,9 @@
+prototype 114 -461909965 string:5{"a":28}afalse string:undefined{"a":29}atrue
+dictionary mode 1204 799019376 string:{"a":10}afalseoldtrue string:{"a":11}afalseoldtrue
+new.target 168 -45078064 throws TypeError true throws TypeError true
+results 363 1674876493 string:other string:other
+super 161 -1391243211 string:{"code":"E","name":"Err"}code,namefalsem11true RRRRRRRRssssssssssssssssssssssss
+fields 120 -1072315360 string:0,w0,0,1,1,w1,-1,1,2,w2,-2,1,3,w3,-3,1,4,w4,-4,1,5,w5,-5,1 string:0,w0,0,1,1,w1,-1,1,2,w2,-2,1,3,w3,-3,1,4,w4,-4,1,5,w5,-5,1
+evaluations 931 1479564022 number:1757 number:1779
+ways out 120 297989845 string:{"x":1,"y":"k","a":{"x":1,"y":"k","a":{"next":{"next":{"next":null,"v":0},"v":1},"v":2},"t":true},"t":true}x,y,a,tfalse string:{"x":1,"y":"k","a":{"x":1,"y":"k","a":{"next":{"next":{"next":{"next":null,"v":0},"v":1},"v":2},"v":3},"t":true},"t":true}x,y,a,tfalse
+jobs 40 1379351102 number:39 string:SyntaxError

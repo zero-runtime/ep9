@@ -90,10 +90,18 @@ pub(crate) fn run_class_fields_initializer(
     constructor: u64,
     receiver: u64,
 ) -> Res<u64> {
+    // The object came with the constant fields of the class (`construct_ic.rs`, FIRST-FIELDS).
+    if crate::construct_ic::has_first_fields(constructor, receiver) {
+        return Ok(UNDEFINED);
+    }
     let Some(f) = class_fields_initializer(cx, constructor) else {
         return Ok(UNDEFINED);
     };
+    let first = crate::construct_ic::fields_start(cx.rt(), constructor, receiver, f);
     crate::call::call_function(cx, f, receiver, &[])?;
+    if let Some(first) = first {
+        crate::construct_ic::fields_end(cx.rt(), constructor, receiver, &first);
+    }
     Ok(UNDEFINED)
 }
 

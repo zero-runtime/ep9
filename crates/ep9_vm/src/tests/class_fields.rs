@@ -152,7 +152,9 @@ fn make() -> VerifiedUnit {
     nf.b.lda_smi(2).return_();
     fns.push(nf);
     // init(): `this.x = 7` (DefineNamedOwnProperty, as a field initializer), returns 99.
-    let mut i = Asm::new(fn_meta("init", 0));
+    let mut im = fn_meta("init", 0);
+    im.kind = FunctionKind::ClassFieldsInitializer;
+    let mut i = Asm::new(im);
     let this = i.b.receiver();
     let kx = i.b.string_constant("x");
     let ds = i.b.feedback_slot(FeedbackSlotKind::DefineNamedOwn);
@@ -490,6 +492,57 @@ fn class_fields_initializer_is_stored_hidden_and_run_own_only() {
             "Error: ep9 internal error: SetClassFieldsInitializer needs two functions"
         );
     });
+}
+
+/// FIRST-FIELDS (`construct_ic.rs`): after the first run of the initializer the object of a base class
+/// comes with its constant fields, and the initializer runs no more, until a GC empties the table.
+#[test]
+fn constant_fields_come_with_the_object() {
+    for &d in Dispatch::ALL {
+        on_big_stack(move || {
+            let mut iso = isolate(config(d, false));
+            iso.with_cx_checkpoint(|cx| cx.run_script(make(), "class_fields.js").map(|_| ()))
+                .unwrap();
+            let iso = &mut iso;
+            let global = |iso: &Isolate, name: &str| iso.global_raw(name).unwrap();
+            let (a, b, init) = (global(iso, "A"), global(iso, "B"), global(iso, "init"));
+            ok(iso, "setInit", &[a, init]);
+            let runs = || object::function_info(init.to_bits()).invocations.get();
+            let construct = |iso: &mut Isolate, callee: Value, new_target: Value| {
+                let mut cx = crate::abi::Cx::new(&mut iso.cx);
+                let local =
+                    |f: Value| crate::abi::Local::<crate::abi::JsValue>::from_bits(f.to_bits());
+                let o = cx.construct(local(callee), &[], local(new_target));
+                let o = o.unwrap().bits();
+                (own_keys(iso, val(o)).join(","), crate::shape::shape_of(o))
+            };
+            let before = runs();
+            let first = construct(iso, a, a);
+            assert_eq!((first.0.as_str(), runs()), ("x", before + 1));
+            // The capacity of the object is the count of the fields (`slack::fields_capacity`).
+            assert_eq!(crate::shape::field_layout(first.1).0, 1);
+            for _ in 0..3 {
+                assert_eq!(construct(iso, a, a), first);
+            }
+            assert_eq!(runs(), before + 1, "{d:?}: the initializer ran again");
+            // The fields are those of A: an object of B has none of them, but `A` with the
+            // new.target B gives them.
+            let empty = construct(iso, b, b);
+            assert_eq!(empty.0, "");
+            let generous = usize::from(crate::slack::GENEROUS);
+            assert_eq!(crate::shape::field_layout(empty.1).0, generous);
+            for _ in 0..3 {
+                assert_eq!(construct(iso, a, b).0, "x");
+                assert_eq!(construct(iso, b, b).0, "");
+            }
+            assert_eq!(runs(), before + 2);
+            iso.collect_garbage();
+            assert!(iso.rt.first_shapes.get(&iso.rt, a.to_bits()).is_none());
+            assert_eq!(construct(iso, a, a).0, "x");
+            assert_eq!(runs(), before + 3);
+            iso.verify_heap().unwrap();
+        });
+    }
 }
 
 #[test]

@@ -1028,6 +1028,35 @@ impl Heap {
         unsafe { CellPtr::from_raw(p.cast()) }
     }
 
+    /// [`Heap::alloc`] of a small cell whose whole word0 the caller knows, from the TLAB only: no
+    /// GC, no call. `None` when the TLAB has no room for `size` bytes (nothing changed); then
+    /// [`Heap::alloc`] is the way. Every word after word0 holds `undefined`.
+    ///
+    /// # Safety
+    /// `size` is a cell size (a multiple of the granule, not below the smallest cell) and `word0` is
+    /// the [`Word0::pack`] of a registered kind of the normal space, whose size function gives `size`
+    /// for a cell with these flags and `undefined` in every other word; the gc_state is WHITE; the
+    /// ShapeId names a live shape of that kind.
+    #[inline(always)]
+    pub unsafe fn alloc_in_tlab(&self, size: usize, word0: u64) -> Option<CellPtr> {
+        debug_assert_eq!(cell_size_for(size), Some(size));
+        debug_assert_eq!((word0 >> 32) as u8, gc_state::WHITE);
+        let cur = self.hot.cursor.get();
+        let end = cur.wrapping_add(size);
+        if end > self.hot.limit.get() {
+            return None;
+        }
+        self.hot.cursor.set(end);
+        // SAFETY: `[cur, end)` lies in the current TLAB hole, as in `alloc` (the caller's size is at
+        // most a small cell, so `end` does not wrap); `init_tlab_cell` has the reasons for the rest.
+        unsafe {
+            let p = self.base.add(cur - self.hot.cage_base);
+            p.cast::<u64>().write(word0);
+            Page::from_base(self.base.add((cur & PAGE_MASK) - self.hot.cage_base)).set_vo(cur);
+            Some(CellPtr::from_raw(p.cast()))
+        }
+    }
+
     /// Says that the cells of `kind` hold raw text from [`Heap::RAW_TEXT_OFFSET`] on, and that its trace
     /// function visits nothing. A new **large** cell of the kind then comes with its text not
     /// written (STR-FILL): the words between the first 16 bytes and the last word hold 0 or what a

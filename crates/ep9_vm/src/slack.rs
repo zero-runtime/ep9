@@ -42,6 +42,11 @@
 //!   constant indices (an M5-P2 cache keyed by a hash of the code bytes could, on a
 //!   collision). It holds no Value (rule 8).
 //! - Not a GC point; it allocates nothing (fixed arrays).
+//! - FIELDS: a base class whose field initializer is compiled when the capacity is chosen also counts
+//!   the fields that the initializer defines ([`fields_capacity`]). The call of the initializer is then
+//!   no leave of `this`, and a keyed access of `this` is taken for the one of a private name.
+//!   The price is the one of each count: a property that a method adds later goes out of line, where
+//!   the generous capacity of such a class had room for some.
 //! - CTOR-FIT (f-design L1, ESCAPE_SLACK 1; always on): the first construct also counts the
 //!   names of the constructor chain (`_super.call(this, x)` in ES5 class code) and keeps going
 //!   past a leave of `this` ([`chain_capacity`]); that count is used only when it is above
@@ -139,6 +144,20 @@ pub(crate) fn scan_this_stores<const ESCAPE: bool>(
     code: &[u8],
     names: &mut [u32; MAX_NAMES],
 ) -> Option<(usize, bool)> {
+    scan_stores::<ESCAPE, false>(code, names)
+}
+
+/// A name of [`scan_stores`] that is no constant index: the `n`-th key that a field initializer has in
+/// a register (a private name, a computed key).
+const KEYED_NAME: u32 = 1 << 31;
+
+/// [`scan_this_stores`]. `FIELDS`: the code is the constructor or the field initializer of a class
+/// with one, so the call of the initializer and the keyed loads and stores of `this` are no leave, and
+/// a keyed define on `this` counts as 1 name ([`KEYED_NAME`]).
+fn scan_stores<const ESCAPE: bool, const FIELDS: bool>(
+    code: &[u8],
+    names: &mut [u32; MAX_NAMES],
+) -> Option<(usize, bool)> {
     let mut h = Holders::default();
     let mut n = 0;
     let mut escaped = false;
@@ -197,6 +216,30 @@ pub(crate) fn scan_this_stores<const ESCAPE: bool>(
                 h.acc = false;
                 continue;
             }
+            Opcode::CallRuntime
+                if FIELDS && insn.operand(0) == RuntimeId::RunClassFieldsInitializer as i64 =>
+            {
+                h.acc = false;
+                continue;
+            }
+            // Operands: object, key. The value, or for a load the result, is the accumulator.
+            Opcode::DefineKeyedOwnProperty | Opcode::SetKeyedProperty
+                if FIELDS && h.holds(insn.register(0)) && !h.holds(insn.register(1)) =>
+            {
+                if h.acc {
+                    leave!();
+                }
+                if op == Opcode::DefineKeyedOwnProperty {
+                    if n == MAX_NAMES {
+                        return None;
+                    }
+                    names[n] = KEYED_NAME | n as u32;
+                    n += 1;
+                }
+                continue;
+            }
+            // The key is the accumulator.
+            Opcode::GetKeyedProperty if FIELDS && !h.acc && h.holds(insn.register(0)) => continue,
             Opcode::GetNamedPropertyStar => {
                 // The pair `GetNamedProperty` then `Star dst` (operand 3; STAR-DST probe).
                 h.acc = false;
@@ -306,7 +349,10 @@ pub(crate) fn instance_capacity(rt: &Runtime, f: u64, proto: u64) -> Option<usiz
         NO_COUNT => return None,
         c => return Some(usize::from(c - 1)),
     }
-    let r = first_capacity(rt, fi, proto);
+    let r = match fields_capacity(rt, f, fi, proto) {
+        Some(r) => r,
+        None => first_capacity(rt, fi, proto),
+    };
     // The capacity is at most MAX_NAMES + GENEROUS (72), or CHAIN_CAP_MAX (253) for a CTOR-FIT
     // chain count, so capacity + 1 fits below NO_COUNT.
     fi.slack_capacity.set(match r {
@@ -379,6 +425,72 @@ fn own_capacity(
         }
     }
     Some((n + extra.min(usize::from(GENEROUS))).min(obj::MAX_INOBJECT))
+}
+
+/// The count for the constructor `f` (with `fi`) of a base class with a field initializer: the distinct
+/// names of its stores and of the fields, and the prototype count of [`own_capacity`]. When `this`
+/// leaves the frame, only a count above [`GENEROUS`] is used, with [`ESCAPE_SLACK`] on top; else the
+/// answer is [`GENEROUS`] (`Some(None)`). `None`: no initializer that was compiled, or no count. Not a
+/// GC point.
+#[inline(never)]
+fn fields_capacity(
+    rt: &Runtime,
+    f: u64,
+    fi: &crate::function_info::FunctionInfo,
+    proto: u64,
+) -> Option<Option<usize>> {
+    if !fi.is_class_constructor() {
+        return None;
+    }
+    let key = crate::symbol::class_fields_key(rt);
+    let (init, _) = crate::props::own_get_with(rt, f, key, crate::key::Probe::Bits)?;
+    if !object::is_function(init) {
+        return None;
+    }
+    let ii = object::function_info(init);
+    if ii.code.is_null() || ii.slot.kind_byte() == crate::dispatch::LAZY {
+        return None;
+    }
+    #[cfg(test)]
+    SCANS.with(|c| c.set(c.get() + 1));
+    let mut names = [0u32; MAX_NAMES];
+    let mut keys = [0u64; 2 * MAX_NAMES];
+    let (mut count, mut keyed, mut escaped) = (0, 0, false);
+    for info in [ii, fi] {
+        // SAFETY: as in `first_capacity`.
+        let code = unsafe { core::slice::from_raw_parts(info.code, info.code_len as usize) };
+        let (n, esc) = scan_stores::<true, true>(code, &mut names)?;
+        escaped |= esc;
+        for &k in &names[..n] {
+            if k & KEYED_NAME != 0 {
+                keyed += 1;
+                continue;
+            }
+            // Equal names are 1 atom (H19).
+            let key = info.constant(k);
+            if !keys[..count].contains(&key) {
+                keys[count] = key;
+                count += 1;
+            }
+        }
+    }
+    let mut extra = 0;
+    if kind::is_object(proto) {
+        let ps = shape::shape_of(proto);
+        if !shape::is_dictionary(ps) {
+            extra = (0..shape::count(ps))
+                .filter(|&i| {
+                    is_proto_field(proto, ps, i) && !keys[..count].contains(&shape::key_at(ps, i))
+                })
+                .count();
+        }
+    }
+    let n = count + keyed + extra.min(usize::from(GENEROUS));
+    if n == 0 {
+        return None;
+    }
+    let n = if escaped { n + ESCAPE_SLACK } else { n };
+    Some((!escaped || n > usize::from(GENEROUS)).then_some(n.min(CHAIN_CAP_MAX)))
 }
 
 // ---- CTOR-FIT (f-design L1; ESCAPE_SLACK 1) -------------------------------------------------

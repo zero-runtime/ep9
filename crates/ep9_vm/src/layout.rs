@@ -641,6 +641,16 @@ pub struct RuntimeTableTail {
     /// starts [`ACCESS_SLOTS`] slots above the registers of `fp`: the first one is free for a native
     /// word of the text, the last one holds the value of a store (else undefined).
     pub access_push: RtFn1,
+    /// Entry 25, the direct construct of form T: pushes the 2 frames of the `Construct` at `off`
+    /// (the stub frame with the receiver, then the frame of the constructor, H14) when T0 would push
+    /// them with no record and no poll. The accumulator word [`CX_OUT_ACC`] is new.target, and it
+    /// stays. Operand: the site word of entry 23, with the Call slot of the site in the field of the
+    /// receiver ([`CONSTRUCT_FRAME_SLOT`]). The result is the one of entry 23, with the frame of the
+    /// constructor in `Cx::out_fp`; the text then writes the arguments and the return pc of the
+    /// **stub frame** (the resume marker R), which starts [`CONSTRUCT_FRAME_STUB`] slots above the
+    /// registers of `fp`. 0: nothing that JS or a later step sees changed, and the text makes the
+    /// construct through entry 22. GC point (the receiver), before the first write to a frame.
+    pub construct_frame: RtFn1,
 }
 
 /// VM_LAYOUT. Entry 14 (T1 S4b): the step entry `step1` (class S).
@@ -954,3 +964,15 @@ pub const ACCESS_PUSHED: u64 = crate::frame::HOLE;
 /// The slots between the registers of the caller and the frame that entry 24 pushes: one for the text
 /// and, as the last one, one for the value of a store.
 pub const ACCESS_SLOTS: usize = 2;
+
+// ---- the direct construct of T1 text: entry 25 ----
+// Appended at the end, so no line above moves: 1 more field at the end of [`RuntimeTableTail`], an
+// H13 index (H13-Q3), and the 2 facts of it; no version moves (C-18).
+/// VM_LAYOUT. Entry 25: the direct construct of form T `construct_frame`.
+pub const RT_CONSTRUCT_FRAME: usize = offset_of!(RuntimeTable, tail.construct_frame);
+/// The site word of entry 25: the first bit of the Call slot of the site (16 bits). The other fields
+/// are those of entry 23.
+pub const CONSTRUCT_FRAME_SLOT: u32 = CALL_FRAME_RECEIVER;
+/// The slots from the registers of the caller to the `fp` of the construct stub frame
+/// (`construct_ic::STUB_SLOTS`).
+pub const CONSTRUCT_FRAME_STUB: usize = crate::construct_ic::STUB_SLOTS;

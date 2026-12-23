@@ -6,7 +6,7 @@
 //! | throw | `Throw` | `throw(off, acc)` (always 0), then `acc = unwind_frame(off)`, then the leave seam | the same with `unwind(off)` (the full walk) |
 //! | throw, step form | `ReThrow` | `step1` (its result is always 0), then the step result 0 block | the same |
 //! | call | the `Call*` opcodes of `call_any` | `record_call(off, slot)`, then `call_any(off, undefined)`; 0 goes to the throw seam | the direct call (`Emitter::call_direct`); its slow way is `call_push(off, P)` (it records): not 0 is the accumulator; 0 is a pushed frame or a handler |
-//! | construct | `Construct` | `construct(off, acc)`, then the step result rule (`Emitter::step_call`) | `Cx.out_acc = acc` (new.target), then as the call |
+//! | construct | `Construct` | `construct(off, acc)`, then the step result rule (`Emitter::step_call`) | `Cx.out_acc = acc` (new.target), then as the call: the direct construct (`templates/construct.rs`), whose slow way is `call_push` |
 //!
 //! The resume seam of form T is the pad P of `Emitter::resume_point`. The enter seam is
 //! `Emitter::enter_seam`.
@@ -33,7 +33,12 @@ impl Emitter<'_, '_> {
                         None => self.call_t(insn, false),
                     };
                 }
-                Seam::Construct => return self.call_t(insn, true),
+                Seam::Construct => {
+                    return match self.construct_site(insn) {
+                        Some((word, args)) => self.construct_direct(insn, word, &args),
+                        None => self.call_t(insn, true),
+                    };
+                }
                 // The throw seams differ only in their walk (`Emitter::throw_seam`).
                 Seam::Throw => {}
             }

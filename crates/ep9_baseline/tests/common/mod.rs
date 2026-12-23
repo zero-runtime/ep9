@@ -65,6 +65,7 @@ pub fn layout() -> VmLayout {
             call_push: rt(l::RT_CALL_PUSH),
             call_frame: rt(l::RT_CALL_FRAME),
             access_push: rt(l::RT_ACCESS_PUSH),
+            construct_frame: rt(l::RT_CONSTRUCT_FRAME),
         },
         values: ValueBits {
             undefined: Value::UNDEFINED.to_bits(),
@@ -163,6 +164,11 @@ pub fn layout() -> VmLayout {
             pushed: l::ACCESS_PUSHED,
             slots: l::ACCESS_SLOTS as u32,
             initializer: ep9_bytecode::RuntimeId::RunClassFieldsInitializer as u32,
+        },
+        construct: ep9_baseline::ConstructFacts {
+            slot: l::CONSTRUCT_FRAME_SLOT,
+            stub: l::CONSTRUCT_FRAME_STUB as u32,
+            kind_function: l::KIND_FUNCTION,
         },
         call_frame: CallFrameFacts {
             callee: l::CALL_FRAME_CALLEE,
@@ -309,6 +315,7 @@ pub const CORPUS: &[&str] = &[
     ADD_FIELDS,
     INSTANCE_OF,
     ELEMENT_SITES,
+    CONSTRUCT_WAYS,
 ];
 
 /// The int32 program of the e2e corpus and of the run tests of `ep9_tier` (T1 S6).
@@ -350,6 +357,9 @@ pub const INSTANCE_OF: &str =
     include_str!("../../../ep9_cli/tests/e2e/objects/instance-of-sites.js");
 /// Keyed stores at sites with many shapes, and TypedArrays.
 pub const ELEMENT_SITES: &str = include_str!("../../../ep9_cli/tests/e2e/arrays/element-sites.js");
+/// `new` and `super(...)`.
+pub const CONSTRUCT_WAYS: &str =
+    include_str!("../../../ep9_cli/tests/e2e/classes/construct-ways.js");
 
 /// The table slot of entry `id` (K4).
 fn slot(id: u32) -> Option<i64> {

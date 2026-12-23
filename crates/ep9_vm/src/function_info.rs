@@ -82,7 +82,9 @@ pub(crate) struct FunctionInfo {
     /// the nested-literal plans (`literal_site::NestedPlan`, M7-P1 OBJ1): made at the first miss.
     pub shared_slots: OnceCell<crate::literal_site::SharedSlots>,
     /// The in-object capacity of `new F` (`slack::instance_capacity`), chosen at the first
-    /// construct: 0 not chosen yet, `slack::NO_COUNT` the generous capacity, else capacity + 1.
+    /// construct: 0 not chosen yet, `slack::NO_COUNT` the generous capacity, else capacity + 1. For
+    /// a class field initializer, which is no constructor: whether its fields are constants
+    /// (`construct_ic::constant_initializer`).
     pub slack_capacity: Cell<u8>,
     /// The key of the leaf form of a host function (`leaf::key`): 0 for a function with none, and
     /// `leaf::FORWARD` for `apply` and `call`.

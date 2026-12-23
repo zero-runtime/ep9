@@ -329,6 +329,7 @@ pub(crate) fn layout() -> VmLayout {
             call_push: rt(layout::RT_CALL_PUSH),
             call_frame: rt(layout::RT_CALL_FRAME),
             access_push: rt(layout::RT_ACCESS_PUSH),
+            construct_frame: rt(layout::RT_CONSTRUCT_FRAME),
         },
         values: ValueBits {
             undefined: Value::UNDEFINED.to_bits(),
@@ -427,6 +428,11 @@ pub(crate) fn layout() -> VmLayout {
             pushed: layout::ACCESS_PUSHED,
             slots: layout::ACCESS_SLOTS as u32,
             initializer: ep9_bytecode::RuntimeId::RunClassFieldsInitializer as u32,
+        },
+        construct: ep9_baseline::ConstructFacts {
+            slot: layout::CONSTRUCT_FRAME_SLOT,
+            stub: layout::CONSTRUCT_FRAME_STUB as u32,
+            kind_function: layout::KIND_FUNCTION,
         },
         call_frame: CallFrameFacts {
             callee: layout::CALL_FRAME_CALLEE,
@@ -1342,6 +1348,22 @@ mod tests {
             0
         }
 
+        // Entry 25 refuses, so the construct of `caller` goes through `fake_call_push`.
+        #[cfg(target_arch = "x86_64")]
+        unsafe extern "sysv64" fn fake_construct_frame(
+            _: *mut u8,
+            _: *mut u64,
+            _: u32,
+            _: u64,
+        ) -> u64 {
+            0
+        }
+
+        #[cfg(not(target_arch = "x86_64"))]
+        unsafe extern "C" fn fake_construct_frame(_: *mut u8, _: *mut u64, _: u32, _: u64) -> u64 {
+            0
+        }
+
         #[cfg(target_arch = "x86_64")]
         unsafe extern "sysv64" fn fake_enter_handler(
             cx: *mut u8,
@@ -1446,7 +1468,7 @@ mod tests {
             lay.cx_out_fp as usize + 8,
             lay.cx_out_pc as usize + 8,
             lay.cx_out_acc as usize + 8,
-            layout::CX_RT_INLINE + layout::RT_CALL_PUSH + 8,
+            layout::CX_RT_INLINE + layout::RT_CONSTRUCT_FRAME + 8,
         ]
         .into_iter()
         .max()
@@ -1480,6 +1502,10 @@ mod tests {
                 .add(layout::CX_RT_INLINE + layout::RT_CALL_PUSH)
                 .cast::<usize>()
                 .write(fake_call_push as *const () as usize);
+            cx_ptr
+                .add(layout::CX_RT_INLINE + layout::RT_CONSTRUCT_FRAME)
+                .cast::<usize>()
+                .write(fake_construct_frame as *const () as usize);
             cx_ptr
                 .add(lay.cx_table as usize + 8 * usize::from(layout::STUB_ENTER_NATIVE))
                 .cast::<usize>()

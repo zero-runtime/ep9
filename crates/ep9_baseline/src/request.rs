@@ -26,6 +26,8 @@ pub mod flags {
     pub const STRICT: u32 = 1;
     /// A class constructor (compiled since route T1-CLASS-CTOR; kept for flag reporting).
     pub const CLASS_CONSTRUCTOR: u32 = 64;
+    /// A derived class constructor.
+    pub const DERIVED: u32 = 128;
     /// A generator function.
     pub const GENERATOR: u32 = 256;
     /// An async function.
@@ -101,6 +103,8 @@ pub struct RtEntries {
     pub call_frame: u32,
     /// 24, `access_push` (the access entry of form T).
     pub access_push: u32,
+    /// 25, `construct_frame` (the direct construct of form T).
+    pub construct_frame: u32,
 }
 
 /// The Value bits that T1 code compares with or makes (`ep9_value::encoding`).
@@ -272,6 +276,8 @@ pub struct VmLayout {
     pub shared: SharedFacts,
     /// The result of `RtEntries::access_push`.
     pub access: AccessFacts,
+    /// What the direct construct needs besides [`CallFrameFacts`].
+    pub construct: ConstructFacts,
 }
 
 /// The test controls of a request (none in production code).
@@ -679,4 +685,17 @@ pub struct AccessFacts {
     pub slots: u32,
     /// The runtime id of `RunClassFieldsInitializer`.
     pub initializer: u32,
+}
+
+/// The facts of `RtEntries::construct_frame` (`ep9_vm::layout::CONSTRUCT_FRAME_*`), whose operand is the
+/// site word of [`CallFrameFacts`] with the Call slot of the site in place of the receiver, and of the
+/// opcodes around a `super(...)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ConstructFacts {
+    /// The first bit of the Call slot in the site word (16 bits).
+    pub slot: u32,
+    /// The slots from the registers of the caller to the `fp` of the construct stub frame.
+    pub stub: u32,
+    /// The kind id of a FUNCTION cell.
+    pub kind_function: u8,
 }

@@ -282,8 +282,7 @@ fn another_new_target_is_counted_and_never_cached() {
     });
 }
 
-/// `delete P.name` (P's shape goes to dictionary mode), then 5 constructs: the hit refuses a
-/// dictionary-mode constructor, and the results stay right.
+/// 5 constructs with `delete P.length` after each: the first delete moves P to dictionary mode.
 fn dictionary_ctor() -> (VerifiedUnit, FeedbackSlot) {
     let p = point();
     let mut s = Asm::script(0);
@@ -315,12 +314,100 @@ fn dictionary_ctor() -> (VerifiedUnit, FeedbackSlot) {
 }
 
 #[test]
-fn a_dictionary_mode_constructor_takes_the_cold_path() {
+fn a_constructor_that_goes_to_dictionary_mode_keeps_its_handler() {
     run_checked(dictionary_ctor, &["10"], |iso, site| {
-        let (_, value) = slot_of(iso, 0, site);
-        // `length` is the first property, so its delete is not the last one's: dictionary
-        // mode. Every construct is cold, and the miss records no handler then.
-        assert_eq!(value, int32_bits(5));
+        let (key, value) = slot_of(iso, 0, site);
+        assert!(shape::is_dictionary(shape::shape_of(key)));
+        assert_eq!(handler_i32(value, cs::KIND), hk::CONSTRUCT_SITE);
+        // -2: only the table FIRST-SHAPE answers. Its entry is the one of the fast mode, which goes at
+        // a GC or after more requests, so each construct here is cold.
+        assert_eq!(handler_i32(value, cs::FIELD), -2);
+        assert_eq!(handler_i32(value, cs::COUNT), 5);
+    });
+}
+
+/// The table FIRST-SHAPE and a constructor in dictionary mode: after each of 3,000 changes in a pseudo
+/// random order (a new property, a deleted one, a copy of the prototype, a new `prototype`, a walk
+/// that compacts the table, a GC) an entry has the prototype that F has now, and so has a new object.
+#[test]
+fn the_first_shape_follows_a_constructor_in_dictionary_mode() {
+    use crate::frame::NULL;
+    use crate::object::attr;
+    on_big_stack(|| {
+        let mut iso = isolate(config(Dispatch::DEFAULT, false));
+        iso.with_cx_checkpoint(|cx| cx.run_script(monomorphic().0, "test.js").map(|_| ()))
+            .unwrap();
+        let f = iso.global_raw("P").unwrap().to_bits();
+        let atom = |iso: &Isolate, text: &str| crate::atoms::intern_str(&iso.rt, text);
+        let prototype = iso.rt.atom(crate::runtime::Atom::Prototype);
+        let length = atom(&iso, "length");
+        crate::props::own_delete(&iso.rt, f, length);
+        assert!(shape::is_dictionary(shape::shape_of(f)));
+        let mut n = 7u32;
+        let mut random = move |below: u32| {
+            n = n.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (n >> 16) % below
+        };
+        let (mut hits, mut largest) = (0, 0);
+        for round in 0..3000 {
+            let rt = &iso.rt;
+            let name = atom(&iso, &format!("p{}", random(40)));
+            let now = object::own_get(f, prototype).unwrap().0;
+            match random(8) {
+                0..=2 => crate::props::own_define(rt, f, name, int32_bits(round), attr::DEFAULT),
+                3 => crate::props::own_define(rt, f, name, now, attr::DEFAULT),
+                4 | 5 => {
+                    crate::props::own_delete(rt, f, name);
+                }
+                6 if random(4) == 0 => {
+                    let new = object::new_object(rt, NULL);
+                    assert!(crate::props::own_replace(rt, f, prototype, new));
+                }
+                6 => {
+                    crate::props::own_entry(f, 0);
+                }
+                _ if random(20) == 0 => iso.collect_garbage(),
+                _ => {}
+            }
+            let now = object::own_get(f, prototype).unwrap().0;
+            if let Some(e) = iso.rt.first_shapes.get(&iso.rt, f) {
+                assert_eq!(shape::proto(e.shape()), now, "round {round}");
+                hits += 1;
+            }
+            let o = crate::call::construct_receiver(&mut iso.cx, f, f).unwrap();
+            assert_eq!(object::proto_of(o), now, "round {round}");
+            largest = largest.max(crate::props::own_count(f));
+        }
+        // The changes leave an entry for many of the rounds, and the table was an indexed one.
+        assert!(hits > 500 && largest > 16, "{hits} {largest}");
+        iso.collect_garbage();
+        iso.verify_heap().unwrap();
+    });
+}
+
+/// A `prototype` that is not writable never changes, so the entry of a plain function with one needs no
+/// test: it stays while a delete moves `prototype` in the property table.
+#[test]
+fn the_first_shape_of_a_constructor_with_a_constant_prototype() {
+    on_big_stack(|| {
+        let mut iso = isolate(config(Dispatch::DEFAULT, false));
+        iso.with_cx_checkpoint(|cx| cx.run_script(monomorphic().0, "test.js").map(|_| ()))
+            .unwrap();
+        let f = iso.global_raw("P").unwrap().to_bits();
+        let rt = &iso.rt;
+        let key = rt.atom(crate::runtime::Atom::Prototype);
+        let (p, attrs) = object::own_get(f, key).unwrap();
+        assert_eq!(attrs, object::attr::WRITABLE);
+        // As `Object.defineProperty(P, "prototype", { writable: false })`.
+        crate::props::own_define(rt, f, key, p, 0);
+        assert!(shape::is_dictionary(shape::shape_of(f)));
+        iso.collect_garbage();
+        let o = crate::call::construct_receiver(&mut iso.cx, f, f).unwrap();
+        assert_eq!(object::proto_of(o), p);
+        let length = crate::atoms::intern_str(&iso.rt, "length");
+        assert!(crate::props::own_delete(&iso.rt, f, length).is_some());
+        let e = iso.rt.first_shapes.get(&iso.rt, f).expect("the entry");
+        assert_eq!(shape::proto(e.shape()), p);
     });
 }
 

@@ -79,9 +79,8 @@ pub enum HotReason {
     LoopPoll,
     /// The budget poll at a call (`slow::call`): the caller, with its vector, then the callee.
     /// Also the callee of the call that takes the last budget unit. The function is called from
-    /// form T code, which calls form T code directly: at a plain call, a getter, a setter, and the
-    /// construct of a class constructor (not at another construct, a spread call, `f.call` or
-    /// `f.apply`); else the reason is `DispatchCall`.
+    /// form T code, which calls form T code directly: at a plain call, a construct, a getter and a setter
+    /// (not at a spread call, `f.call` or `f.apply`); else the reason is `DispatchCall`.
     CallPoll,
     /// The function just got its feedback vector (`feedback::make`).
     VectorMade,
@@ -851,6 +850,14 @@ pub fn call_frame_counts() -> [u64; 9] {
     crate::native::call_frame_counts()
 }
 
+/// What the RuntimeTable entry 25 `construct_frame` did, as the totals of the process: the constructs
+/// of form T code by the leaf; the ones with a receiver from the heap or a first shape from the site;
+/// those of a constructor that runs in T0; and the ones that it left to entry 22. A [`STATS`] build
+/// only; zeros in every other build.
+pub fn construct_frame_counts() -> [u64; 4] {
+    crate::native::construct_frame_counts()
+}
+
 // ---- T1 async functions and inline switches: function constant table -------------------------
 //
 // At the end of the file, so no cited line above moves.
@@ -898,9 +905,8 @@ pub(crate) fn sample_callee(rt: &Runtime, fp: *mut u64, pc: *const u8) {
     if crate::object::is_function(site.callee) {
         let callee = crate::object::function_info(site.callee);
         // T1 text enters the callee of a plain call or of a construct from its own way back, and the
-        // others through the dispatch. The construct of a plain function counts as one of them: such
-        // constructors are small, and with code for them x86-64 lost time ([`HotReason::CallPoll`]).
-        let reason = if site.spread || site.construct && !callee.is_class_constructor() {
+        // others through the dispatch.
+        let reason = if site.spread {
             HotReason::DispatchCall
         } else {
             callee_reason(fp, callee)
@@ -938,17 +944,15 @@ pub(crate) fn caller_reason(fp: *mut u64) -> HotReason {
     // resume marker or to a stub byte.
     let from = |frame: crate::error::FrameRef| unsafe { *frame.return_pc() };
     // The caller of a constructor is the stub frame of its construct, whose caller is the function
-    // with the construct. Only that of a class constructor counts as direct ([`sample_callee`]).
-    let class = f.info().is_class_constructor();
-    let below = if class && from(f) == crate::interp::OP_CONSTRUCT_RETURN {
+    // with the construct.
+    let below = if from(f) == crate::interp::OP_CONSTRUCT_RETURN {
         f.caller()
     } else {
         f
     };
     match from(below) {
         crate::interp::OP_RESUME_NATIVE => HotReason::CallPoll,
-        // Rust, or the construct of a plain function.
-        crate::interp::OP_EXIT | crate::interp::OP_CONSTRUCT_RETURN => HotReason::DispatchCall,
+        crate::interp::OP_EXIT => HotReason::DispatchCall,
         _ => callee_reason(below.caller().0, f.info()),
     }
 }
@@ -972,7 +976,7 @@ impl<'t> FunctionRef<'t> {
     /// | CompareOp | equality: BigInts; another compare: operands that are no numbers |
     /// | LoadNamed, StoreNamed, DefineNamedOwn | a case with an accessor ([`FunctionRef::accessor_site`] tells it), a dictionary or another slow handler |
     /// | LoadGlobal, LoadGlobalInsideTypeof | the same, and a site with 2 cases |
-    /// | Call | a host function |
+    /// | Call | a host function (a construct keeps no record of one) |
     ///
     /// Only the named and the global sites give [`SiteUse::Megamorphic`] and [`SiteUse::Unused`]: they
     /// record each run whose case an IC can keep.
@@ -1030,10 +1034,14 @@ impl<'t> FunctionRef<'t> {
                 let global = matches!(kind, K::LoadGlobal | K::LoadGlobalInsideTypeof);
                 (true, global && is_poly(value) || named_steps(value))
             }
+            // It records each constructor with bytecode (the hole: 2 or more), and no host function.
+            K::Call if insn.opcode == O::Construct => {
+                let ran = key == crate::frame::HOLE || crate::object::is_function(key);
+                (ran, false)
+            }
             K::Call => {
                 let target = crate::external_ref::ExternalRef::<FunctionInfo>::from_word(key);
-                // No native word: undefined, the hole, or the target of a construct, which keeps a
-                // cell in the same kind of slot.
+                // No native word: undefined or the hole.
                 let ran = target.addr().is_some();
                 // SAFETY: a native word there names a FunctionInfo (`profile::record_call`), which
                 // lives as long as the runtime.

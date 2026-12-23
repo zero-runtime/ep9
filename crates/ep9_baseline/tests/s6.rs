@@ -16,9 +16,9 @@
 mod common;
 
 use common::{
-    ASYNC_SWITCH, BIT_OPERANDS, CONTEXT_LOADS, CORPUS, GLOBAL_LOADS, IC_CELL_MAX, IC_SITES_MAX,
-    IC_STATES, IC_STORES, INSTANCE_OF, INT32, Jit, KEYED_ELEMENTS, NUMBER_EDGES, T1_UNBLOCK, Unit,
-    request, unit,
+    ASYNC_SWITCH, BIT_OPERANDS, CONSTRUCT_WAYS, CONTEXT_LOADS, CORPUS, GLOBAL_LOADS, IC_CELL_MAX,
+    IC_SITES_MAX, IC_STATES, IC_STORES, INSTANCE_OF, INT32, Jit, KEYED_ELEMENTS, NUMBER_EDGES,
+    T1_UNBLOCK, Unit, request, unit,
 };
 use ep9_baseline::ops::{self, R};
 use ep9_baseline::{
@@ -46,6 +46,7 @@ fn the_run_programs_hold_each_inline_opcode() {
         T1_UNBLOCK,
         BIT_OPERANDS,
         INSTANCE_OF,
+        CONSTRUCT_WAYS,
     ] {
         for f in &unit(src).functions {
             used.extend(Instructions::new(&f.bytecode).map(|i| i.expect("decodes").opcode as u8));

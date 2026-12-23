@@ -3,8 +3,8 @@
 //! entry 20 `construct` and never entry 1 `call_any`; a `Throw` calls entry 21 `unwind_frame`
 //! at its offset; no code calls entry 7 `unwind` (its walk goes on below the frame). Form T (the
 //! CALL car): every call of the call seam and every `Construct` calls entry 22 `call_push`; a
-//! call of the call seam calls entry 23 `call_frame` before it, a `Construct` never; a
-//! `Throw` calls entry 7 `unwind` (the full walk); so does the shared tail that the result 0 of
+//! call of the call seam calls entry 23 `call_frame` before it, a `Construct` entry 25
+//! `construct_frame`; a `Throw` calls entry 7 `unwind` (the full walk); so does the shared tail that the result 0 of
 //! each step entry call jumps to with its offset (class S, class F, `ReThrow`: a throw that
 //! stopped at the frame walks on); no code calls `call_any`, `construct`, `record_call`, `run_t0`
 //! or `unwind_frame` (form T never
@@ -65,6 +65,7 @@ fn the_seams_call_entries_20_and_21() {
 fn form_t_seams_call_entries_22_and_7() {
     let rt = layout().rt;
     assert_eq!((rt.unwind, rt.call_push, rt.call_frame), (7, 22, 23));
+    assert_eq!(rt.construct_frame, 25);
     let nested = [
         rt.call_any,
         rt.construct,
@@ -104,9 +105,11 @@ fn form_t_seams_call_entries_22_and_7() {
                                 .filter(|c| ![rt.unwind, rt.stack_overflow].contains(&c.entry))
                                 .map(|c| c.entry)
                                 .collect();
-                            let want = [rt.call_frame, rt.call_push];
-                            let want = &want[usize::from(s == Seam::Construct)..];
-                            assert_eq!(got, want, "{what}: the calls at {off}");
+                            let first = match s {
+                                Seam::Construct => rt.construct_frame,
+                                _ => rt.call_frame,
+                            };
+                            assert_eq!(got, [first, rt.call_push], "{what}: the calls at {off}");
                         }
                         Class::Seam(Seam::Throw) if insn.opcode == Opcode::Throw => {
                             throws += 1;

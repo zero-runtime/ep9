@@ -1,5 +1,5 @@
-//! Tests of the RuntimeTable entry 23 `call_frame`, the leaf of the direct call (T1 S6 head 3).
-//! Every test name starts with `t1_frame_`.
+//! Tests of the RuntimeTable entry 23 `call_frame`, the leaf of the direct call (T1 S6 head 3), and
+//! of entry 25 `construct_frame`, the same for a construct. Every test name starts with `t1_frame_`.
 //!
 //! The caller frame is made by hand at the stack base: `caller` has `Call*` instructions with 0
 //! to 3 arguments, and it never runs. Each test calls entry 23 with the site word that T1 text
@@ -13,11 +13,15 @@
 //! | `t1_frame_the_count_of_a_callee_with_no_vector` | the calls of a T0 callee count as in entry 22, up to the threshold, where the vector is entry 22's |
 //! | `t1_frame_a_host_method_is_the_t0_call` | entry 22 with a host callee, and entry 23 then entry 22 (the way of the text), for each call form, 5 receivers and budgets at the edges, a result and a throw, with and without the records: the result, the budget, the stack words, `Cx::out_*`, the Call slot and the exception are those of the lean step of the T0 call path, and a `tier-stats` build counts the step |
 //! | `t1_frame_the_layout` | the site word fields and the stub bytes |
+//! | `t1_frame_a_construct_is_the_2_frames_of_the_t0_push` | entry 25 for callees with form T code and in T0, 0 to 3 arguments, a site with a handler and a megamorphic one: each word but the receiver, the argument slots and the return pc of the stub frame is the word of entry 22; the receivers have 1 shape; the budget, the offset slot, `Cx::out_fp`, `Cx::out_pc` too; 1 slot too few |
+//! | `t1_frame_a_construct_that_t0_must_make_changes_nothing` | each reason of a result 0: the last budget unit, a poll, a site with no record, with a count, with another key, another realm, a host function, a function that is no constructor, a derived class with a wrong new.target |
+//! | `t1_frame_a_construct_in_dictionary_mode` | a constructor in dictionary mode is direct, until its `prototype` changes |
 //! | `t1_frame_the_reason_of_a_sample_names_the_caller` | the reason of a call sample, for the callee and for the function that polls: form T code, T0, Rust, a construct of a class and of a plain function, and the function itself as the caller |
 //! | `t1_frame_a_cold_step_sees_the_return_pc_of_its_form` | `native::step_cold`: the cold body of a step runs with the `Exit` stub as the return pc in a frame with no form T code, and with the own return pc in a form T frame |
 
 use ep9_bytecode::{
-    FunctionBuilder, FunctionCode, FunctionFlags, FunctionId, FunctionKind, Opcode, VerifiedUnit,
+    FeedbackSlotKind, FunctionBuilder, FunctionCode, FunctionFlags, FunctionId, FunctionKind,
+    Opcode, VerifiedUnit,
 };
 
 use super::t1_lean::guarded_for;
@@ -103,6 +107,10 @@ fn program() -> VerifiedUnit {
     a.b.call_property1(f, l.get(0), l.get(1), slot);
     a.b.call_property2(f, l.get(0), l.get(1), l.get(2), slot);
     a.b.call_any_receiver(f, sub(3), 3, slot);
+    for n in 0..=3 {
+        let site = a.b.feedback_slot(FeedbackSlotKind::Call);
+        a.b.ldar(f).construct(f, sub(n), n, site);
+    }
     a.b.return_();
     fns.push(("caller", a.finish()));
     let mut sc = Asm::script(0);
@@ -806,7 +814,7 @@ fn t1_frame_the_layout() {
             offset_of!(layout::RuntimeTable, tail.call_frame),
             size_of::<layout::RuntimeTable>()
         ),
-        (184, 184, 200)
+        (184, 184, 208)
     );
     let s = Site {
         off: 0,
@@ -890,7 +898,7 @@ fn t1_frame_the_reason_of_a_sample_names_the_caller() {
         let s0 = push_above(&iso, fp, "s0", bytecode);
         assert_eq!(callee_reason(s0, cold), CallPoll);
         // A constructor names the function with its construct, through the stub frame of the construct
-        // (only its return pc counts, so a frame of `cold` stands for it), and only as a class.
+        // (only its return pc counts, so a frame of `cold` stands for it).
         for (stub_pc, from_s0, want) in [
             (MARKER.as_ptr(), false, CallPoll),
             (bytecode, true, CallPoll),
@@ -903,10 +911,10 @@ fn t1_frame_the_reason_of_a_sample_names_the_caller() {
                 fp
             };
             let stub = push_above(&iso, below, "cold", stub_pc);
-            let class = push_above(&iso, stub, "C", CONSTRUCT_RETURN_STUB.as_ptr());
-            assert_eq!(caller_reason(class), want);
-            let plain = push_above(&iso, stub, "caller", CONSTRUCT_RETURN_STUB.as_ptr());
-            assert_eq!(caller_reason(plain), DispatchCall);
+            for name in ["C", "cold"] {
+                let callee = push_above(&iso, stub, name, CONSTRUCT_RETURN_STUB.as_ptr());
+                assert_eq!(caller_reason(callee), want, "{name}");
+            }
         }
     });
 }
@@ -943,5 +951,265 @@ fn t1_frame_a_cold_step_sees_the_return_pc_of_its_form() {
             assert_eq!(SEEN.get(), if own { before } else { exit }, "{name}");
             assert_eq!(return_pc(f), before, "{name}: after the step");
         }
+    });
+}
+
+// ---- entry 25: the direct construct ---------------------------------------------------------
+
+/// A `Construct` of `caller`: the site as entry 25 gets it, and its Call slot.
+fn construct_sites(fp: *mut u64) -> Vec<(Site, u32)> {
+    let fi = FrameRef(fp).info();
+    // SAFETY: as in `sites`.
+    let code = unsafe { core::slice::from_raw_parts(fi.code, fi.code_len as usize) };
+    ep9_bytecode::Instructions::new(code)
+        .map(|i| i.expect("verified code"))
+        .filter(|i| i.opcode == Opcode::Construct)
+        .map(|i| {
+            let first = i.operand(1) as isize;
+            let site = Site {
+                off: i.offset,
+                op: i.opcode,
+                callee: i.operand(0) as isize,
+                receiver: None,
+                args: (0..i.operand(2) as isize).map(|k| first + k).collect(),
+                registers: fi.register_count,
+            };
+            (site, i.operand(3) as u32)
+        })
+        .collect()
+}
+
+/// Entry 25 for `s` with the Call slot `slot` and the new.target of the last [`prepare_construct`].
+fn construct_frame(cx: &mut Cx, fp: *mut u64, s: &Site, slot: u32) -> u64 {
+    let word = s.word() | u64::from(slot) << layout::CONSTRUCT_FRAME_SLOT;
+    entry(cx, layout::RT_CONSTRUCT_FRAME, fp, s.off, word)
+}
+
+/// [`prepare`] for a construct of `callee` with `new_target`.
+fn prepare_construct(cx: &mut Cx, fp: *mut u64, s: &Site, callee: u64, new_target: u64, b: i64) {
+    prepare(cx, fp, s, callee, UNDEFINED, b);
+    cx.tier.out_acc = new_target;
+}
+
+/// Puts the Call slot `slot` of `caller` back to (`key`, `value`).
+fn set_record(iso: &Isolate, fp: *mut u64, slot: u32, key: u64, value: u64) {
+    let v = crate::feedback::vector(FrameRef(fp).info()).expect("a vector");
+    crate::feedback::set_slot(&iso.rt, v, slot, key, value);
+}
+
+/// The word index of `Cx::out_fp`, moved by `i` slots, in the words of [`State`].
+fn word_at(cx: &Cx, fp: *mut u64, i: isize) -> usize {
+    let word = (cx.out_fp.addr() - top(fp).addr()) / 8;
+    word.checked_add_signed(i).expect("in the frames")
+}
+
+#[test]
+fn t1_frame_a_construct_is_the_2_frames_of_the_t0_push() {
+    guarded_for(60, || {
+        construct_frames_equal(true);
+        construct_frames_equal(false);
+    });
+}
+
+fn construct_frames_equal(code: bool) {
+    let Some((mut iso, fp)) = setup(false, code) else {
+        return;
+    };
+    let sites = construct_sites(fp);
+    assert_eq!(sites.len(), 4);
+    let mut cases = 0;
+    for (name, _, formals, _) in CALLEES {
+        let f = global(&iso, name);
+        let fi = function_info(f);
+        for (s, slot) in &sites {
+            for mega in [false, true] {
+                let what = format!("{name} {} arguments mega {mega} code {code}", s.args.len());
+                // The first construct is T0's: it records the site and the first shape.
+                set_record(&iso, fp, *slot, UNDEFINED, int32_bits(0));
+                prepare_construct(&mut iso.cx, fp, s, f, f, QUIET);
+                assert_eq!(call_push(&mut iso.cx, fp, s), 0, "{what}");
+                if mega {
+                    set_record(&iso, fp, *slot, crate::frame::HOLE, int32_bits(5));
+                }
+                let cx = &mut iso.cx;
+                prepare_construct(cx, fp, s, f, f, QUIET);
+                assert_eq!(call_push(cx, fp, s), 0, "{what}");
+                let mut want = state(cx, fp);
+                let stub = layout::CONSTRUCT_FRAME_STUB as isize;
+                let from_top = word_at(cx, fp, 0) as isize;
+                // The return pc of the stub frame is the text's.
+                let ret = (stub + slot::RETURN_PC) as usize;
+                assert_eq!(want.words[ret], native_of(MARKER.as_ptr()), "{what}");
+                want.words[ret] = native_of(core::ptr::null::<u8>());
+                for (i, _) in s.args.iter().enumerate() {
+                    let a = word_at(cx, fp, slot::PARAM0 - i as isize);
+                    assert_eq!(want.words[a], int32_bits(100 + i as i32), "{what}");
+                    want.words[a] = MARK;
+                }
+                prepare_construct(cx, fp, s, f, f, QUIET);
+                let entry = if code { fi.slot.entry() as u64 } else { 1 };
+                assert_eq!(construct_frame(cx, fp, s, *slot), entry, "{what}");
+                let mut got = state(cx, fp);
+                assert_eq!(got.budget, QUIET - 1, "{what}");
+                assert_eq!(got.offset, int32_bits(s.off as i32), "{what}");
+                let pc = if code { 0 } else { fi.code.addr() };
+                assert_eq!(got.out_pc, pc, "{what}");
+                want.out_pc = pc;
+                // Each run made its own receiver, in the 2 frames.
+                let this = [stub + slot::RECEIVER, from_top + slot::RECEIVER].map(|i| i as usize);
+                let (a, b) = (got.words[this[0]], want.words[this[0]]);
+                assert!(a != b && crate::object::is_object(a), "{what}");
+                assert_eq!(
+                    crate::shape::shape_of(a),
+                    crate::shape::shape_of(b),
+                    "{what}"
+                );
+                assert_eq!((got.words[this[1]], want.words[this[1]]), (a, b), "{what}");
+                for i in this {
+                    got.words[i] = b;
+                }
+                // The fill of the registers may write undefined to the 4 slots past the frame.
+                let end = word_at(cx, fp, fi.register_count as isize);
+                for (g, w) in got.words[end..].iter().zip(&mut want.words[end..]).take(4) {
+                    assert!([MARK, UNDEFINED].contains(g), "{what}: past the frame");
+                    *w = *g;
+                }
+                assert_eq!(got, want, "{what}");
+                // A stack that ends 4 slots past the frame, and 1 slot before that.
+                let limit = cx.stack_limit;
+                let last = cx.out_fp.wrapping_add(fi.register_count as usize);
+                let size = (s.args.len() as u32).max(formals) as usize + 1 + HEADER;
+                assert_eq!(
+                    end,
+                    stub as usize + size + fi.register_count as usize,
+                    "{what}"
+                );
+                prepare_construct(cx, fp, s, f, f, QUIET);
+                let before = state(cx, fp);
+                cx.stack_limit = last.wrapping_add(3);
+                assert_eq!(
+                    construct_frame(cx, fp, s, *slot),
+                    0,
+                    "{what}: 1 slot too few"
+                );
+                assert_eq!(state(cx, fp), before, "{what}: 1 slot too few");
+                cx.stack_limit = last.wrapping_add(4);
+                assert_ne!(construct_frame(cx, fp, s, *slot), 0, "{what}: it fits");
+                cx.stack_limit = limit;
+                cases += 1;
+            }
+        }
+    }
+    assert_eq!(cases, 8 * 4 * 2);
+}
+
+#[test]
+fn t1_frame_a_construct_that_t0_must_make_changes_nothing() {
+    guarded_for(60, || {
+        let Some((mut iso, fp)) = setup(false, true) else {
+            return;
+        };
+        let (f, host, class) = (global(&iso, "s1"), global(&iso, "host"), global(&iso, "C"));
+        // The same function of another realm, with form T code, a vector and a first shape.
+        let other = iso.with_cx(|cx| {
+            let b = cx.create_realm()?;
+            cx.with_realm(b, |cx| cx.run_script(program(), "t1f-other.js").map(|_| ()))?;
+            cx.get(b, "s1").map(|v| v.bits())
+        });
+        let other = other.unwrap();
+        let fi = function_info(other);
+        crate::feedback::ensure(&iso.rt, 0, fi);
+        let at = core::ptr::from_ref(&TEXT[CALLEES.len()]).addr();
+        let form = CodeForm::Threaded;
+        // SAFETY: nothing calls the function while it has the fake range.
+        unsafe { install_code_form(&iso.rt, fi, DispatchKind::Baseline, form, at..at + 1) }
+            .unwrap();
+        for g in [f, other] {
+            crate::call::construct_receiver(&mut iso.cx, g, g).unwrap();
+            assert!(iso.rt.first_shapes.get(&iso.rt, g).is_some());
+        }
+        let (s, slot) = construct_sites(fp).swap_remove(1);
+        let (none, hole) = (UNDEFINED, crate::frame::HOLE);
+        // (what, the constructor, new.target, the key of the site, the budget, a direct construct)
+        let cases = [
+            ("a direct construct", f, f, hole, QUIET, true),
+            ("the last unit but 1", f, f, hole, 2, true),
+            ("the last unit", f, f, hole, 1, false),
+            ("a poll", f, f, hole, 0, false),
+            ("a negative budget", f, f, hole, -3, false),
+            ("no record", f, f, none, QUIET, false),
+            ("a site with no handler", f, f, f, QUIET, false),
+            ("another constructor", f, f, other, QUIET, false),
+            ("another realm", other, other, hole, QUIET, false),
+            ("another realm as new.target", f, other, hole, QUIET, true),
+            ("a host function", host, host, hole, QUIET, false),
+            ("undefined", none, none, hole, QUIET, false),
+            ("a number", int32_bits(5), int32_bits(5), hole, QUIET, false),
+            (
+                "a class with no first shape",
+                class,
+                class,
+                hole,
+                QUIET,
+                false,
+            ),
+        ];
+        for (name, callee, new_target, key, budget, direct) in cases {
+            set_record(&iso, fp, slot, key, int32_bits(3));
+            let threshold = core::mem::replace(&mut iso.cx.feedback_threshold, u32::MAX);
+            let cx = &mut iso.cx;
+            prepare_construct(cx, fp, &s, callee, new_target, budget);
+            let before = state(cx, fp);
+            let r = construct_frame(cx, fp, &s, slot);
+            assert_eq!(r != 0, direct, "{name}");
+            assert_eq!(state(cx, fp) == before, !direct, "{name}");
+            assert_eq!(cx.tier.out_acc, new_target, "{name}");
+            iso.cx.feedback_threshold = threshold;
+            let v = crate::feedback::vector(FrameRef(fp).info()).expect("a vector");
+            let count = int32_bits(if direct { 4 } else { 3 });
+            let record = (
+                crate::feedback::key(v, slot),
+                crate::feedback::value(v, slot),
+            );
+            assert_eq!(record, (key, count), "{name}");
+        }
+    });
+}
+
+#[test]
+fn t1_frame_a_construct_in_dictionary_mode() {
+    guarded_for(60, || {
+        let Some((mut iso, fp)) = setup(false, true) else {
+            return;
+        };
+        let (f, object) = (global(&iso, "s2"), global(&iso, "O"));
+        crate::call::construct_receiver(&mut iso.cx, f, f).unwrap();
+        // As `Object.setPrototypeOf(f, O)`.
+        assert!(crate::object::set_proto(&iso.rt, f, object));
+        assert!(crate::shape::is_dictionary(crate::shape::shape_of(f)));
+        iso.collect_garbage();
+        let (s, slot) = construct_sites(fp).swap_remove(2);
+        let run = |iso: &mut Isolate| {
+            prepare_construct(&mut iso.cx, fp, &s, f, f, QUIET);
+            construct_frame(&mut iso.cx, fp, &s, slot)
+        };
+        let t0 = |iso: &mut Isolate| {
+            prepare_construct(&mut iso.cx, fp, &s, f, f, QUIET);
+            assert_eq!(call_push(&mut iso.cx, fp, &s), 0);
+        };
+        assert_eq!(run(&mut iso), 0, "no record");
+        t0(&mut iso);
+        assert_ne!(run(&mut iso), 0, "after 1 construct of T0");
+        // Another object as `prototype`: T0 makes the constructs until the table replaces the entry.
+        let key = iso.rt.atom(crate::runtime::Atom::Prototype);
+        assert!(crate::props::own_replace(&iso.rt, f, key, object));
+        assert_eq!(run(&mut iso), 0, "the old first shape");
+        for _ in 0..520 {
+            t0(&mut iso);
+        }
+        assert_ne!(run(&mut iso), 0, "the new first shape");
+        let this = layout::CONSTRUCT_FRAME_STUB as isize + slot::RECEIVER;
+        let this = state(&iso.cx, fp).words[this as usize];
+        assert_eq!(crate::object::proto_of(this), object);
     });
 }
