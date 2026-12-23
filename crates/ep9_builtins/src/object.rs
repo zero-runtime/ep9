@@ -16,7 +16,7 @@
 //! | `hasOwnProperty` | 2 | ToPropertyKey before ToObject(this), then `[[GetOwnProperty]]` |
 //! | `defineProperty` | 3 | ToPropertyDescriptor runs user getters, so every step is a GC point; DefinePropertyOrThrow |
 //! | `getOwnPropertyDescriptor` | 4 | FromPropertyDescriptor: a new object, filled |
-//! | `getOwnPropertyNames` | 5 | a list of values in a `ScratchList`, returned with CreateArrayFromList |
+//! | `getOwnPropertyNames` | 5 | the new array of `[[OwnPropertyKeys]]`, or a list of values in a `ScratchList`, returned with CreateArrayFromList |
 //! | `propertyIsEnumerable`, `keys` | companions | as `hasOwnProperty`; as `getOwnPropertyNames` |
 //! | `defineProperties`, `create` | ObjectDefineProperties | every descriptor is read before the first define; the list of descriptors is a `ScratchList` of 5 values per entry (key, value, get, set, presence bits), never a `Vec` |
 //! | `freeze`, `seal`, `isFrozen`, `isSealed` | SetIntegrityLevel, TestIntegrityLevel | over `[[OwnPropertyKeys]]`, which never lists a private name (§6.2.12), so private elements stay as they are |
@@ -635,9 +635,7 @@ fn get_own_property_names<'s>(
     _new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
     // 1. Return CreateArrayFromList(? GetOwnPropertyKeys(O, string)).
-    let names = cx.scratch_list();
-    get_own_property_keys(cx, args.get(0), KeyType::String, &names)?;
-    create_array_from_scratch(cx, &names).map(|a| a.value())
+    get_own_property_keys(cx, args.get(0), KeyType::String)
 }
 
 /// Object.getOwnPropertySymbols ( O ) (§20.1.2.11).
@@ -648,9 +646,7 @@ fn get_own_property_symbols<'s>(
     _new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
     // 1. Return CreateArrayFromList(? GetOwnPropertyKeys(O, symbol)).
-    let symbols = cx.scratch_list();
-    get_own_property_keys(cx, args.get(0), KeyType::Symbol, &symbols)?;
-    create_array_from_scratch(cx, &symbols).map(|a| a.value())
+    get_own_property_keys(cx, args.get(0), KeyType::Symbol)
 }
 
 /// The `type` argument of GetOwnPropertyKeys.
@@ -660,37 +656,45 @@ enum KeyType {
     Symbol,
 }
 
-/// GetOwnPropertyKeys ( O, type ) (§20.1.2.11.1): the keys of `type` go to `name_list`. A
-/// list of values is a `ScratchList` (precise roots), never a `Vec<Local>`. A private name is
-/// never among `[[OwnPropertyKeys]]` (§6.2.12), so it is never listed.
-fn get_own_property_keys<'s>(
-    cx: &mut Cx<'s>,
-    o: Local<'s>,
-    ty: KeyType,
-    name_list: &ScratchList<'s>,
-) -> JsResult<()> {
+/// CreateArrayFromList(GetOwnPropertyKeys ( O, type )) (§20.1.2.11.1, §7.3.17): a new array of the
+/// keys of `type`. A private name is never among `[[OwnPropertyKeys]]` (§6.2.12), so it is never
+/// listed.
+///
+/// `[[OwnPropertyKeys]]` gives an array of its own that no code has seen. Most objects have keys of
+/// one type only: then that array is the answer as it is, or the answer is empty. Only a mixed
+/// list is copied, through a `ScratchList` (precise roots), never a `Vec<Local>`.
+fn get_own_property_keys<'s>(cx: &mut Cx<'s>, o: Local<'s>, ty: KeyType) -> JsResult<Local<'s>> {
     // 1. Let obj be ? ToObject(O).
     let obj = cx.to_object(o)?;
     // 2. Let keys be ? obj.[[OwnPropertyKeys]]() (a new array).
     let (keys, len) = own_keys(cx, obj)?;
-    // 3. Let nameList be a new empty List.
-    // 4. For each element nextKey of keys, do
+    // a. If nextKey is a Symbol and type is symbol, or if nextKey is a String and type is string.
+    let wanted = |key: Local<'s>| match ty {
+        KeyType::String => key.is_string(),
+        KeyType::Symbol => key.is_symbol(),
+    };
+    // 4. For each element nextKey of keys, do: here only the count.
+    let mut count = 0;
     for i in 0..len {
         cx.poll_interrupt()?;
-        let next_key = cx.get_index(keys, i)?;
-        // a. If nextKey is a Symbol and type is symbol, or if nextKey is a String and type is
-        //    string, then
-        let wanted = match ty {
-            KeyType::String => next_key.is_string(),
-            KeyType::Symbol => next_key.is_symbol(),
-        };
-        if wanted {
-            // i. Append nextKey to nameList.
-            name_list.push(next_key);
+        count += u64::from(wanted(cx.get_index(keys, i)?));
+    }
+    if count == len {
+        return Ok(keys.value());
+    }
+    // 3. Let nameList be a new empty List.
+    let name_list = cx.scratch_list();
+    if count > 0 {
+        for i in 0..len {
+            let next_key = cx.get_index(keys, i)?;
+            if wanted(next_key) {
+                // i. Append nextKey to nameList.
+                name_list.push(next_key);
+            }
         }
     }
     // 5. Return nameList.
-    Ok(())
+    create_array_from_scratch(cx, &name_list).map(|a| a.value())
 }
 
 /// Object.getPrototypeOf ( O ) (§20.1.2.12).

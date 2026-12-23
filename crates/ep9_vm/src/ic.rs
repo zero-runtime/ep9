@@ -3325,6 +3325,7 @@ pub(crate) fn prefixed_mega_store(
 // E8 PRIVATE-NAME-IC: the cases of private names in the stub cache. At the file end: no line
 // above moves.
 pub(crate) mod private;
+pub(crate) mod setter;
 
 /// `tier-stats`: the IC state of slot `slot` of the vector of `fi` for the object `o`
 /// (`tier::named_step_counts` has the list). Not a GC point.

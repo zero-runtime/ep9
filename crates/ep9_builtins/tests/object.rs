@@ -10,6 +10,7 @@ mod common;
 use std::path::PathBuf;
 
 use common::run_both;
+use ep9_frontend::{CompileOptions, SourceOpts, Strictness};
 use ep9_vm::{IntrinsicId, Local};
 
 fn lines(v: &[&str]) -> Result<Vec<String>, String> {
@@ -981,4 +982,100 @@ fn proxy_get_checks_frozen_elements() {
             "ok 7",
         ])
     );
+}
+
+/// getOwnPropertyNames and getOwnPropertySymbols give a new array each time, which the caller can
+/// change, for an object with names only, with symbols only, with both, and with none; and a proxy whose
+/// trap mixes them.
+#[test]
+fn own_names_and_symbols_are_new_arrays_of_one_type_of_key() {
+    let r = run_both(
+        "var s = Symbol('s'), t = Symbol('t'), N = Object.getOwnPropertyNames, S = Object.getOwnPropertySymbols;
+         function show(o) { return N(o).join() + '|' + S(o).map(String).join() + '|' + Reflect.ownKeys(Object(o)).length; }
+         var names = { b: 1, a: 2, 3: 3 }, both = { x: 1, [s]: 2, 1: 3, [t]: 4, y: 5 }, syms = { [t]: 1, [s]: 2 };
+         print(show(names)); print(show(both)); print(show(syms)); print(show({})); print(show(Object.create(null)));
+         for (var o of [names, both, syms, {}]) {
+           var a = N(o), b = S(o); a.push('new'); b.length = 0; a[0] = 'changed'; b.k = 1;
+           print(N(o) !== N(o), S(o) !== S(o), show(o), Array.isArray(N(o)), Object.getPrototypeOf(S(o)) === Array.prototype);
+         }
+         var order = new Proxy({}, { ownKeys() { return [s, 'z', t, 'a', '1']; } }); print(show(order));
+         var none = new Proxy(both, {}); print(show(none)); print(show('ab'), show(5), show([7, 8]), show((x) => x));
+         var kept = ['a', 'b'], held = new Proxy({}, { ownKeys() { return kept; } }), got = N(held); got.push('c'); print(got !== kept, kept.join(), N(held).join());
+         class P { #p = 1; q = 2; } print(show(new P()));
+         var many = {}; for (var i = 0; i < 100; i++) many['k' + i] = i; print(N(many).length, N(many)[99], S(many).length);
+         delete many.k5; many[s] = 1; print(N(many).length, N(many)[5], S(many)[0] === s);
+         try { N(null); } catch (e) { print(e.name); } try { S(undefined); } catch (e) { print(e.name); }",
+    );
+    assert_eq!(
+        r,
+        lines(&[
+            "3,b,a||3",
+            "1,x,y|Symbol(s),Symbol(t)|5",
+            "|Symbol(t),Symbol(s)|2",
+            "||0",
+            "||0",
+            "true true 3,b,a||3 true true",
+            "true true 1,x,y|Symbol(s),Symbol(t)|5 true true",
+            "true true |Symbol(t),Symbol(s)|2 true true",
+            "true true ||0 true true",
+            "z,a,1|Symbol(s),Symbol(t)|5",
+            "1,x,y|Symbol(s),Symbol(t)|5",
+            "0,1,length||3 ||0 0,1,length||3 length,name||2",
+            "true a,b a,b",
+            "q||1",
+            "100 k99 0",
+            "99 k6 true",
+            "TypeError",
+            "TypeError",
+        ])
+    );
+}
+
+/// The heap bytes that one more turn of the loop body `call` allocates; `o` has 100 names, `mixed` has a
+/// symbol too, and `symbols` has only symbols.
+fn bytes_per_call(call: &str) -> u64 {
+    let run = |turns: u32| {
+        let src = format!(
+            "var o = {{}}, mixed = {{ [Symbol.iterator]: 1 }}, symbols = {{}};
+             for (var i = 0; i < 100; i++) o['k' + i] = mixed['k' + i] = symbols[Symbol()] = i;
+             for (i = 0; i < {turns}; i++) {call};"
+        );
+        common::on_big_stack(move || {
+            let unit = ep9_frontend::compile(
+                &src,
+                SourceOpts::script(Strictness::Sloppy),
+                CompileOptions::default(),
+            )
+            .expect("the script compiles");
+            let mut iso = common::isolate(false);
+            let before = iso.gc_stats().allocated_bytes;
+            iso.with_cx_checkpoint(|cx| cx.run_script(unit, "names.js").map(|_| ()))
+                .expect("the script runs");
+            iso.gc_stats().allocated_bytes - before
+        })
+    };
+    (run(2_000) - run(1_000)) / 1_000
+}
+
+/// The names of an object that has no symbol are the array that `[[OwnPropertyKeys]]` made, as
+/// `Reflect.ownKeys` gives it: no copy is allocated. The same for symbols only. A mixed list is copied.
+#[test]
+fn own_names_of_one_type_of_key_are_not_copied() {
+    // A copy has 100 values of 8 bytes. The heap counts whole allocation buffers, so a mean can be off by
+    // some bytes: half a copy is the limit.
+    const HALF: u64 = 400;
+    let keys = bytes_per_call("Reflect.ownKeys(o)");
+    let symbols = bytes_per_call("Reflect.ownKeys(symbols)");
+    for (call, keys, copy) in [
+        ("Object.getOwnPropertyNames(o)", keys, false),
+        ("Object.getOwnPropertySymbols(symbols)", symbols, false),
+        ("Object.getOwnPropertyNames(mixed)", keys, true),
+    ] {
+        let bytes = bytes_per_call(call);
+        assert_eq!(
+            bytes > keys + HALF,
+            copy,
+            "{call}: {bytes} bytes, ownKeys {keys}"
+        );
+    }
 }

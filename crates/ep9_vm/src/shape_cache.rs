@@ -123,6 +123,8 @@ struct Side {
     json: json::JsonShapes,
     /// Where the proxy handlers keep their traps (TRAP-CACHE, `proxy.rs`).
     traps: crate::proxy::TrapCache,
+    /// Where the named loads and stores found their property in a dictionary table (DICT-GUESS).
+    guesses: guess::Guesses,
 }
 
 impl ShapeCache {
@@ -151,6 +153,12 @@ impl ShapeCache {
     #[inline(always)]
     pub(crate) fn traps(&self) -> &crate::proxy::TrapCache {
         &self.side.traps
+    }
+
+    /// The guesses of the isolate (`shape_cache/guess.rs`).
+    #[inline(always)]
+    pub(crate) fn guesses(&self) -> &guess::Guesses {
+        &self.side.guesses
     }
 
     /// The number of entries in use (tests).
@@ -362,4 +370,5 @@ pub(crate) mod stats {
 }
 
 // JSON-KEY-FAST: a child module, so that `lib.rs` gets no new line.
+pub(crate) mod guess;
 pub(crate) mod json;

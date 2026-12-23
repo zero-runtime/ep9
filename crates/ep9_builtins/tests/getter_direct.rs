@@ -8,6 +8,10 @@
 //!    another receiver, field, shape, chain or getter                    ─► the call   (ways out)
 //!    a getter that is no plain function, a primitive receiver, a setter ─► the call   (callees)
 //!    a getter or setter that throws: the same message and stack lines, cold and warm  (throws)
+//!  o.x and o.x = v of an object in dictionary mode: the entry that the site found last time, if it is
+//!    still the one of `x`, else the search                                          (dictionary)
+//!  o.x = v with a warm setter case, and getters of the engine                       (setter)
+//!  code that runs once, so it has no case                                           (cold)
 //! ```
 //!
 //! No expected line depends on the caches or on `N`, so the tests also pass on an engine without
@@ -587,4 +591,249 @@ print('warm'); on = true; f(c); print('after');
             "{access}"
         );
     }
+}
+
+/// G5: objects in dictionary mode at a warm site (`ep9_vm` `props::dict_guess`): the entry moves, is
+/// gone, comes back, is one of another table, is an accessor, is read-only or a lazy global; and the
+/// kinds that have names in no table.
+#[test]
+fn a_warm_site_reads_and_writes_the_right_entry_of_a_dictionary() {
+    check(
+        "dictionary",
+        r##"function load(o) { return o.x; } function store(o) { o.x = o.n; return o.x; } function strict(o) { 'use strict'; o.x = o.n; return o.x; }
+// A delete that is not of the last property: the object goes to dictionary mode.
+function dict(o) { o.gone = 1; o.end = 2; delete o.gone; return o; }
+// The entry moves, goes away and comes back, in a small table and in one with an index.
+var d = dict({ a: 1, b: 2, x: 3 }); print(hot(load, d)); delete d.a; print(load(d), hot(load, d)); delete d.b; print(load(d)); delete d.x; print(load(d), hot(load, d));
+d.x = 4; print(load(d), hot(load, d)); for (var i = 0; i < 30; i++) d['k' + i] = i; print(load(d), hot(load, d)); for (i = 0; i < 30; i += 2) delete d['k' + i]; print(load(d), hot(load, d));
+delete d.x; print(load(d)); d.x = 5; print(load(d), hot(load, d)); for (i = 1; i < 30; i += 2) delete d['k' + i]; print(load(d), hot(load, d));
+// One site, objects with the name at other places, with a small, a large and no table; a value that is the text of the name.
+var big = dict({}); for (i = 0; i < 20; i++) big['m' + i] = 'x'; big.x = 'big';
+var none = dict({}); delete none.end; var bare = Object.assign(Object.create(null), { x: 1, y: 'x' }); delete bare.x;
+var all = [dict({ x: 'first' }), dict({ y: 'x', z: 'x', x: 'third' }), big, none, bare, dict({ y: 'x' }), dict(Object.create({ x: 'up' })), dict(Object.create(dict({ q: 1, x: 'up2' }))), { x: 'plain' }];
+for (var k = 0, s = ''; k < 9 * N; k++) { if (k % 9 === 0) s = ''; s += load(all[k % 9]) + ' '; } print(s);
+Object.prototype.x = 'top'; print(load(none), load(all[5]), load(bare)); delete Object.prototype.x; print(load(none));
+// Accessors in the table: the getter, another one, none, and data again at the same entry.
+var log = 0, acc = dict({ a: 1, n: 9 }); Object.defineProperty(acc, 'x', { get() { log++; return this.a; }, configurable: true, enumerable: true });
+print(hot(load, acc), log === N); Object.defineProperty(acc, 'x', { get() { return 'other ' + this.n; } }); print(load(acc), hot(load, acc));
+Object.defineProperty(acc, 'x', { get: undefined }); print(load(acc), hot(load, acc)); Object.defineProperty(acc, 'x', { value: 'data' }); print(load(acc), hot(load, acc), hot(store, acc));
+Object.defineProperty(acc, 'x', { get() { throw new RangeError('in the getter'); } }); print(T(() => load(acc)), T(() => hot(load, acc)));
+// Stores: a plain one, a read-only property, a setter, no setter, a new key, a frozen object.
+var w = dict({ a: 1, x: 0, n: 7 }); print(hot(store, w), hot(strict, w)); w.n = 8; print(store(w), strict(w)); Object.defineProperty(w, 'x', { writable: false }); w.n = 10;
+print(hot(store, w), T(() => hot(strict, w)), T(() => strict(w)), w.x); Object.defineProperty(w, 'x', { writable: true }); print(store(w), strict(w));
+log = 0; Object.defineProperty(w, 'x', { set(v) { log += v; }, get() { return 'got ' + this.n; } }); print(hot(store, w), hot(strict, w), log === 20 * N);
+Object.defineProperty(w, 'x', { set: undefined }); print(hot(store, w), T(() => hot(strict, w))); delete w.x; print(hot(store, w), Object.keys(w).join()); delete w.x; Object.preventExtensions(w); print(hot(store, w), T(() => strict(w)));
+var up = dict(Object.create({ set x(v) { this.y = v; }, get x() { return 'up ' + this.y; } })); up.n = 3; print(hot(store, up), hot(strict, up), Object.keys(up).join());
+var fr = Object.freeze(dict({ x: 1, n: 2 })); print(hot(store, fr), T(() => hot(strict, fr)));
+for (k = 0, s = ''; k < 4 * N; k++) { if (k % 4 === 0) s = ''; var t = [w, up, acc, all[1]][k % 4]; t.n = k; s += T(() => store(t)) + ' '; } print(s === 'undefined up ' + (k - 3) + ' RangeError: in the getter ' + (k - 1) + ' ');
+// A constructor whose prototype property is made read-only, as compiled classes have it.
+function C() {} C.prototype.on = function () { return C.mask2; }; Object.defineProperty(C, 'prototype', { writable: false }); C.mask1 = 1; C.mask2 = 2; C.mask3 = 4;
+print(hot(o => o.mask1 + o.mask2 + o.mask3, C), hot(o => o.on(), new C()), hot(o => o.prototype, C) === C.prototype, hot(o => o.name + o.length, C)); C.mask2 = 20; print(new C().on());
+function F() {} dict(F); print(hot(o => o.prototype, F) === F.prototype, F.prototype.constructor === F, hot(o => o.call, F) === Function.prototype.call); F.prototype = 5; print(hot(o => o.prototype, F));
+// Kinds with own names that are in no table: an array, a String object, an arguments object, a typed array, a proxy, the global object.
+var ar = dict([1, 2]); print(hot(o => o.length, ar), hot(o => { o.length = 1; return o.length; }, ar), ar.end); var so = dict(new String('four')); print(hot(o => o.length, so), T(() => hot(o => { 'use strict'; o.length = 1; }, so)).slice(0, 9));
+var ag = dict((function () { return arguments; })(1, 2)); print(hot(o => o.length, ag), hot(o => { o.length = 9; return o.length; }, ag), hot(o => o.end, ag)); var ta = dict(new Uint8Array(3)); print(hot(o => o.length, ta), hot(o => o.end, ta));
+var seen = 0, px = new Proxy(dict({ x: 1, n: 2 }), { get(t, k, r) { seen++; return Reflect.get(t, k, r); } }); print(hot(load, px), seen === N, hot(store, px));
+var g = globalThis; g.t1 = 1; g.t2 = 2; delete g.t1; print(hot(o => o.t2, g), typeof hot(o => o.Reflect, g), hot(o => o.Reflect, g) === Reflect, hot(() => t2, 0)); Object.defineProperty(g, 't2', { get() { return 'gt'; }, configurable: true }); print(hot(o => o.t2, g), hot(() => t2, 0)); delete g.t2; print(hot(o => o.t2, g), T(() => t2), hot(() => typeof t2, 0));
+// Values made at the first read: the `prototype` of a function, `Intl` of a new realm; the site is warm from other objects of the same layout.
+var fs = [], made = o => o.prototype; for (i = 0; i < N; i++) fs.push(dict(function () {})); for (i = 0, ok = 0; i < N; i++) { var p = made(fs[i]); ok += p.constructor === fs[i] && p === made(fs[i]); } print(ok === N);
+// The same with a prototype that has the names too: the own value wins, though no table has it.
+var below = { prototype: 'wrong', length: 'wrong' }, len = o => o.length; for (i = 0, ok = 0; i < N; i++) { var f = Object.setPrototypeOf(dict(function () {}), below), sw = Object.setPrototypeOf(dict(new String('four')), below); ok += made(f).constructor === f && len(sw) === 4; } print(ok === N);
+// `Intl` of this realm, not read before, at a site that knows the layout (from `dict`) and the place (from the other realm).
+var r1 = dict(createRealm()), here = o => o.Intl; dict(globalThis); hot(here, dict({ y: 1 })); print(typeof hot(here, r1)); print(typeof here(globalThis), here(globalThis) === Intl, here(globalThis) === here(r1), typeof here(globalThis).NumberFormat);
+var intl = o => o.Intl; print(typeof hot(intl, r1)); for (i = 0; i < 3; i++) { var r2 = createRealm(), it = intl(r2); print(typeof it, it === intl(r2), it !== intl(r1), typeof it.NumberFormat); }
+// A site that found an entry far down, then tables of one entry.
+var deep = dict({}); for (i = 0; i < 60; i++) deep['d' + i] = i; deep.x = 'deep'; for (i = 0, s = ''; i < N; i++) { s = load(deep); var one = { gone: 1, x: i }; delete one.gone; s += load(one); } print(s === 'deep' + (N - 1));"##,
+        &[
+            "3",
+            "3 3",
+            "3",
+            "undefined undefined",
+            "4 4",
+            "4 4",
+            "4 4",
+            "undefined",
+            "5 5",
+            "5 5",
+            "first third big undefined undefined undefined up up2 plain ",
+            "top top undefined",
+            "undefined",
+            "1 true",
+            "other 9 other 9",
+            "undefined undefined",
+            "data data data",
+            "RangeError: in the getter RangeError: in the getter",
+            "7 7",
+            "8 8",
+            "8 TypeError: Cannot assign to read only property 'x' of object '#<Object>' TypeError: Cannot assign to read only property 'x' of object '#<Object>' 8",
+            "10 10",
+            "got 10 got 10 true",
+            "got 10 TypeError: Cannot set property x of #<Object> which has only a getter",
+            "10 a,n,end,x",
+            "undefined TypeError: Cannot add property x, object is not extensible",
+            "up 3 up 3 end,n,y",
+            "1 TypeError: Cannot assign to read only property 'x' of object '#<Object>'",
+            "true",
+            "7 2 true C0",
+            "20",
+            "true true true",
+            "5",
+            "2 1 2",
+            "4 TypeError",
+            "2 9 2",
+            "3 2",
+            "1 true 2",
+            "2 object true 2",
+            "gt gt",
+            "undefined ReferenceError: t2 is not defined undefined",
+            "true",
+            "true",
+            "object",
+            "object true false function",
+            "object",
+            "object true true function",
+            "object true true function",
+            "object true true function",
+            "true",
+        ],
+    );
+}
+
+/// G6: warm stores that call a setter (`ep9_vm` `ic::setter`), with a chain that changes and with
+/// setters of every kind; and getters of the engine, called as host functions.
+#[test]
+fn a_warm_store_calls_the_setter_of_the_chain_as_it_is_now() {
+    check(
+        "setter",
+        r##"function store(o) { return (o.x = o.n) === o.n; } function strict(o) { 'use strict'; return (o.x = o.n) === o.n; } function get(o) { return o.x; }
+var log = []; function said() { var r = log.length + ':' + log.slice(-2).join(); log = []; return r; }
+class A { constructor(n) { this.n = n; } set x(v) { log.push('A' + v); return 'not used'; } get x() { return 'g' + this.n; } }
+class B extends A { b = 1; } class E extends A { e = 1; set x(v) { log.push('E' + v); super.x = v; } get x() { return super.x + 'E'; } }
+var a = new A(1), b = new B(2), e = new E(3); print(hot(store, a), hot(strict, a), said() === 2 * N + ':A1,A1');
+for (var i = 0, ok = 0; i < 3 * N; i++) ok += store([a, b, e][i % 3]); print(ok === 3 * N, said() === 4 * N + ':E3,A3', hot(get, a), hot(get, b), hot(get, e));
+// The chain changes under a warm store: another setter, none, a data property, an own property, a new prototype.
+Object.defineProperty(A.prototype, 'x', { set(v) { log.push('new' + v); } }); print(store(a), said(), hot(store, a), log.length === N, get(a)); log = [];
+Object.defineProperty(A.prototype, 'x', { set: undefined }); print(hot(store, a), said(), T(() => hot(strict, a)).slice(0, 9));
+Object.defineProperty(A.prototype, 'x', { value: 'data', writable: false }); print(hot(store, a), get(a), T(() => strict(a)).slice(0, 9)); Object.defineProperty(A.prototype, 'x', { writable: true }); print(hot(store, a), get(a), Object.keys(a).join());
+var base = { set x(v) { log.push('base' + v); } }, mid = Object.create(base), top = Object.create(mid); top.n = 5; print(hot(store, top), said() === N + ':base5,base5');
+Object.defineProperty(mid, 'x', { set(v) { log.push('mid' + v); }, configurable: true }); print(store(top), said()); delete mid.x; print(store(top), said()); Object.setPrototypeOf(mid, { set x(v) { log.push('moved' + v); } }); print(store(top), said(), hot(store, top), said() === N + ':moved5,moved5');
+mid.gone = 1; mid.end = 2; delete mid.gone; print(hot(store, top), said() === N + ':moved5,moved5'); Object.setPrototypeOf(mid, null); print(hot(store, top), said(), top.x);
+// A setter that throws, that changes its own object, and that stores through the same site again.
+var bad = { n: 1, set x(v) { throw new RangeError('no ' + v); } }; print(T(() => hot(store, bad)), T(() => store(bad)));
+var turn = { n: 1, set x(v) { Object.defineProperty(this, 'x', { value: v + 1, writable: true }); } }; print(hot(store, turn), turn.x);
+var deep = { n: 3, set x(v) { log.push(v); if (v > 0) { this.n = v - 1; strict(this); } } }; print(store(deep), said(), (deep.n = 2, hot(store, deep)), log.length === N + 2); log = [];
+// Setters of every kind of function; a primitive receiver.
+function on(set) { return Object.defineProperty({ n: 4 }, 'x', { set, configurable: true }); }
+print(hot(store, on(function (v) { log.push(this.n + v); }.bind({ n: 'bound' }))), said() === N + ':bound4,bound4', T(() => hot(store, on(class {}))).slice(0, 9));
+print(hot(store, on(new Proxy(function (v) { log.push('target' + v); }, {}))), said() === N + ':target4,target4', hot(store, on(v => log.push('arrow' + v))), said() === N + ':arrow4,arrow4');
+var arr = on(Array.prototype.push); print(hot(store, arr), arr.length === N, arr[N - 1]); print(hot(store, on(async v => { log.push('async' + v); })), said() === N + ':async4,async4', hot(store, on(function* (v) { log.push('never'); })), said());
+Object.defineProperty(Number.prototype, 'x', { set(v) { 'use strict'; log.push(typeof this + v); }, configurable: true }); for (i = 0; i < N; i++) (5).x = i; print(said() === N + ':number' + (N - 2) + ',number' + (N - 1));
+// Getters of the engine: the usual receiver, a wrong one, another function object as the getter of an own property.
+var m = new Map([[1, 2]]), st = new Set([1, 2, 3]), size = o => o.size; print(hot(size, m), hot(size, st)); m.set(5, 6); st.clear(); print(size(m), size(st), hot(size, m), hot(size, st));
+print(T(() => hot(size, Object.create(m))).slice(0, 9)); print(T(() => size(Set.prototype)).slice(0, 9)); print(T(() => hot(size, Object.create(Set.prototype))).slice(0, 9)); class M2 extends Map { get size() { return super.size + 100; } } print(hot(size, new M2([[1, 1]])));
+var other = { get y() { return 1; } }; Object.defineProperty(other, 'size', { get: Object.getOwnPropertyDescriptor(Map.prototype, 'size').get }); print(T(() => hot(size, other)).slice(0, 9));
+print(hot(o => o.flags + o.source + o.global, /a+/gi), hot(o => o.length + o.byteLength, new Uint8Array(4)), hot(o => o.description, Symbol('sy')), hot(o => o.__proto__, m) === Map.prototype);
+Object.defineProperty(other, 'len', { get: Array.prototype.push, configurable: true }); print(hot(o => o.len, other), Object.keys(other).join(), other.length); Object.defineProperty(other, 'len', { get: Function.prototype }); print(hot(o => o.len, other)); Object.defineProperty(other, 'fn', { get: Function }); print(typeof hot(o => o.fn, other), hot(o => o.fn, other) !== other.fn);
+var far = createRealm(); Object.defineProperty(other, 'far', { get: Object.getOwnPropertyDescriptor(far.Map.prototype, 'size').get, configurable: true }); try { hot(o => o.far, other); } catch (e) { print(e instanceof far.TypeError, e instanceof TypeError); }
+Object.defineProperty(m, 'far', { get: Object.getOwnPropertyDescriptor(far.Map.prototype, 'size').get }); print(hot(o => o.far, m)); print(hot(o => { o.far2 = o; return o.far2 === o; }, Object.defineProperty({}, 'far2', { set: far.Object.keys, get() { return this; } })));"##,
+        &[
+            "true true true",
+            "true true g1 g2 g3E",
+            "true 1:new1 true true g1",
+            "true 0: TypeError",
+            "true data TypeError",
+            "true 1 n,x",
+            "true true",
+            "true 1:mid5",
+            "true 1:base5",
+            "true 1:moved5 true true",
+            "true true",
+            "true 0: 5",
+            "RangeError: no 1 RangeError: no 1",
+            "true 1",
+            "false 4:1,0 true true",
+            "true true TypeError",
+            "true true true true",
+            "true true 4",
+            "true true true 0:",
+            "true",
+            "1 3",
+            "2 0 2 0",
+            "TypeError",
+            "TypeError",
+            "TypeError",
+            "101",
+            "TypeError",
+            "gia+true 8 sy true",
+            "0 y,length 0",
+            "undefined",
+            "function true",
+            "true false",
+            "2",
+            "true",
+        ],
+    );
+}
+
+/// G7: loads and stores of named properties and of globals in code that runs once, so with no
+/// feedback vector (`ep9_vm` `slow::property::get_named_first`, `stored_global`,
+/// `set_named_first`): each kind of receiver and of property, and each way to the long path.
+#[test]
+fn code_that_runs_once_loads_and_stores_as_warm_code_does() {
+    check(
+        "cold",
+        r##"// Loads. Each function here runs once, so its sites have no feedback vector.
+var P = { up: 'up', get gup() { return 'gup ' + this.a; } }, o = Object.assign(Object.create(P), { a: 1, b: undefined }); Object.defineProperty(o, 'g', { get() { return this.a + 1; }, configurable: true }); o['7'] = 'seven';
+print((() => o.a)(), (() => o.b)(), (() => o.g)(), (() => o.up)(), (() => o.gup)(), (() => o.none)(), (() => o.toString)() === Object.prototype.toString, (() => o['7'])());
+print((() => 'abc'.length)(), (() => (5).toFixed)() === Number.prototype.toFixed, (() => [1, 2].length)(), (() => [1].map)() === Array.prototype.map, (() => (function (x, y) {}).length)(), (() => Symbol('d').description)());
+print(T(() => undefined.a).slice(0, 9), T(() => null.a).slice(0, 9), T(() => { ({ get e() { throw new RangeError('e'); } }).e; }));
+function Fn() {} var fp = (() => Fn.prototype)(); print(typeof fp, fp === (() => Fn.prototype)(), fp.constructor === Fn, (() => (() => 1).prototype)(), (() => class { static s = 3; }.s)());
+print((() => new String('four').length)(), (() => new Uint8Array(3).length)(), (function () { return arguments.length; })(1, 2), (() => new Proxy({}, { get: (t, k) => 'trap ' + k }).zip)(), (() => Object.create(new Proxy({}, { get: (t, k) => 'above ' + k })).zip)());
+var dict = { a: 1, b: 2, c: 3, up2: 4 }; delete dict.a; print((() => dict.b)(), (() => dict.a)(), (() => dict.c)(), (() => dict.toString)() === Object.prototype.toString); (() => { dict.c = 5; dict.a = 6; })(); print(Object.keys(dict).join(), dict.c);
+// Globals: a binding of a script, a TDZ, a constant, a property, an accessor, an inherited and a missing name, a lazy one.
+let L = 1; const K = 2; class Q {} print((() => L)(), (() => K)(), typeof (() => Q)(), T(() => late).slice(0, 14), T(() => typeof late).slice(0, 14)); let late = 3; print((() => late)(), (() => { late = 4; return late; })(), T(() => { K = 3; }).slice(0, 9), K);
+globalThis.gp = 'gp'; Object.defineProperty(globalThis, 'ga', { get() { return this === globalThis; }, configurable: true }); Object.prototype.inh = 'inh'; print((() => gp)(), (() => ga)(), (() => inh)(), (() => typeof inh)()); delete Object.prototype.inh;
+print(T(() => inh), (() => typeof inh)(), (() => undefined)(), (() => NaN)(), typeof (() => Reflect)(), typeof (() => Atomics)(), (() => { nope1 = 5; return nope1; })(), T(() => { 'use strict'; nope2 = 5; }), typeof nope2);
+delete globalThis.gp; print((() => typeof gp)(), typeof (() => WeakRef)(), (() => L)(), typeof (() => Map)()); globalThis.L = 'hidden'; print((() => L)(), globalThis.L, (() => globalThis.L)());
+// Stores.
+var w = { a: 1, set s(v) { this.a = 's' + v; } }; Object.defineProperty(w, 'ro', { value: 1, configurable: true }); Object.defineProperty(w, 'only', { get() { return 9; } });
+print((() => w.a = 2)(), w.a, (() => w.s = 3)(), w.a, (() => w.ro = 4)(), w.ro, T(() => { 'use strict'; w.ro = 4; }).slice(0, 9), (() => w.only = 5)(), w.only, T(() => { 'use strict'; w.only = 5; }).slice(0, 9), (() => w.fresh = 6)(), Object.keys(w).join());
+var c = Object.create(w); print((() => c.a = 'own')(), w.a, (() => c.s = 7)(), c.a, w.a, (() => c.ro = 8)(), Object.keys(c).join(), T(() => { 'use strict'; c.ro = 8; }).slice(0, 9));
+var arr = [1, 2, 3]; print((() => arr.length = 1)(), arr.join(), T(() => { arr.length = -1; }), (() => arr.name = 'n')(), Object.keys(arr).join()); Object.freeze(arr); print((() => arr.length = 0)(), arr.length, T(() => { 'use strict'; arr.length = 0; }).slice(0, 9), (() => arr.name = 'm')(), arr.name);
+(() => { Fn.prototype = { mine: 1 }; })(); print(new Fn().mine, Fn.prototype.mine); function G2() {} (() => { G2.prototype = null; })(); print(G2.prototype); var ce = class { static m() {} }; print((() => ce.prototype = 1)() === 1, typeof ce.prototype, T(() => { 'use strict'; ce.prototype = 1; }).slice(0, 9));
+var trap = [], px = new Proxy({}, { set(t, k, v, r) { trap.push(k, r === px); return true; } }); (() => { px.q = 1; })(); var below = Object.create(px); (() => { below.q = 1; })(); print(trap.join(), Object.keys(below).length);
+var ta = new Uint8Array(2); (() => { ta.length = 9; ta.x = 1; })(); print(ta.length, ta.x); print((() => (5).x = 1)(), T(() => { 'use strict'; (5).x = 1; }).slice(0, 9), T(() => { null.x = 1; }).slice(0, 9)); print((() => 'str'.length = 1)(), T(() => { 'use strict'; 'str'.length = 1; }).slice(0, 9));
+Object.prototype.sp = undefined; Object.defineProperty(Object.prototype, 'sp', { set(v) { trap = [this === o, v]; }, configurable: true }); (() => { o.sp = 1; })(); print(trap.join(), 'sp' in o, Object.hasOwn(o, 'sp')); delete Object.prototype.sp;
+// A proxy on the chain of the global object is asked, also by `typeof`.
+var asked = [], chain = Object.getPrototypeOf(globalThis), found = []; Object.setPrototypeOf(globalThis, new Proxy({}, { has(t, k) { asked.push(k); return k === 'viaProxy'; }, get(t, k) { return 'got ' + k; } }));
+found.push((() => typeof viaProxy)(), (() => viaProxy)(), (() => typeof notThere)(), T(() => notThere)); Object.setPrototypeOf(globalThis, chain); print(found.join(), asked.filter((k) => k === 'viaProxy' || k === 'notThere').join());"##,
+        &[
+            "1 undefined 2 up gup 1 undefined true seven",
+            "3 true 2 true 2 d",
+            "TypeError TypeError RangeError: e",
+            "object true true undefined 3",
+            "4 3 2 trap zip above zip",
+            "2 undefined 3 true",
+            "b,c,up2,a 5",
+            "1 2 function ReferenceError ReferenceError",
+            "3 4 TypeError 2",
+            "gp true inh string",
+            "ReferenceError: inh is not defined undefined undefined NaN object object 5 ReferenceError: nope2 is not defined undefined",
+            "undefined function 1 function",
+            "1 hidden hidden",
+            "2 2 3 s3 4 1 TypeError 5 9 TypeError 6 a,s,fresh",
+            "own s3 7 s7 s3 8 a TypeError",
+            "1 1 RangeError: Invalid array length n 0,name",
+            "0 1 TypeError m n",
+            "1 1",
+            "null",
+            "true object TypeError",
+            "q,true,q,false 0",
+            "2 1",
+            "1 TypeError TypeError",
+            "1 TypeError",
+            "true,1 true false",
+            "string,got viaProxy,undefined,ReferenceError: notThere is not defined viaProxy,viaProxy,notThere,notThere",
+        ],
+    );
 }

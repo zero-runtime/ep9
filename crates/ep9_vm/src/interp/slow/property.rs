@@ -23,10 +23,18 @@
 //!                     case for the next load (ic/private.rs)
 //!  get_named        a GETTER case ─► the getter; a PROTO_DICT_LOAD case ─► the table of the
 //!                     holder; any other SLOW case ─► `[[Get]]`                (ic::front)
-//!  set_named_miss   0x24 on such a dictionary-mode receiver: its own writable data property,
-//!                   or its own accessor with a setter (props::dictionary_store); a new key goes
-//!                   on at the prototype (property::set_absent)
+//!  set_named_miss   0x24 with a SETTER case ─► the setter                     (ic::setter::store_front)
+//!  set_named_dictionary   0x24 on such a dictionary-mode receiver: its own writable data
+//!                   property, or its own accessor with a setter (props::dictionary_store); a new
+//!                   key goes on at the prototype (property::set_absent)
+//!  both             a dictionary-mode receiver: first the entry that this instruction found last
+//!                   time, if it is still the one of the name (DICT-GUESS, shape_cache/guess.rs)
 //! ```
+//!
+//! A function that has no feedback vector yet has no case to look for, to compute or to record. Most
+//! code of a program runs only like that, so its loads and stores ask the storage first
+//! (`get_named_first`, `set_named_first`, `stored_global`); what the storage does not tell takes
+//! the path as before.
 
 use crate::accessor;
 use crate::conv::{self, Res, describe};
@@ -37,11 +45,11 @@ use crate::frame::{HOLE, NULL, UNDEFINED};
 use crate::ic;
 use crate::interp::Cx;
 use crate::key;
-use crate::kinds::is_symbol;
+use crate::kinds::{is_function, is_symbol};
 use crate::object::{self, attr, is_object, own_get};
 use crate::property;
 use crate::props;
-use crate::runtime::{ErrorKind, Root};
+use crate::runtime::{Atom, ErrorKind, Root};
 use crate::shape;
 use crate::string;
 use crate::symbol;
@@ -67,9 +75,15 @@ pub(crate) fn load_global(
     in_typeof: bool,
     slot: u32,
 ) -> u64 {
-    enter(cx, fp, pc);
     let rt = cx.rt();
     let vector = feedback::vector(info(fp));
+    if vector.is_none()
+        && let Some(v) = stored_global(rt, name, in_typeof)
+    {
+        storage_answers();
+        return v;
+    }
+    enter(cx, fp, pc);
     let case = vector
         .filter(|&v| !ic::skip_global_miss(rt, v, slot))
         .and_then(|_| ic::global_case(rt, name, false));
@@ -87,6 +101,34 @@ pub(crate) fn load_global(
         ic::record(rt, v, slot, c);
     }
     r
+}
+
+/// The value of the global `name` if the storage of the 2 records tells it: a binding of the lexical
+/// record, else an own data property of the global object. In `typeof` the chain of the global object
+/// too, where a missing name and one with the value undefined are the same answer (`typeof define` at
+/// the start of a module). `None`: a TDZ, a lazy namespace key, an accessor, any other name that is not
+/// there, an object with hooks or whose exotic own properties can have the name. Then the caller takes
+/// [`global_value`]. `name` is an atom. No JS, no allocation: not a GC point.
+#[inline(always)]
+fn stored_global(rt: &crate::runtime::Runtime, name: u64, in_typeof: bool) -> Option<u64> {
+    let how = key::Probe::Bits;
+    debug_assert!(key::probe(name) == how);
+    let (v, a) = match props::own_get_with(rt, rt.root(Root::Lexical), name, how) {
+        Some(hit) => hit,
+        None => {
+            let g = rt.global();
+            let k = crate::kinds::cell_kind(g);
+            if exotic::is_hooked(k) || property::may_be_exotic(rt, k, g, name) {
+                return None;
+            }
+            match props::own_get_with(rt, g, name, how) {
+                Some(hit) => hit,
+                None if in_typeof => property::stored_get_above(rt, g, name)?,
+                None => return None,
+            }
+        }
+    };
+    (a & attr::ACCESSOR == 0 && v != HOLE).then_some(v)
 }
 
 /// GetBindingValue of the global environment (§9.1.1.4.6, v0): the script lexical record
@@ -377,15 +419,77 @@ pub(crate) fn get_named(
     slot: u32,
 ) -> u64 {
     match ic::front(cx.rt(), info(fp), o, slot, key) {
-        Some(ic::Front::Dictionary) => get_named_dictionary(cx, fp, pc, o, key),
+        Some(ic::Front::Dictionary) if props::dict_guess_absent(cx.rt(), pc) => {
+            get_named_inherited(cx, fp, pc, o, key)
+        }
+        Some(ic::Front::Dictionary) => match props::dict_guess_get(cx.rt(), o, key, pc) {
+            Some((v, a)) if a & attr::ACCESSOR == 0 && v != HOLE => v,
+            Some(hit) => get_named_entry(cx, fp, pc, o, key, hit),
+            None => get_named_dictionary(cx, fp, pc, o, key),
+        },
         Some(ic::Front::Getter(g)) => match accessor::direct_read(cx.rt(), g, o) {
             Some(v) => v,
             None => get_cached(cx, fp, pc, g, o),
         },
         Some(ic::Front::Holder(h)) => get_from_holder(cx, fp, pc, o, key, h),
         Some(ic::Front::Generic) => get_generic(cx, fp, pc, o, key),
+        None if info(fp).vector.get() == UNDEFINED && is_object(o) => {
+            get_named_first(cx, fp, pc, o, key)
+        }
         None => get_named_miss(cx, fp, pc, o, key, slot),
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: how many loads and stores of this thread, in code with no feedback vector, got their
+    /// answer from the storage ([`get_named_first`], [`set_named_first`], [`stored_global`]).
+    pub(crate) static STORAGE_FIRST: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+    /// Tests: how many getters of the engine ran on this thread through [`get_from_host`].
+    pub(crate) static HOST_GETTERS: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+}
+
+/// Counts an answer for the tests (`STORAGE_FIRST`), because no result shows which path gave it.
+#[inline(always)]
+fn storage_answers() {
+    #[cfg(test)]
+    STORAGE_FIRST.with(|n| n.set(n.get() + 1));
+}
+
+/// [`get_named`] in a function that has no feedback vector yet, of the object `o`: `length` of an
+/// Array, which no storage has; then the walk over the stored properties, or `[[Get]]` if they do not
+/// tell. There is no case to look for, to compute or to record. Most code of a program runs only like
+/// this. GC point.
+#[inline(never)]
+fn get_named_first(cx: &mut Cx, fp: *mut u64, pc: *const u8, o: u64, key: u64) -> u64 {
+    if object::is_array(o) && key == cx.rt().atom(Atom::Length) {
+        storage_answers();
+        return conv::num(f64::from(object::array_len(o)));
+    }
+    match property::stored_get(cx.rt(), o, key) {
+        Some(hit) => {
+            storage_answers();
+            stored_value(cx, fp, pc, o, hit)
+        }
+        None => get_generic(cx, fp, pc, o, key),
+    }
+}
+
+/// [`get_named`] when the guess of the load found an entry whose value is not the answer: the getter
+/// of an accessor runs, and a lazy namespace key (the hole) takes `[[Get]]`. GC point.
+#[inline(never)]
+fn get_named_entry(
+    cx: &mut Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    o: u64,
+    key: u64,
+    (v, a): (u64, i32),
+) -> u64 {
+    if a & attr::ACCESSOR == 0 {
+        return get_generic(cx, fp, pc, o, key);
+    }
+    stored_value(cx, fp, pc, o, (v, a))
 }
 
 /// [`get_named`] with no answer from its front ([`ic::front`]). GC point.
@@ -393,10 +497,7 @@ pub(crate) fn get_named(
 fn get_named_miss(cx: &mut Cx, fp: *mut u64, pc: *const u8, o: u64, key: u64, slot: u32) -> u64 {
     let rt = cx.rt();
     let vector = feedback::vector(info(fp));
-    // With a vector the front has answered this ([`dictionary_case_known`] asks for the case).
-    if vector.is_none() && dictionary_case_known(None, slot, o) {
-        return get_named_dictionary(cx, fp, pc, o, key);
-    }
+    // The front has answered this (with no vector: [`get_named_first`]).
     debug_assert!(!dictionary_case_known(vector, slot, o));
     enter(cx, fp, pc);
     // The GETTER or PROTO_DICT_LOAD case of a string receiver (M6-P1 ACCIC; the front takes those of
@@ -425,15 +526,43 @@ fn get_named_miss(cx: &mut Cx, fp: *mut u64, pc: *const u8, o: u64, key: u64, sl
     ret(r)
 }
 
-/// [`get_named`] of a dictionary-mode receiver whose case the slot has ([`dictionary_case_known`]):
-/// the walk over the stored properties, or `[[Get]]` if they do not tell. No case to compute or
-/// to record: a dictionary-mode receiver has only `SLOW`. GC point.
+/// [`get_named`] of a dictionary-mode receiver whose case the slot has ([`dictionary_case_known`]),
+/// when the guess of the load was wrong: the search of its table, which gives the next guess. No
+/// case to compute or to record: a dictionary-mode receiver has only `SLOW`. GC point.
 #[inline(never)]
 fn get_named_dictionary(cx: &mut Cx, fp: *mut u64, pc: *const u8, o: u64, key: u64) -> u64 {
-    if let Some(hit) = property::stored_get(cx.rt(), o, key) {
-        return stored_value(cx, fp, pc, o, hit);
+    match props::dict_get_at(cx.rt(), o, key, pc) {
+        Some((v, a)) if a & attr::ACCESSOR == 0 && v != HOLE => v,
+        Some(hit) => get_named_entry(cx, fp, pc, o, key, hit),
+        None => get_named_above(cx, fp, pc, o, key),
     }
-    get_generic(cx, fp, pc, o, key)
+}
+
+/// [`get_named_dictionary`] at a load that did not find its name in the table last time, as a method
+/// of the prototype: the search and the walk in one function. GC point.
+#[inline(never)]
+fn get_named_inherited(cx: &mut Cx, fp: *mut u64, pc: *const u8, o: u64, key: u64) -> u64 {
+    if let Some((v, a)) = props::dict_get_found(cx.rt(), o, key, pc) {
+        return if a & attr::ACCESSOR == 0 && v != HOLE {
+            v
+        } else {
+            get_named_entry(cx, fp, pc, o, key, (v, a))
+        };
+    }
+    match property::stored_get_above(cx.rt(), o, key) {
+        Some(hit) => stored_value(cx, fp, pc, o, hit),
+        None => get_generic(cx, fp, pc, o, key),
+    }
+}
+
+/// [`get_named_dictionary`] when the table of `o` does not have the name: the walk over the stored
+/// properties of the chain, or `[[Get]]` if they do not tell. GC point.
+#[inline(never)]
+fn get_named_above(cx: &mut Cx, fp: *mut u64, pc: *const u8, o: u64, key: u64) -> u64 {
+    match property::stored_get_above(cx.rt(), o, key) {
+        Some(hit) => stored_value(cx, fp, pc, o, hit),
+        None => get_generic(cx, fp, pc, o, key),
+    }
 }
 
 /// `GetNamedPropertyFromSuper` (0x22) after an IC miss: `super[key]` with the home object
@@ -511,12 +640,12 @@ pub(crate) fn set_named(
     set_named_miss(cx, fp, pc, o, key, v, slot, define)
 }
 
-/// The runtime call of [`set_named`]: the own property of a dictionary-mode receiver
-/// (DICT-FRONT); then a SETTER case; then the stub cache entry of a megamorphic site again
-/// (`ic::mega_store`), or the add with growth of a monomorphic or polymorphic `ADD` case
-/// (`ic::grow_store`; M8-P0 TS-STORE: an add that needs a larger SLOTS cell grows it here,
-/// after the frame record, instead of the generic store); else the generic store and the IC
-/// update. GC point.
+/// The runtime call of [`set_named`]. First what the case of the slot says ([`ic::setter::store_front`]):
+/// a `SETTER` case calls the setter, and a receiver in dictionary mode is asked for the entry of its
+/// table that this store found last time (DICT-GUESS), then for its own property
+/// ([`set_named_dictionary`]). A function with no feedback vector yet has no case
+/// ([`set_named_first`]). Then the rest ([`set_named_rest`]). The other paths are out of line, so that
+/// these save no registers for them. GC point.
 #[cold]
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
@@ -530,26 +659,123 @@ pub(crate) fn set_named_miss(
     slot: u32,
     define: bool,
 ) -> u64 {
+    if !define {
+        match ic::setter::store_front(cx.rt(), info(fp), o, slot, key) {
+            Some(ic::setter::StoreFront::Setter(s)) => return set_cached(cx, fp, pc, s, o, v),
+            Some(ic::setter::StoreFront::Dictionary) => {
+                if props::dict_guess_store(cx.rt(), o, key, v, pc) {
+                    return v;
+                }
+                return set_named_dictionary(cx, fp, pc, o, key, v, slot);
+            }
+            None if info(fp).vector.get() == UNDEFINED && is_object(o) => {
+                return set_named_first(cx, fp, pc, o, key, v);
+            }
+            None => {}
+        }
+    }
+    set_named_rest(cx, fp, pc, o, key, v, slot, define)
+}
+
+/// [`set_named_miss`] of a dictionary-mode receiver whose case is known ([`dictionary_case_known`];
+/// DICT-FRONT): its own writable data property or its own accessor with a setter; a new key goes on at
+/// the prototype. Anything else takes [`set_named_rest`]. GC point.
+#[inline(never)]
+fn set_named_dictionary(
+    cx: &mut Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    o: u64,
+    key: u64,
+    v: u64,
+    slot: u32,
+) -> u64 {
     let rt = cx.rt();
-    let vector = feedback::vector(info(fp));
-    if !define && dictionary_case_known(vector, slot, o) {
-        match props::dictionary_store(rt, o, key, v) {
-            props::DictStore::Done => return v,
+    match props::dictionary_store(rt, o, key, v, pc) {
+        props::DictStore::Done => v,
+        props::DictStore::Accessor(pair) if accessor::setter(pair) != UNDEFINED => {
+            enter(cx, fp, pc);
+            // GC point (the setter runs JS): `o` and `v` live in Rust locals.
+            ret(accessor::call_setter(cx, pair, o, v).map(|_| v))
+        }
+        props::DictStore::Absent
+            if !property::may_be_exotic(rt, crate::kinds::cell_kind(o), o, key) =>
+        {
+            enter(cx, fp, pc);
+            // GC point (a setter on the chain, a larger table): `o` and `v` as above.
+            ret(property::set_absent(cx, o, key, v, strict(fp)).map(|()| v))
+        }
+        _ => set_named_rest(cx, fp, pc, o, key, v, slot, false),
+    }
+}
+
+/// [`set_named_miss`] of the object `o` in a function that has no feedback vector yet, so there is no
+/// case to look for, to compute or to record. One lookup in the storage of `o` (`props::own_store`): its
+/// own writable data property takes the value, its own accessor calls the setter, and a new key goes on
+/// at the prototype. A kind with hooks, a name that an exotic own property may have (`length` of an
+/// Array, a lazy `prototype`) and a store that fails take `[[Set]]`. GC point.
+#[inline(never)]
+fn set_named_first(cx: &mut Cx, fp: *mut u64, pc: *const u8, o: u64, key: u64, v: u64) -> u64 {
+    let rt = cx.rt();
+    let k = crate::kinds::cell_kind(o);
+    if !exotic::is_hooked(k) && !property::may_be_exotic(rt, k, o, key) {
+        match props::own_store(rt, o, key, v) {
+            props::DictStore::Done => {
+                storage_answers();
+                return v;
+            }
             props::DictStore::Accessor(pair) if accessor::setter(pair) != UNDEFINED => {
+                storage_answers();
                 enter(cx, fp, pc);
                 // GC point (the setter runs JS): `o` and `v` live in Rust locals.
                 return ret(accessor::call_setter(cx, pair, o, v).map(|_| v));
             }
-            props::DictStore::Absent
-                if !property::may_be_exotic(rt, crate::kinds::cell_kind(o), o, key) =>
-            {
+            props::DictStore::Absent => {
+                storage_answers();
                 enter(cx, fp, pc);
-                // GC point (a setter on the chain, a larger table): `o` and `v` as above.
+                // GC point (a setter on the chain, a larger object): `o` and `v` as above.
                 return ret(property::set_absent(cx, o, key, v, strict(fp)).map(|()| v));
             }
             _ => {}
         }
     }
+    enter(cx, fp, pc);
+    ret(property::set(cx, o, key, v, strict(fp)).map(|()| v))
+}
+
+/// The call of the setter `s` that the case of a named store gave ([`set_named_miss`]):
+/// `Call(s, o, «v»)`. GC point (JS runs): `s`, `o` and `v` go into the callee frame, and `v` lives in
+/// a Rust local for the answer.
+#[inline(never)]
+fn set_cached(cx: &mut Cx, fp: *mut u64, pc: *const u8, s: u64, o: u64, v: u64) -> u64 {
+    enter(cx, fp, pc);
+    match crate::call::call_accessor(cx, s, o, Some(v)) {
+        0 => 0,
+        _ => v,
+    }
+}
+
+/// [`set_named_miss`] with no answer from its front: a SETTER case with no setter or a changed chain;
+/// then the stub cache entry of a megamorphic site again
+/// (`ic::mega_store`), or the add with growth of a monomorphic or polymorphic `ADD` case
+/// (`ic::grow_store`; M8-P0 TS-STORE: an add that needs a larger SLOTS cell grows it here,
+/// after the frame record, instead of the generic store); else the generic store and the IC
+/// update. GC point.
+#[cold]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn set_named_rest(
+    cx: &mut Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    o: u64,
+    key: u64,
+    v: u64,
+    slot: u32,
+    define: bool,
+) -> u64 {
+    let rt = cx.rt();
+    let vector = feedback::vector(info(fp));
     enter(cx, fp, pc);
     // A SETTER case of a 0x24 store (M6-P1 ACCIC): the setter runs with no lookup and no
     // chain walk. A pair with no setter takes the generic store, which fails; its case is
@@ -694,7 +920,36 @@ fn get_cached(cx: &mut Cx, fp: *mut u64, pc: *const u8, g: u64, o: u64) -> u64 {
         return UNDEFINED;
     }
     enter(cx, fp, pc);
+    // A getter of the engine (`size` of a Map or a Set): the host call itself, past the tests of
+    // `call_function` that say again what is known here.
+    if is_function(g) {
+        let fi = object::function_info(g);
+        if fi.host.is_some() {
+            return get_from_host(cx, fp, g, fi, o);
+        }
+    }
     crate::call::call_accessor(cx, g, o, None)
+}
+
+/// The call of the host function `g` (its info `fi`) as a getter of `o`, from the frame `fp` that is
+/// the top frame. GC point.
+#[inline(never)]
+fn get_from_host(cx: &mut Cx, fp: *mut u64, g: u64, fi: &crate::unit::FunctionInfo, o: u64) -> u64 {
+    debug_assert!(cx.rt().stack().fp() == fp);
+    #[cfg(test)]
+    HOST_GETTERS.with(|n| n.set(n.get() + 1));
+    let back = crate::interp::EXIT_STUB.as_ptr();
+    ret(crate::call::call_host(
+        cx,
+        g,
+        fi,
+        o,
+        0,
+        |_| UNDEFINED,
+        UNDEFINED,
+        fp,
+        back,
+    ))
 }
 
 /// The data property `key` that the case of the slot names in `holder`, an object in dictionary mode
