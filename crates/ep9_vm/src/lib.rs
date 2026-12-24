@@ -229,6 +229,9 @@ pub mod internals {
     /// frame when nothing can see the difference.
     #[doc(hidden)]
     pub use crate::leaf::{Leaf, forms as leaf};
+    /// The internal slots of a RegExp String Iterator: the builtin and its leaf forms share them.
+    #[doc(hidden)]
+    pub use crate::regexp::match_all::iterator as regexp_iterator;
 }
 
 // The eval cache (route EVAL-LAZY-CACHE): `eval_cache.rs`. Declared here, after the cited lines

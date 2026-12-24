@@ -24,12 +24,13 @@
 //! Any other case answers [`DECLINE`] with nothing changed, and the caller runs the steps from the
 //! start.
 
+use super::cells::{self, Cells, Text, slice_parts, text_of};
 use super::{
-    Compiled, Facts, Flags, Input, KEPT_REGS, Method, Names, Plain, Poll, Programs, RESULT_FIELD0,
-    has_builtin_species, new_match_array, plain_receiver, results, slot, slots_cell, slots_get,
-    with_plain,
+    Compiled, Entry, Facts, Flags, Input, KEPT_REGS, Method, Names, Plain, Poll, Programs,
+    RESULT_FIELD0, has_builtin_species, new_match_array, plain_receiver, results, slot, slots_cell,
+    slots_get, with_plain,
 };
-use crate::abi::{NO_SPAN, RegExpIds, RegExpUse};
+use crate::abi::{NO_SPAN, ObjectClass, RegExpIds, RegExpUse};
 use crate::arguments::InitStores;
 use crate::atoms::Atom;
 use crate::conv::{as_number, to_string};
@@ -39,10 +40,11 @@ use crate::kinds;
 use crate::leaf::DECLINE;
 use crate::object;
 use crate::props;
-use crate::runtime::{Root, Runtime, val};
+use crate::runtime::{Runtime, val};
 use crate::shape;
 use crate::string::search::{self, Unit};
 use crate::string::{self, JsStr, JsonText, json_quote, strf};
+use core::cell::RefMut;
 use std::rc::Rc;
 
 /// How an exec of made code ended.
@@ -55,18 +57,32 @@ pub(crate) enum Ended {
 }
 
 #[cfg(all(feature = "rx1", not(feature = "rx0")))]
-use crate::regexp_rx1::Ready;
+use crate::regexp_rx1::Made;
 
 /// RX0 makes no code at the first exec.
+#[cfg(any(not(feature = "rx1"), feature = "rx0"))]
+struct Made<'a>(&'a super::Program, Input<'a>);
+
+#[cfg(any(not(feature = "rx1"), feature = "rx0"))]
+impl<'a> Made<'a> {
+    fn of(program: &'a super::Program, input: Input<'a>) -> Option<Made<'a>> {
+        Some(Made(program, input))
+    }
+
+    fn rejects(&self, _: usize) -> bool {
+        false
+    }
+
+    fn with(self, scratch: &'a mut super::Scratch) -> Option<Ready<'a>> {
+        Some(Ready(self.0, self.1, scratch))
+    }
+}
+
 #[cfg(any(not(feature = "rx1"), feature = "rx0"))]
 struct Ready<'a>(&'a super::Program, Input<'a>, &'a mut super::Scratch);
 
 #[cfg(any(not(feature = "rx1"), feature = "rx0"))]
-impl<'a> Ready<'a> {
-    fn new(p: &'a super::Program, i: Input<'a>, s: &'a mut super::Scratch) -> Option<Ready<'a>> {
-        Some(Ready(p, i, s))
-    }
-
+impl Ready<'_> {
     fn exec(self, start: usize, regs: &mut Vec<i32>, poll: Poll<'_>) -> Ended {
         self.exec_each(start, regs, poll, |_| None)
     }
@@ -94,10 +110,10 @@ impl<'a> Ready<'a> {
 }
 
 /// Asks the [`Plain`] entry, if it describes the RegExp object `rx`, whether the steps of the use
-/// `u` read builtins only ([`plain_receiver`]), and notes the answer for [`run`]: one question per
+/// `u` read builtins only ([`plain_receiver`]), and notes the answer for [`first`]: one question per
 /// use, until the entry learns something ([`super::Asked`]). So the first exec of a use runs the steps and
 /// fills the entry, the second one asks, and the third one is ready. With a no while user code has
-/// another function on the prototype, [`run`] stays off for the use, and `fast_receiver` still sees
+/// another function on the prototype, [`first`] stays off for the use, and `fast_receiver` still sees
 /// the builtin when it is back. An isolate has one list `ids`, the one of its builtin table: for
 /// another one there is no answer. Not a GC point.
 pub(super) fn learn(rt: &Runtime, rx: u64, ids: &'static RegExpIds, u: RegExpUse) {
@@ -120,26 +136,25 @@ pub(super) fn learn(rt: &Runtime, rx: u64, ids: &'static RegExpIds, u: RegExpUse
     let mut yes = with_plain(rt, rx, |p| plain_receiver(rt, rx, p, ids, u)).is_some();
     let mut g = rt.regexp_programs.glue_mut();
     let Some(p) = &mut g.plain else { return };
-    if u == RegExpUse::Split {
-        // The constructor asks IsRegExp for a RegExp argument: a data property @@match.
+    if matches!(u, RegExpUse::Split | RegExpUse::MatchAll) {
+        // `matchAll` and the constructor ask IsRegExp for a RegExp argument: a data property @@match.
+        // (Its value says nothing here: with a no, the constructor still copies the RegExp, and
+        // `matchAll` does not look for the g flag.)
         yes &= p.value(Method::Match).is_some();
     }
     p.asked.tried |= bit;
+    // The one field of the shape is in the object itself, if it has room for one.
+    yes &= shape::capacity(p.object) > 0 && p.ctor != 0;
     if yes && core::ptr::eq(*p.asked.ids.get_or_insert(ids), ids) {
         p.asked.yes |= bit;
-        // The one field of the shape is in the object itself, if it has room for one.
-        p.asked.index_at = if shape::capacity(p.object) > 0 {
-            object::obj::FIXED + 8 * object::slot_obj::FIXED
-        } else {
-            0
-        };
+        p.asked.index_at = object::obj::FIXED + 8 * object::slot_obj::FIXED;
     }
 }
 
 /// Whether the steps of the use `u` still read the builtins that [`learn`] saw, for a receiver of
 /// the shape [`Plain::object`] in the realm of `p`.
 #[inline(always)]
-fn uses_builtins(rt: &Runtime, p: &Plain, u: RegExpUse) -> bool {
+pub(super) fn uses_builtins(rt: &Runtime, p: &Plain, u: RegExpUse) -> bool {
     if p.asked.yes & (1 << u as u8) == 0 {
         return false;
     }
@@ -153,24 +168,28 @@ fn uses_builtins(rt: &Runtime, p: &Plain, u: RegExpUse) -> bool {
     }
     // The fuse says that the flag getters are the builtins.
     match u {
-        RegExpUse::Test => true,
+        RegExpUse::Exec | RegExpUse::Test => true,
         RegExpUse::Search => p.is_known(Method::Search),
         RegExpUse::Match => p.is_known(Method::Match) && p.is_armed(),
         RegExpUse::Replace => p.is_known(Method::Replace) && p.is_armed(),
-        RegExpUse::Split => {
-            p.is_known(Method::Split)
+        RegExpUse::Split | RegExpUse::MatchAll => {
+            let method = if u == RegExpUse::Split {
+                Method::Split
+            } else {
+                Method::MatchAll
+            };
+            p.is_known(method)
                 && p.is_armed()
                 && p.value(Method::Constructor) == Some(p.ctor)
                 && (p.asked.ids).is_some_and(|ids| has_builtin_species(rt, p.ctor, ids))
         }
-        _ => false,
     }
 }
 
 /// The flat form of the string `s`. GC point: `s` lives in the frame of the caller.
 #[inline(always)]
 fn flatten(rt: &Runtime, s: u64) -> u64 {
-    if string::is_seq(s) {
+    if string::is_seq(s) || slice_parts(s).is_some() {
         s
     } else {
         string::flatten_rt(rt, s)
@@ -180,9 +199,10 @@ fn flatten(rt: &Runtime, s: u64) -> u64 {
 /// The text of the flat string `flat`.
 #[inline(always)]
 fn input_of(cx: &Cx, flat: u64) -> Input<'_> {
-    match string::view_seq_first(cx, flat) {
-        JsStr::Latin1(b) => Input::Latin1(b),
-        JsStr::Utf16(u) => Input::Utf16(u),
+    match text_of(cx.rt(), flat) {
+        Text::Latin1(_, b) => Input::Latin1(b),
+        Text::Utf16(_, u) => Input::Utf16(u),
+        Text::Not => unreachable!("a string that is not flat"),
     }
 }
 
@@ -221,125 +241,402 @@ const KEPT_SPANS: usize = 1 << 12;
 /// known before the search, so no work is lost. A longer text takes the steps, 64 matches at a time.
 const MAX_PIECES: usize = 1 << 20;
 
-/// A receiver that passed the checks, and what its steps need. The table is borrowed: no GC point.
-struct Open<'a> {
-    rx: u64,
-    plain: &'a mut Plain,
-    compiled: &'a Compiled,
-    /// %RegExp% of the realm, whose static values a match writes.
-    ctor: u64,
+/// A receiver that passed the checks ([`look`]).
+#[derive(Clone, Copy)]
+pub(super) struct Seen {
+    /// The place of its program in [`Programs::entries`].
+    entry: u32,
     /// [`Facts::bits`].
     bits: u32,
-    /// [`super::Entry::groups`].
-    groups: u64,
     /// Not below 0.
-    last_index: i32,
-    match_shapes: &'a (u64, [u64; 2]),
-    regs: &'a mut Vec<i32>,
-    all: &'a mut Buffers,
+    pub(super) last_index: i32,
 }
 
-/// The checks of the use `u` for the RegExp object `rx`. Not a GC point; no JS.
+impl Seen {
+    #[inline(always)]
+    pub(super) fn has(self, f: Flags) -> bool {
+        self.bits & u32::from(f.bits()) != 0
+    }
+}
+
+/// The checks of the use `u` for the receiver `rx`, any Value. Not a GC point; no JS.
 #[inline(always)]
-fn open<'a>(cx: &Cx, t: &'a mut Programs, rx: u64, u: RegExpUse) -> Option<Open<'a>> {
-    let plain = t.glue.plain.as_mut()?;
-    if shape::shape_of(rx) != plain.object
+pub(super) fn look(
+    cx: &Cx,
+    plain: &Plain,
+    entries: &[Entry],
+    rx: u64,
+    u: RegExpUse,
+) -> Option<Seen> {
+    // First: a sweep can leave [`Plain::object`] 0, which is the shape id of each string too. It takes
+    // the answers back then, so with a yes there is a shape.
+    if plain.asked.yes & (1 << u as u8) == 0 {
+        return None;
+    }
+    debug_assert_ne!(plain.object, 0);
+    // The shape says that the kind is SLOT_OBJECT, whose every cell has a class.
+    // (A shape is its id in the cage of the heap.)
+    if !kinds::is_cell_bits(rx)
+        // SAFETY: a cell Value that the VM holds is live (crate invariant).
+        || unsafe { object::cell(rx).header() }.shape_id().get() != plain.object as u32
+        || object::rd_i32(object::cell(rx), object::slot_obj::CLASS) as u16
+            != ObjectClass::RegExp.id()
         || plain.realm != cx.realm
         || !uses_builtins(cx.rt(), plain, u)
     {
         return None;
     }
-    let (index_at, slots) = (plain.asked.index_at, slots_cell(rx));
-    if index_at == 0
-        || slots == UNDEFINED
+    let slots = slots_cell(rx);
+    // (An embedder can make an object of the class with other slots.)
+    if slots == UNDEFINED
         || object::rd_i32(object::cell(slots), object::elems::CAPACITY) != slot::COUNT as i32
     {
         return None;
     }
-    let last_index = object::rd(object::cell(rx), index_at);
+    let last_index = object::rd(object::cell(rx), plain.asked.index_at);
     let matcher = slots_get(slots, slot::MATCHER);
     if matcher == UNDEFINED || !val(last_index).is_int32() || int32_of(last_index) < 0 {
         return None;
     }
-    let entry = &t.entries[int32_of(matcher) as usize];
-    let Facts { ctor, bits } = entry.facts;
-    // A RegExp of this realm that writes the static values.
-    if ctor == 0 || ctor != plain.ctor {
-        return None;
-    }
-    Some(Open {
-        rx,
-        plain,
-        compiled: entry.compiled.as_deref()?,
-        ctor,
+    let entry = int32_of(matcher) as u32;
+    let Facts { ctor, bits } = entries[entry as usize].facts;
+    // A RegExp of this realm that writes the static values. ([`learn`] says yes only with a
+    // %RegExp% that is an object, so a 0 is not equal.)
+    (ctor == plain.ctor).then_some(Seen {
+        entry,
         bits,
-        groups: entry.groups,
         last_index: int32_of(last_index),
-        match_shapes: &t.glue.match_shapes,
+    })
+}
+
+/// Counts an operation of the use `u` that is done in one step (`all`: with a loop of matches).
+#[inline(always)]
+pub(super) fn count_hits(u: RegExpUse, all: bool) {
+    let _ = (u, all);
+    #[cfg(feature = "fastdiff-hits")]
+    {
+        crate::call::fast_hits::hit(if all { 36 } else { 35 });
+        if u != RegExpUse::Exec {
+            crate::call::fast_hits::hit(17);
+        }
+    }
+}
+
+/// The use `u` of the receiver `rx` on the string `s`, both any Values: the first exec, which is the
+/// only one but for `match` and `replace` with the g flag, and the result. A program asks for a miss
+/// most of the time, and the way to it is the same for all uses:
+///
+/// ```text
+/// checks of rx ─> the first units ─> the matcher ─ a match ─> the array | true | the place
+///      │               └─ no match can start here ─┐   │        └─ replace, match with g: the rest
+///      │                                           └───┴ no match ─> null | false | -1 | s
+///      └─ DECLINE: nothing is done, the steps of the builtin run
+/// ```
+///
+/// `with` is the replacement text (a flat String), else not read. `U` is the use ([`use_of`]). GC point:
+/// `rx`, `s` and `with` live in the frame of the caller. No JS.
+#[inline(always)]
+fn once<const U: u8>(cx: &mut Cx, rx: u64, s: u64, with: u64) -> u64 {
+    let mut s = s;
+    loop {
+        match text_of(cx.rt(), s) {
+            Text::Latin1(flat, text) => {
+                return first(cx, rx, flat, Input::Latin1(text), with, use_of(U));
+            }
+            Text::Utf16(flat, text) => return once_wide::<U>(cx, rx, flat, text, with),
+            // GC point. What a flat rope points at is no rope, so this ends.
+            Text::Not if kinds::is_string(s) => {
+                let flat = string::flatten_rt(cx.rt(), s);
+                if flat == s {
+                    return DECLINE;
+                }
+                s = flat;
+                // The copy takes as much memory as many small steps. So the next poll comes as soon as
+                // after them: a collection that waits for a poll runs there, over a clear stack.
+                spend(cx, string::str_len(s) >> 6);
+            }
+            Text::Not => return once_text(cx, rx, s, use_of(U)),
+        }
+    }
+}
+
+/// [`RegExpUse`] as a const parameter.
+const fn use_of(u: u8) -> RegExpUse {
+    match u {
+        EXEC => RegExpUse::Exec,
+        TEST => RegExpUse::Test,
+        MATCH => RegExpUse::Match,
+        REPLACE => RegExpUse::Replace,
+        SEARCH => RegExpUse::Search,
+        _ => panic!("a use of `once`"),
+    }
+}
+
+const EXEC: u8 = RegExpUse::Exec as u8;
+const TEST: u8 = RegExpUse::Test as u8;
+const MATCH: u8 = RegExpUse::Match as u8;
+const REPLACE: u8 = RegExpUse::Replace as u8;
+const SEARCH: u8 = RegExpUse::Search as u8;
+
+/// [`once`] for the flat UTF-16 string `flat` with the units `text`.
+#[inline(never)]
+fn once_wide<const U: u8>(cx: &mut Cx, rx: u64, flat: u64, text: &[u16], with: u64) -> u64 {
+    first(cx, rx, flat, Input::Utf16(text), with, use_of(U))
+}
+
+/// [`once`] for a Value `s` that is no String: ToString of it is a step of `exec` and `test` only.
+#[cold]
+#[inline(never)]
+fn once_text(cx: &mut Cx, rx: u64, s: u64, u: RegExpUse) -> u64 {
+    match u {
+        RegExpUse::Exec => with_text_of(cx, s, |cx, s| exec(cx, rx, s, UNDEFINED)),
+        RegExpUse::Test => with_text_of(cx, s, |cx, s| test(cx, rx, s, UNDEFINED)),
+        _ => DECLINE,
+    }
+}
+
+/// [`once`] with the text `input` of the flat string `s`.
+#[inline(always)]
+fn first(cx: &mut Cx, rx: u64, s: u64, input: Input<'_>, with: u64, u: RegExpUse) -> u64 {
+    let rt = cx.rt();
+    if !crate::call::human_fast_paths(rt) {
+        return DECLINE;
+    }
+    let table = &rt.regexp_programs;
+    let mut borrow = table.inner.borrow_mut();
+    let Programs {
+        glue,
+        entries,
+        regs,
+        declined,
+        ..
+    } = &mut *borrow;
+    let Some(plain) = &mut glue.plain else {
+        return DECLINE;
+    };
+    let Some(seen) = look(cx, plain, entries, rx, u) else {
+        // The builtin that runs next does not ask again. (With a String for the pattern it asks for the
+        // RegExp that it makes of it.)
+        *declined = super::is_regexp(rx);
+        return DECLINE;
+    };
+    // @@match and @@replace with g start at 0. @@search does too, and puts `lastIndex` back.
+    let all = matches!(u, RegExpUse::Match | RegExpUse::Replace) && seen.has(Flags::GLOBAL);
+    let moves = u != RegExpUse::Search && seen.has(Flags::GLOBAL.union(Flags::STICKY));
+    let array = matches!(u, RegExpUse::Exec | RegExpUse::Match) && !all;
+    let at = if moves && !all {
+        seen.last_index as usize
+    } else {
+        0
+    };
+    let entry = &entries[seen.entry as usize];
+    let end = 'end: {
+        if at > len_of(input) {
+            break 'end Ended::NoMatch;
+        }
+        let Some(compiled) = entry.compiled.as_deref() else {
+            break 'end Ended::Other;
+        };
+        let Some(made) = Made::of(&compiled.program, input) else {
+            break 'end Ended::Other;
+        };
+        // Many execs end here: a tokenizer tries each of its patterns at each place.
+        if made.rejects(at) {
+            break 'end Ended::NoMatch;
+        }
+        // What only the steps do with a match, before the matcher runs: with the d flag the array has
+        // one more field, and a `groups` object can have no shape here (its first match, two groups of
+        // one name, too many names).
+        const FORMS: u32 = Facts::NAMES | Flags::HAS_INDICES.bits() as u32;
+        if array && seen.bits & FORMS != 0 && (seen.has(Flags::HAS_INDICES) || entry.groups == 0) {
+            break 'end Ended::Other;
+        }
+        if all && u == RegExpUse::Match && len_of(input) >= MAX_PIECES {
+            break 'end Ended::Other;
+        }
+        let poll = Poll::of(cx);
+        let mut scratch = table.scratch.borrow_mut();
+        if poll.now() {
+            break 'end Ended::Other;
+        }
+        match made.with(&mut scratch) {
+            Some(ready) => ready.exec(at, regs, poll),
+            None => Ended::Other,
+        }
+    };
+    match end {
+        Ended::Match => {}
+        Ended::NoMatch => {
+            count_hits(u, all);
+            if moves {
+                plain.set_last_index(rt, rx, 0);
+            }
+            return match u {
+                RegExpUse::Test => FALSE,
+                RegExpUse::Search => int32_bits(-1),
+                RegExpUse::Replace => {
+                    drop(borrow);
+                    spend(cx, 1);
+                    s
+                }
+                _ => NULL,
+            };
+        }
+        Ended::Other => {
+            *declined = true;
+            return DECLINE;
+        }
+    }
+    if regs.capacity() > KEPT_REGS {
+        // (A buffer that is too big to keep.)
+        *regs = regs.as_slice().to_vec();
+    }
+    if u == RegExpUse::Replace {
+        if !all {
+            // The one match of a text that is not a template, in a short text.
+            let (from, to) = (regs[0] as usize, regs[1] as usize);
+            let made = match (input, text_of(rt, with)) {
+                (Input::Latin1(text), Text::Latin1(_, new)) => replace_one(rt, text, new, from, to),
+                (_, Text::Latin1(_, new)) => {
+                    replace_one_wide(rt, input, Input::Latin1(new), from, to)
+                }
+                (_, Text::Utf16(_, new)) => {
+                    replace_one_wide(rt, input, Input::Utf16(new), from, to)
+                }
+                (_, Text::Not) => None,
+            };
+            if let Some(v) = made {
+                count_hits(u, false);
+                if moves {
+                    plain.set_last_index(rt, rx, regs[1]);
+                }
+                let ctor = plain.ctor;
+                table.legacy.borrow_mut().write(ctor, s, regs);
+                drop(borrow);
+                spend(cx, 2);
+                return v;
+            }
+        }
+        drop(borrow);
+        return replace_rest(cx, rx, s, with, seen);
+    }
+    if all {
+        drop(borrow);
+        return match_rest(cx, rx, s, seen);
+    }
+    let named = seen.bits & Facts::NAMES != 0;
+    let (shape, groups) = (plain.match_shape, entry.groups);
+    debug_assert!(!array || !named || groups != 0, "tested before the exec");
+    // The first match makes the shape: in the steps, with one more exec.
+    if array && shape == 0 {
+        *declined = true;
+        return DECLINE;
+    }
+    count_hits(u, false);
+    if moves {
+        plain.set_last_index(rt, rx, regs[1]);
+    }
+    let ctor = plain.ctor;
+    let v = match u {
+        RegExpUse::Test => TRUE,
+        RegExpUse::Search => int32_bits(regs[0]),
+        _ => {
+            crate::call::fast_hit!(18);
+            let quick = if named {
+                None
+            } else {
+                quick_array(rt, s, input, shape, regs)
+            };
+            let Some(a) = quick else {
+                // The spans leave the table: the array is a GC point, and the weak source borrows it.
+                let spans = core::mem::take(regs);
+                let groups = (entry.compiled.as_ref())
+                    .filter(|_| named)
+                    .map(|c| (groups, Rc::clone(&c.names)));
+                drop(borrow);
+                return slow_array(cx, s, shape, ctor, spans, groups);
+            };
+            a
+        }
+    };
+    table.legacy.borrow_mut().write(ctor, s, regs);
+    v
+}
+
+/// A receiver that passed the checks, and what its loop of matches needs. The table is borrowed: no GC
+/// point.
+struct Open<'a> {
+    plain: &'a mut Plain,
+    compiled: &'a Compiled,
+    regs: &'a mut Vec<i32>,
+    all: &'a mut Buffers,
+}
+
+/// The receiver that [`look`] saw, with nothing changed since. Not a GC point; no JS.
+#[inline(always)]
+fn open(t: &mut Programs, seen: Seen) -> Option<Open<'_>> {
+    Some(Open {
+        plain: t.glue.plain.as_mut()?,
+        compiled: t.entries[seen.entry as usize].compiled.as_deref()?,
         regs: &mut t.regs,
         all: &mut t.all,
     })
 }
 
-impl Open<'_> {
+impl Plain {
+    /// Set(R, "lastIndex", 𝔽(i), true) of the RegExp object `rx` with the shape [`Plain::object`]:
+    /// writable, as the shape says.
     #[inline(always)]
-    fn has(&self, f: Flags) -> bool {
-        self.bits & u32::from(f.bits()) != 0
-    }
-
-    /// Set(R, "lastIndex", 𝔽(i), true): writable, as the shape says.
-    #[inline(always)]
-    fn set_last_index(&mut self, rt: &Runtime, i: i32) {
+    fn set_last_index(&mut self, rt: &Runtime, rx: u64, i: i32) {
         crate::call::fast_hit!(16);
         let v = int32_bits(i);
-        let asked = &mut self.plain.asked;
-        if !asked.index_stored {
+        if !self.asked.index_stored {
             // A representation only widens, so the next int32 needs no look.
-            crate::field_rep::before_field_store(rt, self.plain.object, 0, v);
-            asked.index_stored = true;
+            crate::field_rep::before_field_store(rt, self.object, 0, v);
+            self.asked.index_stored = true;
         }
-        object::wr(&rt.heap, object::cell(self.rx), asked.index_at, v);
+        object::wr(&rt.heap, object::cell(rx), self.asked.index_at, v);
     }
+}
 
-    /// One exec from code unit `at`: on a match the spans are in [`Programs::regs`].
+/// What a loop of matches does with each of them. (A trait, not a closure: [`Open::all`] has two calls,
+/// and both are to be inline.)
+trait Each {
+    /// Takes the registers of a match, and gives the start of the next exec (`None`: no more).
+    fn each(&mut self, regs: &mut Vec<i32>, all: &mut Buffers) -> Option<usize>;
+}
+
+impl<F: FnMut(&mut Vec<i32>, &mut Buffers) -> Option<usize>> Each for F {
     #[inline(always)]
-    fn exec(&mut self, cx: &Cx, input: Input<'_>, at: usize) -> Ended {
-        if at > len_of(input) {
-            return Ended::NoMatch;
+    fn each(&mut self, regs: &mut Vec<i32>, all: &mut Buffers) -> Option<usize> {
+        self(regs, all)
+    }
+}
+
+impl Open<'_> {
+    /// The matches of a loop: the one in [`Programs::regs`], if [`first`] found it (`found`), and
+    /// the ones after it; else all from the start of the text on. `each` gets the registers of a match
+    /// and says where the next exec starts (`None`: no more). False if the matcher did not end: then
+    /// nothing has happened.
+    #[inline(always)]
+    fn all(&mut self, cx: &Cx, input: Input<'_>, found: bool, each: &mut impl Each) -> bool {
+        self.all.spans.clear();
+        let mut from = Some(0);
+        if found {
+            from = each.each(self.regs, self.all);
         }
+        let Some(from) = from else { return true };
         let poll = Poll::of(cx);
         let mut scratch = cx.rt().regexp_programs.scratch.borrow_mut();
-        if poll.now() {
-            return Ended::Other;
-        }
-        match Ready::new(&self.compiled.program, input, &mut scratch) {
-            Some(ready) => ready.exec(at, self.regs, poll),
-            None => Ended::Other,
-        }
-    }
-
-    /// The matches from code unit `at` on: `each` gets the registers of a match and says where the
-    /// next exec starts (`None`: no more). False if the matcher did not end: then nothing has
-    /// happened.
-    #[inline(always)]
-    fn all(
-        &mut self,
-        cx: &Cx,
-        input: Input<'_>,
-        at: usize,
-        mut each: impl FnMut(&mut Vec<i32>, &mut Buffers) -> Option<usize>,
-    ) -> bool {
-        let poll = Poll::of(cx);
-        let mut scratch = cx.rt().regexp_programs.scratch.borrow_mut();
-        let Some(ready) = Ready::new(&self.compiled.program, input, &mut scratch) else {
+        let made = Made::of(&self.compiled.program, input);
+        let Some(ready) = made.and_then(|m| m.with(&mut scratch)) else {
             return false;
         };
         if poll.now() {
             return false;
         }
-        self.all.spans.clear();
         let (all, mut matches, mut stop) = (&mut *self.all, 0u32, false);
-        let end = ready.exec_each(at, self.regs, poll, |regs| {
+        let end = ready.exec_each(from, self.regs, poll, |regs| {
             // The matcher polls in its loops only: many short execs need a poll too.
             matches = matches.wrapping_add(1);
             if matches.is_multiple_of(256) {
@@ -348,7 +645,7 @@ impl Open<'_> {
                     return None;
                 }
             }
-            each(regs, all)
+            each.each(regs, all)
         });
         let whole = end != Ended::Other && !stop;
         if !whole {
@@ -362,7 +659,7 @@ impl Open<'_> {
     #[inline(always)]
     fn note_last(&mut self, rt: &Runtime, s: u64) {
         let mut legacy = rt.regexp_programs.legacy.borrow_mut();
-        legacy.write(self.ctor, s, &mut self.all.last);
+        legacy.write(self.plain.ctor, s, &mut self.all.last);
         if self.all.last.capacity() > KEPT_REGS {
             self.all.last = Vec::new();
         }
@@ -383,103 +680,53 @@ fn advance(input: Input<'_>, at: usize, unicode: bool) -> usize {
     at + 1 + usize::from(pair)
 }
 
-/// [`DECLINE`] after the checks for a RegExp object: the builtin that runs next does not ask again.
-#[inline(never)]
-fn decline(cx: &Cx) -> u64 {
-    cx.rt().regexp_programs.inner.borrow_mut().declined = true;
-    DECLINE
+/// [`advance`] in the flat string `s`, or one that a flat string stands for ([`text_of`]).
+pub(super) fn advance_in(rt: &Runtime, s: u64, at: usize, unicode: bool) -> usize {
+    match text_of(rt, s) {
+        Text::Utf16(_, text) => advance(Input::Utf16(text), at, unicode),
+        _ => advance(Input::Latin1(&[]), at, unicode),
+    }
 }
 
 // ---- one match ------------------------------------------------------------------------------------
 
-/// How [`run`] ended.
-enum End {
-    /// Nothing done, for any Values.
-    No,
-    /// Nothing done, for a RegExp object ([`decline`]).
-    Not,
-    NoMatch,
-    /// `Exec` and `Match`: a match. The legacy step is still to do.
-    Array {
-        /// The shape of the result array, and %RegExp% of the realm.
-        shape: u64,
-        ctor: u64,
-        /// The flat text.
-        flat: u64,
-        /// [`Programs::regs`]: it goes back after the array.
-        spans: Vec<i32>,
-        /// The shape of the `groups` object and the names, for a pattern with names.
-        groups: Option<(u64, Names)>,
-    },
-    /// `Test` and `Search`: a match that starts here.
-    At(i32),
+/// The array of [`first`] for the match `spans` in the text `text` of `s`, made with no GC
+/// ([`Cells`]). `None`: nothing is done.
+#[inline(always)]
+fn quick_array(rt: &Runtime, s: u64, text: Input<'_>, shape: u64, spans: &[i32]) -> Option<u64> {
+    let n = spans.len() / 2;
+    let mut cells = Cells::new(rt, n, 3)?;
+    let list = cells.list(n);
+    for (i, &[from, to]) in spans.as_chunks::<2>().0.iter().enumerate() {
+        // A group that took no part has a negative word.
+        if from >= 0 && to >= 0 {
+            let v = cells.piece(s, text, from as usize, to as usize)?;
+            cells.set(list, i, v);
+        }
+    }
+    // RX-RESULT-INLINE, as [`new_match_array`]: `index`, `input` and `groups` are in the object, and
+    // `result_shape` widened them.
+    Some(cells.array(shape, list, n, [int32_bits(spans[0]), s, UNDEFINED]))
 }
 
-/// The steps of the use `u` on any two Values, up to the result (the module doc). GC point (a
-/// rope) before the first step: `rx` and `s` live in this frame. No JS.
-#[inline(always)]
-fn run(cx: &mut Cx, rx: u64, s: u64, u: RegExpUse) -> End {
-    let rt = cx.rt();
-    if !crate::call::human_fast_paths(rt) || !kinds::is_string(s) || !super::is_regexp(rx) {
-        return End::No;
-    }
-    let flat = flatten(rt, s);
-    let input = input_of(cx, flat);
-    let table = &rt.regexp_programs;
-    let mut t = table.inner.borrow_mut();
-    let Some(mut o) = open(cx, &mut t, rx, u) else {
-        return End::Not;
-    };
-    let array = matches!(u, RegExpUse::Exec | RegExpUse::Match);
-    // A match array of the plain form only, and one match.
-    let named = array && o.bits & Facts::NAMES != 0;
-    if array
-        && (o.has(Flags::HAS_INDICES)
-            || (named && o.groups == 0)
-            || (u == RegExpUse::Match && o.has(Flags::GLOBAL)))
-    {
-        return End::Not;
-    }
-    // @@search starts at 0 and puts `lastIndex` back.
-    let moves = u != RegExpUse::Search && o.has(Flags::GLOBAL.union(Flags::STICKY));
-    let at = if moves { o.last_index as usize } else { 0 };
-    let hit = match o.exec(cx, input, at) {
-        Ended::Match => true,
-        Ended::NoMatch => false,
-        Ended::Other => return End::Not,
-    };
-    let (proto, [shape, _]) = *o.match_shapes;
-    if array && hit && (shape == 0 || proto != rt.root(Root::ArrayPrototype)) {
-        // The first match makes the shape: in the steps, with one more exec.
-        return End::Not;
-    }
-    crate::call::fast_hit!(35);
-    if u != RegExpUse::Exec {
-        crate::call::fast_hit!(17);
-    }
-    if moves {
-        let e = if hit { o.regs[1] } else { 0 };
-        o.set_last_index(rt, e);
-    }
-    if !hit {
-        return End::NoMatch;
-    }
-    if o.regs.capacity() > KEPT_REGS {
-        *o.regs = o.regs.as_slice().to_vec();
-    }
-    if array {
-        // The spans leave the table: the array is a GC point, and the weak source borrows it.
-        return End::Array {
-            shape,
-            ctor: o.ctor,
-            flat,
-            spans: core::mem::take(o.regs),
-            groups: named.then(|| (o.groups, Rc::clone(&o.compiled.names))),
-        };
-    }
-    let start = o.regs[0];
-    table.legacy.borrow_mut().write(o.ctor, s, o.regs);
-    End::At(start)
+/// The array of [`first`] for any flat `s`, and the legacy step. GC point: `s`, `shape` and `ctor`
+/// live in this frame.
+#[inline(never)]
+fn slow_array(
+    cx: &Cx,
+    s: u64,
+    shape: u64,
+    ctor: u64,
+    mut spans: Vec<i32>,
+    groups: Option<(u64, Names)>,
+) -> u64 {
+    let a = new_array(cx, s, shape, &spans, groups);
+    // The legacy step after the array: no JS ran in between.
+    let table = &cx.rt().regexp_programs;
+    table.legacy.borrow_mut().write(ctor, s, &mut spans);
+    table.inner.borrow_mut().regs = spans;
+    core::hint::black_box(&ctor);
+    a
 }
 
 /// Whether ToString of `v` runs no JS and throws nothing: any primitive but a Symbol and a BigInt.
@@ -506,120 +753,39 @@ fn with_text_of(cx: &mut Cx, v: u64, f: impl FnOnce(&mut Cx, u64) -> u64) -> u64
 /// JS; GC point.
 #[inline(never)]
 pub(crate) fn test(cx: &mut Cx, rx: u64, s: u64, _: u64) -> u64 {
-    if !kinds::is_string(s) {
-        return with_text_of(cx, s, |cx, s| test(cx, rx, s, UNDEFINED));
-    }
-    match run(cx, rx, s, RegExpUse::Test) {
-        End::At(_) => TRUE,
-        End::NoMatch => FALSE,
-        End::Not => decline(cx),
-        _ => DECLINE,
-    }
-}
-
-/// String.prototype.search ( regexp ) (§22.1.3.21) with the this value `s`, for a RegExp. As
-/// [`test`](test()). (The forms of the String methods look at the arguments first and call the steps
-/// then: a call that they do not know, such as `replace` with a function, ends after a few
-/// instructions.)
-#[inline(never)]
-pub(crate) fn search(cx: &mut Cx, s: u64, rx: u64, _: u64) -> u64 {
-    if !super::is_regexp(rx) {
-        return DECLINE;
-    }
-    search_match(cx, s, rx)
-}
-
-#[inline(never)]
-fn search_match(cx: &mut Cx, s: u64, rx: u64) -> u64 {
-    match run(cx, rx, s, RegExpUse::Search) {
-        End::At(i) => int32_bits(i),
-        End::NoMatch => int32_bits(-1),
-        End::Not => decline(cx),
-        _ => DECLINE,
-    }
+    once::<TEST>(cx, rx, s, UNDEFINED)
 }
 
 /// RegExp.prototype.exec ( string ) (§22.2.6.2) with the this value `rx`. As [`test`](test()).
 #[inline(never)]
 pub(crate) fn exec(cx: &mut Cx, rx: u64, s: u64, _: u64) -> u64 {
-    if !kinds::is_string(s) {
-        return with_text_of(cx, s, |cx, s| exec(cx, rx, s, UNDEFINED));
-    }
-    let end = run(cx, rx, s, RegExpUse::Exec);
-    result(cx, s, end)
+    once::<EXEC>(cx, rx, s, UNDEFINED)
+}
+
+/// String.prototype.search ( regexp ) (§22.1.3.21) with the this value `s`, for a RegExp. As
+/// [`test`](test()). (The forms of the String methods look at the arguments first: a call that they do
+/// not know, such as `replace` with a function, ends after a few instructions.)
+#[inline(never)]
+pub(crate) fn search(cx: &mut Cx, s: u64, rx: u64, _: u64) -> u64 {
+    once::<SEARCH>(cx, rx, s, UNDEFINED)
 }
 
 /// String.prototype.match ( regexp ) (§22.1.3.13) with the this value `s`, for a RegExp. As
 /// [`test`](test()).
 #[inline(never)]
 pub(crate) fn match_(cx: &mut Cx, s: u64, rx: u64, _: u64) -> u64 {
-    if !super::is_regexp(rx) {
-        return DECLINE;
-    }
-    if is_global(rx) {
-        return match_all(cx, s, rx);
-    }
-    match_one(cx, s, rx)
-}
-
-#[inline(never)]
-fn match_one(cx: &mut Cx, s: u64, rx: u64) -> u64 {
-    let end = run(cx, rx, s, RegExpUse::Match);
-    result(cx, s, end)
-}
-
-/// Whether the flags of the RegExp object `rx` have g.
-#[inline(always)]
-fn is_global(rx: u64) -> bool {
-    slots_cell(rx) != UNDEFINED && {
-        let record = object::slot_get(rx, slot::RECORD);
-        val(record).is_int32() && int32_of(record) as u8 & Flags::GLOBAL.bits() != 0
-    }
-}
-
-/// The result of `exec` on `s`, whose [`run`] ended with `end`, and the legacy step. GC point.
-#[inline(always)]
-fn result(cx: &Cx, s: u64, end: End) -> u64 {
-    let (shape, ctor, flat, mut spans, groups) = match end {
-        End::NoMatch => return NULL,
-        End::Array {
-            shape,
-            ctor,
-            flat,
-            spans,
-            groups,
-        } => (shape, ctor, flat, spans, groups),
-        End::Not => return decline(cx),
-        _ => return DECLINE,
-    };
-    crate::call::fast_hit!(18);
-    let rt = cx.rt();
-    // GC point: `s`, `flat`, `shape` and `ctor` live in this frame.
-    let a = new_array(cx, s, flat, shape, &spans, groups);
-    // The legacy step after the array: no JS ran in between.
-    let table = &rt.regexp_programs;
-    table.legacy.borrow_mut().write(ctor, s, &mut spans);
-    table.inner.borrow_mut().regs = spans;
-    core::hint::black_box((&ctor, &flat));
-    a
+    once::<MATCH>(cx, rx, s, UNDEFINED)
 }
 
 /// The most groups of [`new_array`], group 0 counted.
 const FEW: usize = 16;
 
-/// The result array of the match `spans` (2 words per group) in `s`, whose flat form is `flat`,
-/// with the shape `shape`: [`new_match_array`] with each cell filled in one go. The strings are
-/// made first, and live in this frame until the elements cell has them. GC point: `s`, `flat` and
-/// `shape` live in the frame of the caller too.
+/// The result array of the match `spans` (2 words per group) in the flat string `s`, with the shape
+/// `shape`: [`new_match_array`] with each cell filled in one go. The strings are made first, and live
+/// in this frame until the elements cell has them. GC point: `s` and `shape` live in the frame of the
+/// caller too.
 #[inline(always)]
-fn new_array(
-    cx: &Cx,
-    s: u64,
-    flat: u64,
-    shape: u64,
-    spans: &[i32],
-    groups: Option<(u64, Names)>,
-) -> u64 {
+fn new_array(cx: &Cx, s: u64, shape: u64, spans: &[i32], groups: Option<(u64, Names)>) -> u64 {
     let (rt, n) = (cx.rt(), spans.len() / 2);
     let index = int32_bits(spans[0]);
     if n > FEW {
@@ -633,7 +799,7 @@ fn new_array(
         }
         return a;
     }
-    let text = match string::view_seq_first(cx, flat) {
+    let text = match string::view_seq_first(cx, s) {
         JsStr::Latin1(b) => b,
         JsStr::Utf16(_) => &[],
     };
@@ -642,7 +808,7 @@ fn new_array(
         // A group that took no part has a negative word.
         if from >= 0 && to >= 0 {
             // GC point: the strings before it live in this frame.
-            *v = piece(rt, flat, text, from as usize, to as usize);
+            *v = piece(rt, s, text, from as usize, to as usize);
         }
     }
     let mut named = UNDEFINED;
@@ -752,12 +918,44 @@ pub(crate) fn replace(cx: &mut Cx, s: u64, what: u64, with: u64) -> u64 {
         return DECLINE;
     }
     if super::is_regexp(what) {
-        replace_matches(cx, s, what, with)
+        let short = kinds::cell_kind(with) == kinds::SEQ_LATIN1.get()
+            && string::str_len(with) <= MAX_TEMPLATE;
+        match if short {
+            Some(with)
+        } else {
+            long_template(cx, with)
+        } {
+            Some(with) => replace_matches(cx, what, s, with),
+            None => DECLINE,
+        }
     } else if kinds::is_string(what) {
         replace_text(cx, s, what, with)
     } else {
         DECLINE
     }
+}
+
+/// [`replace`] for a RegExp. (A function of its own: a call with a function ends in [`replace`] after a
+/// few instructions.)
+#[inline(never)]
+fn replace_matches(cx: &mut Cx, rx: u64, s: u64, with: u64) -> u64 {
+    once::<REPLACE>(cx, rx, s, with)
+}
+
+/// The flat form of the replacement text `with` of [`replace_matches`]. `None`: a template that only
+/// the steps take ([`Replacing::new`]), known before the matcher runs. GC point: the strings of the
+/// caller live in its frame.
+#[inline(never)]
+fn long_template(cx: &Cx, with: u64) -> Option<u64> {
+    let with = flatten(cx.rt(), with);
+    let fits = match input_of(cx, with) {
+        Input::Latin1(b) => b.len() <= MAX_TEMPLATE || !b.contains(&b'$'),
+        Input::Utf16(u) => !u.contains(&u16::from(b'$')),
+    };
+    if !fits {
+        cx.rt().regexp_programs.inner.borrow_mut().declined = true;
+    }
+    fits.then_some(with)
 }
 
 /// The two texts of a replace.
@@ -834,29 +1032,125 @@ impl<'a> Splice<'a> {
             return rt.atom(Atom::Empty);
         }
         if let (None, Input::Latin1(text), Input::Latin1(new)) = (&out, self.text, self.new) {
-            return string::new_latin1_with(rt, length, |mut out| {
-                let mut put = |b: &[u8]| {
-                    let (head, rest) = core::mem::take(&mut out).split_at_mut(b.len());
-                    copy(head, b);
-                    out = rest;
-                };
-                if self.template {
-                    for &(from, to) in spans {
-                        let of = if from & OF_NEW != 0 { new } else { text };
-                        put(&of[(from & !OF_NEW) as usize..to as usize]);
-                    }
-                } else {
-                    let mut last = 0;
-                    for &(from, to) in spans {
-                        put(&text[last..from as usize]);
-                        put(new);
-                        last = to as usize;
-                    }
-                }
-                put(&text[end..]);
+            return string::new_latin1_with(rt, length, |out| {
+                self.write(text, new, spans, end, out);
             });
         }
         self.long_string(rt, out.unwrap_or_default(), last, spans, end)
+    }
+
+    /// [`Splice::string`] with no GC ([`Cells`]), for a short result with no part in an `out`. `None`:
+    /// nothing is done.
+    #[inline(always)]
+    fn quick_string(
+        self,
+        rt: &Runtime,
+        spans: &[(u32, u32)],
+        end: usize,
+        length: usize,
+    ) -> Option<u64> {
+        if length == 0 {
+            return None;
+        }
+        match (self.text, self.new) {
+            (Input::Latin1(text), Input::Latin1(new)) => {
+                cells::latin1(rt, length, |out| self.write(text, new, spans, end, out))
+            }
+            _ => self.quick_wide(rt, spans, end, length),
+        }
+    }
+
+    /// [`Splice::quick_string`] when a text is UTF-16.
+    #[inline(never)]
+    fn quick_wide(
+        self,
+        rt: &Runtime,
+        spans: &[(u32, u32)],
+        end: usize,
+        length: usize,
+    ) -> Option<u64> {
+        if length == 0 || length > cells::MAX_TEXT {
+            return None;
+        }
+        let mut all = 0;
+        self.each_piece(spans, end, |p| {
+            if let Input::Utf16(u) = p {
+                all = u.iter().fold(all, |all, &c| all | c);
+            }
+        });
+        // A result that fits Latin-1 is stored so.
+        if all <= 0xFF {
+            return cells::latin1(rt, length, |mut out| {
+                self.each_piece(spans, end, |p| {
+                    let (to, rest) = core::mem::take(&mut out).split_at_mut(len_of(p));
+                    match p {
+                        Input::Latin1(b) => copy(to, b),
+                        Input::Utf16(u) => to.iter_mut().zip(u).for_each(|(t, &c)| *t = c as u8),
+                    }
+                    out = rest;
+                });
+            });
+        }
+        cells::utf16(rt, length, |mut out| {
+            self.each_piece(spans, end, |p| {
+                let (to, rest) = core::mem::take(&mut out).split_at_mut(len_of(p));
+                match p {
+                    Input::Latin1(b) => to.iter_mut().zip(b).for_each(|(t, &c)| *t = c.into()),
+                    Input::Utf16(u) => to.copy_from_slice(u),
+                }
+                out = rest;
+            });
+        })
+    }
+
+    /// Gives `put` the pieces of the result: those of `spans`, and the text from `end` on.
+    #[inline(always)]
+    fn each_piece(self, spans: &[(u32, u32)], end: usize, mut put: impl FnMut(Input<'a>)) {
+        let part = |of: Input<'a>, from: usize, to: usize| match of {
+            Input::Latin1(b) => Input::Latin1(&b[from..to]),
+            Input::Utf16(u) => Input::Utf16(&u[from..to]),
+        };
+        if self.template {
+            for &(from, to) in spans {
+                let of_new = from & OF_NEW != 0;
+                let of = if of_new { self.new } else { self.text };
+                put(part(of, (from & !OF_NEW) as usize, to as usize));
+            }
+        } else {
+            let mut last = 0;
+            for &(from, to) in spans {
+                put(part(self.text, last, from as usize));
+                put(self.new);
+                last = to as usize;
+            }
+        }
+        put(part(self.text, end, len_of(self.text)));
+    }
+
+    /// Writes the pieces of `spans`, and the text from `end` on, to `out`, which has just the room.
+    /// `text` and `new` are the two texts.
+    #[inline(always)]
+    fn write(self, text: &[u8], new: &[u8], spans: &[(u32, u32)], end: usize, out: &mut [u8]) {
+        let mut out = out;
+        let mut put = |b: &[u8]| {
+            let (head, rest) = core::mem::take(&mut out).split_at_mut(b.len());
+            copy(head, b);
+            out = rest;
+        };
+        if self.template {
+            for &(from, to) in spans {
+                let of = if from & OF_NEW != 0 { new } else { text };
+                put(&of[(from & !OF_NEW) as usize..to as usize]);
+            }
+        } else {
+            let mut last = 0;
+            for &(from, to) in spans {
+                put(&text[last..from as usize]);
+                put(new);
+                last = to as usize;
+            }
+        }
+        put(&text[end..]);
     }
 
     /// [`Splice::string`] for a result that is not Latin-1, or with a part in `out` already.
@@ -878,44 +1172,77 @@ impl<'a> Splice<'a> {
     }
 }
 
-/// [`replace`] for the RegExp object `rx` (§22.2.6.11).
+/// `text` with `new` for the units from `from` to `to`, made with no GC ([`cells::latin1`]). `None`:
+/// nothing is done, since the result is empty or long, or `new` has a `$`.
+#[inline(always)]
+fn replace_one(rt: &Runtime, text: &[u8], new: &[u8], from: usize, to: usize) -> Option<u64> {
+    let (head, tail) = (text.get(..from)?, text.get(to..)?);
+    let length = head.len() + new.len() + tail.len();
+    if length == 0 || length > cells::MAX_TEXT || new.contains(&b'$') {
+        return None;
+    }
+    cells::latin1(rt, length, |out| {
+        let (a, out) = out.split_at_mut(head.len());
+        let (b, c) = out.split_at_mut(new.len());
+        copy(a, head);
+        copy(b, new);
+        copy(c, tail);
+    })
+}
+
+/// As [`replace_one`], when a text is UTF-16.
 #[inline(never)]
-fn replace_matches(cx: &mut Cx, s: u64, rx: u64, with: u64) -> u64 {
-    let rt = cx.rt();
-    // GC points: the strings live in this frame until the end.
-    let (with, flat) = (flatten(rt, with), flatten(rt, s));
-    let (made, work) = match Splice::new(input_of(cx, flat), input_of(cx, with)) {
-        None => (decline(cx), 0),
+fn replace_one_wide(
+    rt: &Runtime,
+    text: Input<'_>,
+    new: Input<'_>,
+    from: usize,
+    to: usize,
+) -> Option<u64> {
+    let splice = Splice::new(text, new).filter(|s| !s.template)?;
+    let length = from + len_of(new) + (len_of(text) - to);
+    splice.quick_wide(rt, &[(from as u32, to as u32)], to, length)
+}
+
+/// [`replace`] for the RegExp object `rx` (§22.2.6.11) from the first match on, which [`first`]
+/// found: its registers are in the table. GC point: the cells live in this frame.
+#[inline(never)]
+fn replace_rest(cx: &mut Cx, rx: u64, s: u64, with: u64, seen: Seen) -> u64 {
+    // GC points: the strings, which are flat, live in this frame until the end.
+    let (made, work) = match (input_of(cx, s), input_of(cx, with)) {
         // Most texts: a body that is made for Latin-1 alone.
-        Some(Splice {
-            text: Input::Latin1(text),
-            new: Input::Latin1(new),
-            template,
-        }) => {
-            let (text, new) = (Input::Latin1(text), Input::Latin1(new));
-            let splice = Splice {
-                text,
-                new,
-                template,
-            };
-            replace_in(cx, s, rx, splice)
+        (Input::Latin1(text), Input::Latin1(new)) => {
+            replace_in(cx, rx, s, seen, Input::Latin1(text), Input::Latin1(new))
         }
-        Some(splice) => replace_wide(cx, s, rx, splice),
+        (text, new) => replace_wide(cx, rx, s, seen, text, new),
     };
     spend(cx, work);
-    core::hint::black_box((&flat, &with));
-    made
+    core::hint::black_box((&s, &with));
+    match made {
+        Some(v) => v,
+        None => {
+            cx.rt().regexp_programs.inner.borrow_mut().declined = true;
+            DECLINE
+        }
+    }
 }
 
 #[inline(never)]
-fn replace_wide(cx: &Cx, s: u64, rx: u64, splice: Splice<'_>) -> (u64, usize) {
-    replace_in(cx, s, rx, splice)
+fn replace_wide(
+    cx: &Cx,
+    rx: u64,
+    s: u64,
+    seen: Seen,
+    text: Input<'_>,
+    new: Input<'_>,
+) -> (Option<u64>, usize) {
+    replace_in(cx, rx, s, seen, text, new)
 }
 
 /// The matches of [`replace_in`] so far. One value, so that the matcher's loop has one pointer to it.
-struct Replacing<'a> {
-    splice: Splice<'a>,
-    names: &'a [Option<Box<[u16]>>],
+struct Replacing<'t, 'n> {
+    splice: Splice<'t>,
+    names: &'n [Option<Box<[u16]>>],
     global: bool,
     /// AdvanceStringIndex goes over a surrogate pair.
     unicode: bool,
@@ -931,7 +1258,34 @@ struct Replacing<'a> {
     put: usize,
 }
 
-impl Replacing<'_> {
+impl<'t, 'n> Replacing<'t, 'n> {
+    /// No match yet, for the replacement text `new`. `None`: a template for the steps.
+    #[inline(always)]
+    fn new(
+        text: Input<'t>,
+        new: Input<'t>,
+        names: &'n [Option<Box<[u16]>>],
+        seen: Seen,
+    ) -> Option<Replacing<'t, 'n>> {
+        let splice = Splice::new(text, new)?;
+        if splice.template && len_of(new) > MAX_TEMPLATE {
+            return None;
+        }
+        Some(Replacing {
+            splice,
+            names,
+            global: seen.has(Flags::GLOBAL),
+            unicode: seen.has(Flags::UNICODE.union(Flags::UNICODE_SETS)),
+            fits: true,
+            end: 0,
+            length: 0,
+            matches: 0,
+            out: None,
+            last: 0,
+            put: 0,
+        })
+    }
+
     /// Notes the match `regs`, and gives the start of the next exec.
     #[inline(always)]
     fn add(&mut self, regs: &mut Vec<i32>, all: &mut Buffers) -> Option<usize> {
@@ -978,80 +1332,76 @@ impl Replacing<'_> {
     }
 }
 
-/// [`replace_matches`] with the two texts, whose strings live in the frame of the caller: the result
-/// (or [`DECLINE`]) and the work for [`spend`]. GC point after the last match.
-#[inline(always)]
-fn replace_in(cx: &Cx, s: u64, rx: u64, splice: Splice<'_>) -> (u64, usize) {
-    let (rt, input) = (cx.rt(), splice.text);
-    if splice.template && len_of(splice.new) > MAX_TEMPLATE {
-        return (decline(cx), 0);
+impl Each for Replacing<'_, '_> {
+    #[inline(always)]
+    fn each(&mut self, regs: &mut Vec<i32>, all: &mut Buffers) -> Option<usize> {
+        self.add(regs, all)
     }
-    let size = len_of(input);
+}
+
+/// [`replace_rest`] with the two texts, whose strings live in the frame of the caller: the result
+/// (`None`: the steps of the builtin run) and the work for [`spend`]. GC point after the last match.
+#[inline(always)]
+fn replace_in(
+    cx: &Cx,
+    rx: u64,
+    s: u64,
+    seen: Seen,
+    text: Input<'_>,
+    new: Input<'_>,
+) -> (Option<u64>, usize) {
+    let (rt, size) = (cx.rt(), len_of(text));
     let table = &rt.regexp_programs;
     let mut t = table.inner.borrow_mut();
-    let Some(mut o) = open(cx, &mut t, rx, RegExpUse::Replace) else {
-        t.declined = true;
-        return (DECLINE, 0);
+    let Some(mut o) = open(&mut t, seen) else {
+        return (None, 0);
     };
-    let (global, sticky) = (o.has(Flags::GLOBAL), o.has(Flags::STICKY));
-    let at = if sticky && !global {
-        o.last_index as usize
-    } else {
-        0
+    let names: &[_] = &o.compiled.names;
+    let r = Replacing::new(text, new, names, seen);
+    debug_assert!(r.is_some(), "a template for the steps: `long_template`");
+    let Some(mut r) = r else {
+        return (None, 0);
     };
-    let mut r = Replacing {
-        splice,
-        names: &o.compiled.names,
-        global,
-        unicode: o.has(Flags::UNICODE.union(Flags::UNICODE_SETS)),
-        fits: true,
-        end: 0,
-        length: 0,
-        matches: 0,
-        out: None,
-        last: 0,
-        put: 0,
-    };
-    let whole = at > size || o.all(cx, input, at, |regs, all| r.add(regs, all));
-    let length = r.length + size - r.end as usize;
+    let whole = o.all(cx, text, true, &mut r);
+    let (length, end) = (r.length + size - r.end as usize, r.end);
     if !whole || !r.fits || length > string::MAX_STRING_LENGTH {
         o.all.trim();
-        t.declined = true;
-        return (DECLINE, 0);
+        return (None, 0);
     }
-    crate::call::fast_hit!(17);
-    if global {
-        crate::call::fast_hit!(36);
+    count_hits(RegExpUse::Replace, seen.has(Flags::GLOBAL));
+    if seen.has(Flags::GLOBAL) {
         // The loop of the steps starts with a Set of 0, and its last exec finds nothing.
-        if o.last_index != 0 {
-            o.set_last_index(rt, 0);
+        if seen.last_index != 0 {
+            o.plain.set_last_index(rt, rx, 0);
         }
-    } else {
-        crate::call::fast_hit!(35);
-        if sticky {
-            o.set_last_index(rt, r.end);
-        }
+    } else if seen.has(Flags::STICKY) {
+        o.plain.set_last_index(rt, rx, end);
     }
-    if r.matches == 0 {
-        return (s, 1);
-    }
-    o.note_last(rt, s);
-    let spans = core::mem::take(&mut o.all.spans);
     // (The names are in the table.)
     let Replacing {
+        splice,
         out,
         last,
-        end,
         matches,
         ..
     } = r;
+    o.note_last(rt, s);
+    let (end, work) = (end as usize, 1 + matches + (length >> 9));
+    if out.is_none()
+        && let Some(v) = splice.quick_string(rt, &o.all.spans, end, length)
+    {
+        crate::call::fast_hit!(34);
+        o.all.trim();
+        return (Some(v), work);
+    }
+    let spans = core::mem::take(&mut o.all.spans);
     drop(t);
     // GC point.
-    let made = splice.string(rt, out, last, &spans, end as usize, length);
+    let made = splice.string(rt, out, last, &spans, end, length);
     let all = &mut table.inner.borrow_mut().all;
     all.spans = spans;
     all.trim();
-    (made, 1 + matches + (length >> 9))
+    (Some(made), work)
 }
 
 /// [`replace`] for the String `what`: at its first place, or `s` itself.
@@ -1264,60 +1614,57 @@ fn copy(dst: &mut [u8], src: &[u8]) {
     unsafe { json_quote::copy_small(src.as_ptr(), dst.as_mut_ptr(), n) };
 }
 
-/// [`match_`] with the g flag (§22.2.6.8 step 7): the Array of all matched texts, or null.
-#[inline(never)]
-fn match_all(cx: &mut Cx, s: u64, rx: u64) -> u64 {
-    let rt = cx.rt();
-    if !kinds::is_string(s) || !crate::call::human_fast_paths(rt) {
-        return DECLINE;
-    }
-    // GC points: `s` and `flat` live in this frame until the end.
-    let flat = flatten(rt, s);
-    let Some(shape) = results::array_shape(rt) else {
-        return DECLINE;
-    };
-    let input = input_of(cx, flat);
-    let mut t = rt.regexp_programs.inner.borrow_mut();
-    if len_of(input) >= MAX_PIECES {
-        t.declined = true;
-        return DECLINE;
-    }
-    let Some(mut o) = open(cx, &mut t, rx, RegExpUse::Match) else {
-        t.declined = true;
-        return DECLINE;
-    };
-    let unicode = o.has(Flags::UNICODE.union(Flags::UNICODE_SETS));
-    let whole = o.all(cx, input, 0, |regs, all| {
+/// The matches of [`match_rest`]: a span each.
+struct Matched<'t> {
+    input: Input<'t>,
+    unicode: bool,
+}
+
+impl Each for Matched<'_> {
+    #[inline(always)]
+    fn each(&mut self, regs: &mut Vec<i32>, all: &mut Buffers) -> Option<usize> {
         let (from, to) = (regs[0] as u32, regs[1] as u32);
         all.spans.push((from, to));
         core::mem::swap(regs, &mut all.last);
         let mut next = to as usize;
         if from == to {
-            next = advance(input, next, unicode);
+            next = advance(self.input, next, self.unicode);
         }
-        (next <= len_of(input)).then_some(next)
-    });
+        (next <= len_of(self.input)).then_some(next)
+    }
+}
+
+/// [`match_`] with the g flag (§22.2.6.8 step 7) from the first match on, as [`replace_rest`]: the
+/// Array of all matched texts.
+#[inline(never)]
+fn match_rest(cx: &mut Cx, rx: u64, s: u64, seen: Seen) -> u64 {
+    let rt = cx.rt();
+    // GC points: `rx` and `s` live in this frame until the end.
+    let Some(shape) = results::array_shape(rt) else {
+        return DECLINE;
+    };
+    let input = input_of(cx, s);
+    debug_assert!(len_of(input) < MAX_PIECES, "`first` tested it");
+    let mut t = rt.regexp_programs.inner.borrow_mut();
+    let Some(mut o) = open(&mut t, seen) else {
+        return DECLINE;
+    };
+    let unicode = seen.has(Flags::UNICODE.union(Flags::UNICODE_SETS));
+    let whole = o.all(cx, input, true, &mut Matched { input, unicode });
     if !whole {
         t.declined = true;
         return DECLINE;
     }
-    crate::call::fast_hit!(17);
-    crate::call::fast_hit!(36);
-    if o.last_index != 0 {
-        o.set_last_index(rt, 0);
+    count_hits(RegExpUse::Match, true);
+    if seen.last_index != 0 {
+        o.plain.set_last_index(rt, rx, 0);
     }
     let n = o.all.spans.len();
-    if n == 0 {
-        spend(cx, 1);
-        return NULL;
-    }
     o.note_last(rt, s);
-    let spans = core::mem::take(&mut o.all.spans);
-    drop(t);
-    // GC point: `flat` and `shape` live in this frame.
-    let a = pieces(cx, flat, shape, spans);
+    // GC point: `s` and `shape` live in this frame.
+    let a = pieces(cx, t, s, shape);
     spend(cx, 1 + n);
-    core::hint::black_box((&flat, &s));
+    core::hint::black_box((&s, &rx));
     a
 }
 
@@ -1326,7 +1673,7 @@ fn match_all(cx: &mut Cx, s: u64, rx: u64) -> u64 {
 #[inline(never)]
 pub(crate) fn split(cx: &mut Cx, s: u64, by: u64, _: u64) -> u64 {
     if super::is_regexp(by) {
-        split_matches(cx, s, by)
+        split_matches::<false>(cx, s, by, usize::MAX)
     } else if kinds::is_string(by) {
         split_text(cx, s, by)
     } else {
@@ -1370,8 +1717,8 @@ fn split_text(cx: &mut Cx, s: u64, by: u64) -> u64 {
     let flat = flatten(rt, s);
     let by_flat = flatten(rt, by);
     let (finder, units) = (Finder::new(cx, flat, by_flat), string::str_len(by));
-    let table = &rt.regexp_programs;
-    let mut spans = core::mem::take(&mut table.inner.borrow_mut().all.spans);
+    let table = &rt.regexp_programs.inner;
+    let mut spans = core::mem::take(&mut table.borrow_mut().all.spans);
     spans.clear();
     // The end of the last separator.
     let mut p = 0;
@@ -1394,18 +1741,26 @@ fn split_text(cx: &mut Cx, s: u64, by: u64) -> u64 {
     }
     spans.push((p as u32, size as u32));
     let n = spans.len();
+    let mut t = table.borrow_mut();
+    t.all.spans = spans;
     // GC points: `flat`, `shape` and `a` live in this frame.
-    let a = pieces(cx, flat, shape, spans);
+    let a = pieces(cx, t, flat, shape);
     results::keep_split(rt, s, by, a);
     spend(cx, n + (size >> 8));
     core::hint::black_box((&flat, &by, &s));
     a
 }
 
-/// [`split`] by a RegExp with no y flag: §22.2.6.14 with `rx` itself as the splitter, which has the
-/// same matches.
+/// [`split`] for the RegExp object `by` with a `limit` of 1 or more.
 #[inline(never)]
-fn split_matches(cx: &mut Cx, s: u64, rx: u64) -> u64 {
+pub(crate) fn split_up_to(cx: &mut Cx, s: u64, by: u64, limit: u32) -> u64 {
+    split_matches::<true>(cx, s, by, limit as usize)
+}
+
+/// [`split`] by a RegExp with no y flag: §22.2.6.14 with `rx` itself as the splitter, which has the
+/// same matches. `LIMITED`: at most `limit` pieces.
+#[inline(never)]
+fn split_matches<const LIMITED: bool>(cx: &mut Cx, s: u64, rx: u64, limit: usize) -> u64 {
     let rt = cx.rt();
     if !kinds::is_string(s) || string::str_len(s) == 0 || !crate::call::human_fast_paths(rt) {
         return DECLINE;
@@ -1418,12 +1773,14 @@ fn split_matches(cx: &mut Cx, s: u64, rx: u64) -> u64 {
     let input = input_of(cx, flat);
     let size = len_of(input);
     let mut t = rt.regexp_programs.inner.borrow_mut();
-    if results::may_have_in(&t.results, s) {
-        let checked = open(cx, &mut t, rx, RegExpUse::Split);
-        if checked.is_none_or(|o| o.has(Flags::STICKY)) {
-            t.declined = true;
-            return DECLINE;
-        }
+    let seen = (t.glue.plain.as_ref())
+        .and_then(|p| look(cx, p, &t.entries, rx, RegExpUse::Split))
+        .filter(|seen| !seen.has(Flags::STICKY));
+    let Some(seen) = seen else {
+        t.declined = true;
+        return DECLINE;
+    };
+    if !LIMITED && results::may_have_in(&t.results, s) {
         drop(t);
         // The result of the same split before this one.
         if let Some(a) = results::kept_regexp_split(rt, rx, s) {
@@ -1432,73 +1789,115 @@ fn split_matches(cx: &mut Cx, s: u64, rx: u64) -> u64 {
         }
         t = rt.regexp_programs.inner.borrow_mut();
     }
-    let Some(mut o) = open(cx, &mut t, rx, RegExpUse::Split) else {
-        t.declined = true;
+    let Some(mut o) = open(&mut t, seen) else {
         return DECLINE;
     };
-    if o.has(Flags::STICKY) {
-        t.declined = true;
-        return DECLINE;
-    }
-    let unicode = o.has(Flags::UNICODE.union(Flags::UNICODE_SETS));
+    let unicode = seen.has(Flags::UNICODE.union(Flags::UNICODE_SETS));
     // Steps 16-20: `p` is the end of the last piece, and `q` where the exec of this match began.
     let (mut p, mut q, mut matches) = (0, 0, 0);
-    let mut fits = size < MAX_PIECES;
+    let (mut fits, mut full) = (size < MAX_PIECES, false);
     let whole = fits
-        && o.all(cx, input, 0, |regs, all| {
-            // A match gives a piece for each register pair.
-            if matches == 0 && size * (regs.len() / 2) >= MAX_PIECES {
-                fits = false;
-                return None;
-            }
-            // Unicode mode starts a search inside a surrogate pair at the pair: never move q back.
-            let at = (regs[0] as usize).max(q);
-            if at >= size {
-                // Not a match of the steps: `last` keeps the one before it.
-                return None;
-            }
-            matches += 1;
-            let e = (regs[1] as usize).min(size);
-            q = if e == p {
-                advance(input, at, unicode)
-            } else {
-                all.spans.push((p as u32, at as u32));
-                for &[from, to] in &regs.as_chunks::<2>().0[1..] {
-                    let out = from < 0 || to < 0;
-                    let span = (from as u32, to as u32);
-                    all.spans.push(if out { (NO_SPAN, NO_SPAN) } else { span });
+        && o.all(
+            cx,
+            input,
+            false,
+            &mut |regs: &mut Vec<i32>, all: &mut Buffers| {
+                // A match gives a piece for each register pair.
+                if matches == 0 && size * (regs.len() / 2) >= MAX_PIECES {
+                    fits = false;
+                    return None;
                 }
-                p = e;
-                e
-            };
-            core::mem::swap(regs, &mut all.last);
-            (q < size).then_some(q)
-        });
+                // Unicode mode starts a search inside a surrogate pair at the pair: never move q back.
+                let at = (regs[0] as usize).max(q);
+                if at >= size {
+                    // Not a match of the steps: `last` keeps the one before it.
+                    return None;
+                }
+                matches += 1;
+                let e = (regs[1] as usize).min(size);
+                q = if e == p {
+                    advance(input, at, unicode)
+                } else {
+                    all.spans.push((p as u32, at as u32));
+                    for &[from, to] in &regs.as_chunks::<2>().0[1..] {
+                        let out = from < 0 || to < 0;
+                        let span = (from as u32, to as u32);
+                        all.spans.push(if out { (NO_SPAN, NO_SPAN) } else { span });
+                    }
+                    p = e;
+                    e
+                };
+                core::mem::swap(regs, &mut all.last);
+                // The steps count after each piece, and the match of the last one is the last exec.
+                if LIMITED && all.spans.len() >= limit {
+                    all.spans.truncate(limit);
+                    full = true;
+                    return None;
+                }
+                (q < size).then_some(q)
+            },
+        );
     if !whole || !fits {
         t.declined = true;
         return DECLINE;
     }
-    crate::call::fast_hit!(17);
-    crate::call::fast_hit!(35);
+    count_hits(RegExpUse::Split, false);
     if matches > 0 {
         o.note_last(rt, s);
     }
-    o.all.spans.push((p as u32, size as u32));
-    let spans = core::mem::take(&mut o.all.spans);
-    drop(t);
+    if !full {
+        o.all.spans.push((p as u32, size as u32));
+    }
     // GC points: `flat`, `shape` and `a` live in this frame.
-    let a = pieces(cx, flat, shape, spans);
-    results::keep_regexp_split(rt, rx, s, a, matches > 0);
+    let a = pieces(cx, t, flat, shape);
+    if !LIMITED {
+        results::keep_regexp_split(rt, rx, s, a, matches > 0);
+    }
     spend(cx, 1 + matches);
     core::hint::black_box((&flat, &rx, &s));
     a
 }
 
-/// A new Array of the shape `shape` ([`results::array_shape`]) with the pieces `spans` of the flat
-/// string `flat` ([`NO_SPAN`]: undefined). The buffer goes back to the table. GC point: `flat` and
-/// `shape` live in the frame of the caller.
+/// A new Array of the shape `shape` ([`results::array_shape`]) with the pieces [`Buffers::spans`] of
+/// the flat string `flat` ([`NO_SPAN`]: undefined). `t` is the table. GC point: `flat` and `shape`
+/// live in the frame of the caller.
 #[inline(always)]
-fn pieces(cx: &Cx, flat: u64, shape: u64, spans: Vec<(u32, u32)>) -> u64 {
+fn pieces(cx: &Cx, mut t: RefMut<'_, Programs>, flat: u64, shape: u64) -> u64 {
+    crate::call::fast_hit!(34);
+    if let Some(a) = quick_pieces(cx.rt(), flat, input_of(cx, flat), shape, &t.all.spans) {
+        t.all.trim();
+        return a;
+    }
+    let spans = core::mem::take(&mut t.all.spans);
+    drop(t);
+    slow_pieces(cx, flat, shape, spans)
+}
+
+/// [`pieces`] of the text `text` of `flat`, made with no GC ([`Cells`]). `None`: nothing is done.
+#[inline(always)]
+fn quick_pieces(
+    rt: &Runtime,
+    flat: u64,
+    text: Input<'_>,
+    shape: u64,
+    spans: &[(u32, u32)],
+) -> Option<u64> {
+    let n = spans.len();
+    let mut cells = Cells::new(rt, n, 0)?;
+    let list = cells.list(n);
+    for (i, &(from, to)) in spans.iter().enumerate() {
+        if from != NO_SPAN {
+            let v = cells.piece(flat, text, from as usize, to as usize)?;
+            cells.set(list, i, v);
+        }
+    }
+    Some(cells.array(shape, list, n, []))
+}
+
+/// [`pieces`] with any text. The buffer goes back to the table. GC point: `flat` and `shape` live in
+/// the frame of the caller.
+#[inline(never)]
+fn slow_pieces(cx: &Cx, flat: u64, shape: u64, spans: Vec<(u32, u32)>) -> u64 {
     let (rt, n) = (cx.rt(), spans.len());
     let text = match input_of(cx, flat) {
         Input::Latin1(b) => b,
@@ -1512,10 +1911,10 @@ fn pieces(cx: &Cx, flat: u64, shape: u64, spans: Vec<(u32, u32)>) -> u64 {
             object::wr(&rt.heap, object::cell(e), object::elems::DATA + 8 * i, v);
         }
     }
-    crate::call::fast_hit!(34);
     let a = results::new_array(rt, shape, e, n);
     let all = &mut rt.regexp_programs.inner.borrow_mut().all;
     all.spans = spans;
     all.trim();
+    core::hint::black_box((&flat, &shape));
     a
 }

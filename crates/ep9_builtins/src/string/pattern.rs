@@ -537,6 +537,9 @@ pub(super) fn split<'s>(
     {
         return Ok(r);
     }
+    if let Some(r) = fast::split_direct(cx, separator, this, limit) {
+        return Ok(r);
+    }
     // (@@split of an unmodified RegExp with no property step: `regexp::fast`)
     if let Some((rx, s, f)) = fast::ask_for_string(cx, this, separator, RegExpUse::Split)
         && let Some(r) = fast::split(cx, rx, s, limit, f)?
@@ -691,6 +694,9 @@ pub(crate) fn match_all<'s>(
     _new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let regexp = args.get(0);
+    if let Some(it) = fast::match_all_direct(cx, regexp, this) {
+        return Ok(it);
+    }
     // 1. Let O be ? RequireObjectCoercible(this value).
     require_object_coercible(cx, this, "matchAll")?;
     // 2. If regexp is an Object, then

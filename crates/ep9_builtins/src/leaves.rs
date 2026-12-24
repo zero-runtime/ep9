@@ -179,6 +179,8 @@ pub(crate) const LEAVES: &[(BuiltinId, Leaf)] = leaves! {
     object::MODULE, ObjectPrototype: { "hasOwnProperty" => OBJECT_HAS_OWN_PROPERTY }
     regexp::MODULE, RegExpPrototype: { "exec" => REGEXP_EXEC, "test" => REGEXP_TEST }
     regexp::MODULE, StringPrototype: { "match" => STRING_MATCH, "search" => STRING_SEARCH }
+    regexp::MODULE, StringPrototype: { "matchAll" => STRING_MATCH_ALL }
+    regexp::MODULE, RegExpStringIteratorPrototype: { "next" => REGEXP_ITERATOR_NEXT }
     promise::MODULE, Promise: { "resolve" => PROMISE_RESOLVE }
     promise::MODULE, PromisePrototype: { "catch" => PROMISE_CATCH, "then" => PROMISE_THEN }
 };

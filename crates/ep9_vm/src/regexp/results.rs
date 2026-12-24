@@ -162,9 +162,19 @@ pub(super) struct Results {
     seen: Vec<[u32; 2]>,
     /// %Array.prototype% and the shape of an Array with string elements (0: none yet).
     array: (u64, u64),
-    /// %RegExp.prototype% and %RegExp% of the realm of the last literal (0: none yet).
-    realm: (u64, u64),
+    literal: Literal,
     made: Vec<Made>,
+}
+
+/// What [`literal_again`] needs of the realm of the last literal (all 0: none yet).
+#[derive(Clone, Copy, Default)]
+struct Literal {
+    /// The REALM cell (`Cx::realm`).
+    realm: u64,
+    /// Its %RegExp%.
+    ctor: u64,
+    /// The shape of a new RegExp object with its %RegExp.prototype% ([`object_shape`]).
+    shape: u64,
 }
 
 impl Results {
@@ -245,8 +255,9 @@ impl Results {
         if self.array.1 != 0 && !(is_live(self.array.0) && is_live(self.array.1)) {
             self.array = (0, 0);
         }
-        if self.realm.0 != 0 && !(is_live(self.realm.0) && is_live(self.realm.1)) {
-            self.realm = (0, 0);
+        let Literal { realm, ctor, shape } = self.literal;
+        if realm != 0 && !(is_live(realm) && is_live(ctor) && is_live(shape)) {
+            self.literal = Literal::default();
         }
     }
 }
@@ -630,7 +641,7 @@ pub(crate) fn keep_regexp_split(rt: &Runtime, re: u64, s: u64, a: u64, noted: bo
 /// ([`object_shape`]) with the slots cell `slots` and `lastIndex` +0. GC point: `s` and `slots`
 /// live in this frame.
 #[inline(always)]
-fn alloc_plain(rt: &Runtime, s: u64, slots: u64) -> u64 {
+pub(super) fn alloc_plain(rt: &Runtime, s: u64, slots: u64) -> u64 {
     let o = object::alloc_from_shape(rt, kinds::SLOT_OBJECT, s);
     let put = InitStores::new();
     let class = int32_bits(i32::from(ObjectClass::RegExp.id()));
@@ -650,35 +661,33 @@ fn alloc_plain(rt: &Runtime, s: u64, slots: u64) -> u64 {
     o.to_value().to_bits()
 }
 
-/// Notes the %RegExp% that belongs to `proto`, the %RegExp.prototype% of the current realm, for
-/// [`literal_again`]. Not a GC point.
+/// Fills [`Literal`] for the current realm, whose cell is `realm`, if the last RegExp object that was
+/// made has its %RegExp.prototype%. Not a GC point.
 #[cold]
 #[inline(never)]
-fn literal_realm(rt: &Runtime, proto: u64) {
+pub(crate) fn note_literal(rt: &Runtime, realm: u64) {
+    let proto = builtins::intrinsic(rt, IntrinsicId::RegExpPrototype);
     let ctor = builtins::intrinsic(rt, IntrinsicId::RegExp);
-    if kinds::is_object(proto) && kinds::is_object(ctor) {
+    let (p, shape) = rt.regexp_programs.glue().object;
+    if kinds::is_object(proto) && kinds::is_object(ctor) && p == proto && shape != 0 {
         register(rt);
-        rt.regexp_programs.inner.borrow_mut().results.realm = (proto, ctor);
+        rt.regexp_programs.inner.borrow_mut().results.literal = Literal { realm, ctor, shape };
     }
 }
 
 /// The RegExp object of a literal that was evaluated before in this GC epoch: the shape of the last
-/// RegExp and the slots cell of the pair (`source`, `flags`), both from [`Glue`], and one
-/// allocation. `source` is the pattern constant (an atom). `None`, with nothing done: the caller
-/// runs [`new_regexp`]. GC point.
+/// one in this realm and the slots cell of the pair (`source`, `flags`), from [`Literal`] and
+/// [`Glue`], and one allocation. `realm` is `Cx::realm`, and `source` the pattern constant (an atom).
+/// `None`, with nothing done: the caller runs [`new_regexp`]. GC point.
 #[inline(always)]
-pub(crate) fn literal_again(rt: &Runtime, source: u64, flags: u16) -> Option<u64> {
+pub(crate) fn literal_again(rt: &Runtime, realm: u64, source: u64, flags: u16) -> Option<u64> {
     if !crate::call::human_fast_paths(rt) {
         return None;
     }
-    let proto = builtins::intrinsic(rt, IntrinsicId::RegExpPrototype);
     let (shape, slots) = {
         let t = rt.regexp_programs.inner.borrow();
-        let (g, realm) = (&t.glue, t.results.realm);
-        // (a pair of `literal_realm`: `proto` belongs to one realm, so does the constructor)
-        if g.object.0 != proto || realm.0 != proto {
-            drop(t);
-            literal_realm(rt, proto);
+        let l = t.results.literal;
+        if l.realm != realm {
             return None;
         }
         // SAFETY: a string constant is a live string cell, with its hash field at +12.
@@ -687,20 +696,21 @@ pub(crate) fn literal_again(rt: &Runtime, source: u64, flags: u16) -> Option<u64
         if hash & 3 != 1 {
             return None;
         }
-        let e = g
-            .programs
-            .get(fast_slot(u64::from(hash >> 2), flags as u8))?;
+        let e = (t.glue.programs).get(fast_slot(u64::from(hash >> 2), flags as u8))?;
         if e.source != source
             || u16::from(e.flags) != flags
             || e.slots == 0
-            || slots_get(e.slots, slot::REALM) != realm.1
+            || slots_get(e.slots, slot::REALM) != l.ctor
         {
             return None;
         }
-        (g.object.1, e.slots)
+        (l.shape, e.slots)
     };
     crate::call::fast_hit!(15);
-    Some(alloc_plain(rt, shape, slots))
+    Some(match cells::regexp(rt, shape, slots) {
+        Some(o) => o,
+        None => alloc_plain(rt, shape, slots),
+    })
 }
 
 /// The place of the pattern string `p` (not empty) with the flags `f` (undefined or an atom) in
@@ -709,7 +719,7 @@ pub(crate) fn literal_again(rt: &Runtime, source: u64, flags: u16) -> Option<u64
 /// it, and then the place would differ.) The hash of the flags is in it: one text with two flag sets
 /// has two places.
 #[inline]
-fn made_place(p: u64, f: u64) -> usize {
+pub(crate) fn made_place(p: u64, f: u64) -> usize {
     // SAFETY: an atom is a live string cell, with its hash field at +12.
     let hash = |atom: u64| unsafe { object::cell(atom).field::<u32>(strf::HASH).read() } as usize;
     let flags = if f == UNDEFINED { 0 } else { hash(f) >> 2 };

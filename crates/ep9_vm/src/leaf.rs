@@ -1086,6 +1086,8 @@ pub mod forms {
     pub const STRING_SEARCH: Leaf = Leaf::gc(1, crate::regexp::ready::search);
     pub const STRING_SPLIT: Leaf = Leaf::gc(1, crate::regexp::ready::split);
     pub const STRING_REPLACE: Leaf = Leaf::gc(2, crate::regexp::ready::replace);
+    pub const STRING_MATCH_ALL: Leaf = Leaf::gc(1, crate::regexp::match_all::match_all);
+    pub const REGEXP_ITERATOR_NEXT: Leaf = Leaf::gc(0, crate::regexp::match_all::next);
     /// The mark of `Function.prototype.apply` and `call`.
     pub const FUNCTION_FORWARD: Leaf = Leaf {
         f: None,

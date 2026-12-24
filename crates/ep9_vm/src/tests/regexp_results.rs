@@ -514,22 +514,24 @@ fn new_regexp_answers_from_the_second_time_on() {
             // The first time the program is compiled just now: not noted.
             assert_eq!((h, made()), (hit, places));
         }
-        // One text with 5 flag sets in turn: a place for each. (The places come from the keyed hash
-        // of the process, so by chance two of them can be one.)
+        // One text with 5 flag sets in turn: a place for each. The places come from the keyed hash of
+        // the process, so by chance two of them can be one: these two never answer.
+        let sets = ["", "g", "i", "m", "gi"].map(|flags| match flags {
+            "" => (flags, none),
+            _ => (flags, atom(cx, flags).value()),
+        });
+        let places = sets.map(|(_, f)| results::made_place(p.bits(), f.bits()));
+        let alone = |i: usize| places.iter().filter(|&&at| at == places[i]).count() == 1;
+        let own = (0..sets.len()).filter(|&i| alone(i)).count();
         for round in 0..4 {
             let mut hits = 0;
-            for flags in ["", "g", "i", "m", "gi"] {
-                let f = if flags.is_empty() {
-                    none
-                } else {
-                    atom(cx, flags).value()
-                };
+            for (flags, f) in sets {
                 let (o, h) = realm.make(cx, p, f);
                 assert_eq!(slots_of(cx, o), ("a(b)c".into(), flags.into()));
                 keep.push(cx, o);
                 hits += usize::from(h);
             }
-            assert!(round < 2 || hits >= 2, "round {round}: {hits} hits");
+            assert!(round < 2 || hits == own, "round {round}: {hits} hits");
         }
         // (the last one with no flags can have lost its place)
         while cx.regexp_made_before(realm.ctor, p, none).is_none() {
@@ -635,32 +637,43 @@ fn a_literal_takes_the_slots_of_the_last_one() {
         let g = atom(cx, "g");
         let bits = 2u16; // g
         let (p, q) = (atom(cx, "p(.)"), atom(cx, "q(.)"));
-        let again = |p: Local<'_, JsString>| results::literal_again(rt, p.bits(), bits);
+        // (Any word that names the realm.)
+        let mut realm = a.proto.bits();
+        let again =
+            |realm: u64, p: Local<'_, JsString>| results::literal_again(rt, realm, p.bits(), bits);
         let slots =
             |o: u64| crate::object::rd(crate::object::cell(o), crate::object::slot_obj::SLOTS);
         a.enter(rt);
         let first = cx.regexp_create(a.proto, p, g).unwrap();
-        assert!(again(p).is_none(), "the realm is not known yet");
-        let o = again(p).expect("the second evaluation");
+        assert!(again(realm, p).is_none(), "the realm is not known yet");
+        results::note_literal(rt, realm);
+        let o = again(realm, p).expect("the second evaluation");
         assert_ne!(o, first.bits());
         assert_eq!(slots(o), slots(first.bits()));
         assert_eq!(shape::shape_of(o), shape::shape_of(first.bits()));
         // Other flags, another text, the fast paths off.
-        assert!(results::literal_again(rt, p.bits(), 0).is_none());
-        assert!(again(q).is_none());
+        assert!(results::literal_again(rt, realm, p.bits(), 0).is_none());
+        assert!(again(realm, q).is_none());
         cx.set_human_fast_paths(false);
-        assert!(again(p).is_none());
+        assert!(again(realm, p).is_none());
         cx.set_human_fast_paths(true);
         // In another realm the last object and the pair of the realm are the new ones, but the
         // slots of `p` still name the first %RegExp%.
         b.enter(rt);
-        assert!(again(p).is_none());
+        realm = b.proto.bits();
+        assert!(again(realm, p).is_none());
+        results::note_literal(rt, realm);
+        assert!(
+            again(realm, p).is_none(),
+            "the last object is of the first realm"
+        );
         let other = cx.regexp_create(b.proto, q, g).unwrap();
-        assert_eq!(slots(again(q).unwrap()), slots(other.bits()));
-        assert!(again(p).is_none(), "the slots of the first realm");
+        results::note_literal(rt, realm);
+        assert_eq!(slots(again(realm, q).unwrap()), slots(other.bits()));
+        assert!(again(realm, p).is_none(), "the slots of the first realm");
         let own = cx.regexp_create(b.proto, p, g).unwrap();
         assert_ne!(slots(own.bits()), slots(first.bits()));
-        assert_eq!(slots(again(p).unwrap()), slots(own.bits()));
+        assert_eq!(slots(again(realm, p).unwrap()), slots(own.bits()));
         core::hint::black_box((&first, &other, &own));
     });
 }

@@ -606,6 +606,48 @@ pub(crate) struct Inner {
     poll_gc: PollGc,
 }
 
+/// A part of the TLAB that gets a few cells ([`Heap::room_in_tlab`]). The part with no cell goes back
+/// when it is dropped.
+pub struct TlabRoom<'h> {
+    hot: &'h Hot,
+    /// The place of the next cell.
+    next: NonNull<u8>,
+    page: Page,
+    #[cfg(debug_assertions)]
+    end: usize,
+}
+
+impl TlabRoom<'_> {
+    /// The next cell, as [`Heap::alloc_in_tlab`] makes it: every word after word0 holds `undefined`.
+    ///
+    /// # Safety
+    /// As [`Heap::alloc_in_tlab`]; and the cells of this room so far and this one have together at
+    /// most the size that the room was asked for.
+    #[inline(always)]
+    pub unsafe fn cell(&mut self, size: usize, word0: u64) -> CellPtr {
+        debug_assert_eq!(cell_size_for(size), Some(size));
+        debug_assert_eq!((word0 >> 32) as u8, gc_state::WHITE);
+        let p = self.next;
+        #[cfg(debug_assertions)]
+        debug_assert!(p.addr().get() + size <= self.end, "a cell past its room");
+        // SAFETY: `[p, p + size)` lies in the filled part of the current TLAB hole, past each cell
+        // (the caller's sizes fit the room), and `page` is the page of the hole.
+        unsafe {
+            p.cast::<u64>().write(word0);
+            self.page.set_vo(p.addr().get());
+            self.next = p.add(size);
+            CellPtr::from_raw(p.cast())
+        }
+    }
+}
+
+impl Drop for TlabRoom<'_> {
+    #[inline(always)]
+    fn drop(&mut self) {
+        self.hot.cursor.set(self.next.addr().get());
+    }
+}
+
 impl Heap {
     /// Offset of the barrier threshold byte from the start of the heap (H11 "fixed isolate
     /// offset", plus the heap's offset in the isolate).
@@ -1055,6 +1097,51 @@ impl Heap {
             Page::from_base(self.base.add((cur & PAGE_MASK) - self.hot.cage_base)).set_vo(cur);
             Some(CellPtr::from_raw(p.cast()))
         }
+    }
+
+    /// Room for a few cells of together at most `size` bytes (a small cell size), next to each other in
+    /// the TLAB: one test of the limit and one page for all of them. No GC. `None` when the hole of
+    /// the TLAB has no such room, and always under GC stress; then [`Heap::alloc`] is the way.
+    ///
+    /// # Safety
+    /// This heap makes no other cell and runs no GC until the room is dropped.
+    #[inline(always)]
+    pub unsafe fn room_in_tlab(&self, size: usize) -> Option<TlabRoom<'_>> {
+        debug_assert!(size <= MAX_SMALL_SIZE);
+        let cur = self.hot.cursor.get();
+        if cur.wrapping_add(size) > self.hot.limit.get() && !self.fill_room(size) {
+            return None;
+        }
+        // SAFETY: `cur` is an address in the current TLAB hole, in a committed small page of the
+        // reservation; the base of that page is the address masked to 256 KiB.
+        let (next, page) = unsafe {
+            (
+                self.base.add(cur - self.hot.cage_base),
+                Page::from_base(self.base.add((cur & PAGE_MASK) - self.hot.cage_base)),
+            )
+        };
+        Some(TlabRoom {
+            hot: &self.hot,
+            next,
+            page,
+            #[cfg(debug_assertions)]
+            end: cur + size,
+        })
+    }
+
+    /// Fills the next step of the TLAB's hole, if the hole has `size` more bytes. As the first part of
+    /// [`Heap::alloc_slow`]: the budget counted the whole hole, so there is no GC trigger here.
+    #[cold]
+    #[inline(never)]
+    fn fill_room(&self, size: usize) -> bool {
+        let mut inner = self.inner.borrow_mut();
+        let cur = self.hot.cursor.get();
+        if inner.s.gc_stress > 0 || cur == 0 || cur + size > inner.tlab_end {
+            return false;
+        }
+        inner.fill_tlab(cur + size);
+        inner.sync_limit(&self.hot);
+        true
     }
 
     /// Says that the cells of `kind` hold raw text from [`Heap::RAW_TEXT_OFFSET`] on, and that its trace

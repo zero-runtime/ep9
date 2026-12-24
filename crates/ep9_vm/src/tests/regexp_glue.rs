@@ -12,13 +12,21 @@
 //! | `a_match_result_has_the_spec_properties` | `Cx::regexp_match_array`: elements, `length`, the key order, `index`, `input`, `groups`, `indices`, the attributes, one shape for two results; a pattern with a named group and the fast paths off give `None` |
 //! | `spans_up_to_four_stay_in_place` | the spans of 0 to 5 groups (in place up to 4, then a `Vec`), the same record either way |
 //! | `the_last_match_agrees_with_the_record` | `Cx::regexp_exec_last`, `regexp_last_span` and `regexp_last_array` against `Cx::regexp_exec` on patterns with 0 to 12 groups, names, names twice; a miss keeps the last match |
+//! | `a_string_for_the_pattern_leaves_no_note` | the forms of `match` and `search` give a String back with no note: the builtin asks for the RegExp that it makes; for a RegExp they leave the note |
+//! | `the_forms_know_no_receiver_when_the_shape_is_dead` | after a collection that found no RegExp object, `Plain::object` is 0, the shape id of a string: no form takes a string, a symbol or a BigInt for a RegExp object |
+//! | `the_copy_of_a_rope_is_work_for_the_next_poll` | an exec that makes a rope flat takes units of the interrupt budget by its length, so that a collection that waits for a poll does not wait long; the next exec of the string takes none |
 //! | `a_batch_is_the_global_loop` | `Cx::regexp_exec_batch` against a loop of `Cx::regexp_exec`: empty matches, surrogate pairs with `u`, sticky, more than 64 matches |
 
 use super::{config, isolate};
 use crate::abi::{MatchRecord, ObjectClass};
+use crate::abi::{RegExpIds, RegExpUse};
+use crate::regexp::ready;
 use crate::regexp::{Spans, slot};
 use crate::runtime::Runtime;
-use crate::{BatchEnd, Cx, Dispatch, Isolate, JsObject, Local, MatchBatch, shape};
+use crate::{
+    BatchEnd, BuiltinId, Cx, Dispatch, IntrinsicId, Isolate, JsObject, Local, MatchBatch, builtins,
+    leaf, shape,
+};
 
 /// Runs `f` with a builtin-ABI context of a fresh isolate, then collects and verifies the
 /// heap. `stress`: a collection before every allocation, then the heap verifier.
@@ -708,4 +716,117 @@ fn one_pattern_has_one_slots_cell() {
     .unwrap();
     core::hint::black_box((a, b, c, e, p));
     iso.verify_heap().unwrap();
+}
+
+/// Builtin ids that no table has: [`RegExpUse::Exec`] asks for none of them.
+static NO_IDS: RegExpIds = {
+    let none = BuiltinId::new(63, 511);
+    RegExpIds {
+        exec: none,
+        flags: [none; 9],
+        species: none,
+        match_: none,
+        match_all: none,
+        replace: none,
+        search: none,
+        split: none,
+    }
+};
+
+/// A RegExp of a realm with plain objects as %RegExp% and %RegExp.prototype%, after so many calls that
+/// `exec` of it is one step.
+fn ready_regexp<'s>(cx: &mut Cx<'s>) -> Local<'s, JsObject> {
+    let (ctor, proto) = (cx.new_object().value(), cx.new_object().value());
+    let rt = cx.inner().rt();
+    builtins::load_intrinsic(rt, IntrinsicId::RegExp, ctor.bits());
+    builtins::load_intrinsic(rt, IntrinsicId::RegExpPrototype, proto.bits());
+    let r = re(cx, proto, "b(c)", "");
+    let s = cx.new_string("abcd").unwrap();
+    for _ in 0..2 {
+        assert!(cx.regexp_fast(r, &NO_IDS, RegExpUse::Exec).is_some());
+        assert!(cx.regexp_exec_last(r, s, 0).unwrap().is_some());
+        assert!(cx.regexp_last_array(s).unwrap().is_some());
+        cx.regexp_exec_direct(r, s, &NO_IDS, RegExpUse::Exec);
+    }
+    let a = cx.regexp_exec_direct(r, s, &NO_IDS, RegExpUse::Exec);
+    let a = a.expect("one step").as_object().expect("a match");
+    let first = cx.get_index(a, 0).unwrap();
+    assert_eq!(text(cx, first), "bc");
+    r
+}
+
+#[test]
+fn a_string_for_the_pattern_leaves_no_note() {
+    with_cx(false, |cx, rt| {
+        let r = ready_regexp(cx).value().bits();
+        let undefined = Local::undefined().bits();
+        let s = cx.new_string("abcd").unwrap().value().bits();
+        let pattern = cx.new_string("bc").unwrap().value().bits();
+        for form in [ready::match_, ready::search] {
+            assert!(!rt.regexp_programs.take_declined());
+            assert_eq!(form(cx.inner(), s, pattern, undefined), leaf::DECLINE);
+            assert!(!rt.regexp_programs.take_declined(), "a String");
+            // (The entry has no answer about @@match and @@search.)
+            assert_eq!(form(cx.inner(), s, r, undefined), leaf::DECLINE);
+            assert!(rt.regexp_programs.take_declined(), "a RegExp");
+        }
+        core::hint::black_box((&r, &s, &pattern));
+    });
+}
+
+#[test]
+fn the_forms_know_no_receiver_when_the_shape_is_dead() {
+    let mut iso = isolate(config(Dispatch::DEFAULT, false));
+    below_a_pad(|| {
+        iso.with_cx(|cx| {
+            // (No word of the RegExp and its shape gets into the frame of the test.)
+            ready_regexp(cx);
+            assert_ne!(cx.inner().rt().regexp_programs.plain_object(), Some(0));
+            Ok(())
+        })
+        .unwrap();
+    });
+    scrub_stack();
+    iso.collect_garbage();
+    // The realm and the prototype live: the entry stays, with no shape.
+    assert_eq!(iso.rt.regexp_programs.plain_object(), Some(0));
+    let iso: &mut Isolate = &mut iso;
+    let mut cx = Cx::new(&mut iso.cx);
+    let undefined = Local::undefined().bits();
+    let s = cx.new_string("abcd").unwrap().value().bits();
+    let mut values: Vec<u64> = ["", "b", "bc", "eight un", "more than eight units"]
+        .map(|t| cx.new_string(t).unwrap().value().bits())
+        .to_vec();
+    values.push(cx.new_symbol(Local::undefined()).unwrap().value().bits());
+    values.push(cx.new_object().value().bits());
+    values.extend([undefined, Local::null().bits(), Local::int32(7).bits()]);
+    for &v in &values {
+        for (form, a, b) in [
+            (ready::exec as leaf::LeafFn, v, s),
+            (ready::test, v, s),
+            (ready::match_, s, v),
+            (ready::search, s, v),
+        ] {
+            assert_eq!(form(cx.inner(), a, b, undefined), leaf::DECLINE);
+            assert!(!iso.rt.regexp_programs.take_declined());
+        }
+    }
+    core::hint::black_box((&values, &s));
+}
+
+#[test]
+fn the_copy_of_a_rope_is_work_for_the_next_poll() {
+    with_cx(false, |cx, _| {
+        let r = ready_regexp(cx).value().bits();
+        let undefined = Local::undefined().bits();
+        let part = cx.new_string(&"a".repeat(500)).unwrap();
+        let rope = cx.string_concat(part, part).unwrap().value().bits();
+        for (units, name) in [(1000 >> 6, "a rope"), (0, "the same rope, flat now")] {
+            let before = cx.inner().budget;
+            let answer = ready::exec(cx.inner(), r, rope, undefined);
+            assert_eq!(answer, Local::null().bits(), "{name}");
+            assert_eq!(before - cx.inner().budget, units, "{name}");
+        }
+        core::hint::black_box((&r, &rope, &part));
+    });
 }
