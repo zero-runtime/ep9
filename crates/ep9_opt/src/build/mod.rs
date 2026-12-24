@@ -14,13 +14,13 @@
 //! | File | Opcodes | Typed when |
 //! |---|---|---|
 //! | `num.rs` | arithmetic, bit operations, `Inc`, `Dec`, `Negate`, `ToNumber`, `ToNumeric` | the BinaryOp bits are in int32 and number, or the inputs are numbers for certain |
-//! | `cmp.rs` | compares, `TestNull` and its family, `ToBoolean`, the `JumpIf` opcodes, `LogicalNot` | the CompareOp bits, or the type of the input |
+//! | `cmp.rs` | compares, `TestNull` and its family, `ToBoolean`, the `JumpIf` opcodes, `LogicalNot` | the CompareOp bits, or the type of the input; a test of a value for `true` needs neither |
 //! | `elem.rs` | `GetKeyedProperty`, `SetKeyedProperty` | index keys, an Array, kinds with a fast form, no miss seen |
 //! | `field.rs` | `GetNamedProperty` and its `Star` form | the `length` of an array; with no live ids: 1 shape, a field |
 //! | `prop.rs` | the named loads, `SetNamedProperty`, `DefineNamedOwnProperty` | with live ids: at most 4 shapes; a field, a prototype field, a missing property, an added field, the `length` of a string |
 //! | `global.rs` | `LdaGlobal`, its form for `typeof`, `StaGlobal` | with live ids: 1 binding |
 //! | `ctx.rs` | the context slot loads, `ThrowReferenceErrorIfHole` | depth at most 2 |
-//! | `call.rs` | the calls of `call_any`, the leaves | with live ids: 1 callee, a function of `Math` or a small one |
+//! | `call.rs` | the calls of `call_any`, the leaves | with live ids: 1 callee, a function of `Math`, `parseInt` or a small one; a method of objects with up to 4 shapes whose functions are all small |
 //! | `step.rs` | all others, and every instruction with no typed form | - |
 //!
 //! | File | Holds |
@@ -103,6 +103,10 @@ pub struct Builder<'a> {
     after: Vec<leaf::After>,
     /// The bodies so far (rule T10 of `leaf.rs`).
     work: leaf::Work,
+    /// The stores of a body that are in no block yet (rule T2 of `leaf.rs`).
+    late: Vec<NodeId>,
+    /// The loads of fields that had int32 values only (rule L9 of `prop.rs`), sorted.
+    ints: Vec<NodeId>,
 }
 
 /// What a family file did with an instruction.
@@ -293,6 +297,16 @@ impl<'a> Builder<'a> {
         Ok(state)
     }
 
+    /// The current context. That of a body is the one of its function (rule T4 of `leaf.rs`); `None` if no
+    /// row names the function.
+    pub fn context(&mut self) -> Option<NodeId> {
+        let op = match &self.body {
+            Some(body) => Op::ContextOf(body.callee?),
+            None => Op::FrameWord(FrameWord::Context),
+        };
+        Some(self.op(op, &[]))
+    }
+
     // ---- registers ----
 
     /// The accumulator.
@@ -323,6 +337,7 @@ impl<'a> Builder<'a> {
         if let Some(n) = self.memo.find(&self.g, op, ins) {
             return n;
         }
+        self.see(op, ins.first().copied());
         let bc = self.bc();
         let n = self.g.push(self.block, bc, op, ins);
         // Rule R4 of `memo.rs`.
@@ -338,6 +353,7 @@ impl<'a> Builder<'a> {
         if let Some(n) = self.memo.find(&self.g, op, ins) {
             return Ok(n);
         }
+        self.see(op, ins.first().copied());
         let state = self.state()?;
         let bc = self.bc();
         let n = self.g.push_guard(self.block, bc, op, ins, state, guard);
@@ -530,11 +546,24 @@ impl Builder<'_> {
             return Ok(());
         }
         match x.fallback {
-            Fallback::Call | Fallback::Leave => call::build(self),
-            _ if self.body.is_some() => Err(Refusal::Bytecode(self.bc())),
+            Fallback::Call => call::build(self),
+            _ if self.body.is_some() => return self.end_of_path(),
+            Fallback::Leave => call::build(self),
             _ => step::build(self),
         }
         .map(|_| ())
+    }
+
+    /// Rule T11 of `leaf.rs`: the path of a body ends with an exit at a `throw`. Any other instruction with
+    /// no typed form is in no body.
+    fn end_of_path(&mut self) -> Result<(), Refusal> {
+        let throw = self.cfg.insns[self.at].opcode == Opcode::Throw;
+        let guard = self.no_fact().filter(|_| throw);
+        let guard = guard.ok_or(Refusal::Bytecode(self.bc()))?;
+        let (block, bc, state) = (self.block, self.bc(), self.state()?);
+        self.g.push_guard(block, bc, Op::Exit, &[], state, guard);
+        self.ended = true;
+        Ok(())
     }
 
     /// The constants and the moves.
@@ -571,7 +600,10 @@ impl Builder<'_> {
             }
             O::LdaCurrentFunction => self.op(Op::FrameWord(FrameWord::Callee), &[]),
             O::LdaNewTarget => self.op(Op::FrameWord(FrameWord::NewTarget), &[]),
-            O::LdaCurrentContext => self.op(Op::FrameWord(FrameWord::Context), &[]),
+            O::LdaCurrentContext => match self.context() {
+                Some(v) => v,
+                None => return Ok(Done::Generic),
+            },
             O::Ldar => self.reg(insn.register(0))?,
             O::Star => {
                 let v = self.acc()?;
@@ -611,6 +643,7 @@ impl Builder<'_> {
                         block: self.block,
                         value: v,
                         memo: self.memo.clone(),
+                        late: core::mem::take(&mut self.late),
                     });
                     return Ok(Done::Typed);
                 }

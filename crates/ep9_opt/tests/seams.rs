@@ -565,6 +565,42 @@ fn properties() -> Graph {
     m.g
 }
 
+/// The nodes of a call that has the body of its callee: which function it is, the receiver, a test of any
+/// Value, the context of a function, and a path that always leaves.
+fn callees() -> Graph {
+    let mut m = Make::new(3, 0);
+    let p = [0, 1, 2].map(|i| m.op(Op::Param(a(i)), &[]));
+    let f = m.state(None, &[(a(0), p[0]), (a(1), p[1]), (a(2), p[2])]);
+    let o = m.guard(Op::CheckObject, &[p[1]], f);
+    let second = m.op(Op::Is(0), &[p[2]]);
+    let first = m.op(Op::Is(1), &[p[0]]);
+    let (yes, no) = (m.g.add_block(0), m.g.add_block(0));
+    m.branch(first, yes, no);
+    m.b = yes;
+    let c = m.op(Op::ContextOf(1), &[]);
+    let v = m.guard(Op::LoadContextSlot { depth: 0, index: 1 }, &[c], f);
+    let t = m.op(Op::Truthy, &[v]);
+    let same = m.op(Op::RefEqual, &[v, o]);
+    let (more, last) = (m.g.add_block(0), m.g.add_block(0));
+    m.branch(t, more, last);
+    m.b = more;
+    let same = m.op(Op::BoxBool, &[same]);
+    m.op(Op::Return, &[same]);
+    m.b = last;
+    let u = m.op(Op::Truthy, &[p[2]]);
+    let u = m.op(Op::BoxBool, &[u]);
+    m.op(Op::Return, &[u]);
+    m.b = no;
+    let (a, b) = (m.g.add_block(0), m.g.add_block(0));
+    m.branch(second, a, b);
+    m.b = a;
+    m.op(Op::Return, &[o]);
+    m.b = b;
+    m.guard(Op::Exit, &[], f);
+    m.g.settle();
+    m.g
+}
+
 fn store(at: FieldAt, barrier: bool) -> Op {
     Op::StoreField { at, barrier }
 }
@@ -595,6 +631,7 @@ fn whole_functions() {
             ("sum loop", sum_loop()),
             ("safepoints", safepoints()),
             ("properties", properties()),
+            ("callees", callees()),
         ] {
             let p = compiled(&g, arch);
             let _ = writeln!(out, "## {what}: {} exits, {} slots", p.exits, p.spills);

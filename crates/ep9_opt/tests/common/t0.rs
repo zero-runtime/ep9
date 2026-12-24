@@ -18,10 +18,11 @@
 use std::collections::BTreeMap;
 
 use ep9_bytecode::{
-    Constant, FeedbackSlotKind, Function, FunctionFlags, FunctionKind, Oddball, Opcode, Register,
-    UnitString, VerifiedUnit, decode_at,
+    Constant, FeedbackSlotKind, Function, FunctionFlags, FunctionKind, Instructions, Oddball,
+    Opcode, Register, UnitString, VerifiedUnit, decode_at,
 };
 use ep9_facts::*;
+use ep9_opt::effects::for_each_read;
 use ep9_opt::ir::eval::{
     Args, ArrayInfo, End, Host, Options, POISON, Slots, Stored, T0 as Did, run,
 };
@@ -30,6 +31,15 @@ use ep9_opt::request::{LiveIds, MathFn};
 
 use super::object::{Hold, How, Live, Object, Shape, Site, Tables};
 use super::{LAYOUT, V, no_facts};
+
+/// True if an instruction of `f` reads the receiver.
+fn reads_receiver(f: &Function) -> bool {
+    let mut reads = false;
+    for insn in Instructions::new(&f.bytecode) {
+        for_each_read(&insn.expect("verified"), |r| reads |= r.is_receiver());
+    }
+    reads
+}
 
 /// The native functions, by the name of their global.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,8 +77,11 @@ pub enum Native {
     Redefine,
     /// `retune()`: `Math.floor` is `Math.ceil`, and `Math.max` is `id`.
     Retune,
+    /// `relink()`: each method of the script on the first prototype is the next one. No shape changes.
+    Relink,
     /// A function of `Math`.
     Math(MathFn),
+    ParseInt,
 }
 
 const NATIVES: [(&str, Native); 13] = [
@@ -116,10 +129,26 @@ pub enum Cell {
     Function(u32),
     /// The getter and the setter of an accessor. It never changes.
     Pair([u64; 2]),
+    /// A symbol. The small T0 has a test of it and no other operation.
+    Symbol,
+    /// A BigInt with this number of digits, for a test too: `0n` has none.
+    Big(u32),
+}
+
+impl Cell {
+    /// True for an object: what is no string, no symbol and no BigInt.
+    fn is_object(&self) -> bool {
+        !matches!(self, Cell::Text(_) | Cell::Symbol | Cell::Big(_))
+    }
 }
 
 /// The names of the functions of the world that came later: they have the last cells.
-const MORE: [(&str, Native); 2] = [("redefine", Native::Redefine), ("retune", Native::Retune)];
+const MORE: [(&str, Native); 4] = [
+    ("redefine", Native::Redefine),
+    ("retune", Native::Retune),
+    ("relink", Native::Relink),
+    ("parseInt", Native::ParseInt),
+];
 /// The most calls in each other.
 const DEEP: u32 = 30;
 
@@ -176,8 +205,9 @@ pub struct T0<'a> {
     seen: BTreeMap<u32, Seen>,
     /// The shapes, the validity cells and the rows of the property sites.
     pub tables: Tables,
-    /// The first prototype, whose prototype is the second one; the global object; the record.
-    pub protos: [u64; 2],
+    /// The first prototype, whose prototype is the second one, and the third one, which only a script with a
+    /// function `top_..` has; the global object; the record.
+    pub protos: [u64; 3],
     pub global: u64,
     pub record: u64,
     /// The calls of `id` and of the accessors.
@@ -187,6 +217,8 @@ pub struct T0<'a> {
     steps: u32,
     /// Instructions that the graph ran in T0.
     pub table_calls: u32,
+    /// The guards that failed in [`T0::graph`].
+    pub exits: u32,
 }
 
 /// The most instructions of a run.
@@ -211,13 +243,14 @@ impl<'a> T0<'a> {
             context: 0,
             seen: BTreeMap::new(),
             tables: Tables::default(),
-            protos: [0; 2],
+            protos: [0; 3],
             global: 0,
             record: 0,
             log: Vec::new(),
             thrown: None,
             steps: 0,
             table_calls: 0,
+            exits: 0,
         };
         for (_, n) in NATIVES {
             t.add(Cell::Native(n));
@@ -247,7 +280,7 @@ impl<'a> T0<'a> {
         ));
         let near = [("k", V.int32(5)), ("m", id), ("p", V.int32(9))];
         let near = t.add(own(far, &near));
-        t.protos = [near, far];
+        t.protos = [near, far, 0];
         let mut fields: Vec<(&str, u64)> = vec![("gx", V.int32(3)), ("gy", V.number(1.5))];
         let native = |n: &(&'static str, Native)| (n.0, T0::native(n.0).expect("a function"));
         fields.extend(NATIVES.iter().map(native));
@@ -275,12 +308,25 @@ impl<'a> T0<'a> {
         }
         let mut pairs: BTreeMap<String, [u64; 2]> = BTreeMap::new();
         for (i, f) in self.unit.unit().functions.iter().enumerate() {
-            let (Some(name), Some(0)) = (f.name, f.parent.map(|p| p.0)) else {
+            let (Some(name), Some(parent)) = (f.name, f.parent) else {
                 continue;
             };
             let name = words(self.unit.unit().string(name));
+            // A function in another one has the first context here, so its variable k is the slot k of it.
+            if parent.0 != 0 && !name.starts_with("in_") {
+                continue;
+            }
             let v = self.add(Cell::Function(i as u32));
             self.append(global, &name, v);
+            // Only a script with a method for it has the third prototype.
+            if name.starts_with("top_") && self.protos[2] == 0 {
+                self.protos[2] = self.add(own(V.null, &[]));
+            }
+            for (proto, start) in self.protos.into_iter().zip(["any_", "far_", "top_"]) {
+                if let Some(x) = name.strip_prefix(start) {
+                    self.append(proto, x, v);
+                }
+            }
             for (k, start) in ["get_", "set_"].into_iter().enumerate() {
                 if let Some(x) = name.strip_prefix(start) {
                     pairs.entry(x.to_string()).or_insert([V.undefined; 2])[k] = v;
@@ -378,6 +424,22 @@ impl<'a> T0<'a> {
         self.heap.get_mut(((v - 0x1010) / 16) as usize)
     }
 
+    /// `v` as text in an object or an array, which can have itself in it: a cell of these two kinds is its
+    /// number among those of its kind, because a repeated instruction can make one more string.
+    fn show_in(&self, v: u64) -> String {
+        let count = |kind: fn(&Cell) -> bool| {
+            let before = &self.heap[..((v - 0x1010) / 16) as usize];
+            before.iter().filter(|c| kind(c)).count()
+        };
+        match self.cell(v) {
+            Some(Cell::Object(_)) => format!("object {}", count(|c| matches!(c, Cell::Object(_)))),
+            Some(Cell::Array { .. }) => {
+                format!("array {}", count(|c| matches!(c, Cell::Array { .. })))
+            }
+            _ => self.show(v),
+        }
+    }
+
     /// `v` with what it holds, as text: two runs with equal texts have the same result.
     pub fn show(&self, v: u64) -> String {
         if let Some(d) = V.as_number(v) {
@@ -402,6 +464,8 @@ impl<'a> T0<'a> {
             Some(Cell::Text(s)) => format!("{s:?}"),
             Some(Cell::Native(n)) => format!("{n:?}"),
             Some(Cell::Function(i)) => format!("function {i}"),
+            Some(Cell::Symbol) => "symbol".to_string(),
+            Some(Cell::Big(digits)) => format!("a BigInt of {digits} digits"),
             Some(Cell::Pair(p)) => format!("pair {}, {}", self.show(p[0]), self.show(p[1])),
             Some(Cell::Context { slots, .. }) => {
                 format!(
@@ -425,15 +489,7 @@ impl<'a> T0<'a> {
                     } else {
                         format!(" ({:?})", k.how)
                     };
-                    let v = match self.object_at(v) {
-                        // Its number among the objects: a repeated instruction can make one more string.
-                        Some(_) => {
-                            let before = &self.heap[..((v - 0x1010) / 16) as usize];
-                            let objects = before.iter().filter(|c| matches!(c, Cell::Object(_)));
-                            format!("object {}", objects.count())
-                        }
-                        None => self.show(v),
-                    };
+                    let v = self.show_in(v);
                     f.push(format!("{}{how}: {v}", k.name));
                 }
                 format!("{{{}}}", f.join(", "))
@@ -441,7 +497,7 @@ impl<'a> T0<'a> {
             Some(Cell::Array { kind, items, .. }) => {
                 let i: Vec<_> = items
                     .iter()
-                    .map(|v| v.map_or("-".to_string(), |v| self.show(v)))
+                    .map(|v| v.map_or("-".to_string(), |v| self.show_in(v)))
                     .collect();
                 format!("{kind:?}[{}]", i.join(", "))
             }
@@ -522,6 +578,7 @@ impl<'a> T0<'a> {
                 let i = MathFn::ALL.iter().position(|x| x.1 == f)?;
                 Some(FunctionRef::Builtin(0x800 + i as u16))
             }
+            Cell::Native(Native::ParseInt) => Some(FunctionRef::Builtin(2)),
             Cell::Native(_) => Some(FunctionRef::Builtin(1)),
             Cell::Function(function) => Some(FunctionRef::Js {
                 unit: [0; 32],
@@ -565,6 +622,7 @@ impl<'a> T0<'a> {
             }
             End::Leave { bc, acc, mut frame } => self.go_on(bc, acc.unwrap_or(POISON), &mut frame),
             End::Exit { bc, regs, acc, .. } => {
+                self.exits += 1;
                 // A register that is not in the state is dead: T0 must not read it.
                 let mut frame = Slots {
                     receiver: POISON,
@@ -613,7 +671,15 @@ impl<'a> T0<'a> {
         }
         let nullish = this == V.undefined || this == V.null;
         let sloppy = !f.flags.contains(FunctionFlags::STRICT);
-        let receiver = if sloppy && nullish { self.global } else { this };
+        let receiver = if sloppy && nullish {
+            self.global
+        } else if sloppy && self.is_object(this) != Some(true) && reads_receiver(f) {
+            // Each call makes its own object of a primitive. No one can see it if the function does not
+            // read it, and a graph does not make it.
+            self.object(self.protos[0], &[("wrapped", this)])
+        } else {
+            this
+        };
         let old = (self.f, self.base, self.context, self.depth);
         let args = std::mem::replace(&mut self.args, args.to_vec());
         (self.f, self.base, self.context) = (f, base(self.function, i), self.outer);
@@ -718,6 +784,7 @@ impl<'a> T0<'a> {
         match (V.as_number(v), self.cell(v)) {
             (Some(d), _) => d != 0.0 && !d.is_nan(),
             (_, Some(Cell::Text(s))) => !s.is_empty(),
+            (_, Some(&Cell::Big(digits))) => digits != 0,
             (_, Some(_)) => true,
             _ => v == V.true_,
         }
@@ -739,7 +806,7 @@ impl<'a> T0<'a> {
         if nullish(a) || nullish(b) {
             return nullish(a) && nullish(b);
         }
-        let object = |v| matches!(self.cell(v), Some(c) if !matches!(c, Cell::Text(_)));
+        let object = |v| self.cell(v).is_some_and(Cell::is_object);
         let text = |v| matches!(self.cell(v), Some(Cell::Text(_)));
         if object(a) || object(b) || (text(a) && text(b)) {
             return self.strict_equal(a, b);
@@ -811,7 +878,8 @@ impl<'a> T0<'a> {
                 match self.cell(v) {
                     None => CompareHint::NULLISH,
                     Some(Cell::Text(_)) => CompareHint::STRING,
-                    Some(_) => CompareHint::RECEIVER,
+                    Some(c) if c.is_object() => CompareHint::RECEIVER,
+                    Some(_) => CompareHint::OTHER,
                 }
             }
         };
@@ -840,7 +908,7 @@ impl<'a> T0<'a> {
             None if object == V.undefined || object == V.null => {
                 return Err(self.error("no properties"));
             }
-            _ => return Ok(V.undefined),
+            _ => return Ok(self.method(name)),
         };
         // A string has no shape that a fact names.
         let id = self.shape_id(object).unwrap_or(0);
@@ -970,8 +1038,15 @@ impl<'a> T0<'a> {
             (Some(Cell::Array { items, .. }), _) if self.to_text(key) == "length" => {
                 V.int32(items.len() as i32)
             }
-            _ => V.undefined,
+            _ => self.method(&self.to_text(key)),
         })
+    }
+
+    /// The function `any_<name>` of the script is a method of every value. No site knows it for a value that
+    /// is no plain object.
+    fn method(&self, name: &str) -> u64 {
+        let method = self.function(&format!("any_{name}"));
+        method.unwrap_or(V.undefined)
     }
 
     fn set_keyed(&mut self, slot: u32, object: u64, key: u64, value: u64) -> Result<(), u64> {
@@ -1025,6 +1100,10 @@ impl<'a> T0<'a> {
                 let args: Vec<f64> = args.iter().map(|&v| self.to_number(v)).collect();
                 Ok(V.number(math(f, &args)))
             }
+            Native::ParseInt => {
+                let base = args.get(1).map_or(0.0, |&v| self.to_number(v)) as u32;
+                Ok(V.number(parse_int(&self.to_text(first), base)))
+            }
             Native::Redefine => {
                 let near = self.protos[0];
                 let id = T0::native("id").expect("id");
@@ -1034,6 +1113,17 @@ impl<'a> T0<'a> {
                         let new = self.add(Cell::Pair([id, id]));
                         self.put(near, i, new);
                     }
+                }
+                Ok(V.undefined)
+            }
+            Native::Relink => {
+                let near = self.protos[0];
+                let values = self.object_at(near).expect("an object").values.clone();
+                let method = |v: &u64| matches!(self.cell(*v), Some(Cell::Function(_)));
+                let mut at: Vec<usize> = (0..values.len()).collect();
+                at.retain(|&i| method(&values[i]));
+                for (k, &i) in at.iter().enumerate() {
+                    self.put(near, i, values[at[(k + 1) % at.len()]]);
                 }
                 Ok(V.undefined)
             }
@@ -1217,6 +1307,8 @@ impl<'a> T0<'a> {
                 let s = match self.cell(acc) {
                     Some(Cell::Text(_)) => "string",
                     Some(Cell::Native(_) | Cell::Function(_)) => "function",
+                    Some(Cell::Symbol) => "symbol",
+                    Some(Cell::Big(_)) => "bigint",
                     Some(_) => "object",
                     None if V.is_number(acc) => "number",
                     None if acc == V.undefined => "undefined",
@@ -1652,9 +1744,20 @@ impl Host for T0<'_> {
         }
     }
 
+    fn is_object(&mut self, v: u64) -> Option<bool> {
+        self.cell(v).map(Cell::is_object)
+    }
+
     fn string_length(&mut self, v: u64) -> Option<Option<i32>> {
         Some(match self.cell(v) {
             Some(Cell::Text(s)) => Some(s.len() as i32),
+            _ => None,
+        })
+    }
+
+    fn bigint_length(&mut self, v: u64) -> Option<Option<u32>> {
+        Some(match self.cell(v) {
+            Some(&Cell::Big(digits)) => Some(digits),
             _ => None,
         })
     }
@@ -1739,6 +1842,10 @@ impl Host for T0<'_> {
         (word == FrameWord::Context).then_some(self.context)
     }
 
+    fn context_of(&mut self, v: u64) -> Option<u64> {
+        matches!(self.cell(v), Some(Cell::Function(_))).then_some(self.outer)
+    }
+
     fn unit_const(&mut self, i: u32) -> Option<u64> {
         Some(self.constant(i))
     }
@@ -1791,4 +1898,22 @@ pub fn remainder(a: f64, b: f64) -> f64 {
         x -= t;
     }
     if a.is_sign_negative() { -x } else { x }
+}
+
+/// `parseInt` for the bases 2 to 36.
+fn parse_int(text: &str, base: u32) -> f64 {
+    let text = text.trim();
+    let (sign, text) = match text.strip_prefix('-') {
+        Some(rest) => (-1.0, rest),
+        None => (1.0, text),
+    };
+    let base = if base == 0 { 10 } else { base };
+    if !(2..=36).contains(&base) {
+        return f64::NAN;
+    }
+    let digits = text.chars().map_while(|c| c.to_digit(base));
+    let value = digits.fold(None, |v: Option<f64>, d| {
+        Some(v.unwrap_or(0.0) * f64::from(base) + f64::from(d))
+    });
+    value.map_or(f64::NAN, |v| sign * v)
 }

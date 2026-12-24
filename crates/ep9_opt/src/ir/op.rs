@@ -4,16 +4,17 @@
 //!  family      ops                                                          leaves  memory
 //!  values      Param Const ConstInt32 ConstFloat64 UnitConst Phi            -       -
 //!              SlotLoad FrameWord Realm                                     -       reads the frame
+//!              ContextOf                                                    -       -
 //!  checks      CheckInt32 CheckNumber CheckBool CheckNotHole                guard   -
 //!              TruncateInt32 TruncateFloat64                                guard   -
 //!              CheckShape CheckArray CheckShapes CheckValid                 guard   reads
-//!              CheckString CheckTag CheckIs Float64ToInt32                  guard   -
+//!              CheckString CheckObject CheckTag CheckIs Float64ToInt32      guard   -
 //!  int32       Int32(And Or Xor Shl Sar Min Max Imul) Clz32                 -       -
 //!              Int32(Add Sub Mul Div Mod Shr)                               guard   -
 //!  double      Float64(Add Sub Mul Div Min Max) Float64Neg Int32ToFloat64   -       -
 //!              Float64Fn(Sqrt Abs Floor Ceil Trunc Round Fround Sign)       -       -
 //!  compare     CompareInt32 CompareFloat64 IsTrue IsFalse IsNullish         -       -
-//!              RefEqual BoolNot Float64ToBool
+//!              RefEqual BoolNot Float64ToBool Is Truthy
 //!  box         BoxInt32 BoxFloat64 BoxBool                                  -       -
 //!  memory      LoadField LoadSlotsField ArrayLength DoubleElements          -       reads
 //!              LoadElement LoadContextSlot LoadCases                        guard   reads
@@ -22,7 +23,8 @@
 //!              StringLength                                                 -       -
 //!  safepoints  Step StepBranch CallAny                                      T0      writes all
 //!              Poll                                                         T0      -
-//!  control     Jump Branch Return LeaveT0
+//!  control     Jump Branch Return LeaveT0                                -       -
+//!              Exit                                                         guard   -
 //! ```
 //!
 //! | Rule | Text |
@@ -679,6 +681,9 @@ pub enum Op {
     FrameWord(FrameWord),
     /// A cell of the current realm.
     Realm(RealmCell),
+    /// The context that the function of this index of
+    /// [`LiveIds::holders`](crate::request::LiveIds::holders) was made in. A function keeps it.
+    ContextOf(u32),
 
     // ---- checks ----
     /// The Value is an int32. A double Value leaves, also 5.0.
@@ -733,6 +738,8 @@ pub enum Op {
     /// The int32 that is this double. Leaves on a fraction, on -0, on a NaN and on a number that is no
     /// int32.
     Float64ToInt32,
+    /// The Value is an object: also an array or a function. What it is never changes.
+    CheckObject,
 
     // ---- int32 ----
     /// An int32 operation.
@@ -767,6 +774,11 @@ pub enum Op {
     BoolNot,
     /// ToBoolean of a double: false for 0, -0 and NaN.
     Float64ToBool,
+    /// The Value is the live cell of this index of [`LiveIds::holders`](crate::request::LiveIds::holders).
+    Is(u32),
+    /// ToBoolean of a Value of any type: it never leaves. What it reads of a cell never changes: the length of
+    /// a string and of a BigInt.
+    Truthy,
 
     // ---- box ----
     /// The Value of an int32.
@@ -890,6 +902,9 @@ pub enum Op {
     /// T0 goes on at the instruction of the node, in this frame. The input is the accumulator, if it
     /// is live there.
     LeaveT0,
+    /// A guard that always fails: no path goes on here. It ends a block of a body at a `throw` (rule T11 of
+    /// `build/leaf.rs`).
+    Exit,
 }
 
 /// What an op takes as one input.
@@ -915,10 +930,12 @@ impl Op {
             | Op::SlotLoad(_)
             | Op::FrameWord(_)
             | Op::Realm(_)
+            | Op::ContextOf(_)
             | Op::CheckValid { .. }
             | Op::CallAny
             | Op::Poll { .. }
-            | Op::Jump => (0, 0),
+            | Op::Jump
+            | Op::Exit => (0, 0),
             Op::Phi => (0, usize::MAX),
             Op::CheckInt32
             | Op::CheckNumber
@@ -930,6 +947,7 @@ impl Op {
             | Op::CheckArray { .. }
             | Op::CheckShapes(_)
             | Op::CheckString
+            | Op::CheckObject
             | Op::CheckTag(_)
             | Op::CheckIs(_)
             | Op::Float64ToInt32
@@ -940,6 +958,8 @@ impl Op {
             | Op::IsTrue
             | Op::IsFalse
             | Op::IsNullish
+            | Op::Is(_)
+            | Op::Truthy
             | Op::BoolNot
             | Op::Float64ToBool
             | Op::BoxInt32
@@ -1013,12 +1033,14 @@ impl Op {
             | Op::SlotLoad(_)
             | Op::FrameWord(_)
             | Op::Realm(_)
+            | Op::ContextOf(_)
             | Op::CheckNotHole
             | Op::CheckShape { .. }
             | Op::CheckArray { .. }
             | Op::CheckShapes(_)
             | Op::CheckValid { .. }
             | Op::CheckString
+            | Op::CheckObject
             | Op::CheckTag(_)
             | Op::CheckIs(_)
             | Op::LoadCases(_)
@@ -1053,6 +1075,8 @@ impl Op {
             | Op::IsTrue
             | Op::IsFalse
             | Op::IsNullish
+            | Op::Is(_)
+            | Op::Truthy
             | Op::RefEqual
             | Op::BoolNot
             | Op::Float64ToBool => Repr::Bool,
@@ -1065,7 +1089,8 @@ impl Op {
             | Op::Jump
             | Op::Branch
             | Op::Return
-            | Op::LeaveT0 => Repr::None,
+            | Op::LeaveT0
+            | Op::Exit => Repr::None,
         }
     }
 
@@ -1086,7 +1111,7 @@ impl Op {
             | Op::Step { .. } => Ty::TOP,
             Op::FrameWord(FrameWord::Callee) => Ty::FUNCTION,
             Op::FrameWord(FrameWord::NewTarget) => Ty::RECEIVER.union(Ty::UNDEFINED),
-            Op::FrameWord(FrameWord::Context) => Ty::OTHER,
+            Op::FrameWord(FrameWord::Context) | Op::ContextOf(_) => Ty::OTHER,
             Op::Realm(_) => Ty::RECEIVER,
             Op::ConstInt32(_)
             | Op::CheckInt32
@@ -1111,6 +1136,8 @@ impl Op {
             | Op::IsTrue
             | Op::IsFalse
             | Op::IsNullish
+            | Op::Is(_)
+            | Op::Truthy
             | Op::RefEqual
             | Op::BoolNot
             | Op::Float64ToBool
@@ -1125,6 +1152,7 @@ impl Op {
                 }
             }
             Op::CheckString => first.intersect(Ty::STRING),
+            Op::CheckObject => first.intersect(Ty::RECEIVER),
             Op::CheckTag(true) => first.intersect(Ty::NUMBER),
             Op::CheckTag(false) => first.without(Ty::NUMBER),
             Op::CheckIs(_) => first.intersect(Ty::CELL),
@@ -1147,7 +1175,8 @@ impl Op {
             | Op::Jump
             | Op::Branch
             | Op::Return
-            | Op::LeaveT0 => Ty::NONE,
+            | Op::LeaveT0
+            | Op::Exit => Ty::NONE,
         }
     }
 
@@ -1160,6 +1189,7 @@ impl Op {
             | Op::UnitConst(_)
             | Op::FrameWord(_)
             | Op::Realm(_)
+            | Op::ContextOf(_)
             | Op::StringLength
             | Op::TruncateInt32
             | Op::TruncateFloat64
@@ -1173,6 +1203,8 @@ impl Op {
             | Op::IsTrue
             | Op::IsFalse
             | Op::IsNullish
+            | Op::Is(_)
+            | Op::Truthy
             | Op::RefEqual
             | Op::BoolNot
             | Op::Float64ToBool => true,
@@ -1196,6 +1228,7 @@ impl Op {
             | Op::CheckShapes(_)
             | Op::CheckValid { .. }
             | Op::CheckString
+            | Op::CheckObject
             | Op::CheckTag(_)
             | Op::CheckIs(_)
             | Op::Float64ToInt32
@@ -1203,7 +1236,8 @@ impl Op {
             | Op::StoreElement { .. }
             | Op::LoadContextSlot { .. }
             | Op::LoadCases(_)
-            | Op::StoreCases { .. } => true,
+            | Op::StoreCases { .. }
+            | Op::Exit => true,
             Op::Int32(o) => !o.proven(),
             _ => false,
         }
@@ -1235,7 +1269,7 @@ impl Op {
     /// The number of successors of a terminator; `None` for any other op.
     pub const fn successors(&self) -> Option<usize> {
         match self {
-            Op::Return | Op::LeaveT0 => Some(0),
+            Op::Return | Op::LeaveT0 | Op::Exit => Some(0),
             Op::Jump => Some(1),
             Op::Branch | Op::StepBranch { .. } => Some(2),
             _ => None,
@@ -1312,6 +1346,7 @@ impl Op {
                 | Op::CheckArray { .. }
                 | Op::CheckShapes(_)
                 | Op::CheckString
+                | Op::CheckObject
                 | Op::CheckTag(_)
                 | Op::CheckIs(_)
                 | Op::Float64ToInt32
@@ -1334,6 +1369,7 @@ impl Op {
             Op::SlotLoad(_) => "SlotLoad",
             Op::FrameWord(_) => "FrameWord",
             Op::Realm(_) => "Realm",
+            Op::ContextOf(_) => "ContextOf",
             Op::CheckInt32 => "CheckInt32",
             Op::CheckNumber => "CheckNumber",
             Op::CheckBool => "CheckBool",
@@ -1345,6 +1381,7 @@ impl Op {
             Op::CheckShapes(_) => "CheckShapes",
             Op::CheckValid { .. } => "CheckValid",
             Op::CheckString => "CheckString",
+            Op::CheckObject => "CheckObject",
             Op::CheckTag(true) => "CheckIsNumber",
             Op::CheckTag(false) => "CheckNoNumber",
             Op::CheckIs(_) => "CheckIs",
@@ -1360,6 +1397,8 @@ impl Op {
             Op::IsTrue => "IsTrue",
             Op::IsFalse => "IsFalse",
             Op::IsNullish => "IsNullish",
+            Op::Is(_) => "Is",
+            Op::Truthy => "Truthy",
             Op::RefEqual => "RefEqual",
             Op::BoolNot => "BoolNot",
             Op::Float64ToBool => "Float64ToBool",
@@ -1386,6 +1425,7 @@ impl Op {
             Op::Branch => "Branch",
             Op::Return => "Return",
             Op::LeaveT0 => "LeaveT0",
+            Op::Exit => "Exit",
         }
     }
 
@@ -1443,7 +1483,7 @@ impl fmt::Display for OpText {
             Op::Int32(o) => write!(f, "{name}{}", o.name()),
             Op::Float64(o) => write!(f, "{name}{}", o.name()),
             Op::Float64Fn(o) => write!(f, "{name}{}", o.name()),
-            Op::CheckIs(i) => write!(f, "{name}(h{i})"),
+            Op::CheckIs(i) | Op::Is(i) | Op::ContextOf(i) => write!(f, "{name}(h{i})"),
             Op::CompareInt32(c) | Op::CompareFloat64(c) => write!(f, "{name}{}", c.name()),
             Op::LoadField { offset } | Op::LoadSlotsField { offset } => {
                 write!(f, "{name}(+{offset})")

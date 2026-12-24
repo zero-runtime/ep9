@@ -7,7 +7,8 @@ use std::collections::BTreeSet;
 
 use common::LAYOUT;
 use common::check::{A, A::*, Trained, trained_live};
-use common::leaves::{ACCESSORS, LEAVES, LOOPS, MATH, Row};
+use common::leaves::{ACCESSORS, LEAVES, LOOPS, MATH, METHODS, Row};
+use common::t0::Out;
 use ep9_opt::build::leaf::{MOST, MOST_IN_ALL, TRIES};
 use ep9_opt::ir::{Graph, Op};
 use ep9_opt::request::{Callee, CompileRequest, Inlinee, LiveAccess, LiveIds};
@@ -64,19 +65,43 @@ fn small_functions() {
 }
 
 #[test]
+fn methods() {
+    all(METHODS);
+}
+
+#[test]
 fn getters_and_setters() {
     all(ACCESSORS);
 }
 
-/// The loops of `LOOPS`: their calls are gone, but for a method that reads `this` (rule T5) and a leaf in a
-/// leaf (rule T8).
+/// Rules B4, B8, L8 and T11: the graph does not leave for what T0 did in the training, but for a run that ends
+/// with an error. An exit in each run costs the function its code.
+#[test]
+fn no_exit_in_the_runs_of_the_training() {
+    let mut wrong = Vec::new();
+    for (src, train, ..) in [MATH, LEAVES, METHODS, ACCESSORS].into_iter().flatten() {
+        trained_live(src, 1, train, |t| {
+            for args in *train {
+                if let Out::Throw(_) = t.right(args).end.0 {
+                    continue;
+                }
+                let exits = t.exits(args);
+                if exits > 0 {
+                    wrong.push(format!("{src} {args:?}: {exits}\n{}", t.graph().0));
+                }
+            }
+        });
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The loops of `LOOPS`: their calls are gone.
 #[test]
 fn loops_with_calls() {
     for (name, src, train) in LOOPS {
         trained_live(src, 1, train, |t| {
             let (g, _) = t.graph();
-            let want = usize::from(matches!(*name, "methods" | "strengths"));
-            assert_eq!(left(&g), want, "{name}\n{g}");
+            assert_eq!(left(&g), 0, "{name}\n{g}");
             t.sample(train, 5);
         });
     }
@@ -135,6 +160,85 @@ fn many_calls_of_no_leaf() {
             t.sample(train, 61);
         });
     }
+}
+
+/// Rule T10: the bodies in a body that is no leaf count as lost too.
+#[test]
+fn many_calls_of_no_leaf_with_a_leaf_in_it() {
+    let steps = "s = s ^ 1; ".repeat(6);
+    for (count, want) in [(5, true), (20, false)] {
+        let calls: String = (0..count).map(|k| format!("s = h{k}(s); ")).collect();
+        let bodies: String = (0..count)
+            .map(|k| format!(" function h{k}(a) {{ return id(w(a) ^ 1); }}"))
+            .collect();
+        let src = format!(
+            "function f(x) {{ var s = 0; {calls}return s + g(x, 7); }} \
+             function g(a, b) {{ return (a ^ 3) + b; }} \
+             function w(a) {{ var s = a; {steps}return s; }}{bodies}"
+        );
+        trained_live(&src, 1, &[&[N(5.0)]], |t| {
+            let (g, _) = t.graph();
+            let all = t.with(
+                |_| (),
+                |req| {
+                    let longs = req.inlinees.iter().map(|l| length(req, l));
+                    let [h, w] = [longs.clone().min(), longs.max()].map(|n| n.expect("a callee"));
+                    // Each of the two parts is below the bound.
+                    assert!(count * h.max(w) < MOST_IN_ALL, "{h} {w}");
+                    count * (h + w)
+                },
+            );
+            assert_eq!(all > MOST_IN_ALL, !want, "{all}");
+            assert_eq!(g.bodies.len() == 1, want, "{count}\n{g}");
+            t.sample(&[&[N(5.0)]], 61);
+        });
+    }
+}
+
+/// Rule T8: a function is not tried in itself. The depth alone would say no too, but after three times the
+/// work, and the leaf below the calls would be behind the bound of rule T10.
+#[test]
+fn a_function_in_itself_is_tried_once() {
+    let steps = "s = s ^ 1; ".repeat(6);
+    // The call in the callee runs in the training: a call that never ran would end the body before it.
+    let calls: String = (0..12).map(|k| format!("s = s ^ h{k}(x); ")).collect();
+    let bodies: String = (0..12)
+        .map(|k| {
+            format!(" function h{k}(a) {{ var s = a; {steps}return a < 1 ? s : h{k}(a - 1); }}")
+        })
+        .collect();
+    let src = format!(
+        "function f(x) {{ var s = 0; {calls}return s + g(x, 7); }} \
+         function g(a, b) {{ return (a ^ 3) + b; }}{bodies}"
+    );
+    trained_live(&src, 1, &[&[N(5.0)]], |t| {
+        let (g, _) = t.graph();
+        let long = t.with(
+            |_| (),
+            |req| req.inlinees.iter().map(|l| length(req, l)).max(),
+        );
+        let once = 12 * long.expect("a callee");
+        assert!(once < MOST_IN_ALL - 10 && 3 * once > MOST_IN_ALL, "{once}");
+        assert_eq!(g.bodies.len(), 1, "{g}");
+        t.sample(&[&[N(5.0)]], 61);
+    });
+}
+
+/// Rule L7 of `call.rs`: what is known above a call of two methods is known in the bodies of both. The bodies
+/// read `o.x`, and the one load of it is above the call.
+#[test]
+fn both_methods_know_what_is_above_the_call() {
+    let src = "function f(o, i) { return o.x + o.add(i); } function any_add(k) { return this.x + k; } function far_add(k) { return this.x - k; }";
+    let both: &[&[A]] = &[
+        &[P(&[("x", N(3.0)), ("y", N(4.0))]), N(5.0)],
+        &[Q(&[("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))]), N(5.0)],
+    ];
+    trained_live(src, 1, both, |t| {
+        let (g, _) = t.graph();
+        let loads = g.order().filter(|&n| g.node(n).op.name() == "LoadField");
+        assert_eq!((g.bodies.len(), loads.count()), (2, 1), "{g}");
+        t.check(both);
+    });
 }
 
 /// The number of the bodies in the graph for changed inlinees and rows.
@@ -252,7 +356,7 @@ fn which_functions_are_leaves() {
     });
     // Around the limit.
     let mut seen = BTreeSet::new();
-    for adds in 20..36 {
+    for adds in 38..54 {
         let src = format!(
             "function f(x) {{ return g(x); }} function g(a) {{ return a{}; }}",
             " + 1".repeat(adds)
@@ -289,7 +393,7 @@ fn length(req: &CompileRequest<'_>, leaf: &Inlinee<'_>) -> usize {
 #[test]
 fn a_body_that_goes_away() {
     let mut seen = 0;
-    for (src, train, ..) in LEAVES.iter().chain(ACCESSORS) {
+    for (src, train, ..) in LEAVES.iter().chain(METHODS).chain(ACCESSORS) {
         trained_live(src, 1, train, |t| {
             let graph = |rows: bool| {
                 t.with(

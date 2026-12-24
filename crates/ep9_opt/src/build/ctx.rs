@@ -1,7 +1,7 @@
 //! Context slots and the test for a binding before its declaration.
 //!
 //! ```text
-//!  LdaCurrentContextSlot i       LoadContextSlot(^0, i) of FrameWord(Context)
+//!  LdaCurrentContextSlot i       LoadContextSlot(^0, i) of FrameWord(Context), in a body of ContextOf(callee)
 //!  LdaContextSlot r, i, d        LoadContextSlot(^d, i) of the value of r
 //!  ThrowReferenceErrorIfHole     CheckNotHole of the accumulator ; nothing if its type has no hole
 //! ```
@@ -16,7 +16,7 @@
 use ep9_bytecode::Opcode;
 
 use super::{Builder, Done};
-use crate::ir::{FrameWord, Op, Ty};
+use crate::ir::{Op, Ty};
 use crate::request::Refusal;
 
 /// The most steps outward of a typed load.
@@ -73,7 +73,10 @@ pub fn build(b: &mut Builder<'_>) -> Result<Done, Refusal> {
             }
             b.tagged(c)
         }
-        None => b.op(Op::FrameWord(FrameWord::Context), &[]),
+        None => match b.context() {
+            Some(c) => c,
+            None => return Ok(Done::Generic),
+        },
     };
     let v = b.check(Op::LoadContextSlot { depth, index }, &[context], guard)?;
     if let Some(r) = star {

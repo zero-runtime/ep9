@@ -16,7 +16,8 @@
 //! | W2 | The order of the edges into a block is the order of the phi inputs. The pre-header is the first predecessor of a loop header |
 //! | W3 | A merge makes a phi only where two edges have different JS values. A loop header gets a phi for each live register that an instruction between the header and its last back edge writes |
 //! | W4 | A phi takes the narrowest form of the value that the edge knows. The phi of a merge gets the form that holds all of them ([`repr::join`]) |
-//! | W6 | The blocks of a body (`leaf.rs`) are made in the middle of the work, so they come after all others. At the end each of them gets its place right after the block of its call: every edge but a back edge goes to a later block again |
+//! | W6 | The blocks of a body (`leaf.rs`) are made in the middle of the work, so they come after all others. At the end each of them gets its place right after the block of its call: every edge but a back edge goes to a later block again. A body in a body has its blocks between the first ones and the last one of the outer body, so a call can have more than one range |
+//! | W7 | The stores of a body that wait (rule T2 of `leaf.rs`) go over an edge with the memo. Where another path comes in too, they go into the block of the edge |
 //! | W5 | The form and the type of a loop phi are not known before the body is built: it is `Tagged`, and until [`Graph::settle`] its type is `TOP`. `learn.rs` can give it a form for a second round, with a check of its first value above the loop |
 
 use crate::cfg::Cfg;
@@ -35,6 +36,8 @@ use super::memo::Memo;
 struct Edge {
     env: Env,
     memo: Memo,
+    /// The stores of a body that wait ([`Builder::settle`]).
+    late: Vec<NodeId>,
 }
 
 /// A phi of a loop header.
@@ -187,6 +190,8 @@ impl<'a> Builder<'a> {
             body: None,
             after: Vec::new(),
             work: Default::default(),
+            late: Vec::new(),
+            ints: Vec::new(),
         })
     }
 
@@ -262,10 +267,11 @@ impl<'a> Builder<'a> {
         if edges.len() == 1
             && let Some(e) = edges.pop()
         {
-            (self.env, self.memo) = (e.env, e.memo);
+            (self.env, self.memo, self.late) = (e.env, e.memo, e.late);
             return Ok(());
         }
         let bad = Refusal::Bytecode(self.bc());
+        self.late.clear();
         let mut env = Env::new(self.cfg);
         let mut later = Vec::new();
         for x in self.live() {
@@ -448,9 +454,15 @@ impl<'a> Builder<'a> {
             from = split;
         }
         self.g.add_edge(from, place.door.unwrap_or(block));
-        place.edges.push(Edge {
+        // A path that meets another one has its stores above that.
+        let mut late = self.late.clone();
+        if self.cfg.blocks[t].preds.len() > 1 {
+            self.put_late(from, &core::mem::take(&mut late));
+        }
+        self.flow.places[t].edges.push(Edge {
             env: self.env.clone(),
             memo: self.memo.clone(),
+            late,
         });
         Ok(())
     }

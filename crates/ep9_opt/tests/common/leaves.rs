@@ -12,6 +12,14 @@ pub type Row = (
     usize,
 );
 
+const SIX: A = O(&[
+    ("a", N(1.0)),
+    ("b", N(2.0)),
+    ("c", N(3.0)),
+    ("d", N(4.0)),
+    ("e", N(5.0)),
+    ("h", N(6.0)),
+]);
 const POINT: A = P(&[("x", N(3.0)), ("y", N(4.0))]);
 const HALF: A = P(&[("x", N(0.5)), ("y", N(-0.0))]);
 const TEXT: A = P(&[("x", S("s")), ("y", Null)]);
@@ -74,6 +82,14 @@ const LATER: &[&[A]] = &[
     &[POINT, N(1.5)],
 ];
 const POINTS: &[&[A]] = &[&[POINT, N(2.0)]];
+/// Objects with 5 shapes.
+const FIVE: &[&[A]] = &[
+    &[O(&[("x", N(1.0))]), N(2.0)],
+    &[O(&[("a", N(1.0)), ("x", N(1.0))]), N(2.0)],
+    &[O(&[("b", N(1.0)), ("x", N(1.0))]), N(2.0)],
+    &[O(&[("c", N(1.0)), ("x", N(1.0))]), N(2.0)],
+    &[O(&[("d", N(1.0)), ("x", N(1.0))]), N(2.0)],
+];
 const OTHERS: &[&[A]] = &[
     &[HALF, N(2.5)],
     &[TEXT, N(2.0)],
@@ -183,6 +199,78 @@ pub const MATH: &[Row] = &[
         1,
     ),
     ("function f(x) { return Math.sqrt('4'); }", DOUBLE1, ANY1, 1),
+    // `parseInt` of an int32 for certain, and what is none: a double, a string, no argument, another base.
+    (
+        "function f(x) { return parseInt(x | 0, 10) + 1; }",
+        INT1,
+        ANY1,
+        0,
+    ),
+    (
+        "function f(x) { return parseInt(x | 0, undefined) / 2; }",
+        INT1,
+        ANY1,
+        0,
+    ),
+    // Nothing says what the argument was: an int32 at each run is left to the call too.
+    ("function f(x) { return parseInt(x); }", INT1, ANY1, 1),
+    (
+        "function f(x, y) { return parseInt(x) * 60 + parseInt(y, 10); }",
+        &[&[S("12"), S("7")]],
+        ANY2,
+        2,
+    ),
+    // A field that had int32 values only says it, also one of two shapes; a double, a string and one field of
+    // two do not.
+    (
+        "function f(o, p) { return parseInt(o.x) + parseInt(p.x, 10); }",
+        &[&[POINT, TURNED], &[TURNED, POINT]],
+        &[
+            &[HALF, POINT],
+            &[TEXT, TEXT],
+            &[P(&[("x", N(-0.0)), ("y", N(1.0))]), TURNED],
+            &[P(&[("x", S("12px")), ("y", N(1.0))]), TURNED],
+            &[BARE, POINT],
+            &[U, POINT],
+        ],
+        0,
+    ),
+    (
+        "function f(o, p) { return parseInt(o.x) + parseInt(p.x) + parseInt(o.y | 0); }",
+        &[&[HALF, P(&[("x", S("4")), ("z", N(1.0))])]],
+        &[&[POINT, POINT], &[TEXT, TEXT]],
+        2,
+    ),
+    (
+        "function f(o, p) { return parseInt(o.x); }",
+        &[&[TURNED, U], &[P(&[("x", S("4")), ("z", N(1.0))]), U]],
+        &[&[POINT, U], &[TEXT, U]],
+        1,
+    ),
+    // The nodes of a body that turns out to be no leaf go out, and their numbers go to other nodes. What was
+    // known of its loads goes out too: the string is no int32 field.
+    (
+        "function f(o, p) { let k = parseInt; g(o); return k(p.s); } function g(q) { let a = q.a, b = q.b, c = q.c, d = q.d, e = q.e, h = q.h; return id(a + b + c + d + e + h); }",
+        &[&[SIX, O(&[("s", S("12"))])]],
+        &[&[N(1.0), O(&[("s", N(12.0))])], &[SIX, N(0.0)]],
+        2,
+    ),
+    ("function f(x) { return parseInt(x, 16); }", INT1, ANY1, 1),
+    (
+        "function f(x) { return parseInt(x / 2); }",
+        &[&[N(8.0)]],
+        ANY1,
+        0,
+    ),
+    (
+        "function f(x) { return parseInt(x / 2); }",
+        DOUBLE1,
+        ANY1,
+        1,
+    ),
+    ("function f(x) { return parseInt(); }", INT1, ANY1, 1),
+    ("function f(x) { return parseInt('7'); }", INT1, ANY1, 1),
+    ("function f(x, y) { return parseInt(x, y); }", INT2, ANY2, 1),
     // Another function in the place of this one: in the arguments, before the call, between two calls.
     ("function f(g, x) { return g(x); }", NOW, LATER, 0),
     (
@@ -279,12 +367,12 @@ pub const LEAVES: &[Row] = &[
         OTHERS,
         0,
     ),
-    // A check after a store, and a store that can need the barrier.
+    // A check after a store: the store waits. And a store that can need the barrier.
     (
         "function f(o, i) { g(o, i); return o.x; } function g(p, q) { p.x = 1; p.y = q + 1; }",
         POINTS,
         OTHERS,
-        1,
+        0,
     ),
     (
         "function f(o, i) { g(o, o); return 1; } function g(p, q) { p.x = q; }",
@@ -331,8 +419,43 @@ pub const LEAVES: &[Row] = &[
         OTHERS,
         0,
     ),
-    // Not in the graph: `this`, the arguments object, `new.target`, a call, a loop, a handler, a throw, a
-    // string constant, more than 30 instructions, a class constructor, the function itself.
+    // A path that ends with an error leaves.
+    (
+        "function f(o, i) { return g(i); } function g(a) { if (a > 1) return a; throw a; }",
+        POINTS,
+        OTHERS,
+        0,
+    ),
+    // Not in the graph: a load and a store that saw too many shapes.
+    (
+        "function f(o, i) { return g(o, i); } function g(p, q) { if (q < 5) return p.x + q; return q; }",
+        FIVE,
+        OTHERS,
+        1,
+    ),
+    (
+        "function f(o, i) { g(o, i); return i; } function g(p, q) { if (q < 5) p.x = q; }",
+        FIVE,
+        OTHERS,
+        1,
+    ),
+    // Not in the graph: a global that is not there, and a property of a number. T0 runs both each time and
+    // records nothing (rule T11).
+    (
+        "function f(o, i) { return g(o, i) + g(o, i + 1); } function g(p, q) { if (q < 1) return 5; if (typeof missing === 'undefined') return p.x; return p.y; }",
+        POINTS,
+        OTHERS,
+        2,
+    ),
+    (
+        "function f(o, i) { return (g(i) ? 1 : 2) + (g(i + 1) ? 3 : 4); } function g(q) { if (q < 1) return 5; return q.size; }",
+        POINTS,
+        OTHERS,
+        2,
+    ),
+    // Not in the graph: a sloppy function that reads `this` with no receiver, the arguments object,
+    // `new.target`, a call, a loop, a handler, a string constant, more than 48 instructions, a class
+    // constructor, the function itself.
     (
         "function f(o, i) { return g(i); } function g(a) { return this === o ? 1 : a; } function o() { }",
         POINTS,
@@ -370,19 +493,13 @@ pub const LEAVES: &[Row] = &[
         1,
     ),
     (
-        "function f(o, i) { return g(i); } function g(a) { if (a > 1) return a; throw a; }",
-        POINTS,
-        OTHERS,
-        1,
-    ),
-    (
         "function f(o, i) { return g(i); } function g(a) { return a > 1 ? 'big' : 0; }",
         POINTS,
         OTHERS,
         1,
     ),
     (
-        "function f(o, i) { return g(i); } function g(a) { return a + a * a + a * a * a + a - a * 2 + a * 3 - a * 4 + a * 5 - a * 6 + a * 7; }",
+        "function f(o, i) { return g(i); } function g(a) { return a + a * a + a * a * a + a - a * 2 + a * 3 - a * 4 + a * 5 - a * 6 + a * 7 - a * 8 + a * 9 - a * 10 + a * 11; }",
         POINTS,
         OTHERS,
         1,
@@ -399,12 +516,112 @@ pub const LEAVES: &[Row] = &[
         OTHERS,
         1,
     ),
-    // A leaf that calls a leaf: rule T8.
+    // Leaves in a leaf (rule T8): one, two after each other, three in each other, and one more; two that call
+    // each other; one that is no leaf.
     (
         "function f(o, i) { return g(i); } function g(a) { return h(a) + 1; } function h(a) { return a * 2; }",
         POINTS,
         OTHERS,
+        0,
+    ),
+    (
+        "function f(o, i) { return g(i) + g(o.x); } function g(a) { return h(a, 1) + h(a, 2); } function h(a, b) { return a < b ? a : a * b; }",
+        POINTS,
+        OTHERS,
+        0,
+    ),
+    (
+        "function f(o, i) { return g(i); } function g(a) { return h(a) + 1; } function h(a) { return k(a) * 2; } function k(a) { return a - 3; }",
+        POINTS,
+        OTHERS,
+        0,
+    ),
+    (
+        "function f(o, i) { return g(i); } function g(a) { return h(a) + 1; } function h(a) { return k(a) * 2; } function k(a) { return l(a) - 3; } function l(a) { return a + a; }",
+        POINTS,
+        OTHERS,
         1,
+    ),
+    (
+        "function f(o, i) { return g(i); } function g(a) { return a < 1 ? 0 : h(a - 1); } function h(a) { return a < 1 ? 1 : g(a - 1); }",
+        POINTS,
+        OTHERS,
+        1,
+    ),
+    (
+        "function f(o, i) { return g(i); } function g(a) { return h(a) + h(1); } function h(a) { return id(a) * 2; }",
+        POINTS,
+        OTHERS,
+        1,
+    ),
+    // The context of a leaf is that of its function: the variable `c` is 10, and `d` has no value yet.
+    (
+        "function f(o, i) { return in_g(i) + 1; } function m() { var c = 1; let d = 2; function in_g(a) { return a + c; } }",
+        POINTS,
+        OTHERS,
+        0,
+    ),
+    (
+        "function f(o, i) { return in_g(i); } function m() { var c = 1; let d = 2; function in_g(a) { return a < 9 ? c : d; } }",
+        POINTS,
+        &[&[POINT, N(12.0)], &[POINT, S("s")]],
+        0,
+    ),
+    // A test of any value, and the same two objects or booleans.
+    (
+        "function f(o, i) { return g(o.x) + g(o.y) + g(o) + g(i) + g(o.z); } function g(a) { if (a) return 1; return !a ? 2 : 3; }",
+        POINTS,
+        &[
+            &[HALF, N(0.0)],
+            &[HALF, N(-0.0)],
+            &[HALF, N(f64::NAN)],
+            &[TEXT, S("")],
+            &[TEXT, S("s")],
+            &[TEXT, B(true)],
+            &[TEXT, B(false)],
+            &[TEXT, L(&[])],
+            &[TEXT, F("id")],
+            &[TEXT, U],
+            &[P(&[("x", Symbol), ("y", Big(0))]), Big(0)],
+            &[P(&[("x", Big(0)), ("y", Big(1))]), Symbol],
+            &[P(&[("x", Big(1 << 31 | 2)), ("y", N(1.0))]), Big(3)],
+        ],
+        0,
+    ),
+    // The same with no body: the value of each run is a BigInt or a symbol.
+    (
+        "function f(a, b) { var s = 0; for (var i = 1; i < 4; i++) { if (a) s = s + i; if (!b) s = s + i * 10; } return s; }",
+        &[&[Big(1), Symbol], &[Big(0), Symbol]],
+        &[
+            &[Symbol, Big(0)],
+            &[Big(0), Big(1 << 31 | 1)],
+            &[S(""), N(0.0)],
+            &[S("s"), N(0.5)],
+            &[POINT, Null],
+            &[B(true), B(false)],
+            &[N(f64::NAN), U],
+            &[N(5.0), N(-0.0)],
+        ],
+        0,
+    ),
+    (
+        "function f(o, i) { return (g(o, i) ? 1 : 0) + (g(o, o) ? 2 : 0); } function g(a, b) { return a == b; }",
+        &[&[POINT, POINT]],
+        &[
+            &[POINT, Same(0)],
+            &[POINT, N(1.0)],
+            &[S("s"), S("s")],
+            &[F("id"), F("id")],
+            &[Null, U],
+            &[L(&[1.0]), L(&[1.0])],
+        ],
+        0,
+    ),
+    (
+        "function f(o, i) { return g(o.x < 9, i < 9) ? 1 : g(i, i) ? 2 : 3; } function g(a, b) { return a === b; }",
+        &[&[POINT, B(true)], &[POINT, B(false)]],
+        OTHERS,
+        2,
     ),
     // Another function in the place of this one.
     (
@@ -425,6 +642,329 @@ pub const LEAVES: &[Row] = &[
             &[U, N(3.0)],
             &[N(1.0), N(3.0)],
         ],
+        0,
+    ),
+];
+
+const WITH_NEXT: A = P(&[("x", N(1.0)), ("next", POINT)]);
+const WITH_NULL: A = P(&[("x", N(1.0)), ("next", Null)]);
+/// An object with the other prototype.
+const FAR: A = Q(&[("x", N(6.0)), ("y", N(0.5))]);
+/// The calls of one site have objects of both prototypes.
+// Other fields than those of the two: a fact of this world does not name the prototype of an object.
+const TOP: A = R(&[("x", N(6.0)), ("y", N(8.0)), ("w", N(0.0))]);
+const THREE: &[&[A]] = &[
+    &[POINT, N(2.0)],
+    &[FAR, N(2.0)],
+    &[TOP, N(2.0)],
+    &[POINT, N(5.0)],
+    &[TOP, N(5.0)],
+];
+const BOTH: &[&[A]] = &[&[POINT, N(2.0)], &[FAR, N(2.0)]];
+/// Receivers of every kind, with a second argument that is a number and one that is none.
+const RECEIVERS: &[&[A]] = &[
+    &[POINT, N(2.0)],
+    &[HALF, N(2.5)],
+    &[TEXT, N(2.0)],
+    &[TURNED, N(2.0)],
+    &[FAR, N(2.0)],
+    &[FAR, S("t")],
+    &[BARE, N(2.0)],
+    &[P(&[]), N(1.0)],
+    &[P(&[("x", N(1.0)), ("size", F("id"))]), N(2.0)],
+    &[P(&[("x", N(1.0)), ("size", N(2.0))]), N(2.0)],
+    &[POINT, U],
+    &[POINT, N(2_147_483_647.0)],
+    &[U, N(1.0)],
+    &[Null, N(1.0)],
+    &[N(1.0), N(1.0)],
+    &[N(0.5), N(1.0)],
+    &[S("text"), N(1.0)],
+    &[B(true), N(1.0)],
+    &[L(&[1.0]), N(1.0)],
+    &[F("id"), N(1.0)],
+    &[Proto, N(1.0)],
+];
+
+/// Methods that read `this`: `any_<name>` is one of the first prototype, and `far_<name>` one of the second.
+pub const METHODS: &[Row] = &[
+    // Three prototypes: the middle one of the bodies is below one branch and above another. Bodies that load,
+    // and bodies whose stores wait.
+    (
+        "function f(o, i) { return o.x * 2 + o.add(i); } function any_add(k) { return this.x + k; } function far_add(k) { return this.y - k; } function top_add(k) { return k > 3 ? this.x : k; }",
+        THREE,
+        RECEIVERS,
+        0,
+    ),
+    (
+        "function f(o, i) { o.put(i); return o.x + o.y; } function any_put(k) { this.x = k; if (k > 3) this.y = 1; } function far_put(k) { this.y = k; this.x = this.x + 1; } function top_put(k) { this.y = this.x; if (k > 3) this.x = k; else this.y = k; }",
+        THREE,
+        RECEIVERS,
+        0,
+    ),
+    // The receiver has a check of its shape. A sloppy function, and a strict one.
+    (
+        "function f(o, i) { return o.size(i); } function any_size(k) { return this.x * k + this.y; }",
+        POINTS,
+        RECEIVERS,
+        0,
+    ),
+    (
+        "function f(o, i) { return o.size(i); } function any_size(k) { 'use strict'; return this.x * k + this.y; }",
+        POINTS,
+        RECEIVERS,
+        0,
+    ),
+    // The receiver itself: a sloppy function gets an object for a number, and a strict one the number.
+    (
+        "function f(o, i) { return o.me(i) === o ? 1 : 2; } function any_me(k) { return this; }",
+        POINTS,
+        RECEIVERS,
+        0,
+    ),
+    (
+        "function f(o, i) { return o.me(i) === o ? 1 : 2; } function any_me(k) { 'use strict'; return this; }",
+        POINTS,
+        RECEIVERS,
+        0,
+    ),
+    // No check of the receiver is above the call: the name of the method comes from a parameter, which is a
+    // generic load.
+    (
+        "function f(o, i, k) { return o[k](i); } function any_size(k) { return this.x + k; }",
+        &[&[POINT, N(2.0), S("size")]],
+        &[
+            &[TURNED, N(2.0), S("size")],
+            &[N(1.0), N(2.0), S("size")],
+            &[S("text"), N(2.0), S("size")],
+            &[B(false), N(2.0), S("size")],
+            &[L(&[1.0]), N(2.0), S("size")],
+            &[F("id"), N(2.0), S("size")],
+            &[BARE, N(2.0), S("size")],
+        ],
+        1,
+    ),
+    (
+        "function f(o, i, k) { return o[k](i) === o; } function any_me(k) { 'use strict'; return this; }",
+        &[&[N(5.0), N(2.0), S("me")]],
+        &[
+            &[N(0.5), N(2.0), S("me")],
+            &[S("text"), N(2.0), S("me")],
+            &[POINT, N(2.0), S("me")],
+        ],
+        1,
+    ),
+    // No receiver at all: that of a sloppy function is the global object.
+    (
+        "function f(o, i) { return g(i); } function g(a) { 'use strict'; return this === undefined ? a : 1; }",
+        POINTS,
+        OTHERS,
+        0,
+    ),
+    (
+        "function f(o, i) { return g(i); } function g(a) { return this.gx + a; }",
+        POINTS,
+        OTHERS,
+        1,
+    ),
+    (
+        "function f(o, i) { return (0, o.size)(i); } function any_size(a) { return a + this.gx; }",
+        POINTS,
+        OTHERS,
+        1,
+    ),
+    // A method that writes, one that calls a method of the same object, and one that calls one of another.
+    (
+        "function f(o, i) { o.add(i); o.add(1); return o.x; } function any_add(k) { this.x = this.x + k; this.y = this.y - k; }",
+        POINTS,
+        RECEIVERS,
+        0,
+    ),
+    (
+        "function f(o, i) { return o.both(i); } function any_both(k) { return this.size(k) + this.size(1); } function any_size(k) { return this.x * k + this.y; }",
+        POINTS,
+        RECEIVERS,
+        0,
+    ),
+    (
+        "function f(o, i) { return o.deep(i); } function any_deep(k) { return this.next.size(k) + this.x; } function any_size(k) { return this.x * k; }",
+        &[&[WITH_NEXT, N(2.0)]],
+        &[
+            &[WITH_NEXT, S("s")],
+            &[WITH_NULL, N(2.0)],
+            &[POINT, N(2.0)],
+            &[FAR, N(2.0)],
+        ],
+        0,
+    ),
+    // The operands of a call in a body do not live after it, and its result does.
+    (
+        "function f(o, i) { var s = 0; for (var k = 0; k < 4; k++) { s = s + o.pick(k, i); } return s; } function any_pick(a, b) { return this.less(a, b) ? this.x : this.y; } function any_less(a, b) { return a < b; }",
+        POINTS,
+        RECEIVERS,
+        0,
+    ),
+    // The stores of a body wait for its later checks: a load that can see one, the same object by two names,
+    // two paths that meet, a path that returns early.
+    (
+        "function f(o, i, q) { return o.put(i, q) + q.x + o.y; } function any_put(k, q) { this.x = k; this.y = 7; return q.x; }",
+        &[&[POINT, N(2.0), HALF]],
+        &[
+            &[POINT, N(2.0), Same(0)],
+            &[POINT, N(2.0), POINT],
+            &[POINT, N(2.0), TEXT],
+            &[POINT, N(2.0), U],
+            &[POINT, S("s"), Same(0)],
+        ],
+        0,
+    ),
+    // A check of what such a load gives is below the store.
+    (
+        "function f(o, i, q) { return o.put(i, q) + q.x + o.y; } function any_put(k, q) { this.x = k; this.y = 7; return q.x + k; }",
+        &[&[POINT, N(2.0), HALF]],
+        &[
+            &[POINT, N(2.0), Same(0)],
+            &[POINT, N(2.0), POINT],
+            &[POINT, N(2.0), TEXT],
+            &[POINT, N(2.0), U],
+            &[POINT, S("s"), Same(0)],
+        ],
+        1,
+    ),
+    (
+        "function f(o, i) { return o.put(i) + o.x * 10 + o.y; } function any_put(k) { this.x = 1; if (k > 3) { this.y = 2; } else { this.x = k; } return this.x; }",
+        &[&[POINT, N(2.0)], &[POINT, N(5.0)]],
+        RECEIVERS,
+        0,
+    ),
+    (
+        "function f(o, i) { return o.put(i) + o.x * 10 + o.y; } function any_put(k) { this.x = 1; if (k > 3) return 5; this.y = k * 2; return k; }",
+        &[&[POINT, N(2.0)], &[POINT, N(5.0)]],
+        RECEIVERS,
+        0,
+    ),
+    (
+        "function f(o, i) { return o.put(i) + o.x; } function any_put(k) { this.x = 1; this.y = 2; this.x = 3; this.set(k); this.y = k; return this.x; } function any_set(k) { this.x = k - 1; }",
+        POINTS,
+        RECEIVERS,
+        0,
+    ),
+    // A path that T0 never ran is no leaf (rule T11), and an error is one: with a store that waits above
+    // them.
+    (
+        "function f(o, i) { return o.put(i) + o.x; } function any_put(k) { this.x = 1; if (k > 8) return this.next.x; this.y = k; return k; }",
+        POINTS,
+        &[
+            &[POINT, N(9.0)],
+            &[WITH_NEXT, N(9.0)],
+            &[WITH_NULL, N(9.0)],
+            &[HALF, N(9.0)],
+        ],
+        1,
+    ),
+    (
+        "function f(o, i) { try { return o.put(i) + o.x; } catch (e) { return o.x + e; } } function any_put(k) { this.x = 1; if (k > 8) throw k; this.y = k; return k; }",
+        POINTS,
+        &[&[POINT, N(9.0)], &[HALF, N(9.0)], &[FAR, N(1.0)]],
+        0,
+    ),
+    // An error on the last path, with a store that waits: it is no store of the paths that return.
+    (
+        "function f(o, i) { o.put(i); return o.x; } function any_put(k) { if (k > 100) return 1; if (k < 50) return 2; this.x = 5; throw 1; }",
+        &[&[POINT, N(120.0)], &[POINT, N(3.0)], &[POINT, N(70.0)]],
+        RECEIVERS,
+        0,
+    ),
+    // Two stores to one object by two names, where the second one has two shapes.
+    (
+        "function f(o, q) { o.put(q); return o.x * 10 + q.x; } function any_put(q) { this.x = 1; q.x = 2; }",
+        &[&[POINT, TURNED], &[POINT, POINT], &[POINT, Same(0)]],
+        &[
+            &[TURNED, POINT],
+            &[TURNED, Same(0)],
+            &[POINT, TEXT],
+            &[POINT, U],
+        ],
+        1,
+    ),
+    // A store that waits above the call of one of two methods.
+    (
+        "function f(o, q, i) { return g(q, o, i) + o.x; } function g(u, o, i) { o.x = 9; return u.size(i); } function any_size(k) { return k * 2; } function far_size(k) { return k - 7; }",
+        &[&[POINT, FAR, N(1.0)], &[POINT, POINT, N(1.0)]],
+        &[
+            &[POINT, Same(0), N(3.0)],
+            &[FAR, POINT, N(3.0)],
+            &[POINT, FAR, S("s")],
+            &[POINT, U, N(1.0)],
+        ],
+        0,
+    ),
+    // Every path ends with an error.
+    (
+        "function f(o, i) { try { o.put(i); } catch (e) { return e; } } function any_put(k) { throw this.x + k; }",
+        POINTS,
+        RECEIVERS,
+        1,
+    ),
+    // Objects with two prototypes at one site: two functions, the same one, one that is no leaf.
+    (
+        "function f(o, i) { return o.size(i) + 1; } function any_size(k) { return this.x * k; } function far_size(k) { return this.y - k; }",
+        BOTH,
+        RECEIVERS,
+        0,
+    ),
+    (
+        "function f(o, i) { o.put(i); return o.x + o.y; } function any_put(k) { this.x = k; if (k > 3) this.y = 1; } function far_put(k) { this.y = k; this.x = this.x + 1; }",
+        &[&[POINT, N(2.0)], &[FAR, N(2.0)], &[POINT, N(5.0)]],
+        RECEIVERS,
+        0,
+    ),
+    // Two methods of each prototype, and the first one is no leaf.
+    (
+        "function f(o, i) { return o.first(i) + o.size(i); } function any_first(k) { return id(k); } function any_size(k) { return this.x * k; } function far_first(k) { return id(k); } function far_size(k) { return this.y - k; }",
+        BOTH,
+        RECEIVERS,
+        1,
+    ),
+    (
+        "function f(o, i) { return o.far(i) + 1; } function far_size(k) { return 1; }",
+        BOTH,
+        RECEIVERS,
+        1,
+    ),
+    (
+        "function f(o, i) { return o.size(i) + 1; } function any_size(k) { return this.x * k; } function far_size(k) { return id(this.y - k); }",
+        BOTH,
+        RECEIVERS,
+        1,
+    ),
+    (
+        "function f(o, i) { var s = 0; for (var k = 0; k < 4; k++) { s = s + o.size(k); if (k == i) relink(); } return s; } function any_size(k) { return this.x * k; } function any_other(k) { return this.x - k; } function far_size(k) { return this.y - k; }",
+        &[&[POINT, N(9.0)], &[FAR, N(9.0)]],
+        &[&[POINT, N(1.0)], &[POINT, N(2.0)], &[FAR, N(1.0)]],
+        2,
+    ),
+    // One site, where one of the objects has the method itself.
+    (
+        "function f(o, i) { return o.size(i); } function any_size(k) { return this.x * k; } function h(k) { return k; }",
+        &[
+            &[POINT, N(2.0)],
+            &[P(&[("x", N(1.0)), ("size", F("h"))]), N(2.0)],
+        ],
+        RECEIVERS,
+        1,
+    ),
+    // The method changes: before the call, and between two of them.
+    (
+        "function f(o, i) { if (i < 1) relink(); return o.size(i); } function any_size(k) { return this.x * k; } function any_other(k) { return this.x - k; }",
+        POINTS,
+        &[&[POINT, N(0.0)], &[POINT, N(-1.5)]],
+        2,
+    ),
+    (
+        "function f(o, i, p) { var a = o.size(i); if (i > 2) p.size = h; return a * 100 + o.size(i); } function any_size(k) { return this.x * k; } function h(k) { return this.x - k; }",
+        &[&[POINT, N(1.0), Proto], &[POINT, N(5.0), P(&[])]],
+        &[&[POINT, N(5.0), Proto], &[HALF, N(5.0), Proto]],
         0,
     ),
 ];
@@ -597,7 +1137,7 @@ pub const LOOPS: &[(&str, &str, &[&[A]])] = &[
         "function f(o, n) { var s = 0; for (var i = 0; i < n; i++) { s = s + o.size; o.v = s & 7; } return s; } function get_size() { return this.x * this.y; } function set_v(a) { this.x = a; }",
         &[&[P(&[("x", N(3.0)), ("y", N(4.0))]), N(6.0)]],
     ),
-    // Methods that read `this`: they stay calls.
+    // Methods that read `this`.
     (
         "methods",
         "function f(o, n) { var s = 0; for (var i = 0; i < n; i++) s = s + o.scale(i); return s; } function size(k) { return this.x * k + this.y; }",

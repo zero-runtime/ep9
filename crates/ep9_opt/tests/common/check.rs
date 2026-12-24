@@ -50,6 +50,10 @@ pub enum A {
     O(&'static [(&'static str, A)]),
     /// An object with the first prototype of the world.
     P(&'static [(&'static str, A)]),
+    /// An object with the second one, which is the prototype of the first one.
+    Q(&'static [(&'static str, A)]),
+    /// An object with the third one, for a script that has a function `top_..`.
+    R(&'static [(&'static str, A)]),
     /// A hole of an array.
     Hole,
     /// A function of the world, by its name: a global, or one of `Math`.
@@ -58,6 +62,10 @@ pub enum A {
     Acc(&'static str),
     /// The first prototype of the world.
     Proto,
+    /// A symbol.
+    Symbol,
+    /// A BigInt with this number of digits.
+    Big(u32),
     /// The same Value as this argument, which comes before it.
     Same(usize),
 }
@@ -88,6 +96,8 @@ impl A {
             A::F(name) => t.function(name).expect("a function"),
             A::Acc(name) => t.pairs.get(name).copied().unwrap_or(V.int32(9)),
             A::Proto => t.protos[0],
+            A::Symbol => t.add(Cell::Symbol),
+            A::Big(digits) => t.add(Cell::Big(digits)),
             A::Same(_) => panic!("only a whole argument is the same as another one"),
             A::L(items) => t.numbers(items),
             A::K(kind, items) => {
@@ -102,12 +112,13 @@ impl A {
                     items,
                 })
             }
-            A::O(list) | A::P(list) => {
+            A::O(list) | A::P(list) | A::Q(list) | A::R(list) => {
                 let fields: Vec<(&str, u64)> = list.iter().map(|&(k, v)| (k, v.make(t))).collect();
-                let proto = if let A::P(_) = self {
-                    t.protos[0]
-                } else {
-                    V.null
+                let proto = match self {
+                    A::P(_) => t.protos[0],
+                    A::Q(_) => t.protos[1],
+                    A::R(_) => t.protos[2],
+                    _ => V.null,
                 };
                 t.object(proto, &fields)
             }
@@ -239,6 +250,22 @@ impl<'a> Trained<'a> {
                 (g, passed)
             },
         )
+    }
+
+    /// The number of the guards that fail in a run on `args`.
+    pub fn exits(&self, args: &[A]) -> u32 {
+        let (g, passed) = self.graph();
+        let mut exits = 0;
+        self.end(args, |t, args| {
+            let options = Options {
+                sync: Some(&passed.sync),
+                ..Options::default()
+            };
+            let out = t.graph(&g, args, options);
+            exits = t.exits;
+            out
+        });
+        exits
     }
 
     /// The graph for `req`, with `verify` after each pass.
@@ -391,6 +418,7 @@ fn flags(f: &Function) -> u32 {
     let list = [
         (FunctionFlags::GENERATOR, bits.flag_generator),
         (FunctionFlags::ASYNC, bits.flag_async),
+        (FunctionFlags::STRICT, bits.flag_strict),
     ];
     let mut flags = 0;
     for (flag, bit) in list {

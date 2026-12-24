@@ -71,6 +71,10 @@ RefEqual | bool | false | None | false | true | true
 Clz32 | int32 | false | None | false | true | true
 Float64ToInt32 | int32 | true | None | false | false | false
 CheckIs(h3) | tagged | true | None | false | false | false
+Is(h3) | bool | false | None | false | true | true
+ContextOf(h3) | tagged | false | None | false | true | true
+CheckObject | tagged | true | None | false | false | false
+Truthy | bool | false | None | false | true | true
 BoolNot | bool | false | None | false | true | true
 Float64ToBool | bool | false | None | false | true | true
 BoxInt32 | tagged | false | None | false | false | true
@@ -106,3 +110,4 @@ Jump | none | false | None | false | false | false
 Branch | none | false | None | false | false | false
 Return | none | false | None | false | false | false
 LeaveT0 | none | false | Hot | true | false | false
+Exit | none | true | None | false | false | false
