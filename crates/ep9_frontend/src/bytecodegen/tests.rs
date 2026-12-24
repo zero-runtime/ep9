@@ -97,6 +97,11 @@ const CASES: &[(&str, Mode, &str)] = &[
         "function f(a) { return [-a, +a, ~a, !a, typeof a, void a, -1, -0]; }",
     ),
     (
+        "op-not",
+        Sloppy,
+        "function f(a, b) { !0; if (!a) return [!0, !1, !'', !null, !!2, !!!a, !!a, !!(a < b), !(a in b), !!(a != b), !(a !== b), !!delete a.b]; while (!0) if (!1) a = {x: !0, y: !1}; else if (a === !0 || !1 === b.c) return !!(a & 1); return a ? {x: !0, y: a} : !!!!0; }",
+    ),
+    (
         "op-typeof",
         Sloppy,
         "typeof undeclared; typeof undeclared === 'undefined'; let t; typeof t == 'number'; typeof t !== 'object';",
@@ -125,7 +130,7 @@ const CASES: &[(&str, Mode, &str)] = &[
     (
         "op-null-compare",
         Sloppy,
-        "function f(a) { return [a === null, a !== null, a == null]; }",
+        "function f(a) { return [a === null, a !== null, a == null, a === undefined, a !== void 0, void 0 !== a.b]; }",
     ),
     (
         "op-literal-left",
@@ -146,6 +151,11 @@ const CASES: &[(&str, Mode, &str)] = &[
         "op-effect",
         Sloppy,
         "function f(a, b) { a && b(); a || b(); a ?? b(); a ? b() : b(1); a && (b = 1); (a == 1 || b) && b(); a, b(); }",
+    ),
+    (
+        "op-logical-boolean",
+        Sloppy,
+        "function f(a, b, c) { return [a !== b && c, a < b || c, null !== a && 'object' == typeof a, !a && b, !(a && b) || c, a in b && c, a instanceof b || c, (a == b && b == c) || c, (a == b && c) || b, (a == b ?? c) && b, delete a.b ? b : c]; }",
     ),
     // ---- assignment and update ----
     (
@@ -1179,6 +1189,34 @@ fn errors_keep_their_place_in_effects_and_tests() {
         (LdaGlobal, "null == @nope;"),
         (GetNamedProperty, "1 < b.@x;"),
         (LdaGlobal, "@return nope ? 1 : 2;"),
+        // So a test of a literal writes one if the same statement goes on (`keep_statement_start`).
+        (LdaGlobal, "if (!1 || @nope) a;"),
+        (LdaGlobal, "if (!0 && !!1 && @nope) a;"),
+        (LdaGlobal, "if (0 || @nope) a;"),
+        (LdaGlobal, "if (!(false || @nope)) a;"),
+        (LdaGlobal, "if (('a' && @nope) || b) a;"),
+        (LdaGlobal, "while (!0 && @nope) a;"),
+        (LdaGlobal, "do a; while (!null && @nope);"),
+        (LdaGlobal, "for (; !0 && @nope; ) a;"),
+        (LdaGlobal, "for (; !0; @nope) {}"),
+        (LdaGlobal, "for (; true; @nope) ;"),
+        (LdaGlobal, "for (;; @nope) ;"),
+        (LdaGlobal, "!0 && @nope;"),
+        // The taken side of `!0 ? x : y` too; V8 names the statement there. A test that is false jumps.
+        (LdaGlobal, "!0 ? @nope : a;"),
+        (LdaGlobal, "('a') ? @nope : a;"),
+        (LdaGlobal, "return !0 ? @nope : a;"),
+        (LdaGlobal, "while (!0 ? @nope : 1) a;"),
+        (LdaGlobal, "true ? !!1 ? @nope : a : b;"),
+        (LdaGlobal, "!1 ? a : @nope;"),
+        // But `true` and `!false` never wrote a test.
+        (LdaGlobal, "@true ? nope : a;"),
+        (LdaGlobal, "@return !(!true) ? nope : a;"),
+        // An `if` that writes nothing, before a condition that is no statement of its own.
+        (LdaGlobal, "do { if (!0) {} } while (@nope);"),
+        (LdaGlobal, "do { @if (true) {} } while (nope);"),
+        (LdaGlobal, "a = (!1 || @nope) ? 1 : 2;"),
+        (GetNamedProperty, "if (!0 && b.@x) a;"),
         // `typeof` of a script-level `let`, which has no position of its own: the start of the
         // side of the compare that the literal stands before, else the start of the compare.
         (TypeofGlobal, "a && ('undefined' == @typeof x);"),
@@ -1203,6 +1241,58 @@ fn errors_keep_their_place_in_effects_and_tests() {
         let entry = f.positions.iter().find(|p| p.bytecode_offset == at);
         let found = entry.map(|p| p.source_offset as usize);
         assert_eq!(found, Some(want), "{marked}");
+    }
+}
+
+/// The load of `keep_statement_start` is only there if the statement goes on, or if it would write
+/// nothing: a loop or a body behind a literal test pays nothing.
+#[test]
+fn a_literal_test_alone_writes_no_load() {
+    for (src, loads) in [
+        ("while (!0) a();", 0),
+        ("while (true) a();", 0),
+        ("for (; 1; ) a();", 0),
+        ("for (; !0; a++) a();", 0),
+        ("for (;; a++) {}", 1),
+        ("if (!0) a();", 0),
+        ("do a(); while (!0);", 0),
+        ("while (!0 && a) a();", 1),
+        ("if (!1 || !1 || a) a();", 1),
+        ("if (a && !0) a();", 0),
+        ("if (!0) {}", 1),
+        ("!0 ? a() : 0;", 1),
+        ("true ? a() : 0;", 0),
+        ("!1 ? 0 : a();", 0),
+    ] {
+        let unit = compile_case(Sloppy, &format!("function f(a) {{ {src} }}")).unwrap();
+        let code = &unit.unit().functions[1].bytecode;
+        let n = ep9_bytecode::Instructions::new(code)
+            .filter(|insn| insn.as_ref().expect("verified code decodes").opcode == Opcode::LdaTrue)
+            .count();
+        assert_eq!(n, loads, "{src}");
+    }
+}
+
+/// An array literal with a spread writes `length` only if a hole can be its last place.
+#[test]
+fn a_spread_literal_writes_length_after_its_last_hole() {
+    for (src, stores) in [
+        ("[...a]", 0),
+        ("[...a, 1]", 0),
+        ("[1, , ...a]", 0),
+        ("[...a, , 1, ...a]", 0),
+        ("[...a, , ]", 1),
+        ("[...a, , ...a]", 1),
+        ("[...a, 1, , ...a, ...a]", 1),
+    ] {
+        let unit = compile_case(Sloppy, &format!("function f(a) {{ return {src}; }}")).unwrap();
+        let code = &unit.unit().functions[1].bytecode;
+        let n = ep9_bytecode::Instructions::new(code)
+            .filter(|insn| {
+                insn.as_ref().expect("verified code decodes").opcode == Opcode::SetNamedProperty
+            })
+            .count();
+        assert_eq!(n, stores, "{src}");
     }
 }
 
@@ -3211,7 +3301,7 @@ fn star_dst_differential() {
     // octane-typescript dump has none either). A lost fusion moves a pair from `fused` to
     // "other", so both counts are pinned: a change of the cases or of codegen updates them.
     let want: std::collections::BTreeMap<&str, usize> = [
-        ("GetNamedPropertyStar", 246),
+        ("GetNamedPropertyStar", 247),
         ("LdaContextSlotStar", 1),
         ("LdaCurrentContextSlotStar", 51),
     ]

@@ -154,6 +154,7 @@ impl TextClass {
                 O::JumpIfToBooleanTrue | O::JumpIfToBooleanFalse | O::ToBooleanLogicalNot => {
                     TextClass::Truth
                 }
+                O::ToBoolean => TextClass::Truth,
                 O::PushContext
                 | O::PopContext
                 | O::LdaCurrentContext

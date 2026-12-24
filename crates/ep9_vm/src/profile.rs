@@ -909,6 +909,16 @@ pub(crate) fn keyed_hit_kind(st: &St<'_>, o: u64) -> u32 {
 #[inline(always)]
 pub(crate) fn record_keyed_cold(st: &mut St<'_>, s: FSlot, o: u64, k: u64) {
     let Some(v) = rec_vector(st) else { return };
+    let bits = keyed_bits(o, k);
+    let old = value(v, s.0);
+    if old as u32 | bits != old as u32 {
+        put_int(st.rt(), v, s.0, old as u32 | bits);
+    }
+}
+
+/// The bits of [`record_keyed_cold`] for the key `k` and the receiver `o` as they are now.
+#[inline(always)]
+pub(crate) fn keyed_bits(o: u64, k: u64) -> u32 {
     let (key, index) = keyed_key(k);
     let mut bits = key | keyed_receiver(o);
     if let Some(i) = index
@@ -921,10 +931,7 @@ pub(crate) fn record_keyed_cold(st: &mut St<'_>, s: FSlot, o: u64, k: u64) {
     {
         bits |= crate::elements::kinds_set_bit(crate::elements::kind_of(o));
     }
-    let old = value(v, s.0);
-    if old as u32 | bits != old as u32 {
-        put_int(st.rt(), v, s.0, old as u32 | bits);
-    }
+    bits
 }
 
 // ---- JumpLoop, CreateClosure, ForIn ----------------------------------------------------------

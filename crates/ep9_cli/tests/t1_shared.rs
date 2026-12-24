@@ -15,7 +15,8 @@
 //! `classes/field-ways.js`, `objects/accessor-ways.js`, `objects/megamorphic-ways.js`),
 //! `arith/wide-results.js` (a result that is no int32), `functions/known-state.js` and
 //! `known-ways.js` (what a template leaves out, `templates/block.rs`, and the ways on which it must
-//! not).
+//! not), `misc/known-truth.js` (`!0`, `!!x`, a compare as a value), `equality/order-kinds.js` and
+//! `arrays/literal-elements.js` (the steps of T0 behind them).
 #![cfg(all(
     feature = "jit",
     any(
@@ -27,13 +28,15 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const PROGRAMS: [&str; 18] = [
+const PROGRAMS: [&str; 21] = [
     "arith/bit-operands",
     "arrays/element-sites",
+    "arrays/literal-elements",
     "classes/construct-ways",
     "classes/field-ways",
     "classes/private-ways",
     "equality/operand-kinds",
+    "equality/order-kinds",
     "functions/many-sites",
     "functions/many-sites-lengths",
     "functions/many-sites-mixed",
@@ -46,6 +49,7 @@ const PROGRAMS: [&str; 18] = [
     "arith/wide-results",
     "functions/known-state",
     "functions/known-ways",
+    "misc/known-truth",
 ];
 
 fn program(name: &str) -> PathBuf {

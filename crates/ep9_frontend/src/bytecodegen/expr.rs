@@ -19,6 +19,8 @@
 //! | X4 | A literal on the left of a compare or of `*`, `&`, `\|`, `^` goes to the right, with the compare turned around. Not `+`: it joins strings in order. Not when the other operand would become the first instruction of a statement and can throw there ([`FnGen::literal_moves`]) | A literal runs no code, so the order of the steps is the same. The first instruction of a statement has the position of the statement, so a load that throws would report another place |
 //! | X5 | `&`, `\|` and `^` with a number literal that is no int32 take its ToInt32 (`x & 0xffffffff` is `x & -1`) | The operator does the same, and a BigInt `x` is a TypeError in both forms |
 //! | X6 | A part of a statement whose value nobody reads leaves none ([`FnGen::expr_unused`]). It keeps the value if an error in it would have another position without | The place of an error does not depend on the form |
+//! | X7 | `!0`, `!1` and `!` of another literal are `true` or `false`, as a value, in a test, as an operand and in a boilerplate. `!!x` is one `ToBoolean`, and `!!(a < b)` is the compare ([`literal_truth`], [`FnGen::truth_value`]) | Minified code writes `true` as `!0` and a conversion as `!!x`. ToBoolean runs no code. V8 does the same |
+//! | X8 | A jump on a value that is always a boolean (a compare, `!x`, `in`, `instanceof`, `delete`, and `&&` and `\|\|` of them) is a `JumpIfTrue` or a `JumpIfFalse`: `a !== b && c` as a value ([`FnGen::jump_on_truth`]) | It asks nothing about the value, and T0 runs it with the test before it (`interp::dsl::branch_ahead`) |
 
 use ep9_bytecode::{
     ConstIndex, FeedbackSlotKind, Label, Oddball, Register, RegisterList, RuntimeId, TypeOfLiteral,
@@ -201,6 +203,70 @@ fn write_free(e: &Expression<'_>) -> bool {
         | Expression::ThisExpression(_) => true,
         Expression::ParenthesizedExpression(p) => write_free(&p.expression),
         Expression::TemplateLiteral(t) => t.expressions.is_empty(),
+        _ => literal_truth(e).is_some(),
+    }
+}
+
+/// ToBoolean of `e`, if `e` is a literal or a literal behind up to 3 `!` (X7): `!0` and `!1` are
+/// `true` and `false` in minified code.
+fn literal_truth(mut e: &Expression<'_>) -> Option<bool> {
+    let mut not = false;
+    // The bound: a chain of `!` is walked once for each of its members.
+    for _ in 0..=3 {
+        let truth = match e.without_parentheses() {
+            Expression::BooleanLiteral(b) => b.value,
+            Expression::NumericLiteral(n) => n.value != 0.0 && !n.value.is_nan(),
+            Expression::StringLiteral(s) => !s.value.is_empty(),
+            Expression::NullLiteral(_) => false,
+            Expression::UnaryExpression(u) if u.operator == UnaryOperator::LogicalNot => {
+                not = !not;
+                e = &u.argument;
+                continue;
+            }
+            _ => return None,
+        };
+        return Some(truth != not);
+    }
+    None
+}
+
+/// `true`, `false`, or one behind `!`: a test of it that does not jump writes no instruction, and the
+/// next one has the position of the statement (`true ? x : y`).
+fn boolean_literal(mut e: &Expression<'_>) -> bool {
+    loop {
+        match e.without_parentheses() {
+            Expression::BooleanLiteral(_) => return true,
+            Expression::UnaryExpression(u) if u.operator == UnaryOperator::LogicalNot => {
+                e = &u.argument;
+            }
+            _ => return false,
+        }
+    }
+}
+
+/// The value of `e` is always `true` or `false` (X7, X8). It looks into `&&`, `||` and `??` down to 3
+/// of them, so a long chain does not cost more for each of its members.
+fn always_boolean(e: &Expression<'_>) -> bool {
+    boolean_within(e, 3)
+}
+
+fn boolean_within(e: &Expression<'_>, depth: u32) -> bool {
+    match e.without_parentheses() {
+        Expression::BooleanLiteral(_) | Expression::PrivateInExpression(_) => true,
+        Expression::UnaryExpression(u) => {
+            matches!(
+                u.operator,
+                UnaryOperator::LogicalNot | UnaryOperator::Delete
+            )
+        }
+        Expression::BinaryExpression(b) => {
+            b.operator.is_equality()
+                || b.operator.is_compare()
+                || matches!(b.operator, BinaryOperator::In | BinaryOperator::Instanceof)
+        }
+        Expression::LogicalExpression(l) => {
+            depth > 0 && boolean_within(&l.left, depth - 1) && boolean_within(&l.right, depth - 1)
+        }
         _ => false,
     }
 }
@@ -249,6 +315,7 @@ fn plain_literal(e: &Expression<'_>) -> bool {
                 u.operator,
                 UnaryOperator::UnaryNegation | UnaryOperator::Void
             ) && matches!(&u.argument, Expression::NumericLiteral(_))
+                || literal_truth(e).is_some()
         }
         _ => false,
     }
@@ -384,6 +451,7 @@ impl<'a, 's> FnGen<'a, 's> {
                 self.jump_if_not_nullish(end);
             }
         }
+        self.keep_statement_start();
         self.expr_unused(&l.right)?;
         self.b.bind(end);
         Ok(())
@@ -686,6 +754,13 @@ impl<'a, 's> FnGen<'a, 's> {
                 };
                 Some(self.b.number_constant(-n.value))
             }
+            Expression::UnaryExpression(u) if u.operator == UnaryOperator::LogicalNot => {
+                let truth = literal_truth(e)?;
+                Some(
+                    self.b
+                        .oddball_constant(if truth { Oddball::True } else { Oddball::False }),
+                )
+            }
             Expression::ArrayExpression(a) if depth < 4 => {
                 let mut elems = Vec::with_capacity(a.elements.len());
                 for el in &a.elements {
@@ -806,7 +881,12 @@ impl<'a, 's> FnGen<'a, 's> {
                     }
                 }
             }
-            if matches!(elems.last(), Some(ArrayExpressionElement::Elision(_))) {
+            // A hole writes no element, so `length` is written if nothing but spreads, which can be
+            // empty, comes after the last hole: `[...a, ,]`, `[...a, , ...b]`.
+            let last = elems[first_spread..]
+                .iter()
+                .rfind(|e| !matches!(e, ArrayExpressionElement::SpreadElement(_)));
+            if matches!(last, Some(ArrayExpressionElement::Elision(_))) {
                 let k = self.str_const("length");
                 let s = self.slot(FeedbackSlotKind::StoreNamed);
                 self.b.ldar(idx).set_named_property(arr, k, s);
@@ -2152,9 +2232,12 @@ impl<'a, 's> FnGen<'a, 's> {
                 op,
                 BinaryOperator::StrictEquality | BinaryOperator::StrictInequality
             );
-            if strict && self.nil(right) == Some(Nil::Null) {
+            if strict && let Some(nil) = self.nil(right) {
                 self.expr(left)?;
-                self.b.test_null();
+                match nil {
+                    Nil::Null => self.b.test_null(),
+                    Nil::Undefined => self.b.test_undefined(),
+                };
                 return Ok(());
             }
         }
@@ -2202,12 +2285,8 @@ impl<'a, 's> FnGen<'a, 's> {
         let end = self.b.new_label();
         self.expr(&l.left)?;
         match l.operator {
-            LogicalOperator::And => {
-                self.b.jump_if_to_boolean_false(end);
-            }
-            LogicalOperator::Or => {
-                self.b.jump_if_to_boolean_true(end);
-            }
+            LogicalOperator::And => self.jump_on_truth(&l.left, end, false),
+            LogicalOperator::Or => self.jump_on_truth(&l.left, end, true),
             LogicalOperator::Coalesce => self.jump_if_not_nullish(end),
         }
         self.expr(&l.right)?;
@@ -2215,10 +2294,21 @@ impl<'a, 's> FnGen<'a, 's> {
         Ok(())
     }
 
+    /// Jump to `target` if ToBoolean of the accumulator, the value of `e`, is `when` (X8).
+    fn jump_on_truth(&mut self, e: &Expression<'_>, target: Label, when: bool) {
+        match (always_boolean(e), when) {
+            (true, true) => self.b.jump_if_true(target),
+            (true, false) => self.b.jump_if_false(target),
+            (false, true) => self.b.jump_if_to_boolean_true(target),
+            (false, false) => self.b.jump_if_to_boolean_false(target),
+        };
+    }
+
     /// `value`: the accumulator gets the value of the expression.
     fn conditional(&mut self, c: &'a ConditionalExpression<'a>, value: bool) -> Gen {
         let (else_label, end) = (self.b.new_label(), self.b.new_label());
         self.branch_if_false(&c.test, else_label)?;
+        self.keep_start_behind(&c.test);
         self.value_or_effect(&c.consequent, value)?;
         self.b.jump(end);
         self.b.bind(else_label);
@@ -2248,6 +2338,24 @@ impl<'a, 's> FnGen<'a, 's> {
         self.test(e, target, false, Leaf::Test)
     }
 
+    /// Between the two sides of `!0 && x`, before the `x` of `!0 ? x : y`, before the update of
+    /// `for (; !0; x) {}` and after `if (!0) {}`: a test of a literal may write no instruction. The
+    /// first instruction of a statement has the position of the statement, so a load takes that place,
+    /// and an error in `x` names `x`. Not for a test with a new statement behind it (`while (!0) x;`).
+    pub(crate) fn keep_statement_start(&mut self) {
+        if self.b.at_statement_start() {
+            self.b.lda_true();
+        }
+    }
+
+    /// [`Self::keep_statement_start`] for `test ? x : y` and `if (test) {}`. Not if `test` is `true` or
+    /// `!false` ([`boolean_literal`]): there an error in `x` names the statement, as in V8.
+    pub(crate) fn keep_start_behind(&mut self, test: &Expression<'_>) {
+        if !boolean_literal(test) {
+            self.keep_statement_start();
+        }
+    }
+
     /// Jump to `target` if ToBoolean of `e` is `when`.
     fn test(&mut self, e: &'a Expression<'a>, target: Label, when: bool, leaf: Leaf) -> Gen {
         self.enter(e.span())?;
@@ -2269,21 +2377,23 @@ impl<'a, 's> FnGen<'a, 's> {
                 if and != when {
                     // (a && b) false -> a false or b false; (a || b) true -> a true or b true.
                     self.test(&l.left, target, when, leaf)?;
+                    self.keep_statement_start();
                     self.test(&l.right, target, when, leaf)
                 } else {
                     let skip = self.b.new_label();
                     self.test(&l.left, skip, !when, leaf)?;
+                    self.keep_statement_start();
                     self.test(&l.right, target, when, leaf)?;
                     self.b.bind(skip);
                     Ok(())
                 }
             }
-            Expression::BooleanLiteral(b) => {
-                if b.value == when {
+            Expression::BooleanLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::StringLiteral(_)
+            | Expression::NullLiteral(_) => {
+                if literal_truth(e) == Some(when) {
                     self.b.jump(target);
-                } else if matches!(leaf, Leaf::Value) && self.b.at_statement_start() {
-                    // `true && x`: the statement starts here, not at the load of `x`.
-                    self.expr_inner(e, None)?;
                 }
                 Ok(())
             }
@@ -2304,11 +2414,7 @@ impl<'a, 's> FnGen<'a, 's> {
                     Leaf::Test => self.expr(e)?,
                     Leaf::Value => self.expr_inner(e, None)?,
                 }
-                if when {
-                    self.b.jump_if_to_boolean_true(target);
-                } else {
-                    self.b.jump_if_to_boolean_false(target);
-                }
+                self.jump_on_truth(e, target, when);
                 Ok(())
             }
         }
@@ -2413,22 +2519,7 @@ impl<'a, 's> FnGen<'a, 's> {
                 }
                 self.b.lda_undefined();
             }
-            UnaryOperator::LogicalNot => {
-                if let Expression::BinaryExpression(b) = u.argument.without_parentheses()
-                    && b.operator.is_equality()
-                {
-                    // `!(a != b)` is the answer of `a == b`.
-                    self.enter(u.argument.span())?;
-                    let opposite = self.compare(b);
-                    self.leave();
-                    if !opposite? {
-                        self.b.logical_not();
-                    }
-                    return Ok(());
-                }
-                self.expr(&u.argument)?;
-                self.b.to_boolean_logical_not();
-            }
+            UnaryOperator::LogicalNot => self.truth_value(&u.argument, true)?,
             UnaryOperator::UnaryNegation => {
                 if let Expression::NumericLiteral(n) = &u.argument {
                     self.number(-n.value);
@@ -2452,6 +2543,46 @@ impl<'a, 's> FnGen<'a, 's> {
                 self.b.bitwise_not(s);
             }
             UnaryOperator::Delete => self.delete(u)?,
+        }
+        Ok(())
+    }
+
+    /// `acc = ToBoolean(e)`, or with `not` the opposite of it (X7): the operand of `!`. The value of a
+    /// literal is known here, `!` turns `not` around, and a compare gives a boolean already.
+    fn truth_value(&mut self, e: &'a Expression<'a>, not: bool) -> Gen {
+        if let Some(truth) = literal_truth(e) {
+            if truth != not {
+                self.b.lda_true();
+            } else {
+                self.b.lda_false();
+            }
+            return Ok(());
+        }
+        match e.without_parentheses() {
+            Expression::BinaryExpression(b) if b.operator.is_equality() => {
+                // `!(a != b)` is the answer of `a == b`.
+                self.enter(e.span())?;
+                let opposite = self.compare(b);
+                self.leave();
+                if opposite? != not {
+                    self.b.logical_not();
+                }
+            }
+            Expression::UnaryExpression(u) if u.operator == UnaryOperator::LogicalNot => {
+                self.enter(e.span())?;
+                let result = self.truth_value(&u.argument, !not);
+                self.leave();
+                result?;
+            }
+            _ => {
+                self.expr(e)?;
+                match (always_boolean(e), not) {
+                    (true, true) => _ = self.b.logical_not(),
+                    (true, false) => {}
+                    (false, true) => _ = self.b.to_boolean_logical_not(),
+                    (false, false) => _ = self.b.to_boolean(),
+                }
+            }
         }
         Ok(())
     }

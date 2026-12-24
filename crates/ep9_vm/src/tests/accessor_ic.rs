@@ -65,10 +65,16 @@ fn cold() -> u32 {
     ic::COLD_HITS.with(Cell::get)
 }
 
-/// Clears the call and cold-hit counters.
+/// The getter cases so far that the handler of the load found itself (`ic::setter::getter_front`).
+fn in_handler() -> u32 {
+    ic::setter::GETTER_FRONT.with(Cell::get)
+}
+
+/// Clears the call and hit counters.
 fn reset() {
     CALLS.with(|c| c.iter().for_each(|x| x.set(0)));
     ic::COLD_HITS.with(|c| c.set(0));
+    ic::setter::GETTER_FRONT.with(|c| c.set(0));
 }
 
 /// A getter: `return this`.
@@ -146,7 +152,7 @@ fn an_own_getter_is_a_getter_case_that_reads_each_receivers_pair() {
             assert_eq!(t.ok(0, a, UNDEFINED), a);
             assert_eq!(t.ok(0, b, UNDEFINED), int(2));
         }
-        assert_eq!(cold(), 6);
+        assert_eq!((cold(), in_handler()), (6, 6));
         assert_eq!(calls(), [4, 3, 0]);
         assert_eq!(t.state(0), State::Monomorphic);
         // A pair with no getter gives undefined and calls nothing.
@@ -164,7 +170,8 @@ fn an_own_getter_is_a_getter_case_that_reads_each_receivers_pair() {
         assert_eq!(t.state(0), State::Polymorphic(2));
         assert_eq!(t.kind(0, s), Some(GETTER));
         assert_eq!(t.ok(0, b, UNDEFINED), int(2));
-        assert_eq!(cold(), 8);
+        // The entry of the polymorphic slot is found in the handler too.
+        assert_eq!((cold(), in_handler()), (8, 8));
         t.collect();
         assert_eq!(t.ok(0, a, UNDEFINED), a);
     });

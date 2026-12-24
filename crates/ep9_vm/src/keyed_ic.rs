@@ -7,7 +7,7 @@
 //!   GetKeyedProperty          array-only inline path (implicit), then -> fast_get   (cold)
 //!   SetKeyedProperty          -> fast_set: the usual hits; cold_front: every hit (set_whole)
 //!   DefineKeyedOwnProperty    -> fast_define_own                                    (cold)
-//!   StaInArrayLiteral         -> fast_sta_in_array_literal                          (cold)
+//!   StaInArrayLiteral         -> fast_sta_in_array_literal (always cold), then literal_element
 //!   TestIn                    -> fast_has                                           (cold)
 //! cold body: profile::record_keyed_cold (the value half), then (GetKeyedProperty) the views, then
 //!   a private name's case (E8), then `get_keyed`, ... (an int32 index makes no string key, M4-P3)
@@ -361,7 +361,8 @@ pub(crate) fn fast_define_own(
 }
 
 /// An array literal element `a[i] = v` (StoreInArrayLiteral slot `s`). Always cold: the
-/// element is a hole of the boilerplate (a `HOLE` record per execution).
+/// element is a hole of the boilerplate (a `HOLE` record per execution). The cold body does the
+/// usual store in place ([`literal_element`]).
 #[inline(always)]
 pub(crate) fn fast_sta_in_array_literal(
     _st: &mut St<'_>,
@@ -902,7 +903,7 @@ pub(crate) fn fast_set(st: &mut St<'_>, o: u64, k: u64, v: u64, s: FSlot) -> Flo
         object::raw_set(e, off, double_word(v));
         return Flow::Next;
     }
-    grow_lean(st, o, i, v, s)
+    grow_lean::<false>(st, o, i, v, s)
 }
 
 /// The elements cell of the Array `o` if it has room for element `i`. A DICTIONARY array has a
@@ -983,9 +984,9 @@ fn no_index_above(rt: &Runtime, o: u64) -> bool {
 /// `o` (a hole, or at or past `length`, which becomes `i + 1`), if it needs no allocation, no
 /// kind transition and no call for the barrier, with the record of the cold path; else the cold
 /// body, with nothing changed. Each word is read where it is used, so few values are live at
-/// once.
+/// once. `DEFINE`: CreateDataProperty (§7.3.5), which asks no object above `o`.
 #[inline(always)]
-fn grow_lean(st: &mut St<'_>, o: u64, i: u32, v: u64, s: FSlot) -> Flow {
+fn grow_lean<const DEFINE: bool>(st: &mut St<'_>, o: u64, i: u32, v: u64, s: FSlot) -> Flow {
     use elements::kind as ek;
     let oc = known_cell(o);
     // Room first: an append that has to allocate leaves early.
@@ -1000,7 +1001,7 @@ fn grow_lean(st: &mut St<'_>, o: u64, i: u32, v: u64, s: FSlot) -> Flow {
     // An extensible shape has no integrity level, so the elements are writable.
     // SAFETY: `o` is live (crate invariant).
     if unsafe { oc.header() }.flags() & kinds::FLAG_IS_PROTOTYPE != 0
-        || !no_index_above(rt_late(st.cx), o)
+        || !(DEFINE || no_index_above(rt_late(st.cx), o))
         || flags_of(shape_known(o)) & shape::flag::EXTENSIBLE == 0
     {
         return Flow::Cold;
@@ -1037,7 +1038,7 @@ fn grow_lean(st: &mut St<'_>, o: u64, i: u32, v: u64, s: FSlot) -> Flow {
         object::raw_set(e, off, double_word(v));
     }
     #[cfg(any(test, feature = "fastdiff-hits"))]
-    {
+    if !DEFINE {
         // Counts the walk that fuse 11 saved, as the cold path does.
         let walks = shape::store_walks(st.rt(), o);
         debug_assert!(!walks);
@@ -1135,6 +1136,72 @@ fn set_fixed_view(o: u64, k: u64, v: u64, s: FSlot) -> Flow {
 thread_local! {
     /// Tests: the stores of [`set_fixed_view`].
     pub(crate) static FIXED_VIEW_HITS: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+}
+
+// ---- the elements of an array literal (LITERAL-STORE) ------------------------------------------
+//
+// ```text
+// [x, 1, y]   CreateArrayLiteral     a new Array: 1 in its place, a hole for each computed element
+//             StaInArrayLiteral      the hole of `x` ─► `x`       (one for each computed element)
+// ```
+//
+// The site makes the array in the elements kind that its earlier arrays reached (`literal_site.rs`),
+// so the usual store finds a hole inside the capacity, and a kind that takes the value.
+
+/// The first step of the `StaInArrayLiteral` cold body: `a[k] = v` for a missing element of the Array
+/// `a`, in place and with the record of the cold path ([`grow_lean`]). True: done. False: nothing
+/// changed, and the cold body goes on: a present element, no room, a value that the elements kind does
+/// not take, a prototype, a level (`Object.freeze`), a barrier that has to log. Out of line, for the
+/// registers of the cold handler, so it makes its own state (a `&mut St` that escapes ends the sibling
+/// call, H15). Not a GC point.
+#[inline(never)]
+pub(crate) fn literal_element(
+    cx: &mut Cx,
+    at: (*const u8, *mut u64),
+    a: u64,
+    k: u64,
+    v: u64,
+    s: FSlot,
+) -> bool {
+    if !fits_int32(k) || !kinds::is_array(a) {
+        return false;
+    }
+    // A negative index is past every capacity.
+    let i = k as u32;
+    let Some(e) = elements_with(a, i) else {
+        return false;
+    };
+    if i < rd(known_cell(a), object::arr::LENGTH) as u32 {
+        let word = object::raw_get(e, elems::DATA + 8 * i as usize);
+        // SAFETY: `e` is live (crate invariant).
+        let values = unsafe { e.header() }.kind() == kinds::ELEMENTS.get();
+        if word != if values { HOLE } else { delems::HOLE } {
+            return false;
+        }
+    }
+    let ((pc, fp), acc, next) = (at, v, at.0);
+    let st = &mut St {
+        cx,
+        pc,
+        fp,
+        acc,
+        next,
+    };
+    let Flow::Record(r) = grow_lean::<true>(st, a, i, v, s) else {
+        return false;
+    };
+    if profile::records(st.cx) {
+        profile::record(st, r);
+    }
+    #[cfg(test)]
+    LITERAL_HITS.with(|c| c.set(c.get() + 1));
+    true
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: the stores of [`literal_element`].
+    pub(crate) static LITERAL_HITS: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
 }
 
 use crate::ic::known_cell;
