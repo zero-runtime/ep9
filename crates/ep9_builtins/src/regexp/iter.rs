@@ -171,6 +171,20 @@ pub(super) fn next<'s>(
     let r = r.as_object().expect("[[IteratingRegExp]] is an object");
     let s = cx.slot(it, CLASS, slot::STRING)?;
     let s = s.as_string().expect("[[IteratedString]] is a string");
+    // (The step in one call. It runs no JS, so nobody sees the state before the end.)
+    if let Some((m, empty)) = fast::next_direct(cx, r, s) {
+        let global = bits & state::GLOBAL != 0;
+        if !global || m.is_null() {
+            cx.set_slot(it, CLASS, slot::STATE, Local::int32(bits | state::DONE))?;
+        } else if empty {
+            step_past_empty(cx, r, s, bits)?;
+        }
+        return Ok(if m.is_null() {
+            cx.create_iterator_result(Local::undefined(), true).value()
+        } else {
+            cx.create_iterator_result(m, false).value()
+        });
+    }
     cx.set_slot(it, CLASS, slot::STATE, Local::int32(bits | state::RUNNING))?;
     let step = resume(cx, r, s, bits);
     // The closure stops at a yield, or ends (a return, a yield followed by a return, or an

@@ -615,6 +615,33 @@ impl<'s> Cx<'s> {
         regexp::exec_direct(self.inner(), rx, s, ids, u).map(Self::local)
     }
 
+    /// `s.split(rx, limit)` in one step with a `limit` of 1 or more, as [`Cx::regexp_exec_direct`].
+    #[inline]
+    pub fn regexp_split_direct(
+        &mut self,
+        rx: impl Into<Local<'s>>,
+        s: impl Into<Local<'s>>,
+        limit: u32,
+        ids: &'static RegExpIds,
+    ) -> Option<Local<'s>> {
+        assert!(limit > 0, "a limit of 1 or more");
+        let (rx, s) = (rx.into().bits(), s.into().bits());
+        regexp::split_direct(self.inner(), rx, s, limit, ids).map(Self::local)
+    }
+
+    /// RegExpExec ( rx, s ) (§22.2.7.1) of one step of a RegExp String Iterator, as
+    /// [`Cx::regexp_test_direct`]: the match Array or null, and whether the matched text is empty.
+    #[inline]
+    pub fn regexp_next_direct(
+        &mut self,
+        rx: impl Into<Local<'s>>,
+        s: impl Into<Local<'s, JsString>>,
+        ids: &'static RegExpIds,
+    ) -> Option<(Local<'s>, bool)> {
+        let (rx, s) = (rx.into().bits(), s.into().bits());
+        regexp::next_direct(self.inner(), rx, s, ids).map(|(m, empty)| (Self::local(m), empty))
+    }
+
     /// `s.replace(rx, with)` in one step, as [`Cx::regexp_test_direct`], for a `with` that
     /// is no Object, Symbol or BigInt. `None`, with nothing done, also for a long `with` that has a
     /// `$`, or one that is not Latin-1. A GC point; no JS.

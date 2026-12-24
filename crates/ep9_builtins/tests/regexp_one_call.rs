@@ -454,3 +454,151 @@ fn a_stop_ends_a_string_search() {
         assert!(start.elapsed() < Duration::from_secs(30), "{f}: too late");
     }
 }
+
+/// Each form of a String as the subject: what [`FORMS`] makes is Latin-1 or UTF-16, a string of its
+/// own, a slice, a slice of a slice, a rope that is flat after its first use, a rope that is not, and
+/// a rope that is a copy of an atom (it was a property key).
+const FORMS: &str = r##"
+function forms(t) {
+  var own = t.split('').join(''), long = ('-*-' + own + 'some more units').split('').join(''), rope = own.slice(0, own.length >> 1) + own.slice(own.length >> 1), used = own.slice(0, 1) + own.slice(1), key = own.slice(0, 2) + own.slice(2), o = {};
+  used.charCodeAt(1); used.indexOf('zz'); o[key] = 1;
+  return [own, long.slice(3, 3 + own.length), (long + '!').slice(1).slice(2).slice(0, own.length), used, rope, key, own + ''];
+}
+"##;
+
+#[test]
+fn each_form_of_a_string_gives_the_same() {
+    let src = format!(
+        r##"{CALLS}{FORMS}
+hot();
+var P = ['(ab)(-)?', '^x', '\\d+', 'b+', '(?:)', '[^]*', '(\\u0101|\\d)(.)', '.{{12}}', '.{{13}}', '(.{{14}})(..)', '$', 'nothing'];
+for (var t of ['xab-12', 'xab-12 and more units than a short one has 34', 'x\u0101b-12', 'xab-12 and more \u0101\u0102 units than a short one has 34', '\xe4\xe5\xff-1', '\u0101', 'ab'])
+  for (var p of P) for (var f of ['', 'g', 'y']) forms(t).forEach(function (s, i) {{ var r = new RegExp(p, f); calls(t.length + p + '/' + f + i, r, s); print(call(function () {{ return s.replace(r, '\u0103'); }}), call(function () {{ return s.replace(r, s); }})); }});"##
+    );
+    let lines = same_lines("forms", &src, false);
+    assert_eq!(lines.len(), 7 * 12 * 3 * 7 * 4);
+}
+
+/// The strings of the groups: no unit, each single Latin-1 unit (its string is made at the first use),
+/// 2 to 14 units, a UTF-16 text whose piece is Latin-1 or not, and the whole text.
+#[test]
+fn each_length_of_a_group_gives_the_same() {
+    let src = format!(
+        r##"{CALLS}{FORMS}
+hot();
+for (var c = 0; c < 256; c++) {{ var u = String.fromCharCode(c), m = /(.|\s)=/.exec('ab' + u + '='); print(c, m[1] === u, m[1].length, m[0].charCodeAt(0), (u + '\u0101=').match(/(.|\s)\u0101/)[1] === u, 'x,y'.split(/(,)/)[1]); }}
+for (var n = 0; n < 40; n++) for (var a of ['q', '\xff', '\u0101']) for (var b of ['', '\u0102']) {{
+  var x = a.repeat(n), s = 'k:' + x + ';' + b, m = /k:([^;]*);(.*)/.exec(s), w = RegExp('^(' + x + ')$').exec(x);
+  print(n, m[1] === x, m[2] === b, m[0].length, m.index, m.input === s, w[0] === x, w[1] === x, s.split(/[:;]/)[1] === x, s.match(/[^;]+/g)[0] === 'k:' + x, s.replace(/k:/, '') === x + ';' + b, s.replace(/;/, x) === 'k:' + x + x + b, JSON.stringify(m)); var o = {{}}; o[m[1]] = 1; print(Object.keys(o)[0] === x, m[1] + 'z' === x + 'z', m[1].length); }}
+"##
+    );
+    let lines = same_lines("groups", &src, true);
+    assert_eq!(lines.len(), 256 + 40 * 3 * 2 * 2);
+    for l in &lines[256..] {
+        assert!(!l.contains("false"), "{l}");
+    }
+}
+
+/// Patterns with few and with many groups (more than 100 take another way), some of which take no
+/// part, in one match and as the pieces of a split.
+#[test]
+fn each_number_of_groups_gives_the_same() {
+    let src = format!(
+        r##"{CALLS}
+hot();
+for (var n of [1, 2, 15, 16, 17, 31, 32, 33, 98, 99, 100, 101, 130]) for (var one of ['(a)?', '(b)', '(\\d*)']) {{
+  var p = ''; for (var i = 0; i < n; i++) p += i % 3 ? one : '(-)?';
+  var r = new RegExp(p), y = new RegExp(p, 'y'), s = 'aab-bb-12b'.repeat(20);
+  for (var t of [s, s + '\u0101', '']) calls(n + one + t.length, r, t), calls(n + one + t.length + 'y', y, t);
+}}
+for (n of [98, 99, 100, 101, 102, 300]) for (s of ['a,', '\u0101,', 'abcdefghijklmnop,', ',']) {{ var x = s.repeat(n), l = x.split(/,/), g = x.match(/[^,]+/g), k = x.split(','); print(n, l.length, l.join('|') === k.join('|'), l[n - 1], l[n], g && g.length, g && g.join() + ',' === x); }}
+"##
+    );
+    let lines = same_lines("many groups", &src, false);
+    assert_eq!(lines.len(), 13 * 3 * 3 * 2 * 3 + 6 * 4);
+}
+
+/// Results that stay: none of their cells is written by a later one, and a collection finds each of
+/// them whole. The rooms end at each place of a page.
+#[test]
+fn results_that_stay_are_whole() {
+    let src = r##"
+var N = NUMBER, kept = [], bad = 0, words = 'zero one two three four five six seven eight nine ten eleven twelve_and_more'.split(' ');
+function text(i) { return words[i % 13] + '-' + i + '=' + words[(i * 7) % 13] + (i % 50 === 7 ? '\u0101' : '') + ';'; }
+for (var i = 0; i < N; i++) { var s = text(i), m = /(\w+)-(\d+)=(\D+);(!)?/.exec(s); var r = /-/; r.n = i; if (i % 3 === 0) kept.push([i, s, m, s.split(/[-=]/), s.replace(/-\d+/, '+'), s.match(/\w+/g), r]); }
+function eq(a, b) { if (a !== b) bad++; }
+for (var k of kept) { var j = k[0], a = words[j % 13], b = words[(j * 7) % 13] + (j % 50 === 7 ? '\u0101' : ''), s = k[1], m = k[2];
+  eq(s, text(j)); eq(m[0], s); eq(m[1], a); eq(m[2], String(j)); eq(m[3], b); eq(m[4], undefined); eq(m.length, 5); eq(m.index, 0); eq(m.input, s); eq(m.groups, undefined); eq(Object.keys(m).join(), '0,1,2,3,4,index,input,groups');
+  eq(k[3].join('|'), a + '|' + j + '|' + b + ';'); eq(k[4], a + '+=' + b + ';'); eq(k[5][0], a); eq(k[5][1], String(j)); eq(k[6].n, j); eq(k[6].source, '-'); eq(k[6].lastIndex, 0); }
+print('kept', kept.length, 'bad', bad);
+"##;
+    let many = src.replace("NUMBER", "60000");
+    let lines = same_lines("results that stay", &many, false);
+    assert_eq!(lines, ["kept 20000 bad 0"]);
+    let few = src.replace("NUMBER", "300");
+    let lines = same_lines("a few results that stay", &few, true);
+    assert_eq!(lines, ["kept 100 bad 0"]);
+}
+
+/// One replacement around the bounds of its own way: the length of the result, a `$`, an empty
+/// result, and a text or a replacement that is not Latin-1.
+#[test]
+fn one_replacement_gives_the_same() {
+    let src = format!(
+        r##"{CALLS}{FORMS}
+hot();
+function sum(x) {{ for (var h = 0, i = 0; i < x.length; i++) h = (h * 31 + x.charCodeAt(i)) | 0; return x.length + ':' + h; }}
+for (var n of [0, 1, 2, 7, 8, 12, 13, 1000, 1019, 1020, 1021, 1022, 1023, 1024, 1025, 3000]) for (var a of ['', 'a', '\u0101'])
+  for (var w of ['', 'x', '123', '$', '$&', '$$', '<$1>', '\xff', '\u0101', 'twelve units', 'thirteen unit', 'x'.repeat(33), 'x'.repeat(1024)]) {{
+    var s = 'b'.repeat(n >> 1) + 'k1' + a + 'c'.repeat(n - (n >> 1));
+    for (var r of [/k(\d)/, /k(\d)/y, /k(\d)/g, /k|b*k1a?c*/]) for (var i = 0; i < 2; i++) print(n, sum(s.replace(r, w)), r.lastIndex, sum(statics())); }}
+for (var t of forms('kkk-1')) for (w of forms('new text')) print(t.replace(/k-/, w), t.replace(/k/g, w), t.replace(/-1/, w), t.replace(/q/, w) === t);
+"##
+    );
+    let lines = same_lines("one replacement", &src, false);
+    assert_eq!(lines.len(), 16 * 3 * 13 * 4 * 2 + 7 * 7);
+}
+
+/// A split with a limit: each length around the number of the pieces, with pieces from groups, and
+/// what is not a limit for the one step.
+#[test]
+fn a_split_with_a_limit_gives_the_same() {
+    let src = format!(
+        r##"{CALLS}{FORMS}
+hot();
+var P = [/,/, /(,)/, /(,)|(;)/g, /(?:)/, /()/, /,*/, /,/y, /(,)(?:)(b)?/, /$/, /q/, /[^]/u, /(?<n>,)/, /,/d];
+for (var i = 0; i < 3; i++) P.forEach(function (r) {{ '1,2'.split(r, 2); }});
+for (var t of ['a,b;c,,d', '\u0101,b;c,,\ud83d\ude00d', '', ',', 'x'.repeat(40) + ',' + 'y'.repeat(9)]) for (var r of P) for (var n of [1, 2, 3, 4, 5, 6, 7, 8, 9, 20, 0, -1, 2147483647, 4294967296, 1.5, NaN, '2', null, undefined, {{ valueOf: function () {{ print('valueOf'); return 2; }} }}]) {{
+  r.lastIndex = 1; 'left'.match(/f(t)/); forms(t).slice(0, t ? 7 : 1).forEach(function (s) {{ var a = call(function () {{ return s.split(r, n); }}); print(String(r), String(n), a, r.lastIndex, JSON.stringify(statics())); }}); }}
+var kept = 'a,b,c'.split(/,/); kept.push('more'); print('a,b,c'.split(/,/, 2).join(), 'a,b,c'.split(/,/, 3).join(), 'a,b,c'.split(/,/).join(), 'a,b,c'.split(/,/, 2).join());
+"##
+    );
+    let lines = same_lines("split with a limit", &src, false);
+    assert!(lines.len() > 5 * 13 * 20, "{}", lines.len());
+    assert_eq!(lines.last().unwrap(), "a,b a,b,c a,b,c a,b");
+}
+
+/// The steps of matchAll, with a change of the pattern object or of the prototype between two of them.
+#[test]
+fn each_step_of_match_all_gives_the_same() {
+    let src = format!(
+        r##"{CALLS}{FORMS}
+hot();
+function show(m) {{ return m && JSON.stringify([m, m.index, m.input === undefined, m.groups, m.indices]); }}
+function all(s, r, f) {{ var it = s.matchAll(r), out = [], n = 0; for (;;) {{ if (f) f(n, it); var x = it.next(); out.push(show(x.value) + x.done); if (x.done || ++n > 9) break; }} var y = it.next(); return out.join() + show(y.value) + y.done + r.lastIndex + JSON.stringify(statics()); }}
+var P = [/a/g, /(a)|(b)/g, /(?:)/g, /(?:)/gu, /b*/g, /a/gy, /(?<n>a)/g, /a/gd, /q/g, /\ud83d|$/gu];
+for (var i = 0; i < 3; i++) for (var r of P) for (var t of ['abcab', '\u0101ab\ud83d\ude00', '', 'a']) for (var s of forms(t).slice(0, t.length > 1 ? 7 : 1)) {{ r.lastIndex = i; print(String(r), call(function () {{ return all(s, r); }})); }}
+var R = RegExp.prototype, exec = R.exec, M = null;
+function Own(p, f) {{ var r = new RegExp(p, f); r.constructor = {{}}; r.constructor[Symbol.species] = function (p, f) {{ return M = new RegExp(p, f); }}; return r; }}
+var C = [
+  function (n) {{ if (n === 1) M.lastIndex = 4; }}, function (n) {{ if (n === 1) M.lastIndex = {{ valueOf: function () {{ print('index'); return 2; }} }}; }},
+  function (n) {{ if (n === 1) M.exec = function (s) {{ print('own exec', s); return exec.call(this, s); }}; }}, function (n) {{ if (n === 2) R.exec = function () {{ print('patched'); return null; }}; }},
+  function (n) {{ if (n === 1) M.compile('b', 'g'); }}, function (n) {{ if (n === 1) M.compile('b', ''); }}, function (n) {{ if (n === 1) Object.freeze(M); }},
+  function (n, it) {{ if (n === 1) M.exec = function () {{ return it.next(); }}; }}, function (n) {{ if (n === 1) M.exec = function () {{ throw new Error('thrown'); }}; }}, function (n) {{ if (n === 1) Object.setPrototypeOf(M, null); }}];
+for (i = 0; i < 4; i++) C.forEach(function (f, k) {{ for (var s of ['aabab', '\u0101abab']) {{ print(k, call(function () {{ return all(s, Own('(a)|b', 'g'), f); }})); R.exec = exec; }} }});
+print([...'a1b22'.matchAll(/\d/g)].map(show).join(), Array.from('xx'.matchAll(/x/g), function (m) {{ return m.index; }}).join());
+"##
+    );
+    let lines = same_lines("steps of matchAll", &src, false);
+    assert!(lines.len() > 3 * 10 * 2 * 7, "{}", lines.len());
+}

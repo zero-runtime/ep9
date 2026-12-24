@@ -1088,6 +1088,27 @@ again(4, k => { here().exec('q' + (k + 5)); print(RegExp.$1, there(k), RegExp.$1
 
 #[test]
 #[rustfmt::skip]
+fn literals_of_two_realms_in_turn() {
+    // Each object has the prototype of the realm of its function, starts with `lastIndex` 0 and no
+    // property more, and a match writes the static values of that realm only.
+    check(
+        r#"const code = "(function (s) { const r = /(a)(b)?/; return [r, r.exec(s), /q/.test(s), /q/g.exec(s), s.replace(/b/, '')]; })";
+const g = createRealm(), here = (0, eval)(code), there = g.eval(code), now = new Map();
+let bad = 0, n = 0; const eq = (a, b) => { n++; if (a !== b) { bad++; print('got', a, 'want', b); } };
+for (const x of [globalThis, g]) { x.RegExp('z').exec('z'); now.set(x, 'z'); }
+for (let i = 0; i < 40; i++) for (const f of i % 5 ? [here, there] : [there, there, here]) {
+  const x = f === here ? globalThis : g, s = i % 2 ? 'xab' : 'xa', [r, m, t, e, c] = f(s);
+  eq(Object.getPrototypeOf(r), x.RegExp.prototype); eq(Object.getPrototypeOf(m), x.Array.prototype); eq(r.lastIndex, 0); eq(Object.keys(r).length, 0);
+  eq(m.length, 3); eq(m[0], s.slice(1)); eq(m[1], 'a'); eq(m[2], i % 2 ? 'b' : undefined); eq(m.index, 1); eq(m.input, s); eq(t, false); eq(e, null); eq(c, 'xa');
+  now.set(x, i % 2 ? 'b' : 'a'); for (const y of [globalThis, g]) eq(y.RegExp.lastMatch, now.get(y)); r.lastIndex = i; r.more = 1; }
+print(n, bad);"#,
+        &["1320 0"],
+        true,
+    );
+}
+
+#[test]
+#[rustfmt::skip]
 fn one_text_two_operations() {
     check(
         r#"const s = atom('a,b,,c'.repeat(10)), sep = ',';

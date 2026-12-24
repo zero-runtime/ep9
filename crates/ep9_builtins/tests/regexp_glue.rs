@@ -420,7 +420,8 @@ print(RegExp.prototype[Symbol.match].call(o, 'ab').join('|'));"#,
             "matchAll copies lastIndex to its matcher",
             r#"var r = /a/g; r.lastIndex = 2; print([...'aaaa'.matchAll(r)].map(function (m) { return m.index; }).join(), r.lastIndex);"#,
             &["2,3 2"],
-            [2, 4, 6, 2],
+            // (A step after the first two is one call, with the checks of `regexp-direct`.)
+            [2, 4, 4, 2],
         ),
         (
             "the builtin exec: test, match, replace, search, split",

@@ -1011,3 +1011,117 @@ fn sub_page_large_object_burst_does_not_drain_adaptive_cache() {
         heap.verify().expect("verifier");
     }
 }
+
+/// Word0 of a new node, as the callers of `alloc_in_tlab` make it.
+fn node_word0() -> u64 {
+    ep9_value::Word0::pack(ShapeId::new(0), gc_state::WHITE, NODE.get(), 0)
+}
+
+/// The next node of a room, with the id `id` and `n` slots.
+fn room_node(room: &mut crate::TlabRoom<'_>, id: u32, n: usize) -> CellPtr {
+    // SAFETY: the callers ask for a room of all their nodes; word0 is one of a NODE cell, and its meta
+    // word is written before any GC.
+    unsafe {
+        let c = room.cell(NODE_HEADER + 8 * n, node_word0());
+        c.field::<u64>(8).write((u64::from(id) << 32) | n as u64);
+        c
+    }
+}
+
+#[test]
+fn a_room_gives_cells_in_a_row_and_takes_the_rest_back() {
+    let heap = test_heap(|_| {});
+    // SAFETY: nothing else allocates while a room is there.
+    let room = |size| unsafe { heap.room_in_tlab(size) };
+    assert!(room(64).is_none(), "no TLAB before the first allocation");
+    assert_eq!(raw_tlab(&heap), (0, 0), "and a no changes nothing");
+    let first = new_node(&heap, 0, 0);
+    let (cursor, limit) = raw_tlab(&heap);
+    let mut r = room(200).expect("one page is free");
+    let (a, b) = (room_node(&mut r, 1, 3), room_node(&mut r, 2, 5));
+    assert_eq!(
+        raw_tlab(&heap),
+        (cursor, limit),
+        "the cursor moves at the end"
+    );
+    drop(r);
+    assert_eq!((a.addr(), b.addr()), (cursor, cursor + 40));
+    assert_eq!(
+        raw_tlab(&heap),
+        (cursor + 40 + 56, limit),
+        "104 bytes are back"
+    );
+    let next = new_node(&heap, 3, 1);
+    assert_eq!(next.addr(), b.addr() + 56);
+    for (c, id, n) in [(a, 1, 3), (b, 2, 5), (next, 3, 1)] {
+        assert!(heap.is_cell(c.addr()));
+        assert_eq!(node_id(c), id);
+        assert!((0..n).all(|i| slot(c, i).bits() == VALUE_UNDEFINED), "{id}");
+    }
+    // A room with no cell changes nothing.
+    let before = raw_tlab(&heap);
+    drop(room(8192));
+    assert_eq!(raw_tlab(&heap).0, before.0);
+    store(&heap, a, 0, b.to_value());
+    black_box((first, a, b, next));
+}
+
+/// Rooms of many sizes up to the end of the hole, and past it: the filled part grows a step at a
+/// time, each cell is whole, and a collection finds all of them.
+#[test]
+fn rooms_go_on_to_the_end_of_the_hole() {
+    let heap = test_heap(|_| {});
+    let root = new_node(&heap, 0, 1);
+    let mut last = root;
+    let (mut rooms, mut nones, mut id) = (0, 0, 0);
+    let mut nodes = vec![root.addr()];
+    while nones < 3 && id < 40_000 {
+        let n = [2, 7, 30, 100, 1][id as usize % 5];
+        let size = 3 * (NODE_HEADER + 8 * n);
+        // SAFETY: nothing else allocates while the room is there.
+        let Some(mut room) = (unsafe { heap.room_in_tlab(size) }) else {
+            // The end of a hole: the usual way takes the next one.
+            nones += 1;
+            id += 1;
+            let c = new_node(&heap, id, 1);
+            slot(last, 0).init(c.to_value());
+            last = c;
+            nodes.push(c.addr());
+            continue;
+        };
+        rooms += 1;
+        for _ in 0..1 + id % 3 {
+            id += 1;
+            let c = room_node(&mut room, id, n);
+            assert!((0..n).all(|i| slot(c, i).bits() == VALUE_UNDEFINED));
+            slot(last, 0).init(c.to_value());
+            last = c;
+            nodes.push(c.addr());
+        }
+    }
+    assert!(
+        rooms > 300 && nones == 3,
+        "{rooms} rooms, {nones} times none"
+    );
+    assert!(nodes.iter().all(|&a| heap.is_cell(a)));
+    heap.collect();
+    heap.verify().expect("a sound heap");
+    let mut c = root;
+    for (i, &a) in nodes.iter().enumerate() {
+        assert_eq!((c.addr(), node_id(c)), (a, i as u32));
+        match CellPtr::from_value(slot(c, 0).get()) {
+            Some(next) => c = next,
+            None => assert_eq!(i + 1, nodes.len()),
+        }
+    }
+    black_box(root);
+}
+
+#[test]
+fn gc_stress_gives_no_room() {
+    let heap = test_heap(|c| c.gc_stress = 1);
+    let c = new_node(&heap, 1, 1);
+    // SAFETY: nothing else allocates.
+    assert!(unsafe { heap.room_in_tlab(16) }.is_none());
+    black_box(c);
+}

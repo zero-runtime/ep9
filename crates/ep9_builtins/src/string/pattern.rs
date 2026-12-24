@@ -536,6 +536,9 @@ pub(super) fn split<'s>(
     {
         return Ok(r);
     }
+    if let Some(r) = fast::split_direct(cx, separator, this, limit) {
+        return Ok(r);
+    }
     // (@@split of an unmodified RegExp with no property step: `regexp::fast`)
     if let Some((rx, s, f)) = fast::ask_for_string(cx, this, separator, RegExpUse::Split)
         && let Some(r) = fast::split(cx, rx, s, limit, f)?

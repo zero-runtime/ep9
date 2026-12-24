@@ -1183,6 +1183,8 @@ struct Plain {
     flags: bool,
     /// %RegExp% of the realm, for [`ready`] (0: that intrinsic is not an object).
     ctor: u64,
+    /// The shape of a result array in the realm, for [`ready`] ([`result_shape`]; 0 = not made yet).
+    result: u64,
     /// What [`ready::learn`] found out for [`ready`].
     asked: Asked,
 }
@@ -1198,8 +1200,8 @@ struct Asked {
     /// needs, from this list. A new function or shape in the entry, the flag check and a sweep
     /// take the answers back.
     yes: u8,
-    /// The byte of `lastIndex` in an object of the shape [`Plain::object`]; 0 = it is not in the
-    /// object itself.
+    /// The byte of `lastIndex` in an object of the shape [`Plain::object`], if a use has a yes: it is
+    /// in the object itself then.
     index_at: usize,
     /// [`ready`] stored an int32 there: its field takes each int32.
     index_stored: bool,
@@ -1271,6 +1273,10 @@ impl Plain {
         }
         if self.ctor != 0 && !is_live(self.ctor) {
             self.ctor = 0;
+            self.asked = Asked::default();
+        }
+        if self.result != 0 && !is_live(self.result) {
+            self.result = 0;
         }
         true
     }
@@ -1281,7 +1287,7 @@ impl Plain {
         let functions = self.functions.iter().flatten().map(|f| f.1);
         let cells = [self.realm, self.proto, self.proto_shape];
         (cells.into_iter())
-            .chain([self.object, self.ctor])
+            .chain([self.object, self.ctor, self.result])
             .chain(functions)
             .all(|c| c == 0 || is_live(c))
     }
@@ -1357,6 +1363,7 @@ fn remember(rt: &Runtime, s: u64, functions: &[(Method, BuiltinId, u64)]) -> boo
             functions: [None; METHODS],
             flags: false,
             ctor: if kinds::is_object(ctor) { ctor } else { 0 },
+            result: 0,
             asked: Asked::default(),
         });
     }
@@ -1538,6 +1545,15 @@ pub(crate) fn set_last_index(rt: &Runtime, r: u64, v: u64) -> bool {
     stored
 }
 
+/// Notes the shape `s` of the result arrays of the current realm for [`ready`].
+fn note_result(rt: &Runtime, s: u64) {
+    if let Some(p) = &mut rt.regexp_programs.glue_mut().plain
+        && p.realm == rt.root(crate::runtime::Root::Realm)
+    {
+        p.result = s;
+    }
+}
+
 /// The shape of a match result with no named group ([`match_array`]): the realm's array root
 /// of elements kind PACKED_ELEMENTS, then `index`, `input`, `groups` (and `indices` if
 /// `indices` is not `None`), each {w, e, c} (CreateDataProperty), in fields 0-3. `values` are
@@ -1548,6 +1564,9 @@ fn result_shape(rt: &Runtime, values: [u64; 3], indices: Option<u64>) -> Option<
     let w = usize::from(indices.is_some());
     let (p, shapes) = rt.regexp_programs.glue().match_shapes;
     if p == proto && shapes[w] != 0 {
+        if w == 0 {
+            note_result(rt, shapes[0]);
+        }
         return Some(shapes[w]);
     }
     let names = [Key::Index, Key::Input, Key::Groups, Key::Indices];
@@ -1592,6 +1611,10 @@ fn result_shape(rt: &Runtime, values: [u64; 3], indices: Option<u64>) -> Option<
         g.match_shapes = (proto, [0; 2]);
     }
     g.match_shapes.1[w] = s;
+    drop(g);
+    if w == 0 {
+        note_result(rt, s);
+    }
     Some(s)
 }
 
@@ -1823,7 +1846,7 @@ pub(crate) fn create_literal(
     let source = FrameRef(fp).info().constant(pattern);
     debug_assert!(kinds::is_string(source), "the pattern constant is a string");
     // Every evaluation but the first one of a GC epoch.
-    if let Some(o) = results::literal_again(cx.rt(), source, flags) {
+    if let Some(o) = results::literal_again(cx.rt(), cx.realm, source, flags) {
         return o;
     }
     let Ok(bits) = u8::try_from(flags) else {
@@ -1835,7 +1858,9 @@ pub(crate) fn create_literal(
         return 0;
     };
     let rt = cx.rt();
-    new_regexp(rt, literal_proto(rt), source, Flags::from_bits(bits))
+    let o = new_regexp(rt, literal_proto(rt), source, Flags::from_bits(bits));
+    results::note_literal(rt, cx.realm);
+    o
 }
 
 /// The SyntaxError of a pattern or flags that do not compile.
@@ -2976,6 +3001,41 @@ pub(crate) fn exec_direct(
     })
 }
 
+/// `s.split(rx, limit)` of any two Values with a `limit` of 1 or more in one step: the result.
+pub(crate) fn split_direct(
+    cx: &mut Cx,
+    rx: u64,
+    s: u64,
+    limit: u32,
+    ids: &'static RegExpIds,
+) -> Option<u64> {
+    direct(cx, rx, s, ids, RegExpUse::Split, |cx| {
+        ready::split_up_to(cx, s, rx, limit)
+    })
+}
+
+/// One step of a RegExp String Iterator (§22.2.9.1 step 1.a) for the RegExp object `rx`: the result of
+/// the exec, and whether the matched text is empty.
+pub(crate) fn next_direct(
+    cx: &mut Cx,
+    rx: u64,
+    s: u64,
+    ids: &'static RegExpIds,
+) -> Option<(u64, bool)> {
+    let made = direct(cx, rx, s, ids, RegExpUse::Test, |cx| ready::next(cx, rx, s));
+    let Some(made) = made else {
+        // `next` asks for the use of `exec` too.
+        ready::learn(cx.rt(), rx, ids, RegExpUse::Exec);
+        return None;
+    };
+    // The Array is new, and its first element is the matched text.
+    let empty = kinds::is_object(made) && {
+        let list = object::rd(object::cell(made), object::obj::ELEMENTS);
+        string::str_len(object::rd(object::cell(list), object::elems::DATA)) == 0
+    };
+    Some((made, empty))
+}
+
 /// `s.replace(rx, with)` of any three Values in one step.
 pub(crate) fn replace_direct(
     cx: &mut Cx,
@@ -2989,6 +3049,7 @@ pub(crate) fn replace_direct(
     })
 }
 
+mod cells;
 pub(crate) mod ready;
 pub(crate) mod results;
 

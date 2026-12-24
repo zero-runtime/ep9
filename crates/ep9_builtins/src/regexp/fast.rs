@@ -3,8 +3,9 @@
 //!
 //! ```text
 //! rx.test(s), rx.exec(s), s.match(rx), s.search(rx), s.split(rx), s.replace(rx, text)
-//!     │           Cx::regexp_test_direct, .._exec_direct, .._replace_direct: all in one call, for a
-//!     │           RegExp whose code is made. None: nothing is done, go on. (A call instruction
+//!     │           Cx::regexp_test_direct, .._exec_direct, .._replace_direct, .._split_direct (with a
+//!     │           limit), .._next_direct (a step of matchAll): all in one call, for a RegExp whose
+//!     │           code is made. None: nothing is done, go on. (A call instruction
 //!     │           tried this before the builtin runs: `leaves.rs`.)
 //! s.match(rx), rx.exec(s), ...
 //!   Cx::regexp_fast(rx, use) ── None ──> the spec steps (symbols.rs, proto.rs, iter.rs)
@@ -107,6 +108,31 @@ pub(crate) fn exec_direct<'s>(
 ) -> Option<Local<'s>> {
     rx.as_object()?;
     cx.regexp_exec_direct(rx, s, &IDS, u)
+}
+
+/// `s.split(rx, limit)` in one VM call (`Cx::regexp_split_direct`), for any three Values. `None`:
+/// nothing is done; so for a limit that is not an Int32 above 0.
+#[inline]
+pub(crate) fn split_direct<'s>(
+    cx: &mut Cx<'s>,
+    rx: Local<'s>,
+    s: Local<'s>,
+    limit: Local<'s>,
+) -> Option<Local<'s>> {
+    let limit = u32::try_from(limit.as_int32()?).ok().filter(|&n| n > 0)?;
+    rx.as_object()?;
+    cx.regexp_split_direct(rx, s, limit, &IDS)
+}
+
+/// One step of a RegExp String Iterator in one VM call (`Cx::regexp_next_direct`): the match Array
+/// or null, and whether the matched text is empty. `None`: nothing is done.
+#[inline]
+pub(crate) fn next_direct<'s>(
+    cx: &mut Cx<'s>,
+    rx: Local<'s, JsObject>,
+    s: Local<'s, JsString>,
+) -> Option<(Local<'s>, bool)> {
+    cx.regexp_next_direct(rx, s, &IDS)
 }
 
 /// `s.replace(rx, with)` in one VM call (`Cx::regexp_replace_direct`), for any three Values. `None`:
