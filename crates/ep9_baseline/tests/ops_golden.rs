@@ -333,6 +333,10 @@ fn cases() -> Vec<Case> {
         ("pair_to_f", |o, l| o.pair_to_f(R::T0, R::Acc, 1 << 49, l)),
         ("box_wide", |o, _| o.box_wide(R::Acc, F::F0, 1 << 49)),
         ("box_num", |o, l| o.box_num(R::Acc, F::F0, NUMBER, l)),
+        // `Mod`, `ModSmi`, `Div`, `DivSmi` on 2 int32.
+        ("rem32", |o, _| o.rem32(R::Acc, R::T0, R::Acc, TAG)),
+        ("rem32_acc", |o, _| o.rem32(R::Acc, R::Acc, R::T1, TAG)),
+        ("div32", |o, l| o.div32(R::Acc, R::T0, R::Acc, TAG, l)),
     ]
 }
 
