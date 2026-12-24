@@ -874,6 +874,186 @@ fn a_store_at_the_dense_limit_is_not_done_in_place() {
     });
 }
 
+// ---- the element of an array literal ---------------------------------------------------------------
+
+/// `f0(a, k, v)`: `v` as element `k` of the array literal `a`; the result is `v`.
+fn literal_unit() -> VerifiedUnit {
+    let mut f = FunctionBuilder::new(meta("f0", 3, 0, 0, 0));
+    let (a, k, v) = (f.parameter(0), f.parameter(1), f.parameter(2));
+    let s = f.feedback_slot(FeedbackSlotKind::StoreInArrayLiteral);
+    f.ldar(v).sta_in_array_literal(a, k, s).return_();
+    defines(vec![f])
+}
+
+/// Every array of [`ARRAYS`], every key and value here: the element store of an array literal
+/// leaves what CreateDataProperty leaves on a second array of the same kind, and the slot gets the
+/// bits that the cold path records. The stores in place (`keyed_ic::literal_element`) are the
+/// missing elements inside the capacity of an extensible Array that is no prototype, with a value of
+/// its elements kind; an index key on `Array.prototype` changes nothing, because a define asks no
+/// prototype.
+#[test]
+fn an_element_of_an_array_literal_is_what_the_generic_define_leaves() {
+    let hits = || crate::keyed_ic::LITERAL_HITS.with(|c| c.replace(0));
+    for &d in Dispatch::ALL {
+        for mode in modes() {
+            on_big_stack(move || {
+                let mut t = load(d, false, mode, literal_unit());
+                let feedback = mode.1 == 0;
+                let rt = t.rt();
+                let s = string::new_string(rt, "value");
+                let o = object::new_plain_object(rt);
+                let x = crate::atoms::intern_str(rt, "x");
+                let values = [
+                    int(9),
+                    int(i32::MIN),
+                    dbl(2.25),
+                    dbl(f64::NAN),
+                    dbl(-0.0),
+                    TRUE,
+                    UNDEFINED,
+                    s,
+                    o,
+                ];
+                let keys = [
+                    int(0),
+                    int(1),
+                    int(2),
+                    int(3),
+                    int(4),
+                    int(7),
+                    int(100),
+                    int(-1),
+                    dbl(1.5),
+                    // Its low half is the index 1, which is a hole in some of the arrays.
+                    dbl(f64::from_bits(1.5f64.to_bits() + 1)),
+                    x,
+                ];
+                let held = t.keep_all(&values);
+                // The vector of the function.
+                let (first, f) = (array(t.rt(), 1), t.iso.global_raw("f0").unwrap());
+                let args = [val(first), val(int(0)), val(int(0))];
+                t.iso.call_raw(f, Value::UNDEFINED, &args).unwrap();
+                for round in 0..2 {
+                    let (mut in_place, mut double_holes) = (0, 0);
+                    hits();
+                    for (i, &kind) in ARRAYS.iter().enumerate() {
+                        for k in keys {
+                            for v in values {
+                                let (a, b) = (array(t.rt(), i), array(t.rt(), i));
+                                let h = t.keep_all(&[a, b]);
+                                let label =
+                                    format!("{} {mode:?} {kind} [{k:#x}] = {v:#x}", d.name());
+                                let before = left(t.rt(), a, false);
+                                let bits = |t: &T| {
+                                    let v = t.vector(0);
+                                    feedback::value(v, 0) as u32
+                                };
+                                if feedback {
+                                    let at = feedback::fv::SLOTS + feedback::fv::VALUE;
+                                    let vec = t.vector(0);
+                                    object::wr(&t.rt().heap, object::cell(vec), at, int(0));
+                                }
+                                let records = feedback && crate::exec::records(t.rt());
+                                let want_bits = records.then(|| crate::profile::keyed_bits(a, k));
+                                let args = [val(a), val(k), val(v)];
+                                let r = t.iso.call_raw(f, Value::UNDEFINED, &args);
+                                let got = left(t.rt(), a, r.is_err());
+                                if let Ok(r) = r {
+                                    assert_eq!(r.to_bits(), v, "{label}: the accumulator");
+                                }
+                                let cx = &mut t.iso.cx;
+                                let r = !object::is_object(b)
+                                    || property::define_keyed(cx, b, k, v).is_err();
+                                t.iso.cx.rt().take_pending();
+                                assert_eq!(got, left(t.rt(), b, r), "{label}");
+                                if let Some(want) = want_bits {
+                                    assert_eq!(bits(&t), want, "{label}: the record");
+                                }
+                                if kinds::is_array(a) {
+                                    elements::check(a).unwrap();
+                                }
+                                let n = hits();
+                                in_place += n;
+                                if kind == "double with a hole" && k == int(1) {
+                                    double_holes += n;
+                                }
+                                // In place: a new element, and the same elements kind.
+                                assert!(
+                                    n == 0 || (got.3 != before.3 && got.2 == before.2),
+                                    "{label}"
+                                );
+                                assert!(
+                                    n == 0
+                                        || ![
+                                            "frozen",
+                                            "sealed",
+                                            "not extensible",
+                                            "a prototype",
+                                            "a dictionary"
+                                        ]
+                                        .contains(&kind),
+                                    "{label}: in place"
+                                );
+                                t.release_all(h);
+                            }
+                        }
+                    }
+                    assert!(
+                        in_place >= 40,
+                        "{} {in_place}: too few stores in place",
+                        d.name()
+                    );
+                    // The hole of a double array has another word: the 5 numbers of `values` go there.
+                    assert_eq!(double_holes, 5, "{}", d.name());
+                    if round == 0 {
+                        // An index key on `Array.prototype`: a define asks no prototype.
+                        let rt = t.rt();
+                        let ap = rt.root(crate::runtime::Root::ArrayPrototype);
+                        assert!(object::array_set(rt, ap, 1, int(7)));
+                    }
+                }
+                t.release_all(held);
+            });
+        }
+    }
+}
+
+/// Old literals that take young values: the minor GC after each store keeps the value.
+#[test]
+fn an_element_of_an_old_array_literal_keeps_a_young_value() {
+    for &d in Dispatch::ALL {
+        on_big_stack(move || {
+            let mode = (ExecOptions::jitless().feedback(Feedback::FULL), 0);
+            let mut t = load(d, false, mode, literal_unit());
+            let s = string::new_string(t.rt(), "old");
+            // Room for 2000 elements: a large object, whose stores log each time.
+            for n in [4, 2000] {
+                let a = object::new_array(t.rt(), 0);
+                for i in 0..n {
+                    assert!(object::array_set(t.rt(), a, i, s));
+                }
+                for i in [1, n - 1] {
+                    assert!(object::array_set(t.rt(), a, i, HOLE));
+                }
+                let h = t.keep_all(&[s, a]);
+                t.collect();
+                let f = t.iso.global_raw("f0").unwrap();
+                for i in [1, n - 1] {
+                    let text = format!("{n} {i}");
+                    let v = string::new_string(t.rt(), &text);
+                    let args = [val(a), val(int(i as i32)), val(v)];
+                    t.iso.call_raw(f, Value::UNDEFINED, &args).unwrap();
+                    t.rt().heap.collect_minor();
+                    let got = object::array_get(a, i).map(string::to_rust_string);
+                    assert_eq!(got, Some(text), "{}", d.name());
+                }
+                t.iso.verify_heap().unwrap();
+                t.release_all(h);
+            }
+        });
+    }
+}
+
 /// The cold body runs the whole hit path (`keyed_ic::set_whole`) only for an int32 key on an
 /// Array with room or on a view: no other store can hit there.
 #[test]

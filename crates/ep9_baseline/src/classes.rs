@@ -189,12 +189,15 @@ pub const fn class_of(op: Opcode) -> Class {
         | O::TestLessThanOrEqual
         | O::TestGreaterThanOrEqual => I(NUM),
         O::TestNull | O::TestReferenceEqual | O::TestTypeOf => I(NONE),
-        // The front end makes no TestUndetectable and no TestUndefined.
+        // The front end makes no TestUndetectable.
         O::TestInstanceOf => I(Miss::Step),
-        O::TestIn | O::TestUndetectable | O::TestUndefined => S,
+        O::TestIn | O::TestUndetectable => S,
         // ---- conversions ----
         O::ToNumber | O::ToNumeric => I(Miss::Step),
-        O::ToName | O::ToObject | O::ToString | O::ToBoolean => S,
+        O::ToName | O::ToObject | O::ToString => S,
+        // ---- `!!x` and `x === undefined` (KNOWN-TRUTH, rule X7 of the front end) ----
+        O::ToBoolean => I(Miss::Step),
+        O::TestUndefined => I(NONE),
         // ---- calls: the opcodes of call_any take the call seam ----
         O::CallAnyReceiver
         | O::CallProperty

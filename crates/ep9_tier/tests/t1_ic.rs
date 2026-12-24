@@ -1368,8 +1368,17 @@ fn the_head_2_path_is_what_runs() {
                 FLIP,
             ),
             (
-                "a strict undefined test: the first object misses",
+                "a strict undefined test has no miss",
                 "function f(a) { return a === undefined; }",
+                "go(undefined);",
+                "go({}); go({}); go(undefined); go(null);",
+                "false,false,true,false",
+                "true,true,false,true",
+                FLIP,
+            ),
+            (
+                "a strict test against a variable that is undefined: the first object misses",
+                "function f(a) { let u; return a === u; }",
                 "go(undefined);",
                 "go({}); go({}); go(undefined); go(null);",
                 "false,false,true,false",

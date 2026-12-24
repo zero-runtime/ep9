@@ -547,7 +547,7 @@ history	H16-ics-and-feedback.md	.github/workflows/ci.yml:689	| Approval (M11-P3 
 # M12-P0 integration fixer r3 (ADRLINE after the P0-NOTES merge 27adee25, bytecodegen/tests.rs line shifts):
 # H24:279 now names tests.rs:2225 for the "unmarked" case (2206 before), and 2225 was an older H24 token
 # of the "expression dead" line (4776dae3), so the diff map would read it from there: it is pinned to its line at HEAD.
-pin	H24-debug-and-profiling-hooks.md	crates/ep9_frontend/src/bytecodegen/tests.rs:2381	crates/ep9_frontend/src/bytecodegen/tests.rs	^        \(\"unmarked\"\, Sloppy\, \"function f\(p\) \{ return \(0\, p\, 1\)\; \}\"\)\,$	0
+pin	H24-debug-and-profiling-hooks.md	crates/ep9_frontend/src/bytecodegen/tests.rs:2471	crates/ep9_frontend/src/bytecodegen/tests.rs	^        \(\"unmarked\"\, Sloppy\, \"function f\(p\) \{ return \(0\, p\, 1\)\; \}\"\)\,$	0
 # M12-P1 integration fixer (ADRLINE after the L1-STACK-CHECK commits, the ci.yml steps T-SITES 9f94ab25 and oxc sync c486d1a7):
 # 2 moved H15 numbers equal older H15 tokens of other ci.yml lines (51895a7e), so the diff map would read them from there:
 # they are pinned to their lines at HEAD (the TA-1 fixer form).

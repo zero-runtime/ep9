@@ -1,12 +1,16 @@
 //! The front of a named store that its fast body leaves to the runtime (the cold body of the handler,
 //! `ops::access_store`, and `slow::set_named_miss`), as [`super::front`] is for a named load: what the
-//! case of the slot says, read before anything is saved.
+//! case of the slot says, read before anything is saved. And the same for the getter of a named load in
+//! its handler (`ops::access_load`).
 //!
 //! ```text
 //!  slot of `o.name = v` ─► case of the shape of `o`
 //!    SETTER, the chain as it was ─► StoreFront::Setter(s)    the setter runs, no lookup
 //!    SLOW, `o` in dictionary mode ─► StoreFront::Dictionary  its table is asked
 //!    anything else                ─► None                    the miss path
+//!  slot of `o.name` ─► case of the shape of `o`
+//!    GETTER, the chain as it was ─► getter_front             the getter runs, no lookup
+//!    anything else               ─► None                     `super::front`
 //! ```
 
 use super::*;
@@ -32,22 +36,7 @@ pub(crate) fn store_front(
     slot: u32,
     key: u64,
 ) -> Option<StoreFront> {
-    if !is_cell_bits(o) {
-        return None;
-    }
-    let id = shape_id(o);
-    if id == 0 {
-        // A string, a symbol or a BigInt.
-        return None;
-    }
-    let (k, value) = word_entry(fi, slot)?;
-    let h = if k as u32 == id {
-        value
-    } else if k == HOLE && is_cell_bits(value) {
-        poly_case(value, id)?
-    } else {
-        return None;
-    };
+    let h = case_of(word_entry(fi, slot)?, o)?;
     if is_i32(h) {
         let k = kind::cell_kind(o);
         let stored = h == SLOW
@@ -56,11 +45,72 @@ pub(crate) fn store_front(
             && !crate::exotic::is_hooked(k);
         return stored.then_some(StoreFront::Dictionary);
     }
-    let c = known_cell(h);
-    if rd_i32(c, hc::KIND) != hk::SETTER {
+    let pair = pair_of(rt, o, known_cell(h), hk::SETTER, key)?;
+    // A pair with no setter: the store fails, in the miss path.
+    match crate::accessor::setter_of(known_cell(pair)) {
+        UNDEFINED => None,
+        s => cold_hit(Some(StoreFront::Setter(s))),
+    }
+}
+
+/// The getter (undefined if the pair has none) of the `GETTER` case of the object `o` in slot `slot` of
+/// the vector of `fi` for the load `o.key`, if the case holds: [`front`] for this one kind, in the
+/// handler that gives the getter its frame. `None`: `front` has the answer. No JS, no allocation: not a
+/// GC point. Out of line in debug builds: a debug handler has no tail call, so its frame stays on the
+/// native stack.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(crate) fn getter_front(
+    rt: &Runtime,
+    fi: &FunctionInfo,
+    o: u64,
+    slot: u32,
+    key: u64,
+) -> Option<u64> {
+    // Only a handler cell or the cell of a poly slot can name a getter. The word of a dictionary-mode
+    // object or a proxy (`SLOW`), of a megamorphic slot and of an empty one is no cell, so such a load
+    // leaves here, before its receiver is read.
+    let entry = word_entry(fi, slot)?;
+    if !is_cell_bits(entry.1) {
         return None;
     }
-    // [`cached_pair`]: the receiver has the pair, or the holder while the chain is as it was.
+    let h = case_of(entry, o)?;
+    if is_i32(h) {
+        return None;
+    }
+    let pair = pair_of(rt, o, known_cell(h), hk::GETTER, key)?;
+    #[cfg(test)]
+    GETTER_FRONT.with(|n| n.set(n.get() + 1));
+    cold_hit(Some(crate::accessor::getter_of(known_cell(pair))))
+}
+
+/// The case (a handler word) of the shape of the object `o` in a slot with the words `(k, value)`: the
+/// one of a mono slot or an entry of a poly one. A string, a symbol and a BigInt have none here.
+#[inline(always)]
+fn case_of((k, value): (u64, u64), o: u64) -> Option<u64> {
+    if !is_cell_bits(o) {
+        return None;
+    }
+    let id = shape_id(o);
+    if id == 0 {
+        return None;
+    }
+    if k as u32 == id {
+        Some(value)
+    } else if k == HOLE && is_cell_bits(value) {
+        poly_case(value, id)
+    } else {
+        None
+    }
+}
+
+/// The accessor pair of the handler `c`, if it is of the kind `case`: [`cached_pair`] with the words
+/// read in place. The receiver has the pair, or the holder while the chain is as it was.
+#[inline(always)]
+fn pair_of(rt: &Runtime, o: u64, c: CellPtr, case: i32, key: u64) -> Option<u64> {
+    if rd_i32(c, hc::KIND) != case {
+        return None;
+    }
     let holder = if rd(c, hc::CELL) == int32_bits(0) {
         o
     } else {
@@ -82,9 +132,12 @@ pub(crate) fn store_front(
     debug_assert_eq!(cached_pair(rt, o, c, key), Some(pair));
     #[cfg(not(debug_assertions))]
     let _ = (rt, key);
-    // A pair with no setter: the store fails, in the miss path.
-    match crate::accessor::setter_of(known_cell(pair)) {
-        UNDEFINED => None,
-        s => cold_hit(Some(StoreFront::Setter(s))),
-    }
+    Some(pair)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: the cases that [`getter_front`] found on this thread. Without it `front` gives the same
+    /// answer, so no result shows it.
+    pub(crate) static GETTER_FRONT: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
 }

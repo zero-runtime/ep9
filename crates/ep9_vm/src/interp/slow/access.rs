@@ -113,6 +113,23 @@ pub(super) fn getter(cx: &mut Cx, fp: *mut u64, pc: *const u8, g: u64, o: u64) -
     property::get_cached(cx, fp, pc, g, o)
 }
 
+/// The getter `g` of the case of the named load at `pc`, one-byte scale, in a handler of T0, for the
+/// receiver `o`: true if its frame is pushed ([`push`]). False: nothing changed, and the caller takes
+/// the general path. A part of the cold body (GET-FRAME-IN-LINE): with a call for each getter,
+/// mobx-startup ran 1.6% to 2.1% more instructions. Out of line in debug builds, for the frame of the
+/// handler (`ic::setter::getter_front`). Not a GC point.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(crate) fn getter_frame(cx: &mut Cx, fp: *mut u64, pc: *const u8, g: u64, o: u64) -> bool {
+    push(cx, fp, pc.wrapping_add(GET_NAMED_LEN), g, o, None)
+}
+
+/// The call of a getter that gets no frame ([`getter_frame`]): `property::get_cached`. GC point.
+#[inline(always)]
+pub(crate) fn getter_call(cx: &mut Cx, fp: *mut u64, pc: *const u8, g: u64, o: u64) -> u64 {
+    property::get_cached(cx, fp, pc, g, o)
+}
+
 /// The one-byte lengths of the accesses.
 const GET_NAMED_LEN: usize = ep9_bytecode::Opcode::GetNamedProperty
     .info()
@@ -147,10 +164,18 @@ fn next_writes(next: *const u8) -> bool {
 /// The setter `f` of the case (`ic::setter::store_front`) of the `SetNamedProperty` at `pc`, one-byte
 /// scale, in a handler of T0: true if the frame for `o` and the value `v` is pushed ([`push`]). False:
 /// nothing changed, and the caller takes `property::set_cached`. The handler reads the case itself, so a
-/// store that misses for another reason does not come here. Not a GC point.
-#[cold]
-#[inline(never)]
-pub(crate) fn setter(cx: &mut Cx, fp: *mut u64, pc: *const u8, f: u64, o: u64, v: u64) -> bool {
+/// store that misses for another reason does not come here. A part of the cold body, as
+/// [`getter_frame`]. Not a GC point.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(crate) fn setter_frame(
+    cx: &mut Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    f: u64,
+    o: u64,
+    v: u64,
+) -> bool {
     let next = pc.wrapping_add(SET_NAMED_LEN);
     next_writes(next) && push(cx, fp, next, f, o, Some(v))
 }

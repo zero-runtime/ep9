@@ -176,6 +176,7 @@ impl Emitter<'_, '_> {
                 self.bool_result(insn, Cc::Eq)?;
             }
             O::TestTypeOf => self.test_type_of(insn)?,
+            O::TestUndefined | O::ToBoolean => self.acc_test(insn, miss)?,
             O::ToNumeric | O::ToNumber => {
                 self.int32_acc(miss, insn)?;
             }
@@ -456,6 +457,8 @@ pub(crate) const TEMPLATED: &[Opcode] = &[
     Opcode::GetSuperConstructor,
     Opcode::ToNumeric,
     Opcode::ToNumber,
+    Opcode::TestUndefined,
+    Opcode::ToBoolean,
     Opcode::GetKeyedProperty,
     Opcode::SetKeyedProperty,
     Opcode::DefineKeyedOwnProperty,

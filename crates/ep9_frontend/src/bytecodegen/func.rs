@@ -106,8 +106,9 @@ pub(crate) struct FnGen<'a, 's> {
     /// The generator state of a generator function body (`generator.rs`); `None` elsewhere.
     pub(crate) generator: Option<super::generator::GenState>,
     /// The start offset of the last statement position set ([`FnGen::stmt_pos`]): the
-    /// `return` statement that [`FnGen::perform`] completes (`async_gen.rs` AGF4).
-    last_stmt: u32,
+    /// `return` statement that [`FnGen::perform`] completes (`async_gen.rs` AGF4), and an `if` that
+    /// wrote no instruction (`stmt.rs`).
+    pub(crate) last_stmt: u32,
     /// Function 0 of sloppy eval code: each var binding of an Annex B block function
     /// (B.3.2.3) and the register that holds what `DeclareEvalAnnexBFunction` answered for it
     /// (`gen_eval_program`; `stmt.rs` `store_annex_b_var` reads it), sorted by binding.
