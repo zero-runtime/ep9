@@ -544,7 +544,9 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_last_span(&self, usize) -> core::opti
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_legacy_features(&self, impl core::convert::Into<Local<'s>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_legacy_static(&mut self, u32) -> ep9_value::JsResult<core::option::Option<Local<'s, JsString>>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_made_before(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> core::option::Option<Local<'s, JsObject>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_match_all_direct(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, &'static RegExpIds) -> core::option::Option<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_match_array(&mut self, impl core::convert::Into<Local<'s, JsString>>, &MatchRecord, core::option::Option<Local<'s>>) -> ep9_value::JsResult<core::option::Option<Local<'s, JsArray>>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_next_direct(&mut self, impl core::convert::Into<Local<'s>>, &'static RegExpIds) -> core::option::Option<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_note_made(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, Local<'s, JsObject>)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_note_match(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s, JsString>>, &MatchRecord)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_push_spliced(&mut self, &mut JsonText, impl core::convert::Into<Local<'s, JsString>>, usize, &[(u32, u32)], &[Local<'s, JsString>]) -> ep9_value::JsResult<()>
@@ -552,6 +554,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_push_units(&mut self, impl core::conv
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_replace_direct(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, &'static RegExpIds) -> core::option::Option<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_set_last_index(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_set_legacy_input(&mut self, impl core::convert::Into<Local<'s, JsString>>)
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_split_direct(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, u32, &'static RegExpIds) -> core::option::Option<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_split_keep(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s, JsString>>, impl core::convert::Into<Local<'s>>, bool)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_split_kept(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s, JsString>>) -> core::option::Option<Local<'s, JsArray>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_symbol_method(&self, impl core::convert::Into<Local<'s>>, WellKnownSymbol) -> core::option::Option<Local<'s>>
@@ -1842,6 +1845,7 @@ ep9_vm::internals::leaf::PROMISE_CATCH :: const PROMISE_CATCH: Leaf
 ep9_vm::internals::leaf::PROMISE_RESOLVE :: const PROMISE_RESOLVE: Leaf
 ep9_vm::internals::leaf::PROMISE_THEN :: const PROMISE_THEN: Leaf
 ep9_vm::internals::leaf::REGEXP_EXEC :: const REGEXP_EXEC: Leaf
+ep9_vm::internals::leaf::REGEXP_ITERATOR_NEXT :: const REGEXP_ITERATOR_NEXT: Leaf
 ep9_vm::internals::leaf::REGEXP_TEST :: const REGEXP_TEST: Leaf
 ep9_vm::internals::leaf::SET_ADD :: const SET_ADD: Leaf
 ep9_vm::internals::leaf::SET_CLEAR :: const SET_CLEAR: Leaf
@@ -1856,6 +1860,7 @@ ep9_vm::internals::leaf::STRING_CHAR_AT :: const STRING_CHAR_AT: Leaf
 ep9_vm::internals::leaf::STRING_CODE_POINT_AT :: const STRING_CODE_POINT_AT: Leaf
 ep9_vm::internals::leaf::STRING_FROM_CHAR_CODE :: const STRING_FROM_CHAR_CODE: Leaf
 ep9_vm::internals::leaf::STRING_MATCH :: const STRING_MATCH: Leaf
+ep9_vm::internals::leaf::STRING_MATCH_ALL :: const STRING_MATCH_ALL: Leaf
 ep9_vm::internals::leaf::STRING_REPLACE :: const STRING_REPLACE: Leaf
 ep9_vm::internals::leaf::STRING_SEARCH :: const STRING_SEARCH: Leaf
 ep9_vm::internals::leaf::STRING_SPLIT :: const STRING_SPLIT: Leaf
@@ -1868,6 +1873,15 @@ ep9_vm::internals::leaf::WEAK_MAP_SET :: const WEAK_MAP_SET: Leaf
 ep9_vm::internals::leaf::WEAK_SET_ADD :: const WEAK_SET_ADD: Leaf
 ep9_vm::internals::leaf::WEAK_SET_DELETE :: const WEAK_SET_DELETE: Leaf
 ep9_vm::internals::leaf::WEAK_SET_HAS :: const WEAK_SET_HAS: Leaf
+ep9_vm::internals::regexp_iterator :: mod iterator
+ep9_vm::internals::regexp_iterator::COUNT :: const COUNT: usize
+ep9_vm::internals::regexp_iterator::DONE :: const DONE: i32
+ep9_vm::internals::regexp_iterator::GLOBAL :: const GLOBAL: i32
+ep9_vm::internals::regexp_iterator::REGEXP :: const REGEXP: usize
+ep9_vm::internals::regexp_iterator::RUNNING :: const RUNNING: i32
+ep9_vm::internals::regexp_iterator::STATE :: const STATE: usize
+ep9_vm::internals::regexp_iterator::STRING :: const STRING: usize
+ep9_vm::internals::regexp_iterator::UNICODE :: const UNICODE: i32
 ep9_vm::json_vector :: fn json_vector() -> bool
 ep9_vm::layout :: #[doc(hidden)] mod layout
 ep9_vm::layout::ACCESS_PUSHED :: const ACCESS_PUSHED: u64

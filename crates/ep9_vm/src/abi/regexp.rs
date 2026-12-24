@@ -615,6 +615,44 @@ impl<'s> Cx<'s> {
         regexp::exec_direct(self.inner(), rx, s, ids, u).map(Self::local)
     }
 
+    /// `s.split(rx, limit)` in one step with a `limit` of 1 or more, as [`Cx::regexp_exec_direct`].
+    #[inline]
+    pub fn regexp_split_direct(
+        &mut self,
+        rx: impl Into<Local<'s>>,
+        s: impl Into<Local<'s>>,
+        limit: u32,
+        ids: &'static RegExpIds,
+    ) -> Option<Local<'s>> {
+        assert!(limit > 0, "a limit of 1 or more");
+        let (rx, s) = (rx.into().bits(), s.into().bits());
+        regexp::split_direct(self.inner(), rx, s, limit, ids).map(Self::local)
+    }
+
+    /// `s.matchAll(rx)` for a `rx` with the g flag in one step, as [`Cx::regexp_test_direct`]: a new
+    /// RegExp String Iterator.
+    #[inline]
+    pub fn regexp_match_all_direct(
+        &mut self,
+        rx: impl Into<Local<'s>>,
+        s: impl Into<Local<'s>>,
+        ids: &'static RegExpIds,
+    ) -> Option<Local<'s>> {
+        let (rx, s) = (rx.into().bits(), s.into().bits());
+        regexp::match_all_direct(self.inner(), rx, s, ids).map(Self::local)
+    }
+
+    /// `next` of a RegExp String Iterator in one step, as [`Cx::regexp_test_direct`]: the result object.
+    /// `None`, with nothing done, also for an `it` that is no such iterator, or that runs already.
+    #[inline]
+    pub fn regexp_next_direct(
+        &mut self,
+        it: impl Into<Local<'s>>,
+        ids: &'static RegExpIds,
+    ) -> Option<Local<'s>> {
+        regexp::next_direct(self.inner(), it.into().bits(), ids).map(Self::local)
+    }
+
     /// `s.replace(rx, with)` in one step, as [`Cx::regexp_test_direct`], for a `with` that
     /// is no Object, Symbol or BigInt. `None`, with nothing done, also for a long `with` that has a
     /// `$`, or one that is not Latin-1. A GC point; no JS.

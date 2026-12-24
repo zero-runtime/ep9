@@ -1281,3 +1281,8 @@ embed (not core): impl Isolate :: pub fn set_site_text_hook(&mut self, Option<ep
 abi: impl<'s> Cx<'s> :: pub fn take_rejected_promises(&mut self) -> JsResult<Local<'s, JsArray>>
 embed (not core): impl Isolate :: pub fn has_unhandled_rejections(&self) -> bool
 abi: impl<'s> Cx<'s> :: pub fn proxy_parts(&self, impl Into<Local<'s>>) -> Option<(Local<'s>, Local<'s>)>
+abi: impl<'s> Cx<'s> :: pub fn regexp_match_all_direct(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>, &'static RegExpIds) -> Option<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub fn regexp_next_direct(&mut self, impl Into<Local<'s>>, &'static RegExpIds) -> Option<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub fn regexp_split_direct(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>, u32, &'static RegExpIds) -> Option<Local<'s>>
+embed (not core): iterator: no item in the source text (a macro makes it: M3-P3-H20-GOLDEN-LIMIT)
+path: ep9_vm::internals::regexp_iterator = regexp::match_all::iterator as regexp_iterator
