@@ -44,6 +44,11 @@ fastdiff-hits = []
 # to `Cx.tier_ops[3]` (`tier::STATS`, `interp::dsl::count_t0`), for the share table of
 # `--force-tier`. Off in every shipped build; never in the ep9 graph (dep-guards.sh check 11).
 tier-stats = []
+# The sampled tier under stress, for tests: a budget poll each 300 units in place of 10,000, and each
+# function that asks at a sample gets T1 code (`tier::STRESS`). Without it `--tier=baseline` compiles
+# nothing in most test programs: they end before their first poll. Off in every shipped build; never
+# in the ep9 graph (dep-guards.sh check 11).
+tier-stress = []
 # RX1 as the RegExp backend in place of RX0 (`regexp_rx1.rs`; RX1 step 5, H27). On in every ep9
 # build since the flip row (the default below; dep-guards.sh check 22).
 rx1 = ["dep:ep9_rx1"]

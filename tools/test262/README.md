@@ -165,11 +165,24 @@ preset and mode uses the same expectation file. The workers get both flags from 
 each function gets T1 code at its first call, a refused one runs in T0). It needs the jit preset
 and a build with T1, else it is a usage error (exit 2). It does not go with
 `--update-expectations` (the expectation file is the gate of T0). The parent and each worker
-first run a T1 self-check with a 60 s time guard: a function must get T1 code, else they exit 2
-(a worker that fails it is a worker crash, an infrastructure error). The report line adds
-"forced tier baseline" and the JSON summary adds `"force_tier":"baseline"`; a run with no flag
-keeps its JSON bytes. The forced tier must give the result of T0, so it uses the same
+first run a T1 self-check with a 60 s time guard: a function that is called 2 times must get T1
+code, else they exit 2 (a worker that fails it is a worker crash, an infrastructure error). The
+report line adds "forced tier baseline" and the JSON summary adds `"force_tier":"baseline"`; a run
+with no flag keeps its JSON bytes. The forced tier must give the result of T0, so it uses the same
 expectation file.
+
+The report of a run with a T1 flag also has the line "T1 code: N functions, in M of T tests" (JSON:
+`"t1":{"tests":M,"functions":N}`), the sum of what each worker counted for its tests. A run of the
+whole suite in which no function got code exits 2: it tested T0 only.
+
+`--tier baseline` runs every isolate under the sampled T1 tier, as `ep9 --tier=baseline`: a
+function gets T1 code when a budget poll finds it hot. The rules are those of `--force-tier`; the
+report line adds "sampled tier baseline" and the JSON summary adds `"tier":"baseline"`; its
+self-check calls a function with a loop, with the feedback threshold of the run. The forced run
+tests the code of T1, this one the way there (samples, the choice, the entry in a loop). But most
+tests end before their first poll (10,000 calls and loop passes): 1% of them get T1 code. Build with
+`--features ep9_vm/tier-stress` (a poll each 300 units, and each function that asks gets code), as the
+CI job `test262 in T1` does: then it is 5%.
 
 `--lazy-eval off|on|force` picks the lazy compiler hooks of every isolate (A1 EVAL-LAZY; the same
 words as `ep9 --lazy-eval`; default `ep9_frontend::LazyEval::DEFAULT`). Every mode uses the same

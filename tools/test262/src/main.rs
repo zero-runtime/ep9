@@ -72,6 +72,8 @@ commands:
           --force-tier baseline  each function of every isolate gets T1 code at its first
                             call (the jit preset of a build with T1; a T1 self-check runs first;
                             not with --update-expectations)
+          --tier baseline   the sampled T1 tier in every isolate, as `ep9 --tier=baseline`: hot
+                            functions get T1 code (needs what --force-tier needs)
           --causes <n>      failure causes in the report (default 20)
           --progress        print progress to stderr
           --verbose         print every failure
@@ -109,7 +111,7 @@ fn main() -> ExitCode {
             Err(e) => usage_error(&e),
         },
         "exec" => match parse_exec_args(&rest) {
-            Ok((opts, tier)) => match forced_self_check(&opts, tier) {
+            Ok((opts, tier)) => match tier_self_check(&opts, tier) {
                 Ok(()) => exec::run(&opts, tier),
                 Err(e) => {
                     eprintln!("ep9-test262: {e}");
@@ -121,13 +123,15 @@ fn main() -> ExitCode {
         // A worker whose self-check fails exits 2 before it reads a test: the coordinator sees
         // a worker crash, an infrastructure error, never a pass.
         "exec-worker" => match parse_worker_args(&rest) {
-            Ok((opts, tier)) if tier.force => match t1_self_check(opts.exec) {
-                Ok(_) => exec::worker(opts),
-                Err(e) => {
-                    eprintln!("ep9-test262 exec-worker: {e}");
-                    ExitCode::from(2)
+            Ok((opts, tier)) if tier.on() => {
+                match t1_self_check(opts.exec, tier.force, opts.feedback_threshold) {
+                    Ok(_) => exec::worker(opts),
+                    Err(e) => {
+                        eprintln!("ep9-test262 exec-worker: {e}");
+                        ExitCode::from(2)
+                    }
                 }
-            },
+            }
             Ok((opts, _)) => exec::worker(opts),
             Err(e) => usage_error(&e),
         },
@@ -262,61 +266,69 @@ fn feedback(v: &str) -> Result<ep9_vm::Feedback, String> {
         .ok_or_else(|| format!("bad --feedback value {v:?} (full or ics_only)"))
 }
 
-/// A `--force-tier` value: `baseline` (T1), the one forced tier of this runner.
-fn force_tier(v: &str) -> Result<bool, String> {
+/// A `--force-tier` or `--tier` value: `baseline` (T1), the one tier of this runner.
+fn baseline(flag: &str, v: &str) -> Result<bool, String> {
     if v == "baseline" {
         Ok(true)
     } else {
         Err(format!(
-            "bad --force-tier value {v:?} (baseline; this runner has no other tier)"
+            "bad {flag} value {v:?} (baseline; this runner has no other tier)"
         ))
     }
 }
 
-/// The T1 permit of this process (doc 13 L-P): the first forced entry sets it
+/// The T1 permit of this process (doc 13 L-P): the first run with a T1 flag sets it
 /// (`Permit::BUILD`), before any isolate of the process (the coordinator and each worker
 /// process). An error if something read the permit first.
 fn t1_permit() -> Result<(), String> {
     static SET: std::sync::OnceLock<Result<(), &'static str>> = std::sync::OnceLock::new();
     (*SET.get_or_init(|| ep9_tier::set_permit(ep9_tier::Permit::BUILD)))
-        .map_err(|e| format!("--force-tier baseline: {e}"))
+        .map_err(|e| format!("tier baseline: {e}"))
 }
 
-/// The options of a forced-tier run: `ep9_tier::exec_options` of the preset with the forced
-/// tier, with the feedback mode `feedback`. An error if the build or the preset has no T1. It
-/// sets the process permit first ([`t1_permit`]).
-fn forced_exec(
+/// The options of a run with the T1 flags `tier`: `ep9_tier::exec_options` of the preset, with
+/// the feedback mode `feedback`. An error if the build or the preset has no T1. It sets the
+/// process permit first ([`t1_permit`]).
+fn tier_exec(
     preset: ep9_vm::Preset,
     feedback: ep9_vm::Feedback,
+    tier: ep9_tier::TierFlags,
 ) -> Result<ep9_vm::ExecOptions, String> {
     t1_permit()?;
-    let force = ep9_tier::TierFlags {
-        force: true,
-        ..ep9_tier::TierFlags::OFF
-    };
-    ep9_tier::exec_options(preset, force)
+    ep9_tier::exec_options(preset, tier)
         .map(|e| e.feedback(feedback))
-        .map_err(|e| format!("--force-tier baseline: {e}"))
+        .map_err(|e| format!("tier baseline: {e}"))
 }
 
-/// The T1 self-check of a forced-tier run (W1-7): one isolate with `exec` calls a function 2
-/// times, and the forced tier must give it T1 code. Gives the number of functions that got
-/// code. A forced run whose tier compiles nothing would compare T0 results and pass for the
-/// wrong reason, so 0 is an error. It runs on its own thread with a 64 MiB stack (the main
+/// The self-check program of the forced tier. 2 calls end long before the first budget poll, so the
+/// sampled tier gives it no code: a forced tier that became the sampled one fails the check.
+const FORCED_CHECK: &str = "function f(x) { return x + 1; } f(1); f(2);";
+/// The self-check program of the sampled tier: more than 1,000,000 budget units, 100 polls. The 3 loops
+/// make its code pay in both forms (`ep9_tier/src/choose.rs`), also on the match loop of a debug build.
+const SAMPLED_CHECK: &str = "function f(n) { let s = 0;
+    for (let i = 0; i < n; i++) for (let j = 0; j < 8; j++) for (let k = 0; k < 8; k++) s = (s + i * j + k) & 1023;
+    return s; }
+    for (let k = 0; k < 2000; k++) f(8);";
+
+/// The T1 self-check of a run with a T1 flag (W1-7): one isolate with `exec` and the feedback
+/// threshold of the run runs the program of the asked tier (`force`: the forced one), and the tier
+/// must give it T1 code. Gives the number of functions that got code. A run whose tier compiles
+/// nothing would compare T0 results and pass for the wrong reason, so 0 is an error (`exec::run`
+/// also counts the code of a whole run). It runs on its own thread with a 64 MiB stack (the main
 /// thread of a Windows process has 1 MiB) and a time guard of [`SELF_CHECK_GUARD`].
-fn t1_self_check(exec: ep9_vm::ExecOptions) -> Result<u64, String> {
+fn t1_self_check(exec: ep9_vm::ExecOptions, force: bool, threshold: u32) -> Result<u64, String> {
     let check = move || -> Result<u64, String> {
         let before = ep9_tier::report().compiled;
-        let mut iso = ep9_vm::Isolate::new_with(exec::isolate_config(0, 0), exec)
+        let mut iso = ep9_vm::Isolate::new_with(exec::isolate_config(0, threshold), exec)
             .map_err(|e| format!("the T1 self-check cannot create an isolate: {e}"))?;
-        let src = "function f(x) { return x + 1; } f(1); f(2);";
+        let src = if force { FORCED_CHECK } else { SAMPLED_CHECK };
         let unit =
             ep9_frontend::compile_script_with_completion(src, ep9_frontend::Strictness::Sloppy)
                 .map_err(|e| format!("the T1 self-check does not compile: {e}"))?;
         iso.with_cx(|cx| cx.run_script(unit, "t1-self-check.js").map(|_| ()))
             .map_err(|e| format!("the T1 self-check threw: {}", e.message))?;
         match ep9_tier::report().compiled - before {
-            0 => Err("the forced tier compiled nothing (the T1 self-check)".into()),
+            0 => Err("the tier compiled nothing (the T1 self-check)".into()),
             n => Ok(n),
         }
     };
@@ -353,10 +365,11 @@ fn guarded<T: Send + 'static>(
     }
 }
 
-/// The coordinator's T1 self-check of `exec --force-tier baseline` (none without the flag).
-fn forced_self_check(opts: &exec::Options, tier: ep9_tier::TierFlags) -> Result<(), String> {
-    if tier.force {
-        t1_self_check(forced_exec(opts.preset, opts.feedback)?)?;
+/// The coordinator's T1 self-check of `exec` with a T1 flag (none without one).
+fn tier_self_check(opts: &exec::Options, tier: ep9_tier::TierFlags) -> Result<(), String> {
+    if tier.on() {
+        let exec = tier_exec(opts.preset, opts.feedback, tier)?;
+        t1_self_check(exec, tier.force, opts.feedback_threshold)?;
     }
     Ok(())
 }
@@ -398,7 +411,8 @@ fn parse_exec_args(args: &[String]) -> Result<(exec::Options, ep9_tier::TierFlag
             "--preset" => opts.preset = preset(value(arg, &mut it)?)?,
             "--feedback" => feedback_given = Some(feedback(value(arg, &mut it)?)?),
             "--causes" => opts.causes = count(arg, value(arg, &mut it)?)? as usize,
-            "--force-tier" => tier.force = force_tier(value(arg, &mut it)?)?,
+            "--force-tier" => tier.force = baseline(arg, value(arg, &mut it)?)?,
+            "--tier" => tier.t1 = baseline(arg, value(arg, &mut it)?)?,
             "--lazy-eval" => opts.lazy_eval = lazy_eval(value(arg, &mut it)?)?,
             "--verbose" => opts.verbose = true,
             "--progress" => opts.progress = true,
@@ -419,13 +433,13 @@ fn parse_exec_args(args: &[String]) -> Result<(exec::Options, ep9_tier::TierFlag
             return Err("--skip-list and --update-expectations do not go together".into());
         }
     }
-    if tier.force {
-        // The expectation file is the gate of T0 (its header names no tier): a forced run must
-        // not write its failures there.
+    if tier.on() {
+        // The expectation file is the gate of T0 (its header names no tier): a run with a T1
+        // flag must not write its failures there.
         if opts.update {
-            return Err("--force-tier and --update-expectations do not go together".into());
+            return Err("a T1 flag and --update-expectations do not go together".into());
         }
-        forced_exec(opts.preset, opts.feedback)?;
+        tier_exec(opts.preset, opts.feedback, tier)?;
     }
     Ok((opts, tier))
 }
@@ -481,14 +495,15 @@ fn parse_worker_args(
             "--feedback-threshold" => opts.feedback_threshold = count(arg, value(arg, &mut it)?)?,
             "--preset" => preset_given = preset(value(arg, &mut it)?)?,
             "--feedback" => feedback_given = Some(feedback(value(arg, &mut it)?)?),
-            "--force-tier" => tier.force = force_tier(value(arg, &mut it)?)?,
+            "--force-tier" => tier.force = baseline(arg, value(arg, &mut it)?)?,
+            "--tier" => tier.t1 = baseline(arg, value(arg, &mut it)?)?,
             "--lazy-eval" => opts.lazy_eval = lazy_eval(value(arg, &mut it)?)?,
             other => return Err(format!("unknown argument {other:?}")),
         }
     }
     let feedback = feedback_of(preset_given, feedback_given);
-    opts.exec = if tier.force {
-        forced_exec(preset_given, feedback)?
+    opts.exec = if tier.on() {
+        tier_exec(preset_given, feedback, tier)?
     } else {
         exec::preset_options(preset_given).feedback(feedback)
     };
@@ -513,36 +528,36 @@ mod tests {
         super::parse_worker_args(args).map(|(o, _)| o)
     }
 
-    /// `--force-tier baseline` (W1-7, T-R1) for the parent and its workers: another value, a
-    /// missing value and the jitless preset are usage errors; with no flag the tier is OFF and
-    /// the worker options are the preset's own; the forced worker options are
+    /// `--force-tier baseline` (W1-7, T-R1) and `--tier baseline` for the parent and its workers:
+    /// another value, a missing value and the jitless preset are usage errors; with no flag the
+    /// tier is OFF and the worker options are the preset's own; the worker options with a flag are
     /// `ep9_tier::exec_options` with the feedback mode (the setter keeps the hooks).
     #[test]
-    fn force_tier_args() {
+    fn tier_args() {
         use ep9_tier::TierFlags;
         use ep9_vm::{ExecOptions, Feedback, Preset};
-        let force = TierFlags {
-            force: true,
-            ..TierFlags::OFF
-        };
-        for args in [
-            &["--force-tier", "opt"][..],
-            &["--force-tier"][..],
-            &["--preset", "jitless", "--force-tier", "baseline"][..],
-            &["--force-tier", "baseline", "--preset", "jitless"][..],
-        ] {
-            assert!(super::parse_exec_args(&strings(args)).is_err(), "{args:?}");
-            assert!(
-                super::parse_worker_args(&strings(args)).is_err(),
-                "{args:?}"
-            );
-        }
-        // A forced run does not write the T0 expectation file (in every build).
-        for args in [
-            &["--force-tier", "baseline", "--update-expectations"][..],
-            &["--update-expectations", "--force-tier", "baseline"][..],
-        ] {
-            assert!(super::parse_exec_args(&strings(args)).is_err(), "{args:?}");
+        let flags = |t1: bool| TierFlags { t1, force: !t1 };
+        let cases = [("--force-tier", flags(false)), ("--tier", flags(true))];
+        for (flag, _) in cases {
+            for args in [
+                &[flag, "opt"][..],
+                &[flag][..],
+                &["--preset", "jitless", flag, "baseline"][..],
+                &[flag, "baseline", "--preset", "jitless"][..],
+            ] {
+                assert!(super::parse_exec_args(&strings(args)).is_err(), "{args:?}");
+                assert!(
+                    super::parse_worker_args(&strings(args)).is_err(),
+                    "{args:?}"
+                );
+            }
+            // A run with a T1 flag does not write the T0 expectation file (in every build).
+            for args in [
+                &[flag, "baseline", "--update-expectations"][..],
+                &["--update-expectations", flag, "baseline"][..],
+            ] {
+                assert!(super::parse_exec_args(&strings(args)).is_err(), "{args:?}");
+            }
         }
         assert!(super::parse_exec_args(&strings(&["--update-expectations"])).is_ok());
         let (_, t) = super::parse_exec_args(&[]).unwrap();
@@ -550,31 +565,34 @@ mod tests {
         let (w, t) = super::parse_worker_args(&[]).unwrap();
         assert_eq!((w.exec, t), (ExecOptions::default(), TierFlags::OFF));
         super::t1_permit().expect("the T1 permit of the test process");
-        match ep9_tier::exec_options(Preset::JIT, force) {
-            Ok(want) => {
-                let (o, t) =
-                    super::parse_exec_args(&strings(&["--force-tier", "baseline"])).unwrap();
-                assert_eq!(
-                    (o.preset, o.feedback, t),
-                    (Preset::JIT, Feedback::FULL, force)
-                );
-                let args = ["--force-tier", "baseline", "--feedback", "ics_only"];
-                let (w, t) = super::parse_worker_args(&strings(&args)).unwrap();
-                assert_eq!(t, force);
-                assert_eq!(w.exec, want.feedback(Feedback::ICS_ONLY));
-                assert_ne!(w.exec, ExecOptions::jit().feedback(Feedback::ICS_ONLY));
-            }
-            Err(_) => {
-                // No T1 in this build: the flag is a usage error (M-R6).
-                let args = strings(&["--force-tier", "baseline"]);
-                assert!(super::parse_exec_args(&args).is_err());
-                assert!(super::parse_worker_args(&args).is_err());
+        for (flag, tier) in cases {
+            match ep9_tier::exec_options(Preset::JIT, tier) {
+                Ok(want) => {
+                    let (o, t) = super::parse_exec_args(&strings(&[flag, "baseline"])).unwrap();
+                    assert_eq!(
+                        (o.preset, o.feedback, t),
+                        (Preset::JIT, Feedback::FULL, tier)
+                    );
+                    let args = [flag, "baseline", "--feedback", "ics_only"];
+                    let (w, t) = super::parse_worker_args(&strings(&args)).unwrap();
+                    assert_eq!(t, tier);
+                    assert_eq!(w.exec, want.feedback(Feedback::ICS_ONLY));
+                    assert_ne!(w.exec, ExecOptions::jit().feedback(Feedback::ICS_ONLY));
+                }
+                Err(_) => {
+                    // No T1 in this build: the flag is a usage error (M-R6).
+                    let args = strings(&[flag, "baseline"]);
+                    assert!(super::parse_exec_args(&args).is_err());
+                    assert!(super::parse_worker_args(&args).is_err());
+                }
             }
         }
     }
 
-    /// The T1 self-check (T-R2): the forced tier gives T1 code (1 or more functions); the jit
-    /// preset with no hooks compiles nothing, so its check fails. The body runs on a worker
+    /// The T1 self-check (T-R2): the forced and the sampled tier give T1 code (1 or more
+    /// functions), each for its own program. It fails when the run would have no T1 code of the
+    /// asked kind: the jit preset with no hooks, the sampled tier in place of the forced one, and the
+    /// sampled tier with a feedback threshold that no function reaches. The body runs on a worker
     /// thread with a 60 s guard.
     #[cfg(all(
         feature = "jit",
@@ -588,15 +606,35 @@ mod tests {
         use ep9_vm::{ExecOptions, Feedback, Preset};
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let plain = t1_self_check(ExecOptions::jit());
-            let forced = forced_exec(Preset::JIT, Feedback::FULL).and_then(t1_self_check);
-            let _ = tx.send((plain, forced));
+            let exec = |force: bool| {
+                let tier = ep9_tier::TierFlags { t1: !force, force };
+                tier_exec(Preset::JIT, Feedback::FULL, tier).expect("a build with T1")
+            };
+            let default = ep9_vm::IsolateConfig::DEFAULT_FEEDBACK_THRESHOLD;
+            let good = [
+                t1_self_check(exec(true), true, default),
+                t1_self_check(exec(true), true, u32::MAX),
+                t1_self_check(exec(false), false, default),
+                t1_self_check(exec(false), false, 0),
+            ];
+            let bad = [
+                t1_self_check(ExecOptions::jit(), true, 0),
+                t1_self_check(ExecOptions::jit(), false, 0),
+                t1_self_check(exec(false), true, 0),
+                t1_self_check(exec(false), false, u32::MAX),
+            ];
+            let _ = tx.send((good, bad));
         });
-        let (plain, forced) = rx
+        let (good, bad) = rx
             .recv_timeout(std::time::Duration::from_secs(60))
             .unwrap_or_else(|e| panic!("time guard: no result after 60 s ({e})"));
-        assert!(plain.is_err(), "{plain:?}");
-        assert!(forced.as_ref().is_ok_and(|&n| n >= 1), "{forced:?}");
+        for (i, t) in good.iter().enumerate() {
+            assert!(t.as_ref().is_ok_and(|&n| n >= 1), "good {i}: {good:?}");
+        }
+        for (i, t) in bad.iter().enumerate() {
+            let nothing = t.as_ref().is_err_and(|e| e.contains("nothing"));
+            assert!(nothing, "bad {i}: {bad:?}");
+        }
     }
 
     /// The self-check's time guard: a body with a result in time gives it; a body with no

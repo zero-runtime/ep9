@@ -438,7 +438,7 @@ history	H17-object-layout.md	crates/ep9_vm/src/tests/layout6.rs:211	| 4 Data (sp
 # old token as the install_panic_hook line; the pin names the line it means.
 # TypedArray TA-4 R2: the TA-4 test262 runner code (CanBlock and the async-waiter host loop) moved
 # the line to 989, and A1 EVAL-LAZY (2026-12-17) to 994; the pin token follows it (H23:44).
-pin	H23-limits-and-failure-policy.md	tools/test262/src/exec.rs:995	tools/test262/src/exec.rs	^        let run = catch\_unwind\(AssertUnwindSafe\(\|\| \{$	0
+pin	H23-limits-and-failure-policy.md	tools/test262/src/exec.rs:1002	tools/test262/src/exec.rs	^        let run = catch\_unwind\(AssertUnwindSafe\(\|\| \{$	0
 history	H20-builtin-abi.md	.github/scripts/dep-guards.sh:159	T1 Temporal namespace, ep9_temporal edge (Frozen-part route)	17a0c841	^deps_within 8 ep9_builtins ep9_vm ep9_math ep9_temporal$
 history	H20-builtin-abi.md	.github/scripts/dep-guards.sh:159	T9 clock row provider (part 2)	17a0c841	^deps_within 8 ep9_builtins ep9_vm ep9_math ep9_temporal$
 history	H36-fp-semantics.md	tools/xtask/src/fpcheck.rs:1669	3 Verifier (spec-int amendment: the 2026-11-06 rewrite row, T0 allow-crate form (Frozen, G8))	17a0c841	^    fn allow_crate_via_is_only_ep9_temporal\(\) \{$

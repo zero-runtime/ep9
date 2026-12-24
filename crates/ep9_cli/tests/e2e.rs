@@ -120,8 +120,10 @@ struct Output {
     stderr: String,
 }
 
+/// A run in T0: T1 has its own arms ([`run_ep9_guarded`]).
 fn run_ep9(args: &[&str], file: &Path) -> Output {
     let out = Command::new(env!("CARGO_BIN_EXE_ep9"))
+        .arg("--tier=interpreter")
         .args(args)
         .arg(file)
         .output()
@@ -515,7 +517,8 @@ fn type_error_texts_of_the_forced_tier_in_each_dispatch() {
     // A build with no optimization keeps a native frame for each handler that ran, and no stack is big
     // enough for these programs (`handlers_jump` in t1_shared.rs): it runs the match dispatch only.
     let jumps = Command::new(env!("CARGO_BIN_EXE_ep9"))
-        .args(["--dispatch=sibling", "-e", "for (var i = 0; i < 1e5; i++);"])
+        .args(["--tier=interpreter", "--dispatch=sibling"])
+        .args(["-e", "for (var i = 0; i < 1e5; i++);"])
         .output()
         .expect("run ep9")
         .status

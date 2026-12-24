@@ -767,6 +767,7 @@ fn tier_flags_after_entry_go_to_process_argv() {
 fn tier_flag_usage_help_and_default_off() {
     for args in [
         &["run", "--tier-report", "-e", "1"][..],
+        &["run", "--tier=interpreter", "--tier-report", "-e", "1"][..],
         &["run", "--tier=opt", "-e", "1"][..],
         &["run", "--force-tier=opt", "-e", "1"][..],
         &["run", "--tier"][..],

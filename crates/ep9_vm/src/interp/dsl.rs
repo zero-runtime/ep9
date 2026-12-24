@@ -1948,6 +1948,8 @@ pub(crate) use scaled_cold_body;
 /// True in a build with the feature `tier-stats` (`tier::STATS`, which names it without a build
 /// test: R14 keeps `tier.rs` free of them).
 pub(crate) const TIER_STATS: bool = cfg!(feature = "tier-stats");
+/// True in a build with the feature `tier-stress` ([`crate::tier::STRESS`]).
+pub(crate) const TIER_STRESS: bool = cfg!(feature = "tier-stress");
 
 /// The arm head of a threaded fast handler ([`expand_threaded`]): the debug native stack check
 /// ([`debug_native_stack_check`]) and the `tier-stats` count of the instruction

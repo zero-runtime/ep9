@@ -856,24 +856,30 @@ fn tier_counts_a_forwarded_call_as_a_direct_one() {
     }
 }
 
-/// The T1 flag errors are usage errors (exit 2, the usage text), in every build; with no T1
-/// flag there is no report line (default OFF).
+/// The tier flag errors are usage errors (exit 2, the usage text), in every build. With no flag
+/// (default OFF) and with `--tier=interpreter` the program runs and there is no report line, also in
+/// a build with no T1.
 #[test]
 fn tier_flag_usage_errors() {
     for args in [
         &["--force-tier=opt", "-e", "1"][..],
         &["--tier=x", "-e", "1"][..],
         &["--tier-report", "-e", "1"][..],
+        &["--tier=interpreter", "--tier-report", "-e", "1"][..],
+        &["--tier=interpreter", "--force-tier=baseline", "-e", "1"][..],
     ] {
         let o = ep9_guarded(args);
         assert_eq!(o.code, Some(2), "{args:?}: {}", o.stderr);
         assert!(o.stderr.contains("usage: ep9"), "{args:?}: {}", o.stderr);
         assert!(o.stderr.contains("--force-tier"), "{args:?}: {}", o.stderr);
     }
-    let o = ep9_guarded(&["-e", "function f(x) { return x; } f(1); f(2); print(3)"]);
-    assert_eq!(o.code, Some(0), "{}", o.stderr);
-    assert_eq!(o.stdout, "3\n");
-    assert!(!o.stderr.contains("ep9: t1"), "{}", o.stderr);
+    let src = "function f(x) { return x; } f(1); f(2); print(3)";
+    for args in [&["-e", src][..], &["--tier=interpreter", "-e", src][..]] {
+        let o = ep9_guarded(args);
+        assert_eq!(o.code, Some(0), "{args:?}: {}", o.stderr);
+        assert_eq!(o.stdout, "3\n", "{args:?}");
+        assert!(!o.stderr.contains("ep9: t1"), "{args:?}: {}", o.stderr);
+    }
 }
 
 /// A build with no T1 (the jitless ep9, or a target with no T1) refuses the flag: exit 2, and

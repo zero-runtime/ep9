@@ -104,6 +104,7 @@ import { setTimeout as sleepMs } from "node:timers/promises";
 
 import { guardAfter, guardBefore, hostInfo, load1, LOAD_MARGIN, readHostFile, thpMode } from "../lib/host.mjs";
 import { geomean, median, quantile, verdict } from "../lib/stats.mjs";
+import { t0Args } from "../lib/t0.mjs";
 import { DEFAULT_WORKLOADS, EMPTY, expandWorkloads, materialize, WORKLOADS } from "./workloads.mjs";
 import { splitVersion, treeState } from "./kernels.mjs";
 import { DEFAULT_HARNESS, HARNESSES, ROOT } from "./v8v7.mjs";
@@ -112,7 +113,7 @@ export const SCHEMA = "ep9-cross/v1";
 /** Class M minimum (10-quality section 3). */
 export const MIN_ROUNDS = 10;
 
-/** Engines. `shell` names a line of third_party/shells/versions.txt. */
+/** Engines. `shell` names a line of third_party/shells/versions.txt. An ep9 engine also gets `t0Args`. */
 export const ENGINES = {
   ep9: { label: "ep9 T0", shell: null, args: [], role: "subject" },
   // The jitless build in a both-builds run (--ep9-jitless); its view names it "ep9".
@@ -309,7 +310,7 @@ export function resolveEngines(ids, { ep9, ep9Jitless = null, shellsFile }) {
       if (v.error) throw new UsageError(`--${id} ${bin}: ${v.error.message}`);
       // The first line, and the build line of M5-P0 (`engine_build`, null for an older binary);
       // the freshness line of P0-BUILDID (`build`, null for an older binary).
-      return { id, label: d.label, role: d.role, bin, args: d.args, ...splitVersion(v.stdout || ""), build: parseBuild(v.stderr) };
+      return { id, label: d.label, role: d.role, bin, args: [...t0Args(bin), ...d.args], ...splitVersion(v.stdout || ""), build: parseBuild(v.stderr) };
     }
     const s = shells.shells[d.shell];
     if (!s) throw new UsageError(`${shellsFile} has no ${d.shell} line (engine ${id})`);

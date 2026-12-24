@@ -69,8 +69,8 @@ const _: () = {
     assert!(Opcode::from_u8(OP_EXIT).is_none());
     assert!(Opcode::from_u8(OP_CONSTRUCT_RETURN).is_none());
 };
-
 /// Interrupt budget: one unit per loop back edge and per function entry (04 §2).
+#[cfg(not(feature = "tier-stress"))]
 pub(crate) const BUDGET: i64 = 10_000;
 
 /// The dispatch expansion an isolate runs (H15). All of them are built; the choice is a
@@ -726,3 +726,7 @@ pub(crate) mod step_call {
 /// The budget GC at an interrupt poll, over a clear native stack (H10); at the file end, so no
 /// cited line moves.
 pub(crate) mod stack_clear;
+
+/// The budget of a `tier-stress` build ([`crate::tier::STRESS`]).
+#[cfg(feature = "tier-stress")]
+pub(crate) const BUDGET: i64 = 300;

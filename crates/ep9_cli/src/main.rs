@@ -150,6 +150,9 @@ mod tests {
         let lean = default.map(|d| d.feedback(ep9_vm::Feedback::ICS_ONLY));
         for dispatch in ep9_vm::Dispatch::ALL.iter().copied() {
             assert_eq!(exec_of(tier_of(&["x.js"]), false, dispatch), lean);
+            let t0 = tier_of(&["--tier=interpreter", "x.js"]);
+            assert_eq!(exec_of(t0, false, dispatch), lean);
+            assert_eq!(exec_of(t0, true, dispatch), default);
             assert_eq!(exec_of(args::Tier::default(), false, dispatch), lean);
             assert_eq!(exec_of(args::Tier::default(), true, dispatch), default);
         }
@@ -177,6 +180,8 @@ mod tests {
         use ep9_tier::Permit;
         assert_eq!(permit_of(args::Tier::default()), Permit::NONE);
         assert_eq!(permit_of(tier_of(&["x.js"])), Permit::NONE);
+        let t0 = tier_of(&["--tier=interpreter", "x.js"]);
+        assert_eq!(permit_of(t0), Permit::NONE);
         let force = permit_of(tier_of(&["--force-tier=baseline", "x.js"]));
         assert_eq!(force, Permit::BUILD);
         assert_eq!(

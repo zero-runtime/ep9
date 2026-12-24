@@ -45,7 +45,8 @@
 //                     handler, rule 81)
 //   --base-args LIST, --head-args LIST
 //                     ep9 options of one side (a comma list, for example --tier=baseline), put
-//                     between the binary and the workload file. With one binary on both sides the
+//                     between the binary and the workload file. A side whose options name no tier
+//                     runs in T0 (tools/bench/lib/t0.mjs). With one binary on both sides the
 //                     table compares two modes of it. The JSON (base_args, head_args) and the
 //                     table name them only when one is given
 //   --materialize DIR write the workload files of --workloads to DIR and print their paths, one
@@ -60,7 +61,7 @@
 //
 //   valgrind --tool=cachegrind --cache-sim=no --branch-sim=<yes|no> \
 //     --cachegrind-out-file=<keep>/<side>.<workload>.out --log-file=<keep>/<side>.<workload>.log \
-//     <ep9> [the --base-args or --head-args options] <workload file>
+//     <ep9> --tier=interpreter [the --base-args or --head-args options] <workload file>
 //
 // with EP9_HASH_SEED (--hash-seed, default 1) and EP9_GC_HELPERS=0 (the sequential GC: the
 // counters sum all threads). One run is enough: with a fixed seed cachegrind gives the same count
@@ -93,6 +94,7 @@ import { parseBuild } from "../../tools/bench/cross/run.mjs";
 import { splitVersion } from "../../tools/bench/cross/kernels.mjs";
 import { expandWorkloads, materialize, OCTANE_7, V8V7_7, WORKLOADS } from "../../tools/bench/cross/workloads.mjs";
 import { hostInfo } from "../../tools/bench/lib/host.mjs";
+import { inT0 } from "../../tools/bench/lib/t0.mjs";
 
 export const SCHEMA = "ep9-bench-set/v1";
 /** The BENCH-SET of rule 13 (plan v13 section 1.1): t0-*, the 7 v8-v7 kernels and Octane-7. */
@@ -383,7 +385,7 @@ function cgRun(o, side, bin, w, keep) {
     `--cachegrind-out-file=${stem}.out`,
     `--log-file=${stem}.log`,
     bin,
-    ...(side === "base" ? o.baseArgs : o.headArgs),
+    ...inT0(bin, side === "base" ? o.baseArgs : o.headArgs),
     w.file,
   ];
   const env = { ...process.env, EP9_HASH_SEED: o.hashSeed, EP9_GC_HELPERS: "0" };

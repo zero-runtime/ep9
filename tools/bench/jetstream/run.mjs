@@ -30,6 +30,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { T0, t0Args } from "../lib/t0.mjs";
+
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 // EP9_JETSTREAM_DIR overrides the checkout; run.test.mjs points it at an empty dir.
 const jsDir = process.env.EP9_JETSTREAM_DIR || path.join(root, "third_party/bench-jetstream");
@@ -109,6 +111,8 @@ for (const cfg of opts.configs) {
   }
   cfg.version = engineVersion(cfg);
   if (cfg.kind === "ep9") cfg.build = ep9Build(cfg.bin);
+  // An ep9 from before `--tier=interpreter` runs T0 without it.
+  if (cfg.kind === "ep9" && cfg.flags.includes(T0)) cfg.flags = [...t0Args(cfg.bin), ...cfg.flags.filter((f) => f !== T0)];
 }
 
 /** The engine's version line (ep9: its two --version lines), or null. */

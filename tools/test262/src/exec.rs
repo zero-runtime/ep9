@@ -138,6 +138,8 @@ pub struct TestResult {
     pub status: Status,
     pub runs_ok: u32,
     pub runs: u32,
+    /// Functions that got T1 code while the test ran (0 without a T1 flag).
+    pub t1: u64,
     /// Short grouping key of the first failing run (empty on a pass).
     pub cause: String,
     /// Every failing run: `[mode] text; ...`.
@@ -150,6 +152,7 @@ impl TestResult {
             status: Status::Infra,
             runs_ok: 0,
             runs: 0,
+            t1: 0,
             cause: cause.to_string(),
             detail,
         }
@@ -192,11 +195,12 @@ pub(crate) fn unescape(s: &str) -> String {
 /// One protocol line (without the newline).
 pub fn encode(rel: &str, r: &TestResult) -> String {
     format!(
-        "{}\t{}\t{}\t{}\t{}\t{}",
+        "{}\t{}\t{}\t{}\t{}\t{}\t{}",
         escape(rel),
         r.status.name(),
         r.runs_ok,
         r.runs,
+        r.t1,
         escape(&r.cause),
         escape(&r.detail)
     )
@@ -204,11 +208,12 @@ pub fn encode(rel: &str, r: &TestResult) -> String {
 
 /// Parses a protocol line: `(rel, result)`.
 pub fn decode(line: &str) -> Option<(String, TestResult)> {
-    let mut parts = line.splitn(6, '\t');
+    let mut parts = line.splitn(7, '\t');
     let rel = unescape(parts.next()?);
     let status = Status::from_name(parts.next()?)?;
     let runs_ok = parts.next()?.parse().ok()?;
     let runs = parts.next()?.parse().ok()?;
+    let t1 = parts.next()?.parse().ok()?;
     let cause = unescape(parts.next()?);
     let detail = unescape(parts.next()?);
     Some((
@@ -217,6 +222,7 @@ pub fn decode(line: &str) -> Option<(String, TestResult)> {
             status,
             runs_ok,
             runs,
+            t1,
             cause,
             detail,
         },
@@ -987,6 +993,7 @@ fn run_test(
         status: Status::Pass,
         runs_ok: 0,
         runs: 0,
+        t1: 0,
         cause: String::new(),
         detail: String::new(),
     };
@@ -1098,7 +1105,9 @@ pub fn worker(opts: WorkerOptions) -> ExitCode {
                 if rel.is_empty() {
                     continue;
                 }
-                let r = run_test(&opts, &mut harness, &watchdog, rel);
+                let before = ep9_tier::report().compiled;
+                let mut r = run_test(&opts, &mut harness, &watchdog, rel);
+                r.t1 = ep9_tier::report().compiled - before;
                 if writeln!(out, "{}", encode(rel, &r))
                     .and_then(|()| out.flush())
                     .is_err()
@@ -1461,6 +1470,22 @@ where
     }
 }
 
+/// How much of a run with a T1 flag ran in T1 code.
+struct T1Counts {
+    /// Tests in which a function got code.
+    tests: usize,
+    functions: u64,
+}
+
+impl T1Counts {
+    fn of(results: &[(&str, TestResult)]) -> T1Counts {
+        T1Counts {
+            tests: results.iter().filter(|(_, r)| r.t1 > 0).count(),
+            functions: results.iter().map(|(_, r)| r.t1).sum(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct Count {
     passed: usize,
@@ -1537,7 +1562,8 @@ fn seam_during_run() -> Result<(), String> {
 }
 
 /// Run the `exec` command. Exit code: 0 = matches the expectations, 1 = differs, 2 = error.
-/// `tier.force`: the workers run every isolate under the forced tier (`--force-tier baseline`).
+/// `tier`: the workers run every isolate under the forced or the sampled tier (`--force-tier
+/// baseline`, `--tier baseline`).
 pub fn run(opts: &Options, tier: ep9_tier::TierFlags) -> ExitCode {
     let started = Instant::now();
     // The source facts before any test runs (CX5-C1): the summary compares them with a second
@@ -1634,6 +1660,9 @@ pub fn run(opts: &Options, tier: ep9_tier::TierFlags) -> ExitCode {
     if tier.force {
         worker_args.extend(["--force-tier".into(), "baseline".into()]);
     }
+    if tier.t1 {
+        worker_args.extend(["--tier".into(), "baseline".into()]);
+    }
     // A test has at most 2 runs; each gets the soft timeout and the agent stop grace, then
     // a margin. A worker with no result by then is stuck where no interrupt reaches: kill it.
     let hard = opts.timeout * 2 + agent::STOP_GRACE * 2 + Duration::from_secs(5);
@@ -1723,6 +1752,8 @@ pub fn run(opts: &Options, tier: ep9_tier::TierFlags) -> ExitCode {
         },
         if tier.force {
             ", forced tier baseline"
+        } else if tier.t1 {
+            ", sampled tier baseline"
         } else {
             ""
         },
@@ -1773,6 +1804,16 @@ pub fn run(opts: &Options, tier: ep9_tier::TierFlags) -> ExitCode {
             .filter(|(_, r)| !matches!(r.cause.as_str(), "panic" | "timeout" | "worker crash"))
             .count(),
     );
+    let t1 = T1Counts::of(&results);
+    if tier.on() {
+        println!(
+            "  T1 code: {} functions, in {} of {} tests ({:.1}%)",
+            t1.functions,
+            t1.tests,
+            results.len(),
+            100.0 * t1.tests as f64 / results.len() as f64
+        );
+    }
     println!(
         "  top {} failure causes (test files):",
         opts.causes.min(top.len())
@@ -1853,6 +1894,12 @@ pub fn run(opts: &Options, tier: ep9_tier::TierFlags) -> ExitCode {
         );
         status = ExitCode::from(2);
     }
+    // The self-check proves that the process can compile, this that the run did. A run of a few
+    // tests can end before their first poll, so only a full run must have code.
+    if tier.on() && full && t1.functions == 0 {
+        eprintln!("ep9-test262: the tier compiled nothing in this run: it tested T0 only");
+        status = ExitCode::from(2);
+    }
     if opts.verbose {
         for (rel, r) in &results {
             if r.status == Status::Fail {
@@ -1916,9 +1963,20 @@ fn summary_json(
     json::string_array(&mut out, build.features);
     out.push_str(",\"feedback\":");
     json::string(&mut out, exec.feedback_mode().name());
-    // `--force-tier baseline` only: a run with no flag keeps its bytes.
+    // With a T1 flag only: a run with no flag keeps its bytes.
     if tier.force {
         out.push_str(",\"force_tier\":\"baseline\"");
+    }
+    if tier.t1 {
+        out.push_str(",\"tier\":\"baseline\"");
+    }
+    if tier.on() {
+        let t1 = T1Counts::of(results);
+        let _ = write!(
+            out,
+            ",\"t1\":{{\"tests\":{},\"functions\":{}}}",
+            t1.tests, t1.functions
+        );
     }
     out.push_str(",\"target\":");
     json::string(&mut out, opts.triple);
@@ -2209,13 +2267,17 @@ mod tests {
             status: Status::Fail,
             runs_ok: 1,
             runs: 2,
+            t1: 31,
             cause: "Test262Error (an assertion failed)".into(),
             detail: "[strict] a\tb\nc \\ d".into(),
         };
         let line = encode("test/a b.js", &r);
         assert!(!line.contains('\n'));
-        assert_eq!(decode(&line), Some(("test/a b.js".to_string(), r)));
-        assert_eq!(decode("x\tbogus\t0\t0\t\t"), None);
+        assert_eq!(decode(&line), Some(("test/a b.js".to_string(), r.clone())));
+        assert_eq!(decode("x\tbogus\t0\t0\t0\t\t"), None);
+        let none = TestResult::infra("timeout", String::new());
+        let c = T1Counts::of(&[("a", r.clone()), ("b", none), ("c", r)]);
+        assert_eq!((c.tests, c.functions), (2, 62));
     }
 
     #[test]

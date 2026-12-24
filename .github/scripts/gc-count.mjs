@@ -67,6 +67,7 @@ import { rssTool } from "../../tools/bench/cross/mem.mjs";
 import { parseBuild } from "../../tools/bench/cross/run.mjs";
 import { expandWorkloads, materialize, TS_WORKLOAD, WORKLOADS } from "../../tools/bench/cross/workloads.mjs";
 import { hostInfo } from "../../tools/bench/lib/host.mjs";
+import { t0Args } from "../../tools/bench/lib/t0.mjs";
 
 export const SCHEMA = "ep9-gc-count/v1";
 /** The arms of EP9_GC_BUDGET (read head heap.rs budget_arm_from): "0" = arm 0, "1" = B1, "2" = B2. */
@@ -407,7 +408,8 @@ function runError(r, w) {
 /** One count run of a trace binary: GC count, majors, peak old bytes, decision sha, peak RSS. */
 async function countRun(o, tool, bin, w, arm, helpers, tmp) {
   const rssFile = path.join(tmp, `rss-${process.pid}-${Math.random().toString(36).slice(2)}`);
-  const argv = tool ? [tool.program, ...tool.args(rssFile), bin, "--gc-stats", w.file] : [bin, "--gc-stats", w.file];
+  const ep9 = [bin, ...t0Args(bin), "--gc-stats", w.file];
+  const argv = tool ? [tool.program, ...tool.args(rssFile), ...ep9] : ep9;
   const r = await spawnRun(argv, envFor(o, arm, helpers), o.timeoutS);
   let rss = null;
   try {
@@ -437,7 +439,7 @@ async function countRun(o, tool, bin, w, arm, helpers, tmp) {
 /** One RSS run of a plain binary (the host helper default, as mem.mjs runs). */
 async function rssRun(o, tool, bin, w, arm, tmp) {
   const rssFile = path.join(tmp, `rss-${process.pid}-${Math.random().toString(36).slice(2)}`);
-  const r = await spawnRun([tool.program, ...tool.args(rssFile), bin, "--gc-stats", w.file], envFor(o, arm, null), o.timeoutS);
+  const r = await spawnRun([tool.program, ...tool.args(rssFile), bin, ...t0Args(bin), "--gc-stats", w.file], envFor(o, arm, null), o.timeoutS);
   let rss = null;
   try {
     rss = tool.parse(readFileSync(rssFile, "utf8"));
@@ -452,7 +454,7 @@ async function rssRun(o, tool, bin, w, arm, tmp) {
 /** One cachegrind run of a plain binary in the bench-set.mjs form; resolves to { ir } or an error. */
 async function irRun(o, bin, w, arm, keep, tag) {
   const stem = path.join(keep, tag);
-  const argv = [o.valgrind, "--tool=cachegrind", "--cache-sim=no", "--branch-sim=no", `--cachegrind-out-file=${stem}.out`, `--log-file=${stem}.log`, bin, w.file];
+  const argv = [o.valgrind, "--tool=cachegrind", "--cache-sim=no", "--branch-sim=no", `--cachegrind-out-file=${stem}.out`, `--log-file=${stem}.log`, bin, ...t0Args(bin), w.file];
   const r = await spawnRun(argv, envFor(o, arm, "0"), o.timeoutS * 4);
   const err = runError(r, w);
   if (err) return { status: "error", error: err, ir: null };

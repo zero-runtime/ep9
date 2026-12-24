@@ -164,6 +164,7 @@ const path = require("node:path");
 const name = path.basename(process.argv[1]);
 const trace = name.includes("trace");
 const args = process.argv.slice(2);
+if (args[0] === "--tier=interpreter") args.shift();
 if (args[0] === "--version") {
   console.log("fake " + name + " 0.0");
   console.log(process.env.FAKE_PRESET === "jit" ? "features jit; preset jit" : "features none; preset jitless");

@@ -5,7 +5,7 @@
 //! - the default port: an ES module file whose default export has a `fetch` function is served on
 //!   127.0.0.1 at `--port`, else at the env var `PORT`, else at 3000 (R40 MD-8);
 //! - the unit loader (`--unit-dir`);
-//! - the T1 flags (`--tier=baseline`, `--force-tier=baseline`, `--tier-report`), wired through
+//! - the tier flags (`--tier`, `--force-tier=baseline`, `--tier-report`), wired through
 //!   `ep9_tier` here so `ep9_rt` stays mode-blind (H40 rule 6).
 
 use std::ffi::OsStr;
