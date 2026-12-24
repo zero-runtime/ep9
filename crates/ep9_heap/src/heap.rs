@@ -3378,14 +3378,16 @@ mod outside_bytes_tests {
     /// Dead cells and cached pages make room before the callback is asked.
     #[test]
     fn a_collection_makes_room() {
-        let heap = test_heap(|c| c.max_heap_bytes = 16 * PAGE_SIZE);
+        // Miri writes a cell word by word: with 4 pages in each cell the test takes 20 minutes.
+        let pages = if cfg!(miri) { 1 } else { 4 };
+        let heap = test_heap(|c| c.max_heap_bytes = 4 * pages * PAGE_SIZE);
         for _ in 0..3 {
-            large(&heap, 4).expect("a large node");
+            large(&heap, pages).expect("a large node");
         }
-        assert!(heap.stats().committed_bytes > 8 * PAGE_SIZE);
+        assert!(heap.stats().committed_bytes > 2 * pages * PAGE_SIZE);
         assert_eq!(heap.stats().collections, 0);
         clear_stack();
-        let n = 12 * PAGE_SIZE;
+        let n = 3 * pages * PAGE_SIZE;
         assert_eq!(heap.commit_outside(n, n), n);
         assert_eq!(heap.stats().collections, 1);
         heap.verify().expect("a sound heap");
