@@ -595,7 +595,9 @@ impl EvalCache {
             let old = self.entries.swap_remove(i);
             self.bytes -= old.bytes;
         }
-        let in_unit = sources.source(unit) == Some(key.text);
+        let in_unit = sources
+            .source(unit)
+            .is_some_and(|text| std::ptr::eq(text, key.text) || text == key.text);
         self.tick += 1;
         self.entries.push(Entry {
             key: key.to_kept(in_unit),

@@ -239,7 +239,7 @@ fn find(text: String, module: bool, failed: &Failed, at: u32) -> Option<Option<S
     };
     let (what, nth) = (failed.what, failed.nth);
     let job = move || {
-        crate::buffers::with(text.len(), |arena, _| {
+        crate::buffers::with(|arena, _| {
             let program = crate::parse(arena, &text, opts).ok()?;
             find_in(&program, what, at, nth)
         })

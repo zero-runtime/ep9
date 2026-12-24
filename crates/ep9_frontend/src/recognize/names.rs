@@ -15,6 +15,8 @@
 //! The scopes are those of `scope/collect.rs`, but the parameters and the body of a function
 //! are always 2 scopes here. That changes no free name.
 
+use std::cell::Cell;
+
 use super::Reason;
 
 /// A name: its index in [`Names::records`].
@@ -74,6 +76,68 @@ pub(super) struct Closed {
     pub(super) body_free: u32,
 }
 
+/// The tables of [`Names`]. A thread keeps them for its next text, up to [`KEPT_BYTES`].
+#[derive(Default)]
+struct Tables {
+    table: Vec<u32>,
+    records: Vec<Record>,
+    refs: Vec<NameId>,
+    undo: Vec<(NameId, u32)>,
+    vars: Vec<NameId>,
+}
+
+/// Room for the names of a text of some 300 KB.
+const KEPT_BYTES: usize = 256 << 10;
+
+thread_local! {
+    /// All empty.
+    static KEPT: Cell<Option<Tables>> = const { Cell::new(None) };
+}
+
+impl Tables {
+    fn bytes(&self) -> usize {
+        self.table.capacity() * size_of::<u32>()
+            + self.records.capacity() * size_of::<Record>()
+            + self.refs.capacity() * size_of::<NameId>()
+            + self.undo.capacity() * size_of::<(NameId, u32)>()
+            + self.vars.capacity() * size_of::<NameId>()
+    }
+
+    fn keep(mut self) {
+        if self.bytes() <= KEPT_BYTES {
+            self.table.clear();
+            self.records.clear();
+            self.refs.clear();
+            self.undo.clear();
+            self.vars.clear();
+            KEPT.set(Some(self));
+        }
+    }
+}
+
+/// Test only: the bytes that this thread keeps.
+#[cfg(test)]
+pub(super) fn kept_bytes() -> usize {
+    let kept = KEPT.take();
+    let bytes = kept.as_ref().map_or(0, Tables::bytes);
+    KEPT.set(kept);
+    bytes
+}
+
+impl Drop for Names<'_> {
+    fn drop(&mut self) {
+        let take = |v: &mut Vec<NameId>| std::mem::take(v);
+        Tables {
+            table: take(&mut self.table),
+            records: std::mem::take(&mut self.records),
+            refs: take(&mut self.refs),
+            undo: std::mem::take(&mut self.undo),
+            vars: take(&mut self.vars),
+        }
+        .keep();
+    }
+}
+
 pub(super) struct Names<'s> {
     src: &'s [u8],
     /// Open addressing: a name id, or [`NONE`]. The length is a power of 2.
@@ -95,13 +159,16 @@ impl<'s> Names<'s> {
     pub(super) fn new(text: &'s str) -> Self {
         // A name and what stands around it take some 8 bytes; `grow` helps a denser text.
         let size = (text.len() / 4).next_power_of_two().clamp(1 << 6, 1 << 10);
+        let mut t = KEPT.take().unwrap_or_default();
+        t.table.resize(size, NONE);
+        t.records.reserve(size / 2 + 1);
         let mut names = Self {
             src: text.as_bytes(),
-            table: vec![NONE; size],
-            records: Vec::with_capacity(size / 2 + 1),
-            refs: Vec::new(),
-            undo: Vec::new(),
-            vars: Vec::new(),
+            table: t.table,
+            records: t.records,
+            refs: t.refs,
+            undo: t.undo,
+            vars: t.vars,
             scope: Scope {
                 serial: 1,
                 forbid: 0,

@@ -27,8 +27,9 @@
 //! each eval or `Function()` call costs its unit (P3-EVAL-VM task 8), a hit of the eval cache too.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
-use ep9_bytecode::{CodeKind, EvalContext, FunctionCtorKind, VerifiedUnit};
+use ep9_bytecode::{CodeKind, EvalContext, FunctionCtorKind, VerifiedUnit, with_shared_text};
 use ep9_value::{JsResult, Throw};
 
 use super::{Args, Cx, JsFunction, JsString, Local};
@@ -84,6 +85,18 @@ impl<'s> Cx<'s> {
         // surrogate (D8) is gone. The function keeps its line count: H31 and other docs
         // cite lines below it.
         Ok(text)
+    }
+
+    /// [`Cx::source_text`] of an eval, as the object that its unit keeps (`with_shared_text`).
+    fn eval_text(&mut self, s: Local<'s, JsString>) -> JsResult<Arc<str>> {
+        let b = string::flatten(self.cx, s.bits());
+        if let JsStr::Latin1(bytes) = string::view(self.cx, b)
+            && bytes.is_ascii()
+            && let Ok(text) = str::from_utf8(bytes)
+        {
+            return Ok(text.into());
+        }
+        self.source_text(s).map(Arc::from)
     }
 
     /// Runs `compile` with the isolate's compiler hooks and turns a failure into the thrown
@@ -154,7 +167,7 @@ impl<'s> Cx<'s> {
         site: EvalSite,
         private: Box<[EvalPrivateName]>,
     ) -> JsResult<Local<'s, JsFunction>> {
-        let text = self.source_text(source)?;
+        let text = self.eval_text(source)?;
         let c = self.compile_eval_cached(&text, ctx, Some(&site))?;
         Ok(self.load_kept(c, EVAL_FILE, site.context, EvalReceiver::of(ctx), private))
     }
@@ -168,7 +181,7 @@ impl<'s> Cx<'s> {
         let Some(s) = x.as_string() else {
             return Ok(x);
         };
-        let text = self.source_text(s)?;
+        let text = self.eval_text(s)?;
         let ctx = EvalContext::default();
         // Through the eval cache (`eval_cache.rs`): no call site, the default context.
         let unit = self.compile_eval_cached(&text, &ctx, None)?;
@@ -264,7 +277,7 @@ impl<'s> Cx<'s> {
     /// `text` decoded). GC point.
     pub(crate) fn compile_eval_cached<'a>(
         &mut self,
-        text: &'a str,
+        text: &'a Arc<str>,
         ctx: &'a EvalContext,
         site: Option<&EvalSite>,
     ) -> JsResult<Compiled<'a>> {
@@ -279,17 +292,20 @@ impl<'s> Cx<'s> {
         let strings: (&[String], &str, bool) = (&[], text, site.is_some());
         let pieces = [Piece::Shim(text)];
         // A text with no U+FDD0 has no lone surrogate.
-        let plain = !text.contains(SHIM_ESC);
+        let plain = text.is_ascii() || !text.contains(SHIM_ESC);
         let pieces: &[Piece<'_>] = if plain { &[] } else { &pieces };
         // A1 EVAL-LAZY: the lazy hook, if the isolate has one and the text has no U+FDD0.
         let lazy = crate::host::lazy_eval_hooks(self.rt())
             .filter(|_| plain)
-            .map(|h| (h.compile_eval as usize, move || (h.compile_eval)(text, ctx)));
+            .map(|h| {
+                let compile = move || with_shared_text(text, || (h.compile_eval)(text, ctx));
+                (h.compile_eval as usize, compile)
+            });
         let lazy = lazy
             .as_ref()
             .map(|(a, f)| (*a, f as &dyn Fn() -> LazyCompileResult));
         self.compile_cached(strings, form, text, pieces, lazy, |h| {
-            (h.compile_eval)(text, ctx)
+            with_shared_text(text, || (h.compile_eval)(text, ctx))
         })
     }
 

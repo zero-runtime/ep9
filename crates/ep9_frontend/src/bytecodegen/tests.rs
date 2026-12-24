@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use ep9_bytecode::{Opcode, OpcodeFlags, VerifiedUnit};
 
-use super::{CodegenError, Determinism, check_determinism};
+use super::{CodegenError, CompileOptions, Determinism, check_determinism};
 use crate::{SourceOpts, Strictness, compile, compile_module, compile_script};
 
 #[derive(Clone, Copy)]
@@ -4319,4 +4319,29 @@ fn eval_declarations_of_many_names() {
         eval_declarations(&format!("{blocks}{vars}"), &ctx),
         [down, names("annex", ""), names("store", "")].concat()
     );
+}
+
+/// The unit of a script or a module has the text object of the front end, not a second copy.
+#[test]
+fn a_unit_shares_the_text_of_its_front_end() {
+    for mode in [Sloppy, Module] {
+        for embed_source in [true, false] {
+            let made = crate::with_front_end("let a = 1;", mode.opts(), move |fe| {
+                let analysis = crate::scope::analyze(fe)?;
+                let options = CompileOptions {
+                    embed_source,
+                    ..CompileOptions::default()
+                };
+                let unit = super::generate(fe, &analysis, options);
+                Ok((std::sync::Arc::clone(fe.source), unit))
+            });
+            let (text, unit) = made.expect("valid");
+            let unit = unit.expect("a unit");
+            let shared = unit
+                .source
+                .as_ref()
+                .map(|s| std::sync::Arc::ptr_eq(s, &text));
+            assert_eq!(shared, embed_source.then_some(true));
+        }
+    }
 }

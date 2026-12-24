@@ -7,7 +7,7 @@
 //!                  +--> Recognized: per skipped body its range, its "use strict", its free names
 //!                          |
 //!                          v
-//!              skeleton::build: the text with spaces for the skipped bodies (same length)
+//!              skeleton::with: the text with spaces for the skipped bodies (same length)
 //!                          |
 //!                          v
 //!              oxc_parser, scope pass (+ the facts, scope/collect.rs inject_facts),
@@ -211,14 +211,20 @@ impl OneFacts {
 impl Facts {
     /// What the compile of the whole text needs.
     fn program(self) -> Recognized {
-        self.bodies(usize::MAX, NO_COLD, 0..self.nodes.len(), 0)
-            .with(Arc::new(self))
+        self.bodies(
+            usize::MAX,
+            NO_COLD,
+            0..self.nodes.len(),
+            0,
+            Bodies::default(),
+        )
+        .with(Arc::new(self))
     }
 
     /// What the compile of `goal` alone needs. The offsets become those of a text that starts at
     /// `base` (wrapping). `None`: these are not the facts of a text with this function, or its text
-    /// is not valid in every place ([`Context::placed`]).
-    pub(crate) fn one(self: &Arc<Self>, goal: Goal, base: u32) -> Option<OneFacts> {
+    /// is not valid in every place ([`Context::placed`]). `lists`: empty.
+    pub(crate) fn one(self: &Arc<Self>, goal: Goal, base: u32, lists: Bodies) -> Option<OneFacts> {
         let (range, node) = match goal {
             Goal::Function(start, end) => {
                 let i = self.function(start, end)?;
@@ -248,7 +254,9 @@ impl Facts {
         };
         let node = node.map_or(usize::MAX, |i| i as usize);
         Some(OneFacts {
-            inside: self.bodies(node, cold, part, base).with(Arc::clone(self)),
+            inside: self
+                .bodies(node, cold, part, base, lists)
+                .with(Arc::clone(self)),
             free,
         })
     }
@@ -268,9 +276,16 @@ impl Facts {
 
     /// The bodies in `part` that a compile of the node `goal` skips, and the eager ones: `goal`,
     /// and each function that is called at once by the code of an eager one. Those have the same
-    /// `cold` as `goal`: no function with no hint stands between them and `goal`.
-    fn bodies(&self, goal: usize, cold: u32, part: core::ops::Range<usize>, base: u32) -> Bodies {
-        let mut out = Bodies::default();
+    /// `cold` as `goal`: no function with no hint stands between them and `goal`. They go to `out`,
+    /// which is empty.
+    fn bodies(
+        &self,
+        goal: usize,
+        cold: u32,
+        part: core::ops::Range<usize>,
+        base: u32,
+        mut out: Bodies,
+    ) -> Bodies {
         let mut i = part.start;
         while i < part.end {
             let n = &self.nodes[i];
@@ -316,12 +331,16 @@ impl Facts {
 
 /// What [`Facts::bodies`] gives.
 #[derive(Default)]
-struct Bodies {
+pub(crate) struct Bodies {
     functions: Vec<FnFacts>,
     eager: Vec<u32>,
 }
 
 impl Bodies {
+    pub(crate) fn buffer_bytes(&self) -> usize {
+        self.functions.capacity() * size_of::<FnFacts>() + self.eager.capacity() * size_of::<u32>()
+    }
+
     fn with(self, facts: Arc<Facts>) -> Recognized {
         Recognized {
             functions: self.functions,
@@ -347,6 +366,16 @@ impl Recognized {
     /// compiles together with the code around it.
     pub(crate) fn is_eager(&self, at: u32) -> bool {
         self.eager.binary_search(&at).is_ok()
+    }
+
+    /// Empty lists with the memory of these.
+    pub(crate) fn into_lists(mut self) -> Bodies {
+        self.functions.clear();
+        self.eager.clear();
+        Bodies {
+            functions: self.functions,
+            eager: self.eager,
+        }
     }
 
     /// The free names of `f`, each one once. `text`: that of the facts.

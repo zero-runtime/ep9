@@ -704,7 +704,10 @@ fn each_goal(text: &str) -> (usize, Vec<String>) {
     for &goal in &goals {
         let (Goal::Function(start, _) | Goal::Class(start, _)) = goal;
         let needed = Arc::new(pass(Some(start), 0).expect("as before"));
-        let (one, two) = match (all.one(goal, 0), needed.one(goal, 0)) {
+        let (one, two) = match (
+            all.one(goal, 0, Bodies::default()),
+            needed.one(goal, 0, Bodies::default()),
+        ) {
             (Some(one), Some(two)) => (one, two),
             (None, None) => continue,
             _ => panic!("{goal:?}: {text}"),
@@ -792,7 +795,7 @@ fn the_skeleton_keeps_all_but_the_bodies() {
     let build = |text: &'static str| {
         on_worker(move || {
             let r = recognize(text).expect(text);
-            skeleton::build(text, &r)
+            skeleton::with(text, &r, str::to_owned)
         })
     };
     for (text, skeleton) in [
@@ -814,7 +817,7 @@ fn the_skeleton_keeps_all_but_the_bodies() {
         let text = format!("function f() {{{}}} f", ";".repeat(n));
         let skeleton = {
             let text = text.clone();
-            on_worker(move || skeleton::build(&text, &recognize(&text).unwrap()))
+            on_worker(move || skeleton::with(&text, &recognize(&text).unwrap(), str::to_owned))
         };
         assert_eq!(skeleton.len(), text.len());
         let blank = skeleton["function f() {".len()..]
@@ -824,6 +827,38 @@ fn the_skeleton_keeps_all_but_the_bodies() {
         assert_eq!(inside.is_some(), n >= 64, "{n}");
         assert!(inside.unwrap_or(blank).bytes().all(|b| b == b' '));
     }
+}
+
+/// A thread keeps the memory of a skeleton and of the names of a text for the next ones, but not that
+/// of a large text. A job inside a job has its own.
+#[test]
+fn a_thread_keeps_the_memory_of_small_texts() {
+    let job = || {
+        let keeps = |text: &str| {
+            let facts = recognize(text).expect("valid");
+            let skeleton = skeleton::with(text, &facts, str::to_owned);
+            (facts, skeleton, skeleton::kept_bytes(), names::kept_bytes())
+        };
+        let small = "function f(a) { return a + b; } f(c)";
+        let (facts, skeleton, text, table) = keeps(small);
+        assert!(text >= small.len() && table > 0);
+        let large = (0..20_000).map(|i| format!("function f{i}() {{ return g{i}; }}\n"));
+        let large = large.collect::<String>();
+        for _ in 0..3 {
+            let (_, _, text, table) = keeps(&large);
+            assert_eq!((text, table), (0, 0));
+            let again = keeps(small);
+            assert_eq!(format!("{:?}", again.0), format!("{facts:?}"));
+            assert_eq!(again.1, skeleton);
+            assert!((small.len()..256 << 10).contains(&again.2));
+            assert!((1..256 << 10).contains(&again.3));
+        }
+        skeleton::with(small, &facts, |outer| {
+            assert_eq!(keeps("function g() { a }").1, "function g() {   }");
+            assert_eq!(outer, skeleton);
+        });
+    };
+    on_worker(job);
 }
 
 /// A name hash of one slot chain, and one name table over its first size.
@@ -939,7 +974,7 @@ fn a_skeleton_that_layer_0_counts_as_deep_gives_a_lazy_unit() {
     ] {
         let name = shorten(&text[..text.len().min(80)]);
         let facts = recognize(&text).unwrap_or_else(|e| panic!("{name}: {e:?}"));
-        let skeleton = skeleton::build(&text, &facts);
+        let skeleton = skeleton::with(&text, &facts, str::to_owned);
         let estimate = crate::prescan::estimate(skeleton.as_bytes(), false).depth;
         assert!(estimate > crate::PRESCAN_CAP, "{name}: {estimate}");
         let (context, options) = (

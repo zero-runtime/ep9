@@ -8,7 +8,7 @@
 
 use ep9_bytecode::{
     CodeKind, EvalContext, FunctionCtorKind, FunctionId, FunctionMeta, HandlerKind, RegisterList,
-    RuntimeId, ScopeKind, UnitBuilder, UnitOptions, VerifiedUnit,
+    RuntimeId, ScopeKind, UnitBuilder, UnitOptions, VerifiedUnit, shared_text,
 };
 
 use super::{Asm, Run, config, meta, on_big_stack, opts, run_in, unit_with_scopes};
@@ -736,21 +736,23 @@ fn the_compile_strings_hook_gets_the_string_text_not_the_shim_text() {
     );
 }
 
+/// `%eval%` of `text`: the result or the message of the error.
+fn eval_text(iso: &mut crate::Isolate, text: &str) -> Result<String, String> {
+    iso.with_cx(|cx| {
+        let g = cx.global();
+        let eval = cx.get(g, "eval")?;
+        let t = cx.new_string(text)?;
+        let v = cx.call(eval, g, &[t.into()])?;
+        Ok(cx.display(v))
+    })
+    .map_err(|e| e.message)
+}
+
 /// The hook is per isolate (H22-Q6: several isolates on one thread, one after another and
 /// at the same time): an isolate without a hook compiles what another isolate's hook refuses;
 /// `None` removes a hook; the table drops the entry of a dropped isolate at the next set.
 #[test]
 fn the_compile_strings_hook_is_per_isolate() {
-    fn eval_text(iso: &mut crate::Isolate, text: &str) -> Result<String, String> {
-        iso.with_cx(|cx| {
-            let g = cx.global();
-            let eval = cx.get(g, "eval")?;
-            let t = cx.new_string(text)?;
-            let v = cx.call(eval, g, &[t.into()])?;
-            Ok(cx.display(v))
-        })
-        .map_err(|e| e.message)
-    }
     let with_hooks = || IsolateConfig {
         compiler: Some(&HOOKS),
         ..IsolateConfig::default()
@@ -959,6 +961,76 @@ fn the_eval_cache_serves_indirect_and_direct_eval() {
             assert_eq!(n, 2, "{label}");
         }
     }
+}
+
+/// An eval hook that keeps the text that the VM offers: `return 42`.
+fn keeping_eval(source: &str, _ctx: &EvalContext) -> CompileResult {
+    let text = shared_text(source).expect("the VM offers it");
+    assert_eq!(&*text, source);
+    assert!(shared_text(&source[1..]).is_none());
+    if source.starts_with("bad") {
+        return Err(CompileFailure::Syntax("bad".into()));
+    }
+    let mut s = eval_entry();
+    s.b.lda_smi(42).return_();
+    let mut u = UnitBuilder::with_text(text, eval_opts(), Box::default());
+    u.set_function(FunctionId(0), s.finish());
+    Ok(u.finish().unwrap())
+}
+
+static KEEPING: CompilerHooks = CompilerHooks {
+    compile_eval: keeping_eval,
+    compile_function: hook_function,
+    compile_script: hook_script,
+};
+
+/// The eval hook can keep the text as an object (`with_shared_text`), for each kind of string, in an
+/// indirect and in a direct eval. After the eval the unit alone has it: no copy in the cache, and no
+/// offer that stays, also after an error.
+#[test]
+fn the_unit_of_an_eval_keeps_the_text_that_the_vm_made() {
+    let r = on_big_stack(|| {
+        let mut iso = super::isolate(IsolateConfig {
+            compiler: Some(&KEEPING),
+            ..config(Dispatch::ALL[0], false)
+        });
+        let made = iso.with_cx(|cx| {
+            let g = cx.global();
+            let eval = cx.get(g, "eval")?;
+            let mut s = Asm::script(0);
+            print_direct(&mut s, "a direct eval");
+            s.b.lda_undefined().return_();
+            cx.run_script(script_unit(s), "test.js")?;
+            for text in ["ascii", "latin-1 \u{e9}", "two bytes \u{4e00}"] {
+                let text = cx.new_string(text)?;
+                cx.call(eval, g, &[text.into()])?;
+            }
+            let text = cx.new_string_utf16(&[0x61, 0xD800, 0xFDD0])?;
+            cx.call(eval, g, &[text.into()]).map(|_| ())
+        });
+        made.expect("no error");
+        let failed = eval_text(&mut iso, "bad text").expect_err("an error");
+        let units = iso.rt.units.borrow();
+        let evals = units
+            .iter()
+            .filter(|u| u.unit.header.code_kind == CodeKind::Eval);
+        let texts = evals.map(|u| {
+            let text = u.unit.source.as_ref().expect("a source");
+            assert!(shared_text(text).is_none(), "{text}");
+            (text.to_string(), std::sync::Arc::strong_count(text))
+        });
+        (failed, texts.collect::<Vec<_>>())
+    });
+    let texts = [
+        "a direct eval",
+        "ascii",
+        "latin-1 \u{e9}",
+        "two bytes \u{4e00}",
+        "a\u{FDD0}d800\u{FDD0}\u{FDD0}",
+    ];
+    // The unit and the hash in its header.
+    let texts = texts.map(|t| (t.to_owned(), 2)).to_vec();
+    assert_eq!(r, ("SyntaxError: bad".into(), texts));
 }
 
 /// The function hook of [`TAILS`]: `Function("a", "return a" + any tail)` is the identity

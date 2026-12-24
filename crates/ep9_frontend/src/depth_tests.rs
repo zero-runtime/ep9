@@ -992,7 +992,7 @@ fn passes_stop_on_a_small_stack() {
         };
         let semantic = crate::semantic(&src, &program).expect("semantic");
         let fe = crate::FrontEnd {
-            source: &src,
+            source: &src.as_str().into(),
             opts,
             program: &program,
             semantic: &semantic,
@@ -1749,7 +1749,7 @@ fn chain_walk_cost() {
                     with_chain(i, n, |program| {
                         let semantic = crate::semantic("", program).expect("semantic");
                         let fe = crate::FrontEnd {
-                            source: "",
+                            source: &"".into(),
                             opts: SourceOpts::script(Strictness::Sloppy),
                             program,
                             semantic: &semantic,

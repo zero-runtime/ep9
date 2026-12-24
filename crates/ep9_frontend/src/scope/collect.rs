@@ -23,13 +23,14 @@ use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::{ReferenceId, ScopeFlags, Scoping};
 use oxc_span::{GetSpan, Span};
 
+use super::names::{NameIndex, Names};
 use super::outer::{One, Outer};
 use super::redeclare::Conflicts;
 use super::{
     Binding, BindingId, BindingKind, BindingList, BindingLocation, ClassInfo, ContextReason,
-    FunctionId, FunctionInfo, FunctionKind, ImplicitRef, NONE, NameId, Names, Param, PerIteration,
-    PrivateKind, RefId, RefKind, Reference, Resolution, ScopeAnalysis, ScopeId, ScopeInfo,
-    ScopeKind,
+    FunctionId, FunctionInfo, FunctionKind, ImplicitRef, NONE, NameId, Param, ParamList,
+    PerIteration, PrivateKind, RefId, RefKind, Reference, Resolution, ScopeAnalysis, ScopeId,
+    ScopeInfo, ScopeKind, bytes_of,
 };
 use crate::ByteSpan;
 use crate::recognize::{self, Skipped};
@@ -46,14 +47,14 @@ pub(super) struct EvalSite {
 }
 
 /// Build-time data per scope.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(super) struct ScopeExtra {
     /// A catch scope with a destructuring parameter (Annex B.3.4 does not apply).
     pub(super) catch_pattern: bool,
 }
 
 /// Build-time data per function.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(super) struct FunctionExtra {
     /// Sloppy plain function declarations in blocks: Annex B.3.2 candidates.
     pub(super) block_functions: Vec<BindingId>,
@@ -79,6 +80,71 @@ pub(super) enum Made {
     /// call it before the class has its name.
     ByClass,
 }
+
+/// The tables of a [`Builder`] that the analysis does not need: nothing is in them between two
+/// analyses. Only their buffers go from one to the next, with the analysis
+/// ([`ScopeAnalysis::cleared`]).
+#[derive(Debug, Default)]
+pub(super) struct Tables {
+    name_ids: NameIndex,
+    fn_extra: Vec<FunctionExtra>,
+    scope_extra: Vec<ScopeExtra>,
+    binding_names: Vec<NameId>,
+    declared: IdMap,
+    param_ends: Vec<(BindingId, u32)>,
+    open_params: Vec<Param>,
+    decls: Vec<u32>,
+    param_slots: Vec<u32>,
+}
+
+impl Tables {
+    pub(super) fn clear(&mut self) {
+        self.name_ids.clear();
+        self.fn_extra.clear();
+        self.scope_extra.clear();
+        self.binding_names.clear();
+        self.declared.clear();
+        self.param_ends.clear();
+        self.open_params.clear();
+        self.decls.clear();
+        self.param_slots.clear();
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_room(bytes: usize) -> Self {
+        Self {
+            decls: Vec::with_capacity(bytes / size_of::<u32>()),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn buffer_bytes(&self) -> usize {
+        self.name_ids.buffer_bytes()
+            + bytes_of(&self.fn_extra)
+            + bytes_of(&self.scope_extra)
+            + bytes_of(&self.binding_names)
+            + self.declared.buffer_bytes()
+            + bytes_of(&self.param_ends)
+            + bytes_of(&self.open_params)
+            + bytes_of(&self.decls)
+            + bytes_of(&self.param_slots)
+    }
+}
+
+/// They hold nothing, so an analysis does not depend on them: a copy has none, and all are equal.
+impl Clone for Tables {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for Tables {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Tables {}
 
 #[derive(Clone, Copy)]
 enum Decl {
@@ -116,8 +182,9 @@ pub(super) struct Builder<'a> {
     pub(super) ids: Option<&'a Scoping>,
     module: bool,
     pub(super) names: Names,
+    /// The ids of [`Builder::name`].
+    name_ids: NameIndex,
     /// Never iterated (H2). The keys are texts of the source, so the hash is keyed.
-    name_ids: HashMap<&'a str, NameId, HashKeys>,
     private_ids: HashMap<&'a str, NameId, HashKeys>,
     pub(super) functions: Vec<FunctionInfo>,
     pub(super) fn_extra: Vec<FunctionExtra>,
@@ -133,6 +200,14 @@ pub(super) struct Builder<'a> {
     /// `FormalParameter` (TDZ for non-simple lists). A function takes its own away when the walk
     /// leaves it (`finish_function`).
     pub(super) param_ends: Vec<(BindingId, u32)>,
+    /// The parameter lists that the walk is in: a default value can hold a function.
+    open_params: Vec<Param>,
+    /// The parameter lists of the functions, one after the other ([`ParamList`]).
+    pub(super) params: Vec<Param>,
+    /// [`Builder::allocate`]: per binding, its place in a simple parameter list, or [`NONE`].
+    pub(super) param_slots: Vec<u32>,
+    /// [`ScopeAnalysis::depths`].
+    pub(super) depths: Vec<u32>,
     /// Number of declarations per binding (sloppy duplicates share one binding).
     pub(super) decls: Vec<u32>,
     pub(super) references: Vec<Reference>,
@@ -202,33 +277,45 @@ impl<'a> Builder<'a> {
             (ids.scopes_len(), ids.symbols_len(), ids.references_len())
         });
         let oxc = |n: usize| if ids.is_some() { n } else { 0 };
+        // The walk makes more of each than `oxc_semantic` counts (`this`, the initializer of a `var`,
+        // the scopes of a class): in large libraries 0 to 20% more scopes, 0 to 50% more names and 1
+        // to 60% more references. Room that stays empty takes no page of a large table.
+        let (all_scopes, all_symbols) = (scopes + scopes / 8, symbols + symbols / 4);
+        let (all_references, functions) = (references + references / 4, oxc(scopes * 3 / 4));
         fn with_room<T>(mut buffer: Vec<T>, n: usize) -> Vec<T> {
             debug_assert!(buffer.is_empty());
             buffer.reserve_exact(n);
             buffer
         }
+        let mut tables = buffers.tables;
+        // Many bindings have the name of another one.
+        tables.name_ids.reserve(symbols / 2);
         let mut builder = Self {
             ids,
             module,
             names: buffers.names,
-            name_ids: HashMap::with_capacity_and_hasher(symbols, HashKeys::default()),
+            name_ids: tables.name_ids,
             private_ids: HashMap::default(),
-            functions: buffers.functions,
-            fn_extra: Vec::new(),
-            scopes: with_room(buffers.scopes, scopes),
-            scope_extra: Vec::with_capacity(scopes),
-            bindings: with_room(buffers.bindings, symbols),
-            binding_names: Vec::with_capacity(symbols),
-            declared: IdMap::default(),
-            param_ends: Vec::new(),
-            decls: Vec::with_capacity(symbols),
-            references: with_room(buffers.references, references),
+            functions: with_room(buffers.functions, functions),
+            fn_extra: with_room(tables.fn_extra, functions),
+            scopes: with_room(buffers.scopes, all_scopes),
+            scope_extra: with_room(tables.scope_extra, all_scopes),
+            bindings: with_room(buffers.bindings, all_symbols),
+            binding_names: with_room(tables.binding_names, all_symbols),
+            declared: tables.declared,
+            param_ends: tables.param_ends,
+            open_params: tables.open_params,
+            params: buffers.params,
+            param_slots: tables.param_slots,
+            depths: buffers.depths,
+            decls: with_room(tables.decls, all_symbols),
+            references: with_room(buffers.references, all_references),
             eval_sites: Vec::new(),
             by_oxc_reference: vec![NONE; oxc(references)],
             by_oxc_scope: vec![NONE; oxc(scopes)],
             declared_at: with_room(buffers.declared_at, symbols),
             implicit: buffers.implicit,
-            function_at: buffers.function_at,
+            function_at: with_room(buffers.function_at, functions),
             synthetic_blocks: buffers.synthetic_blocks,
             heritage_of: Vec::new(),
             private_skips: HashMap::new(),
@@ -272,7 +359,7 @@ impl<'a> Builder<'a> {
 
     /// The scopes around one function, all of them of function 0 (`scope/outer.rs`). The walk
     /// then stands in the innermost one.
-    pub(super) fn outer_scopes(&mut self, outer: &Outer<'a>) {
+    pub(super) fn outer_scopes(&mut self, outer: &Outer) {
         self.outer_count = outer.scopes.len();
         let none = Span::empty(0);
         let id = FunctionId(0);
@@ -283,7 +370,7 @@ impl<'a> Builder<'a> {
             info.sloppy_eval = s.sloppy_eval;
             info.parameter_env = s.parameter_env;
             info.needs_context = s.needs_context;
-            for slot in &s.slots {
+            for slot in outer.slots(s) {
                 let name = self.name(slot.name);
                 let b = self.declare(scope, name, slot.kind, None);
                 let binding = &mut self.bindings[b.index()];
@@ -346,9 +433,29 @@ impl<'a> Builder<'a> {
         self.implicit.sort_by_key(|&(start, kind, _)| (start, kind));
         self.function_at.sort_by_key(|&(start, _)| start);
         self.synthetic_blocks.sort_by_key(|&(start, _)| start);
+        // The jobs with ids of their own are the small ones, whose buffers are kept (`buffers.rs`).
+        // In a large one the generator needs the memory.
+        let tables = if self.ids.is_none() {
+            Tables {
+                name_ids: self.name_ids,
+                fn_extra: self.fn_extra,
+                scope_extra: self.scope_extra,
+                binding_names: self.binding_names,
+                declared: self.declared,
+                param_ends: self.param_ends,
+                open_params: self.open_params,
+                decls: self.decls,
+                param_slots: self.param_slots,
+            }
+        } else {
+            Tables::default()
+        };
         ScopeAnalysis {
             names: self.names,
             functions: self.functions,
+            params: self.params,
+            depths: self.depths,
+            tables,
             scopes: self.scopes,
             bindings: self.bindings,
             references: self.references,
@@ -365,7 +472,7 @@ impl<'a> Builder<'a> {
 
     /// The id of a name that the walk has met.
     pub(super) fn name_id(&self, text: &str) -> Option<NameId> {
-        self.name_ids.get(text).copied()
+        self.name_ids.find(&self.names, text.as_bytes())
     }
 
     /// The names that the text declares, each one with its place.
@@ -376,13 +483,8 @@ impl<'a> Builder<'a> {
             .map(move |&(start, b)| (name(b), start))
     }
 
-    pub(super) fn name(&mut self, text: &'a str) -> NameId {
-        if let Some(&id) = self.name_ids.get(text) {
-            return id;
-        }
-        let id = self.names.add("", text);
-        self.name_ids.insert(text, id);
-        id
+    pub(super) fn name(&mut self, text: &str) -> NameId {
+        self.name_ids.find_or_add(&mut self.names, text)
     }
 
     /// (M3-P4, E9) The kind markers of a class whose body (or heritage) holds a direct eval:
@@ -553,7 +655,7 @@ impl<'a> Builder<'a> {
             scope,
             body_scope: scope,
             name_scope: name_scope.map(|(s, _)| s),
-            params: Vec::new(),
+            params: ParamList::EMPTY,
             simple_params: true,
             has_parameter_expressions: false,
             this: None,
@@ -850,7 +952,7 @@ impl<'a> Builder<'a> {
         let outer_flag = std::mem::replace(&mut self.pattern_expressions, false);
         let repeats = self.conflicts.parameters.len();
         let mut simple = params.rest.is_none();
-        let mut list = Vec::with_capacity(params.items.len() + 1);
+        let base = self.open_params.len();
         for item in &params.items {
             let end = item.span.end;
             let binding = match &item.pattern {
@@ -868,7 +970,7 @@ impl<'a> Builder<'a> {
                 self.pattern_expressions = true;
                 self.visit_expression(init);
             }
-            list.push(Param {
+            self.open_params.push(Param {
                 span: ByteSpan::of(item.span),
                 binding,
                 rest: false,
@@ -885,7 +987,7 @@ impl<'a> Builder<'a> {
                     None
                 }
             };
-            list.push(Param {
+            self.open_params.push(Param {
                 span: ByteSpan::of(rest.span),
                 binding,
                 rest: true,
@@ -898,7 +1000,13 @@ impl<'a> Builder<'a> {
         // `unbind_repeats` (at the end of this file) walks a short list as it is and asks a set
         // for a long one: `new Function` can get thousands of parameters, and a walk of all later
         // parameters for each one is N * N / 2 steps.
-        unbind_repeats(&mut list);
+        unbind_repeats(&mut self.open_params[base..]);
+        let start = self.params.len() as u32;
+        self.params.extend(self.open_params.drain(base..));
+        let list = ParamList {
+            start,
+            end: self.params.len() as u32,
+        };
         let sloppy_function =
             !self.strict && self.functions[f.index()].kind == FunctionKind::Normal;
         self.end_parameters(repeats, !simple || !sloppy_function);

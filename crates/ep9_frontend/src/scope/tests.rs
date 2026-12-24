@@ -136,8 +136,8 @@ fn sloppy_duplicate_parameters_bind_the_last_slot() {
     let a = script("function f(a, a) { return a; }");
     assert_eq!(a.loc("a"), BindingLocation::Parameter(1));
     let f = a.func(1);
-    assert_eq!(f.params[0].binding, None);
-    assert_eq!(f.params[1].binding, Some(a.id_of("a")));
+    assert_eq!(a.params(f)[0].binding, None);
+    assert_eq!(a.params(f)[1].binding, Some(a.id_of("a")));
 }
 
 #[test]
@@ -146,8 +146,39 @@ fn destructured_and_rest_parameters_are_locals() {
     assert!(is_register(a.loc("p")) && is_register(a.loc("q")) && is_register(a.loc("r")));
     let f = a.func(1);
     assert!(!f.simple_params);
-    assert_eq!(f.params.len(), 3);
-    assert!(f.params[2].rest);
+    assert_eq!(a.params(f).len(), 3);
+    assert!(a.params(f)[2].rest);
+}
+
+/// Each function has its own parameters, also one that stands in the parameter list of another.
+#[test]
+fn a_function_in_a_parameter_list_has_parameters_of_its_own() {
+    let text = "function f(a, b = function (c, d = (e, ...g) => e, h) {}, ...i) {} \
+                function j() {} function k(l) {}";
+    for a in [script(text), strict(text)] {
+        let names = |f: &FunctionInfo| {
+            let name = |p: &super::Param| {
+                let of = |b| a.name(a.binding(b).name);
+                (
+                    &text[p.span.start as usize..][..1],
+                    p.binding.map(of),
+                    p.rest,
+                )
+            };
+            a.params(f).iter().map(name).collect::<Vec<_>>()
+        };
+        let one = |n: &'static str| (n, Some(n), false);
+        let rest = |n: &'static str| (".", Some(n), true);
+        let want = [
+            vec![],
+            vec![one("a"), one("b"), rest("i")],
+            vec![one("c"), one("d"), one("h")],
+            vec![one("e"), rest("g")],
+            vec![],
+            vec![one("l")],
+        ];
+        assert_eq!(a.functions().iter().map(names).collect::<Vec<_>>(), want);
+    }
 }
 
 // Closures and context slots.
@@ -1606,7 +1637,7 @@ fn class_slot_is_the_old_find() {
     let (mut found, mut absent) = (0, 0);
     for src in sources {
         let a = script(src);
-        let mut names: Vec<&str> = (0..a.names.ends.len())
+        let mut names: Vec<&str> = (0..a.names.len())
             .map(|i| a.name(NameId::of(i)))
             .filter(|n| n.starts_with(SYNTHETIC))
             .collect();

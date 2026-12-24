@@ -517,10 +517,11 @@ impl Builder<'_> {
             info.mapped_arguments = used.is_some() && !info.strict && info.simple_params;
         }
         // Per binding: its place in a simple parameter list, or NONE.
-        let mut param_slot = vec![NONE; self.bindings.len()];
+        let mut param_slot = std::mem::take(&mut self.param_slots);
+        param_slot.resize(self.bindings.len(), NONE);
         for info in &self.functions {
             if info.simple_params {
-                for (i, p) in info.params.iter().enumerate() {
+                for (i, p) in info.params.of(&self.params).iter().enumerate() {
                     if let Some(b) = p.binding {
                         param_slot[b.index()] = u32::try_from(i).expect("few parameters");
                     }
@@ -536,16 +537,17 @@ impl Builder<'_> {
                 binding.context_reason = reason;
             }
         }
+        self.param_slots = param_slot;
         for scope in &mut self.scopes[self.outer_count..] {
             scope.needs_context = !scope.context_slots.is_empty()
                 || (scope.sloppy_eval && scope.kind != ScopeKind::Script)
                 || scope.kind == ScopeKind::With;
         }
         // Contexts from the root down to each scope (inclusive). Parents have smaller ids.
-        let mut depth = vec![0u32; self.scopes.len()];
-        for s in 0..self.scopes.len() {
-            let parent = self.scopes[s].parent.map_or(0, |p| depth[p.index()]);
-            depth[s] = parent + u32::from(self.scopes[s].needs_context);
+        let depth = &mut self.depths;
+        for s in &self.scopes {
+            let parent = s.parent.map_or(0, |p| depth[p.index()]);
+            depth.push(parent + u32::from(s.needs_context));
         }
         for r in 0..self.references.len() {
             let from = self.references[r].scope;

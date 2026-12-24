@@ -28,9 +28,12 @@ use oxc_allocator::Allocator;
 use oxc_ast::ast::{Expression, Program, Statement};
 use oxc_span::SourceType;
 
-use super::{MAX_AROUND, Place, Refused, Used, Work, compile_one, compile_one_or_why};
+use super::{
+    KEPT, KEPT_BYTES, MAX_AROUND, Place, Refused, Used, Work, compile_one, compile_one_or_why,
+};
 use crate::buffers;
 use crate::bytecodegen::lazy_unit::fragment_matches;
+use crate::recognize::Bodies;
 use crate::{CompileOptions, LazyMode, compile_eval, compile_eval_lazy, lazy_unit_matches};
 
 /// What the oracle saw of one text or of many.
@@ -128,13 +131,16 @@ fn all_alone(text: &str) -> Seen {
 /// The work of a request on the thread of the caller.
 fn work(request: &FunctionRequest<'_>) -> Result<Work, Refused> {
     let place = Place::of(request)?;
-    place.work(request, place.kept_facts(request))
+    place.work(request, true)
 }
 
 /// The names that a function uses, and what no text spells.
 #[test]
 fn the_names_that_a_function_uses() {
-    let used = Used::of(["a1", "$b", "_c"].into_iter());
+    let mut used = Used::default();
+    for name in ["a1", "$b", "_c"] {
+        used.add(name);
+    }
     for name in ["a1", "$b", "_c", "this", "new.target", ".callee", "#long"] {
         assert!(used.has(name.as_bytes()), "{name}");
     }
@@ -298,7 +304,7 @@ fn a_first_call_gives_its_buffers_back() {
         let options = CompileOptions::default();
         let text = "function f(a) { return a + b; }";
         let lazy = compile_eval_lazy(text, &context, options, LazyMode::Force).expect("a unit");
-        let stop = || buffers::with(0, |_, _| std::panic::resume_unwind(Box::new("a test")));
+        let stop = || buffers::with(|_, _| std::panic::resume_unwind(Box::new("a test")));
         assert!(std::panic::catch_unwind(stop).is_err());
         assert_eq!(buffers::kept_bytes(), None);
         let request = FunctionRequest {
@@ -316,6 +322,84 @@ fn a_first_call_gives_its_buffers_back() {
         .expect("a thread")
         .join()
         .expect("no panic");
+}
+
+/// The lists of a first call stay for the next one of the thread, up to the limit, and do not change
+/// its unit.
+#[test]
+fn a_first_call_keeps_small_lists() {
+    let job = || {
+        let context = EvalContext::default();
+        let options = CompileOptions::default();
+        // `f` uses `n` variables of the code around it.
+        let text = |n: usize| {
+            let names: Vec<String> = (0..n).map(|i| format!("name_{i}")).collect();
+            let names = names.join(",");
+            format!("let {names}; function f(a) {{ return [a,{names}]; }}")
+        };
+        let run = |text: &str| {
+            let lazy = compile_eval_lazy(text, &context, options, LazyMode::Force).expect("a unit");
+            let request = FunctionRequest {
+                unit: &lazy.unit,
+                function: FunctionId(1),
+                context: &context,
+            };
+            compile_one(&request).expect("a fragment")
+        };
+        let kept = || {
+            let kept = KEPT.take();
+            let bytes = kept.as_ref().map(|k| k.bytes());
+            KEPT.set(kept);
+            bytes
+        };
+        let small = run(&text(3));
+        assert!(kept().is_some_and(|bytes| (1..=KEPT_BYTES).contains(&bytes)));
+        run(&text(5_000));
+        // A debug build compiles each function twice, and the second time with new lists.
+        assert!(kept().is_none_or(|bytes| bytes <= KEPT_BYTES));
+        for _ in 0..3 {
+            assert!(run(&text(3)) == small);
+            assert!(kept().is_some_and(|bytes| (1..=KEPT_BYTES).contains(&bytes)));
+        }
+    };
+    let thread = std::thread::Builder::new().stack_size(64 << 20);
+    let done = thread.spawn(job).expect("a thread").join();
+    done.expect("no panic");
+}
+
+/// A first call knows only the names of its own function: the unit has a blank name for every other
+/// slot around it, also when the call before on this thread used that slot. The two names have one
+/// `Used::bit`.
+#[test]
+fn a_first_call_forgets_the_names_of_the_one_before() {
+    let text = "let one = 1, old = 2; function f() { return one; } function g() { return old; }";
+    let context = EvalContext::default();
+    let options = CompileOptions::default();
+    let lazy = compile_eval_lazy(text, &context, options, LazyMode::Force).expect("a unit");
+    let run = |function: u32| {
+        let request = FunctionRequest {
+            unit: &lazy.unit,
+            function: FunctionId(function),
+            context: &context,
+        };
+        compile_one(&request).expect("a fragment")
+    };
+    let alone = |function: u32| {
+        std::thread::scope(|threads| threads.spawn(|| run(function)).join()).expect("no panic")
+    };
+    let new = [alone(1), alone(2)];
+    let names = |one: &FragmentUnit| {
+        let slots = one.unit.scopes.iter().flat_map(|s| &s.slots);
+        slots
+            .map(|s| one.unit.string(s.name).quoted())
+            .collect::<Vec<_>>()
+    };
+    let blank = "\"\"";
+    assert!(names(&new[0]).iter().all(|n| n == "\"one\"" || n == blank));
+    assert!(names(&new[1]).iter().all(|n| n == "\"old\"" || n == blank));
+    for function in [1, 2, 1, 1, 2] {
+        assert!(run(function) == new[function as usize - 1], "{function}");
+    }
 }
 
 #[test]
@@ -500,7 +584,7 @@ fn the_same_unit_with_and_without_kept_facts() {
             context,
         };
         let place = Place::of(&request).expect("a stub");
-        let kept = place.kept_facts(&request).is_some();
+        let kept = place.kept_facts(&request, Bodies::default()).is_some();
         (kept, compile_one_or_why(&request).expect("an answer"))
     };
     for (i, r) in requests.iter().enumerate() {
@@ -737,7 +821,7 @@ fn kept_facts_fit_their_source_and_the_range() {
             context: &context,
         };
         let place = Place::of(&request).expect("a stub");
-        place.kept_facts(&request).is_some()
+        place.kept_facts(&request, Bodies::default()).is_some()
     };
     let unit = lazy("function f(a) { return a; }");
     assert!(kept(&unit));

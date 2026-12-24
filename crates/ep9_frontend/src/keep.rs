@@ -57,23 +57,28 @@ pub(crate) type Reply = mpsc::SyncSender<thread::Result<Answer>>;
 /// The input of a kept state. The job and the caller share it.
 #[derive(Debug)]
 pub(crate) struct Key {
-    text: String,
+    text: Arc<str>,
     ctx: EvalContext,
     options: CompileOptions,
 }
 
 impl Key {
-    pub(crate) fn new(text: String, ctx: EvalContext, options: CompileOptions) -> Arc<Self> {
+    pub(crate) fn new(
+        text: impl Into<Arc<str>>,
+        ctx: EvalContext,
+        options: CompileOptions,
+    ) -> Arc<Self> {
+        let text = text.into();
         Arc::new(Self { text, ctx, options })
     }
 
-    pub(crate) fn text(&self) -> &str {
+    pub(crate) fn text(&self) -> &Arc<str> {
         &self.text
     }
 
     /// K4. The text last: it is the long compare.
     fn is(&self, text: &str, ctx: &EvalContext, options: CompileOptions) -> bool {
-        self.options == options && self.ctx == *ctx && self.text == text
+        self.options == options && self.ctx == *ctx && *self.text == *text
     }
 }
 
@@ -142,7 +147,7 @@ impl Desk<'_> {
 
     /// Answers with the lazy unit `unit`, then waits in this frame up to `idle_timeout`. True:
     /// the eager unit of the same state is asked for, and the job answers once more. False: return.
-    /// Keeps `run_lazy`'s `catch_unwind` on line 188 (H23:44).
+    /// H23:44 cites the line of `run_lazy`'s `catch_unwind`.
     pub(crate) fn park(&self, unit: VerifiedUnit) -> bool {
         let state = self.mailbox.begin_kept(Arc::clone(&self.key));
         let compiled = Ok((unit, true));
@@ -216,7 +221,7 @@ pub(crate) fn run_lazy(
 }
 
 /// K8: how long a kept parse state stays parked on an idle worker before dropping itself.
-/// Placed below `run_lazy` so the H23:44 cite (`keep.rs:188`) stays on line 188.
+/// Placed below `run_lazy` so the line that H23:44 cites moves less often.
 pub(crate) const KEEP_IDLE_TIMEOUT: Duration = Duration::from_secs(2);
 
 fn keep_limits() -> (usize, Duration) {
@@ -235,7 +240,7 @@ fn keep_limits() -> (usize, Duration) {
 
 impl Desk<'_> {
     /// The source text of this lazy eval job.
-    pub(crate) fn text(&self) -> &str {
+    pub(crate) fn text(&self) -> &Arc<str> {
         self.key.text()
     }
 }

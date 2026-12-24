@@ -1094,8 +1094,9 @@ impl<'a, 's> FnGen<'a, 's> {
     /// the last one). Mapped parameters always live in `fs`'s context
     /// (`ContextReason::MappedArguments`). The VM reads the list from M3-P2 (VM-ARGS).
     fn set_mapped_parameters(&mut self, fs: ScopeId) -> Gen {
-        let mut slots = Vec::with_capacity(self.info.params.len());
-        for p in &self.info.params {
+        let params = self.sa.params(self.info);
+        let mut slots = Vec::with_capacity(params.len());
+        for p in params {
             slots.push(match p.binding.map(|b| self.binding(b).location) {
                 None => None,
                 Some(BindingLocation::Context { scope, slot }) if scope == fs => Some(slot),
@@ -1133,7 +1134,7 @@ impl<'a, 's> FnGen<'a, 's> {
         }
         // 3. Simple parameters captured into the context.
         if info.simple_params {
-            for (i, p) in info.params.iter().enumerate() {
+            for (i, p) in self.sa.params(info).iter().enumerate() {
                 if let Some(b) = p.binding
                     && let BindingLocation::Context { slot, .. } = self.binding(b).location
                 {

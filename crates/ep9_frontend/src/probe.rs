@@ -176,7 +176,7 @@ fn sample(form: &Form, n: usize, paint: usize) -> Sample {
     );
     let semantic = built.semantic;
     let fe = crate::FrontEnd {
-        source: &src,
+        source: &src.as_str().into(),
         opts,
         program: &program,
         semantic: &semantic,
