@@ -10,6 +10,8 @@
 
 mod common;
 
+use ep9_frontend::{CompileOptions, SourceOpts, Strictness};
+
 fn lines(v: &[&str]) -> Result<Vec<String>, String> {
     Ok(v.iter().map(|s| s.to_string()).collect())
 }
@@ -371,6 +373,76 @@ fn pad_start_and_pad_end() {
             "   abc,abc121,xyxyxabc,abc,abc,abc,a  ,nua,a",
             "RangeError RangeError"
         ])
+    );
+}
+
+/// A one-byte text, a two-byte text, a two-byte text with only small units, a rope and a slice.
+#[test]
+fn repeat_keeps_every_kind_of_text() {
+    assert_eq!(
+        common::run_both(esc!(
+            r#"var rope = 'abcdefghijklmnop' + String(12345678901), wide = ('\u0101' + 'abcdefghijklmnopq').slice(1), part = 'xx\xe9abcdefghijklmnopqrst'.slice(2); print(all(['\xff\0'.repeat(2), '\u0100a'.repeat(2), '\ud83d'.repeat(2), 'a'.repeat(1)])); print([rope, wide, part, '\u0101' + rope].map(function (s) { var r = s.repeat(3); return r.length === 3 * s.length && r === s + s + s && r.slice(s.length, 2 * s.length) === s; }).join())"#
+        )),
+        lines(&[
+            "<00ff><0000><00ff><0000>,<0100>a<0100>a,<d83d><d83d>,a",
+            "true,true,true,true"
+        ])
+    );
+}
+
+/// Around the size (4,000 units) above which the text is joined from parts: every unit, and the parts of a
+/// rope that is a part of the next text.
+#[test]
+fn repeat_joins_a_long_text() {
+    assert_eq!(
+        common::run_both(
+            r#"function base(len, wide) { var s = ''; while (s.length < len) s += String.fromCharCode((wide ? 300 : 33) + s.length % 90); return s; }
+            var bad = [], tests = 0;
+            [1, 17, 1333, 1334, 2001, 4000, 4001, 9000].forEach(function (len) {
+              [false, true].forEach(function (wide) {
+                var s = base(len, wide), around = Math.floor(4000 / len);
+                [1, 3, around, around + 1, 2 * around + 1, 5 * around + 3].forEach(function (n) {
+                  if (n < 1 || n * len > 50000) return;
+                  var want = Array(n + 1).join(s), got = s.repeat(n), again = got.repeat(2); tests++;
+                  if (got.length !== want.length || got !== want || got.charCodeAt(got.length - 1) !== s.charCodeAt(len - 1)) bad.push([len, wide, n]);
+                  if (again !== want + want) bad.push([len, wide, n, 'again']);
+                });
+              });
+            });
+            print(tests > 70, bad.join(' '))"#
+        ),
+        lines(&["true "])
+    );
+}
+
+/// A long text that nobody reads takes the memory of its first part, and it keeps nothing else alive: not
+/// the parent of a slice.
+#[test]
+fn a_long_repeated_text_takes_the_memory_of_one_part() {
+    let run = |source: &str| {
+        let unit = ep9_frontend::compile(
+            source,
+            SourceOpts::script(Strictness::Sloppy),
+            CompileOptions::default(),
+        )
+        .expect("the script compiles");
+        let mut iso = common::isolate(false);
+        let before = iso.gc_stats().allocated_bytes;
+        iso.with_cx_checkpoint(|cx| cx.run_script(unit, "repeat.js").map(|_| ()))
+            .expect("the script runs");
+        let allocated = iso.gc_stats().allocated_bytes - before;
+        iso.collect_garbage();
+        (allocated, iso.gc_stats().last_marked_bytes)
+    };
+    let (none, live) = run("var t = 'abcd';");
+    let (long, _) = run("var t = 'abcd'.repeat(4 << 20);");
+    assert!(long < none + (2 << 20), "16 MiB of text: {none} -> {long}");
+    let (_, kept) = run(
+        "var t = (function () { var big = 'abcdefgh'.repeat(1 << 20); return big.slice(1, 5002).repeat(3); })();",
+    );
+    assert!(
+        kept < live + (1 << 20),
+        "8 MiB behind a slice: {live} -> {kept}"
     );
 }
 
