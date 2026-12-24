@@ -4,8 +4,10 @@ use ep9_bytecode::Constant;
 
 use crate::bigint;
 use crate::conv::{self, BinOp, CompareOp, Numeric, Res};
+use crate::frame::{FALSE, NULL, TRUE, UNDEFINED};
 use crate::interp::Cx;
-use crate::kinds::is_string;
+use crate::kinds::{is_cell_bits, is_string};
+use crate::runtime::val;
 use crate::{property, string};
 
 use super::{enter, info, ret};
@@ -81,7 +83,12 @@ pub(crate) enum CmpOp {
 #[cold]
 #[inline(never)]
 pub(crate) fn compare(cx: &mut Cx, fp: *mut u64, pc: *const u8, op: CmpOp, l: u64, r: u64) -> u64 {
-    if let Some(b) = strings(op, l, r) {
+    let known = if is_cell_bits(l) || is_cell_bits(r) {
+        strings(op, l, r)
+    } else {
+        order_of_plain(op, l, r)
+    };
+    if let Some(b) = known {
         return conv::boolean(b);
     }
     enter(cx, fp, pc);
@@ -116,6 +123,31 @@ fn strings(op: CmpOp, l: u64, r: u64) -> Option<bool> {
         CmpOp::Gt => order.is_gt(),
         CmpOp::Le => order.is_le(),
         _ => order.is_ge(),
+    })
+}
+
+/// `l OP r` for a relational operator and two values that are a number, a boolean, `null` or
+/// `undefined`, as in `count > 0` for a count that is not there: ToNumber of each (§7.1.4) is a
+/// constant, so no user code runs and nothing throws or allocates. `None` for the other operators and
+/// operands: the general path takes them.
+#[inline(always)]
+fn order_of_plain(op: CmpOp, l: u64, r: u64) -> Option<bool> {
+    let number = |v: u64| match v {
+        UNDEFINED => Some(f64::NAN),
+        NULL | FALSE => Some(0.0),
+        TRUE => Some(1.0),
+        v => val(v).as_number(),
+    };
+    if matches!(op, CmpOp::Eq | CmpOp::InstanceOf | CmpOp::In) {
+        return None;
+    }
+    let (l, r) = (number(l)?, number(r)?);
+    // An unordered pair (NaN) is false for each of the four.
+    Some(match op {
+        CmpOp::Lt => l < r,
+        CmpOp::Gt => l > r,
+        CmpOp::Le => l <= r,
+        _ => l >= r,
     })
 }
 

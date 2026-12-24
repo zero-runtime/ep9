@@ -453,3 +453,6 @@ mod layout_stub;
 
 // JSON-SIMD-READ (`string/json_scan.rs`): at the file end.
 mod json_scan;
+
+// The `Return` that the dispatch before it runs (return_ahead.rs). At the file end.
+mod return_ahead;

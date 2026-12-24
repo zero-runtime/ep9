@@ -166,6 +166,7 @@ impl<'a> FnGen<'a, '_> {
     fn return_conditional(&mut self, c: &'a ConditionalExpression<'a>) -> Gen {
         let otherwise = self.b.new_label();
         self.branch_if_false(&c.test, otherwise)?;
+        self.keep_start_behind(&c.test);
         self.return_value(&c.consequent)?;
         self.b.bind(otherwise);
         self.return_value(&c.alternate)
@@ -349,6 +350,10 @@ impl<'a> FnGen<'a, '_> {
             }
             None => self.b.bind(else_label),
         }
+        // `do { if (!0) {} } while (x);`: nothing is written yet, and `x` is no statement of its own.
+        if self.last_stmt == i.span.start {
+            self.keep_start_behind(&i.test);
+        }
         Ok(())
     }
 
@@ -468,6 +473,8 @@ impl<'a> FnGen<'a, '_> {
             self.copy_iteration_context(scope);
         }
         if let Some(update) = &f.update {
+            // A loop with an empty body and no test, or a literal one.
+            self.keep_statement_start();
             self.expr_effect(update)?;
         }
         self.jump_loop(header);

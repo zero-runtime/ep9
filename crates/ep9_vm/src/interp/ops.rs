@@ -1324,6 +1324,9 @@ op!(StaInArrayLiteral(st, array: R, index: R, s: FSlot) {
     keyed_ic::fast_sta_in_array_literal(st, o, k, v, s)
 } cold {
     let (o, k, v) = (st.reg(array), st.reg(index), st.acc);
+    if keyed_ic::literal_element(st.cx, (st.pc, st.fp), o, k, v, s) {
+        return Done::Next;
+    }
     profile::record_keyed_cold(st, s, o, k);
     prop_cold(st, PropOp::DefineKeyed, o, k, v)
 });
@@ -3870,10 +3873,25 @@ fn access_zero(st: &mut St<'_>) -> Done {
     Done::Jump(st.cx.out_pc)
 }
 
-/// The cold body of `GetNamedProperty`.
+/// The cold body of `GetNamedProperty`. A getter that a case of the site names is found first: a field
+/// read (`accessor::direct_read`), its frame in this loop, or the call from Rust. `get_named_as` takes
+/// everything else.
 #[inline(always)]
 pub(crate) fn access_load(st: &mut St<'_>, object: R, name: K, s: FSlot) -> Done {
     let (o, k) = (st.reg(object), st.constant(name));
+    if let Some(g) = ic::setter::getter_front(st.rt(), st.info(), o, s.0, k) {
+        if let Some(v) = crate::accessor::direct_read(st.rt(), g, o) {
+            st.acc = v;
+            return Done::Next;
+        }
+        if slow::access::getter_frame(st.cx, st.fp, st.pc, g, o) {
+            st.fp = st.cx.out_fp;
+            st.acc = UNDEFINED;
+            return Done::Jump(st.cx.out_pc);
+        }
+        let r = slow::access::getter_call(st.cx, st.fp, st.pc, g, o);
+        return st.result(r);
+    }
     let r = slow::property::get_named_as::<true>(st.cx, st.fp, st.pc, o, k, s.0);
     if r == 0 {
         return access_zero(st);
@@ -3882,19 +3900,15 @@ pub(crate) fn access_load(st: &mut St<'_>, object: R, name: K, s: FSlot) -> Done
     Done::Next
 }
 
-/// The cold body of `SetNamedProperty`.
+/// The cold body of `SetNamedProperty`. A `SETTER` or a `SLOW` case is no case of `store_logged` and
+/// `handler_mega_store_k`, so the front comes first: it reads the case once.
 #[inline(always)]
 pub(crate) fn access_store(st: &mut St<'_>, object: R, name: K, s: FSlot) -> Done {
     let (o, k, v) = (st.reg(object), st.constant(name), st.acc);
-    if ic::store_logged(st.rt(), st.info(), o, s.0, name.0, v, false)
-        || ic::handler_mega_store_k::<MH_V>(st.rt(), st.info(), o, s.0, k, v, false)
-    {
-        return Done::Next;
-    }
     // As `slow::property::set_named_miss`, but the setter gets a frame of this loop if it can.
     let r = match ic::setter::store_front(st.rt(), st.info(), o, s.0, k) {
         Some(ic::setter::StoreFront::Setter(f)) => {
-            if slow::access::setter(st.cx, st.fp, st.pc, f, o, v) {
+            if slow::access::setter_frame(st.cx, st.fp, st.pc, f, o, v) {
                 st.fp = st.cx.out_fp;
                 st.acc = UNDEFINED;
                 return Done::Jump(st.cx.out_pc);
@@ -3904,7 +3918,14 @@ pub(crate) fn access_store(st: &mut St<'_>, object: R, name: K, s: FSlot) -> Don
         Some(ic::setter::StoreFront::Dictionary) => {
             slow::property::set_named_guessed(st.cx, st.fp, st.pc, o, k, v, s.0)
         }
-        None => slow::property::set_named_unknown(st.cx, st.fp, st.pc, o, k, v, s.0),
+        None => {
+            if ic::store_logged(st.rt(), st.info(), o, s.0, name.0, v, false)
+                || ic::handler_mega_store_k::<MH_V>(st.rt(), st.info(), o, s.0, k, v, false)
+            {
+                return Done::Next;
+            }
+            slow::property::set_named_unknown(st.cx, st.fp, st.pc, o, k, v, s.0)
+        }
     };
     st.result(r)
 }

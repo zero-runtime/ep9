@@ -340,7 +340,7 @@ function f6 method name="has" parent=f0 outer_scope=scope1 flags=[strict,simple-
       0 S> LdaCurrentContextSlotStar [1], r1            ; 9f 01 01
       3    Ldar a0                                      ; 0b fe
       5 E> TestIn r1, s0                                ; 53 01 00
-      8    JumpIfToBooleanFalse @21                     ; 82 0d
+      8    JumpIfFalse @21                              ; 80 0d
      10    LdaCurrentContextSlotStar [0], r0            ; 9f 00 00
      13    LdaCurrentContextSlotStar [2], r1            ; 9f 02 01
      16    Ldar r0                                      ; 0b 00

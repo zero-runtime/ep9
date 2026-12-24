@@ -1,0 +1,168 @@
+# op-logical-boolean: script (sloppy)
+# | function f(a, b, c) { return [a !== b && c, a < b || c, null !== a && 'object' == typeof a, !a && b, !(a && b) || c, a in b && c, a instanceof b || c, (a == b && b == c) || c, (a == b && c) || b, (a == b ?? c) && b, delete a.b ? b : c]; }
+; ep9 bytecode, ABI 7
+unit kind=script strict=false ts=none source_len=238 source=embedded hints=none
+source_hash=1f653cfed38cf65a1a9315bde283020dcb5ab6c5f4491cfa8c9885b431ebfd77
+strings (2):
+  str0 "f"
+  str1 "b"
+scopes (2):
+  scope0 script outer=- flags=[] slots=["f":function]
+  scope1 function outer=scope0 flags=[] slots=[]
+function f0 script name=- parent=- outer_scope=- flags=[] params=0 length=0 regs=2 range=0..238
+  code (22 bytes):
+      0 S> CallRuntime DeclareGlobals, ()               ; 68 05 00 00 00
+      5 E> CreateClosure k0, s0, #0x00  ; k0 = Function f1 ; 74 00 00 00
+      9    Star r1                                      ; 0c 01
+     11    LdaConstant k1  ; k1 = String str0 "f"       ; 0a 01
+     13    Star r0                                      ; 0c 00
+     15 E> CallRuntime InitializeGlobal, r0-r1          ; 68 06 00 00 02
+     20    LdaUndefined                                 ; 05
+     21    Return                                       ; 92
+  constants (2):
+      0 Function f1
+      1 String str0 "f"
+  feedback (1):
+      0 CreateClosure
+  handlers (0):
+  positions (3):
+      0 S 0 (1:1)
+      5 E 0 (1:1)
+     15 E 0 (1:1)
+function f1 normal name="f" parent=f0 outer_scope=scope0 flags=[simple-params] params=3 length=3 regs=2 range=0..238
+  code (219 bytes):
+      0 S> CreateArrayLiteral k0, s0, #0x01  ; k0 = ArrayBoilerplate [_, _, _, _, _, _, _, _, _, _, _] ; 6d 00 00 01
+      4    Star r0                                      ; 0c 00
+      6    LdaZero                                      ; 03
+      7    Star r1                                      ; 0c 01
+      9    Ldar a1                                      ; 0b fd
+     11 E> TestEqualStrict a0, s2                       ; 4c fe 02
+     14    LogicalNot                                   ; 47
+     15    JumpIfFalse @19                              ; 80 04
+     17    Ldar a2                                      ; 0b fc
+     19 E> StaInArrayLiteral r0, r1, s1                 ; 28 00 01 01
+     23    LdaSmi [1]                                   ; 04 01
+     25    Star r1                                      ; 0c 01
+     27    Ldar a1                                      ; 0b fd
+     29 E> TestLessThan a0, s3                          ; 4d fe 03
+     32    JumpIfTrue @36                               ; 7f 04
+     34    Ldar a2                                      ; 0b fc
+     36 E> StaInArrayLiteral r0, r1, s1                 ; 28 00 01 01
+     40    LdaSmi [2]                                   ; 04 02
+     42    Star r1                                      ; 0c 01
+     44    Ldar a0                                      ; 0b fe
+     46    TestNull                                     ; 55
+     47    LogicalNot                                   ; 47
+     48    JumpIfFalse @54                              ; 80 06
+     50    Ldar a0                                      ; 0b fe
+     52    TestTypeOf object                            ; 57 07
+     54 E> StaInArrayLiteral r0, r1, s1                 ; 28 00 01 01
+     58    LdaSmi [3]                                   ; 04 03
+     60    Star r1                                      ; 0c 01
+     62    Ldar a0                                      ; 0b fe
+     64    ToBooleanLogicalNot                          ; 46
+     65    JumpIfFalse @69                              ; 80 04
+     67    Ldar a1                                      ; 0b fd
+     69 E> StaInArrayLiteral r0, r1, s1                 ; 28 00 01 01
+     73    LdaSmi [4]                                   ; 04 04
+     75    Star r1                                      ; 0c 01
+     77    Ldar a0                                      ; 0b fe
+     79    JumpIfToBooleanFalse @83                     ; 82 04
+     81    Ldar a1                                      ; 0b fd
+     83    ToBooleanLogicalNot                          ; 46
+     84    JumpIfTrue @88                               ; 7f 04
+     86    Ldar a2                                      ; 0b fc
+     88 E> StaInArrayLiteral r0, r1, s1                 ; 28 00 01 01
+     92    LdaSmi [5]                                   ; 04 05
+     94    Star r1                                      ; 0c 01
+     96    Ldar a1                                      ; 0b fd
+     98 E> TestIn a0, s4                                ; 53 fe 04
+    101    JumpIfFalse @105                             ; 80 04
+    103    Ldar a2                                      ; 0b fc
+    105 E> StaInArrayLiteral r0, r1, s1                 ; 28 00 01 01
+    109    LdaSmi [6]                                   ; 04 06
+    111    Star r1                                      ; 0c 01
+    113    Ldar a1                                      ; 0b fd
+    115 E> TestInstanceOf a0, s5                        ; 52 fe 05
+    118    JumpIfTrue @122                              ; 7f 04
+    120    Ldar a2                                      ; 0b fc
+    122 E> StaInArrayLiteral r0, r1, s1                 ; 28 00 01 01
+    126    LdaSmi [7]                                   ; 04 07
+    128    Star r1                                      ; 0c 01
+    130    Ldar a1                                      ; 0b fd
+    132 E> TestEqual a0, s6                             ; 4b fe 06
+    135    JumpIfFalse @142                             ; 80 07
+    137    Ldar a2                                      ; 0b fc
+    139 E> TestEqual a1, s7                             ; 4b fd 07
+    142    JumpIfTrue @146                              ; 7f 04
+    144    Ldar a2                                      ; 0b fc
+    146 E> StaInArrayLiteral r0, r1, s1                 ; 28 00 01 01
+    150    LdaSmi [8]                                   ; 04 08
+    152    Star r1                                      ; 0c 01
+    154    Ldar a1                                      ; 0b fd
+    156 E> TestEqual a0, s8                             ; 4b fe 08
+    159    JumpIfFalse @163                             ; 80 04
+    161    Ldar a2                                      ; 0b fc
+    163    JumpIfToBooleanTrue @167                     ; 81 04
+    165    Ldar a1                                      ; 0b fd
+    167 E> StaInArrayLiteral r0, r1, s1                 ; 28 00 01 01
+    171    LdaSmi [9]                                   ; 04 09
+    173    Star r1                                      ; 0c 01
+    175    Ldar a1                                      ; 0b fd
+    177 E> TestEqual a0, s9                             ; 4b fe 09
+    180    JumpIfUndefinedOrNull @184                   ; 87 04
+    182    Jump @186                                    ; 7e 04
+    184    Ldar a2                                      ; 0b fc
+    186    JumpIfToBooleanFalse @190                    ; 82 04
+    188    Ldar a1                                      ; 0b fd
+    190 E> StaInArrayLiteral r0, r1, s1                 ; 28 00 01 01
+    194    LdaSmi [10]                                  ; 04 0a
+    196    Star r1                                      ; 0c 01
+    198    LdaConstant k1  ; k1 = String str1 "b"       ; 0a 01
+    200 E> DeletePropertySloppy a0                      ; 4a fe
+    202    JumpIfFalse @208                             ; 80 06
+    204    Ldar a1                                      ; 0b fd
+    206    Jump @210                                    ; 7e 04
+    208    Ldar a2                                      ; 0b fc
+    210 E> StaInArrayLiteral r0, r1, s1                 ; 28 00 01 01
+    214    Ldar r0                                      ; 0b 00
+    216    Return                                       ; 92
+    217    LdaUndefined                                 ; 05
+    218    Return                                       ; 92
+  constants (2):
+      0 ArrayBoilerplate [_, _, _, _, _, _, _, _, _, _, _]
+      1 String str1 "b"
+  feedback (10):
+      0 Literal
+      1 StoreInArrayLiteral
+      2 CompareOp
+      3 CompareOp
+      4 HasKeyed
+      5 InstanceOf
+      6 CompareOp
+      7 CompareOp
+      8 CompareOp
+      9 CompareOp
+  handlers (0):
+  positions (21):
+      0 S 22 (1:23)
+     11 E 30 (1:31)
+     19 E 29 (1:30)
+     29 E 44 (1:45)
+     36 E 29 (1:30)
+     54 E 29 (1:30)
+     69 E 29 (1:30)
+     88 E 29 (1:30)
+     98 E 117 (1:118)
+    105 E 29 (1:30)
+    115 E 130 (1:131)
+    122 E 29 (1:30)
+    132 E 152 (1:153)
+    139 E 162 (1:163)
+    146 E 29 (1:30)
+    156 E 177 (1:178)
+    167 E 29 (1:30)
+    177 E 197 (1:198)
+    190 E 29 (1:30)
+    200 E 216 (1:217)
+    210 E 29 (1:30)

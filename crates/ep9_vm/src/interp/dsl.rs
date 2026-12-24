@@ -2692,9 +2692,10 @@ pub(crate) mod ahead {
 // The `Star` cannot throw, polls nothing and records nothing, so the state after it is the one
 // that its own handler gives. A break byte in its place is another opcode: its handler runs.
 
-/// The dispatch of the threaded handler `$name` runs the `Star` after it ([`star_ahead`]) if
-/// `$name` is one of these; else nothing. Each of them goes on at the next instruction from its
-/// fast body. A handler that always ends in its cold block gains nothing here.
+/// The dispatch of the threaded handler `$name` runs the `Star` after it ([`star_ahead`]) or the
+/// `Return` after it ([`return_ahead`]) if `$name` is one of these; else nothing. Each of them goes on
+/// at the next instruction from its fast body. A handler that always ends in its cold block gains
+/// nothing here.
 ///
 /// `GetKeyedProperty` is not in the list (2026-12-23): the geomean of 10 JetStream programs is
 /// the same without it, and it cost a loop where an `Add` follows the load (`s = s + D[i & 1023]`
@@ -2702,6 +2703,12 @@ pub(crate) mod ahead {
 macro_rules! star_ahead_of {
     ($tail:tt, LdaCurrentContext, $($a:ident),*) => {
         $crate::interp::dsl::star_ahead!($tail, $($a),*)
+    };
+    ($tail:tt, Return, $($a:ident),*) => {
+        $crate::interp::dsl::return_ahead!($tail, $($a),*)
+    };
+    ($tail:tt, LdaUndefined, $($a:ident),*) => {
+        $crate::interp::dsl::return_ahead!($tail, $($a),*)
     };
     ($tail:tt, Add, $($a:ident),*) => {
         $crate::interp::dsl::star_ahead!($tail, $($a),*)
@@ -2760,10 +2767,55 @@ macro_rules! star_ahead {
 }
 pub(crate) use star_ahead;
 
+// ---- the `Return` after an instruction (x86-64) -----------------------------------------------
+//
+// ```text
+// LdaUndefined ──> Return    the end of a function with no `return x`
+// Return ──> Return          `return f(x)`: the caller goes on at its own `Return`
+// ```
+//
+// The handler on the left runs the `Return` on the right, as [`branch_ahead`] does. A `Return` pops the
+// frame, polls nothing and records nothing. Measured on mobx-startup, a program of short functions:
+// 1.3% to 2.4% less time on x86-64. Only x86-64, for the reason of [`star_ahead`]: on aarch64 the
+// compare is one more instruction in each run with no `Return` after it (0.1% to 0.3% of the
+// instructions of mobx-startup, ML and doxbee-async, and no program had a gain). The same step was
+// tried for the `Return` after an `Ldar` or a `ToBoolean`, `LdaUndefined; Return` after a named store,
+// the `Star` after a `Return` or a constant, and a truth jump after an `Ldar`, a `Return` or a named
+// load: no gain, a loss on some processors, or one more register to save in a hot handler.
+
+/// x86-64: the `Return` at `$next`: if there is one, the whole dispatch of it; else nothing (the
+/// caller dispatches `$next`). Other targets: nothing.
+macro_rules! return_ahead {
+    ($tail:tt, $cx:ident, $next:ident, $fp:ident, $acc:ident) => {{
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: `$next` is an instruction start of verified code or a VM stub.
+        if unsafe { *$next } == ep9_bytecode::Opcode::Return as u8 {
+            $crate::interp::dsl::count_t0($cx);
+            #[cfg(test)]
+            $crate::interp::dsl::star_count::RETURN_AHEAD.with(|n| n.set(n.get() + 1));
+            // SAFETY: a verified `Return` of the live top frame `$fp`.
+            let mut st = unsafe { St::new($cx, $next, $fp, $acc, $next) };
+            let to = match $crate::interp::ops::Return::fast(&mut st) {
+                Done::Next => st.next,
+                Done::Jump(t) => t,
+            };
+            let St { cx, fp, acc, .. } = st;
+            let to = $crate::interp::dsl::ahead::apart(to);
+            // SAFETY: `to` is an instruction start of the caller or a VM stub.
+            let h = cx.table[unsafe { *to } as usize];
+            // SAFETY: the table holds handlers of this expansion; the state is valid.
+            unsafe { $tail h(cx, to, fp, acc) }
+        }
+    }};
+}
+pub(crate) use return_ahead;
+
 /// Test builds only: the `Star`s that the dispatch before them ran on this thread.
 #[cfg(test)]
 pub(crate) mod star_count {
     thread_local! {
         pub(crate) static STAR_AHEAD: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+        /// The `Return`s that [`return_ahead`] ran.
+        pub(crate) static RETURN_AHEAD: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
     }
 }

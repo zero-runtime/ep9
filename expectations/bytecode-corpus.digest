@@ -4,4 +4,4 @@
 # change gets a BCG-CORPUS row in docs/decisions-log.md.
 # Check:   cargo test -p ep9_frontend --release --locked --lib bytecodegen::corpus -- --ignored
 # Rewrite: the same command with EP9_BLESS_CORPUS=1 (crates/ep9_frontend/src/bytecodegen/corpus.rs)
-75818c7647c7cf868adfa30d784e3aafe6a90f48257475af05e675e108529f8c
+628d4c3563c95422b6400ff7448b19c0e353b7777593b375c7dd5f2c7cced664
