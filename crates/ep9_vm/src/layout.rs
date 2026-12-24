@@ -977,3 +977,22 @@ pub const CONSTRUCT_FRAME_SLOT: u32 = CALL_FRAME_RECEIVER;
 /// The slots from the registers of the caller to the `fp` of the construct stub frame
 /// (`construct_ic::STUB_SLOTS`).
 pub const CONSTRUCT_FRAME_STUB: usize = crate::construct_ic::STUB_SLOTS;
+
+// ---- the generator steps in T1 text ----
+// Appended at the end, so no line above moves. Facts that exist already: no version moves.
+/// OBJECT_LAYOUT. GENERATOR cell: its mode (`object::genf::MODE`, an int32 Value).
+pub const GEN_MODE: u32 = crate::object::genf::MODE as u32;
+/// OBJECT_LAYOUT. [`GEN_MODE`] of an async function (`object::genf::MODE_ASYNC_FUNCTION`).
+pub const GEN_MODE_ASYNC_FUNCTION: i32 = crate::object::genf::MODE_ASYNC_FUNCTION;
+/// OBJECT_LAYOUT. GENERATOR cell: its function (`object::genf::FUNCTION`).
+pub const GEN_FUNCTION: u32 = crate::object::genf::FUNCTION as u32;
+/// OBJECT_LAYOUT. GENERATOR cell: the context of the suspended frame (`object::genf::CONTEXT`).
+pub const GEN_CONTEXT: u32 = crate::object::genf::CONTEXT as u32;
+/// OBJECT_LAYOUT. GENERATOR cell: its REGS cell, or undefined (`object::genf::REGS`): an ELEMENTS cell
+/// with the input at [`ELEMENTS_DATA`], then the parameters, then the registers.
+pub const GEN_REGS: u32 = crate::object::genf::REGS as u32;
+/// OBJECT_LAYOUT. GENERATOR cell: how it was resumed (`object::genf::RESUME_MODE`, an int32 Value).
+pub const GEN_RESUME_MODE: u32 = crate::object::genf::RESUME_MODE as u32;
+/// OBJECT_LAYOUT. GENERATOR cell: the promise of an async function (`object::genf::ASYNC`).
+pub const GEN_ASYNC: u32 = crate::object::genf::ASYNC as u32;
+const _: () = assert!(crate::object::genf::REGS_INPUT == 0);
