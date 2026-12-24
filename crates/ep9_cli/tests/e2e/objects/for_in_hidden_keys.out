@@ -1,0 +1,79 @@
+array 0,1,5,name,prototype,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+array0 0,5,name,prototype,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+holey 0,2,5,name,prototype,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+double 0,1,5,name,prototype,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+frozen 0,1,5,name,prototype,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+arrayx 0,1,x,5,name,prototype,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+arraydict 1,5,name,prototype,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+sparse 1000000,0,5,name,prototype,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+zerolen 0,5,name,prototype,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+fn 0,5,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+arrow 0,5,prototype,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+named 0,5,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+class a,0,5,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+class2 0,5,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+asyncfn 0,5,prototype,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+gen 0,5,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+method 0,5,prototype,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+getter 0,5,prototype,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+bound 0,5,prototype,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+native 0,5,prototype,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+host 0,5,prototype,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+ctor 0,5,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+fnmat 0,5,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+fndel 0,5,length,name,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+fndel2 0,5,name,prototype,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+string 0,1,5,name,prototype,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+string0 0,5,name,prototype,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+stringx 0,1,7,q,5,name,prototype,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+number 0,5,length,name,prototype,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+bool 0,5,length,name,prototype,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+sym 0,5,length,name,prototype,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+regexp 0,5,length,name,prototype,a,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+regexp2 q,0,5,length,name,prototype,a,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+error 0,5,length,name,prototype,a,lastIndex,callee,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+error0 0,5,length,name,prototype,a,lastIndex,callee,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+errorc 0,5,length,name,prototype,a,lastIndex,callee,constructor,toString,size,byteLength,description,errors,raw,index,input,groups
+agg 0,5,length,name,prototype,a,lastIndex,callee,constructor,toString,size,byteLength,description,cause,raw,index,input,groups
+date 0,5,length,name,prototype,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+args 0,1,5,name,prototype,a,lastIndex,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+args_strict 0,1,5,name,prototype,a,lastIndex,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+args_mapped 0,1,5,name,prototype,a,lastIndex,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+argsdel 1,0,5,length,name,prototype,a,lastIndex,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+u8 0,1,length,name,prototype,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+u80 length,name,prototype,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+f64 0,length,name,prototype,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+u8x 0,q,length,name,prototype,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+u8r length,name,prototype,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+u8d length,name,prototype,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+buffer 0,5,length,name,prototype,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+dv 0,5,length,name,prototype,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+map 0,5,length,name,prototype,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+set 0,5,length,name,prototype,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+weakmap 0,5,length,name,prototype,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+promise 0,5,length,name,prototype,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+proxyarr 0,1,5,name,prototype,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+proxyfn 0,5,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+proxystr 0,1,5,name,prototype,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+match 0,1,index,input,groups,5,name,prototype,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw
+tag 0,1,5,name,prototype,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+null 0,5,length,name,prototype,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+iter 0,5,length,name,prototype,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+genobj 0,5,length,name,prototype,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+objhid a,b,0,5,name,prototype,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+objhid2 a,0,5,name,prototype,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+objhid3 a,5,name,prototype,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+chain array z,0,5,name,prototype,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+chain array2 z,0,5,name,prototype,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+chain fn z,0,5,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+chain fn2 z,0,5,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+chain str 1,z,0,5,name,prototype,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+chain re 1,z,0,5,length,name,prototype,a,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+classl length,name,0,5,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+classg 0,5,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+lenro 0,5,name,prototype,a,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+proxy order b,a,0,5,length,name,prototype,lastIndex,callee,stack,message,constructor,toString,size,byteLength,description,cause,errors,raw,index,input,groups
+proxy behind 0,1,b,a
+300 300 296,k298,k1,z,k297,k295,k294,293,k292 k3,2,k0
+300 300 false k1,k0,last
+303 303 b,a,0

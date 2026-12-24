@@ -856,7 +856,8 @@ fn push(cx: &mut Cx, a: u64, v: u64, _: u64) -> u64 {
 #[inline(never)]
 fn push_grows(cx: &Cx, a: u64, v: u64, n: u32) -> u64 {
     // At the dense limit the Array moves to DICTIONARY: the builtin's.
-    if n >= object::arr::MAX_LENGTH {
+    let holey = crate::elements::is_holey(crate::elements::kind_of(a));
+    if n >= object::arr::MAX_HOLEY && object::is_past_dense_limit(a, u64::from(n) + 1, holey) {
         return DECLINE;
     }
     publish(cx);

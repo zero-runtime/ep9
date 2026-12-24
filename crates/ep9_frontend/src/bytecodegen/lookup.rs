@@ -61,7 +61,8 @@
 //! Sloppy code, and strict code whose value runs no code (a literal or a function,
 //! [`runs_no_code`]; or, in a strict function, a primitive operator on literals and register
 //! locals that are never objects, `key_once.rs` [`FnGen::primitive_without_code`]), keep
-//! `StaGlobal` alone. A Proxy on the global object's prototype chain can tell the difference:
+//! `StaGlobal` alone; in a sloppy function such strict code (a class heritage or computed key) takes
+//! the resolved store ([`FnGen::store_global_strict`]). A Proxy on the global object's prototype chain can tell the difference:
 //! ResolveBinding asks its `has` trap at the reference, and `StaGlobal` asks it only at the
 //! store (one time, not two).
 //!
@@ -186,6 +187,19 @@ impl<'a, 's> FnGen<'a, 's> {
         if keep {
             self.b.ldar(regs.get(2));
         }
+    }
+
+    /// PutValue of the accumulator to the global name of `r` in strict code inside a sloppy function:
+    /// ResolveBinding at the store, as `StaGlobal` does, then a strict store. The accumulator holds
+    /// the value afterwards.
+    pub(crate) fn store_global_strict(&mut self, r: &Reference) {
+        let m = self.mark();
+        let value = self.temp();
+        self.b.star(value);
+        let regs = self.resolve_into_temps(r);
+        self.b.ldar(value);
+        self.store_resolved(r.span.start, regs, true);
+        self.release(m);
     }
 
     /// `regs[0] = ResolveLookupSlot(regs[1] = name of r)` in 4 new temporaries

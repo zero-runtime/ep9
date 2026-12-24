@@ -36,7 +36,7 @@ fn guarded<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     use std::sync::mpsc::RecvTimeoutError;
     let (tx, rx) = std::sync::mpsc::channel();
     let h = std::thread::Builder::new()
-        .stack_size(256 << 20)
+        .stack_size(1 << 30)
         .spawn(move || {
             let _ = tx.send(f());
         })
@@ -273,6 +273,8 @@ fn each_budget_unit_ends_in_an_accessor() {
             function run(l, n) { 'use strict'; for (let i = 0; i < n; i++) l.to = l.up; return l.n; }
             class I { a = 1; }
             function make(n) { let s = 0; for (let i = 0; i < n; i++) s += new I().a; return s; }
+            // (after a first short call each function has T1 code)
+            run(new L, 2); make(2);
             const l = new L; let s = 0; for (let k = 1; k < 8; k++) { run(l, 7000 + k); s += make(3000 + k); }
             l.n + ' ' + s;";
         assert_eq!(same(src, false), "49028 21028");
@@ -340,8 +342,44 @@ fn a_full_stack_in_an_accessor() {
     });
 }
 
+/// Runs `src` with T1 code, and another thread ends it after 200 ms.
+fn stopped(src: &'static str, control: Control, dispatch: Dispatch) {
+    guarded(move || {
+        plan(Some(arm(control)));
+        let mut iso = isolate_with(dispatch);
+        let handle = iso.terminate_handle();
+        let stopper = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            handle.terminate();
+        });
+        let sloppy = ep9_frontend::Strictness::Sloppy;
+        let unit =
+            ep9_frontend::compile_script_with_completion(src, sloppy).expect("the script compiles");
+        let r = iso.with_cx(|cx| cx.run_script(unit, "t.js").map(|_| ()));
+        plan(None);
+        stopper.join().expect("the stopper");
+        assert!(r.expect_err("terminated").terminated, "{src}");
+    });
+}
+
 #[test]
 fn termination_in_an_accessor() {
+    // The function that does not end has T1 code: its first calls end.
+    for src in [
+        "const o = { n: 3, get x() { if (this.n-- > 0) return 0; for (;;); } }; function f(o) { return o.x; }
+         for (let i = 0; i < 4; i++) f(o);",
+        "const o = { v: 1, get x() { return this.v + 1; }, set y(v) { this.v = v & 7; } };
+         function f(o, n) { for (let i = 0; i < n; i++) o.y = o.x; }
+         f(o, 2); f(o, 2); f(o, Infinity);",
+        "class H { constructor(n) { this.n = n; } get h() { return this.n > 0 ? new H(this.n - 1).h + new H(this.n - 1).h : 0; } }
+         new H(2).h; new H(60).h;",
+    ] {
+        for (control, dispatch) in ARMS {
+            stopped(src, control, dispatch);
+        }
+    }
+    // T0 runs the loop: its first call does not end.
+    let tail_calls = t1::sibling_is_a_tail_call();
     for src in [
         "const o = { get x() { for (;;); } }; function f(o) { return o.x; } f(o);",
         "const o = { v: 1, get x() { return this.v + 1; }, set y(v) { this.v = v & 7; } };
@@ -351,22 +389,11 @@ fn termination_in_an_accessor() {
          new H(60).h;",
     ] {
         for (control, dispatch) in ARMS {
-            guarded(move || {
-                plan(Some(arm(control)));
-                let mut iso = isolate_with(dispatch);
-                let handle = iso.terminate_handle();
-                let stopper = std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_millis(200));
-                    handle.terminate();
-                });
-                let sloppy = ep9_frontend::Strictness::Sloppy;
-                let unit = ep9_frontend::compile_script_with_completion(src, sloppy)
-                    .expect("the script compiles");
-                let r = iso.with_cx(|cx| cx.run_script(unit, "t.js").map(|_| ()));
-                plan(None);
-                stopper.join().expect("the stopper");
-                assert!(r.expect_err("terminated").terminated, "{src}");
-            });
+            if dispatch == Dispatch::Sibling && !tail_calls {
+                println!("no tail calls in this build, T1 code only with {control:?}: {src}");
+                continue;
+            }
+            stopped(src, control, dispatch);
         }
     }
 }

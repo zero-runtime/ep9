@@ -686,7 +686,7 @@ impl<'a, 's> FnGen<'a, 's> {
                 );
                 if global {
                     // The VM checks the TDZ and `const` of global lexical bindings.
-                    self.sta_global(bd.name, r.span.start, keep);
+                    self.store_global(r, keep);
                     return;
                 }
                 if bd.kind.is_immutable() {
@@ -707,7 +707,7 @@ impl<'a, 's> FnGen<'a, 's> {
                 }
                 self.store_binding_raw(binding, hops);
             }
-            Resolution::Global => self.sta_global(r.name, r.span.start, keep),
+            Resolution::Global => self.store_global(r, keep),
             Resolution::Dynamic { .. } => {
                 let k = self.name_const(r.name);
                 let flags = u8::from(self.strict_at(r));
@@ -738,7 +738,15 @@ impl<'a, 's> FnGen<'a, 's> {
         self.release(m);
     }
 
-    fn sta_global(&mut self, name: NameId, at: u32, keep: bool) {
+    /// PutValue of the accumulator to the global name of `r`.
+    fn store_global(&mut self, r: &Reference, keep: bool) {
+        let (name, at) = (r.name, r.span.start);
+        if self.strict_at(r) && !self.info.strict {
+            // Strict code in a sloppy function (a class heritage or computed key): `StaGlobal`
+            // takes the strictness of the function.
+            self.store_global_strict(r);
+            return;
+        }
         let k = self.name_const(name);
         let s = self.global_slot(FeedbackSlotKind::StoreGlobal, k);
         self.expr_pos(at);

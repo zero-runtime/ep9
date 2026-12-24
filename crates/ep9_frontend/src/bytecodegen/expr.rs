@@ -1327,6 +1327,17 @@ impl<'a, 's> FnGen<'a, 's> {
         }
     }
 
+    /// `obj[args[2]] = args[3]` in strict code of a sloppy function: `StoreToSuper` with the hole as
+    /// its home object.
+    fn store_strict(&mut self, obj: Register, args: RegisterList, at: u32) {
+        self.b
+            .mov(obj, args.get(0))
+            .lda_the_hole()
+            .star(args.get(1));
+        self.expr_pos(at);
+        self.runtime(RuntimeId::StoreToSuper, args);
+    }
+
     /// PutValue of the accumulator into the member reference. Keeps the value in the
     /// accumulator when `keep`.
     pub(crate) fn store_member(&mut self, r: MemberRef, at: u32, keep: bool) {
@@ -1337,6 +1348,21 @@ impl<'a, 's> FnGen<'a, 's> {
             t
         });
         match r {
+            // Strict code in a sloppy function (a class heritage or computed key): the store
+            // opcodes take the strictness of the function.
+            MemberRef::Named { obj, name } if self.strict() && !self.info.strict => {
+                let args = self.temps(4);
+                self.b
+                    .star(args.get(3))
+                    .lda_constant(name)
+                    .star(args.get(2));
+                self.store_strict(obj, args, at);
+            }
+            MemberRef::Keyed { obj, key } if self.strict() && !self.info.strict => {
+                let args = self.temps(4);
+                self.b.star(args.get(3)).mov(key, args.get(2));
+                self.store_strict(obj, args, at);
+            }
             MemberRef::Named { obj, name } => {
                 let s = self.slot(FeedbackSlotKind::StoreNamed);
                 self.expr_pos(at);

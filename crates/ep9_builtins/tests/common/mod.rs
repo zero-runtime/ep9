@@ -14,8 +14,8 @@
 use std::cell::{Cell, RefCell};
 use std::hint::black_box;
 use std::io::Write;
-use std::sync::Once;
-use std::time::Duration;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use ep9_bytecode::EvalContext;
 use ep9_frontend::{
@@ -137,17 +137,29 @@ pub fn in_lazy_mode<T>(mode: LazyEval, f: impl FnOnce() -> T) -> T {
 
 /// The time guard of a test process with lazy hooks (`tests/lazy_force.rs`, and the tests of
 /// [`in_lazy_mode`]): a fault of the lazy path must not hang its tests, and the test files have no
-/// guard of their own. Not a time bound (`lazy_force` takes 6 s, `module` in debug 2 min).
+/// guard of their own. It ends the process 30 minutes after the last isolate with such hooks was
+/// made, 2 hours after it in a debug build. Not a time bound: with no optimization `tests/all.rs`
+/// takes more than 30 minutes, and so do the tests of `tests/all_serial.rs` after `lazy_force`.
 fn guard_the_process() {
-    static GUARD: Once = Once::new();
-    GUARD.call_once(|| {
-        std::thread::spawn(|| {
-            std::thread::sleep(Duration::from_secs(30 * 60));
-            // Not `eprintln!`: the test harness would keep the text, and the abort lose it.
-            let text = "the 30 min guard of the lazy tests ended the test process";
-            let _ = writeln!(std::io::stderr(), "{text}");
-            std::process::abort();
-        });
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    const MINUTES: u64 = if cfg!(debug_assertions) { 120 } else { 30 };
+    const LIMIT: Duration = Duration::from_secs(MINUTES * 60);
+    let last = || LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    if last().replace(Instant::now()).is_some() {
+        return;
+    }
+    std::thread::spawn(move || {
+        loop {
+            let at = last().expect("the guard starts with the first isolate");
+            match LIMIT.checked_sub(at.elapsed()) {
+                Some(left) if !left.is_zero() => std::thread::sleep(left),
+                _ => break,
+            }
+        }
+        // Not `eprintln!`: the test harness would keep the text, and the abort lose it.
+        let text = format!("the {MINUTES} min guard of the lazy tests ended the test process");
+        let _ = writeln!(std::io::stderr(), "{text}");
+        std::process::abort();
     });
 }
 

@@ -671,10 +671,7 @@ pub(crate) fn length_attrs(a: u64) -> i32 {
 fn dict_define(rt: &Runtime, a: u64, i: u32, v: u64, attrs: i32) {
     debug_assert!(is_array(a) && i != u32::MAX);
     elements::to_dictionary(rt, a);
-    let present = elements::dict_of(a)
-        .and_then(|d| elements::dict_get(d, i))
-        .is_some();
-    elements::dict_put(rt, a, i, v, attrs);
+    let present = elements::dict_put(rt, a, i, v, attrs);
     if i >= object::array_len(a) {
         object::set_array_len(rt, a, i + 1);
     }
@@ -761,6 +758,16 @@ fn fail(cx: &mut Cx, base: u64, start: u64, key: u64, strict: bool) -> Res<()> {
             w1,
             w2,
         ]),
+        // The `length` that ArraySetLength left: one past the element that it could not delete.
+        Some(_) if is_array(base) && is_atom(cx, key, Atom::Length) => {
+            let left = object::array_len(base).saturating_sub(1).to_string();
+            bounded_message(&[
+                Text("Cannot delete property '"),
+                Text(&left),
+                Text("' of "),
+                w0,
+            ])
+        }
         _ if is_object(base) => bounded_message(&[
             Text("Cannot add property "),
             k,
@@ -838,6 +845,18 @@ pub(crate) fn set_keyed(cx: &mut Cx, base: u64, k: u64, v: u64, strict: bool) ->
     }
     let key = to_property_key(cx, k)?;
     set(cx, base, key, v, strict)
+}
+
+/// [`set_keyed`] with `strict` for a rare place: by the key path only, so that `set_keyed` keeps
+/// its few callers and stays in line in the keyed store.
+#[cold]
+#[inline(never)]
+pub(crate) fn set_keyed_strict(cx: &mut Cx, base: u64, k: u64, v: u64) -> Res<()> {
+    if base == UNDEFINED || base == NULL {
+        return Err(crate::site_text::no_object_for_access(cx, base, k, true));
+    }
+    let key = to_property_key(cx, k)?;
+    set(cx, base, key, v, true)
 }
 
 /// CreateDataPropertyOrThrow (§7.3.7) on an object: literals, `DefineNamedOwnProperty`,
@@ -1410,7 +1429,10 @@ pub(crate) fn for_in_keys(cx: &mut Cx, o: u64) -> Res<u64> {
         // (index, enumerable) and (key, enumerable): empty here, drained below (PREALLOC K13).
         // The key array of a routed kind, kept live until its keys are pushed below.
         let mut own = UNDEFINED;
+        let mut is_proxy = false;
         if exotic::is_hooked(kind::cell_kind(cur)) {
+            // A proxy's keys stay in the order that its `ownKeys` trap gave, indices too.
+            is_proxy = crate::proxy::is_proxy(cur);
             // A routed kind (ARGUMENTS, MODULE_NAMESPACE, a proxy) or a view: its
             // `[[OwnPropertyKeys]]` and, but for a proxy, `[[GetOwnProperty]]`
             // ([`for_in_attrs`]). GC points.
@@ -1438,8 +1460,8 @@ pub(crate) fn for_in_keys(cx: &mut Cx, o: u64) -> Res<u64> {
                 };
                 let enumerable = a & attr::ENUMERABLE != 0;
                 match array_index_of(k) {
-                    Some(n) => index_keys.push((n, enumerable)),
-                    None => string_keys.push((k, enumerable)),
+                    Some(n) if !is_proxy => index_keys.push((n, enumerable)),
+                    _ => string_keys.push((k, enumerable)),
                 }
             }
         } else {
@@ -1471,10 +1493,25 @@ pub(crate) fn for_in_keys(cx: &mut Cx, o: u64) -> Res<u64> {
                     None => string_keys.push((k, enumerable)),
                 }
             }
+            // The `prototype` of a function that has no property entry yet.
+            if let Some(k) = exotic::lazy_prototype_key(rt, cur) {
+                string_keys.push((k, false));
+            }
         }
         index_keys.sort_by_key(|&(n, _)| n);
         // The seen test of this hop (earlier indices; unique, unseen string keys: `fresh`).
-        seen.begin_hop(cur, string_keys.len());
+        seen.is_mixed = is_proxy;
+        let is_long = seen.begin_hop(cur, string_keys.len(), index_keys.len())
+            && seen.needs_sets(&index_keys, &string_keys);
+        if is_long || is_proxy {
+            // (by value: so nothing but the loops below holds the address of the lists)
+            let lists = (
+                std::mem::take(&mut seen),
+                std::mem::take(&mut index_keys),
+                std::mem::take(&mut string_keys),
+            );
+            seen = for_in_long_hop(cx, (keys, kept), lists, is_long, hides_length);
+        }
         for (n, enumerable) in index_keys.drain(..) {
             if !seen.add_index(n, enumerable) {
                 continue;
@@ -1514,6 +1551,52 @@ pub(crate) fn for_in_keys(cx: &mut Cx, o: u64) -> Res<u64> {
     }
     std::hint::black_box(kept);
     Ok(keys)
+}
+
+/// The seen keys, and the index keys and string keys of a hop, each with its enumerable bit.
+type HopLists = (ForInSeen, Vec<(u32, bool)>, Vec<(u64, bool)>);
+
+/// The hop of [`for_in_keys`] for a proxy, whose index keys are among the string keys in the order
+/// of its trap, and for lists that would take many compares (`is_long`): with the hash sets of
+/// [`ForInSeen`].
+/// `lists` = the seen keys and this hop's index and string keys; the seen keys come back. `keys` and
+/// `kept` as there. GC point: the caller holds both arrays, and what the lists name (its GC note).
+#[cold]
+#[inline(never)]
+fn for_in_long_hop(
+    cx: &mut Cx,
+    (keys, kept): (u64, u64),
+    (mut seen, index_keys, string_keys): HopLists,
+    is_long: bool,
+    hides_length: bool,
+) -> ForInSeen {
+    if is_long {
+        seen.make_sets();
+    }
+    let rt = cx.rt();
+    let list = |k: u64| object::array_set(rt, keys, object::array_len(keys), k);
+    for (n, enumerable) in index_keys {
+        if seen.add_index_to_sets(n, enumerable) && enumerable {
+            list(crate::conv::number_string(cx, f64::from(n)));
+        }
+    }
+    for (k, enumerable) in string_keys {
+        let is_new = match array_index_of(k) {
+            Some(n) => seen.add_index_to_sets(n, enumerable),
+            None => seen.add_string_to_sets(k, enumerable),
+        };
+        if !is_new {
+            continue;
+        }
+        if enumerable {
+            if !(hides_length && k == rt.atom(Atom::Length)) {
+                list(k);
+            }
+        } else if kept != UNDEFINED {
+            object::array_set(rt, kept, object::array_len(kept), k);
+        }
+    }
+    seen
 }
 
 // ---- the for-in key cache (FOR-IN-KEYS) ----------------------------------------------------
@@ -2780,8 +2863,11 @@ fn fast_element(o: u64, i: u32) -> bool {
 ///   empty: stored keys and a proxy's keys are atoms.
 /// - A hop whose string keys are unique (an ordinary object that is not a String wrapper:
 ///   one storage entry per key) with no string key seen yet lists them with no test.
-/// - A hop's index keys come sorted, so a repeat in the hop is the last seen index; only the
-///   indices of earlier hops (`index[..prior]`) are searched.
+/// - A hop's index keys come sorted (a proxy's keys: each at most once), so a repeat in the hop is
+///   the last seen index; only the indices of earlier hops (`index[..prior]`) are searched.
+/// - When the compares would cost more than hash sets of the atoms and the indices
+///   ([`ForInSeen::needs_sets`]), the lists have these too (`sets`), so the time stays linear in the
+///   keys.
 ///
 /// The lists hold raw bits; see the GC note in [`for_in_keys`]. Not a GC point.
 #[derive(Default)]
@@ -2793,13 +2879,46 @@ struct ForInSeen {
     prior: usize,
     /// This hop's string keys are unique and no string key was seen before it.
     fresh: bool,
+    /// This hop is a proxy: its index keys are among its string keys.
+    is_mixed: bool,
+    /// At most this many compares, with each key taken as enumerable ([`Self::begin_hop`]).
+    bound: usize,
+    /// At most this many compares in the hops that [`Self::needs_sets`] saw.
+    compares: usize,
+    /// `atoms` and `index` as sets, for long lists.
+    sets: Option<Box<ForInSets>>,
+}
+
+/// The atoms and the indices of a [`ForInSeen`] with long lists.
+type ForInSets = (
+    std::collections::HashSet<u64>,
+    std::collections::HashSet<u32>,
+);
+
+/// Up to this many compares [`ForInSeen`] does not ask whether its sets would be cheaper.
+const FOR_IN_COMPARES: usize = 1 << 14;
+
+/// The compares that take the time of one key in a set: a compare is less than one instruction, a
+/// key some 200 (measured on both 64-bit architectures: two lists of 300 names are faster without the
+/// sets, two of 400 with them).
+const FOR_IN_SET_KEY: usize = 384;
+
+/// The enumerable ones of a hop's index keys and string keys.
+#[cold]
+#[inline(never)]
+fn enumerable_keys(index_keys: &[(u32, bool)], string_keys: &[(u64, bool)]) -> (usize, usize) {
+    (
+        index_keys.iter().filter(|key| key.1).count(),
+        string_keys.iter().filter(|key| key.1).count(),
+    )
 }
 
 impl ForInSeen {
     /// Starts the hop of `cur` (after its keys are listed, before any is added) with `strings`
-    /// string keys: each one goes into `atoms` or `other`, so `atoms` gets room for all.
+    /// string keys: each one goes into `atoms` or `other`, so `atoms` gets room for all. The hop
+    /// has `indices` index keys. False if the lists are short: they need no sets.
     #[inline]
-    fn begin_hop(&mut self, cur: u64, strings: usize) {
+    fn begin_hop(&mut self, cur: u64, strings: usize, indices: usize) -> bool {
         self.atoms.reserve(strings);
         self.prior = self.index.len();
         self.fresh = self.atoms.is_empty()
@@ -2808,10 +2927,52 @@ impl ForInSeen {
             && wrapper::wrapper_value(cur)
                 .filter(|&p| is_string(p))
                 .is_none();
+        self.bound += self.compares_of(strings, strings, indices);
+        self.bound > FOR_IN_COMPARES
+    }
+
+    /// The most compares of a hop with `strings` string keys, `enumerable` of them enumerable, and
+    /// `indices` enumerable index keys: only an enumerable key is compared, and a hop that is not fresh
+    /// compares its string keys with each other too. An index takes half the time of an atom.
+    #[inline(always)]
+    fn compares_of(&self, strings: usize, enumerable: usize, indices: usize) -> usize {
+        let atoms = if self.fresh {
+            0
+        } else {
+            self.atoms.len() + strings
+        };
+        let indices = if self.is_mixed { enumerable } else { indices };
+        atoms * enumerable + self.prior * indices / 2
+    }
+
+    /// Whether the hop that began, with these keys, is for the sets of [`for_in_long_hop`]: they are
+    /// there, or the compares of this hop cost more than they do, or those of all hops up to this one
+    /// cost 4 times as much (so a chain of many short lists makes them once). A long list with few
+    /// keys behind it, an object with many names, makes no set.
+    #[inline(always)]
+    fn needs_sets(&mut self, index_keys: &[(u32, bool)], string_keys: &[(u64, bool)]) -> bool {
+        if self.sets.is_some() {
+            return true;
+        }
+        let (indices, enumerable) = enumerable_keys(index_keys, string_keys);
+        let hop = self.compares_of(string_keys.len(), enumerable, indices);
+        self.compares += hop;
+        let keys = self.atoms.len() + string_keys.len() + self.prior + index_keys.len();
+        let sets = FOR_IN_SET_KEY * keys;
+        hop > sets || (hop > 0 && self.compares > 4 * sets)
+    }
+
+    /// `sets`, if they are not made yet.
+    fn make_sets(&mut self) {
+        if self.sets.is_none() {
+            let atoms = self.atoms.iter().copied().collect();
+            let indices = self.index.iter().copied().collect();
+            self.sets = Some(Box::new((atoms, indices)));
+        }
     }
 
     /// Records the index `n`; false if an enumerable `n` was seen before (skip it).
-    #[inline]
+    #[inline(always)]
     fn add_index(&mut self, n: u32, enumerable: bool) -> bool {
         if enumerable && (self.index.last() == Some(&n) || self.index[..self.prior].contains(&n)) {
             return false;
@@ -2820,8 +2981,34 @@ impl ForInSeen {
         true
     }
 
+    /// [`Self::add_index`] by the sets, if there are any.
+    fn add_index_to_sets(&mut self, n: u32, enumerable: bool) -> bool {
+        let Some(sets) = &mut self.sets else {
+            return self.add_index(n, enumerable);
+        };
+        if !sets.1.insert(n) && enumerable {
+            return false;
+        }
+        self.index.push(n);
+        true
+    }
+
+    /// [`Self::add_string`] by the sets, if there are any. An atom equals a seen atom only as the
+    /// same bits.
+    fn add_string_to_sets(&mut self, k: u64, enumerable: bool) -> bool {
+        let Some(sets) = self.sets.as_mut().filter(|_| string::is_atom(k)) else {
+            return self.add_string(k, enumerable);
+        };
+        let is_new = sets.0.insert(k) && !self.other.iter().any(|&x| object::key_eq(x, k));
+        if !is_new && enumerable {
+            return false;
+        }
+        self.atoms.push(k);
+        true
+    }
+
     /// Records the string key `k`; false if an enumerable `k` was seen before (skip it).
-    #[inline]
+    #[inline(always)]
     fn add_string(&mut self, k: u64, enumerable: bool) -> bool {
         let atom = string::is_atom(k);
         if enumerable && !self.fresh && self.has_string(k, atom) {
@@ -2841,7 +3028,7 @@ impl ForInSeen {
 
     /// Whether the string key `k` (`atom`: `string::is_atom(k)`) is seen: `key::key_eq` with
     /// each seen key. An atom `k` equals a seen atom only as the same bits.
-    #[inline]
+    #[inline(always)]
     fn has_string(&self, k: u64, atom: bool) -> bool {
         if atom {
             self.atoms.contains(&k) || self.other.iter().any(|&x| object::key_eq(x, k))
@@ -2863,6 +3050,28 @@ pub(crate) fn for_in_seen(atoms: &[u64], other: &[u64], k: u64, atom: bool) -> b
         ..ForInSeen::default()
     };
     seen.has_string(k, atom)
+}
+
+/// The first hop that takes the sets of [`ForInSeen`], for tests: `hops` = how many enumerable string
+/// keys, other string keys and index keys each has, and whether all of them are new; `o`: an
+/// ordinary object.
+#[cfg(test)]
+pub(crate) fn for_in_sets_from(o: u64, hops: &[(usize, usize, usize, bool)]) -> Option<usize> {
+    let mut seen = ForInSeen::default();
+    hops.iter().position(|&(names, hidden, indices, new)| {
+        let strings: Vec<(u64, bool)> = (0..names + hidden).map(|i| (0, i < names)).collect();
+        let index: Vec<(u32, bool)> = (0..indices).map(|_| (0, true)).collect();
+        let is_long = seen.begin_hop(o, strings.len(), index.len());
+        if is_long && seen.needs_sets(&index, &strings) {
+            return true;
+        }
+        // (an enumerable key that is seen is not recorded again)
+        let recorded = strings.iter().filter(|key| new || !key.1);
+        seen.atoms.extend(recorded.map(|key| key.0));
+        let recorded = index.iter().filter(|_| new);
+        seen.index.extend(recorded.map(|key| key.0));
+        false
+    })
 }
 
 // ---- the storage first (DICT-GUESS, and code with no feedback vector) -----------------------

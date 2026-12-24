@@ -34,7 +34,9 @@ use icu_locale_core::Locale;
 use icu_time::zone::models::AtTime;
 use icu_time::{TimeZoneInfo, ZonedDateTime};
 
-use super::{HOUR_CYCLES, Resolved, c, formatter_for, part_type};
+use super::{
+    Components, HOUR_CYCLES, Resolved, StyleCut, c, formatter_for, is_year_lost, part_type,
+};
 use crate::cache::{self, Service};
 use crate::cldr;
 use crate::tag;
@@ -57,7 +59,7 @@ impl Piece {
     }
 
     /// The field letter (`None` for a literal).
-    fn letter(&self) -> Option<char> {
+    pub(super) fn letter(&self) -> Option<char> {
         self.field.map(|(ch, _)| ch)
     }
 
@@ -294,7 +296,7 @@ fn zero_digit(nu: &str) -> Option<char> {
 
 /// The numeric text `text` (digits of `nu`) with `width` digits: one zero added in front of a
 /// one-digit text for 2, one leading zero cut from a two-digit text for 1. Other texts stay.
-fn numeric_width(text: &str, width: usize, nu: &str) -> String {
+pub(super) fn numeric_width(text: &str, width: usize, nu: &str) -> String {
     let Some(zero) = zero_digit(nu) else {
         return text.to_string();
     };
@@ -620,7 +622,14 @@ fn text_in_width(
         r2.components.0[c::ERA] = 0;
         r2.components.0[c::DAY] = 2;
     }
-    let f = formatter_for(&r2)?;
+    if width == 4 && matches!(ch, 'M' | 'L') && is_year_lost(r) {
+        // (with a year alone ICU4X has the short month only)
+        (r2.styles.date_style, r2.cut) = (None, StyleCut::None);
+        r2.components = Components::default();
+        r2.components.0[c::MONTH] = 5;
+        r2.components.0[c::DAY] = 2;
+    }
+    let f = formatter_for(&r2, input)?;
     let formatted = f.format(input);
     let ps = pieces(&formatted.to_string(), &formatted.pattern().to_string());
     let same =
@@ -869,6 +878,15 @@ pub(super) fn adjust(
         cldr_widths(r, bits, nu, &mut pieces);
     }
     if styles {
+        // The long style of a year and month ([`is_year_lost`]).
+        if r.cut == StyleCut::YearMonth
+            && matches!(r.styles.date_style, Some(0 | 1))
+            && is_year_lost(r)
+            && let Some(p) = pieces.iter_mut().find(|p| p.field == Some(('M', 3)))
+            && let Some(text) = text_in_width(r, input, 'M', 4)
+        {
+            (p.field, p.text) = (Some(('M', 4)), text);
+        }
         return pieces;
     }
     let cs = r.components;
@@ -949,7 +967,8 @@ pub(super) fn adjust(
     };
     if let Some(skeleton) = skeleton
         && cs.0[c::WEEKDAY] == 0
-        && cs.0[c::ERA] == 0
+        // (the era of a range that goes from one to the other changes no digit)
+        && (cs.0[c::ERA] == 0 || r.request.0[c::ERA] == 0)
         && numeric(c::MONTH)
         && (!d || numeric(c::DAY))
         && let Some(cldr_pattern) = cldr::numeric_date_pattern(&data_locale, skeleton)

@@ -48,6 +48,11 @@ impl Plan {
         kind: ek::PACKED_INT32,
     };
 
+    /// Whether the result is not past the dense limit of its kind.
+    fn is_dense(&self) -> bool {
+        self.len <= u64::from(object::dense_limit(0, elements::is_holey(self.kind)))
+    }
+
     /// The `n` indices from `from` on of the Array `a` come next. `None`: its store is not dense,
     /// a hole may show a value of a prototype, or the holes in the middle would take much room.
     /// `a` has the prototype %Array.prototype% of this realm. Not a GC point.
@@ -331,7 +336,7 @@ impl<'s> Cx<'s> {
     /// a guard fails, `Err` if the isolate must stop.
     #[inline(always)]
     fn planned(&mut self, plan: impl Fn(&Cx<'s>) -> Option<Plan>) -> JsResult<Option<Plan>> {
-        let Some(p) = plan(self).filter(|p| p.len <= u64::from(object::arr::MAX_LENGTH)) else {
+        let Some(p) = plan(self).filter(Plan::is_dense) else {
             return Ok(None);
         };
         if p.units <= self.free_units() {
@@ -339,7 +344,7 @@ impl<'s> Cx<'s> {
             return Ok(Some(p));
         }
         self.take_units(p.units)?;
-        Ok(plan(self).filter(|p| p.len <= u64::from(object::arr::MAX_LENGTH)))
+        Ok(plan(self).filter(Plan::is_dense))
     }
 
     /// Takes `units` interrupt units, with their polls.

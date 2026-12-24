@@ -1007,6 +1007,12 @@ fn set_numbers_in_place(rt: &Runtime, a: u64, from: u64, values: &[f64]) -> bool
 // | the new kind is the join with the kinds of the copied values, not with the source's kind | `object::array_set` joins value by value |
 // | one interrupt budget unit per element, the poll at the spec loop's index | as the other dense loops (module docs) |
 
+/// Whether `len` elements are past the dense limit of the Array `a`, whose store stays as holey as it
+/// is.
+fn is_past_limit(a: u64, len: u64) -> bool {
+    object::is_past_dense_limit(a, len, elements::is_holey(elements::kind_of(a)))
+}
+
 /// The two stores of a copy, read together: the source `o` and the guards of the target `a`
 /// (the table above). `None`: the caller runs the spec steps.
 fn copy_pair(rt: &Runtime, a: u64, to: u64, o: u64, count: u64) -> Option<Store> {
@@ -1024,7 +1030,7 @@ fn copy_pair(rt: &Runtime, a: u64, to: u64, o: u64, count: u64) -> Option<Store>
     let near = u64::from(dst.capacity()) + u64::from(elements::ARRAY_GAP);
     let fits = to
         .checked_add(count)
-        .is_some_and(|end| end <= u64::from(object::arr::MAX_LENGTH));
+        .is_some_and(|end| !is_past_limit(a, end));
     (to <= u64::from(object::array_len(a)) && to < near && fits).then_some(src)
 }
 
@@ -1107,12 +1113,10 @@ fn put_run(rt: &Runtime, a: u64, to: u32, src: &Store, from: u32, n: u32, room: 
     let at = |i: u32| elems::DATA + 8 * i as usize;
     if end > old.capacity() {
         let want = u64::from(to).saturating_add(room).max(u64::from(end));
-        let grown = if to == 0 {
-            0
-        } else {
-            2 * u64::from(old.capacity())
-        };
-        let cap = want.max(grown).min(u64::from(object::arr::MAX_LENGTH)) as u32;
+        let twice = if to == 0 { 0 } else { old.capacity() };
+        let grown = object::grown_capacity(twice as usize, end as usize) as u64;
+        let limit = object::dense_limit(old.capacity(), elements::is_holey(need));
+        let cap = want.min(u64::from(limit)).max(grown) as u32;
         let kept = to.min(old.capacity());
         if doubles {
             let c = elements::new_double_cell(rt, cap as usize);
@@ -1414,8 +1418,7 @@ pub(crate) fn room_for(rt: &Runtime, a: u64, n: u32) -> CellPtr {
     let cap = if len == 0 {
         end
     } else {
-        end.max(2 * old.capacity())
-            .min(object::arr::MAX_LENGTH.max(end))
+        object::grown_capacity(old.capacity() as usize, end as usize) as u32
     };
     let at = |i: u32| elems::DATA + 8 * i as usize;
     let c = rt.alloc(kinds::ELEMENTS, at(cap));
@@ -1585,7 +1588,7 @@ impl Replace {
         let new_len = (u64::from(len) - delete).checked_add(items as u64)?;
         // The store holds an element at each index of `start..len`.
         if store.end != len
-            || new_len > u64::from(object::arr::MAX_LENGTH)
+            || is_past_limit(a, new_len)
             || (new_len > u64::from(len) && shape::store_walks(rt, a))
         {
             return None;
@@ -1640,10 +1643,8 @@ impl Replace {
     #[cold]
     #[inline(never)]
     fn grow(&self, rt: &Runtime, a: u64, old: &Store, to: u32) -> Store {
-        let cap = u64::from(self.new_len)
-            .max(2 * u64::from(old.capacity()))
-            .max(4)
-            .min(u64::from(object::arr::MAX_LENGTH)) as u32;
+        let grown = object::grown_capacity(old.capacity() as usize, self.new_len as usize);
+        let cap = grown.max(4) as u32;
         let at = |i: u32| elems::DATA + 8 * i as usize;
         // (from, to, count) of the two runs that stay.
         let runs = [(0, 0, self.start), (self.from, to, self.tail)];
