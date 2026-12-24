@@ -179,11 +179,11 @@ else
 fi
 
 # 11) The ep9_vm features `spike-native` (Spike B's native entry) and `ic-stats` (IC counters)
-#     and `fastdiff-hits` (FASTDIFF hit counts) and `tier-stats` (T1 report counts) are never in
+#     and `fastdiff-hits` (FASTDIFF hit counts), `tier-stats` (T1 report counts) and `tier-stress` (tests) are never in
 #     the ep9 graph, default or jitless (plan M0 month 2, rule 11; H27). Control: -p ep9_vm, all 4.
 if grep -q "ep9_cli" <<< "$members" && member_exists ep9_vm; then
-  for feat in spike-native ic-stats fastdiff-hits tier-stats; do
-    feature_check 11 ep9_vm "$feat" on "control: -p ep9_vm --features spike-native,ic-stats,fastdiff-hits,tier-stats" -p ep9_vm --features spike-native,ic-stats,fastdiff-hits,tier-stats
+  for feat in spike-native ic-stats fastdiff-hits tier-stats tier-stress; do
+    feature_check 11 ep9_vm "$feat" on "control: -p ep9_vm --features spike-native,ic-stats,fastdiff-hits,tier-stats,tier-stress" -p ep9_vm --features spike-native,ic-stats,fastdiff-hits,tier-stats,tier-stress
     feature_check 11 ep9_vm "$feat" off "the default ep9 (-p ep9_cli)" -p ep9_cli
     feature_check 11 ep9_vm "$feat" off "the jitless ep9 (-p ep9_cli --no-default-features)" -p ep9_cli --no-default-features
   done

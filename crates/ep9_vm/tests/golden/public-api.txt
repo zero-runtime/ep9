@@ -2288,6 +2288,7 @@ ep9_vm::tier::Registered :: impl<'r> !core::marker::Send for Registered<'r> (aut
 ep9_vm::tier::Registered :: impl<'r> !core::marker::Sync for Registered<'r> (auto)
 ep9_vm::tier::Registered :: struct Registered<'r> { .. }
 ep9_vm::tier::STATS :: const STATS: bool
+ep9_vm::tier::STRESS :: const STRESS: bool
 ep9_vm::tier::STUB_OP_NAME_LOAD :: const STUB_OP_NAME_LOAD: u32
 ep9_vm::tier::SiteUse :: enum SiteUse
 ep9_vm::tier::SiteUse :: impl core::clone::Clone for SiteUse

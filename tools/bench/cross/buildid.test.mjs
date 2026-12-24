@@ -143,15 +143,15 @@ test("cross/mem.mjs: commit.ep9 is the one clean commit of both ep9 builds; else
   assert.deepEqual(res.commit.binary, { commit: SHA, dirty: true });
 });
 
-function jetstream(f, build) {
+function jetstream(f, build, flags = "", env = {}) {
   const dir = mkdtempSync(path.join(f.dir, "js-"));
   const list = path.join(dir, "list.txt");
   const out = path.join(dir, "out.json");
   writeFileSync(list, "ok\n");
   const r = spawnSync(
     process.execPath,
-    [path.join(JS, "run.mjs"), "--list", list, "--reps", "1", "--out", out, "--config", `a=ep9@${f.ep9}:${path.join(JS, "testdata/fake-ep9.mjs")}`],
-    { encoding: "utf8", env: { ...process.env, FAKE_BUILD: build, EP9_JETSTREAM_DIR: path.join(JS, "testdata/fake-jetstream") } },
+    [path.join(JS, "run.mjs"), "--list", list, "--reps", "1", "--out", out, "--config", `a=ep9@${f.ep9}:${path.join(JS, "testdata/fake-ep9.mjs")}${flags}`],
+    { encoding: "utf8", env: { ...process.env, ...env, FAKE_BUILD: build, EP9_JETSTREAM_DIR: path.join(JS, "testdata/fake-jetstream") } },
   );
   return { r, res: JSON.parse(readFileSync(out, "utf8")) };
 }
@@ -161,7 +161,8 @@ test("jetstream/run.mjs: with ep9 configs, ep9.commit is their binary's clean co
   // This fake ep9 runs node, so the JetStream realm runs (fake-ep9.mjs needs node).
   writeFileSync(
     f.ep9,
-    `#!/bin/sh\nif [ "$1" = --version ]; then echo "fake ep9 0.0"; echo "features jit; preset jit";\n` +
+    `#!/bin/sh\nif [ "$1" = --tier=interpreter ]; then shift; [ -z "$FAKE_OLD" ] || { echo "ep9: bad --tier value" >&2; exit 2; }; fi\n` +
+      `if [ "$1" = --version ]; then echo "fake ep9 0.0"; echo "features jit; preset jit";\n` +
       `  if [ "$FAKE_BUILD" != none ]; then echo "ep9 build: $FAKE_BUILD" >&2; fi; exit 0; fi\nexec "${process.execPath}" "$@"\n`,
   );
   let { res } = jetstream(f, `commit ${SHA} clean`);
@@ -173,5 +174,11 @@ test("jetstream/run.mjs: with ep9 configs, ep9.commit is their binary's clean co
   for (const build of [`commit ${SHA} dirty`, "commit unknown", "none"]) {
     ({ res } = jetstream(f, build));
     assert.equal(res.ep9.commit, null, build);
+  }
+  // --tier=interpreter (T0): given to an ep9 that knows it, left out for an older one; both run.
+  for (const [old, first] of [["", "--tier=interpreter"], ["1", path.join(JS, "testdata/fake-ep9.mjs")]]) {
+    ({ res } = jetstream(f, `commit ${SHA} clean`, ",--tier=interpreter", { FAKE_OLD: old }));
+    assert.deepEqual([res.complete, res.configs[0].flags[0]], [true, first]);
+    assert.equal(res.configs[0].flags.length, old ? 1 : 2);
   }
 });

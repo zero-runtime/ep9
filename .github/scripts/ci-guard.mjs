@@ -38,7 +38,7 @@ export const PROFILE = ".github/ci-debug-fast.toml";
 export const CI = ".github/workflows/ci.yml";
 export const FEATURES = "tools/xtask/src/features.rs";
 const MAX_JOBS = 220;
-const MAX_MAC = 27;
+const MAX_MAC = 28;
 
 /** The crates of crates/ that the profile must not name, each with the reason. */
 export const LEVEL0 = {
@@ -108,7 +108,11 @@ export const PARTS = {
   },
   test262: { key: "job", on: { "test262 parse + exec": ALL4, "front end digests": ALL4 } },
   spikes: { key: "job", on: { "spike gates": ALL4, "Zen 3 report": ["linux-x64", "windows-x64"] } },
+  "test262-t1": { key: "parts", on: { forced: ALL4, sampled: ALL4 } },
 };
+/** The run of a T1 step of `test262-t1`. */
+const t1Run = (flag, json) =>
+  `run: >- "target/release/ep9-test262\${{ runner.os == 'Windows' && '.exe' || '' }}" exec ${flag} baseline --timeout 60 --json ${json}`;
 
 const upload = (cond, name, path, none = "warn") => `- uses: actions/upload-artifact if: \${{ ${cond} }} with: name: ${name} path: ${path} if-no-files-found: ${none}`;
 /** Job -> its head (the text above `steps:`) and its guarded steps: `steps` as `flat` writes them
@@ -159,6 +163,15 @@ export const JOBS = {
       "matrix.job == 'front end digests' && steps.sync.outcome == 'success' && steps.bench.outcome == 'success'": ["bytecodegen corpus digest (release)"],
       "matrix.job == 'front end digests' && matrix.name != 'windows-x64'": ["nesting caps (m0-exit item 7 log)"],
     },
+  },
+  "test262-t1": {
+    head: `name: test262 in T1 (\${{ matrix.name }}, ${PARTS_NAME}) ${ON_ROWS}`,
+    steps: [
+      "- name: Build the test262 runner (tier-stress) if: ${{ !cancelled() && (contains(matrix.parts, 'forced') || contains(matrix.parts, 'sampled')) }}" +
+        " run: cargo build --release --locked -p ep9_test262 --features ep9_vm/tier-stress",
+      `- name: test262 exec, forced T1 ${inPart("forced")} ${t1Run("--force-tier", "test262-exec-t1.json")}`,
+      `- name: test262 exec, sampled T1 ${inPart("sampled")} ${t1Run("--tier", "test262-exec-t1s.json")}`,
+    ],
   },
   "exit-input-files": {
     head: `name: exit input files ${CODE_RUN.replace("needs: scope", "needs: [scope, test262]")} runs-on: ubuntu-24.04`,

@@ -23,7 +23,7 @@
 #                      exec with eager feedback; GC-stress S1 with major   2 jobs each)
 #                      GCs only, on a few prefixes; "front end digests":
 #                      bytecodegen corpus digest (G1), debug too (not
-#                      windows-x64); the nesting-cap tests (not windows-x64)
+#                      windows-x64); the nesting-cap tests (not windows-x64). test262-t1: exec in T1 code (4 targets)
 #   exit-input-files . the m0-exit inputs of test262, 1 artifact per target  (Linux x64)
 #   test262-gc ....... exec with GC-stress (S1) + eager feedback,     (4 targets)
 #                      7 to 20 shards (S0 with the dispatch input gc_mode)
@@ -62,8 +62,8 @@
 #                      JetStream M2 list per platform; the windows Path B M2 set  Linux arm64,
 #                      on 4 runners; else one "off" leg                           Windows x64)
 #
-# A push or a pull request has 148 jobs (27 on macOS): ci-guard.mjs (the lint job) counts them, and
-# it fails when this line is wrong or when there are more than 220 jobs or 27 on macOS (GitHub runs
+# A push or a pull request has 153 jobs (28 on macOS): ci-guard.mjs (the lint job) counts them, and
+# it fails when this line is wrong or when there are more than 220 jobs or 28 on macOS (GitHub runs
 # 500 jobs at the same time for us, 50 of them on macOS, for all branches together).
 # CI-SPLIT (2026-12-23): a pull request must be done in 25 min, so a job longer than that is split
 # into parts, one row of its matrix each. Every part of a job runs on every target that it had, and
@@ -1957,13 +1957,13 @@ jobs:
           EXE: ${{ runner.os == 'Windows' && '.exe' || '' }}
         run: |
           node tools/bench/jetstream/run.mjs --list expectations/jetstream-m2.txt \
-            --config "ep9=ep9@target/release/ep9$EXE" --config "ep9-jitless=ep9@target/jitless/release/ep9$EXE" \
+            --config "ep9=ep9@target/release/ep9$EXE:--tier=interpreter" --config "ep9-jitless=ep9@target/jitless/release/ep9$EXE" \
             --config jitless=node:--jitless,cli:--no-prefetch --out out/jetstream.json
       - name: JetStream M2 list, T1 against Sparkplug
         if: ${{ matrix.kind == 'jitjs' }}
         run: |
           node tools/bench/jetstream/run.mjs --list expectations/jetstream-m2.txt \
-            --config t1=ep9@target/release/ep9:--tier=baseline --config t0=ep9@target/release/ep9 \
+            --config t1=ep9@target/release/ep9:--tier=baseline --config t0=ep9@target/release/ep9:--tier=interpreter \
             --config sparkplug=node:--no-maglev,--no-turbofan,cli:--no-prefetch --out out/jetstream.json
       - name: Path B M2 set (31 paired rounds, both builds)
         if: ${{ matrix.kind == 'pathb' }}
@@ -2411,4 +2411,60 @@ jobs:
         with:
           name: rx-compare
           path: target/rx-compare/*.json
+          if-no-files-found: ignore
+
+  # T1 (H38) against T0: the whole suite with T1 code for each function at its first call, then with
+  # the sampled tier of `ep9 --tier=baseline`. A tier changes no result, so both use the expectation
+  # file of T0. The build has the ep9_vm feature `tier-stress` (a poll each 300 units, and each function
+  # that asks gets code): with the polls of a normal build the sampled run has T1 code in 1% of the
+  # tests. Each report has the line "T1 code: N functions, in M of T tests", and a run with no T1 code is
+  # an error (exit 2), no pass (tools/test262/README.md).
+  # Measured with no cache on machines with 3 or 4 processors: 7 minutes (linux-arm64), 11 (linux-x64), 12
+  # (macOS), 14 (windows-x64), so Windows has a job for each part (6 and 8 minutes).
+  test262-t1:
+    name: test262 in T1 (${{ matrix.name }}, ${{ join(matrix.parts, ' + ') }})
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.bench != 'true' && needs.scope.outputs.exit != 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(format('[{0}{1}]', inputs.only != 'windows-x64,linux-x64' && '
+            {"name":"macos-arm64","os":"macos-15","parts":["forced","sampled"]},
+            {"name":"linux-arm64","os":"ubuntu-24.04-arm","parts":["forced","sampled"]},' || '', '
+            {"name":"linux-x64","os":"ubuntu-24.04","parts":["forced","sampled"]},
+            {"name":"windows-x64","os":"windows-2025","parts":["forced"]},
+            {"name":"windows-x64","os":"windows-2025","parts":["sampled"]}')) }}
+    runs-on: ${{ matrix.os }}
+    # Rule 25: 2x the longest measured time, and some room.
+    timeout-minutes: 30
+    steps:
+      - run: git config --global core.autocrlf false && git config --global core.longpaths true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: release-${{ matrix.name }}
+          save-if: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: third_party/test262
+          key: test262-${{ runner.os }}-${{ hashFiles('third_party/test262.commit', 'third_party/patches/test262/**') }}
+      - run: bash scripts/sync-test262.sh
+      # One build for both parts: a report in the work tree makes the next build link again (2 to 3 minutes).
+      - name: Build the test262 runner (tier-stress)
+        if: ${{ !cancelled() && (contains(matrix.parts, 'forced') || contains(matrix.parts, 'sampled')) }}
+        run: cargo build --release --locked -p ep9_test262 --features ep9_vm/tier-stress
+      - name: test262 exec, forced T1
+        if: ${{ !cancelled() && contains(matrix.parts, 'forced') }}
+        run: >-
+          "target/release/ep9-test262${{ runner.os == 'Windows' && '.exe' || '' }}" exec --force-tier baseline --timeout 60 --json test262-exec-t1.json
+      - name: test262 exec, sampled T1
+        if: ${{ !cancelled() && contains(matrix.parts, 'sampled') }}
+        run: >-
+          "target/release/ep9-test262${{ runner.os == 'Windows' && '.exe' || '' }}" exec --tier baseline --timeout 60 --json test262-exec-t1s.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ failure() }}
+        with:
+          name: test262-t1-${{ matrix.name }}-${{ join(matrix.parts, '-') }}
+          path: test262-exec-t1*.json
           if-no-files-found: ignore

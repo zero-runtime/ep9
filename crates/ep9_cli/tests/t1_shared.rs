@@ -75,7 +75,8 @@ fn ep9(file: &Path, args: &[&str]) -> String {
 #[cfg(unix)]
 fn handlers_jump() -> bool {
     Command::new(env!("CARGO_BIN_EXE_ep9"))
-        .args(["--dispatch=sibling", "-e", "for (var i = 0; i < 1e5; i++);"])
+        .args(["--tier=interpreter", "--dispatch=sibling"])
+        .args(["-e", "for (var i = 0; i < 1e5; i++);"])
         .output()
         .expect("run ep9")
         .status
@@ -102,16 +103,17 @@ fn forced_t1_writes_the_facts_of_t0() {
         let src = std::fs::read_to_string(program(name)).expect("the program");
         let js = dir.join("program.js");
         std::fs::write(&js, src.replace("gc()", "0")).expect("write the program");
-        // T0 gives each function its vector at the first call, as the forced tier does.
-        let run = |tier: &str| {
+        let run = |tier: &[&str]| {
             let file = dir.join("facts");
             let path = file.to_str().expect("a UTF-8 path");
-            let form_t = ["--dispatch=sibling", "--stack-size", "512", tier];
-            let out = ep9(&js, &[&form_t[..], &["--facts-out", path]].concat());
+            let form_t = ["--dispatch=sibling", "--stack-size", "512"];
+            let out = ep9(&js, &[&form_t[..], tier, &["--facts-out", path]].concat());
             (out, std::fs::read(&file).expect("the facts"))
         };
-        let (want, facts) = run("--feedback-threshold=0");
-        let (got, t1_facts) = run("--force-tier=baseline");
+        // T0 gives each function its vector at the first call, as the forced tier does. Without the
+        // name of the tier this side is the default of ep9: T1 against T1, once that is T1.
+        let (want, facts) = run(&["--tier=interpreter", "--feedback-threshold=0"]);
+        let (got, t1_facts) = run(&["--force-tier=baseline"]);
         assert_eq!(got, want, "{name}");
         assert!(facts.len() > 500, "{name}: {} bytes of facts", facts.len());
         assert!(t1_facts == facts, "{name}: the facts of T1 are not T0's");

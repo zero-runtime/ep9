@@ -685,6 +685,9 @@ impl CxWords {
 /// block when its compile request asks (data, not this feature). The feature test itself is
 /// `interp::dsl::TIER_STATS`: this file names no build feature (R14).
 pub const STATS: bool = crate::interp::dsl::TIER_STATS;
+/// True in a `tier-stress` build: a poll each 300 units, and each function that asks at a sample gets
+/// code whatever it gains. Tests only.
+pub const STRESS: bool = crate::interp::dsl::TIER_STRESS;
 
 /// The index in `Cx.tier_ops` (`layout::CX_TIER_OPS`, 4 u64 words) of the instructions that
 /// T1 code ran inline (class I).

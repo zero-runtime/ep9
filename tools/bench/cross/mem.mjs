@@ -65,6 +65,7 @@ import { setTimeout as sleepMs } from "node:timers/promises";
 
 import { guardAfter, guardBefore, hostInfo, load1, LOAD_MARGIN, readHostFile } from "../lib/host.mjs";
 import { geomean, median } from "../lib/stats.mjs";
+import { t0Args } from "../lib/t0.mjs";
 import { splitVersion } from "./kernels.mjs";
 import { buildNote, cleanCommit, combineBuilds, ENGINES as CROSS_ENGINES, HostBusy, parseBuild, Refusal, resolveEngines, schedule, UsageError } from "./run.mjs";
 import { DEFAULT_HARNESS, HARNESSES, ROOT } from "./v8v7.mjs";
@@ -426,7 +427,7 @@ export async function measureRss(tool, engine, file, timeoutS) {
   }
 }
 
-/** Ep9 engines: --version, and the build line must name the preset of the engine. */
+/** Ep9 engines: --version, and the build line must name the preset of the engine. They run in T0. */
 function resolveEp9(id, bin) {
   const v = spawnSync(bin, ["--version"], { encoding: "utf8" });
   if (v.error) throw new UsageError(`${id} ${bin}: ${v.error.message}`);
@@ -436,7 +437,7 @@ function resolveEp9(id, bin) {
     throw new UsageError(`${id} ${bin}: the build line is "${sv.engine_build}", want "preset ${want}"`);
   }
   // The freshness line of P0-BUILDID (`build`, null for an older binary).
-  return { id, label: ENGINES[id].label, role: "subject", bin, args: [], ...sv, build: parseBuild(v.stderr) };
+  return { id, label: ENGINES[id].label, role: "subject", bin, args: t0Args(bin), ...sv, build: parseBuild(v.stderr) };
 }
 
 export function resolveAll(o) {

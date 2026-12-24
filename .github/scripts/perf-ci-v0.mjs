@@ -28,6 +28,8 @@
 //             ep9-bench/v1 JSON is kept whole. Every run it makes must print the expected output
 //             too, else it exits 4 and the workload is refused: a check run alone cannot vouch for
 //             the runs that are counted.
+// The kernels run in T0 (--tier=interpreter), whatever the default tier of ep9 is; the start-up row
+// has no flag, because it is the start of ep9 as it is.
 // Every ep9 run gets EP9_HASH_SEED (--hash-seed; default 1). The string hash seed is random per
 // process otherwise, and it changes how far shape-index probes go: t0-call moved by 3.7% between
 // 3 cachegrind runs with random seeds, and by 609 instructions in 6.1e9 with EP9_HASH_SEED=1.
@@ -51,6 +53,7 @@ import { checkRun, parseBenchJson, Refusal, spawnRun } from "../../tools/bench/c
 import { generate, ROOT } from "../../tools/bench/cross/v8v7.mjs";
 import { WORKLOADS } from "../../tools/bench/cross/workloads.mjs";
 import { hostInfo } from "../../tools/bench/lib/host.mjs";
+import { t0Args } from "../../tools/bench/lib/t0.mjs";
 
 export const SCHEMA = "ep9-perf-ci/v1";
 export const DEFAULT_WORKLOADS = ["t0-loop", "t0-branchy", "t0-call", "t0-prop", "ci-v0", "richards", "deltablue", "startup"];
@@ -171,15 +174,15 @@ function prepare(name, work) {
   };
 }
 
-/** The ep9 arguments of a workload: its file, or the start-up row's `-e 0`. */
-const argvOf = (w) => w.argv ?? [w.path];
+/** The ep9 arguments of a workload: its file in T0, or the start-up row's `-e 0` (as a user starts ep9). */
+const argvOf = (o, w) => w.argv ?? [...t0Args(o.ep9), w.path];
 
 /** Runs ep9-bench on one workload; resolves to { bench, error, refused }. */
 function count(o, w, commit, tmp) {
   const out = path.join(tmp, `${w.name}.bench.json`);
   const expect = path.join(tmp, `${w.name}.expect.txt`);
   writeFileSync(expect, w.expect);
-  const args = ["--counter", o.counter, "--runs", String(o.runs), "--warmup", String(o.warmup), "--name", w.name, "--out", out, "--expect-stdout", expect, "--", o.ep9, ...argvOf(w)];
+  const args = ["--counter", o.counter, "--runs", String(o.runs), "--warmup", String(o.warmup), "--name", w.name, "--out", out, "--expect-stdout", expect, "--", o.ep9, ...argvOf(o, w)];
   const env = commit && !process.env.GITHUB_SHA ? { ...process.env, EP9_COMMIT: commit } : process.env;
   return new Promise((resolve) => {
     const child = spawn(o.bench, args, { env, stdio: ["ignore", "ignore", "pipe"], timeout: o.timeoutS * 1000 });
@@ -235,7 +238,7 @@ export async function run(o) {
         rows.push({ name, status: "error", error: e.message });
         continue;
       }
-      const argv = argvOf(w);
+      const argv = argvOf(o, w);
       const r = spawnRun({ bin: o.ep9, args: argv.slice(0, -1) }, argv.at(-1), o.timeoutS);
       try {
         checkRun(r, { engine: "ep9", workload: name, expect: w.expect });

@@ -201,7 +201,7 @@ pub(crate) fn pays(f: FunctionRef<'_>, reason: HotReason, control: Control) -> b
         Control::Threaded => DISPATCH,
         Control::Nested => DISPATCH_N,
     };
-    gain(f, control) >= bound
+    ep9_vm::tier::STRESS || gain(f, control) >= bound
 }
 /// What a sample asks ([`asks`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

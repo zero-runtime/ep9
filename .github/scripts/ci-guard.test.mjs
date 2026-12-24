@@ -137,6 +137,7 @@ test("matrix: each run step of a split job names its part, and only a part that 
     ["small-gates", "      - name: ep9_vm handlers\n"],
     ["builtins", "      - name: xtask tests\n"],
     ["release-tests", "      - name: release tests (ep9_opt)\n"],
+    ["test262-t1", "      - name: test262 exec, forced T1\n"],
     ["rx1", "      - name: rx-compare tests\n"],
     ["rt", "      - name: cold.mjs tests (fake engines)\n"],
   ]) {
@@ -182,8 +183,8 @@ test("count: the header has the number of the jobs, within the limits", () => {
   const two = [["level 0"], ["xtask"]].map((p) => row("macos-arm64", "macos-15", { parts: p })).join(", ");
   const more = broken("ci", parts, two);
   more.ci = more.ci.replace(`${jobs} jobs (${mac} on macOS)`, `${jobs + 1} jobs (${mac + 1} on macOS)`);
-  assert.equal(mac, 27);
-  red(more, `count: ${mac + 1} jobs on macOS, at most 27`);
+  assert.equal(mac, 28);
+  red(more, `count: ${mac + 1} jobs on macOS, at most 28`);
   // Every job of the file has a matrix that rowsOf can read, for a pull request.
   for (const [job, lines] of Object.entries(jobsOf(REAL.ci))) assert.ok(rowsOf(lines, "all")?.length > 0, job);
   assert.deepEqual(rowsOf(jobsOf(REAL.ci).rt, "only").length, 7);

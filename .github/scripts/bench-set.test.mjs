@@ -380,23 +380,29 @@ test("CLI: --functions keeps a named function beside --top; the table lists it",
 test("CLI: --base-args and --head-args go between the binary and the workload file, per side", (t) => {
   const f = fakeSetup(t);
   const cmd = (side, w) => readFileSync(path.join(f.keep, `${side}.${w}.out`), "utf8").split("\n")[0].split(" ").slice(2);
-  // No option: the command is the binary and the file, and nothing names the options.
+  // No option: the command is the binary in T0 and the file, and nothing names the options.
   let r = f.run(["--workloads", "t0-call"]);
   assert.equal(r.status, 0, r.stderr);
-  assert.deepEqual([cmd("base", "t0-call").length, cmd("head", "t0-call").length], [1, 1]);
+  for (const side of ["base", "head"]) {
+    assert.deepEqual([cmd(side, "t0-call").length, cmd(side, "t0-call")[0]], [2, "--tier=interpreter"], side);
+  }
   assert.ok(!("base_args" in r.res) && !("head_args" in r.res));
   assert.doesNotMatch(r.stdout, /ep9 options/);
   // The head side only: the base command stays.
   r = f.run(["--workloads", "t0-call", "--head-args", "--tier=baseline,--tier-report"]);
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(cmd("base", "t0-call").length, 1);
+  assert.equal(cmd("base", "t0-call").length, 2);
   assert.deepEqual(cmd("head", "t0-call").slice(0, 2), ["--tier=baseline", "--tier-report"]);
   assert.match(cmd("head", "t0-call")[2], /t0-call\.js$/);
   assert.deepEqual([r.res.base_args, r.res.head_args], [[], ["--tier=baseline", "--tier-report"]]);
   assert.match(r.stdout, /ep9 options: base \(none\), head `--tier=baseline --tier-report`\./);
   r = f.run(["--workloads", "t0-call", "--base-args", "--gc-stress"]);
   assert.equal(r.status, 0, r.stderr);
-  assert.deepEqual([cmd("base", "t0-call")[0], cmd("head", "t0-call").length], ["--gc-stress", 1]);
+  assert.deepEqual([cmd("base", "t0-call").slice(0, 2), cmd("head", "t0-call").length], [["--tier=interpreter", "--gc-stress"], 2]);
+  // A base from before --tier=interpreter runs without it (T0 is its default).
+  r = f.run(["--workloads", "t0-call"], { FAKE_OLD: "ep9-base" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual([cmd("base", "t0-call").length, cmd("head", "t0-call").length], [1, 2]);
   // Only options: a file name, an empty item or another character is a usage error.
   for (const bad of ["x.js", "--a,,--b", "--a;id", "--a b", "", "--", "-"]) {
     r = f.run(["--head-args", bad]);
