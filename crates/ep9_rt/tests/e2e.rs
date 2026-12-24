@@ -23,6 +23,8 @@
 //!                             that reads node's internal modules (ep9rt gives the same
 //!                             records through `K`), `--expose-gc` for one that needs node's
 //!                             real `gc()`
+//!              node: V        the output has texts that change from one node to the next
+//!                             (messages): only a node of the version V checks the .out file
 //! ```
 //!
 //! T1.5: every program runs once as is and once with `--gc-stress` (a collection before every
@@ -154,6 +156,7 @@ struct Directives {
     stderr: Vec<String>,
     error_at: Option<String>,
     node_flags: Vec<String>,
+    node: Option<String>,
 }
 
 /// The directives of `src` (the form of `crates/ep9_cli/tests/e2e.rs`).
@@ -171,6 +174,7 @@ fn directives(src: &str) -> Directives {
             "exit" => d.exit = value.trim().parse().expect("exit: <number>"),
             "stderr" => d.stderr.push(value.to_string()),
             "error-at" => d.error_at = Some(value.trim().to_string()),
+            "node" => d.node = Some(value.trim().to_string()),
             "node-flag" => {
                 let flag = value.trim();
                 assert!(
@@ -476,7 +480,11 @@ fn expected_outputs_match_node() {
     let Some((node, v)) = reference_node() else {
         return;
     };
-    let files = programs();
+    let mut files = programs();
+    files.retain(|file| {
+        let d = directives(&std::fs::read_to_string(file).expect("read program"));
+        d.node.is_none_or(|n| v == format!("v{n}"))
+    });
     let failures = node_failures(&node, &files, false);
     assert!(
         failures.is_empty(),

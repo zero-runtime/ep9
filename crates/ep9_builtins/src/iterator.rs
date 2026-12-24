@@ -359,7 +359,7 @@ fn this_object<'s>(cx: &mut Cx<'s>, this: Local<'s>, name: &str) -> JsResult<Loc
     match this.as_object() {
         Some(o) => Ok(o),
         None => {
-            let shown = cx.display(this);
+            let shown = cx.shown(this);
             let msg = format!("Iterator.prototype.{name} called on non-object {shown}");
             Err(cx.throw_type_error(&msg))
         }
@@ -386,7 +386,7 @@ fn step<'s>(
     let result = cx.call(next, iterator, &[])?;
     // 3. If result is not an Object, throw a TypeError exception.
     let Some(result) = result.as_object() else {
-        let shown = cx.display(result);
+        let shown = cx.shown(result);
         let msg = format!("Iterator result {shown} is not an object");
         return Err(cx.throw_type_error(&msg));
     };
@@ -420,7 +420,7 @@ fn call_return<'s>(cx: &mut Cx<'s>, iterator: Local<'s, JsObject>) -> JsResult<O
         return Ok(None);
     }
     if !cx.is_callable(method) {
-        let shown = cx.display(method);
+        let shown = cx.shown(method);
         let msg = format!("{shown} is not a function");
         return Err(cx.throw_type_error(&msg));
     }
@@ -453,7 +453,7 @@ fn close<'s, T>(
             match call_return(cx, iterator)? {
                 // 7. If innerResult.[[Value]] is not an Object, throw a TypeError exception.
                 Some(r) if !r.is_object() => {
-                    let shown = cx.display(r);
+                    let shown = cx.shown(r);
                     let msg = format!("Iterator result {shown} is not an object");
                     Err(cx.throw_type_error(&msg))
                 }
@@ -468,8 +468,7 @@ fn close<'s, T>(
 /// (the argument-validation step of every helper: the record is { O, undefined, false }).
 fn not_callable_close<'s, T>(cx: &mut Cx<'s>, o: Local<'s, JsObject>, f: Local<'s>) -> JsResult<T> {
     // a. Let error be ThrowCompletion(a newly created TypeError object).
-    let shown = cx.display(f);
-    let error = Err(cx.throw_type_error(&format!("{shown} is not a function")));
+    let error = Err(cx.throw_not_callable(f));
     // b. Return ? IteratorClose(iterated, error).
     close(cx, o, error)
 }
@@ -562,7 +561,11 @@ fn iterator_ctor<'s>(
     let callee = args.callee().value();
     let nt = match new_target.as_object() {
         Some(nt) if !nt.value().is_same_bits(&callee) => nt,
-        _ => return Err(cx.throw_type_error("Abstract class Iterator not directly constructable")),
+        Some(_) => {
+            let message = "Abstract class Iterator not directly constructable";
+            return Err(cx.throw_type_error(message));
+        }
+        None => return Err(cx.throw_type_error("Constructor Iterator requires 'new'")),
     };
     // 2. Return ? OrdinaryCreateFromConstructor(NewTarget, "%Iterator.prototype%").
     let o = cx.ordinary_create_from_constructor(nt, IntrinsicId::IteratorPrototype)?;
@@ -580,7 +583,7 @@ fn get_iterator_flattenable<'s>(
     //    b. Assert: primitiveHandling is iterate-string-primitives.
     //    c. If obj is not a String, throw a TypeError exception.
     if !obj.is_object() && !(iterate_strings && obj.is_string()) {
-        let shown = cx.display(obj);
+        let shown = cx.shown(obj);
         let msg = format!("{shown} is not an object");
         return Err(cx.throw_type_error(&msg));
     }
@@ -593,7 +596,7 @@ fn get_iterator_flattenable<'s>(
         obj
     } else {
         if !cx.is_callable(method) {
-            let shown = cx.display(method);
+            let shown = cx.shown(method);
             let msg = format!("{shown} is not a function");
             return Err(cx.throw_type_error(&msg));
         }
@@ -601,7 +604,7 @@ fn get_iterator_flattenable<'s>(
     };
     // 5. If iterator is not an Object, throw a TypeError exception.
     let Some(iterator) = iterator.as_object() else {
-        let shown = cx.display(iterator);
+        let shown = cx.shown(iterator);
         let msg = format!("{shown} is not an object");
         return Err(cx.throw_type_error(&msg));
     };
@@ -663,7 +666,7 @@ fn this_wrapper<'s>(cx: &mut Cx<'s>, this: Local<'s>, name: &str) -> JsResult<Lo
     {
         return Ok(o);
     }
-    let shown = cx.display(this);
+    let shown = cx.shown(this);
     let msg =
         format!("%WrapForValidIteratorPrototype%.{name} called on incompatible receiver {shown}");
     Err(cx.throw_type_error(&msg))
@@ -850,7 +853,7 @@ fn begin_with_limit<'s>(
         || (num_limit.is_finite() && num_limit > 9_007_199_254_740_991.0)
         || integer_limit < 0.0
     {
-        let msg = format!("{} must be positive", cx.display(limit));
+        let msg = format!("{} must be positive", cx.shown(limit));
         let error = Err(cx.throw_range_error(&msg));
         return close(cx, o, error);
     }
@@ -910,7 +913,7 @@ fn this_helper<'s>(
             return Ok((o, bits));
         }
     }
-    let shown = cx.display(this);
+    let shown = cx.shown(this);
     let msg = format!("%IteratorHelperPrototype%.{name} called on incompatible receiver {shown}");
     Err(cx.throw_type_error(&msg))
 }
@@ -1294,7 +1297,7 @@ fn reduce<'s>(
         // a. Let accumulator be ? IteratorStepValue(iterated).
         // b. If accumulator is done, throw a TypeError exception.
         let Some(first) = step_value(cx, o, next)? else {
-            return Err(cx.throw_type_error("Reduce of empty iterator with no initial value"));
+            return Err(cx.throw_type_error("Reduce of a done iterator with no initial value"));
         };
         // c. Let counter be 1.
         (first, 1.0)
@@ -1547,7 +1550,7 @@ fn concat<'s>(
     for item in args.iter() {
         // a. If item is not an Object, throw a TypeError exception.
         let Some(obj) = item.as_object() else {
-            let shown = cx.display(item);
+            let shown = cx.shown(item);
             let msg = format!("{shown} is not an object");
             return Err(cx.throw_type_error(&msg));
         };
@@ -1555,7 +1558,7 @@ fn concat<'s>(
         let method = cx.get(obj, key)?;
         // c. If method is undefined, throw a TypeError exception.
         if method.is_undefined_or_null() || !cx.is_callable(method) {
-            let shown = cx.display(item);
+            let shown = cx.shown(item);
             let msg = format!("{shown} is not iterable");
             return Err(cx.throw_type_error(&msg));
         }
@@ -1607,7 +1610,7 @@ fn resume_concat<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> JsResult<Resume
         let iter = cx.call(method, iterable, &[])?;
         // ii. If iter is not an Object, throw a TypeError exception.
         let Some(iter) = iter.as_object() else {
-            let shown = cx.display(iter);
+            let shown = cx.shown(iter);
             let msg = format!("{shown} is not an object");
             return Err(cx.throw_type_error(&msg));
         };
@@ -1632,7 +1635,7 @@ fn get_options_object<'s>(cx: &mut Cx<'s>, options: Local<'s>) -> JsResult<Local
         return Ok(o);
     }
     // 3. Throw a TypeError exception.
-    let shown = cx.display(options);
+    let shown = cx.shown(options);
     let msg = format!("Options {shown} is not an object");
     Err(cx.throw_type_error(&msg))
 }
@@ -1662,7 +1665,7 @@ fn zip_options<'s>(cx: &mut Cx<'s>, options: Local<'s>) -> JsResult<(i32, Local<
     } else if is_string_value(cx, m, "strict")? {
         mode::STRICT
     } else {
-        let shown = cx.display(m);
+        let shown = cx.shown(m);
         let msg = format!("{shown} is not a valid mode");
         return Err(cx.throw_type_error(&msg));
     };
@@ -1675,7 +1678,7 @@ fn zip_options<'s>(cx: &mut Cx<'s>, options: Local<'s>) -> JsResult<(i32, Local<
     if mode == mode::LONGEST {
         padding = cx.get(options, "padding")?;
         if !padding.is_undefined() && !padding.is_object() {
-            let shown = cx.display(padding);
+            let shown = cx.shown(padding);
             let msg = format!("Padding {shown} is not an object");
             return Err(cx.throw_type_error(&msg));
         }
@@ -1693,7 +1696,7 @@ fn zip<'s>(
     // 1. If iterables is not an Object, throw a TypeError exception.
     let iterables = args.get(0);
     if !iterables.is_object() {
-        let shown = cx.display(iterables);
+        let shown = cx.shown(iterables);
         let msg = format!("{shown} is not an object");
         return Err(cx.throw_type_error(&msg));
     }
@@ -1810,7 +1813,7 @@ fn zip_keyed<'s>(
 ) -> JsResult<Local<'s>> {
     // 1. If iterables is not an Object, throw a TypeError exception.
     let Some(iterables) = args.get(0).as_object() else {
-        let shown = cx.display(args.get(0));
+        let shown = cx.shown(args.get(0));
         let msg = format!("{shown} is not an object");
         return Err(cx.throw_type_error(&msg));
     };
@@ -2111,11 +2114,11 @@ fn chunk_size<'s>(
             if (1.0..=4_294_967_295.0).contains(&x) {
                 return Ok(x);
             }
-            let shown = cx.display(size);
+            let shown = cx.shown(size);
             cx.throw_range_error(&format!("{name} {shown} is out of range"))
         }
         _ => {
-            let shown = cx.display(size);
+            let shown = cx.shown(size);
             cx.throw_type_error(&format!("{name} {shown} is not an integral Number"))
         }
     };
@@ -2202,7 +2205,7 @@ fn windows<'s>(
     } else if is_string_value(cx, undersized, "allow-partial")? {
         true
     } else {
-        let shown = cx.display(undersized);
+        let shown = cx.shown(undersized);
         let error = Err(cx.throw_type_error(&format!("undersized {shown} is not valid")));
         return close(cx, o, error);
     };
@@ -2320,7 +2323,7 @@ fn includes<'s>(
         match skipped.as_number() {
             Some(x) if x.is_infinite() || x.trunc() == x => {
                 if x < 0.0 || (x.is_finite() && x > 9_007_199_254_740_991.0) {
-                    let shown = cx.display(skipped);
+                    let shown = cx.shown(skipped);
                     let msg = format!("skippedElements {shown} is out of range");
                     let error = Err(cx.throw_range_error(&msg));
                     return close(cx, o, error);
@@ -2328,7 +2331,7 @@ fn includes<'s>(
                 x
             }
             _ => {
-                let shown = cx.display(skipped);
+                let shown = cx.shown(skipped);
                 let msg = format!("skippedElements {shown} is not an integral Number");
                 let error = Err(cx.throw_type_error(&msg));
                 return close(cx, o, error);
@@ -2426,7 +2429,7 @@ fn dispose<'s>(
     //    a. Perform ? Call(return, O, « »).
     if !method.is_undefined_or_null() {
         if !cx.is_callable(method) {
-            let shown = cx.display(method);
+            let shown = cx.shown(method);
             let msg = format!("{shown} is not a function");
             return Err(cx.throw_type_error(&msg));
         }

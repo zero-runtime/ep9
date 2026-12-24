@@ -75,6 +75,7 @@ impl<'s> Cx<'s> {
         match f {
             Fail::Type(m) => self.throw_type_error(m),
             Fail::Range(m) => self.throw_range_error(m),
+            Fail::RangeOf(m) => self.throw_range_error(&m),
         }
     }
 

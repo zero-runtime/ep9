@@ -11,6 +11,8 @@
 //!              error-at: L:C  the uncaught error is reported at line L, UTF-16 column C
 //!              stress-every: N  the stress run collects before every Nth allocation, not before
 //!                               each one (a program with tens of thousands of allocations)
+//!              node: V        the output has texts that change from one node to the next (messages
+//!                             of V8): only a node of the version V checks the .out file
 //! ```
 //!
 //! `expected_outputs_match_node` checks every `.out` file, exit status and `error-at` against
@@ -55,6 +57,7 @@ struct Directives {
     stderr: Vec<String>,
     error_at: Option<String>,
     stress_every: Option<u32>,
+    node: Option<String>,
 }
 
 fn directives(src: &str) -> Directives {
@@ -71,6 +74,7 @@ fn directives(src: &str) -> Directives {
             "exit" => d.exit = value.trim().parse().expect("exit: <number>"),
             "stderr" => d.stderr.push(value.to_string()),
             "error-at" => d.error_at = Some(value.trim().to_string()),
+            "node" => d.node = Some(value.trim().to_string()),
             "stress-every" => {
                 d.stress_every = Some(value.trim().parse().expect("stress-every: <number>"));
             }
@@ -304,6 +308,9 @@ fn expected_outputs_match_node() {
     let failures = par_check(&files, |file| {
         let src = std::fs::read_to_string(file).expect("read program");
         let d = directives(&src);
+        if d.node.as_ref().is_some_and(|n| v != format!("v{n}")) {
+            return Vec::new();
+        }
         let out = Command::new(&node)
             .arg(&driver)
             .arg(file)
@@ -490,6 +497,46 @@ fn t1_counts(stderr: &str) -> Option<(u64, u64)> {
     let (compiled, rest) = rest.split_once(" refused=")?;
     let refused = rest.split(' ').next()?;
     Some((compiled.parse().ok()?, refused.parse().ok()?))
+}
+
+/// The texts of the TypeErrors do not depend on the dispatch: T1 code calls what has no fast path
+/// through a native of the interpreter, which is another one for each dispatch.
+#[cfg(all(
+    feature = "jit",
+    any(
+        all(unix, any(target_arch = "aarch64", target_arch = "x86_64")),
+        all(windows, target_arch = "x86_64")
+    )
+))]
+#[test]
+fn type_error_texts_of_the_forced_tier_in_each_dispatch() {
+    let mut files = programs();
+    files.retain(|f| f.parent().is_some_and(|d| d.ends_with("errors")));
+    // A build with no optimization keeps a native frame for each handler that ran, and no stack is big
+    // enough for these programs (`handlers_jump` in t1_shared.rs): it runs the match dispatch only.
+    let jumps = Command::new(env!("CARGO_BIN_EXE_ep9"))
+        .args(["--dispatch=sibling", "-e", "for (var i = 0; i < 1e5; i++);"])
+        .output()
+        .expect("run ep9")
+        .status
+        .success();
+    assert!(
+        jumps || cfg!(debug_assertions),
+        "the sibling dispatch does not jump"
+    );
+    let dispatches = ["--dispatch=match", "--dispatch=sibling"];
+    let dispatches = &dispatches[..1 + usize::from(jumps)];
+    let failures = par_check(&files, |f| {
+        let mut errs = Vec::new();
+        for &dispatch in dispatches {
+            match run_ep9_guarded(&["--force-tier=baseline", dispatch], f) {
+                Ok(out) => errs.extend(check_output(f, dispatch, out).0),
+                Err(e) => errs.push(e),
+            }
+        }
+        errs
+    });
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 /// W1-7, done line 1 at scale: every program under `--force-tier=baseline` (each function gets

@@ -1,0 +1,54 @@
+proxy 12002 <7>a<293>P<11697>z,,
+proxy 12002 <7>a<293>P<11697>z,,
+gets 23996
+proxy, store 11999 <11999>
+proxy, store 11999 <11999>
+String 12007 s,t,r,i,n,g,,a<11990>z,,
+String 12007 s,t,r,i,n,g,,a<11990>z,,
+String, store 12005 s,t,r,i,n,g<11994>
+String, store 12005 s,t,r,i,n,g<11994>
+typed array 12004 1,2,3<5>a<11990>z,,
+typed array 12004 1,2,3<5>a<11990>z,,
+arguments 12003 x,y<6>a<11990>z,,
+arguments 12003 x,y<6>a<11990>z,,
+String far up 12003 a,b<6>a<11990>z,,
+String far up 12003 a,b<6>a<11990>z,,
+1 classes 12001 <7>a<11990>z,,
+1 classes 12001 <7>a<11990>z,,
+1 classes, an index on the last 12006 <7>a<393>proto<11597>z,,
+1 classes, an index on the last 12006 <7>a<393>proto<11597>z,,
+6 classes 12001 <7>a<11990>z,,
+6 classes 12001 <7>a<11990>z,,
+6 classes, an index on the last 12006 <7>a<393>proto<11597>z,,
+6 classes, an index on the last 12006 <7>a<393>proto<11597>z,,
+9 classes 12001 <7>a<11990>z,,
+9 classes 12001 <7>a<11990>z,,
+9 classes, an index on the last 12006 <7>a<393>proto<11597>z,,
+9 classes, an index on the last 12006 <7>a<393>proto<11597>z,,
+40 classes 12001 <7>a<11990>z,,
+40 classes 12001 <7>a<11990>z,,
+40 classes, an index on the last 12006 <7>a<393>proto<11597>z,,
+40 classes, an index on the last 12006 <7>a<393>proto<11597>z,,
+30 objects 12004 ,,x<498>deep<11499>
+30 objects 12004 ,,x<498>deep<11499>
+accessor 12001 <5>g0<11994>
+accessor 12001 <5>g0<11994>
+10000 names, accessor 12001 <5>g0<11994>
+10000 names, accessor 12001 <5>g0<11994>
+10000 names 12000 <9>x<11990>
+10000 names 12000 <9>x<11990>
+far index 12002 <9000>far<2999>
+far index 12002 <9000>far<2999>
+names on the prototype 12003 <7>a<893>g0<11097>z,,
+names on the prototype 12003 <7>a<893>g0<11097>z,,
+many short runs 12009 0<5000>5000<5000>10000<1999>
+many short runs 12011 0<5000>5,000<5000>10,000<1999>
+undefined elements 11999 <11999>
+undefined elements 11999 <11999>
+undefined and null 11999 <11999>
+undefined and null 11999 <11999>
+holes in the prototype 12007 0<123>123<6877>7000<4999>
+holes in the prototype 12008 0<123>123<6877>7,000<4999>
+sparse 4
+changes 12003 <7>a<93>cut<11899>
+changes 204 <7>a<93>late<99>

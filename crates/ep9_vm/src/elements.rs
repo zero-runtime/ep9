@@ -565,6 +565,11 @@ pub(crate) fn dict_get(d: CellPtr, i: u32) -> Option<(u64, i32)> {
     Some((object::rd(d, at + 8), object::rd_i32(d, at + 16)))
 }
 
+/// The places of the ELEMENTS_DICT cell `d`, with an entry or without one: what [`dict_entries`] reads.
+pub(crate) fn dict_buckets(d: CellPtr) -> u32 {
+    object::rd_i32(d, dict::BUCKETS) as u32
+}
+
 /// The live entries of the ELEMENTS_DICT cell `d`: (index, attributes), ascending. Not a GC
 /// point.
 pub(crate) fn dict_entries(d: CellPtr) -> Vec<(u32, i32)> {

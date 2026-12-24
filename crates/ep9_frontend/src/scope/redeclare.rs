@@ -290,14 +290,15 @@ impl Builder<'_> {
     fn redeclared_error(&mut self, source: &str) -> CompileError {
         let mut found = std::mem::take(&mut self.conflicts.found);
         found.sort_by_key(|c| (c.second.start, c.first.start));
-        let errors = found.iter().map(|c| self.message(c));
+        let errors = found.iter().map(|c| self.message(source, c));
         EarlyErrors::at(source, errors).into()
     }
 
-    /// The text and the place that `oxc_semantic` gives to such an error.
-    fn message(&self, c: &Conflict) -> (String, Option<ByteSpan>) {
+    /// The text of V8 for such an error, and the place that `oxc_semantic` gives to it.
+    fn message(&self, source: &str, c: &Conflict) -> (String, Option<ByteSpan>) {
         let name = self.names.get(c.name);
-        let text = format!("Identifier `{name}` has already been declared");
+        let places = (c.first.start as usize, c.second.start as usize);
+        let text = crate::syntax_text::redeclared(source, name, places);
         (text, Some(c.first))
     }
 }
@@ -349,7 +350,7 @@ pub(crate) fn declaration_errors<'d>(
     let mut none_left = found.is_empty();
     for d in reports {
         let Some((name, at)) = redeclaration(d) else {
-            errors.push(crate::error_of(d));
+            errors.push(crate::error_of(source, d));
             continue;
         };
         let name = builder.name_id(name);
@@ -358,18 +359,18 @@ pub(crate) fn declaration_errors<'d>(
         let of_name = |n: NameId, start: u32| Some(n) == name && start < at.end;
         if !declared.get(i).is_some_and(|&(n, start)| of_name(n, start)) {
             // Of a class member or a `__proto__`.
-            errors.push(crate::error_of(d));
+            errors.push(crate::error_of(source, d));
             continue;
         }
         let i = found.partition_point(|c| Some((c.name, c.second.start)) < place(at.start));
         if let Some(c) = found.get(i).filter(|c| of_name(c.name, c.second.start)) {
-            errors.push(builder.message(c));
+            errors.push(builder.message(source, c));
             none_left = true;
         }
     }
     if !none_left {
         found.sort_by_key(|c| (c.second.start, c.first.start));
-        errors.extend(found.iter().map(|c| builder.message(c)));
+        errors.extend(found.iter().map(|c| builder.message(source, c)));
     }
     if errors.is_empty() {
         return Ok(());

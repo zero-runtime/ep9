@@ -171,9 +171,9 @@ fn a_wrong_class_throws_a_type_error() {
         let o = cx.new_object();
         let s = cx.new_string("m").unwrap();
         let cases: [(Local<'_>, &str); 5] = [
-            (p.value(), "object"),
-            (o.value(), "object"),
-            (s.value(), "\"m\""),
+            (p.value(), "[object Promise]"),
+            (o.value(), "#<Object>"),
+            (s.value(), "m"),
             (Local::undefined(), "undefined"),
             (Local::number(3.0), "3"),
         ];

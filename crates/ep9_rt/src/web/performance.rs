@@ -135,7 +135,7 @@ fn host_perf_now<'s>(
 ) -> JsResult<Local<'s>> {
     let own = cx.closure_data(args.callee());
     if !cx.same_value(this, own) {
-        return Err(crate::node::throw_code(
+        return Err(crate::node::coded_error(
             cx,
             ErrorKind::TypeError,
             INVALID_THIS,

@@ -766,20 +766,33 @@ impl<'a> FnGen<'a, '_> {
         done: Label,
         at: u32,
     ) {
-        let call = self.slot(FeedbackSlotKind::Call);
-        self.expr_pos(at);
-        self.b.call_property0(next, iter, call).star(value);
-        let ok = self.b.new_label();
-        self.b.jump_if_js_receiver(ok);
-        self.runtime_with(RuntimeId::ThrowIteratorResultNotAnObject, &[value]);
-        self.b.bind(ok);
-        let k_done = self.str_const("done");
-        let s = self.slot(FeedbackSlotKind::LoadNamed);
-        self.b.get_named_property(value, k_done, s);
-        self.b.jump_if_to_boolean_true(done);
+        self.iterator_next(iter, next, value, done, at);
         let k_value = self.str_const("value");
         let s = self.slot(FeedbackSlotKind::LoadNamed);
         self.b.get_named_property(value, k_value, s).star(value);
+    }
+
+    /// The first part of [`Self::iterator_step`]: `result = the object of next()`, or jump to
+    /// `done`. It does not read `value`.
+    pub(crate) fn iterator_next(
+        &mut self,
+        iter: Register,
+        next: Register,
+        result: Register,
+        done: Label,
+        at: u32,
+    ) {
+        let call = self.slot(FeedbackSlotKind::Call);
+        self.expr_pos(at);
+        self.b.call_property0(next, iter, call).star(result);
+        let ok = self.b.new_label();
+        self.b.jump_if_js_receiver(ok);
+        self.runtime_with(RuntimeId::ThrowIteratorResultNotAnObject, &[result]);
+        self.b.bind(ok);
+        let k_done = self.str_const("done");
+        let s = self.slot(FeedbackSlotKind::LoadNamed);
+        self.b.get_named_property(result, k_done, s);
+        self.b.jump_if_to_boolean_true(done);
     }
 
     /// IteratorClose (ECMA-262 7.4.11; V8 BuildFinalizeIteration): token 0 means a throw

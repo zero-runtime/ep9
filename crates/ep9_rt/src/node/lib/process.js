@@ -8,29 +8,6 @@
 (function (EventEmitter, n) {
   'use strict';
 
-  function typeText(v) {
-    if (v === null) return 'null';
-    if (typeof v === 'function') return `function ${v.name}`;
-    if (typeof v === 'object') return `an instance of ${v.constructor && v.constructor.name ? v.constructor.name : 'Object'}`;
-    return `type ${typeof v} (${typeof v === 'string' ? `'${v}'` : String(v)})`;
-  }
-
-  // node's text for an integer above 2^32 in size in an ERR_OUT_OF_RANGE message: groups of 3
-  // characters come off the right end while 4 or more characters (not counting a '-') are
-  // left, and '_' joins them, also in an exponent form (M: node 24.22.1 shows 2 ** 53 as
-  // 9_007_199_254_740_992 and 1e300 as 1e+_300).
-  function grouped(text) {
-    const sign = text.startsWith('-') ? 1 : 0;
-    const groups = [];
-    let end = text.length;
-    while (end - sign >= 4) {
-      groups.unshift(text.slice(end - 3, end));
-      end -= 3;
-    }
-    groups.unshift(text.slice(0, end));
-    return groups.join('_');
-  }
-
   // node's rule for an exit code: undefined, null, a safe integer, or a string of one (M: node
   // 24.22.1 throws ERR_OUT_OF_RANGE for process.exitCode = 2 ** 53).
   function exitCodeOf(code) {
@@ -38,22 +15,14 @@
     let v = code;
     if (typeof code === 'string' && code !== '' && Number.isInteger(+code)) v = +code;
     if (typeof v !== 'number') {
-      const e = new TypeError(`The "code" argument must be of type number. Received ${typeText(code)}`);
-      e.code = 'ERR_INVALID_ARG_TYPE';
-      throw e;
+      throw new (n.errors().codes.ERR_INVALID_ARG_TYPE)('code', 'number', code);
     }
     if (!Number.isInteger(v)) {
-      const e = new RangeError(`The value of "code" is out of range. It must be an integer. Received ${String(v)}`);
-      e.code = 'ERR_OUT_OF_RANGE';
-      throw e;
+      throw new (n.errors().codes.ERR_OUT_OF_RANGE)('code', 'an integer', v);
     }
     if (v < -Number.MAX_SAFE_INTEGER || v > Number.MAX_SAFE_INTEGER) {
-      const e = new RangeError(
-        'The value of "code" is out of range. It must be >= -9007199254740991 && ' +
-          `<= 9007199254740991. Received ${grouped(String(v))}`,
-      );
-      e.code = 'ERR_OUT_OF_RANGE';
-      throw e;
+      const range = '>= -9007199254740991 && <= 9007199254740991';
+      throw new (n.errors().codes.ERR_OUT_OF_RANGE)('code', range, v);
     }
     return v;
   }
@@ -108,9 +77,7 @@
     let ns = t - sec * 1e9;
     if (time !== undefined) {
       if (!Array.isArray(time)) {
-        const e = new TypeError(`The "time" argument must be an instance of Array. Received ${typeText(time)}`);
-        e.code = 'ERR_INVALID_ARG_TYPE';
-        throw e;
+        throw new (n.errors().codes.ERR_INVALID_ARG_TYPE)('time', 'Array', time);
       }
       sec -= time[0];
       ns -= time[1];
@@ -229,7 +196,51 @@
     n.reallyExit(n.getExitCode() ?? 0);
   };
 
+  const functionText = Function.prototype.toString;
+  const objectText = Object.prototype.toString;
+
+  // The value of the data property `key` of `o` or of its prototypes; an accessor does not run.
+  function dataOf(o, key) {
+    for (; o !== null; o = Reflect.getPrototypeOf(o)) {
+      const d = Reflect.getOwnPropertyDescriptor(o, key);
+      if (d !== undefined) return d.value;
+    }
+    return undefined;
+  }
+
+  // V8's text of a value in a message: it calls no toString of the program.
+  function plainText(v) {
+    if (typeof v === 'function') return functionText.call(v);
+    if (typeof v !== 'object' || v === null) return String(v);
+    if (dataOf(v, 'toString') === objectText) {
+      const c = dataOf(v, 'constructor');
+      const name = typeof c === 'function' ? dataOf(c, 'name') : '';
+      if (typeof name === 'string' && name !== '') return `#<${name}>`;
+    }
+    return objectText.call(v);
+  }
+
+  // node's error for a rejection whose reason has no stack of its own.
+  class UnhandledPromiseRejection extends Error {
+    code = 'ERR_UNHANDLED_REJECTION';
+    constructor(reason) {
+      super(
+        'This error originated either by throwing inside of an async function without a catch ' +
+          'block, or by rejecting a promise which was not handled with .catch(). The promise ' +
+          `rejected with the reason "${plainText(reason)}".`,
+      );
+      this.name = 'UnhandledPromiseRejection';
+    }
+  }
+
   const hooks = {
+    // A rejection that no handler took in the drain: undefined if an 'unhandledRejection'
+    // listener took it, else { error }: the error for `fatal`.
+    rejected(reason, promise) {
+      if (process.emit('unhandledRejection', reason, promise)) return undefined;
+      const own = typeof reason === 'object' && reason !== null && Object.hasOwn(reason, 'stack');
+      return { error: own ? reason : new UnhandledPromiseRejection(reason) };
+    },
     // An uncaught error (origin 'uncaughtException') or a rejection (origin
     // 'unhandledRejection'): true if an 'uncaughtException' listener took it. Else the 'exit'
     // event runs with code 1, as node's fatal path does before it prints the error. The

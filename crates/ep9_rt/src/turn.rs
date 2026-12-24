@@ -8,7 +8,9 @@
 //!           guard(callback(cx, K))              a throw ─► the uncaught rule below
 //!           drain(cx, K)))                      the nextTick list, then the checkpoint, until
 //!                                               both are empty; each throw ─► guard
-//!         then: unhandled rejections ─► one more drain (its error dropped), report the first
+//!         then: unhandled rejections ─► the `unhandledRejection` listeners, else guard, and a
+//!               drain, until none is left; with no `process`: one more drain (its error
+//!               dropped), report the first
 //!  Task::Io (an HTTP request: serve.rs) = the fetch handler, then the drain; a promise of the
 //!           handler ─► after the drain its answer, then one more drain (both: Ticks::Pushed)
 //!  guard(throw) = K.hooks.fatal(error, "uncaughtException") (node/process.rs):
@@ -25,7 +27,8 @@
 //! | the same with no listener | the `exit` event (code 1), the report, at once: nothing behind it runs. Status: the low 8 bits of `process.exitCode` (1 if it is not set), so an `exit` listener can change it (node's rule) |
 //! | the CommonJS entry or `[eval]` code throws | as a callback (node: no drain; RT call R5) |
 //! | the entry script of `--script` (the ep9 CLI form) throws | one drain in the same host form (the jobs it queued run; an error there is dropped), then status 1 |
-//! | a rejection has no handler after a full drain | the `exit` event (code 1), its report; the status as for an uncaught error (status 1 after the `--script` entry turn, the ep9 CLI form) |
+//! | a rejection has no handler after a full drain, with an `unhandledRejection` listener (or one of `uncaughtException`: origin `unhandledRejection`) | the listener gets it, then a drain; the run goes on |
+//! | the same with no listener | the `exit` event (code 1), its report; the status as for an uncaught error (status 1 after the `--script` entry turn, the ep9 CLI form) |
 //! | `process.exit(n)` (a termination) | no report: status n (RT call C1) |
 //! | a listener of `uncaughtException` throws | its report, status 7 (node's code) |
 #![deny(
@@ -341,17 +344,83 @@ impl<'a> VmHost<'a> {
         self.host(false, &Cell::new(false), f)
     }
 
-    /// The promises rejected with no handler after a full drain: the `exit` event (code 1),
-    /// then the report of the first. The status is node's [`VmHost::error_status`] with `node`
-    /// (a guarded turn), else 1 (the `--script` entry turn, the ep9 CLI form). Their reasons'
-    /// ToString can queue jobs, so one more drain runs first (its error is dropped), inside the
-    /// same host form. An `unhandledRejection` or `uncaughtException` listener does not see
-    /// them yet: the VM gives the host the report text, not the reason (a VM hook can add it).
+    /// The promises rejected with no handler after a full drain. In a guarded turn (`node`) of a
+    /// program that uses `process`, the listeners get them ([`VmHost::offer_rejections`]), then
+    /// a drain runs, and so on until none is left.
+    fn after_drain(&mut self, node: bool) -> Turn {
+        while self.iso.has_unhandled_rejections() {
+            let (made, threw) = (Cell::new(false), Cell::new(false));
+            if !node {
+                return self.report_rejections(node);
+            }
+            match self.offer_rejections(&made, &threw) {
+                Err(e) => return self.failed(&e, threw.get(), node),
+                Ok(()) if made.get() => {}
+                Ok(()) => return self.report_rejections(node),
+            }
+        }
+        Turn::Continue
+    }
+
+    /// node's `processPromiseRejections`: each rejected promise that has no handler goes to the
+    /// `unhandledRejection` listeners; if there is none, its reason is an uncaught error of the
+    /// origin `unhandledRejection` (`K.hooks.fatal`). The promise of a module entry goes there at
+    /// once, before the others. If no listener takes one, its reason is thrown (after the `exit`
+    /// event). `made` is set if `process` is made: with no `process` no listener can exist, and
+    /// this does nothing.
+    ///
+    /// One step is not node's: after a listener that throws, the rejections behind it come at
+    /// once. node keeps them for its next callback, and drops them if none comes.
+    fn offer_rejections(&mut self, made: &Cell<bool>, threw: &Cell<bool>) -> Result<(), Exception> {
+        self.host(false, threw, |cx, k| {
+            if !process::made(cx, k)? {
+                return Ok(());
+            }
+            made.set(true);
+            let list = cx.take_rejected_promises()?;
+            let len = cx.get(list, "length")?.as_number().unwrap_or(0.0) as u64;
+            for main in [true, false] {
+                for i in (0..len).step_by(2) {
+                    let (p, reason) = (cx.get_index(list, i)?, cx.get_index(list, i + 1)?);
+                    // (a listener can give a later promise of the list a handler: it comes all the
+                    // same, as in node)
+                    if keep::is_main(cx, k, p)? != main {
+                        continue;
+                    }
+                    let error = match main {
+                        true => Some(reason),
+                        false => match process::rejected(cx, k, reason, p) {
+                            Ok(error) => error,
+                            Err(t) => {
+                                guard(cx, k, t, threw)?;
+                                None
+                            }
+                        },
+                    };
+                    let Some(error) = error else { continue };
+                    match process::fatal(cx, k, error, "unhandledRejection") {
+                        Ok(true) => {}
+                        Ok(false) => return Err(cx.throw(reason)),
+                        Err(t) => {
+                            threw.set(true);
+                            return Err(t);
+                        }
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// The report of the first rejected promise with no handler: the `exit` event (code 1), then
+    /// its text. The status is node's [`VmHost::error_status`] with `node` (a guarded turn), else
+    /// 1 (the `--script` entry turn, the ep9 CLI form). Their reasons' ToString can queue jobs, so
+    /// one more drain runs first (its error is dropped), inside the same host form.
     /// An `exit` listener that throws here ends the event; node drops its error too. No drain
     /// runs after the event: a job or a tick that an `exit` listener queues does not run, as in
     /// node (M: node 24.22.1, a job that sets `process.exitCode = 9` in an `exit` listener after
     /// `Promise.reject(...)` does not run; the status is 1).
-    fn after_drain(&mut self, node: bool) -> Turn {
+    fn report_rejections(&mut self, node: bool) -> Turn {
         let rejections: Vec<Exception> = self.iso.take_unhandled_rejections();
         let Some(first) = rejections.first() else {
             return Turn::Continue;

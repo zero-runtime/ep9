@@ -1,0 +1,23 @@
+array 703 -530885096 ,,,a<197>b<500>c
+empty separator 3 96354 abc
+long separator 1403 1516974818 <6>a<394>b<1000>c
+undefined elements 300 2075629902 <299>z
+sparse store 4 3117825 end|
+many far elements 190 -1973942312 012345678910111213141516171819202122232425262728293031323334353637383940414243444546474849
+ordinary object 902 1146774995 ---a<197>b<500>c<199>
+index in the names 902 1146774995 ---a<197>b<500>c<199>
+prototype index 704 -69480194 ,,,a<197>b<200>P<300>c
+prototype index gone 703 -530885096 ,,,a<197>b<500>c
+subclass prototype 704 971916489 ,,,a<197>b<133>S<367>c
+object prototype 600 1531707133 <500>O<99>
+getter 707 330516194 ,,,a<197>b<250>G<10>late<240>
+toString adds 706 1586988281 ,,,a<197>m<50>new<450>c
+toString cuts 704 -1654930613 ,,,a<197>cut<500>
+proxy 703 -530885096 ,,,a<197>b<500>c
+gets 702
+proxy prototype 704 454087546 ,,,a<197>b<300>T<200>c
+arguments 305 1724132173 1,2<298>last
+string wrapper 5 90987982 a,b,c
+string on the chain 202 -364836834 a,b,c<197>
+typed array 199 -429057220 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+shrunk typed array 131 2120942595 7,8<128>

@@ -347,7 +347,7 @@ pub(crate) fn call_with(
     new_target: u64,
 ) -> Res<u64> {
     if !is_callable(f) {
-        let msg = format!("{} is not a function", crate::conv::describe(f));
+        let msg = format!("{} is not a function", crate::site_text::value_text(f));
         return Err(throw_error(cx, ErrorKind::TypeError, &msg));
     }
     if is_function(f) {
@@ -458,11 +458,7 @@ fn call_bytecode(
     let rt = cx.rt();
     // [[Call]] of a class constructor (§10.2.1 step 2), as in the `Call*` slow path.
     if new_target == UNDEFINED && fi.is_class_constructor() {
-        let msg = format!(
-            "Class constructor {} cannot be invoked without 'new'",
-            fi.name
-        );
-        return Err(throw_error(cx, ErrorKind::TypeError, &msg));
+        return Err(crate::site_text::class_needs_new(cx, &fi.name));
     }
     if !fi.is_bytecode() || fi.slot.kind_byte() != crate::dispatch::DispatchKind::Interp as u8 {
         // A1 EVAL-LAZY: a stub of a lazy eval unit too. Its branch is in the cold function: here,
@@ -625,7 +621,7 @@ pub(crate) fn construct_with(
 ) -> Res<u64> {
     for c in [f, new_target] {
         if !object::is_constructor(c) {
-            let msg = format!("{} is not a constructor", crate::conv::describe(c));
+            let msg = format!("{} is not a constructor", crate::site_text::value_text(c));
             return Err(throw_error(cx, ErrorKind::TypeError, &msg));
         }
     }
@@ -1651,7 +1647,7 @@ mod tail_tests {
             "undefined",
             "kept", // a Rust caller's scratch
             "Class constructor A cannot be invoked without 'new'",
-            "9 is not a function",
+            "number 9 is not a function",
         ];
         for &d in Dispatch::ALL {
             for stress in [false, true] {
@@ -2160,7 +2156,7 @@ pub(crate) mod fast_hits {
     use core::cell::Cell;
 
     /// The Switch rows of the FASTDIFF inventory, in counter order.
-    pub const NAMES: [&str; 41] = [
+    pub const NAMES: [&str; 42] = [
         "host-entry",
         "forward-apply",
         "forward-call",
@@ -2224,6 +2220,8 @@ pub(crate) mod fast_hits {
         "host-leaf",
         // CALL-BOUND (`interp/slow/call.rs` call_bound).
         "call-bound",
+        // JOIN-HOLES (`natives.rs` next_element).
+        "join-holes",
     ];
 
     thread_local! {

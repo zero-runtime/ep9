@@ -847,7 +847,7 @@ fn data_view_slots() {
         for (off, len) in [(9, None), (6, Some(3)), (0, Some(u64::MAX))] {
             assert!(matches!(
                 ab::new_data_view(rt, NULL, b, off, len),
-                Err(Fail::Range(_))
+                Err(Fail::RangeOf(_))
             ));
         }
         let o = object::new_plain_object(rt);

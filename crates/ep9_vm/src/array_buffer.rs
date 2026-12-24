@@ -127,10 +127,12 @@ pub(crate) mod dv_slot {
 pub(crate) const MAX_RESERVATION: u64 = 1 << 32;
 
 /// Why a buffer operation failed: the caller throws the error of that kind with the text.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Fail {
     Type(&'static str),
     Range(&'static str),
+    /// A RangeError whose text has a number or a class in it.
+    RangeOf(String),
 }
 
 pub(crate) type BufResult<T> = Result<T, Fail>;
@@ -1417,9 +1419,9 @@ pub(crate) fn new_data_view(
     }
     let buf_len = byte_length(rt, b) as u64;
     if offset > buf_len || len.is_some_and(|n| offset.checked_add(n).is_none_or(|e| e > buf_len)) {
-        return Err(Fail::Range(
-            "Start offset is outside the bounds of the buffer",
-        ));
+        return Err(Fail::RangeOf(format!(
+            "Start offset {offset} is outside the bounds of the buffer"
+        )));
     }
     // Step 8.a: no byteLength on a fixed-length buffer (IsFixedLengthArrayBuffer) gives a fixed
     // view of the rest; only a resizable or growable buffer gets an auto view (step 8.b).

@@ -1807,9 +1807,11 @@ fn every_other_call_falls_through_to_the_decode_path() {
             // (`construct_native_cold`; M8-PLAN-D25: row 3 flips with D25, it was "not
             // implemented in ep9 v0: calling code of this dispatch kind"). No early entry hit.
             let obj = "[object Object]";
+            // (this code has no source text, so V8 shows the type and the value)
+            let not_callable = "number 1 is not a function";
             assert_eq!(
                 out,
-                ["w", "undefined", obj, "x", "t0!", "1 is not a function"],
+                ["w", "undefined", obj, "x", "t0!", not_callable],
                 "{label}"
             );
             assert_eq!(hits, 0, "{label}");

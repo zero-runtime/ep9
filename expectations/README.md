@@ -15,7 +15,7 @@ Committed expectations and pinned benchmark lists ([08-repo](../docs/plan/08-rep
 | `short-run.txt` | SHORT-RUN | by hand |
 | `hint-set.txt` | HINT-SET | by hand |
 | `typed-kernels.txt` | TYPED-KERNELS | by hand |
-| `bytecode-corpus.digest` | The G1 corpus digest: SHA-256 over the sorted (path under `third_party/`, mode, unit hash) lines of every unit that BytecodeGen compiles from test262 and the 3 bench pins. Every host and target, debug and release, must give it (CI job `test262`). It changes only with an ABI bump or a codegen change, each with a BCG-CORPUS row in `docs/decisions-log.md`. Orchestrator-only after M2-P0. Now: BCG-CORPUS-24 (`628d4c35…d664`, 94,805 units; lane mobx-2, 2026-12-24). Before it: BCG-CORPUS-23 (`75818c76…9f8c`, 94,805 units; wave 3, the front lane, 2026-12-22) | `EP9_BLESS_CORPUS=1 cargo test -p ep9_frontend --release --locked --lib bytecodegen::corpus -- --ignored` |
+| `bytecode-corpus.digest` | The G1 corpus digest: SHA-256 over the sorted (path under `third_party/`, mode, unit hash) lines of every unit that BytecodeGen compiles from test262 and the 3 bench pins. Every host and target, debug and release, must give it (CI job `test262`). It changes only with an ABI bump or a codegen change, each with a BCG-CORPUS row in `docs/decisions-log.md`. Orchestrator-only after M2-P0. Now: BCG-CORPUS-25 (`575a3993…6277`, 94,805 units; lane node-diff, 2026-12-24). Before it: BCG-CORPUS-24 (`628d4c35…d664`, 94,805 units; lane mobx-2, 2026-12-24) | `EP9_BLESS_CORPUS=1 cargo test -p ep9_frontend --release --locked --lib bytecodegen::corpus -- --ignored` |
 | `fp-check-allow.toml` | Exceptions for `cargo xtask fp-check` (H36): a banned libm symbol allowed in one function, with a reopen condition. More than 5 entries reopens H36. Format in the file header | by hand |
 | `a1-invalidation.txt` | The A1 invalidation list (a1-design.md section 6): one row per change that must make a code cache entry or a bytecode unit stale or a load error, with its outcome, its test and where the test runs. The ep9_unit test `a1_list_and_tests_agree` (`crates/ep9_unit/tests/invalidation.rs`) fails when a row that names `ep9_unit` has no `inv_` test or such a test has no row. Format in the file header | by hand |
 | `adr-trailer-exceptions.txt` | Commits that touch an H-row crate without an `ADR:` trailer, one line `<sha> <ADR ids> <decisions-log row>` (plan v9 rule 26); `cargo xtask adr-lint --trailers-only` reads it from the work tree. Made at M4-P1 for 2 merge commits (decision M4-P1-TRAILER). Format in the file header | the orchestrator, append only |
@@ -42,15 +42,15 @@ CI (job `test262`) runs `exec` on each tier-1 runner and compares with the file 
 target. A difference exits 1. An infrastructure error (panic, timeout, worker crash) exits 2.
 Both fail the job.
 
-| Target | Failing files after the MOD-P1 merge (2026-12-14) | Source of the last update |
+| Target | Failing files after the lane node-diff (2026-12-24) | Source of the last update |
 |---|---|---|
-| `aarch64-apple-darwin` | 489 | the MOD-P1 commit `c3ec61af` (PR #92; in the line by the merge `b878da01`, the first merge of the 12-15 batch, row LANE-MERGES-13): the 8 `test/built-ins/AbstractModuleSource` paths out, 497 -> 489. 497 was the count at tag `m17-p8` (`49327efa`) and at the line head `e1cf8a49`. Each earlier update has its commit and count in the decisions log; the M4-P2 merge `7c692cb` (17,910) is the last one that this table showed before |
-| `x86_64-unknown-linux-gnu` | 489 | the same commit; same body |
-| `aarch64-unknown-linux-gnu` | 489 | the same commit; same body |
-| `x86_64-pc-windows-msvc` | 489 | the same commit; same body |
+| `aarch64-apple-darwin` | 486 | the lane node-diff: 3 paths out, 489 -> 486 (the change-log row of 2026-12-24 names them). Before it the MOD-P1 commit `c3ec61af` (PR #92; in the line by the merge `b878da01`, the first merge of the 12-15 batch, row LANE-MERGES-13): the 8 `test/built-ins/AbstractModuleSource` paths out, 497 -> 489. 497 was the count at tag `m17-p8` (`49327efa`) and at the line head `e1cf8a49`. Each earlier update has its commit and count in the decisions log; the M4-P2 merge `7c692cb` (17,910) is the last one that this table showed before |
+| `x86_64-unknown-linux-gnu` | 486 | the same change; same body |
+| `aarch64-unknown-linux-gnu` | 486 | the same change; same body |
+| `x86_64-pc-windows-msvc` | 486 | the same change; same body |
 
 - At test262 d53ebc8b the 4 files list the same paths. Only the first line (the target) differs. Each file
-  has 3 header lines and 1 comment line at the end (the INTL-W2 note), so 493 lines in all.
+  has 3 header lines and 1 comment line at the end (the INTL-W2 note), so 490 lines in all.
 - The count of failing files (`aarch64-apple-darwin`) at each phase head (after the M4-P2 merge only the exit tags, the newest tag and the newest change; `git show <tag>:expectations/test262.aarch64-apple-darwin.jit.txt` gives the list at any other tag):
 
   | Head | Failing files | Head | Failing files |
@@ -65,6 +65,7 @@ Both fail the job.
   | M4-P1 (tag `m4-p1`, `2a20857`) | 18,021 | M4-P2 merge (`7c692cb`) | 17,910 |
   | M1 exit (tag `m1-exit`, `3bdaf59e`) | 14,190 | M2 exit (tag `m2-exit`, `d580e09e`) | 547 |
   | tag `m17-p8` (`49327efa`) | 497 | MOD-P1 merge (`b878da01`) | 489 |
+  | lane node-diff (2026-12-24) | 486 | | |
 
 - When CI shows a difference on one target only, that is a platform difference: find the cause
   before you change the file of that target. A failed job uploads `test262-exec-<runner>`
@@ -149,3 +150,4 @@ Later rows (M4-P3, B0, M7-P2, INTL W2 to W4, TA sync 1, TA-3, TA-4) took the lis
 | 2026-12-14 | Text update (docs resync; no expectation file changed by this row): the `<mode>` sentence (`--preset`; there is no `--force-mode`), the GC skip list at 70 paths with 6 that also fail without GC-stress, 3 more `test262` job steps in the CI table, and the atom-key gate in the `atomgate` job. The exec-file counts and the digest line are not changed here: they wait for the next line head |
 | 2026-12-15 | Text update (docs resync, pass 2; no expectation file changed by this row): the exec-file table at 489 failing paths per target, recounted from the 4 jit files at `5b434b8c` (493 lines each: 3 header lines, 489 paths, 1 comment line; the 4 path sets are equal), after the MOD-P1 commit `c3ec61af` (8 paths out; merge `b878da01`); 2 rows in the phase-head history (`m1-exit`, `m2-exit`, `m17-p8` and the MOD-P1 merge); the digest line at BCG-CORPUS-22 (`103adb49`), which the 12-15 batch kept |
 | 2026-12-24 | `bytecode-corpus.digest`: `75818c76…9f8c` → `628d4c35…d664`, over the same 94,805 units (lane mobx-2; BCG-CORPUS-24). The digest line of the file table was still at BCG-CORPUS-22; it names 24 and 23 now |
+| 2026-12-24 | The lane node-diff: 3 tests newly pass and leave the exec files of the 4 targets, 489 -> 486 failing paths in each (490 lines: 3 header lines, 486 paths, 1 comment line; the 4 path sets are equal): `test/language/expressions/assignment/fn-name-lhs-cover.js`, `test/staging/sm/Function/function-name-assignment.js` and `test/staging/sm/expressions/short-circuit-compound-assignment-anon-fns.js` (`(f) = function () {}` gives no name). `bytecode-corpus.digest`: `628d4c35…d664` → `575a3993…6277`, over the same 94,805 units (BCG-CORPUS-25). The parse files and the GC skip list are unchanged |

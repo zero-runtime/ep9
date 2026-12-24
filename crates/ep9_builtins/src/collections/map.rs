@@ -46,11 +46,11 @@ pub(super) fn group_by<'s>(
     let (items, callback) = (args.get(0), args.get(1));
     // GroupBy 1. Perform ? RequireObjectCoercible(items).
     if items.is_undefined_or_null() {
-        return Err(cx.throw_type_error("Map.groupBy: items is undefined or null"));
+        return Err(cx.throw_type_error("Map.groupBy called on null or undefined"));
     }
     // GroupBy 2. If IsCallable(callback) is false, throw a TypeError exception.
     if !cx.is_callable(callback) {
-        return Err(cx.throw_type_error("Map.groupBy: the callback is not a function"));
+        return Err(crate::messages::not_callable(cx, callback));
     }
     // 2. Let map be ! Construct(%Map%). (Made first: it holds the groups.)
     let proto = cx.intrinsic(IntrinsicId::MapPrototype);
@@ -219,7 +219,7 @@ pub(super) fn for_each<'s>(
     let mut cursor = cx.collection_cursor(this, MAP)?;
     // 3. If IsCallable(callbackfn) is false, throw a TypeError exception.
     if !cx.is_callable(callback) {
-        return Err(cx.throw_type_error("Map.prototype.forEach: the callback is not a function"));
+        return Err(cx.throw_not_callable(callback));
     }
     // 4-7. For each entry, in order, with the entries added during the walk: Perform
     //      ? Call(callbackfn, thisArg, « e.[[Value]], e.[[Key]], M »).
@@ -292,9 +292,7 @@ pub(super) fn get_or_insert_computed<'s>(
     cx.collection_size(this, MAP)?;
     // 3. If IsCallable(callbackfn) is false, throw a TypeError exception.
     if !cx.is_callable(callback) {
-        return Err(cx.throw_type_error(
-            "Map.prototype.getOrInsertComputed: the callback is not a function",
-        ));
+        return Err(crate::messages::not_callable(cx, callback));
     }
     // 4. Set key to CanonicalizeKeyedCollectionKey(key). 5. An existing entry's value.
     if let Some(v) = cx.collection_get(this, MAP, key)? {

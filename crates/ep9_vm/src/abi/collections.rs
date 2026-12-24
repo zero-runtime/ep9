@@ -32,7 +32,7 @@ use crate::builtins::IntrinsicId;
 use crate::frame::{HOLE, UNDEFINED, int32_bits, int32_of};
 use crate::object;
 use crate::ordered_table::{self as table, Class, SET_WIDTH};
-use crate::{call, conv, elements, interp, kinds, shape, symbol};
+use crate::{call, elements, interp, kinds, shape, symbol};
 
 /// The `kind` of a Map or Set iterator (CreateMapIterator, §24.1.5.1), as stored in its
 /// slot: the key, the value, or `[key, value]`.
@@ -81,12 +81,7 @@ impl<'s> Cx<'s> {
         if object::slot_class(b) == Some(class.id()) {
             return Ok(b);
         }
-        let msg = format!(
-            "Method {}.prototype function called on incompatible receiver {}",
-            class.name(),
-            conv::describe(b)
-        );
-        Err(self.throw_type_error(&msg))
+        Err(self.throw_incompatible_receiver(class.name(), o))
     }
 
     /// OrdinaryObjectCreate(proto, « `[[MapData]]` ») (or `[[SetData]]`, `[[WeakMapData]]`,
@@ -414,16 +409,16 @@ impl<'s> Cx<'s> {
         it: impl Into<Local<'s>>,
         class: ObjectClass,
     ) -> JsResult<Option<Local<'s>>> {
-        let it = it.into().bits();
+        let receiver = it.into();
+        let it = receiver.bits();
         if object::slot_class(it) != Some(class.id())
             || !matches!(class, ObjectClass::MapIterator | ObjectClass::SetIterator)
         {
-            let msg = format!(
-                "Method {}.prototype.next called on incompatible receiver {}",
-                class.name(),
-                conv::describe(it)
-            );
-            return Err(self.throw_type_error(&msg));
+            let class = match class {
+                ObjectClass::MapIterator => "Map Iterator",
+                _ => "Set Iterator",
+            };
+            return Err(self.throw_incompatible_receiver(class, receiver));
         }
         self.iterator_step(it)
     }

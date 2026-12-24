@@ -38,6 +38,7 @@
 )]
 
 mod console;
+pub(crate) mod console_state;
 mod event_target;
 mod fs;
 mod inspect;
@@ -295,7 +296,79 @@ pub(crate) fn throw_code(cx: &mut Cx<'_>, kind: ErrorKind, message: &str, code: 
     cx.throw(e)
 }
 
-/// node's text of the type of a value that an argument check refused.
+/// Throws an error that node makes in its JS part (`makeNodeErrorWithCode`): [`throw_code`] with
+/// the code also in the head of the stack and in `toString`, `TypeError [ERR_X]: message`.
+/// (An error of a node binding has the plain head: [`throw_code`].)
+pub(crate) fn coded_error(
+    cx: &mut Cx<'_>,
+    kind: ErrorKind,
+    message: &str,
+    code: &'static str,
+) -> Throw {
+    let t = throw_code(cx, kind, message, code);
+    let e = match cx.catch_exception(t) {
+        Ok(e) => e,
+        Err(t) => return t,
+    };
+    match show_code(cx, e, code) {
+        Ok(()) => cx.throw(e),
+        Err(t) => t,
+    }
+}
+
+fn show_code<'s>(cx: &mut Cx<'s>, e: Local<'s>, code: &str) -> JsResult<()> {
+    let Some(o) = e.as_object() else {
+        return Ok(());
+    };
+    let code = cx.new_string(code)?;
+    let f = cx.new_builtin_closure(coded_text, "toString", 0, code);
+    let hidden = PropertyDescriptor::data(f.into(), true, false, true);
+    cx.define_property_or_throw(o, "toString", hidden)?;
+    let stack = cx.get(o, "stack")?;
+    if let Some(stack) = stack.as_string() {
+        let stack = cx.to_rust_string(stack)?;
+        if let Some((name, rest)) = stack.split_once(": ") {
+            let code = cx.to_rust_string(code)?;
+            let text = cx.new_string(&format!("{name} [{code}]: {rest}"))?;
+            cx.set(o, "stack", text, false)?;
+        }
+    }
+    Ok(())
+}
+
+/// The `toString` of an error of [`coded_error`]; the closure data is the code.
+fn coded_text<'s>(
+    cx: &mut Cx<'s>,
+    this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let mut parts = [String::new(), String::new(), String::new()];
+    let code = cx.closure_data(args.callee());
+    let (name, message) = (cx.get_v(this, "name")?, cx.get_v(this, "message")?);
+    for (part, v) in parts.iter_mut().zip([name, code, message]) {
+        *part = cx.to_rust_string(v)?;
+    }
+    let [name, code, message] = parts;
+    Ok(cx
+        .new_string(&format!("{name} [{code}]: {message}"))?
+        .into())
+}
+
+/// The name of the constructor of an object, or of a function (empty if there is none).
+fn name_of<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> String {
+    let name = match cx.get_v(v, "name") {
+        Ok(name) => name.as_string(),
+        Err(t) => {
+            let _ = cx.catch_exception(t);
+            None
+        }
+    };
+    name.and_then(|s| cx.to_rust_string(s).ok())
+        .unwrap_or_default()
+}
+
+/// node's text of the type of a value that an argument check refused (`determineSpecificType`).
 pub(crate) fn received<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> String {
     if v.is_null() {
         return "null".to_string();
@@ -310,23 +383,57 @@ pub(crate) fn received<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> String {
                 .as_string()
                 .and_then(|s| cx.to_rust_string(s).ok())
                 .unwrap_or_default();
-            format!("type string ('{s}')")
+            // (28 UTF-16 units fit)
+            let s = match s.encode_utf16().count() > 28 {
+                true => {
+                    let head = s.encode_utf16().take(25).collect::<Vec<u16>>();
+                    format!("{}...", String::from_utf16_lossy(&head))
+                }
+                false => s,
+            };
+            match s.contains('\'') {
+                // (node: JSON.stringify)
+                true => format!("type string ({s:?})"),
+                false => format!("type string ('{s}')"),
+            }
         }
-        "number" | "boolean" => {
-            let s = cx.to_rust_string(v).unwrap_or_default();
-            format!("type {ty} ({s})")
+        "function" => format!("function {}", name_of(cx, v)),
+        "object" => {
+            let name = match cx.get_v(v, "constructor") {
+                Ok(c) if !c.is_undefined_or_null() => name_of(cx, c),
+                Ok(_) => String::new(),
+                Err(t) => {
+                    let _ = cx.catch_exception(t);
+                    String::new()
+                }
+            };
+            match name.is_empty() {
+                false => format!("an instance of {name}"),
+                true => inspect::inspect(cx, v, -1).unwrap_or_else(|_| "an object".into()),
+            }
         }
-        "function" => "function".to_string(),
-        "object" => "an instance of Object".to_string(),
-        _ => format!("type {ty}"),
+        _ => {
+            let s = match (v.as_number(), v.as_symbol()) {
+                (Some(n), _) if n == 0.0 && n.is_sign_negative() => "-0".to_string(),
+                (_, Some(_)) => inspect::inspect(cx, v, -1).unwrap_or_default(),
+                _ => cx.to_rust_string(v).unwrap_or_default(),
+            };
+            let end = if ty == "bigint" { "n" } else { "" };
+            format!("type {ty} ({s}{end})")
+        }
     }
 }
 
 /// `ERR_INVALID_ARG_TYPE` for the argument `name` that must be a `want`.
 pub(crate) fn arg_type_error<'s>(cx: &mut Cx<'s>, name: &str, want: &str, v: Local<'s>) -> Throw {
     let got = received(cx, v);
-    let msg = format!("The \"{name}\" argument must be of type {want}. Received {got}");
-    throw_code(cx, ErrorKind::TypeError, &msg, "ERR_INVALID_ARG_TYPE")
+    // (a class name has a capital)
+    let of = match want.starts_with(|c: char| c.is_ascii_uppercase()) {
+        true => "an instance of",
+        false => "of type",
+    };
+    let msg = format!("The \"{name}\" argument must be {of} {want}. Received {got}");
+    coded_error(cx, ErrorKind::TypeError, &msg, "ERR_INVALID_ARG_TYPE")
 }
 
 /// The string argument `name` (node's check: a string, else `ERR_INVALID_ARG_TYPE`).
@@ -450,6 +557,19 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
     Ok(v)
 }
 
+/// node's `globalThis[Symbol.toStringTag]`: `String(globalThis)` is "[object global]". It comes
+/// before the lazy globals: [`settle`] takes off the keys behind one, and it sees no symbols.
+pub(crate) fn name_global(cx: &mut Cx<'_>) -> JsResult<()> {
+    let g = cx.global();
+    let tag = inspect::sym_well_known(cx, "toStringTag")?;
+    let name = cx.new_string("global")?;
+    cx.define_property_or_throw(
+        g,
+        tag,
+        PropertyDescriptor::data(name.into(), false, false, true),
+    )
+}
+
 /// The bootstrap part of this module: `node:timers` (the 6 timer functions, made by
 /// `globals.rs`), the global `global` (a data property, as node's), and the lazy globals
 /// `process` (an accessor, as node's) and `console` (an accessor that becomes a data property
@@ -461,9 +581,9 @@ pub(crate) fn install<'s>(
     timers: Local<'s, JsObject>,
 ) -> JsResult<()> {
     keep::mods_set(cx, k, "node:timers", timers.into())?;
+    let g = cx.global();
     // The lazy globals EventTarget, Event, CustomEvent and MessageEvent (map M4 W6 piece P2).
     event_target::install(cx, k)?;
-    let g = cx.global();
     // `global` (R40 W2-2): node's data property (writable, enumerable, configurable) with the
     // global object as its value.
     cx.define_property_or_throw(

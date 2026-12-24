@@ -1765,7 +1765,7 @@ fn a_host_construct_takes_the_decode_free_entry() {
         "new:other:u:1",
         "new:self:u:1,2",
         "hthrow 3",
-        "function echo is not a constructor",
+        "function is not a constructor",
     ];
     for &d in Dispatch::ALL {
         for stress in [false, true] {

@@ -407,10 +407,12 @@ fn add_from_iterable<'s>(
     }
     let adder = cx.get(target, adder_name)?;
     if !cx.is_callable(adder) {
-        let msg = format!(
-            "'{adder_name}' returned for property '{adder_name}' of object is not a function"
-        );
-        return Err(cx.throw_type_error(&msg));
+        return Err(crate::messages::bad_adder(
+            cx,
+            target.into(),
+            adder_name,
+            adder,
+        ));
     }
     let mut record = cx.get_iterator(iterable)?;
     while let Some(next) = cx.iterator_step_value(&mut record)? {
@@ -493,7 +495,7 @@ fn add_from_walk<'s>(
 fn entry_parts<'s>(cx: &mut Cx<'s>, next: Local<'s>) -> JsResult<(Local<'s>, Local<'s>)> {
     // c. If next is not an Object, then let error be ThrowCompletion(a TypeError).
     let Some(entry) = next.as_object() else {
-        return Err(cx.throw_type_error("Iterator value is not an entry object"));
+        return Err(crate::messages::not_an_entry(cx, next));
     };
     // d. Let k be Completion(Get(next, "0")).
     let k = match cx.dense_element(entry, 0) {

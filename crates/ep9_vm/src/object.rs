@@ -1126,12 +1126,17 @@ pub(crate) fn may_have_elements(o: u64) -> bool {
 /// The indices of the elements of the JS object `o` (an Array or a plain-elements object), in
 /// ascending order. Not a GC point (the caller runs no JS while it reads them).
 pub(crate) fn element_indices(o: u64) -> impl Iterator<Item = u32> {
-    let end = match elements_of(o) {
+    (0..dense_end(o)).filter(move |&i| element_get(o, i).is_some())
+}
+
+/// The dense store of the JS object `o` (an Array or a plain-elements object) has no element from this
+/// index on.
+pub(crate) fn dense_end(o: u64) -> u32 {
+    match elements_of(o) {
         None => 0,
         Some(e) if kind::is_array(o) => array_len(o).min(rd_i32(e, elems::CAPACITY) as u32),
         Some(e) => rd_i32(e, elems::CAPACITY) as u32,
-    };
-    (0..end).filter(move |&i| element_get(o, i).is_some())
+    }
 }
 
 /// Stores element `i` as a {w, e, c} data property, growing the array; [`HOLE`] removes it.

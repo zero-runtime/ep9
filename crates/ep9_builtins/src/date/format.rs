@@ -4,7 +4,7 @@
 //! ```text
 //! date_string(t)         "Thu Jan 01 1970"                    DateString (§21.4.4.41.2)
 //! time_string(t)         "07:30:00 GMT"                       TimeString (§21.4.4.41.1)
-//! time_zone_string(o)    "+0730"                              TimeZoneString (§21.4.4.41.3), empty tzName
+//! time_zone_string(o)    "+0730"                              TimeZoneString (§21.4.4.41.3) without tzName
 //! utc_string(t)          "Thu, 01 Jan 1970 00:00:00 GMT"      toUTCString (§21.4.4.43)
 //! iso_string(t)          "1970-01-01T00:00:00.000Z"           toISOString (§21.4.4.36), Date Time String Format
 //!                        "+275760-09-13T00:00:00.000Z"        (expanded years outside 0-9999)
@@ -47,8 +47,8 @@ pub fn time_string(t: f64) -> String {
     )
 }
 
-/// TimeZoneString(tv) (§21.4.4.41.3) for the offset `offset_ms`, with an empty tzName (the
-/// spec allows it; a time-zone name needs ECMA-402).
+/// TimeZoneString(tv) (§21.4.4.41.3) for the offset `offset_ms`, without the tzName (the caller
+/// adds it, `date::push_zone_name`).
 pub fn time_zone_string(offset_ms: f64) -> String {
     let sign = if offset_ms >= 0.0 { '+' } else { '-' };
     let abs = offset_ms.abs();

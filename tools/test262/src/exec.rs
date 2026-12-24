@@ -645,6 +645,7 @@ impl RunCtx<'_> {
             iso.register_host_function(name, length, f);
         }
         iso.set_lazy_eval_hooks(lazy::hooks(self.opts.lazy_eval));
+        iso.set_site_text_hook(Some(ep9_frontend::site_text));
         Ok(iso)
     }
 

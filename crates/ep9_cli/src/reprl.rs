@@ -461,6 +461,7 @@ mod unix {
             Err(e) => panic!("cannot create the isolate: {e}"),
         };
         isolate.set_lazy_eval_hooks(lazy_hooks(settings.lazy_eval));
+        isolate.set_site_text_hook(Some(ep9_frontend::site_text));
         isolate.register_host_function("print", 1, run::print);
         isolate.register_host_function("gc", 1, gc);
         isolate.register_host_function("fuzzilli", 2, fuzzilli);

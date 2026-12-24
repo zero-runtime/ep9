@@ -1,0 +1,1011 @@
+call | a | TypeError: a is not a function
+raw | a | TypeError: a is not a function
+new | a | TypeError: a is not a constructor
+spread | a | TypeError: a is not iterable
+forof | a | TypeError: a is not iterable
+destr | a | TypeError: Cannot destructure property 'p1' of '(a && (void 0))' as it is undefined.
+call | a.b | TypeError: a.b is not a function
+raw | a.b | TypeError: a.b is not a function
+new | a.b | TypeError: a.b is not a constructor
+spread | a.b | TypeError: a.b is not iterable
+forof | a.b | TypeError: a.b is not iterable
+destr | a.b | TypeError: Cannot destructure property 'p1' of '(a.b && (void 0))' as it is null.
+destr2 | a.b | TypeError: Cannot read properties of null (reading 'p1')
+call | a.b.c | TypeError: Cannot read properties of null (reading 'c')
+raw | a.b.c | TypeError: Cannot read properties of null (reading 'c')
+new | a.b.c | TypeError: Cannot read properties of null (reading 'c')
+spread | a.b.c | TypeError: Cannot read properties of null (reading 'c')
+forof | a.b.c | TypeError: Cannot read properties of null (reading 'c')
+destr | a.b.c | TypeError: Cannot read properties of null (reading 'c')
+destr2 | a.b.c | TypeError: Cannot read properties of null (reading 'c')
+call | a[b] | TypeError: a[b] is not a function
+raw | a[b] | TypeError: a[b] is not a function
+new | a[b] | TypeError: a[b] is not a constructor
+spread | a[b] | TypeError: a[b] is not iterable
+forof | a[b] | TypeError: a[b] is not iterable
+destr | a[b] | TypeError: Cannot destructure property 'p1' of '(a[b] && (void 0))' as it is undefined.
+destr2 | a[b] | TypeError: Cannot read properties of undefined (reading 'p1')
+call | a["b"] | TypeError: a.b is not a function
+raw | a["b"] | TypeError: a.b is not a function
+new | a["b"] | TypeError: a.b is not a constructor
+spread | a["b"] | TypeError: a.b is not iterable
+forof | a["b"] | TypeError: a.b is not iterable
+destr | a["b"] | TypeError: Cannot destructure property 'p1' of '(a.b && (void 0))' as it is null.
+destr2 | a["b"] | TypeError: Cannot read properties of null (reading 'p1')
+call | a["b c"] | TypeError: a.b c is not a function
+raw | a["b c"] | TypeError: a.b c is not a function
+new | a["b c"] | TypeError: a.b c is not a constructor
+spread | a["b c"] | TypeError: a.b c is not iterable
+forof | a["b c"] | TypeError: a.b c is not iterable
+destr | a["b c"] | TypeError: Cannot destructure property 'p1' of '(a.b c && (void 0))' as it is undefined.
+destr2 | a["b c"] | TypeError: Cannot read properties of undefined (reading 'p1')
+call | a[0] | TypeError: a[0] is not a function
+raw | a[0] | TypeError: a[0] is not a function
+new | a[0] | TypeError: a[0] is not a constructor
+spread | a[0] | TypeError: a[0] is not iterable
+forof | a[0] | TypeError: a[0] is not iterable
+destr | a[0] | TypeError: Cannot destructure property 'p1' of '(a[0] && (void 0))' as it is undefined.
+destr2 | a[0] | TypeError: Cannot read properties of undefined (reading 'p1')
+call | a[-1] | TypeError: a[-1] is not a function
+raw | a[-1] | TypeError: a[-1] is not a function
+new | a[-1] | TypeError: a[-1] is not a constructor
+spread | a[-1] | TypeError: a[-1] is not iterable
+forof | a[-1] | TypeError: a[-1] is not iterable
+destr | a[-1] | TypeError: Cannot destructure property 'p1' of '(a[-1] && (void 0))' as it is undefined.
+destr2 | a[-1] | TypeError: Cannot read properties of undefined (reading 'p1')
+call | a[b.c] | TypeError: Cannot read properties of null (reading 'c')
+raw | a[b.c] | TypeError: Cannot read properties of null (reading 'c')
+new | a[b.c] | TypeError: Cannot read properties of null (reading 'c')
+spread | a[b.c] | TypeError: Cannot read properties of null (reading 'c')
+forof | a[b.c] | TypeError: Cannot read properties of null (reading 'c')
+destr | a[b.c] | TypeError: Cannot read properties of null (reading 'c')
+destr2 | a[b.c] | TypeError: Cannot read properties of null (reading 'c')
+call | a[b]["c"][1] | TypeError: Cannot read properties of undefined (reading 'c')
+raw | a[b]["c"][1] | TypeError: Cannot read properties of undefined (reading 'c')
+new | a[b]["c"][1] | TypeError: Cannot read properties of undefined (reading 'c')
+spread | a[b]["c"][1] | TypeError: Cannot read properties of undefined (reading 'c')
+forof | a[b]["c"][1] | TypeError: Cannot read properties of undefined (reading 'c')
+destr | a[b]["c"][1] | TypeError: Cannot read properties of undefined (reading 'c')
+destr2 | a[b]["c"][1] | TypeError: Cannot read properties of undefined (reading 'c')
+call | (a, b) | TypeError: (a , b) is not a function
+raw | (a, b) | TypeError: (a , b) is not a function
+new | (a, b) | TypeError: (a , b) is not a constructor
+spread | (a, b) | TypeError: (a , b) is not iterable
+destr | (a, b) | TypeError: Cannot destructure property 'p1' of '((a , b) && (void 0))' as it is null.
+destr2 | (a, b) | TypeError: Cannot read properties of null (reading 'p1')
+call | (a || b) | TypeError: (a || b) is not a function
+raw | (a || b) | TypeError: (a || b) is not a function
+new | (a || b) | TypeError: (a || b) is not a constructor
+spread | (a || b) | TypeError: (a || b) is not iterable
+forof | (a || b) | TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+destr | (a || b) | TypeError: Cannot destructure property 'p1' of '((a || b) && (void 0))' as it is undefined.
+call | (a && b) | TypeError: (a && b) is not a function
+raw | (a && b) | TypeError: (a && b) is not a function
+new | (a && b) | TypeError: (a && b) is not a constructor
+spread | (a && b) | TypeError: (a && b) is not iterable
+forof | (a && b) | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+destr2 | (a && b) | TypeError: Cannot read properties of null (reading 'p1')
+call | (a ?? b) | TypeError: (a ?? b) is not a function
+raw | (a ?? b) | TypeError: (a ?? b) is not a function
+new | (a ?? b) | TypeError: (a ?? b) is not a constructor
+spread | (a ?? b) | TypeError: (a ?? b) is not iterable
+forof | (a ?? b) | TypeError: (a ?? b) is not iterable
+destr | (a ?? b) | TypeError: Cannot destructure property 'p1' of '((a ?? b) && (void 0))' as it is undefined.
+call | (a + b) | TypeError: (a + b) is not a function
+raw | (a + b) | TypeError: (a + b) is not a function
+new | (a + b) | TypeError: (a + b) is not a constructor
+destr | (a + b) | TypeError: Cannot destructure property 'p1' of '((a + b) && (void 0))' as it is undefined.
+call | (a + b + 1) | TypeError: (a + b + 1) is not a function
+raw | (a + b + 1) | TypeError: (a + b + 1) is not a function
+new | (a + b + 1) | TypeError: (a + b + 1) is not a constructor
+destr | (a + b + 1) | TypeError: Cannot destructure property 'p1' of '((a + b + 1) && (void 0))' as it is undefined.
+call | (a + b - 1) | TypeError: ((a + b) - 1) is not a function
+raw | (a + b - 1) | TypeError: ((a + b) - 1) is not a function
+new | (a + b - 1) | TypeError: ((a + b) - 1) is not a constructor
+spread | (a + b - 1) | TypeError: ((a + b) - 1) is not iterable
+forof | (a + b - 1) | TypeError: ((a + b) - 1) is not iterable
+call | (a < b) | TypeError: (a < b) is not a function
+raw | (a < b) | TypeError: (a < b) is not a function
+new | (a < b) | TypeError: (a < b) is not a constructor
+spread | (a < b) | TypeError: (a < b) is not iterable
+forof | (a < b) | TypeError: (a < b) is not iterable
+call | (a === b) | TypeError: (a === b) is not a function
+raw | (a === b) | TypeError: (a === b) is not a function
+new | (a === b) | TypeError: (a === b) is not a constructor
+spread | (a === b) | TypeError: (a === b) is not iterable
+forof | (a === b) | TypeError: (a === b) is not iterable
+call | (a in b) | TypeError: Cannot use 'in' operator to search for '#<Object>' in null
+raw | (a in b) | TypeError: Cannot use 'in' operator to search for '#<Object>' in null
+new | (a in b) | TypeError: Cannot use 'in' operator to search for '#<Object>' in null
+spread | (a in b) | TypeError: Cannot use 'in' operator to search for '#<Object>' in null
+forof | (a in b) | TypeError: Cannot use 'in' operator to search for '#<Object>' in null
+destr | (a in b) | TypeError: Cannot use 'in' operator to search for '#<Object>' in null
+destr2 | (a in b) | TypeError: Cannot use 'in' operator to search for '#<Object>' in null
+call | (a instanceof Object) | TypeError: (a instanceof Object) is not a function
+raw | (a instanceof Object) | TypeError: (a instanceof Object) is not a function
+new | (a instanceof Object) | TypeError: (a instanceof Object) is not a constructor
+spread | (a instanceof Object) | TypeError: (a instanceof Object) is not iterable
+forof | (a instanceof Object) | TypeError: (a instanceof Object) is not iterable
+destr | (a instanceof Object) | TypeError: Cannot destructure property 'p1' of '((a instanceof Object) && (void 0))' as it is undefined.
+call | (!a) | TypeError: (!a) is not a function
+raw | (!a) | TypeError: (!a) is not a function
+new | (!a) | TypeError: (!a) is not a constructor
+spread | (!a) | TypeError: (!a) is not iterable
+forof | (!a) | TypeError: (!a) is not iterable
+call | (typeof a) | TypeError: (typeof a) is not a function
+raw | (typeof a) | TypeError: (typeof a) is not a function
+new | (typeof a) | TypeError: (typeof a) is not a constructor
+destr | (typeof a) | TypeError: Cannot destructure property 'p1' of '((typeof a) && (void 0))' as it is undefined.
+call | (void 0) | TypeError: (void 0) is not a function
+raw | (void 0) | TypeError: (void 0) is not a function
+new | (void 0) | TypeError: (void 0) is not a constructor
+spread | (void 0) | TypeError: (void 0) is not iterable
+forof | (void 0) | TypeError: (void 0) is not iterable
+destr | (void 0) | TypeError: Cannot destructure property 'p1' of '((void 0) && (void 0))' as it is undefined.
+destr2 | (void 0) | TypeError: Cannot read properties of undefined (reading 'p1')
+call | (-a) | TypeError: (-a) is not a function
+raw | (-a) | TypeError: (-a) is not a function
+new | (-a) | TypeError: (-a) is not a constructor
+spread | (-a) | TypeError: (-a) is not iterable
+forof | (-a) | TypeError: (-a) is not iterable
+call | (~a) | TypeError: (~a) is not a function
+raw | (~a) | TypeError: (~a) is not a function
+new | (~a) | TypeError: (~a) is not a constructor
+spread | (~a) | TypeError: (~a) is not iterable
+forof | (~a) | TypeError: (~a) is not iterable
+destr | (~a) | TypeError: Cannot destructure property 'p1' of '((~a) && (void 0))' as it is undefined.
+call | (delete a.b) | TypeError: (delete a.b) is not a function
+raw | (delete a.b) | TypeError: (delete a.b) is not a function
+new | (delete a.b) | TypeError: (delete a.b) is not a constructor
+spread | (delete a.b) | TypeError: (delete a.b) is not iterable
+forof | (delete a.b) | TypeError: (delete a.b) is not iterable
+destr | (delete a.b) | TypeError: Cannot destructure property 'p1' of '((delete a.b) && (void 0))' as it is undefined.
+call | (a.n++) | TypeError: (a.n++) is not a function
+raw | (a.n++) | TypeError: (a.n++) is not a function
+new | (a.n++) | TypeError: (a.n++) is not a constructor
+spread | (a.n++) | TypeError: (a.n++) is not iterable
+forof | (a.n++) | TypeError: (a.n++) is not iterable
+destr | (a.n++) | TypeError: Cannot destructure property 'p1' of '((a.n++) && (void 0))' as it is undefined.
+call | (++a.n) | TypeError: (++a.n) is not a function
+raw | (++a.n) | TypeError: (++a.n) is not a function
+new | (++a.n) | TypeError: (++a.n) is not a constructor
+spread | (++a.n) | TypeError: (++a.n) is not iterable
+forof | (++a.n) | TypeError: (++a.n) is not iterable
+destr | (++a.n) | TypeError: Cannot destructure property 'p1' of '((++a.n) && (void 0))' as it is undefined.
+call | (a = b) | TypeError: a is not a function
+raw | (a = b) | TypeError: a is not a function
+new | (a = b) | TypeError: a is not a constructor
+spread | (a = b) | TypeError: a is not iterable
+forof | (a = b) | TypeError: a is not iterable
+destr | (a = b) | TypeError: Cannot destructure property 'p1' of '(a && (void 0))' as it is null.
+destr2 | (a = b) | TypeError: Cannot read properties of null (reading 'p1')
+call | (a.x = b) | TypeError: a.x is not a function
+raw | (a.x = b) | TypeError: a.x is not a function
+new | (a.x = b) | TypeError: a.x is not a constructor
+spread | (a.x = b) | TypeError: a.x is not iterable
+forof | (a.x = b) | TypeError: a.x is not iterable
+destr | (a.x = b) | TypeError: Cannot destructure property 'p1' of '(a.x && (void 0))' as it is null.
+destr2 | (a.x = b) | TypeError: Cannot read properties of null (reading 'p1')
+call | (a += b) | TypeError: a is not a function
+raw | (a += b) | TypeError: a is not a function
+new | (a += b) | TypeError: a is not a constructor
+destr | (a += b) | TypeError: Cannot destructure property 'p1' of '(a && (void 0))' as it is undefined.
+call | (a.x += 1) | TypeError: a.x is not a function
+raw | (a.x += 1) | TypeError: a.x is not a function
+new | (a.x += 1) | TypeError: a.x is not a constructor
+spread | (a.x += 1) | TypeError: a.x is not iterable
+forof | (a.x += 1) | TypeError: a.x is not iterable
+call | (a.x ||= b) | TypeError: a.x is not a function
+raw | (a.x ||= b) | TypeError: a.x is not a function
+new | (a.x ||= b) | TypeError: a.x is not a constructor
+spread | (a.x ||= b) | TypeError: a.x is not iterable
+forof | (a.x ||= b) | TypeError: a.x is not iterable
+destr | (a.x ||= b) | TypeError: Cannot destructure property 'p1' of '(a.x && (void 0))' as it is null.
+destr2 | (a.x ||= b) | TypeError: Cannot read properties of null (reading 'p1')
+call | (a ? b : a) | TypeError: (intermediate value)(intermediate value)(intermediate value) is not a function
+raw | (a ? b : a) | TypeError: (intermediate value)(intermediate value)(intermediate value) is not a function
+new | (a ? b : a) | TypeError: (intermediate value)(intermediate value)(intermediate value) is not a constructor
+spread | (a ? b : a) | TypeError: (intermediate value)(intermediate value)(intermediate value) is not iterable
+forof | (a ? b : a) | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+destr | (a ? b : a) | TypeError: Cannot destructure property 'p1' of '((intermediate value)(intermediate value)(intermediate value) && (void 0))' as it is null.
+destr2 | (a ? b : a) | TypeError: Cannot read properties of null (reading 'p1')
+call | (a.q ? b.c : d.e) | TypeError: (intermediate value)(intermediate value)(intermediate value) is not a function
+raw | (a.q ? b.c : d.e) | TypeError: (intermediate value)(intermediate value)(intermediate value) is not a function
+new | (a.q ? b.c : d.e) | TypeError: (intermediate value)(intermediate value)(intermediate value) is not a constructor
+spread | (a.q ? b.c : d.e) | TypeError: (intermediate value)(intermediate value)(intermediate value) is not iterable
+forof | (a.q ? b.c : d.e) | TypeError: number 1 is not iterable (cannot read property Symbol(Symbol.iterator))
+destr | (a.q ? b.c : d.e) | TypeError: Cannot destructure property 'p1' of '((intermediate value)(intermediate value)(intermediate value) && (void 0))' as it is undefined.
+call | 1 | TypeError: 1 is not a function
+raw | 1 | TypeError: 1 is not a function
+new | 1 | TypeError: 1 is not a constructor
+spread | 1 | TypeError: 1 is not iterable
+forof | 1 | TypeError: 1 is not iterable
+destr | 1 | TypeError: Cannot destructure property 'p1' of '(1 && (void 0))' as it is undefined.
+call | 1.50 | TypeError: 1.5 is not a function
+raw | 1.50 | TypeError: 1.5 is not a function
+new | 1.50 | TypeError: 1.5 is not a constructor
+spread | 1.50 | TypeError: 1.5 is not iterable
+forof | 1.50 | TypeError: 1.5 is not iterable
+destr | 1.50 | TypeError: Cannot destructure property 'p1' of '(1.5 && (void 0))' as it is undefined.
+call | 0x10 | TypeError: 16 is not a function
+raw | 0x10 | TypeError: 16 is not a function
+new | 0x10 | TypeError: 16 is not a constructor
+spread | 0x10 | TypeError: 16 is not iterable
+forof | 0x10 | TypeError: 16 is not iterable
+destr | 0x10 | TypeError: Cannot destructure property 'p1' of '(16 && (void 0))' as it is undefined.
+call | 1e21 | TypeError: 1e+21 is not a function
+raw | 1e21 | TypeError: 1e+21 is not a function
+new | 1e21 | TypeError: 1e+21 is not a constructor
+spread | 1e21 | TypeError: 1e+21 is not iterable
+forof | 1e21 | TypeError: 1e+21 is not iterable
+destr | 1e21 | TypeError: Cannot destructure property 'p1' of '(1e+21 && (void 0))' as it is undefined.
+call | "str" | TypeError: "str" is not a function
+raw | "str" | TypeError: "str" is not a function
+new | "str" | TypeError: "str" is not a constructor
+destr | "str" | TypeError: Cannot destructure property 'p1' of '("str" && (void 0))' as it is undefined.
+call | 'q"q' | TypeError: "q"q" is not a function
+raw | 'q"q' | TypeError: "q"q" is not a function
+new | 'q"q' | TypeError: "q"q" is not a constructor
+destr | 'q"q' | TypeError: Cannot destructure property 'p1' of '("q"q" && (void 0))' as it is undefined.
+call | `t` | TypeError: "t" is not a function
+raw | `t` | TypeError: "t" is not a function
+new | `t` | TypeError: "t" is not a constructor
+destr | `t` | TypeError: Cannot destructure property 'p1' of '("t" && (void 0))' as it is undefined.
+call | `t${a}u${b.c}` | TypeError: Cannot read properties of null (reading 'c')
+raw | `t${a}u${b.c}` | TypeError: Cannot read properties of null (reading 'c')
+new | `t${a}u${b.c}` | TypeError: Cannot read properties of null (reading 'c')
+spread | `t${a}u${b.c}` | TypeError: Cannot read properties of null (reading 'c')
+forof | `t${a}u${b.c}` | TypeError: Cannot read properties of null (reading 'c')
+destr | `t${a}u${b.c}` | TypeError: Cannot read properties of null (reading 'c')
+destr2 | `t${a}u${b.c}` | TypeError: Cannot read properties of null (reading 'c')
+call | true | TypeError: true is not a function
+raw | true | TypeError: true is not a function
+new | true | TypeError: true is not a constructor
+spread | true | TypeError: true is not iterable
+forof | true | TypeError: true is not iterable
+destr | true | TypeError: Cannot destructure property 'p1' of '(true && (void 0))' as it is undefined.
+call | null | TypeError: null is not a function
+raw | null | TypeError: null is not a function
+new | null | TypeError: null is not a constructor
+spread | null | TypeError: null is not iterable
+forof | null | TypeError: null is not iterable
+destr | null | TypeError: Cannot destructure property 'p1' of '(null && (void 0))' as it is null.
+destr2 | null | TypeError: Cannot read properties of null (reading 'p1')
+call | undefined | TypeError: undefined is not a function
+raw | undefined | TypeError: undefined is not a function
+new | undefined | TypeError: undefined is not a constructor
+spread | undefined | TypeError: undefined is not iterable
+forof | undefined | TypeError: undefined is not iterable
+destr | undefined | TypeError: Cannot destructure property 'p1' of '(undefined && (void 0))' as it is undefined.
+destr2 | undefined | TypeError: Cannot read properties of undefined (reading 'p1')
+call | 10n | TypeError: (intermediate value) is not a function
+raw | 10n | TypeError: (intermediate value) is not a function
+new | 10n | TypeError: (intermediate value) is not a constructor
+spread | 10n | TypeError: (intermediate value) is not iterable
+forof | 10n | TypeError: (intermediate value) is not iterable
+destr | 10n | TypeError: Cannot destructure property 'p1' of '((intermediate value) && (void 0))' as it is undefined.
+call | /x/gi | TypeError: /x/gi is not a function
+raw | /x/gi | TypeError: /x/gi is not a function
+new | /x/gi | TypeError: /x/gi is not a constructor
+spread | /x/gi | TypeError: /x/gi is not iterable
+forof | /x/gi | TypeError: /x/gi is not iterable
+destr | /x/gi | TypeError: Cannot destructure property 'p1' of '(/x/gi && (void 0))' as it is undefined.
+call | [] | TypeError: [] is not a function
+raw | [] | TypeError: [] is not a function
+new | [] | TypeError: [] is not a constructor
+destr | [] | TypeError: Cannot destructure property 'p1' of '([] && (void 0))' as it is undefined.
+call | [1, 2] | TypeError: [1,2] is not a function
+raw | [1, 2] | TypeError: [1,2] is not a function
+new | [1, 2] | TypeError: [1,2] is not a constructor
+destr | [1, 2] | TypeError: Cannot destructure property 'p1' of '([1,2] && (void 0))' as it is undefined.
+call | [a, , b] | TypeError: [a,(intermediate value),b] is not a function
+raw | [a, , b] | TypeError: [a,(intermediate value),b] is not a function
+new | [a, , b] | TypeError: [a,(intermediate value),b] is not a constructor
+destr | [a, , b] | TypeError: Cannot destructure property 'p1' of '([a,(intermediate value),b] && (void 0))' as it is undefined.
+call | [...z] | TypeError: [(...z)] is not a function
+raw | [...z] | TypeError: [(...z)] is not a function
+new | [...z] | TypeError: [(...z)] is not a constructor
+destr | [...z] | TypeError: Cannot destructure property 'p1' of '([(...z)] && (void 0))' as it is undefined.
+call | [, 1] | TypeError: [(intermediate value),1] is not a function
+raw | [, 1] | TypeError: [(intermediate value),1] is not a function
+new | [, 1] | TypeError: [(intermediate value),1] is not a constructor
+destr | [, 1] | TypeError: Cannot destructure property 'p1' of '([(intermediate value),1] && (void 0))' as it is undefined.
+call | ({}) | TypeError: {} is not a function
+raw | ({}) | TypeError: {} is not a function
+new | ({}) | TypeError: {} is not a constructor
+spread | ({}) | TypeError: {} is not iterable
+forof | ({}) | TypeError: {} is not iterable
+destr | ({}) | TypeError: Cannot destructure property 'p1' of '({} && (void 0))' as it is undefined.
+call | ({ a: 1 }) | TypeError: {(intermediate value)} is not a function
+raw | ({ a: 1 }) | TypeError: {(intermediate value)} is not a function
+new | ({ a: 1 }) | TypeError: {(intermediate value)} is not a constructor
+spread | ({ a: 1 }) | TypeError: {(intermediate value)} is not iterable
+forof | ({ a: 1 }) | TypeError: {(intermediate value)} is not iterable
+destr | ({ a: 1 }) | TypeError: Cannot destructure property 'p1' of '({(intermediate value)} && (void 0))' as it is undefined.
+call | ({ a, b }) | TypeError: {(intermediate value)(intermediate value)} is not a function
+raw | ({ a, b }) | TypeError: {(intermediate value)(intermediate value)} is not a function
+new | ({ a, b }) | TypeError: {(intermediate value)(intermediate value)} is not a constructor
+spread | ({ a, b }) | TypeError: {(intermediate value)(intermediate value)} is not iterable
+destr | ({ a, b }) | TypeError: Cannot destructure property 'p1' of '({(intermediate value)(intermediate value)} && (void 0))' as it is undefined.
+call | ({ a: b.c, d: 1 }) | TypeError: Cannot read properties of null (reading 'c')
+raw | ({ a: b.c, d: 1 }) | TypeError: Cannot read properties of null (reading 'c')
+new | ({ a: b.c, d: 1 }) | TypeError: Cannot read properties of null (reading 'c')
+spread | ({ a: b.c, d: 1 }) | TypeError: Cannot read properties of null (reading 'c')
+forof | ({ a: b.c, d: 1 }) | TypeError: Cannot read properties of null (reading 'c')
+destr | ({ a: b.c, d: 1 }) | TypeError: Cannot read properties of null (reading 'c')
+destr2 | ({ a: b.c, d: 1 }) | TypeError: Cannot read properties of null (reading 'c')
+call | ({ m() {} }) | TypeError: {(intermediate value)} is not a function
+raw | ({ m() {} }) | TypeError: {(intermediate value)} is not a function
+new | ({ m() {} }) | TypeError: {(intermediate value)} is not a constructor
+spread | ({ m() {} }) | TypeError: {(intermediate value)} is not iterable
+destr | ({ m() {} }) | TypeError: Cannot destructure property 'p1' of '({(intermediate value)} && (void 0))' as it is undefined.
+call | ({ get x() { return 1; } }) | TypeError: {(intermediate value)} is not a function
+raw | ({ get x() { return 1; } }) | TypeError: {(intermediate value)} is not a function
+new | ({ get x() { return 1; } }) | TypeError: {(intermediate value)} is not a constructor
+spread | ({ get x() { return 1; } }) | TypeError: {(intermediate value)} is not iterable
+forof | ({ get x() { return 1; } }) | TypeError: {(intermediate value)} is not iterable
+destr | ({ get x() { return 1; } }) | TypeError: Cannot destructure property 'p1' of '({(intermediate value)} && (void 0))' as it is undefined.
+call | ({ ...a }) | TypeError: {(intermediate value)} is not a function
+raw | ({ ...a }) | TypeError: {(intermediate value)} is not a function
+new | ({ ...a }) | TypeError: {(intermediate value)} is not a constructor
+spread | ({ ...a }) | TypeError: {(intermediate value)} is not iterable
+forof | ({ ...a }) | TypeError: {(intermediate value)} is not iterable
+destr | ({ ...a }) | TypeError: Cannot destructure property 'p1' of '({(intermediate value)} && (void 0))' as it is undefined.
+call | ({ [a]: 1 }) | TypeError: {(intermediate value)} is not a function
+raw | ({ [a]: 1 }) | TypeError: {(intermediate value)} is not a function
+new | ({ [a]: 1 }) | TypeError: {(intermediate value)} is not a constructor
+spread | ({ [a]: 1 }) | TypeError: {(intermediate value)} is not iterable
+destr | ({ [a]: 1 }) | TypeError: Cannot destructure property 'p1' of '({(intermediate value)} && (void 0))' as it is undefined.
+spread | (function () {}) | TypeError: (intermediate value) is not iterable
+forof | (function () {}) | TypeError: (intermediate value) is not iterable
+destr | (function () {}) | TypeError: Cannot destructure property 'p1' of '((intermediate value) && (void 0))' as it is undefined.
+spread | (function named() {}) | TypeError: (intermediate value) is not iterable
+forof | (function named() {}) | TypeError: (intermediate value) is not iterable
+destr | (function named() {}) | TypeError: Cannot destructure property 'p1' of '((intermediate value) && (void 0))' as it is undefined.
+new | (() => {}) | TypeError: (intermediate value) is not a constructor
+spread | (() => {}) | TypeError: (intermediate value) is not iterable
+forof | (() => {}) | TypeError: (intermediate value) is not iterable
+destr | (() => {}) | TypeError: Cannot destructure property 'p1' of '((intermediate value) && (void 0))' as it is undefined.
+new | (() => 1) | TypeError: (intermediate value) is not a constructor
+spread | (() => 1) | TypeError: (intermediate value) is not iterable
+forof | (() => 1) | TypeError: (intermediate value) is not iterable
+destr | (() => 1) | TypeError: Cannot destructure property 'p1' of '((intermediate value) && (void 0))' as it is undefined.
+new | (() => a.b) | TypeError: (intermediate value) is not a constructor
+spread | (() => a.b) | TypeError: (intermediate value) is not iterable
+forof | (() => a.b) | TypeError: (intermediate value) is not iterable
+destr | (() => a.b) | TypeError: Cannot destructure property 'p1' of '((intermediate value) && (void 0))' as it is undefined.
+spread | (function () { return a; }) | TypeError: (intermediate value) is not iterable
+forof | (function () { return a; }) | TypeError: (intermediate value) is not iterable
+destr | (function () { return a; }) | TypeError: Cannot destructure property 'p1' of '((intermediate value) && (void 0))' as it is undefined.
+new | (async () => {}) | TypeError: (intermediate value) is not a constructor
+spread | (async () => {}) | TypeError: (intermediate value) is not iterable
+forof | (async () => {}) | TypeError: (intermediate value) is not iterable
+destr | (async () => {}) | TypeError: Cannot destructure property 'p1' of '((intermediate value) && (void 0))' as it is undefined.
+call | (class {}) | TypeError: Class constructors cannot be invoked without 'new'
+raw | (class {}) | TypeError: Class constructors cannot be invoked without 'new'
+spread | (class {}) | TypeError: (intermediate value) is not iterable
+forof | (class {}) | TypeError: (intermediate value) is not iterable
+destr | (class {}) | TypeError: Cannot destructure property 'p1' of '((intermediate value) && (void 0))' as it is undefined.
+call | (class Q {}) | TypeError: Class constructor Q cannot be invoked without 'new'
+raw | (class Q {}) | TypeError: Class constructor Q cannot be invoked without 'new'
+spread | (class Q {}) | TypeError: (intermediate value) is not iterable
+forof | (class Q {}) | TypeError: (intermediate value) is not iterable
+destr | (class Q {}) | TypeError: Cannot destructure property 'p1' of '((intermediate value) && (void 0))' as it is undefined.
+call | (class extends Object {}) | TypeError: Class constructors cannot be invoked without 'new'
+raw | (class extends Object {}) | TypeError: Class constructors cannot be invoked without 'new'
+spread | (class extends Object {}) | TypeError: (intermediate value) is not iterable
+forof | (class extends Object {}) | TypeError: (intermediate value) is not iterable
+destr | (class extends Object {}) | TypeError: Cannot destructure property 'p1' of '((intermediate value) && (void 0))' as it is undefined.
+call | f() | TypeError: f(...) is not a function
+raw | f() | TypeError: f(...) is not a function
+new | f() | TypeError: f(...) is not a constructor
+spread | f() | TypeError: f is not a function or its return value is not iterable
+forof | f() | TypeError: f is not a function or its return value is not iterable
+destr | f() | TypeError: Cannot destructure property 'p1' of '(f(...) && (void 0))' as it is null.
+destr2 | f() | TypeError: Cannot read properties of null (reading 'p1')
+call | f().x | TypeError: Cannot read properties of null (reading 'x')
+raw | f().x | TypeError: Cannot read properties of null (reading 'x')
+new | f().x | TypeError: Cannot read properties of null (reading 'x')
+spread | f().x | TypeError: Cannot read properties of null (reading 'x')
+forof | f().x | TypeError: Cannot read properties of null (reading 'x')
+destr | f().x | TypeError: Cannot read properties of null (reading 'x')
+destr2 | f().x | TypeError: Cannot read properties of null (reading 'x')
+call | f()() | TypeError: f(...) is not a function
+raw | f()() | TypeError: f(...) is not a function
+new | f()() | TypeError: f(...) is not a function
+spread | f()() | TypeError: f is not a function or its return value is not iterable
+forof | f()() | TypeError: f is not a function or its return value is not iterable
+destr | f()() | TypeError: f(...) is not a function
+destr2 | f()() | TypeError: f(...) is not a function
+call | f(a, b) | TypeError: f(...) is not a function
+raw | f(a, b) | TypeError: f(...) is not a function
+new | f(a, b) | TypeError: f(...) is not a constructor
+spread | f(a, b) | TypeError: f is not a function or its return value is not iterable
+forof | f(a, b) | TypeError: f is not a function or its return value is not iterable
+destr | f(a, b) | TypeError: Cannot destructure property 'p1' of '(f(...) && (void 0))' as it is null.
+destr2 | f(a, b) | TypeError: Cannot read properties of null (reading 'p1')
+call | f.g() | TypeError: f.g is not a function
+raw | f.g() | TypeError: f.g is not a function
+new | f.g() | TypeError: f.g is not a function
+spread | f.g() | TypeError: f.g is not a function or its return value is not iterable
+forof | f.g() | TypeError: f.g is not a function or its return value is not iterable
+destr | f.g() | TypeError: f.g is not a function
+destr2 | f.g() | TypeError: f.g is not a function
+call | a.f().g | TypeError: Cannot read properties of null (reading 'g')
+raw | a.f().g | TypeError: Cannot read properties of null (reading 'g')
+new | a.f().g | TypeError: Cannot read properties of null (reading 'g')
+spread | a.f().g | TypeError: Cannot read properties of null (reading 'g')
+forof | a.f().g | TypeError: Cannot read properties of null (reading 'g')
+destr | a.f().g | TypeError: Cannot read properties of null (reading 'g')
+destr2 | a.f().g | TypeError: Cannot read properties of null (reading 'g')
+call | f(1)(2)(3) | TypeError: f(...) is not a function
+raw | f(1)(2)(3) | TypeError: f(...) is not a function
+new | f(1)(2)(3) | TypeError: f(...) is not a function
+spread | f(1)(2)(3) | TypeError: f(...) is not a function
+forof | f(1)(2)(3) | TypeError: f(...) is not a function
+destr | f(1)(2)(3) | TypeError: f(...) is not a function
+destr2 | f(1)(2)(3) | TypeError: f(...) is not a function
+call | f`x` | TypeError: f(...) is not a function
+raw | f`x` | TypeError: f(...) is not a function
+new | f`x` | TypeError: f(...) is not a constructor
+spread | f`x` | TypeError: f is not a function or its return value is not iterable
+forof | f`x` | TypeError: f is not a function or its return value is not iterable
+destr | f`x` | TypeError: Cannot destructure property 'p1' of '(f(...) && (void 0))' as it is null.
+destr2 | f`x` | TypeError: Cannot read properties of null (reading 'p1')
+call | f`x${a}` | TypeError: f(...) is not a function
+raw | f`x${a}` | TypeError: f(...) is not a function
+new | f`x${a}` | TypeError: f(...) is not a constructor
+spread | f`x${a}` | TypeError: f is not a function or its return value is not iterable
+forof | f`x${a}` | TypeError: f is not a function or its return value is not iterable
+destr | f`x${a}` | TypeError: Cannot destructure property 'p1' of '(f(...) && (void 0))' as it is null.
+destr2 | f`x${a}` | TypeError: Cannot read properties of null (reading 'p1')
+call | a.f`x`.y | TypeError: Cannot read properties of null (reading 'y')
+raw | a.f`x`.y | TypeError: Cannot read properties of null (reading 'y')
+new | a.f`x`.y | TypeError: Cannot read properties of null (reading 'y')
+spread | a.f`x`.y | TypeError: Cannot read properties of null (reading 'y')
+forof | a.f`x`.y | TypeError: Cannot read properties of null (reading 'y')
+destr | a.f`x`.y | TypeError: Cannot read properties of null (reading 'y')
+destr2 | a.f`x`.y | TypeError: Cannot read properties of null (reading 'y')
+call | new F | TypeError: (intermediate value) is not a function
+new | new F | TypeError: (intermediate value) is not a constructor
+spread | new F | TypeError: F is not a function or its return value is not iterable
+forof | new F | TypeError: F is not a function or its return value is not iterable
+destr | new F | TypeError: Cannot destructure property 'p1' of '((intermediate value) && (void 0))' as it is undefined.
+call | new F() | TypeError: (intermediate value) is not a function
+raw | new F() | TypeError: (intermediate value) is not a function
+new | new F() | TypeError: (intermediate value) is not a constructor
+spread | new F() | TypeError: F is not a function or its return value is not iterable
+forof | new F() | TypeError: F is not a function or its return value is not iterable
+destr | new F() | TypeError: Cannot destructure property 'p1' of '((intermediate value) && (void 0))' as it is undefined.
+call | new F().x | TypeError: (intermediate value).x is not a function
+raw | new F().x | TypeError: (intermediate value).x is not a function
+new | new F().x | TypeError: (intermediate value).x is not a constructor
+spread | new F().x | TypeError: F.x is not iterable
+forof | new F().x | TypeError: F.x is not iterable
+destr | new F().x | TypeError: Cannot destructure property 'p1' of '((intermediate value).x && (void 0))' as it is undefined.
+destr2 | new F().x | TypeError: Cannot read properties of undefined (reading 'p1')
+call | new F(a).x.y | TypeError: Cannot read properties of undefined (reading 'y')
+raw | new F(a).x.y | TypeError: Cannot read properties of undefined (reading 'y')
+new | new F(a).x.y | TypeError: Cannot read properties of undefined (reading 'y')
+spread | new F(a).x.y | TypeError: Cannot read properties of undefined (reading 'y')
+forof | new F(a).x.y | TypeError: Cannot read properties of undefined (reading 'y')
+destr | new F(a).x.y | TypeError: Cannot read properties of undefined (reading 'y')
+destr2 | new F(a).x.y | TypeError: Cannot read properties of undefined (reading 'y')
+call | new a.F().x | TypeError: a.F is not a constructor
+raw | new a.F().x | TypeError: a.F is not a constructor
+new | new a.F().x | TypeError: a.F is not a constructor
+spread | new a.F().x | TypeError: a.F is not a constructor
+forof | new a.F().x | TypeError: a.F is not a constructor
+destr | new a.F().x | TypeError: a.F is not a constructor
+destr2 | new a.F().x | TypeError: a.F is not a constructor
+call | (new F) | TypeError: (intermediate value) is not a function
+raw | (new F) | TypeError: (intermediate value) is not a function
+new | (new F) | TypeError: (intermediate value) is not a constructor
+spread | (new F) | TypeError: F is not a function or its return value is not iterable
+forof | (new F) | TypeError: F is not a function or its return value is not iterable
+destr | (new F) | TypeError: Cannot destructure property 'p1' of '((intermediate value) && (void 0))' as it is undefined.
+call | this | TypeError: this is not a function
+raw | this | TypeError: this is not a function
+new | this | TypeError: this is not a constructor
+spread | this | TypeError: this is not iterable
+forof | this | TypeError: this is not iterable
+destr | this | TypeError: Cannot destructure property 'p1' of '(this && (void 0))' as it is undefined.
+call | this.x | TypeError: this.x is not a function
+raw | this.x | TypeError: this.x is not a function
+new | this.x | TypeError: this.x is not a constructor
+spread | this.x | TypeError: this.x is not iterable
+forof | this.x | TypeError: this.x is not iterable
+destr | this.x | TypeError: Cannot destructure property 'p1' of '(this.x && (void 0))' as it is null.
+destr2 | this.x | TypeError: Cannot read properties of null (reading 'p1')
+call | this[a] | TypeError: this[a] is not a function
+raw | this[a] | TypeError: this[a] is not a function
+new | this[a] | TypeError: this[a] is not a constructor
+spread | this[a] | TypeError: this[a] is not iterable
+forof | this[a] | TypeError: this[a] is not iterable
+destr | this[a] | TypeError: Cannot destructure property 'p1' of '(this[a] && (void 0))' as it is undefined.
+destr2 | this[a] | TypeError: Cannot read properties of undefined (reading 'p1')
+call | this.x.y | TypeError: Cannot read properties of null (reading 'y')
+raw | this.x.y | TypeError: Cannot read properties of null (reading 'y')
+new | this.x.y | TypeError: Cannot read properties of null (reading 'y')
+spread | this.x.y | TypeError: Cannot read properties of null (reading 'y')
+forof | this.x.y | TypeError: Cannot read properties of null (reading 'y')
+destr | this.x.y | TypeError: Cannot read properties of null (reading 'y')
+destr2 | this.x.y | TypeError: Cannot read properties of null (reading 'y')
+call | a?.b | TypeError: (intermediate value) is not a function
+raw | a?.b | TypeError: a?.b is not a function
+new | a?.b | TypeError: (intermediate value) is not a constructor
+spread | a?.b | TypeError: (intermediate value) is not iterable
+forof | a?.b | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+destr | a?.b | TypeError: Cannot destructure property 'p1' of '((intermediate value) && (void 0))' as it is null.
+destr2 | a?.b | TypeError: Cannot read properties of null (reading 'p1')
+call | a?.b.c | TypeError: Cannot read properties of null (reading 'c')
+raw | a?.b.c | TypeError: Cannot read properties of null (reading 'c')
+new | a?.b.c | TypeError: Cannot read properties of null (reading 'c')
+spread | a?.b.c | TypeError: Cannot read properties of null (reading 'c')
+forof | a?.b.c | TypeError: Cannot read properties of null (reading 'c')
+destr | a?.b.c | TypeError: Cannot read properties of null (reading 'c')
+destr2 | a?.b.c | TypeError: Cannot read properties of null (reading 'c')
+call | a?.[b] | TypeError: (intermediate value) is not a function
+raw | a?.[b] | TypeError: a?.[b] is not a function
+new | a?.[b] | TypeError: (intermediate value) is not a constructor
+spread | a?.[b] | TypeError: (intermediate value) is not iterable
+forof | a?.[b] | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+destr | a?.[b] | TypeError: Cannot destructure property 'p1' of '((intermediate value) && (void 0))' as it is undefined.
+destr2 | a?.[b] | TypeError: Cannot read properties of undefined (reading 'p1')
+call | a.b?.c | TypeError: (intermediate value) is not a function
+new | a.b?.c | TypeError: (intermediate value) is not a constructor
+spread | a.b?.c | TypeError: (intermediate value) is not iterable
+forof | a.b?.c | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+destr | a.b?.c | TypeError: Cannot destructure property 'p1' of '((intermediate value) && (void 0))' as it is undefined.
+destr2 | a.b?.c | TypeError: Cannot read properties of undefined (reading 'p1')
+call | a?.b?.c | TypeError: (intermediate value) is not a function
+new | a?.b?.c | TypeError: (intermediate value) is not a constructor
+spread | a?.b?.c | TypeError: (intermediate value) is not iterable
+forof | a?.b?.c | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+destr | a?.b?.c | TypeError: Cannot destructure property 'p1' of '((intermediate value) && (void 0))' as it is undefined.
+destr2 | a?.b?.c | TypeError: Cannot read properties of undefined (reading 'p1')
+call | a.f?.() | TypeError: (intermediate value) is not a function
+raw | a.f?.() | TypeError: a.f(...) is not a function
+new | a.f?.() | TypeError: (intermediate value) is not a constructor
+spread | a.f?.() | TypeError: (intermediate value) is not iterable
+forof | a.f?.() | TypeError: a.f is not iterable (cannot read property Symbol(Symbol.iterator))
+destr | a.f?.() | TypeError: Cannot destructure property 'p1' of '((intermediate value) && (void 0))' as it is null.
+destr2 | a.f?.() | TypeError: Cannot read properties of null (reading 'p1')
+call | a.f?.().x | TypeError: Cannot read properties of null (reading 'x')
+raw | a.f?.().x | TypeError: Cannot read properties of null (reading 'x')
+new | a.f?.().x | TypeError: Cannot read properties of null (reading 'x')
+spread | a.f?.().x | TypeError: Cannot read properties of null (reading 'x')
+forof | a.f?.().x | TypeError: Cannot read properties of null (reading 'x')
+destr | a.f?.().x | TypeError: Cannot read properties of null (reading 'x')
+destr2 | a.f?.().x | TypeError: Cannot read properties of null (reading 'x')
+call | (a?.b).c | TypeError: Cannot read properties of null (reading 'c')
+raw | (a?.b).c | TypeError: Cannot read properties of null (reading 'c')
+new | (a?.b).c | TypeError: Cannot read properties of null (reading 'c')
+spread | (a?.b).c | TypeError: Cannot read properties of null (reading 'c')
+forof | (a?.b).c | TypeError: Cannot read properties of null (reading 'c')
+destr | (a?.b).c | TypeError: Cannot read properties of null (reading 'c')
+destr2 | (a?.b).c | TypeError: Cannot read properties of null (reading 'c')
+call | new.target | TypeError: .new.target is not a function
+raw | new.target | TypeError: .new.target is not a function
+new | new.target | TypeError: .new.target is not a constructor
+spread | new.target | TypeError: .new.target is not iterable
+forof | new.target | TypeError: .new.target is not iterable
+destr | new.target | TypeError: Cannot destructure property 'p1' of '(.new.target && (void 0))' as it is undefined.
+destr2 | new.target | TypeError: Cannot read properties of undefined (reading 'p1')
+call | Math.PI | TypeError: Math.PI is not a function
+raw | Math.PI | TypeError: Math.PI is not a function
+new | Math.PI | TypeError: Math.PI is not a constructor
+spread | Math.PI | TypeError: Math.PI is not iterable
+forof | Math.PI | TypeError: Math.PI is not iterable
+destr | Math.PI | TypeError: Cannot destructure property 'p1' of '(Math.PI && (void 0))' as it is undefined.
+call | Math.max(1).x | TypeError: Math.max(...).x is not a function
+raw | Math.max(1).x | TypeError: Math.max(...).x is not a function
+new | Math.max(1).x | TypeError: Math.max(...).x is not a constructor
+spread | Math.max(1).x | TypeError: Math.max.x is not iterable
+forof | Math.max(1).x | TypeError: Math.max.x is not iterable
+destr | Math.max(1).x | TypeError: Cannot destructure property 'p1' of '(Math.max(...).x && (void 0))' as it is undefined.
+destr2 | Math.max(1).x | TypeError: Cannot read properties of undefined (reading 'p1')
+call | globalThis.zz | TypeError: globalThis.zz is not a function
+raw | globalThis.zz | TypeError: globalThis.zz is not a function
+new | globalThis.zz | TypeError: globalThis.zz is not a constructor
+spread | globalThis.zz | TypeError: globalThis.zz is not iterable
+forof | globalThis.zz | TypeError: globalThis.zz is not iterable
+destr | globalThis.zz | TypeError: Cannot destructure property 'p1' of '(globalThis.zz && (void 0))' as it is undefined.
+destr2 | globalThis.zz | TypeError: Cannot read properties of undefined (reading 'p1')
+call | a.b.c.d | TypeError: Cannot read properties of null (reading 'c')
+raw | a.b.c.d | TypeError: Cannot read properties of null (reading 'c')
+new | a.b.c.d | TypeError: Cannot read properties of null (reading 'c')
+spread | a.b.c.d | TypeError: Cannot read properties of null (reading 'c')
+forof | a.b.c.d | TypeError: Cannot read properties of null (reading 'c')
+destr | a.b.c.d | TypeError: Cannot read properties of null (reading 'c')
+destr2 | a.b.c.d | TypeError: Cannot read properties of null (reading 'c')
+call | ((a)) | TypeError: a is not a function
+raw | ((a)) | TypeError: a is not a function
+new | ((a)) | TypeError: a is not a constructor
+spread | ((a)) | TypeError: a is not iterable
+forof | ((a)) | TypeError: a is not iterable
+destr | ((a)) | TypeError: Cannot destructure property 'p1' of '(a && (void 0))' as it is undefined.
+call | ((a.b)) | TypeError: a.b is not a function
+raw | ((a.b)) | TypeError: a.b is not a function
+new | ((a.b)) | TypeError: a.b is not a constructor
+spread | ((a.b)) | TypeError: a.b is not iterable
+forof | ((a.b)) | TypeError: a.b is not iterable
+destr | ((a.b)) | TypeError: Cannot destructure property 'p1' of '(a.b && (void 0))' as it is null.
+destr2 | ((a.b)) | TypeError: Cannot read properties of null (reading 'p1')
+call | (a.b, a.c) | TypeError: (a.b , a.c) is not a function
+raw | (a.b, a.c) | TypeError: (a.b , a.c) is not a function
+new | (a.b, a.c) | TypeError: (a.b , a.c) is not a constructor
+spread | (a.b, a.c) | TypeError: (a.b , a.c) is not iterable
+destr | (a.b, a.c) | TypeError: Cannot destructure property 'p1' of '((a.b , a.c) && (void 0))' as it is undefined.
+destr2 | (a.b, a.c) | TypeError: Cannot read properties of undefined (reading 'p1')
+call | (0, a.b) | TypeError: (0 , a.b) is not a function
+raw | (0, a.b) | TypeError: (0 , a.b) is not a function
+new | (0, a.b) | TypeError: (0 , a.b) is not a constructor
+spread | (0, a.b) | TypeError: (0 , a.b) is not iterable
+destr | (0, a.b) | TypeError: Cannot destructure property 'p1' of '((0 , a.b) && (void 0))' as it is null.
+destr2 | (0, a.b) | TypeError: Cannot read properties of null (reading 'p1')
+call | (1, 2, a) | TypeError: (1 , 2 , a) is not a function
+raw | (1, 2, a) | TypeError: (1 , 2 , a) is not a function
+new | (1, 2, a) | TypeError: (1 , 2 , a) is not a constructor
+spread | (1, 2, a) | TypeError: (1 , 2 , a) is not iterable
+forof | (1, 2, a) | TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+destr | (1, 2, a) | TypeError: Cannot destructure property 'p1' of '((1 , 2 , a) && (void 0))' as it is undefined.
+call | (a ? 1 : 2) | TypeError: (intermediate value)(intermediate value)(intermediate value) is not a function
+raw | (a ? 1 : 2) | TypeError: (intermediate value)(intermediate value)(intermediate value) is not a function
+new | (a ? 1 : 2) | TypeError: (intermediate value)(intermediate value)(intermediate value) is not a constructor
+spread | (a ? 1 : 2) | TypeError: (intermediate value)(intermediate value)(intermediate value) is not iterable
+destr | (a ? 1 : 2) | TypeError: Cannot destructure property 'p1' of '((intermediate value)(intermediate value)(intermediate value) && (void 0))' as it is undefined.
+call | [1, 2].x | TypeError: [1,2].x is not a function
+raw | [1, 2].x | TypeError: [1,2].x is not a function
+new | [1, 2].x | TypeError: [1,2].x is not a constructor
+spread | [1, 2].x | TypeError: [1,2].x is not iterable
+forof | [1, 2].x | TypeError: [1,2].x is not iterable
+destr | [1, 2].x | TypeError: Cannot destructure property 'p1' of '([1,2].x && (void 0))' as it is undefined.
+destr2 | [1, 2].x | TypeError: Cannot read properties of undefined (reading 'p1')
+call | "s".x | TypeError: "s".x is not a function
+raw | "s".x | TypeError: "s".x is not a function
+new | "s".x | TypeError: "s".x is not a constructor
+spread | "s".x | TypeError: "s".x is not iterable
+forof | "s".x | TypeError: "s".x is not iterable
+destr | "s".x | TypeError: Cannot destructure property 'p1' of '("s".x && (void 0))' as it is undefined.
+destr2 | "s".x | TypeError: Cannot read properties of undefined (reading 'p1')
+call | "s"[0] | TypeError: "s"[0] is not a function
+raw | "s"[0] | TypeError: "s"[0] is not a function
+new | "s"[0] | TypeError: "s"[0] is not a constructor
+destr | "s"[0] | TypeError: Cannot destructure property 'p1' of '("s"[0] && (void 0))' as it is undefined.
+call | (5).x | TypeError: 5.x is not a function
+raw | (5).x | TypeError: 5.x is not a function
+new | (5).x | TypeError: 5.x is not a constructor
+spread | (5).x | TypeError: 5.x is not iterable
+forof | (5).x | TypeError: 5.x is not iterable
+destr | (5).x | TypeError: Cannot destructure property 'p1' of '(5.x && (void 0))' as it is undefined.
+destr2 | (5).x | TypeError: Cannot read properties of undefined (reading 'p1')
+call | 5..x | TypeError: 5.x is not a function
+raw | 5..x | TypeError: 5.x is not a function
+new | 5..x | TypeError: 5.x is not a constructor
+spread | 5..x | TypeError: 5.x is not iterable
+forof | 5..x | TypeError: 5.x is not iterable
+destr | 5..x | TypeError: Cannot destructure property 'p1' of '(5.x && (void 0))' as it is undefined.
+destr2 | 5..x | TypeError: Cannot read properties of undefined (reading 'p1')
+call | (a || {}).x | TypeError: (a || {}).x is not a function
+raw | (a || {}).x | TypeError: (a || {}).x is not a function
+new | (a || {}).x | TypeError: (a || {}).x is not a constructor
+spread | (a || {}).x | TypeError: (a || {}).x is not iterable
+forof | (a || {}).x | TypeError: (a || {}).x is not iterable
+destr | (a || {}).x | TypeError: Cannot destructure property 'p1' of '((a || {}).x && (void 0))' as it is undefined.
+destr2 | (a || {}).x | TypeError: Cannot read properties of undefined (reading 'p1')
+call | (a.q || {}).x | TypeError: (a.q || {}).x is not a function
+raw | (a.q || {}).x | TypeError: (a.q || {}).x is not a function
+new | (a.q || {}).x | TypeError: (a.q || {}).x is not a constructor
+spread | (a.q || {}).x | TypeError: (a.q || {}).x is not iterable
+forof | (a.q || {}).x | TypeError: (a.q || {}).x is not iterable
+destr | (a.q || {}).x | TypeError: Cannot destructure property 'p1' of '((a.q || {}).x && (void 0))' as it is undefined.
+destr2 | (a.q || {}).x | TypeError: Cannot read properties of undefined (reading 'p1')
+call | ({}).x | TypeError: {}.x is not a function
+raw | ({}).x | TypeError: {}.x is not a function
+new | ({}).x | TypeError: {}.x is not a constructor
+spread | ({}).x | TypeError: {}.x is not iterable
+forof | ({}).x | TypeError: {}.x is not iterable
+destr | ({}).x | TypeError: Cannot destructure property 'p1' of '({}.x && (void 0))' as it is undefined.
+destr2 | ({}).x | TypeError: Cannot read properties of undefined (reading 'p1')
+call | [].x | TypeError: [].x is not a function
+raw | [].x | TypeError: [].x is not a function
+new | [].x | TypeError: [].x is not a constructor
+spread | [].x | TypeError: [].x is not iterable
+forof | [].x | TypeError: [].x is not iterable
+destr | [].x | TypeError: Cannot destructure property 'p1' of '([].x && (void 0))' as it is undefined.
+destr2 | [].x | TypeError: Cannot read properties of undefined (reading 'p1')
+call | [][0] | TypeError: [][0] is not a function
+raw | [][0] | TypeError: [][0] is not a function
+new | [][0] | TypeError: [][0] is not a constructor
+spread | [][0] | TypeError: [][0] is not iterable
+forof | [][0] | TypeError: [][0] is not iterable
+destr | [][0] | TypeError: Cannot destructure property 'p1' of '([][0] && (void 0))' as it is undefined.
+destr2 | [][0] | TypeError: Cannot read properties of undefined (reading 'p1')
+call | /x/.y | TypeError: /x/.y is not a function
+raw | /x/.y | TypeError: /x/.y is not a function
+new | /x/.y | TypeError: /x/.y is not a constructor
+spread | /x/.y | TypeError: /x/.y is not iterable
+forof | /x/.y | TypeError: /x/.y is not iterable
+destr | /x/.y | TypeError: Cannot destructure property 'p1' of '(/x/.y && (void 0))' as it is undefined.
+destr2 | /x/.y | TypeError: Cannot read properties of undefined (reading 'p1')
+call | (() => {}).x | TypeError: (intermediate value).x is not a function
+raw | (() => {}).x | TypeError: (intermediate value).x is not a function
+new | (() => {}).x | TypeError: (intermediate value).x is not a constructor
+spread | (() => {}).x | TypeError: (intermediate value).x is not iterable
+forof | (() => {}).x | TypeError: (intermediate value).x is not iterable
+destr | (() => {}).x | TypeError: Cannot destructure property 'p1' of '((intermediate value).x && (void 0))' as it is undefined.
+destr2 | (() => {}).x | TypeError: Cannot read properties of undefined (reading 'p1')
+call | (function () {}).x | TypeError: (intermediate value).x is not a function
+new | (function () {}).x | TypeError: (intermediate value).x is not a constructor
+spread | (function () {}).x | TypeError: (intermediate value).x is not iterable
+forof | (function () {}).x | TypeError: (intermediate value).x is not iterable
+destr | (function () {}).x | TypeError: Cannot destructure property 'p1' of '((intermediate value).x && (void 0))' as it is undefined.
+destr2 | (function () {}).x | TypeError: Cannot read properties of undefined (reading 'p1')
+call | (a = {}).x | TypeError: a.x is not a function
+raw | (a = {}).x | TypeError: a.x is not a function
+new | (a = {}).x | TypeError: a.x is not a constructor
+spread | (a = {}).x | TypeError: a.x is not iterable
+forof | (a = {}).x | TypeError: a.x is not iterable
+destr | (a = {}).x | TypeError: Cannot destructure property 'p1' of '(a.x && (void 0))' as it is undefined.
+destr2 | (a = {}).x | TypeError: Cannot read properties of undefined (reading 'p1')
+call | `x`.y | TypeError: "x".y is not a function
+raw | `x`.y | TypeError: "x".y is not a function
+new | `x`.y | TypeError: "x".y is not a constructor
+spread | `x`.y | TypeError: "x".y is not iterable
+forof | `x`.y | TypeError: "x".y is not iterable
+destr | `x`.y | TypeError: Cannot destructure property 'p1' of '("x".y && (void 0))' as it is undefined.
+destr2 | `x`.y | TypeError: Cannot read properties of undefined (reading 'p1')
+call | a.b[c.d].e | TypeError: Cannot read properties of null (reading '1')
+raw | a.b[c.d].e | TypeError: Cannot read properties of null (reading '1')
+new | a.b[c.d].e | TypeError: Cannot read properties of null (reading '1')
+spread | a.b[c.d].e | TypeError: Cannot read properties of null (reading '1')
+forof | a.b[c.d].e | TypeError: Cannot read properties of null (reading '1')
+destr | a.b[c.d].e | TypeError: Cannot read properties of null (reading '1')
+destr2 | a.b[c.d].e | TypeError: Cannot read properties of null (reading '1')
+call | a[`k`] | TypeError: a.k is not a function
+raw | a[`k`] | TypeError: a.k is not a function
+new | a[`k`] | TypeError: a.k is not a constructor
+spread | a[`k`] | TypeError: a.k is not iterable
+forof | a[`k`] | TypeError: a.k is not iterable
+destr | a[`k`] | TypeError: Cannot destructure property 'p1' of '(a.k && (void 0))' as it is undefined.
+destr2 | a[`k`] | TypeError: Cannot read properties of undefined (reading 'p1')
+call | a[1n] | TypeError: a[(intermediate value)] is not a function
+raw | a[1n] | TypeError: a[(intermediate value)] is not a function
+new | a[1n] | TypeError: a[(intermediate value)] is not a constructor
+spread | a[1n] | TypeError: a[(intermediate value)] is not iterable
+forof | a[1n] | TypeError: a[(intermediate value)] is not iterable
+destr | a[1n] | TypeError: Cannot destructure property 'p1' of '(a[(intermediate value)] && (void 0))' as it is undefined.
+destr2 | a[1n] | TypeError: Cannot read properties of undefined (reading 'p1')
+call | a[true] | TypeError: a[true] is not a function
+raw | a[true] | TypeError: a[true] is not a function
+new | a[true] | TypeError: a[true] is not a constructor
+spread | a[true] | TypeError: a[true] is not iterable
+forof | a[true] | TypeError: a[true] is not iterable
+destr | a[true] | TypeError: Cannot destructure property 'p1' of '(a[true] && (void 0))' as it is undefined.
+destr2 | a[true] | TypeError: Cannot read properties of undefined (reading 'p1')
+call | a[null] | TypeError: a[null] is not a function
+raw | a[null] | TypeError: a[null] is not a function
+new | a[null] | TypeError: a[null] is not a constructor
+spread | a[null] | TypeError: a[null] is not iterable
+forof | a[null] | TypeError: a[null] is not iterable
+destr | a[null] | TypeError: Cannot destructure property 'p1' of '(a[null] && (void 0))' as it is undefined.
+destr2 | a[null] | TypeError: Cannot read properties of undefined (reading 'p1')
+call | a[undefined] | TypeError: a[undefined] is not a function
+raw | a[undefined] | TypeError: a[undefined] is not a function
+new | a[undefined] | TypeError: a[undefined] is not a constructor
+spread | a[undefined] | TypeError: a[undefined] is not iterable
+forof | a[undefined] | TypeError: a[undefined] is not iterable
+destr | a[undefined] | TypeError: Cannot destructure property 'p1' of '(a[undefined] && (void 0))' as it is undefined.
+destr2 | a[undefined] | TypeError: Cannot read properties of undefined (reading 'p1')
+call | a[""] | TypeError: a. is not a function
+raw | a[""] | TypeError: a. is not a function
+new | a[""] | TypeError: a. is not a constructor
+spread | a[""] | TypeError: a. is not iterable
+forof | a[""] | TypeError: a. is not iterable
+destr | a[""] | TypeError: Cannot destructure property 'p1' of '(a. && (void 0))' as it is undefined.
+destr2 | a[""] | TypeError: Cannot read properties of undefined (reading 'p1')
+call | a["0"] | TypeError: a.0 is not a function
+raw | a["0"] | TypeError: a.0 is not a function
+new | a["0"] | TypeError: a.0 is not a constructor
+spread | a["0"] | TypeError: a.0 is not iterable
+forof | a["0"] | TypeError: a.0 is not iterable
+destr | a["0"] | TypeError: Cannot destructure property 'p1' of '(a.0 && (void 0))' as it is undefined.
+destr2 | a["0"] | TypeError: Cannot read properties of undefined (reading 'p1')
+call | a["1x"] | TypeError: a.1x is not a function
+raw | a["1x"] | TypeError: a.1x is not a function
+new | a["1x"] | TypeError: a.1x is not a constructor
+spread | a["1x"] | TypeError: a.1x is not iterable
+forof | a["1x"] | TypeError: a.1x is not iterable
+destr | a["1x"] | TypeError: Cannot destructure property 'p1' of '(a.1x && (void 0))' as it is undefined.
+destr2 | a["1x"] | TypeError: Cannot read properties of undefined (reading 'p1')
+call | a["été"] | TypeError: a.été is not a function
+raw | a["été"] | TypeError: a.été is not a function
+new | a["été"] | TypeError: a.été is not a constructor
+spread | a["été"] | TypeError: a.été is not iterable
+forof | a["été"] | TypeError: a.été is not iterable
+destr | a["été"] | TypeError: Cannot destructure property 'p1' of '(a.été && (void 0))' as it is undefined.
+destr2 | a["été"] | TypeError: Cannot read properties of undefined (reading 'p1')
+call | été | TypeError: été is not a function
+raw | été | TypeError: été is not a function
+new | été | TypeError: été is not a constructor
+spread | été | TypeError: été is not iterable
+forof | été | TypeError: été is not iterable
+destr | été | TypeError: Cannot destructure property 'p1' of '(été && (void 0))' as it is null.
+destr2 | été | TypeError: Cannot read properties of null (reading 'p1')
+call | $x_1 | TypeError: $x_1 is not a function
+raw | $x_1 | TypeError: $x_1 is not a function
+new | $x_1 | TypeError: $x_1 is not a constructor
+spread | $x_1 | TypeError: $x_1 is not iterable
+forof | $x_1 | TypeError: $x_1 is not iterable
+destr | $x_1 | TypeError: Cannot destructure property 'p1' of '($x_1 && (void 0))' as it is null.
+destr2 | $x_1 | TypeError: Cannot read properties of null (reading 'p1')
+call | JSON.parse("1") | TypeError: JSON.parse(...) is not a function
+raw | JSON.parse("1") | TypeError: JSON.parse(...) is not a function
+new | JSON.parse("1") | TypeError: JSON.parse(...) is not a constructor
+spread | JSON.parse("1") | TypeError: JSON.parse is not a function or its return value is not iterable
+forof | JSON.parse("1") | TypeError: JSON.parse is not a function or its return value is not iterable
+destr | JSON.parse("1") | TypeError: Cannot destructure property 'p1' of '(JSON.parse(...) && (void 0))' as it is undefined.
+new | eval("1") | TypeError: eval(...) is not a constructor
+spread | eval("1") | TypeError: eval is not a function or its return value is not iterable
+forof | eval("1") | TypeError: eval is not a function or its return value is not iterable
+destr | eval("1") | TypeError: Cannot destructure property 'p1' of '(eval(...) && (void 0))' as it is undefined.
+call | (f(), a) | TypeError: (f(...) , a) is not a function
+raw | (f(), a) | TypeError: (f(...) , a) is not a function
+new | (f(), a) | TypeError: (f(...) , a) is not a constructor
+spread | (f(), a) | TypeError: (f , a) is not iterable
+destr | (f(), a) | TypeError: Cannot destructure property 'p1' of '((f(...) , a) && (void 0))' as it is undefined.
+call | Object.assign({}, a).zz | TypeError: Object.assign(...).zz is not a function
+raw | Object.assign({}, a).zz | TypeError: Object.assign(...).zz is not a function
+new | Object.assign({}, a).zz | TypeError: Object.assign(...).zz is not a constructor
+spread | Object.assign({}, a).zz | TypeError: Object.assign.zz is not iterable
+forof | Object.assign({}, a).zz | TypeError: Object.assign.zz is not iterable
+destr | Object.assign({}, a).zz | TypeError: Cannot destructure property 'p1' of '(Object.assign(...).zz && (void 0))' as it is undefined.
+destr2 | Object.assign({}, a).zz | TypeError: Cannot read properties of undefined (reading 'p1')
+call | a.f(a.b).c | TypeError: Cannot read properties of null (reading 'c')
+raw | a.f(a.b).c | TypeError: Cannot read properties of null (reading 'c')
+new | a.f(a.b).c | TypeError: Cannot read properties of null (reading 'c')
+spread | a.f(a.b).c | TypeError: Cannot read properties of null (reading 'c')
+forof | a.f(a.b).c | TypeError: Cannot read properties of null (reading 'c')
+destr | a.f(a.b).c | TypeError: Cannot read properties of null (reading 'c')
+destr2 | a.f(a.b).c | TypeError: Cannot read properties of null (reading 'c')
+call | a.f(() => {}).c | TypeError: Cannot read properties of null (reading 'c')
+raw | a.f(() => {}).c | TypeError: Cannot read properties of null (reading 'c')
+new | a.f(() => {}).c | TypeError: Cannot read properties of null (reading 'c')
+spread | a.f(() => {}).c | TypeError: Cannot read properties of null (reading 'c')
+forof | a.f(() => {}).c | TypeError: Cannot read properties of null (reading 'c')
+destr | a.f(() => {}).c | TypeError: Cannot read properties of null (reading 'c')
+destr2 | a.f(() => {}).c | TypeError: Cannot read properties of null (reading 'c')
+call | (a * b % 2) | TypeError: ((a * b) % 2) is not a function
+raw | (a * b % 2) | TypeError: ((a * b) % 2) is not a function
+new | (a * b % 2) | TypeError: ((a * b) % 2) is not a constructor
+spread | (a * b % 2) | TypeError: ((a * b) % 2) is not iterable
+forof | (a * b % 2) | TypeError: ((a * b) % 2) is not iterable
+call | (a ** 2) | TypeError: (a ** 2) is not a function
+raw | (a ** 2) | TypeError: (a ** 2) is not a function
+new | (a ** 2) | TypeError: (a ** 2) is not a constructor
+spread | (a ** 2) | TypeError: (a ** 2) is not iterable
+forof | (a ** 2) | TypeError: (a ** 2) is not iterable
+call | (a >>> 1) | TypeError: (a >>> 1) is not a function
+raw | (a >>> 1) | TypeError: (a >>> 1) is not a function
+new | (a >>> 1) | TypeError: (a >>> 1) is not a constructor
+spread | (a >>> 1) | TypeError: (a >>> 1) is not iterable
+forof | (a >>> 1) | TypeError: (a >>> 1) is not iterable
+call | (a != b) | TypeError: (!(a == b)) is not a function
+raw | (a != b) | TypeError: (!(a == b)) is not a function
+new | (a != b) | TypeError: (!(a == b)) is not a constructor
+spread | (a != b) | TypeError: (!(a == b)) is not iterable
+forof | (a != b) | TypeError: (!(a == b)) is not iterable
+destr | (a != b) | TypeError: Cannot destructure property 'p1' of '((!(a == b)) && (void 0))' as it is undefined.
+call | (a !== b) | TypeError: (!(a === b)) is not a function
+raw | (a !== b) | TypeError: (!(a === b)) is not a function
+new | (a !== b) | TypeError: (!(a === b)) is not a constructor
+spread | (a !== b) | TypeError: (!(a === b)) is not iterable
+forof | (a !== b) | TypeError: (!(a === b)) is not iterable
+destr | (a !== b) | TypeError: Cannot destructure property 'p1' of '((!(a === b)) && (void 0))' as it is undefined.
+call | (a >= b) | TypeError: (a >= b) is not a function
+raw | (a >= b) | TypeError: (a >= b) is not a function
+new | (a >= b) | TypeError: (a >= b) is not a constructor
+spread | (a >= b) | TypeError: (a >= b) is not iterable
+forof | (a >= b) | TypeError: (a >= b) is not iterable
+call | [a.b] | TypeError: [a.b] is not a function
+raw | [a.b] | TypeError: [a.b] is not a function
+new | [a.b] | TypeError: [a.b] is not a constructor
+destr | [a.b] | TypeError: Cannot destructure property 'p1' of '([a.b] && (void 0))' as it is undefined.
+call | [[1]] | TypeError: [[1]] is not a function
+raw | [[1]] | TypeError: [[1]] is not a function
+new | [[1]] | TypeError: [[1]] is not a constructor
+destr | [[1]] | TypeError: Cannot destructure property 'p1' of '([[1]] && (void 0))' as it is undefined.
+call | [{ a: 1 }] | TypeError: [{(intermediate value)}] is not a function
+raw | [{ a: 1 }] | TypeError: [{(intermediate value)}] is not a function
+new | [{ a: 1 }] | TypeError: [{(intermediate value)}] is not a constructor
+destr | [{ a: 1 }] | TypeError: Cannot destructure property 'p1' of '([{(intermediate value)}] && (void 0))' as it is undefined.
+call | ({ a: [1] }) | TypeError: {(intermediate value)} is not a function
+raw | ({ a: [1] }) | TypeError: {(intermediate value)} is not a function
+new | ({ a: [1] }) | TypeError: {(intermediate value)} is not a constructor
+spread | ({ a: [1] }) | TypeError: {(intermediate value)} is not iterable
+forof | ({ a: [1] }) | TypeError: {(intermediate value)} is not iterable
+destr | ({ a: [1] }) | TypeError: Cannot destructure property 'p1' of '({(intermediate value)} && (void 0))' as it is undefined.
+call | ({ a: { b: 1 } }) | TypeError: {(intermediate value)} is not a function
+raw | ({ a: { b: 1 } }) | TypeError: {(intermediate value)} is not a function
+new | ({ a: { b: 1 } }) | TypeError: {(intermediate value)} is not a constructor
+spread | ({ a: { b: 1 } }) | TypeError: {(intermediate value)} is not iterable
+forof | ({ a: { b: 1 } }) | TypeError: {(intermediate value)} is not iterable
+destr | ({ a: { b: 1 } }) | TypeError: Cannot destructure property 'p1' of '({(intermediate value)} && (void 0))' as it is undefined.
+call | -a.b | TypeError: (-a.b) is not a function
+raw | -a.b | TypeError: (-a.b) is not a function
+new | -a.b | TypeError: (-a.b) is not a constructor
+spread | -a.b | TypeError: (-a.b) is not iterable
+forof | -a.b | TypeError: (-a.b) is not iterable
+call | await_ | TypeError: await_ is not a function
+raw | await_ | TypeError: await_ is not a function
+new | await_ | TypeError: await_ is not a constructor
+spread | await_ | TypeError: await_ is not iterable
+forof | await_ | TypeError: await_ is not iterable
+destr | await_ | TypeError: Cannot destructure property 'p1' of '(await_ && (void 0))' as it is null.
+destr2 | await_ | TypeError: Cannot read properties of null (reading 'p1')
+call | a.class | TypeError: a.class is not a function
+raw | a.class | TypeError: a.class is not a function
+new | a.class | TypeError: a.class is not a constructor
+spread | a.class | TypeError: a.class is not iterable
+forof | a.class | TypeError: a.class is not iterable
+destr | a.class | TypeError: Cannot destructure property 'p1' of '(a.class && (void 0))' as it is undefined.
+destr2 | a.class | TypeError: Cannot read properties of undefined (reading 'p1')
+call | a.default | TypeError: a.default is not a function
+raw | a.default | TypeError: a.default is not a function
+new | a.default | TypeError: a.default is not a constructor
+spread | a.default | TypeError: a.default is not iterable
+forof | a.default | TypeError: a.default is not iterable
+destr | a.default | TypeError: Cannot destructure property 'p1' of '(a.default && (void 0))' as it is undefined.
+destr2 | a.default | TypeError: Cannot read properties of undefined (reading 'p1')
+call | a.b.constructor.zz | TypeError: Cannot read properties of null (reading 'constructor')
+raw | a.b.constructor.zz | TypeError: Cannot read properties of null (reading 'constructor')
+new | a.b.constructor.zz | TypeError: Cannot read properties of null (reading 'constructor')
+spread | a.b.constructor.zz | TypeError: Cannot read properties of null (reading 'constructor')
+forof | a.b.constructor.zz | TypeError: Cannot read properties of null (reading 'constructor')
+destr | a.b.constructor.zz | TypeError: Cannot read properties of null (reading 'constructor')
+destr2 | a.b.constructor.zz | TypeError: Cannot read properties of null (reading 'constructor')
+call | (a, b).c | TypeError: Cannot read properties of null (reading 'c')
+raw | (a, b).c | TypeError: Cannot read properties of null (reading 'c')
+new | (a, b).c | TypeError: Cannot read properties of null (reading 'c')
+spread | (a, b).c | TypeError: Cannot read properties of null (reading 'c')
+forof | (a, b).c | TypeError: Cannot read properties of null (reading 'c')
+destr | (a, b).c | TypeError: Cannot read properties of null (reading 'c')
+destr2 | (a, b).c | TypeError: Cannot read properties of null (reading 'c')
+call | (!a.b) | TypeError: (!a.b) is not a function
+raw | (!a.b) | TypeError: (!a.b) is not a function
+new | (!a.b) | TypeError: (!a.b) is not a constructor
+spread | (!a.b) | TypeError: (!a.b) is not iterable
+destr | (!a.b) | TypeError: Cannot destructure property 'p1' of '((!a.b) && (void 0))' as it is undefined.
+call | (!!a) | TypeError: (!(!a)) is not a function
+raw | (!!a) | TypeError: (!(!a)) is not a function
+new | (!!a) | TypeError: (!(!a)) is not a constructor
+spread | (!!a) | TypeError: (!(!a)) is not iterable
+forof | (!!a) | TypeError: (!(!a)) is not iterable
+destr | (!!a) | TypeError: Cannot destructure property 'p1' of '((!(!a)) && (void 0))' as it is undefined.
+call | (typeof a.b) | TypeError: (typeof a.b) is not a function
+raw | (typeof a.b) | TypeError: (typeof a.b) is not a function
+new | (typeof a.b) | TypeError: (typeof a.b) is not a constructor
+destr | (typeof a.b) | TypeError: Cannot destructure property 'p1' of '((typeof a.b) && (void 0))' as it is undefined.
+call | (a.b == null) | TypeError: (a.b == null) is not a function
+raw | (a.b == null) | TypeError: (a.b == null) is not a function
+new | (a.b == null) | TypeError: (a.b == null) is not a constructor
+spread | (a.b == null) | TypeError: (a.b == null) is not iterable
+forof | (a.b == null) | TypeError: (a.b == null) is not iterable
+destr | (a.b == null) | TypeError: Cannot destructure property 'p1' of '((a.b == null) && (void 0))' as it is undefined.
+call | arguments | TypeError: arguments is not a function
+raw | arguments | TypeError: arguments is not a function
+new | arguments | TypeError: arguments is not a constructor
+destr | arguments | TypeError: Cannot destructure property 'p1' of '(arguments && (void 0))' as it is undefined.
+call | arguments[0] | TypeError: arguments[0] is not a function
+raw | arguments[0] | TypeError: arguments[0] is not a function
+new | arguments[0] | TypeError: arguments[0] is not a constructor
+spread | arguments[0] | TypeError: arguments[0] is not iterable
+forof | arguments[0] | TypeError: arguments[0] is not iterable
+destr | arguments[0] | TypeError: Cannot destructure property 'p1' of '(arguments[0] && (void 0))' as it is undefined.
+call | arguments.length | TypeError: arguments.length is not a function
+raw | arguments.length | TypeError: arguments.length is not a function
+new | arguments.length | TypeError: arguments.length is not a constructor
+spread | arguments.length | TypeError: arguments.length is not iterable
+forof | arguments.length | TypeError: arguments.length is not iterable
+destr | arguments.length | TypeError: Cannot destructure property 'p1' of '(arguments.length && (void 0))' as it is undefined.

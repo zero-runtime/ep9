@@ -639,7 +639,7 @@ pub fn initialize_with_zone<'s>(
         } else {
             match resolve::insert_unicode_extension(&r.data_locale, &kept) {
                 Ok(l) => l,
-                Err(e) => return Err(cx.throw_range_error(&e.message(&r.data_locale))),
+                Err(e) => return Err(cx.throw_range_error(&e.message())),
             }
         };
     }
@@ -1099,23 +1099,67 @@ pub fn format_ms(r: &Resolved, ms: i64) -> Option<Vec<(&'static str, String)>> {
 /// The pieces (field letter and count, text) of the formatted time value `ms` of `r`: the
 /// ICU4X output cut by its pattern, after `pattern::adjust`.
 fn format_pieces(r: &Resolved, ms: i64) -> Option<Vec<pattern::Piece>> {
-    format_pieces_at(r, &zoned(&r.time_zone, ms))
+    format_pieces_at(r, &zoned(&r.time_zone, ms), false)
+}
+
+/// The text behind the last field of the date alone in the ICU4X format of `r`: "日" in Japanese.
+fn date_end(r: &Resolved, input: &ZonedDateTime<Iso, TimeZoneInfo<AtTime>>) -> String {
+    let mut date = r.clone();
+    date.styles.time_style = None;
+    // The day period, the hour and all behind it in the table.
+    if let Some(time) = date.components.0.get_mut(c::DAY_PERIOD..) {
+        time.fill(0);
+    }
+    let Some(f) = formatter_for(&date) else {
+        return String::new();
+    };
+    let formatted = f.format(input);
+    let pieces = pattern::pieces(&formatted.to_string(), &formatted.pattern().to_string());
+    let end = pieces.last().filter(|p| p.is_literal());
+    end.map(|p| p.text.clone()).unwrap_or_default()
 }
 
 /// The pieces of the formatted ICU4X input `input` of `r` (the [`format_pieces`] steps).
+/// `is_in_range`: it is one end of a range.
 fn format_pieces_at(
     r: &Resolved,
     input: &ZonedDateTime<Iso, TimeZoneInfo<AtTime>>,
+    is_in_range: bool,
 ) -> Option<Vec<pattern::Piece>> {
-    let f = formatter_for(r)?;
+    let long = pattern::with_long_month(r);
+    let f = formatter_for(long.as_ref().unwrap_or(r))?;
     let formatted = f.format(input);
     let p = formatted.pattern().to_string();
-    let pieces = pattern::pieces(&formatted.to_string(), &p);
+    let mut pieces = pattern::pieces(&formatted.to_string(), &p);
+    if long.is_some() && r.components.0[c::HOUR] != 0 {
+        let medium = formatter_for(r)?;
+        let formatted = medium.format(input);
+        let short = pattern::pieces(&formatted.to_string(), &formatted.pattern().to_string());
+        let ends = [long.as_ref().unwrap_or(r), r].map(|r| date_end(r, input));
+        pattern::take_joining_text(&mut pieces, &short, (&ends[0], &ends[1]));
+    }
+    let digits = match r.styles.date_style {
+        Some(length @ (2 | 3)) if r.calendar == "gregory" => crate::cldr::date_style_of_digits(
+            &tag::remove_unicode_extension(&r.locale),
+            length == 2,
+        ),
+        _ => None,
+    };
+    // (the locales with no interval formats have those of the root, and so has its date)
+    let is_root_range = |want: &&str| is_in_range && p == "y-MM-dd" && !want.starts_with('y');
+    let digits = digits.filter(|want| !is_root_range(want));
+    let has_digits = digits.is_some_and(|want| {
+        let year = input.date.year().extended_year();
+        let end = || date_end(r, input);
+        pattern::with_date_pattern(&mut pieces, want, year, &r.numbering_system, end)
+    });
     // A date style writes the year with the width of the locale pattern ("M/d/yy" in en
     // short); ICU4X writes the full year for a year far from the present: read the width at
     // the reference date.
-    let two_digit_year =
-        r.styles.date_style.is_some() && pattern::field_count(&p, 'y').is_some_and(|n| n != 2) && {
+    let two_digit_year = !has_digits
+        && r.styles.date_style.is_some()
+        && pattern::field_count(&p, 'y').is_some_and(|n| n != 2)
+        && {
             let reference = f.format(&zoned(&r.time_zone, REFERENCE_MS));
             pattern::field_count(&reference.pattern().to_string(), 'y') == Some(2)
         };
@@ -1123,6 +1167,7 @@ fn format_pieces_at(
         hour: input.time.hour.number(),
         minute: input.time.minute.number(),
         second: input.time.second.number(),
+        is_in_range,
     };
     Some(pattern::adjust(r, input, &clock, two_digit_year, pieces))
 }
@@ -1484,7 +1529,7 @@ fn format_temporal<'s>(
         }
         None => plain_input(cx, v)?,
     };
-    match format_pieces_at(&t, &input) {
+    match format_pieces_at(&t, &input, false) {
         Some(pieces) => Ok(pattern::parts(&pieces)),
         None => Err(cx.throw_type_error("Intl.DateTimeFormat: no date-time data")),
     }

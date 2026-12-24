@@ -6,13 +6,16 @@ use ep9_vm::{Args, Cx, IntrinsicId, JsObject, JsResult, Local, ObjectClass, RegE
 use super::exec::{self, flag, is_regexp_object, slot};
 use super::fast;
 
-/// The this value as an Object, else a TypeError naming `what` (V8's text).
+/// The this value as an Object, else a TypeError naming the method `what` (V8's text).
 fn this_object<'s>(cx: &mut Cx<'s>, this: Local<'s>, what: &str) -> JsResult<Local<'s, JsObject>> {
     match this.as_object() {
         Some(o) => Ok(o),
         None => {
-            let shown = cx.display(this);
-            let msg = format!("{what} called on non-object {shown}");
+            let shown = cx.shown(this);
+            let msg = match what.ends_with(" getter") {
+                true => format!("{what} called on non-object {shown}"),
+                false => format!("Method {what} called on incompatible receiver {shown}"),
+            };
             Err(cx.throw_type_error(&msg))
         }
     }
@@ -41,8 +44,9 @@ pub(super) fn exec<'s>(
     let r = match this.as_object() {
         Some(o) if is_regexp_object(cx, o) => o,
         _ => {
-            let shown = cx.display(this);
-            let msg = format!("RegExp.prototype.exec called on incompatible receiver {shown}");
+            let shown = cx.shown(this);
+            let msg =
+                format!("Method RegExp.prototype.exec called on incompatible receiver {shown}");
             return Err(cx.throw_type_error(&msg));
         }
     };
@@ -148,7 +152,7 @@ fn has_flag<'s>(cx: &mut Cx<'s>, this: Local<'s>, bit: u8, name: &str) -> JsResu
     // getters on every @@replace, @@match and @@split.)
     // 1. If R is not an Object, throw a TypeError exception.
     let Some(r) = this.as_object() else {
-        let shown = cx.display(this);
+        let shown = cx.shown(this);
         let msg = format!("RegExp.prototype.{name} getter called on non-object {shown}");
         return Err(cx.throw_type_error(&msg));
     };
@@ -160,8 +164,7 @@ fn has_flag<'s>(cx: &mut Cx<'s>, this: Local<'s>, bit: u8, name: &str) -> JsResu
             return Ok(Local::undefined());
         }
         //    b. Otherwise, throw a TypeError exception.
-        let shown = cx.display(this);
-        let msg = format!("RegExp.prototype.{name} getter called on incompatible receiver {shown}");
+        let msg = format!("RegExp.prototype.{name} getter called on non-RegExp object");
         return Err(cx.throw_type_error(&msg));
     }
     // 3. Let flags be R.[[OriginalFlags]].
@@ -387,9 +390,8 @@ pub(super) fn source<'s>(
             return Ok(cx.new_string("(?:)")?.value());
         }
         //    b. Otherwise, throw a TypeError exception.
-        let shown = cx.display(this);
-        let msg = format!("RegExp.prototype.source getter called on incompatible receiver {shown}");
-        return Err(cx.throw_type_error(&msg));
+        let msg = "RegExp.prototype.source getter called on non-RegExp object";
+        return Err(cx.throw_type_error(msg));
     }
     // 4. Assert: R has an [[OriginalFlags]] internal slot.
     // 5. Let src be R.[[OriginalSource]].

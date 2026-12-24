@@ -218,6 +218,12 @@ pub const MODULE: BuiltinModule = BuiltinModule {
     props: PROPS,
 };
 
+/// The RangeError of a view that starts after the end of its buffer.
+fn outside(cx: &mut Cx<'_>, offset: u64) -> ep9_vm::Throw {
+    let message = format!("Start offset {offset} is outside the bounds of the buffer");
+    cx.throw_range_error(&message)
+}
+
 /// The RangeError text of a byte offset or a byte index that is no index.
 const OFFSET: &str = "Offset is outside the bounds of the DataView";
 
@@ -227,7 +233,7 @@ fn this_data_view<'s>(cx: &mut Cx<'s>, this: Local<'s>, what: &str) -> JsResult<
     if cx.is_data_view(this) {
         Ok(this)
     } else {
-        Err(incompatible(cx, what))
+        Err(incompatible(cx, what, this))
     }
 }
 
@@ -260,7 +266,7 @@ fn data_view_ctor<'s>(
     let offset = to_index(
         cx,
         byte_offset,
-        "Start offset is outside the bounds of the buffer",
+        "Start offset {} is outside the bounds of the buffer",
     )?;
     // 4. If IsDetachedBuffer(buffer) is true, throw a TypeError exception.
     if cx.is_detached_buffer(buffer) {
@@ -272,7 +278,7 @@ fn data_view_ctor<'s>(
     let buffer_len = cx.array_buffer_byte_length(buffer)?;
     // 6. If offset > bufferByteLength, throw a RangeError exception.
     if offset > buffer_len {
-        return Err(cx.throw_range_error("Start offset is outside the bounds of the buffer"));
+        return Err(outside(cx, offset));
     }
     // 7-8. If byteLength is undefined: a fixed-length buffer gives bufferByteLength - offset,
     //      a resizable or growable one an auto view (`None`: `new_data_view` makes either).
@@ -281,9 +287,9 @@ fn data_view_ctor<'s>(
     let view_len = if byte_length.is_undefined() {
         None
     } else {
-        let n = to_index(cx, byte_length, "Invalid DataView length")?;
+        let n = to_index(cx, byte_length, "Invalid DataView length {}")?;
         if offset.checked_add(n).is_none_or(|end| end > buffer_len) {
-            return Err(cx.throw_range_error("Invalid DataView length"));
+            return Err(cx.throw_range_error(&format!("Invalid DataView length {n}")));
         }
         Some(n)
     };
@@ -300,12 +306,14 @@ fn data_view_ctor<'s>(
     let buffer_len = cx.array_buffer_byte_length(buffer)?;
     // 13. If offset > bufferByteLength, throw a RangeError exception.
     if offset > buffer_len {
-        return Err(cx.throw_range_error("Start offset is outside the bounds of the buffer"));
+        return Err(outside(cx, offset));
     }
     // 14. If byteLength is not undefined, then: if offset + viewByteLength > bufferByteLength,
     //     throw a RangeError exception.
-    if view_len.is_some_and(|n| offset + n > buffer_len) {
-        return Err(cx.throw_range_error("Invalid DataView length"));
+    if let Some(n) = view_len
+        && offset + n > buffer_len
+    {
+        return Err(cx.throw_range_error(&format!("Invalid DataView length {n}")));
     }
     // 15-19. The slots: [[ViewedArrayBuffer]], [[ByteLength]] (for byteLength undefined on a
     //        fixed-length buffer: bufferByteLength - offset), [[ByteOffset]]. Return O.
@@ -382,7 +390,7 @@ fn get_view_value<'s>(
 ) -> JsResult<Local<'s>> {
     // 1-2. Perform ? RequireInternalSlot(view, [[DataView]]).
     if !cx.is_data_view(this) {
-        return Err(incompatible(cx, &method_name(t, false)));
+        return Err(incompatible(cx, &method_name(t, false), this));
     }
     // 3. Let getIndex be ? ToIndex(requestIndex).
     let index = to_index(cx, args.get(0), OFFSET)?;
@@ -404,7 +412,7 @@ fn set_view_value<'s>(
 ) -> JsResult<Local<'s>> {
     // 1-2. Perform ? RequireInternalSlot(view, [[DataView]]).
     if !cx.is_data_view(this) {
-        return Err(incompatible(cx, &method_name(t, true)));
+        return Err(incompatible(cx, &method_name(t, true), this));
     }
     // 3. Let getIndex be ? ToIndex(requestIndex).
     let index = to_index(cx, args.get(0), OFFSET)?;

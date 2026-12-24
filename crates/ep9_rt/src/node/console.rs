@@ -2,8 +2,9 @@
 //! `error`, `warn` to stderr; `dir` and `assert`. The text is node's `util.format`
 //! (`format_with`, node's `formatWithOptionsInternal`; `util.format` and
 //! `util.formatWithOptions` call it too) on `inspect.rs`. node's console passes the options
-//! `{}` (no colors: ep9_rt's stdout is not a TTY), the same as none. Each write is sync. Not
-//! here yet: `table`, `time`, `count`, `group`, `trace` and the `Console` class.
+//! `{}` (no colors: ep9_rt's stdout is not a TTY), the same as none. Each write is sync.
+//! `table`, `time`, `count`, `group` and `trace` are in `console_state.rs`. Not here yet: the
+//! `Console` class.
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -12,23 +13,24 @@
     clippy::unreachable
 )]
 
-use ep9_vm::{Args, Cx, HostFn, JsObject, JsResult, Local};
+use ep9_vm::{Args, Cx, HostFn, JsObject, JsResult, Local, PropertyDescriptor};
 
 use super::inspect::{self, Options, bigint_text, has_builtin_to_string, number_text};
-use super::{object_of, shared};
+use super::{console_state, object_of, shared};
 
 /// The closure data of a method: 1 for stdout, 2 for stderr.
-const STDOUT: i32 = 1;
-const STDERR: i32 = 2;
+pub(super) const STDOUT: i32 = 1;
+pub(super) const STDERR: i32 = 2;
 
 pub(crate) fn make<'s>(cx: &mut Cx<'s>, _k: Local<'s, JsObject>) -> JsResult<Local<'s, JsObject>> {
     let c = cx.new_object();
-    let table: [(&str, i32); 5] = [
+    let table: [(&str, i32); 6] = [
         ("log", STDOUT),
         ("info", STDOUT),
         ("debug", STDOUT),
         ("error", STDERR),
         ("warn", STDERR),
+        ("dirxml", STDOUT),
     ];
     for (name, fd) in table {
         let f = cx.new_builtin_closure(log, name, 0, Local::int32(fd));
@@ -40,13 +42,30 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, _k: Local<'s, JsObject>) -> JsResult<Loc
         let f = cx.get(extra, name)?;
         cx.create_data_property_or_throw(c, name, f)?;
     }
+    let state = object_of(cx, &console_state::METHODS, Local::undefined())?;
+    for (name, _, _) in console_state::METHODS {
+        let f = cx.get(state, name)?;
+        cx.create_data_property_or_throw(c, name, f)?;
+    }
+    let tag = inspect::sym_well_known(cx, "toStringTag")?;
+    let name = cx.new_string("console")?;
+    cx.define_property_or_throw(
+        c,
+        tag,
+        PropertyDescriptor::data(name.into(), false, false, true),
+    )?;
     Ok(c)
 }
 
-/// Writes `text` and a newline to the stream `fd`.
-fn write_line(cx: &mut Cx<'_>, fd: i32, mut text: String) -> JsResult<()> {
-    text.push('\n');
+/// Writes `text` and a newline to the stream `fd`; in a group, with its spaces before each line.
+pub(super) fn write_line(cx: &mut Cx<'_>, fd: i32, mut text: String) -> JsResult<()> {
     let rt = shared(cx)?;
+    let indent = rt.console.indent.get();
+    if indent != 0 {
+        let spaces = " ".repeat(indent);
+        text = format!("{spaces}{}", text.replace('\n', &format!("\n{spaces}")));
+    }
+    text.push('\n');
     if fd == STDERR {
         rt.out.print_err(text.as_bytes());
     } else {

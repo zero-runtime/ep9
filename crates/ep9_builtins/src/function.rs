@@ -62,14 +62,6 @@ pub const MODULE: BuiltinModule = BuiltinModule {
     props: PROPS,
 };
 
-/// The TypeError of a `Function.prototype` method called on a value that is not callable.
-fn not_callable<'s>(cx: &mut Cx<'s>, method: &str, this: Local<'s>) -> ep9_vm::Throw {
-    let what = cx.type_of(this);
-    let msg =
-        format!("Function.prototype.{method} called on a value that is not a function ({what})");
-    cx.throw_type_error(&msg)
-}
-
 /// Template 6. Function.prototype.call ( thisArg, ...args ) (§20.2.3.3).
 fn call<'s>(
     cx: &mut Cx<'s>,
@@ -81,7 +73,7 @@ fn call<'s>(
     let func = this;
     // 2. If IsCallable(func) is false, throw a TypeError exception.
     if !func.is_callable() {
-        return Err(not_callable(cx, "call", func));
+        return Err(cx.throw_type_error("Function.prototype.call.call is not a function"));
     }
     // 3. Perform PrepareForTailCall() (H20-Q3: `tail_call_args` returns a marker, and the VM
     //    makes the call after this host frame is gone).
@@ -103,7 +95,7 @@ fn apply<'s>(
     let func = this;
     // 2. If IsCallable(func) is false, throw a TypeError exception.
     if !func.is_callable() {
-        return Err(not_callable(cx, "apply", func));
+        return Err(crate::messages::not_applicable(cx, func));
     }
     // 3. If argArray is either undefined or null, return ? Call(func, thisArg).
     // 4. Let argList be ? CreateListFromArrayLike(argArray). It is built on the VM stack
@@ -201,10 +193,9 @@ fn to_string<'s>(
     let func = this;
     // 5. Throw a TypeError exception (moved up: a non-callable reaches no other step).
     let Some(func) = func.as_function() else {
-        let what = cx.type_of(func);
-        let msg =
-            format!("Function.prototype.toString requires that 'this' be a Function ({what})");
-        return Err(cx.throw_type_error(&msg));
+        return Err(
+            cx.throw_type_error("Function.prototype.toString requires that 'this' be a Function")
+        );
     };
     // 2. If func is an Object, func has a [[SourceText]] internal slot, func.[[SourceText]]
     //    is a sequence of Unicode code points, and HostHasSourceTextAvailable(func) is true,

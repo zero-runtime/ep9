@@ -3,6 +3,8 @@
 //! (`shape_cache/json.rs`): the parts that no script can see. Each test runs with and without GC
 //! stress (a collection before every allocation, then the heap verifier) unless it says else.
 
+use core::sync::atomic::Ordering;
+
 use super::{config, isolate};
 use crate::abi::json_object::{MAX_BUFFER, MAX_ROOM, MAX_TAKEN, PROBES, first_place};
 use crate::object::attr;
@@ -682,8 +684,22 @@ fn polls_in_one_step_take_their_units() {
             assert_eq!(cx.inner().budget, budget - i64::from(n));
         }
         // The budget ends in the polls: the interrupt runs and fills it again.
-        cx.inner().budget = 5;
-        cx.poll_interrupts(8).unwrap();
-        assert!(cx.inner().budget > 0);
+        for n in [5, 8, 100_000, u32::MAX] {
+            cx.inner().budget = 5;
+            cx.poll_interrupts(n).unwrap();
+            assert!(cx.inner().budget > 0, "{n}");
+        }
+        // The unit that uses the budget up polls, not the one before it.
+        let stop = cx.inner().rt().terminate.clone();
+        for (n, stops) in [(4, false), (5, true), (30_000, true)] {
+            cx.inner().budget = 5;
+            stop.fetch_or(crate::interp::interrupt::TERMINATE, Ordering::Release);
+            assert_eq!(cx.poll_interrupts(n).is_err(), stops, "{n}");
+            stop.store(0, Ordering::Release);
+            if stops {
+                assert_eq!(cx.inner().rt().take_pending(), crate::frame::UNDEFINED);
+            }
+            cx.inner().rt().terminating.set(false);
+        }
     });
 }

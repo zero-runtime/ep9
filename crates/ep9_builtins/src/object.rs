@@ -304,7 +304,7 @@ fn set_proto<'s>(
     // 4. Let status be ? O.[[SetPrototypeOf]](proto).
     // 5. If status is false, throw a TypeError exception.
     if !cx.set_prototype_of(o, proto)? {
-        return Err(cx.throw_type_error("Cyclic __proto__ value or a non-extensible object"));
+        return Err(refused_prototype(cx, o));
     }
     // 6. Return undefined.
     Ok(Local::undefined())
@@ -455,6 +455,44 @@ fn define_properties<'s>(
     object_define_properties(cx, o, args.get(1)).map(|o| o.value())
 }
 
+/// The TypeError of a prototype that is no Object and not null.
+pub(crate) fn bad_prototype<'s>(cx: &mut Cx<'s>, proto: Local<'s>) -> ep9_vm::Throw {
+    let shown = cx.shown(proto);
+    let msg = format!("Object prototype may only be an Object or null: {shown}");
+    cx.throw_type_error(&msg)
+}
+
+/// The TypeError of a `[[SetPrototypeOf]]` of `o` that gave false.
+fn refused_prototype<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> ep9_vm::Throw {
+    if cx.is_proxy(o) {
+        return cx.throw_type_error(
+            "'setPrototypeOf' on proxy: trap returned falsish for property 'undefined'",
+        );
+    }
+    let root = cx.intrinsic(IntrinsicId::ObjectPrototype);
+    if cx.same_value(o, root) {
+        return cx.throw_type_error(
+            "Immutable prototype object 'Object.prototype' cannot have their prototype set",
+        );
+    }
+    match cx.is_extensible(o) {
+        Err(throw) => throw,
+        Ok(true) => cx.throw_type_error("Cyclic __proto__ value"),
+        Ok(false) => {
+            let message = format!("{} is not extensible", cx.shown(o));
+            cx.throw_type_error(&message)
+        }
+    }
+}
+
+/// The TypeError of a `[[PreventExtensions]]` of `o` that gave false; `what`: "prevent extensions".
+fn refused_level<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>, what: &str) -> ep9_vm::Throw {
+    if cx.is_proxy(o) {
+        return cx.throw_type_error("'preventExtensions' on proxy: trap returned falsish");
+    }
+    cx.throw_type_error(&format!("Cannot {what}"))
+}
+
 /// Object.create ( O, Properties ) (§20.1.2.2).
 fn create<'s>(
     cx: &mut Cx<'s>,
@@ -465,7 +503,7 @@ fn create<'s>(
     let proto = args.get(0);
     // 1. If O is not an Object and O is not null, throw a TypeError exception.
     if !proto.is_object() && !proto.is_null() {
-        return Err(cx.throw_type_error("Object prototype may only be an Object or null"));
+        return Err(bad_prototype(cx, proto));
     }
     // 2. Let obj be OrdinaryObjectCreate(O).
     let obj = cx.new_object_with_proto(proto);
@@ -724,7 +762,7 @@ fn set_prototype_of<'s>(
     }
     // 2. If proto is not an Object and proto is not null, throw a TypeError exception.
     if !proto.is_object() && !proto.is_null() {
-        return Err(cx.throw_type_error("Object prototype may only be an Object or null"));
+        return Err(bad_prototype(cx, proto));
     }
     // 3. If O is not an Object, return O.
     let Some(obj) = o.as_object() else {
@@ -733,7 +771,7 @@ fn set_prototype_of<'s>(
     // 4. Let status be ? O.[[SetPrototypeOf]](proto).
     // 5. If status is false, throw a TypeError exception.
     if !cx.set_prototype_of(obj, proto)? {
-        return Err(cx.throw_type_error("Cyclic __proto__ value or a non-extensible object"));
+        return Err(refused_prototype(cx, obj));
     }
     // 6. Return O.
     Ok(o)
@@ -772,10 +810,24 @@ fn integrity_static<'s>(cx: &mut Cx<'s>, o: Local<'s>, level: Level) -> JsResult
     let Some(obj) = o.as_object() else {
         return Ok(o);
     };
+    let what = if level == Level::Frozen {
+        "freeze"
+    } else {
+        "seal"
+    };
+    // A TypedArray with elements: after [[PreventExtensions]] the first step is the define of the
+    // element 0 as not configurable, which a TypedArray refuses. V8's text for that TypeError.
+    if cx.typed_array_element(obj).is_some() && cx.typed_array_length(obj)?.is_some_and(|n| n > 0) {
+        if !cx.prevent_extensions(obj)? {
+            return Err(refused_level(cx, obj, what));
+        }
+        let message = format!("Cannot {what} array buffer views with elements");
+        return Err(cx.throw_type_error(&message));
+    }
     // 2. Let status be ? SetIntegrityLevel(O, level).
     // 3. If status is false, throw a TypeError exception.
     if !set_integrity_level(cx, obj, level)? {
-        return Err(cx.throw_type_error("Cannot prevent extensions of the object"));
+        return Err(refused_level(cx, obj, what));
     }
     // 4. Return O.
     Ok(o)
@@ -916,7 +968,7 @@ fn prevent_extensions<'s>(
     // 2. Let status be ? O.[[PreventExtensions]]().
     // 3. If status is false, throw a TypeError exception.
     if !cx.prevent_extensions(obj)? {
-        return Err(cx.throw_type_error("Cannot prevent extensions of the object"));
+        return Err(refused_level(cx, obj, "prevent extensions"));
     }
     // 4. Return O.
     Ok(o)

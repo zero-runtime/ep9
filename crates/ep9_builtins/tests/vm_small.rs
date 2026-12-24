@@ -126,8 +126,6 @@ fn instanceof_uses_has_instance() {
         t(function () { return ({}) instanceof G; });
         t(function () { return 1 instanceof G; });
     ";
-    // V8 adds the value to the non-object prototype message ("... prototype '3' in ..."); ep9
-    // keeps its older text.
     assert_eq!(
         run_both(src),
         lines(&[
@@ -144,7 +142,7 @@ fn instanceof_uses_has_instance() {
             "true true true",
             "true true",
             "true",
-            "TypeError: Function has non-object prototype in instanceof check",
+            "TypeError: Function has non-object prototype '3' in instanceof check",
             "false",
         ])
     );

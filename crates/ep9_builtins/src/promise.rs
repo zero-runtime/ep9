@@ -337,7 +337,8 @@ fn promise_ctor<'s>(
     // 2. If IsCallable(executor) is false, throw a TypeError exception.
     let executor = args.get(0);
     if !executor.is_callable() {
-        return Err(cx.throw_type_error("Promise resolver is not a function"));
+        let msg = format!("Promise resolver {} is not a function", cx.shown(executor));
+        return Err(cx.throw_type_error(&msg));
     }
     // 3-11. The promise, its resolving functions and the call of the executor.
     Ok(cx.construct_promise(nt, executor)?.value())
@@ -1100,9 +1101,7 @@ fn then<'s>(
     let p = match this.as_object() {
         Some(p) if cx.is_promise(p) => p,
         _ => {
-            return Err(cx.throw_type_error(
-                "Method Promise.prototype.then called on incompatible receiver",
-            ));
+            return Err(cx.throw_incompatible_receiver("Promise", this));
         }
     };
     // PROMISE-SPECIES-FAST: SpeciesConstructor(promise, %Promise%) gives this realm's

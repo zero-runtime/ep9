@@ -106,6 +106,21 @@ pub(crate) fn is_fixed_length(o: u64) -> bool {
     crate::elements::kind_of(o) == ek::TYPED_FIXED
 }
 
+/// The RangeError of a view of the element type `t` at an offset, or of a buffer with a length, that
+/// is no multiple of the element size.
+fn not_a_multiple(what: &str, t: u8) -> Fail {
+    let class = crate::site_text::VIEW_NAMES[usize::from(t)];
+    let size = elem_size(t);
+    Fail::RangeOf(format!("{what} of {class} should be a multiple of {size}"))
+}
+
+/// The RangeError of a view that starts after the end of its buffer.
+fn outside(offset: u64) -> Fail {
+    Fail::RangeOf(format!(
+        "Start offset {offset} is outside the bounds of the buffer"
+    ))
+}
+
 /// A new TypedArray of element type `t` with prototype `proto` (an object or null) on the
 /// buffer `b` from `offset`: `Some(length)` elements; with `None`, a length-tracking view on a
 /// resizable ArrayBuffer or a growable SharedArrayBuffer, and on a fixed-length buffer a
@@ -139,9 +154,7 @@ pub(crate) fn new_view(
     }
     let size = elem_size(t) as u64;
     if !offset.is_multiple_of(size) {
-        return Err(Fail::Range(
-            "The start offset is not a multiple of the element size",
-        ));
+        return Err(not_a_multiple("start offset", t));
     }
     let buf_len = ab::byte_length(rt, b) as u64;
     // Step 9.a: no length on a fixed-length buffer (IsFixedLengthArrayBuffer) computes it, so
@@ -149,14 +162,10 @@ pub(crate) fn new_view(
     let length = match length {
         None if !ab::is_resizable(b) => {
             if !buf_len.is_multiple_of(size) {
-                return Err(Fail::Range(
-                    "The byte length of the buffer is not a multiple of the element size",
-                ));
+                return Err(not_a_multiple("byte length", t));
             }
             if offset > buf_len {
-                return Err(Fail::Range(
-                    "Start offset is outside the bounds of the buffer",
-                ));
+                return Err(outside(offset));
             }
             Some((buf_len - offset) / size)
         }
@@ -168,12 +177,11 @@ pub(crate) fn new_view(
                 .and_then(|x| x.checked_add(offset))
                 .is_none_or(|e| e > buf_len) =>
         {
-            return Err(Fail::Range("Invalid typed array length"));
+            let n = length.unwrap_or_default();
+            return Err(Fail::RangeOf(format!("Invalid typed array length: {n}")));
         }
         None if offset > buf_len => {
-            return Err(Fail::Range(
-                "Start offset is outside the bounds of the buffer",
-            ));
+            return Err(outside(offset));
         }
         _ => {}
     }
