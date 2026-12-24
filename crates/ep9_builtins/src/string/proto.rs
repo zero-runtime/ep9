@@ -5,7 +5,7 @@
 
 use core::cmp::Ordering;
 
-use ep9_vm::{Args, Cx, JsResult, JsString, Local};
+use ep9_vm::{Args, Cx, JsResult, JsStr, JsString, Local};
 
 use super::{
     MAX_LENGTH, clamp, new_str, pattern::is_reg_exp, this_string, to_units, units, units_range,
@@ -464,8 +464,64 @@ pub(super) fn repeat<'s>(
     if n > (MAX_LENGTH / len) as f64 {
         return Err(cx.throw_range_error("Invalid string length"));
     }
-    let s = units(cx, s)?;
-    new_str(cx, &s.repeat(n as usize))
+    let n = n as usize;
+    if n <= REPEAT_UNITS / len {
+        return Ok(repeat_flat(cx, s, n)?.value());
+    }
+    // A long text is joined from parts (ropes), so its time grows with log n and not with its length:
+    // the first reader that needs one piece makes it, in one copy. The first part is always a new flat
+    // text: `s` can be a slice, which would keep its whole parent alive, or a rope of many small parts,
+    // which that reader would walk again for each copy.
+    let copies = (REPEAT_UNITS / len).max(1);
+    let mut part = repeat_flat(cx, s, copies)?;
+    let mut out = match n % copies {
+        0 => None,
+        rest => Some(repeat_flat(cx, s, rest)?),
+    };
+    let mut parts = n / copies;
+    loop {
+        if parts & 1 == 1 {
+            out = Some(match out {
+                Some(o) => cx.string_concat(part, o)?,
+                None => part,
+            });
+        }
+        parts >>= 1;
+        if parts == 0 {
+            break;
+        }
+        part = cx.string_concat(part, part)?;
+    }
+    Ok(out.unwrap_or(part).value())
+}
+
+/// `repeat` makes a text of at most this many code units in one piece: with two bytes for each unit, that is
+/// still a cell below 8 KiB. A larger cell gets pages of its own, and they cost more than the copy.
+const REPEAT_UNITS: usize = 4000;
+
+/// `n` copies of `s` in one new string. A one-byte text keeps one byte for each unit on the way.
+fn repeat_flat<'s>(
+    cx: &mut Cx<'s>,
+    s: Local<'s, JsString>,
+    n: usize,
+) -> JsResult<Local<'s, JsString>> {
+    let flat = cx.flatten(s)?;
+    let mut short = [0; 128];
+    let text = match cx.json_units(flat) {
+        JsStr::Latin1(one) if one.len() * n <= short.len() => {
+            for copy in short.chunks_exact_mut(one.len()).take(n) {
+                copy.copy_from_slice(one);
+            }
+            let len = one.len() * n;
+            return cx.new_string_latin1(&short[..len]);
+        }
+        JsStr::Latin1(one) => Ok(one.repeat(n)),
+        JsStr::Utf16(two) => Err(two.repeat(n)),
+    };
+    match text {
+        Ok(one) => cx.new_string_latin1(&one),
+        Err(two) => cx.new_string_utf16(&two),
+    }
 }
 
 /// The start and end of a relative range as slice and substr read it: ±∞ and negative
