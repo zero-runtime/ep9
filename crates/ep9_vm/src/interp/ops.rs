@@ -2546,8 +2546,8 @@ fn call_record_out_or_cold(st: &mut St<'_>) -> Done {
 /// [`function_receiver`]) with the call of `slow::call_property`
 /// in place of `slow::call` at its end (M9 OXC-W2-HOSTCALL), where a call with a receiver
 /// that is not a FUNCTION and no record due arrives (a host method of a String, an Array,
-/// `Math`). `slow::call_property` runs a host callee with `N` known and gives every other
-/// call to `slow::call`, so the tests, the record and the forward run as before, and the
+/// `Math`). `slow::call_property` runs a host callee with `N` known and sends every other call on
+/// by its callee (`call_fixed`), so the tests, the record and the forward run as before, and the
 /// handler keeps one call and the state of the base cold body.
 #[cfg(all(not(feature = "spike-native"), target_arch = "x86_64"))]
 #[inline(always)]

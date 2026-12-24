@@ -57,7 +57,7 @@ pub(crate) fn bound_this(f: u64) -> u64 {
 
 /// The number of `[[BoundArguments]]` of the bound function `f`.
 #[inline]
-fn bound_len(f: u64) -> u32 {
+pub(crate) fn bound_len(f: u64) -> u32 {
     let a = object::fixed_get(f, field::ARGS);
     if a == UNDEFINED {
         0
@@ -69,7 +69,7 @@ fn bound_len(f: u64) -> u32 {
 /// `[[BoundArguments]]`\[i\] of the bound function `f` (`i < bound_len(f)`). The list is
 /// dense: its values are JS values, never the hole.
 #[inline]
-fn bound_arg(f: u64, i: u32) -> u64 {
+pub(crate) fn bound_arg(f: u64, i: u32) -> u64 {
     let a = object::fixed_get(f, field::ARGS);
     let v = object::array_get(a, i);
     debug_assert!(v.is_some(), "bound argument {i} is a hole");

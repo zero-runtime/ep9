@@ -319,6 +319,7 @@ unsafe fn enter<'c>(cx: *mut NativeCx, fp: *mut u64, off: u32) -> (&'c mut Cx, O
     let fi = FrameRef(fp).info();
     let pc = fi.code.wrapping_add(off as usize);
     // Publishes `fp`; saves the offset only when `pc` lies in the bytecode.
+    no_call_mark(cx);
     cx.rt().enter(fp, pc);
     let pc = (fi.is_bytecode() && off < fi.code_len).then_some(pc);
     (cx, pc)
@@ -3078,6 +3079,7 @@ unsafe fn step_cold_nested(
 // ```text
 // T1 code (form T) --22--> rt_call_lean(cx, fp, off, P): the bound test; the offset slot = off
 //   entry 23 ran the call already (a host callee, `rt_call_host`): its step result
+//   entry 23 made the frame already (`rt_call_bound_args`): its return pc, then 0
 //   --> step_call::TABLE[*pc](cx, pc, fp, P): a tail jump
 //         a lean call: the T0 fast body --> 0 + Cx.out_* (the new frame returns to R) | cold
 //         any other byte: call_generic --> rt_call_push
@@ -3097,9 +3099,30 @@ native_fns! {
         // Entry 23 ran the call of a host callee ([`rt_call_host`]): its step result is here.
         // SAFETY: caller contract, as below.
         let done = unsafe { (*cx.cast::<Cx>()).out_fp };
-        if done.addr() & HOST_RAN != 0 {
+        if done.addr() & (HOST_RAN | FRAME_MADE) != 0 {
             // SAFETY: as above.
             let cx = unsafe { &mut *cx.cast::<Cx>() };
+            if done.addr() & FRAME_MADE != 0 {
+                // The frame of a bound function with its arguments ([`rt_call_bound_args`]): it
+                // returns to the marker of this call.
+                let nfp = done.map_addr(|a| a & !FRAME_MADE);
+                // The frame is the one of this call: its caller and the offset slot of that one say so.
+                debug_assert_eq!(FrameRef(nfp).caller().0, fp);
+                debug_assert!(FrameRef(nfp).return_pc().is_null());
+                debug_assert_eq!(
+                    // SAFETY: a header slot of the live frame `fp`.
+                    unsafe { *fp.offset(slot::BYTECODE_OFFSET) },
+                    crate::frame::int32_bits(off as i32)
+                );
+                let marker = (resume as usize).wrapping_sub(crate::interp::MARKER_LEN) as *const u8;
+                cx.out_fp = nfp;
+                // The accumulator of a callee's start, as after each other push.
+                cx.tier.out_acc = UNDEFINED;
+                // SAFETY: `nfp` is the frame that entry 23 made for this call, and `resume` follows a
+                // resume marker in the text of the form T code of `fp` (caller contract).
+                unsafe { resume_as_return_pc(nfp, marker) };
+                return 0;
+            }
             cx.out_fp = done.map_addr(|a| a & !HOST_RAN);
             // Null: the call ran to its end, or a throw leaves the dispatch of the first frame of
             // the stack, whose caller is null: then `out_acc` is 0, the result for that state.
@@ -3271,6 +3294,8 @@ crate::interp::dsl::handler! {
 //                          for another one a tail jump to rt_call_frame_t0, the same steps
 //   a host callee: rt_call_host runs the call --> 0 with the mark HOST_RAN (the text: entry 22,
 //     which gives the step result)
+//   a bound function with bound arguments: rt_call_bound_args makes the whole frame --> 0 with the
+//     mark FRAME_MADE (the text: entry 22, which writes the return pc)
 //   each test of the T0 call path (`interp::ops::call_fast`) with no write
 //     a call that T0 polls, records, or does not push --> 0, nothing changed (the text: entry 22)
 //   then the writes: the budget unit, the offset slot, the header and the registers, `out_fp`
@@ -3288,7 +3313,8 @@ pub(crate) enum CallFrame {
     Direct,
     /// A frame for T0.
     T0,
-    /// The callee is no FUNCTION cell (a bound function, a proxy, no callable).
+    /// The callee is no FUNCTION cell (a proxy, no callable, a bound function that [`rt_call_bound`]
+    /// does not take).
     NotFunction,
     /// The callee runs neither in form T code nor in T0 (a host function, whose call entry 23 runs
     /// if it can: [`rt_call_host`]; form N code), or it is a class constructor.
@@ -3313,7 +3339,7 @@ native_fns! {
     /// instruction at `off` of the function of frame `fp`, which is the live top frame.
     unsafe fn rt_call_frame(cx: *mut NativeCx, fp: *mut u64, off: u32, w: u64) -> u64 {
         // SAFETY: caller contract.
-        unsafe { call_frame::<true>(cx, fp, off, w) }
+        unsafe { call_frame::<true, false>(cx, fp, off, w) }
     }
 
     /// [`rt_call_frame`] for a callee with no form T code. A function of its own, reached by a
@@ -3324,20 +3350,118 @@ native_fns! {
     #[inline(never)]
     unsafe fn rt_call_frame_t0(cx: *mut NativeCx, fp: *mut u64, off: u32, w: u64) -> u64 {
         // SAFETY: caller contract.
-        unsafe { call_frame::<false>(cx, fp, off, w) }
+        unsafe { call_frame::<false, false>(cx, fp, off, w) }
+    }
+
+    /// [`rt_call_frame`] for a callee that is no FUNCTION: a bound function with no bound arguments,
+    /// whose target is a FUNCTION with bytecode. The frame is the one of the target with the bound
+    /// `this`, as `slow::call` makes it, and the text writes the arguments of the call into it. It takes 2
+    /// budget units, as there (1 for the bound function).
+    ///
+    /// One with bound arguments is [`rt_call_bound_args`]'s: the text writes argument `i` of the call to
+    /// parameter `i`. Everything else is entry 22's: a chain of bound functions, a proxy, a host
+    /// target, no callable.
+    ///
+    /// # Safety
+    /// As [`rt_call_frame`].
+    #[inline(never)]
+    unsafe fn rt_call_bound(cx: *mut NativeCx, fp: *mut u64, off: u32, w: u64) -> u64 {
+        // SAFETY: the site word names the callee register of the live frame `fp` (caller contract).
+        let callee = unsafe { *fp.offset(SiteWord(w).callee()) };
+        if crate::kinds::is_bound(callee) {
+            let target = crate::bound::target(callee);
+            if object::is_function(target) {
+                if crate::bound::bound_len(callee) != 0 {
+                    // SAFETY: caller contract.
+                    return unsafe { rt_call_bound_args(cx, fp, off, w) };
+                }
+                // SAFETY: caller contract, and the callee is a bound function of a FUNCTION, with no
+                // bound arguments.
+                return unsafe {
+                    if object::function_info(target).slot.form() == crate::dispatch::FORM_THREADED {
+                        call_frame::<true, true>(cx, fp, off, w)
+                    } else {
+                        call_frame::<false, true>(cx, fp, off, w)
+                    }
+                };
+            }
+        }
+        count_call_frame(CallFrame::NotFunction);
+        host_ran_zero()
+    }
+
+    /// [`rt_call_bound`] for a bound function with bound arguments. The text writes the arguments of the
+    /// call to the first parameters, where the bound ones belong, so the whole frame is made here
+    /// (`call::bound_frame`), but for its return pc, which only the text knows.
+    ///
+    /// ```text
+    ///   entry 23: the frame ──> 0, with out_fp = the frame | FRAME_MADE, out_pc = its start
+    ///   the text: 0 ──> entry 22: the mark? clear it, write the return pc ──> 0: a callee frame
+    /// ```
+    ///
+    /// So the text is the one of every call, and a call of a bytecode function pays nothing for it. No
+    /// GC point and no walk lies between the two entries.
+    ///
+    /// It gives 0 with nothing changed and no mark, so entry 22 makes the call, for: a poll or a call
+    /// record due, a prefixed call, a target that is no bytecode function of this realm, a frame that
+    /// does not fit, and every call while some isolate has its fast paths off.
+    ///
+    /// # Safety
+    /// As [`rt_call_frame`]; the callee is a bound function of a FUNCTION.
+    #[inline(never)]
+    unsafe fn rt_call_bound_args(cx: *mut NativeCx, fp: *mut u64, off: u32, w: u64) -> u64 {
+        // SAFETY: caller contract, as in `call_frame`.
+        let cx = unsafe { &mut *cx.cast::<Cx>() };
+        let site = SiteWord(w);
+        // 1 unit for the call and 1 for the one level of `bound::unwrap`.
+        if cx.budget <= 2
+            || crate::profile::call_window_after_unit(cx.budget - 1)
+            || call::any_fast_paths_off()
+        {
+            count_call_frame(CallFrame::Budget);
+            return host_ran_zero();
+        }
+        let pc = FrameRef(fp).info().code.wrapping_add(off as usize);
+        // SAFETY: `pc` is the call instruction of verified code that the site word describes.
+        let Some(args) = (unsafe { SiteArgs::of(fp, pc, site) }) else {
+            count_call_frame(CallFrame::Slot);
+            return host_ran_zero();
+        };
+        // SAFETY: the site word names the callee register of the live frame `fp`. That is the live top
+        // frame, with no scratch area above it, and `args` reads registers of it (`i` is below the
+        // argument count). The return pc is null until entry 22 writes the marker (as in `call_frame`).
+        let made = unsafe {
+            let callee = *fp.offset(site.callee());
+            let null = core::ptr::null();
+            call::bound_frame(cx, fp, null, callee, site.argc(), |i| args.get(i))
+        };
+        let Some((nfp, start)) = made else {
+            count_call_frame(CallFrame::Slot);
+            return host_ran_zero();
+        };
+        count_call_frame(CallFrame::Direct);
+        cx.budget -= 2;
+        cx.out_fp = nfp.map_addr(|a| a | FRAME_MADE);
+        cx.out_pc = start;
+        // SAFETY: the offset slot of the live frame `fp`: a walker reads it, for the return pc of the
+        // new frame is a marker.
+        unsafe { *fp.offset(slot::BYTECODE_OFFSET) = crate::frame::int32_bits(off as i32) };
+        host_ran_zero()
     }
 }
 
 /// The body of [`rt_call_frame`] (`THREADED`: form T code; another callee goes to
-/// [`rt_call_frame_t0`]) and of [`rt_call_frame_t0`] (bytecode).
+/// [`rt_call_frame_t0`]) and of [`rt_call_frame_t0`] (bytecode). `BOUND`: the callee is a bound function
+/// ([`rt_call_bound`]), and the frame is the one of its target.
 ///
 /// All tests come before the first write: a result 0 changes no word, also above the top frame. Not
 /// so for a host callee, whose call may run here ([`rt_call_host`]).
 ///
 /// # Safety
-/// As [`rt_call_frame`].
+/// As [`rt_call_frame`]; with `BOUND`, the callee is a bound function with no bound arguments, whose
+/// target is a FUNCTION.
 #[inline(always)]
-unsafe fn call_frame<const THREADED: bool>(
+unsafe fn call_frame<const THREADED: bool, const BOUND: bool>(
     cx: *mut NativeCx,
     fp: *mut u64,
     off: u32,
@@ -3353,14 +3477,24 @@ unsafe fn call_frame<const THREADED: bool>(
     // SAFETY: caller contract: `cx` came from `&mut Cx`, whose borrow is not used while
     // native code runs.
     let cx = unsafe { &mut *cx.cast::<Cx>() };
+    no_call_mark(cx);
     let slot = (w >> layout::CALL_FRAME_CALLEE) as i16;
     // SAFETY: the site word names registers of the live frame `fp` (caller contract).
     let callee = unsafe { *fp.offset(slot as isize) };
-    if !object::is_function(callee) {
-        return refused(CallFrame::NotFunction);
+    if !BOUND && !object::is_function(callee) {
+        // SAFETY: caller contract.
+        return unsafe { rt_call_bound(native_cx, fp, off, w) };
     }
+    let (callee, bound_this) = if BOUND {
+        (
+            crate::bound::target(callee),
+            crate::bound::bound_this(callee),
+        )
+    } else {
+        (callee, UNDEFINED)
+    };
     let fi = object::function_info(callee);
-    if THREADED && fi.slot.form() != crate::dispatch::FORM_THREADED {
+    if THREADED && !BOUND && fi.slot.form() != crate::dispatch::FORM_THREADED {
         if fi.host.is_some() {
             // `apply` and `call`: they may push a frame, so entry 22 makes the call.
             if fi.leaf_key == crate::leaf::FORWARD {
@@ -3386,13 +3520,16 @@ unsafe fn call_frame<const THREADED: bool>(
     if object::function_realm(callee) != cx.realm {
         return refused(CallFrame::Realm);
     }
-    let argc = u32::from((w >> layout::CALL_FRAME_ARGC) as u8);
-    let registers = (w >> layout::CALL_FRAME_REGISTERS) as usize;
-    debug_assert_eq!(registers, FrameRef(fp).info().register_count as usize);
-    let base = fp.wrapping_add(registers);
+    let word = SiteWord(w);
+    let argc = word.argc();
+    debug_assert_eq!(
+        word.registers(),
+        FrameRef(fp).info().register_count as usize
+    );
     // The place of `call::call_frame_fp`, with its mask: it changes no bit, and it keeps the
     // new frame in 1 register.
-    let nfp = base
+    let nfp = fp
+        .wrapping_add(word.registers())
         .wrapping_add(call::frame_args_branch(argc, fi.parameter_count) + 1 + HEADER)
         .map_addr(|a| a & !7);
     // The size test has room for the last pass of `fill_frame_registers`: a frame that ends in
@@ -3400,21 +3537,33 @@ unsafe fn call_frame<const THREADED: bool>(
     if nfp.wrapping_add(fi.register_count as usize + FILL).addr() > cx.stack_limit.addr() {
         return refused(CallFrame::Stack);
     }
-    let receiver = (w >> layout::CALL_FRAME_RECEIVER) as i16;
-    let this = if receiver == 0 {
-        call::try_bind_this(fi, UNDEFINED, cx.global_this)
-    } else {
-        let slot = receiver as isize - layout::CALL_FRAME_RECEIVER_BIAS as isize;
+    // The record of the call comes before the unit of a bound function (`bound::unwrap`).
+    let units = 1 + i64::from(BOUND);
+    if cx.budget <= units || crate::profile::call_window_after_unit(cx.budget - 1) {
+        return refused(CallFrame::Budget);
+    }
+    // From here on nothing that came from `w`, the callee or `fi` before is used (`again`).
+    let (word, fi) = (SiteWord(again(w)), again_ref(fi));
+    let this = if BOUND {
+        call::try_bind_this(fi, bound_this, cx.global_this)
+    } else if let Some(slot) = word.receiver() {
         // SAFETY: the site word names a register of the live frame `fp` (caller contract).
-        call::try_bind_this(fi, unsafe { *fp.offset(slot) }, cx.global_this)
+        let this = unsafe { *fp.offset(slot) };
+        if fi.is_strict() {
+            Some(this)
+        } else if crate::kinds::is_cell_bits(this) {
+            // The first test of `try_bind_this`. (`again`: the copy comes after the test, which has a
+            // free register then.)
+            (crate::kinds::cell_kind(this) >= crate::kinds::OBJECT.get()).then(|| again(this))
+        } else {
+            call::try_bind_this(fi, this, cx.global_this)
+        }
+    } else {
+        call::try_bind_this(fi, UNDEFINED, cx.global_this)
     };
     let Some(this) = this else {
         return refused(CallFrame::Receiver);
     };
-    let budget = cx.budget - 1;
-    if budget <= 0 || crate::profile::call_window_after_unit(budget) {
-        return refused(CallFrame::Budget);
-    }
     // The count of a callee with no vector (`interp::ops::count_call`).
     if !THREADED && fi.feedback.get().is_null() {
         let calls = fi.invocations.get() + 1;
@@ -3423,18 +3572,29 @@ unsafe fn call_frame<const THREADED: bool>(
         }
         fi.invocations.set(calls);
     }
-    cx.budget = budget;
+    let word = SiteWord(again(word.0));
+    let argc = word.argc();
+    // SAFETY: as for `cx` above, which is not used from here on.
+    let cx = unsafe { &mut *again_cx(native_cx).cast::<Cx>() };
+    cx.budget -= units;
     cx.out_fp = nfp;
-    // SAFETY: `fp` is the live top frame, so `[base, stack_limit)` is free, and the frame of
-    // `nfp` with `FILL` more slots lies in it (the size test). The return pc is null until the
-    // text writes the marker: nothing walks the frame before (no GC point and no call lies
-    // between).
+    // SAFETY: `fp` is the live top frame, so the slots from its registers to `stack_limit` are free,
+    // and the frame of `nfp` with `FILL` more slots lies in them (the size test). The return pc is
+    // null until the text writes the marker: nothing walks the frame before (no GC point and no call
+    // lies between).
     unsafe {
         *fp.offset(slot::BYTECODE_OFFSET) = crate::frame::int32_bits(off as i32);
         *nfp.offset(slot::RECEIVER) = this;
+        // On x86-64 the callee comes from its register again (`again`), which nothing wrote.
+        let callee = if BOUND || !cfg!(target_arch = "x86_64") {
+            callee
+        } else {
+            *fp.offset(word.callee())
+        };
+        core::hint::assert_unchecked(crate::kinds::is_cell_bits(callee));
         let context = || object::function_context(callee);
         call::write_call_header::<false>(nfp, fi, callee, argc, fp, core::ptr::null(), context);
-        call::fill_missing_args(base, nfp, argc);
+        call::fill_missing_args(fp.wrapping_add(word.registers()), nfp, argc);
         fill_frame_registers(nfp, nfp.wrapping_add(fi.register_count as usize));
     }
     if THREADED {
@@ -3446,9 +3606,219 @@ unsafe fn call_frame<const THREADED: bool>(
     layout::CALL_FRAME_T0
 }
 
+/// `v`, as a value that LLVM takes for a new one on x86-64. What comes from it is computed again there,
+/// and not kept in a register from its first use on: x86-64 has 9 registers that a leaf need not save,
+/// and [`call_frame`] saves none (4 pushes and 4 pops in each direct call before). Other targets have
+/// enough of them: there it is `v`.
+#[inline(always)]
+fn again(v: u64) -> u64 {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let mut v = v;
+        // SAFETY: the block has no instruction and gives `v` back.
+        unsafe {
+            core::arch::asm!("/* {0} */", inout(reg) v, options(pure, nomem, nostack, preserves_flags));
+        }
+        v
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    v
+}
+
+/// [`again`] of a FunctionInfo.
+#[inline(always)]
+fn again_ref(fi: &FunctionInfo) -> &FunctionInfo {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let mut p = core::ptr::from_ref(fi);
+        // SAFETY: the block has no instruction and gives `p` back, which is `fi`.
+        #[allow(clippy::pointers_in_nomem_asm_block)]
+        unsafe {
+            core::arch::asm!("/* {0} */", inout(reg) p, options(pure, nomem, nostack, preserves_flags));
+            &*p
+        }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    fi
+}
+
+/// [`again`] of the `Cx`.
+#[inline(always)]
+fn again_cx(cx: *mut NativeCx) -> *mut NativeCx {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let mut cx = cx;
+        // SAFETY: the block has no instruction and gives `cx` back.
+        #[allow(clippy::pointers_in_nomem_asm_block)]
+        unsafe {
+            core::arch::asm!("/* {0} */", inout(reg) cx, options(pure, nomem, nostack, preserves_flags));
+        }
+        cx
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    cx
+}
+
 /// The bit of `Cx::out_fp` that says that entry 23 ran the call ([`rt_call_host`]). Every value
 /// that `out_fp` has else is null or a slot of the VM stack, which is 8-aligned.
 const HOST_RAN: usize = 1;
+/// The bit of `Cx::out_fp` that says that entry 23 made the whole frame of the callee, which has no
+/// return pc yet ([`rt_call_bound_args`]). `Cx::out_pc` is the first pc of the callee.
+const FRAME_MADE: usize = 2;
+
+/// Debug builds: no mark of entry 23 is left. Entry 22, which the text calls next with nothing between the
+/// two, takes the mark at its first step. So entries 23 and 25, each published frame (a GC point, a poll, a
+/// throw) and each run that Rust starts must find none.
+#[inline(always)]
+pub(crate) fn no_call_mark(cx: &Cx) {
+    debug_assert!(
+        cx.out_fp.addr() & (HOST_RAN | FRAME_MADE) == 0,
+        "entry 22 did not take the mark of entry 23"
+    );
+}
+
+/// 0, but LLVM does not see the value: a function that gives it is no constant, so a caller that
+/// gives its result makes a tail jump and needs no native frame ([`call_frame`]).
+#[inline(always)]
+fn host_ran_zero() -> u64 {
+    let mut z = 0u64;
+    // SAFETY: the block has no instruction and gives `z` back.
+    unsafe {
+        core::arch::asm!("/* {0} */", inout(reg) z, options(pure, nomem, nostack, preserves_flags));
+    }
+    z
+}
+
+/// The site word of entry 23 as entry 23 reads it for a host callee.
+#[derive(Clone, Copy)]
+struct SiteWord(u64);
+
+impl SiteWord {
+    /// The frame slot of the callee.
+    #[inline(always)]
+    fn callee(self) -> isize {
+        (self.0 >> layout::CALL_FRAME_CALLEE) as i16 as isize
+    }
+
+    /// The frame slot of the receiver; `None`: it is undefined.
+    #[inline(always)]
+    fn receiver(self) -> Option<isize> {
+        let field = (self.0 >> layout::CALL_FRAME_RECEIVER) as i16;
+        (field != 0).then(|| field as isize - layout::CALL_FRAME_RECEIVER_BIAS as isize)
+    }
+
+    #[inline(always)]
+    fn argc(self) -> u32 {
+        u32::from((self.0 >> layout::CALL_FRAME_ARGC) as u8)
+    }
+
+    #[inline(always)]
+    fn registers(self) -> usize {
+        (self.0 >> layout::CALL_FRAME_REGISTERS) as usize
+    }
+
+    /// The opcode byte of the call with no list for this receiver and argument count, if there is
+    /// one: `CallProperty<N>` or `CallUndefinedReceiver<N>` (`N` at most 2). No other call opcode of
+    /// entry 23 has the byte (checked below).
+    #[inline(always)]
+    fn short_opcode(self) -> u32 {
+        let first = if self.receiver().is_some() {
+            Opcode::CallProperty0
+        } else {
+            Opcode::CallUndefinedReceiver0
+        };
+        first as u32 + self.argc()
+    }
+
+    /// The size of that instruction: the opcode, the callee, the receiver, the arguments and the
+    /// Call slot, 1 byte each (checked in `slow/call.rs`).
+    #[inline(always)]
+    fn short_size(self) -> usize {
+        3 + self.receiver().is_some() as usize + self.argc() as usize
+    }
+}
+
+/// Where the arguments of a call instruction with no prefix are.
+#[derive(Clone, Copy)]
+struct SiteArgs {
+    fp: *mut u64,
+    /// The operand byte of the first argument, or of the register list.
+    first: *const u8,
+    /// `None`: 1 register operand for each argument. Else a list, whose first `skip` registers (the
+    /// receiver) are no arguments.
+    skip: Option<u8>,
+}
+
+impl SiteArgs {
+    /// The arguments of the call `site` at `pc` of the frame `fp`; `None` for a prefixed call, which
+    /// has other places.
+    ///
+    /// # Safety
+    /// `pc` is the instruction of `site` in verified code of the live frame `fp`.
+    #[inline(always)]
+    unsafe fn of(fp: *mut u64, pc: *const u8, site: SiteWord) -> Option<SiteArgs> {
+        // SAFETY: caller contract.
+        let op = unsafe { *pc };
+        let receiver = site.receiver().is_some();
+        if u32::from(op) == site.short_opcode() {
+            // After the opcode, the callee and the receiver.
+            let first = pc.wrapping_add(2 + receiver as usize);
+            return Some(SiteArgs {
+                fp,
+                first,
+                skip: None,
+            });
+        }
+        (op == Opcode::CallProperty as u8
+            || op == Opcode::CallAnyReceiver as u8
+            || op == Opcode::CallUndefinedReceiver as u8)
+            .then_some(SiteArgs {
+                fp,
+                first: pc.wrapping_add(2),
+                skip: Some(receiver as u8),
+            })
+    }
+
+    /// Argument `i`.
+    ///
+    /// # Safety
+    /// `i` is below the argument count of the call, and its frame is live.
+    #[inline(always)]
+    unsafe fn get(self, i: u32) -> u64 {
+        // SAFETY: caller contract: the operands of a verified call, 1 byte each (checked in
+        // `slow/call.rs`), name registers of the live frame. A register list holds locals only, so
+        // its operand is the slot of the first one.
+        unsafe {
+            let slot = match self.skip {
+                None => {
+                    let byte = i32::from(*self.first.add(i as usize) as i8);
+                    crate::interp::dsl::R::from_operand(byte).0
+                }
+                Some(skip) => isize::from(*self.first as i8) + isize::from(skip) + i as isize,
+            };
+            *self.fp.offset(slot)
+        }
+    }
+
+    /// The size of the call instruction: a list form has the opcode, the callee, the list, the count
+    /// and the Call slot.
+    #[inline(always)]
+    fn size(self, site: SiteWord) -> usize {
+        if self.skip.is_none() {
+            site.short_size()
+        } else {
+            5
+        }
+    }
+}
+
+/// `short_opcode` names a list form for no word: `CallProperty` and `CallAnyReceiver` lie below both
+/// ranges, and `CallUndefinedReceiver`, with no receiver, below its own.
+const _: () = {
+    assert!((Opcode::CallAnyReceiver as u8) < Opcode::CallProperty0 as u8);
+    assert!((Opcode::CallProperty as u8) < Opcode::CallProperty0 as u8);
+    assert!((Opcode::CallUndefinedReceiver as u8) < Opcode::CallUndefinedReceiver0 as u8);
+};
 
 native_fns! {
     /// Entry 23 for a host callee of the call at `off` (lane host-calls): it runs the
@@ -3457,19 +3827,25 @@ native_fns! {
     /// finds the mark [`HOST_RAN`] and gives the step result at once.
     ///
     /// ```text
-    ///   entry 23: slow::call_property / call_undefined ──> the step result r of the call
-    ///     r != 0 (it ran to its end)   out_acc = r, out_fp = 0 | HOST_RAN
-    ///     r == 0 (a throw)             out_fp, out_pc, out_acc = the state, out_fp | HOST_RAN
+    ///   entry 23: a leaf form for this argument count ([`leaf_ran`]) ──> the result
+    ///               it gives the call up ─┐
+    ///             the host call ([`host_ran`], `call::run_host_at`) ──> the result, or a throw
+    ///     a result                     out_acc = it, out_fp = 0 | HOST_RAN
+    ///     a throw                      out_fp, out_pc, out_acc = the state, out_fp | HOST_RAN
     ///   the text: 0 ──> entry 22: the mark? clear it ──> out_acc | 0
     /// ```
     ///
     /// Nothing runs between the two entries but the text of this call, so no other call finds the
     /// mark, and no GC point lies between (`out_acc` is no root).
     ///
-    /// It refuses (0, nothing changed, no mark) what entry 22 must see: another opcode than
-    /// `CallProperty0`-`2` and `CallUndefinedReceiver0`-`2`, a poll or a call record due, and a
-    /// callee that may push a frame (`apply` and `call` of a FUNCTION). The tests are here and the
-    /// call is in [`host_ran`], so a refusal saves no register.
+    /// The steps are those of `slow::call_property` and `slow::call_undefined` (a list form: of
+    /// `slow::call`), in their order. What the site word says is not read from the instruction.
+    ///
+    /// It refuses (0, nothing changed, no mark) what entry 22 must see: a prefixed call, a poll or a
+    /// call record due, a callee that may push a frame (`apply` and `call` of a FUNCTION) or that is of
+    /// another realm, and every call while some isolate has its fast paths off.
+    ///
+    /// The tests of a leaf form are here, with no register saved.
     ///
     /// # Safety
     /// As [`rt_call_frame`]; the callee of that call is a host FUNCTION.
@@ -3478,88 +3854,203 @@ native_fns! {
         count_call_frame(CallFrame::Slot);
         // SAFETY: caller contract, as in `call_frame`.
         let cx = unsafe { &mut *cx.cast::<Cx>() };
+        if cx.budget <= 0
+            || crate::profile::call_window_after_unit(cx.budget - 1)
+            || call::any_fast_paths_off()
+        {
+            return host_ran_zero();
+        }
+        let site = SiteWord(w);
         let pc = FrameRef(fp).info().code.wrapping_add(off as usize);
-        // SAFETY: `pc` is a call instruction of verified code (caller contract).
-        let op = unsafe { *pc };
-        let n = op.wrapping_sub(Opcode::CallProperty0 as u8);
-        let m = op.wrapping_sub(Opcode::CallUndefinedReceiver0 as u8);
-        if cx.budget <= 0 || crate::profile::call_window_after_unit(cx.budget - 1) {
-            return 0;
-        }
-        if n <= 2 {
-            // SAFETY: operand 1 of the `CallProperty<n>` at `pc` is a register of 1 byte
-            // (checked in `slow/call.rs`), a slot of the live frame `fp`.
-            let this = unsafe {
-                *fp.offset(crate::interp::dsl::R::from_operand(i32::from(*pc.add(2) as i8)).0)
-            };
-            if object::is_function(this) {
-                // SAFETY: the site word names the callee register (caller contract).
-                let callee = unsafe { *fp.offset((w >> layout::CALL_FRAME_CALLEE) as i16 as isize) };
-                if object::function_info(callee).leaf.is_none() && call::may_forward(cx, callee) {
-                    return 0;
-                }
+        // SAFETY: the site word names the callee register of the live frame `fp`, which holds a
+        // FUNCTION, and `pc` is a call instruction of verified code (caller contract).
+        let (callee, op) = unsafe { (*fp.offset(site.callee()), *pc) };
+        // SAFETY: as above.
+        unsafe { core::hint::assert_unchecked(crate::kinds::is_cell_bits(callee)) };
+        let fi = object::function_info(callee);
+        let argc = site.argc();
+        if u32::from(op) == site.short_opcode()
+            && let Some(form) = fi.leaf
+            && call::leaf_stack_fits(cx, fp.wrapping_add(site.registers()), argc)
+        {
+            debug_assert!(argc <= 2);
+            let key = u32::from(fi.leaf_key);
+            // Nothing of the tests but `form` stays in a register (`again`).
+            let (w, pc) = (again(w), again(pc.addr() as u64));
+            let pc = core::ptr::with_exposed_provenance(pc as usize);
+            if key == argc + 1 {
+                // SAFETY: caller contract, and the tests above.
+                return unsafe { leaf_form(cx, fp, pc, w, form) };
             }
-            // SAFETY: `pc` is a `CallProperty<n>` of verified code in the live top frame `fp`,
-            // with no scratch area above it, `this` its receiver, and its callee no `apply` or
-            // `call` of a FUNCTION.
-            return unsafe {
-                match n {
-                    0 => host_ran::<0, true>(cx, fp, pc, this),
-                    1 => host_ran::<1, true>(cx, fp, pc, this),
-                    _ => host_ran::<2, true>(cx, fp, pc, this),
-                }
-            };
-        }
-        // SAFETY: as above, for a `CallUndefinedReceiver<m>`.
-        unsafe {
-            match m {
-                0 => host_ran::<0, false>(cx, fp, pc, UNDEFINED),
-                1 => host_ran::<1, false>(cx, fp, pc, UNDEFINED),
-                2 => host_ran::<2, false>(cx, fp, pc, UNDEFINED),
-                _ => 0,
+            if key == (argc + 1) | u32::from(crate::leaf::GC_BIT) {
+                // SAFETY: caller contract, and the tests above.
+                return unsafe { leaf_form_gc(cx, fp, pc, w, form) };
             }
         }
+        // SAFETY: caller contract, and the tests above.
+        unsafe { host_ran(cx, fp, pc, w) }
     }
 }
 
-/// The call of [`rt_call_host`] at `pc`: the opcode is `CallProperty<N>` (`RECEIVER`: `this` is
-/// its receiver) or `CallUndefinedReceiver<N>`. It leaves the step result and the mark; gives 0.
+/// Reads the receiver and the arguments of the call at `pc` and runs its leaf form ([`leaf_ran`]).
 ///
 /// # Safety
-/// As the functions of `interp::slow::call_property` and `call_undefined`; it pushes no frame
-/// above `fp` that stays.
-#[inline(never)]
-unsafe fn host_ran<const N: u32, const RECEIVER: bool>(
+/// As [`rt_call_host`] with the site word `w`, for an instruction with no list at `pc` of the live top
+/// frame `fp`; `form` is the leaf form of its callee for its argument count.
+#[inline(always)]
+unsafe fn leaf_form(
     cx: &mut Cx,
     fp: *mut u64,
     pc: *const u8,
-    this: u64,
+    w: u64,
+    form: crate::leaf::LeafFn,
 ) -> u64 {
-    #[cfg(feature = "tier-stats")]
-    // SAFETY: caller contract: a byte of verified code.
-    crate::interp::dsl::count_step(unsafe { *pc });
-    // SAFETY: caller contract.
-    let acc = unsafe {
-        let off = pc.offset_from(FrameRef(fp).info().code);
-        *fp.offset(slot::BYTECODE_OFFSET) = crate::frame::int32_bits(off as i32);
-        if RECEIVER {
-            slow::call_property::<N>(cx, fp, pc, this, UNDEFINED)
-        } else {
-            slow::call_undefined::<N>(cx, fp, pc, UNDEFINED)
-        }
-    };
-    // The opcode, the callee, the receiver, the arguments and the Call slot, 1 byte each
-    // (checked in `slow/call.rs`).
-    let end = pc.wrapping_add(3 + RECEIVER as usize + N as usize);
-    let to = (cx.out_fp, cx.out_pc, acc);
-    let r = crate::interp::dsl::step_result(cx, fp, end, to);
-    if r != 0 {
-        cx.tier.out_acc = r;
-        cx.out_fp = core::ptr::null_mut();
+    let site = SiteWord(w);
+    cx.out_fp = fp;
+    cx.out_pc = pc.wrapping_add(site.short_size());
+    let argc = site.argc();
+    // SAFETY: the registers of the verified call at `pc` in the live frame `fp`: argument `i` is the
+    // operand after the callee and the receiver, 1 byte (`SiteWord::short_size`). Caller contract;
+    // `out_fp` and `out_pc` are the frame and the end of the call.
+    unsafe {
+        let first = 2 + site.receiver().is_some() as usize;
+        let arg = |i: usize| {
+            let byte = i32::from(*pc.add(first + i) as i8);
+            *fp.offset(crate::interp::dsl::R::from_operand(byte).0)
+        };
+        let this = site.receiver().map_or(UNDEFINED, |r| *fp.offset(r));
+        let a = if argc > 0 { arg(0) } else { UNDEFINED };
+        let b = if argc > 1 { arg(1) } else { UNDEFINED };
+        leaf_ran(cx, this, a, b, form, w)
     }
-    debug_assert!(cx.out_fp.addr() & HOST_RAN == 0 && cx.out_fp.addr() <= fp.addr());
-    cx.out_fp = cx.out_fp.map_addr(|a| a | HOST_RAN);
-    0
+}
+
+/// [`leaf_form`] of a GC form: it runs in the current realm, with the frame of the caller published
+/// as `Runtime::enter` does it. A callee of another realm takes [`host_ran`], which refuses it.
+///
+/// # Safety
+/// As [`leaf_form`].
+#[inline(never)]
+unsafe fn leaf_form_gc(
+    cx: &mut Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    w: u64,
+    form: crate::leaf::LeafFn,
+) -> u64 {
+    // SAFETY: the callee register of the live frame `fp` (caller contract).
+    let callee = unsafe { *fp.offset(SiteWord(w).callee()) };
+    if object::function_realm(callee) != cx.realm {
+        // SAFETY: caller contract.
+        return unsafe { host_ran(cx, fp, pc, w) };
+    }
+    let off = pc.addr() - FrameRef(fp).info().code.addr();
+    cx.rt().stack().set_fp(fp);
+    // SAFETY: the offset slot of the live frame `fp`, and the caller contract.
+    unsafe {
+        *fp.offset(slot::BYTECODE_OFFSET) = crate::frame::int32_bits(off as i32);
+        leaf_form(cx, fp, pc, w, form)
+    }
+}
+
+/// The leaf form of a host call that [`rt_call_host`] tested: the result goes to `Cx::out_acc`, with
+/// the mark. A form that gives the call up changed nothing that JS can see (`leaf.rs`): then
+/// [`host_ran`]. Gives 0.
+///
+/// # Safety
+/// As [`rt_call_host`] with the site word `w`, for the call that ends at `cx.out_pc` in the live top
+/// frame `cx.out_fp`: `this`, `a` and `b` are its receiver and arguments, and `form` is the leaf form
+/// of its callee for its argument count.
+#[inline(never)]
+unsafe fn leaf_ran(
+    cx: &mut Cx,
+    this: u64,
+    a: u64,
+    b: u64,
+    form: crate::leaf::LeafFn,
+    w: u64,
+) -> u64 {
+    let v = form(cx, this, a, b);
+    if v == crate::leaf::DECLINE {
+        core::hint::cold_path();
+        let pc = cx.out_pc.wrapping_sub(SiteWord(w).short_size());
+        // SAFETY: caller contract: the form gave the call back.
+        return unsafe { host_ran(cx, cx.out_fp, pc, w) };
+    }
+    #[cfg(feature = "tier-stats")]
+    crate::interp::dsl::count_step(SiteWord(w).short_opcode() as u8);
+    #[cfg(test)]
+    call::LEAF_HITS.with(|h| h.set(h.get() + 1));
+    call::fast_hit!(39);
+    cx.tier.out_acc = v;
+    cx.out_fp = core::ptr::without_provenance_mut(HOST_RAN);
+    host_ran_zero()
+}
+
+/// The host call at `pc` with its frame ([`rt_call_host`]): it leaves the step result and the mark,
+/// or refuses with nothing changed. Gives 0.
+///
+/// # Safety
+/// As [`rt_call_host`] with the site word `w`, whose tests of the budget and of the fast paths hold.
+#[inline(never)]
+unsafe fn host_ran(cx: &mut Cx, fp: *mut u64, pc: *const u8, w: u64) -> u64 {
+    let site = SiteWord(w);
+    // SAFETY: caller contract, as in `rt_call_host`.
+    let callee = unsafe { *fp.offset(site.callee()) };
+    let fi = object::function_info(callee);
+    let Some(h) = fi.host else {
+        return host_ran_zero();
+    };
+    // SAFETY: the site word names a register of the live frame `fp`.
+    let this = site
+        .receiver()
+        .map_or(UNDEFINED, |r| unsafe { *fp.offset(r) });
+    // `apply` and `call` of an embedder have no mark (`leaf::FORWARD`).
+    if object::function_realm(callee) != cx.realm
+        || (object::is_function(this) && fi.leaf.is_none() && call::may_forward(cx, callee))
+    {
+        return host_ran_zero();
+    }
+    let argc = site.argc();
+    // SAFETY: caller contract.
+    let Some(args) = (unsafe { SiteArgs::of(fp, pc, site) }) else {
+        return host_ran_zero();
+    };
+    let end = pc.wrapping_add(args.size(site));
+    // SAFETY: `i` is below the argument count at each read, and the frame is live.
+    let arg = |i: u32| unsafe { args.get(i) };
+    // SAFETY: caller contract: `pc` is an instruction of verified code.
+    #[cfg(any(feature = "tier-stats", feature = "ic-stats"))]
+    let op = unsafe { *pc };
+    #[cfg(feature = "tier-stats")]
+    crate::interp::dsl::count_step(op);
+    #[cfg(feature = "ic-stats")]
+    if op == Opcode::CallProperty1 as u8 {
+        slow::char_code_seam_count(cx, fp, h);
+    }
+    call::fast_hit!(if args.skip.is_none() { 6 } else { 0 });
+    // SAFETY: `fp` is the live top frame, with no scratch area above it, `pc` its call of `callee`,
+    // which is of the current realm, and `end` the instruction after it.
+    let r = unsafe { call::run_host_at(cx, callee, fi, h, this, argc, arg, fp, pc, end) };
+    match r {
+        Ok(v) => {
+            debug_assert!(v != 0);
+            cx.tier.out_acc = v;
+            cx.out_fp = core::ptr::without_provenance_mut(HOST_RAN);
+        }
+        Err(ep9_value::Throw) => {
+            let acc = crate::error::unwind(cx, fp, pc);
+            let to = (cx.out_fp, cx.out_pc, acc);
+            let r = crate::interp::dsl::step_result(cx, fp, end, to);
+            if r != 0 {
+                cx.tier.out_acc = r;
+                cx.out_fp = core::ptr::null_mut();
+            }
+            debug_assert!(cx.out_fp.addr() & HOST_RAN == 0 && cx.out_fp.addr() <= fp.addr());
+            cx.out_fp = cx.out_fp.map_addr(|a| a | HOST_RAN);
+        }
+    }
+    host_ran_zero()
 }
 
 /// The slots that a pass of [`fill_frame_registers`] writes.
@@ -4072,6 +4563,7 @@ unsafe fn construct_frame<const LEAF: bool>(
     // SAFETY: caller contract: `cx` came from `&mut Cx`, whose borrow is not used while
     // native code runs.
     let cx = unsafe { &mut *cx.cast::<Cx>() };
+    no_call_mark(cx);
     let register = (w >> layout::CALL_FRAME_CALLEE) as i16;
     // SAFETY: the site word names registers of the live frame `fp` (caller contract).
     let callee = unsafe { *fp.offset(register as isize) };

@@ -14,7 +14,7 @@
 //! | Checked | When | Why it stays true |
 //! |---|---|---|
 //! | `f` is a FUNCTION with bytecode, is no class constructor, is of the current realm; `this` needs no wrapper | once ([`Cx::callback`]) | these are facts of the function object and of the Value; the current realm of a host function is the same after each call that it makes |
-//! | the bytecode runs in T0 (the dispatch slot), the budget is above 1 (the call that takes the last unit samples its callee for T1), the native stack has room, the VM stack has room, the end of the scratch area | at each call | a tier-up, a poll or a nested call changes them |
+//! | the bytecode runs in T0 or as form T code of T1 (the dispatch slot), the budget is above 1 (the call that takes the last unit samples its callee for T1), the native stack has room, the VM stack has room, the end of the scratch area | at each call | a tier-up, a poll or a nested call changes them |
 //!
 //! Where one of them does not hold, the call goes through [`Cx::call`], which has every other
 //! step (a host function, a bound function, a proxy, another realm, a poll, a compiled function,
@@ -29,7 +29,7 @@ use crate::dispatch::DispatchKind;
 use crate::frame::UNDEFINED;
 use crate::function_info::FunctionInfo;
 use crate::interp::{self, EXIT_STUB};
-use crate::{call, elements, kinds, object, string};
+use crate::{call, elements, kinds, native, object, string};
 
 /// A function and its `this` value for many calls ([`Cx::callback`]). Stack-only (H20 R2): it
 /// holds `Local`s.
@@ -75,8 +75,16 @@ fn run_direct<const N: usize>(
     args: [u64; N],
 ) -> Option<JsResult<u64>> {
     let rt = cx.rt();
-    if fi.slot.kind_byte() != DispatchKind::Interp as u8 || cx.budget <= 1 || !rt.native_stack_ok()
-    {
+    // T0 runs the bytecode, or the code of T1 in the same run (form T): then from the ENTER stub, as
+    // `native::run_entry` does. A function with no vector yet has its calls counted by the general way.
+    let pc = if fi.slot.kind_byte() == DispatchKind::Interp as u8 {
+        fi.code
+    } else if native::is_threaded(fi) && !fi.feedback.get().is_null() {
+        interp::ENTER_NATIVE_STUB.as_ptr()
+    } else {
+        return None;
+    };
+    if cx.budget <= 1 || !rt.native_stack_ok() {
         return None;
     }
     let (caller, saved) = (rt.stack().fp(), rt.stack().scratch_top());
@@ -103,8 +111,9 @@ fn run_direct<const N: usize>(
     cx.budget -= 1;
     rt.stack().set_fp(fp);
     rt.stack().clear_scratch();
+    native::no_call_mark(cx);
     // SAFETY: `fp` is a frame for `fi` that `push_frame` just wrote; its code is verified.
-    let r = unsafe { interp::run(cx, fi.code, fp) };
+    let r = unsafe { interp::run(cx, pc, fp) };
     rt.stack().set_fp(caller);
     // The scratch top that this host frame had (null: none).
     if saved.is_null() {

@@ -8,13 +8,16 @@
 //! first, as `charCodeAt` had it since M15-P1 CHARCODE and `new Array()` since LIST-FIT:
 //!
 //! ```text
-//! CallProperty0-2, CallUndefinedReceiver0-2 (cold body; T1: entry 22, the same functions)
-//!   interp/slow/call.rs call_fixed
+//! CallProperty0-2, CallUndefinedReceiver0-2 (cold body: interp/slow/call.rs call_fixed;
+//!                                            T1: entry 23, native.rs rt_call_host)
 //!     the callee is a FUNCTION whose FunctionInfo has a leaf form for this argument count
 //!       answer: the fast paths are on, the 2 stack tests of the host call hold
 //!               a GC form: the callee is of this realm, and the caller's frame is published
 //!         --> the form: a result, or DECLINE with no state changed
 //!     DECLINE, or no form --> the host call with its frame, as before
+//! a read of a property that ends in a getter (call.rs call_accessor): a Leaf::getter form; a named load
+//!   whose site has a case for the getter makes the host call (interp/slow/property.rs get_cached)
+//! Construct with no argument (interp/slow/call.rs host_construct): a Leaf::new form
 //! ```
 //!
 //! | Rule of a form | Why |
@@ -24,24 +27,33 @@
 //! | [`Leaf::pure`]: nothing of a realm, and [`publish`] before an allocation (a string, the store of an Array) | the realm is not switched; the GC sees the frame of the caller |
 //! | [`Leaf::gc`]: it allocates, in the callee's realm, which is the current one | the caller's frame is published before the form, as before a host call |
 //! | It is for one argument count | a call with another count takes the host call |
+//! | [`Leaf::getter`]: no allocation, nothing of a realm; [`Leaf::new`]: the callee is the new.target and of the current realm | their keys are the key of no call instruction, so `f()` of such a function is the host call |
 //!
 //! A call that a form gives up pays the tests twice, so a form also finishes the common cases that
 //! allocate (the first `push` of a new Array, a case mapping that changes the text).
 //!
 //! The marks (which `BuiltinId` has which form) are in the builtin table of the embedder
 //! (`BuiltinTable::with_leaves`, `ep9_builtins::TABLE`), so a form belongs to the function and
-//! not to its name. The VM knows its own 2 functions (`charCodeAt`, `push`) by their pointers
+//! not to its name. The VM knows its own 3 functions (`charCodeAt`, `push`, `next` of an Array
+//! iterator) by their pointers
 //! ([`of_host_function`]). A program that replaces `Math.floor` calls another function.
 //! `apply` and `call` have the mark [`FORWARD`] and no form: they run the function that they get.
 
-use crate::abi;
+use crate::abi::{self, Local};
+use crate::atoms::Atom;
+use crate::builtins::{self, IntrinsicId};
 use crate::call;
 use crate::conv::as_number;
+use crate::elements;
 use crate::frame::{FALSE, HOLE, NULL, TRUE, UNDEFINED, int32_bits, int32_of};
 use crate::interp::Cx;
+use crate::key;
 use crate::kinds::{self, is_object, is_string};
 use crate::object;
 use crate::ordered_table::{self as table, Class};
+use crate::props;
+use crate::runtime::Runtime;
+use crate::shape;
 use crate::string::{self, SeqRead};
 
 /// A form gives the call back to the host call. 0 is no Value.
@@ -67,6 +79,15 @@ pub(crate) const GC_BIT: u8 = 0x80;
 /// (`native::call_frame`). An embedder's own `apply` does not have it.
 pub(crate) const FORWARD: u8 = 0x7F;
 
+/// The key of the form of a getter ([`Leaf::getter`]): the key of no argument count that a call
+/// instruction with a form has (they have 2 arguments at most), so only a read of the property takes
+/// the form (`call::call_accessor`).
+pub(crate) const GETTER: u8 = 0x7E;
+
+/// The key of the form of a constructor ([`Leaf::new`]): `new C()` with no argument, whose new.target
+/// is `C` itself (`interp/slow/call.rs` `host_construct`). As [`GETTER`], no call has it.
+pub(crate) const NEW: u8 = 0x7D;
+
 /// The key of a form for `argc` arguments that is no GC form. 0 is the key of a function with
 /// no form.
 #[inline(always)]
@@ -89,6 +110,23 @@ impl Leaf {
         Leaf {
             f: Some(f),
             key: key(argc) | GC_BIT,
+        }
+    }
+
+    /// The form of a getter that allocates nothing and reads nothing of a realm.
+    const fn getter(f: LeafFn) -> Leaf {
+        Leaf {
+            f: Some(f),
+            key: GETTER,
+        }
+    }
+
+    /// The form of a constructor of the current realm, for no argument. It may allocate, and it answers
+    /// each such call (no [`DECLINE`]).
+    const fn new(f: LeafFn) -> Leaf {
+        Leaf {
+            f: Some(f),
+            key: NEW,
         }
     }
 
@@ -375,6 +413,48 @@ fn set_clear(cx: &mut Cx, o: u64, _: u64, _: u64) -> u64 {
     clear(cx, o, Class::SET)
 }
 
+/// `new C()` for the constructor of a collection of `class` of the current realm:
+/// OrdinaryCreateFromConstructor with new.target = `C`, whose `prototype` is `proto` for ever ({w: false,
+/// e: false, c: false}), so no JS runs. With no iterable that is the whole constructor. GC point.
+#[inline(always)]
+fn new_empty(cx: &mut Cx, proto: IntrinsicId, class: abi::ObjectClass) -> u64 {
+    let proto: Local<'_> = Local::from_bits(builtins::intrinsic(cx.rt(), proto));
+    abi::Cx::new(cx).new_collection(proto, class).bits()
+}
+
+fn new_map(cx: &mut Cx, _: u64, _: u64, _: u64) -> u64 {
+    new_empty(cx, IntrinsicId::MapPrototype, abi::ObjectClass::Map)
+}
+
+fn new_set(cx: &mut Cx, _: u64, _: u64, _: u64) -> u64 {
+    new_empty(cx, IntrinsicId::SetPrototype, abi::ObjectClass::Set)
+}
+
+fn new_weak_map(cx: &mut Cx, _: u64, _: u64, _: u64) -> u64 {
+    new_empty(cx, IntrinsicId::WeakMapPrototype, abi::ObjectClass::WeakMap)
+}
+
+fn new_weak_set(cx: &mut Cx, _: u64, _: u64, _: u64) -> u64 {
+    new_empty(cx, IntrinsicId::WeakSetPrototype, abi::ObjectClass::WeakSet)
+}
+
+/// `get size`: the entry count.
+#[inline(always)]
+fn size(o: u64, of: Class) -> u64 {
+    match table::size_of(o, of).map(i32::try_from) {
+        Some(Ok(n)) => int32_bits(n),
+        _ => DECLINE,
+    }
+}
+
+fn map_size(_: &mut Cx, o: u64, _: u64, _: u64) -> u64 {
+    size(o, Class::MAP)
+}
+
+fn set_size(_: &mut Cx, o: u64, _: u64, _: u64) -> u64 {
+    size(o, Class::SET)
+}
+
 /// `keys`, `values` and `entries` (and `@@iterator`, which is one of them): a new iterator of the
 /// current realm. GC point: `o` is the receiver.
 #[inline(always)]
@@ -422,6 +502,152 @@ fn iterator_next(cx: &mut Cx, it: u64, class: abi::ObjectClass) -> u64 {
         Err(_) => unreachable!("an Array of 2 elements"),
     };
     object::new_iter_result(cx.rt(), v, done)
+}
+
+/// `next` of an Array iterator (`natives::iterator_next`, §23.1.5.1) for each step that runs no JS and
+/// throws nothing:
+///
+/// | Iterated object | Its length | Element `i` |
+/// |---|---|---|
+/// | an Array ([`array_next`]) | the `length` | [`object::array_get`]; undefined for a hole that no index key can fill ([`hole`]) |
+/// | a TypedArray that is in bounds | TypedArrayLength | `typed_array::get_element` |
+/// | an `arguments` object as it was made | the count in field 0 | `arguments::element_value`: a mapped index reads its parameter |
+/// | an ordinary object (kind OBJECT) with an own data property `length` that is an int32 of 0 or more | that number | its elements store |
+///
+/// The builtin takes every other step: a getter or a prototype may answer, or it throws. It also takes
+/// the iterator of a string (the iterated value is one) and one whose `next` runs already (it is null).
+///
+/// The usual step is here: an element of an Array, which is an own data property. GC point.
+fn array_iterator_next(cx: &mut Cx, it: u64, _: u64, _: u64) -> u64 {
+    if !object::is_iterator(it) {
+        return DECLINE;
+    }
+    let (target, i) = object::iterator_state(it);
+    if !kinds::is_array(target) {
+        return other_next(cx, it, target, i);
+    }
+    if object::iterator_kind(it) == object::iter_kind::VALUES
+        && let Some(value) = object::array_get(target, i)
+    {
+        let rt = cx.rt();
+        object::set_iterator_next(rt, it, i + 1);
+        // GC point: `value` lives in a Rust local.
+        return object::new_iter_result(rt, value, false);
+    }
+    array_next(cx, it, target, i)
+}
+
+/// The other steps of [`array_iterator_next`] over the Array `a`: the end, a key, an entry, a hole.
+#[inline(never)]
+fn array_next(cx: &mut Cx, it: u64, a: u64, i: u32) -> u64 {
+    if i >= object::array_len(a) {
+        return ended(cx, it, i);
+    }
+    let kind = object::iterator_kind(it);
+    let value = if kind == object::iter_kind::KEYS {
+        UNDEFINED
+    } else if let Some(value) = object::array_get(a, i).or_else(|| hole(cx.rt(), a)) {
+        value
+    } else {
+        return DECLINE;
+    };
+    step(cx, it, i, kind, value)
+}
+
+/// [`array_iterator_next`] over `target`, which is no Array.
+#[inline(never)]
+fn other_next(cx: &mut Cx, it: u64, target: u64, i: u32) -> u64 {
+    let rt = cx.rt();
+    if !kinds::is_cell_bits(target) {
+        // Done before. (Null: `next` runs already.)
+        return if target == UNDEFINED {
+            object::new_iter_result(rt, UNDEFINED, true)
+        } else {
+            DECLINE
+        };
+    }
+    let of = kinds::cell_kind(target);
+    let len = if kinds::is_view_kind(of) {
+        crate::typed_array::length(rt, target)
+    } else if of == kinds::OBJECT.get() {
+        own_length(rt, target)
+    } else if of == kinds::ARGUMENTS.get() {
+        crate::arguments::unmodified_length(rt, target).map(u64::from)
+    } else {
+        None
+    };
+    let Some(len) = len else {
+        return DECLINE;
+    };
+    // The index of the cell has 32 bits: `natives::array_iterator_step` ends there too.
+    if u64::from(i) >= len || i == u32::MAX {
+        return ended(cx, it, i);
+    }
+    let kind = object::iterator_kind(it);
+    let value = if kind == object::iter_kind::KEYS {
+        UNDEFINED
+    } else if kinds::is_view_kind(of) {
+        // GC point (a BigInt): `it` is the receiver, and it holds the view.
+        crate::typed_array::get_element(rt, target, f64::from(i))
+    } else {
+        let value = if of == kinds::OBJECT.get() {
+            object::element_get(target, i)
+        } else {
+            crate::arguments::element_value(target, i)
+        };
+        let Some(value) = value else {
+            return DECLINE;
+        };
+        value
+    };
+    step(cx, it, i, kind, value)
+}
+
+/// The end of the iterator `it` at index `i`: it is done for good.
+#[inline(always)]
+fn ended(cx: &mut Cx, it: u64, i: u32) -> u64 {
+    let rt = cx.rt();
+    object::set_iterator_state(rt, it, UNDEFINED, i);
+    object::new_iter_result(rt, UNDEFINED, true)
+}
+
+/// The step `i` of the iterator `it` of `kind`: the index, the element `value`, or an Array of both.
+/// GC point: the values live in Rust locals.
+#[inline(always)]
+fn step(cx: &mut Cx, it: u64, i: u32, kind: i32, value: u64) -> u64 {
+    object::set_iterator_next(cx.rt(), it, i + 1);
+    let value = match kind {
+        object::iter_kind::VALUES => value,
+        object::iter_kind::KEYS => number(f64::from(i)),
+        _ => match abi::Cx::new(cx).entry_array(number(f64::from(i)), value) {
+            Ok(entry) => entry.bits(),
+            Err(_) => unreachable!("an Array of 2 elements"),
+        },
+    };
+    object::new_iter_result(cx.rt(), value, false)
+}
+
+/// The value of a missing index below the `length` of the Array `a`, if no index key can fill it: `a` has a
+/// dense store and no index key in its property storage, and no prototype has one. These are the tests of
+/// `property::find_index`. (An Array keeps no index key in its property storage, so the test of the shape
+/// is a second guard only.)
+#[inline(always)]
+fn hole(rt: &Runtime, a: u64) -> Option<u64> {
+    let absent = elements::dict_of(a).is_none()
+        && !shape::is_dictionary(shape::shape_of(a))
+        && !shape::proto_index_keys(rt);
+    absent.then_some(UNDEFINED)
+}
+
+/// The `length` of the object `o` if it is an own data property with an int32 of 0 or more: then
+/// LengthOfArrayLike(`o`) runs no JS and gives this number.
+#[inline(always)]
+fn own_length(rt: &Runtime, o: u64) -> Option<u64> {
+    let (v, attrs) = props::own_get_with(rt, o, rt.atom(Atom::Length), key::Probe::Bits)?;
+    if attrs & object::attr::ACCESSOR != 0 || !is_int32(v) {
+        return None;
+    }
+    u64::try_from(int32_of(v)).ok()
 }
 
 fn map_iterator_next(cx: &mut Cx, it: u64, _: u64, _: u64) -> u64 {
@@ -829,6 +1055,12 @@ pub mod forms {
     pub const WEAK_MAP_DELETE: Leaf = Leaf::pure(1, super::weak_map_delete);
     pub const WEAK_SET_ADD: Leaf = Leaf::pure(1, super::weak_set_add);
     pub const WEAK_SET_DELETE: Leaf = Leaf::pure(1, super::weak_set_delete);
+    pub const NEW_MAP: Leaf = Leaf::new(super::new_map);
+    pub const NEW_SET: Leaf = Leaf::new(super::new_set);
+    pub const NEW_WEAK_MAP: Leaf = Leaf::new(super::new_weak_map);
+    pub const NEW_WEAK_SET: Leaf = Leaf::new(super::new_weak_set);
+    pub const MAP_SIZE: Leaf = Leaf::getter(super::map_size);
+    pub const SET_SIZE: Leaf = Leaf::getter(super::set_size);
     pub const MAP_KEYS: Leaf = Leaf::gc(0, super::map_keys);
     pub const MAP_VALUES: Leaf = Leaf::gc(0, super::map_values);
     pub const MAP_ENTRIES: Leaf = Leaf::gc(0, super::map_entries);
@@ -863,7 +1095,7 @@ pub mod forms {
 
 /// The form and the key of the host function `f` if it is one of the VM's own functions with a
 /// form (`FunctionInfo::host` asks for each host function): known by its pointer, under any name
-/// and in any table. Neither function is generic, so each has one address; a compare that failed
+/// and in any table. No function here is generic, so each has one address; a compare that failed
 /// would only leave the call to the host call.
 pub(crate) fn of_host_function(f: crate::host::HostFn) -> (Option<LeafFn>, u8) {
     let is = |g: crate::host::HostFn| core::ptr::fn_addr_eq(f, g);
@@ -871,6 +1103,8 @@ pub(crate) fn of_host_function(f: crate::host::HostFn) -> (Option<LeafFn>, u8) {
         Leaf::pure(1, char_code_at).parts()
     } else if is(crate::natives::array_push) {
         Leaf::pure(1, push).parts()
+    } else if is(crate::natives::iterator_next) {
+        Leaf::gc(0, array_iterator_next).parts()
     } else {
         (None, 0)
     }
